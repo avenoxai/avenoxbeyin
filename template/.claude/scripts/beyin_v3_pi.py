@@ -6,7 +6,7 @@ import sys
 
 PLUGIN = r'''// Beyin V3 Pi extension; installer-owned, removed by rollback and uninstall.
 import { execFile } from "node:child_process"
-import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
 const PYTHON = process.env.BEYIN_PYTHON || __PYTHON__
@@ -23,10 +23,25 @@ function canonical(path) {
 }
 
 function runtimeState() {
+  // The installer writes a small regular file. A pipe, device or oversized file at this name
+  // is ignored: a blocking or endless read here would hang the client itself. A UTF-8 BOM from
+  // Notepad or PowerShell 5 is accepted, as the installer accepts it.
+  let fd
   try {
-    const data = JSON.parse(readFileSync(join(VAULT, ".beyin-runtime.json"), "utf8"))
+    const path = join(VAULT, ".beyin-runtime.json")
+    if (!statSync(path).isFile()) return null
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0))
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > 65536) return null
+    const buffer = Buffer.alloc(info.size)
+    const length = readSync(fd, buffer, 0, info.size, 0)
+    const data = JSON.parse(buffer.toString("utf8", 0, length).replace(/^\uFEFF/, ""))
     return typeof data?.state === "string" && isAbsolute(data.state) ? data.state : null
-  } catch { return null }
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
 }
 
 // Pi exits at startup when two extension files register one flag, e.g. a personal-settings
@@ -156,7 +171,7 @@ export default function (pi) {
     let text = context(await send("UserPromptSubmit", ctx, { prompt: event.prompt }))
     if (!firstPromptSeen) {
       firstPromptSeen = true
-      text = pinned + (pinned && text ? "\n\n" : "") + text
+      if (pinned && pinned !== text) text = pinned + (text ? "\n\n" + text : "")
       pinned = ""
     }
     if (text) return { message: { customType: "beyin-v3-context", content: text, display: false } }

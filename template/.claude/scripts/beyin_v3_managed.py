@@ -7,8 +7,75 @@ from pathlib import Path
 import re
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
+# The installer writes each marker on a line of its own, so only a start marker that begins a line
+# and an end marker that ends one delimit the block: prose that names a marker inside a sentence
+# stays the user's text, and so does a line that both begins with the start marker and ends with
+# the end marker (Beyin never writes a one-line block). (A block re-wrapped by an editor can carry
+# text after the start marker or before the end marker on the same line; it is still found.)
+# A block runs from such a start marker to the first such end marker after it, so an end marker
+# that closes no open block is never part of one. The installer, uninstall and the drift check
+# share these, and trust them only when the start markers pair up (unpaired_marker_line).
+_START_MARKER = (r"(?:^|(?<=\A\ufeff))" + re.escape(START)
+                 + r"(?![^\n]*" + re.escape(END) + r"[ \t]*\r?$)")
+_END_MARKER = re.escape(END) + r"[ \t]*(?=\r?$)"
+AGENTS_BLOCK = re.compile(_START_MARKER + r".*?" + _END_MARKER, re.S | re.M)
+_MARKER_LINE = re.compile("(" + _START_MARKER + ")|" + _END_MARKER, re.M)
+
+
+def _line_number(text, match):
+    return text.count("\n", 0, match.start()) + 1
+
+
+def unpaired_marker_line(text, appending=False):
+    """Line number (1-based) of a start marker that would make AGENTS_BLOCK take lines that are not
+    Beyin's; None when the block it finds can be trusted.
+
+    A second start marker before the end marker means one of the two is someone's prose, and the
+    block would run from the first one over every line between them. The line returned is that
+    first one: whichever of the two is Beyin's, rewording or removing it can only leave lines
+    outside a block, never put the lines above the second marker into one. With appending, the
+    caller is about to put a new block after the text, so a start marker that no end marker
+    follows would pair with the new block's end; without it, nothing can pair with that marker and
+    it stays the user's text. An end marker that closes no open block is the user's text in every
+    case (the matcher never starts a block there)."""
+    opened = None
+    for match in _MARKER_LINE.finditer(text):
+        if match.group(1) is None:
+            opened = None
+        elif opened is None:
+            opened = match
+        else:
+            return _line_number(text, opened)
+    if opened is not None and appending:
+        return _line_number(text, opened)
+    return None
+
+
+def within(path, root):
+    """Whether path is root or lies under it, by spelling or by file identity.
+
+    On macOS resolve() keeps the caller's letter case and Unicode form, so on a case- or
+    normalization-insensitive volume another spelling of the vault compares as a different path.
+    Each existing ancestor of path is compared with root by device and file number; a lookup that
+    fails proves nothing."""
+    path, root = Path(path), Path(root)
+    if path == root or root in path.parents:
+        return True
+    try:
+        target = os.stat(root)
+    except (OSError, ValueError):
+        return False
+    if not target.st_ino:
+        return False  # a file system without file numbers cannot prove identity
+    for candidate in (path, *path.parents):
+        try:
+            if os.path.samestat(os.stat(candidate), target):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 # By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
-AGENTS_IMPORT = re.compile(r"(?m)^@(?:\./)?AGENTS\.md\s*$")
+AGENTS_IMPORT = re.compile(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"
 SKILL_ROOTS = (".agents", ".claude", ".kiro")
 
@@ -57,20 +124,36 @@ def line_endings_only(baseline, current):
     return baseline.replace(b"\r\n", b"\n") == current.replace(b"\r\n", b"\n")
 
 
+def _leading_bom_import(text):
+    return text.startswith("\ufeff") and AGENTS_IMPORT.match(text.replace("\r", "\n")) is not None
+
+
 def owned_text_unchanged(name, baseline, current, user_excluded):
     """Compare normalized router text or the machine-local state pin."""
     try:
         if name in ("AGENTS.md", "CLAUDE.md"):
-            pattern = re.escape(START) + r".*?" + re.escape(END)
-            blocks = re.findall(pattern, current.decode(), re.S)
+            current_text = current.decode("utf-8")
+            if unpaired_marker_line(current_text) is not None:
+                return False
+            blocks = AGENTS_BLOCK.findall(current_text)
             if "agents_block" in user_excluded and not blocks:
                 return True
-            imports = name == "CLAUDE.md" and bool(AGENTS_IMPORT.search(current.decode()))
-            # An importing CLAUDE.md already receives the block through AGENTS.md; the import-only
-            # file the installer created owns its import line the way other routers own the block.
+            imports = name == "CLAUDE.md" and (
+                AGENTS_IMPORT.search(current_text) is not None or _leading_bom_import(current_text)
+            )
+            # An importing CLAUDE.md already receives the block through AGENTS.md.
             if imports and not blocks: return True
-            if name == "CLAUDE.md" and baseline == CLAUDE_IMPORT and not imports: return False
-            return re.findall(pattern, baseline.decode(), re.S) == blocks
+            baseline_text = baseline.decode("utf-8")
+            baseline_blocks = AGENTS_BLOCK.findall(baseline_text)
+            # Protect the stock import and the import recognized directly after a leading BOM.
+            if name == "CLAUDE.md" and not baseline_blocks and not imports:
+                if baseline == CLAUDE_IMPORT:
+                    return False
+                if _leading_bom_import(baseline_text):
+                    # The planner reads with universal newlines. The retained import may omit the BOM.
+                    return (not blocks and "\r" in current_text
+                            and AGENTS_IMPORT.search(current_text.replace("\r", "\n")) is not None)
+            return baseline_blocks == blocks
         if name == ".beyin-runtime.json":
             # The installer pins a resolved absolute path. A pin that is not absolute here was
             # written by another OS through a synced vault (#249); it cannot name this machine's

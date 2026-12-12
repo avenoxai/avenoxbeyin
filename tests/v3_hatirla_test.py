@@ -484,7 +484,8 @@ class ClipboardTest(unittest.TestCase):
         calls = []
 
         def run(argv, **options):
-            calls.append((argv, options))
+            last = Path(argv[-1])
+            calls.append((argv, options, last.read_bytes() if last.is_absolute() and last.is_file() else None))
             return types.SimpleNamespace(returncode=0)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'posix', 'environ': environ})
         with patch.object(hatirla, 'os', system), patch.object(hatirla.sys, 'platform', platform), \
@@ -496,11 +497,15 @@ class ClipboardTest(unittest.TestCase):
     def test_macos_publishes_plain_text_not_pbcopy(self):
         # pbcopy turns input that starts with an RTF or EPS header into that format.
         method, calls = self.run_copy('darwin', {'PATH': '/usr/bin'}, {})
-        argv, options = calls[0]
+        argv, options, handed = calls[0]
         self.assertEqual(method, 'osascript')
-        self.assertEqual(argv[-2:], ['--', 'Soyadı kayıt masasında'])
-        self.assertIn('set the clipboard to (item 1 of argv)', argv)
-        self.assertIsNone(options['input'])
+        self.assertEqual(argv[0], '/usr/bin/osascript')
+        # Neither argv (visible to every local account on macOS) nor stdin (AppleScript's `read`
+        # does not see osascript's stdin): a private file named by the script's one argument.
+        self.assertNotIn('Soyadı kayıt masasında', ' '.join(argv))
+        self.assertIn('set the clipboard to copied', argv)
+        self.assertEqual(handed, 'Soyadı kayıt masasında'.encode('utf-8'))
+        self.assertNotIn('input', options)
         self.assertEqual(options['stdout'], subprocess.DEVNULL)
 
     def test_linux_prefers_the_wayland_tool_then_x11(self):
@@ -1300,7 +1305,7 @@ class InstalledEntryTest(unittest.TestCase):
         seen, pasted, log = self.recall(QUERY)
         self.assertTrue(seen['rows'][0].startswith('  Festival yaka kartı'))
         self.assertIn('Kaynak: Festival yaka kartı · 300-Projects/Festival/Kararlar.md', seen['labels'])
-        self.assertIn('Soyadı kayıt masasında kalacak.', pasted)
+        self.assertIn('Soyadı kayıt masasında kalacak.', pasted, seen['status'])
         self.assertIn(pasted, seen['labels'])  # exactly the passage that was shown
         self.assertEqual([(e['kayit'], e['eylem']) for e in log], [('festival-karar', 'panoya_kopyalandi')])
         self.assertEqual(seen['status'][-1], '✓  Panoya kopyalandı')
@@ -1314,7 +1319,7 @@ class InstalledEntryTest(unittest.TestCase):
         seen, pasted, log = self.recall('teslim saati', script=[
             ['type', 'teslim saati'], ['key', '<Return>'], ['idle', None], ['key', '<Return>']])
         self.assertTrue(seen['rows'][0].startswith('  özel · '), seen['rows'])
-        self.assertIn('teslim saati: cuma 17:00', pasted)
+        self.assertIn('teslim saati: cuma 17:00', pasted, seen['status'])
         self.assertEqual([e['eylem'] for e in log], ['panoya_kopyalandi'])
         self.assertEqual(seen['status'][-1], '✓  Panoya kopyalandı')
 
@@ -1325,7 +1330,7 @@ class InstalledEntryTest(unittest.TestCase):
         seen, pasted, log = self.recall('rozet soyadı')
         self.assertEqual(len(seen['rows']), 1)
         self.assertTrue(seen['rows'][0].startswith('  özel · '))
-        self.assertIn('soyadı masada kalacak', pasted)
+        self.assertIn('soyadı masada kalacak', pasted, seen['status'])
         self.assertEqual([e['eylem'] for e in log], ['panoya_kopyalandi'])
 
     def test_without_tkinter_the_entry_says_so_and_writes_nothing(self):

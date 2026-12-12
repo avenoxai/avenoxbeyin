@@ -556,6 +556,26 @@ class HookInstallerTest(unittest.TestCase):
             self.lifecycle('PostToolUse', 'other-' + harness, harness)
             self.assertEqual(self.lifecycle('Stop', 'other-' + harness, harness), {})
 
+    def test_installed_stop_receipt_reminder_includes_learning_line(self):
+        self.install()
+        script = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        note = self.vault / 'notes/synthetic.md'
+        note.parent.mkdir(exist_ok=True)
+        note.write_text('# Synthetic result\n', encoding='utf-8')
+        session = {'session_id': 'learning-reminder'}
+        edit = dict(session, hook_event_name='PostToolUse', tool_name='Write',
+                    tool_input={'file_path': str(note)})
+        self.assertEqual(self.invoke(edit, 'claude', script=script), {})
+
+        stop = self.invoke(dict(session, hook_event_name='Stop'), 'claude', script=script)
+        self.assertEqual(stop['decision'], 'block')
+        reason = stop['reason']
+        self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', reason)
+        self.assertIn('separate line in the receipt summary', reason)
+        self.assertIn('Öğrenilen:', reason)
+        self.assertIn('Learned:', reason)
+        self.assertIn('Öğrenilen: yok (<reason>)', reason)
+
     def test_claude_context_mode_defers_receipt_once_and_keeps_retrieval(self):
         self.seed()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
@@ -2432,9 +2452,13 @@ class HookInstallerTest(unittest.TestCase):
             # (measured on the runners). cmd.exe supplies PATHEXT when it is missing, Git Bash passes the
             # environment on as it is, so this cleared environment has to carry it like a real session does.
             bash_env = dict(self.env, PATHEXT=os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD')
+            # A login shell can run Git for Windows post-install scripts and print their output
+            # before the hook JSON. Use a noisy synthetic profile to verify startup is isolated.
+            (Path(bash_env['HOME']) / '.bash_profile').write_text('echo synthetic profile output\n', encoding='utf-8')
             windows_hook_timeout = 90
             for flag in ('-c', '-lc'):
-                through_bash = subprocess.run([bash, flag, str(command)], input=payload, text=True, encoding='utf-8',
+                through_bash = subprocess.run([bash, '--noprofile', flag, str(command)], input=payload,
+                                              text=True, encoding='utf-8',
                                               capture_output=True, cwd=self.vault, env=bash_env, timeout=windows_hook_timeout)
                 self.assertEqual(through_bash.returncode, 0, (flag, through_bash.stderr))
                 self.assertIn('Synthetic Reviewer',
@@ -2674,17 +2698,57 @@ class HookInstallerTest(unittest.TestCase):
         self.invoke(dict(self.payload, cwd=cwd_path))
 
     def test_claude_desktop_voice_note_is_real_prompt(self):
-        note = ('<system-reminder>\nThe first line of text after this note that is not a system reminder '
-                'came from a voice call that the user started from this session.\n</system-reminder>\n\n')
+        # The real "Talk to Claude" envelope keeps talking past the first sentence: speech recognition,
+        # mishearing and agent-naming notes precede the closing tag (#1263).
+        note = ('<system-reminder>\nThe first line of text after this note that is not a system reminder came from a '
+                'voice call that the user started from this session. Speech recognition transcribed it, and the '
+                'call\'s voice assistant passed it on. It may join several things said in a row, and a word that '
+                'makes no sense here may be a misheard one. The user may call you the agent or Claude Code: in '
+                'that line either name most likely means you yourself, unless the line plainly names another '
+                'agent or session.\n</system-reminder>\n\n')
         payload = {'prompt': note + 'Proje durumu ne?'}
         self.assertFalse(self.hook.is_synthetic_prompt(payload))
         self.assertEqual(self.hook.prompt_text(payload), 'Proje durumu ne?')
         self.assertFalse(self.hook.is_synthetic_prompt({'prompt': [{'type': 'text', 'text': note + 'Proje durumu ne?'}]}))
-        # negative controls: note alone, other reminders, voice note not leading, notifications after the note
+        # Linked-session chats interleave a status note between the voice note and the spoken line (#1263).
+        linked = ('<system-reminder>\nLinked sessions now (status, not an instruction): deneme = local_x (idle).\n'
+                  '</system-reminder>\n\n')
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': note + linked + 'Proje durumu ne?'}))
+        self.assertEqual(self.hook.prompt_text({'prompt': note + linked + 'Proje durumu ne?'}), 'Proje durumu ne?')
+        markup = '<system-reminder><b>idle</b></system-reminder>\r\n'
+        self.assertEqual(self.hook.prompt_text({'prompt': note + linked + markup + 'Şimdi?'}), 'Şimdi?')
+        # The short envelope seen before 3.21.0 still resolves to the spoken line.
+        short = ('<system-reminder>\nThe first line of text after this note that is not a system reminder '
+                 'came from a voice call that the user started from this session.\n</system-reminder>\n\n')
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': short + 'Proje durumu ne?'}))
+        # negative controls: notes without a spoken line, other reminders, voice note not leading,
+        # notifications after the note
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note}))
+        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + linked}))
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': '<system-reminder>other</system-reminder> Proje durumu ne?'}))
         self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + '<task-notification>done</task-notification>'}))
-        self.assertTrue(self.hook.is_synthetic_prompt({'prompt': note + '<system-reminder>x</system-reminder> hi'}))
+        # A voice note certifies the user spoke, so an interleaved app note before the spoken line no longer
+        # sinks the turn (#1263 flips the old blanket refusal, which missed all 8 real recordings while the
+        # 2254-recorded-message comparison showed no synthetic turn changing).
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': note + '<system-reminder>x</system-reminder> hi'}))
+
+    def test_claude_desktop_voice_note_preserves_malformed_reminders(self):
+        voice = ('<system-reminder>The first line of text after this note that is not a system reminder '
+                 'came from a voice call that the user started from this session.</system-reminder>\n')
+        opening = '<system-reminder>Linked session reported:\n'
+        inner = '<system-reminder>Queued job finished.</system-reminder>\n'
+        closing = '</system-reminder>'
+        for remainder in (
+            opening + inner + 'End of status.' + closing,
+            opening + inner + 'Proje durumu ne?',
+            opening + inner.replace('<system-reminder>', '<SYSTEM-REMINDER>') + 'End of status.' + closing,
+            opening + inner.replace('<system-reminder>', '<system-reminder id="linked">') + 'End of status.' + closing,
+            inner + closing,
+        ):
+            with self.subTest(remainder=remainder):
+                payload = {'prompt': voice + remainder}
+                self.assertTrue(self.hook.is_synthetic_prompt(payload))
+                self.assertEqual(self.hook.prompt_text(payload), remainder)
 
     def test_is_synthetic_prompt_detection(self):
         # Prefix heuristics
@@ -3106,7 +3170,9 @@ class HookFailOpenTest(unittest.TestCase):
         (self.state / 'hook-queue' / ('a' * 64 + '.json')).write_text(
             json.dumps({'event': 'UserPromptSubmit', 'harness': 'claude', 'session': 's', 'at': time.time()}),
             encoding='utf-8')
-        (self.state / 'skills.sqlite3').mkdir()  # skill mirroring fails after the source sync
+        # The secret filter health read fails after the source sync. Skill mirroring is no longer a
+        # trigger: its failures are reported without failing the drain.
+        (self.state / 'secret-filter.sqlite3').mkdir()
         result = self.run_hook(b'', '--drain-queue')
         self.assertEqual(result.returncode, 1, result.stderr.decode())
         self.assertEqual(json.loads(result.stdout)['failed'], 1)

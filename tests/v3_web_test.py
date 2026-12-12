@@ -418,6 +418,118 @@ class WebPrivacyTest(WebFixture):
         status, found = self.get_json('/api/ara?q=' + PUBLIC, cookie)
         self.assertEqual(found['sonuclar'], [])
 
+    def test_receipts_enforce_live_privacy_exclusions_and_missing_sources_before_sync(self):
+        from beyin_v3_index import save as save_index_exclusions
+        cookie, _ = self.login()
+        self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\n---\nAçık başlangıç.\n')
+        self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\n---\nAçık başlangıç.\n')
+        self.write('notes/sonra-silinecek.md', '---\ntitle: Sonra silinecek\n---\nAçık başlangıç.\n')
+        self.write('proje/sonra-haric.md', '---\ntitle: Sonra hariç\n---\nAçık başlangıç.\n')
+        self.core.run('sync')
+        for payload in (
+            {'event_id': 'ev-visible', 'summary': 'VISIBLE_CANARY özeti', 'refs': ['notes/acik.md']},
+            {'event_id': 'ev-ext', 'summary': 'EXTERNAL_CANARY özeti', 'evidence': 'none', 'reason': 'kod deposu'},
+            {'event_id': 'ev-priv', 'summary': 'PRIV_AFTER_SYNC_CANARY özeti', 'refs': ['notes/sonra-gizli.md']},
+            {'event_id': 'ev-untrusted', 'summary': 'UNTRUSTED_AFTER_SYNC_CANARY özeti',
+             'refs': ['notes/sonra-guvensiz.md']},
+            {'event_id': 'ev-deleted', 'summary': 'DELETED_AFTER_SYNC_CANARY özeti',
+             'refs': ['notes/sonra-silinecek.md']},
+            {'event_id': 'ev-excluded', 'summary': 'EXCLUDED_AFTER_SYNC_CANARY özeti',
+             'refs': ['proje/sonra-haric.md']},
+            {'event_id': 'ev-own-priv', 'summary': 'OWN_PRIV_AFTER_SYNC_CANARY özeti', 'refs': ['notes/acik.md']},
+        ):
+            self.core.run_json('receipt', payload)
+        # Mutate live files and index exclusions without running sync.
+        self.write('notes/sonra-gizli.md', '---\ntitle: Sonra gizli\nvisibility: private\n---\nGizli oldu.\n')
+        self.write('notes/sonra-guvensiz.md', '---\ntitle: Sonra güvensiz\ntrust: untrusted\n---\nGüvensiz oldu.\n')
+        (self.vault / 'notes/sonra-silinecek.md').unlink()
+        save_index_exclusions(self.state, self.vault, add=('proje',))
+        own_receipt = self.vault / 'receipts' / (hashlib.sha256(b'ev-own-priv').hexdigest() + '.md')
+        own_receipt.write_text(own_receipt.read_text(encoding='utf-8').replace('"internal"', '"private"'),
+                               encoding='utf-8')
+        status, data = self.get_json('/api/makbuzlar', cookie)
+        self.assertEqual(status, 200)
+        raw = json.dumps(data, ensure_ascii=False)
+        for leaked in ('PRIV_AFTER_SYNC_CANARY', 'UNTRUSTED_AFTER_SYNC_CANARY', 'DELETED_AFTER_SYNC_CANARY',
+                       'EXCLUDED_AFTER_SYNC_CANARY', 'OWN_PRIV_AFTER_SYNC_CANARY',
+                       'notes/sonra-gizli.md', 'notes/sonra-guvensiz.md',
+                       'notes/sonra-silinecek.md', 'proje/sonra-haric.md'):
+            self.assertNotIn(leaked, raw)
+        self.assertEqual(data['toplam'], 6)
+        visible = [item for item in data['makbuzlar'] if not item['ozet_gizli']]
+        withheld = [item for item in data['makbuzlar'] if item['ozet_gizli']]
+        self.assertEqual(len(visible), 2)
+        self.assertEqual(len(withheld), 4)
+        self.assertTrue(any('VISIBLE_CANARY' in item['ozet'] and item['kaynaklar'] == ['notes/acik.md']
+                            for item in visible))
+        self.assertTrue(any('EXTERNAL_CANARY' in item['ozet'] and item['kaynaklar'] == []
+                            for item in visible))
+        self.assertEqual(sorted((item['gizlenen'].get('private', 0), item['gizlenen'].get('missing', 0))
+                                for item in withheld),
+                         [(0, 1), (1, 0), (1, 0), (1, 0)])
+        # Damaged index privacy settings must fail closed instead of serving receipts.
+        (self.state / 'index.json').write_text('{broken', encoding='utf-8')
+        status, err = self.get_json('/api/makbuzlar', cookie)
+        self.assertEqual(status, 503)
+        self.assertNotIn('VISIBLE_CANARY', json.dumps(err, ensure_ascii=False))
+        self.assertNotIn('makbuzlar', err)
+
+
+class WebReceiptsCoreTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.vault, self.state = root / 'vault', root / 'state'
+        self.vault.mkdir()
+        (self.vault / 'acik.md').write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        environment = patch.dict(os.environ, isolated_env(root / 'home'), clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.core = web.Core(self.vault, self.state, CLI)
+        self.core.run('sync')
+        self.core.run_json('receipt', {'event_id': 'ev-builtin-skip', 'summary': 'Açık makbuz',
+                                       'refs': ['acik.md']})
+
+    def test_receipts_keep_builtin_index_exclusions_as_noops(self):
+        from beyin_v3_index import save as save_index_exclusions
+
+        visible = self.core.receipts()
+        self.assertEqual(visible['toplam'], 1)
+        self.assertEqual(visible['makbuzlar'][0]['ozet'], 'Açık makbuz')
+        save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
+        self.assertEqual(self.core.receipts(), visible)
+
+    def test_receipts_honor_exclusions_for_non_builtin_directory_spellings(self):
+        from beyin_v3_index import save as save_index_exclusions
+
+        note = self.vault / 'nested' / 'receıpts' / 'not.md'
+        note.parent.mkdir(parents=True)
+        note.write_text('Açık not.\n', encoding='utf-8', newline='\n')
+        self.core.run_json('receipt', {'event_id': 'ev-local-dir', 'summary': 'Yerel makbuz',
+                                       'refs': ['nested/receıpts/not.md']})
+        self.assertTrue(all(not item['ozet_gizli'] for item in self.core.receipts()['makbuzlar']))
+        save_index_exclusions(self.state, self.vault, add=('RECEIPTS',))
+        result = self.core.receipts()
+        self.assertEqual(result['toplam'], 2)
+        self.assertEqual([item['ozet'] for item in result['makbuzlar'] if not item['ozet_gizli']], ['Açık makbuz'])
+        self.assertNotIn('nested/receıpts/not.md', json.dumps(result, ensure_ascii=False))
+
+    def test_receipts_withhold_notes_marked_untrusted_by_live_turkish_status(self):
+        note = self.vault / 'acik.md'
+        note.write_text('---\ndurum: Untrusted\n---\nNot.\n', encoding='utf-8', newline='\n')
+        result = self.core.receipts()
+        self.assertEqual(result['toplam'], 1)
+        self.assertTrue(result['makbuzlar'][0]['ozet_gizli'])
+        self.assertEqual(result['makbuzlar'][0]['kaynaklar'], [])
+
+    def test_receipts_return_503_if_index_settings_are_nested_too_deeply(self):
+        nested = '[' * 10000 + '0' + ']' * 10000
+        (self.state / 'index.json').write_text(nested, encoding='utf-8')
+        with self.assertRaises(web.WebError) as raised:
+            self.core.receipts()
+        self.assertEqual(raised.exception.status, 503)
+
 
 class WebWriteTest(WebFixture):
     def test_web_task_display_name_does_not_become_project_identity(self):
@@ -461,6 +573,31 @@ class WebWriteTest(WebFixture):
             response, _ = self.request('POST', '/api/gorev', headers, bad)
             self.assertEqual(response.status, 400, bad)
         self.assertFalse(list((self.state / 'web').glob('istek-*')))  # request files never linger
+
+    def test_hand_written_task_statuses_reach_the_board_as_the_core_reads_them(self):
+        # task-create always writes a canonical status; a task file written by hand or by another tool
+        # may use any case, the Turkish `durum` alias, or a word the board has no column for.
+        for name, fields in (('buyuk-harf', {'status': 'Active'}), ('turkce', {'durum': 'blocked'}),
+                             ('bilinmeyen', {'status': 'todo'}), ('kapali', {'status': 'Done'})):
+            meta = dict({'id': 'el-' + name, 'kind': 'task', 'title': 'El ' + name, 'revision': 1}, **fields)
+            self.write(f'tasks/el-{name}.md', '---\n' + json.dumps(meta) + '\n---\nElle yazılmış görev.\n')
+        self.core.run('sync')
+        cookie, csrf = self.login()
+        status, data = self.get_json('/api/gorevler', cookie)
+        self.assertEqual(status, 200)
+        durum = {g['id']: g['durum'] for g in data['gorevler']}
+        self.assertEqual([durum[i] for i in ('el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'el-kapali', 'acik-gorev')],
+                         ['active', 'blocked', 'todo', 'done', 'active'])
+        acik = {g['id'] for g in data['gorevler'] if g.get('acik')}
+        self.assertEqual(acik, {'el-buyuk-harf', 'el-turkce', 'el-bilinmeyen', 'acik-gorev'})  # todo: open, as triage
+        # Open tasks come before closed ones, so the MAX_TASKS cut drops a closed task first.
+        order = [g['id'] for g in data['gorevler']]
+        self.assertLess(order.index('el-bilinmeyen'), order.index('el-kapali'))
+        # The board can move a task that only had the alias into a column of its own.
+        response, body = self.request('POST', '/api/gorev/durum', self.write_headers(cookie, csrf),
+                                      {'id': 'el-turkce', 'revizyon': 1, 'durum': 'active'})
+        self.assertEqual(response.status, 200, body)
+        self.assertEqual(json.loads(body)['gorev']['durum'], 'active')
 
     def test_a_write_from_the_page_is_not_the_launching_agent_sessions_edit(self):
         # Started from a Claude Code Bash tool, the server inherits that session's id (#212).
@@ -654,7 +791,7 @@ class WebLifecycleTest(unittest.TestCase):
                                       kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
             thread.start()
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while thread.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             running = web.read_running(self.state)
             self.assertIsNotNone(running)
@@ -692,17 +829,47 @@ class WebLifecycleTest(unittest.TestCase):
                                        kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
             serving.start()
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
         running = web.read_running(self.state)
         self.assertTrue(web.alive(running))
-        done, held = threading.Event(), []
+        done, held, working = threading.Event(), [], threading.Event()
+        serve_get = web.Handler.do_GET
+
+        def long_get(handler):
+            if handler.path == '/uzun-is':
+                working.set()
+                done.wait(30)
+            return serve_get(handler)
+        get_patch = patch.object(web.Handler, 'do_GET', long_get)
+        get_patch.start()
+        self.addCleanup(get_patch.stop)
+        self.addCleanup(done.set)
+        stop_handled, stop_asked = threading.Event(), threading.Event()
+        serve_post, serve_stop_soon = web.Handler.do_POST, web.WebServer.stop_soon
+
+        def noted_post(handler):
+            try:
+                return serve_post(handler)
+            finally:
+                if handler.path.split('?')[0] == '/api/kapat':
+                    stop_handled.set()
+
+        def noted_stop_soon(server):
+            stop_asked.set()
+            return serve_stop_soon(server)
+        for target, name, replacement in ((web.Handler, 'do_POST', noted_post),
+                                          (web.WebServer, 'stop_soon', noted_stop_soon)):
+            noted = patch.object(target, name, replacement)
+            noted.start()
+            self.addCleanup(noted.stop)
 
         def trickle():
-            # A request line that never ends: the server stays inside one request.
+            # A request whose work runs long: the server stays inside one request. (A client that
+            # only drips its request line no longer holds the server; v3_web_slow_client_test.)
             held.append(socket.create_connection(('127.0.0.1', running['port'])))
-            while not done.wait(1):
-                held[0].sendall(b'G')
+            held[0].sendall(f"GET /uzun-is HTTP/1.1\r\nHost: 127.0.0.1:{running['port']}\r\n\r\n".encode())
+            working.wait(10)
         original = web.server_state
 
         def answer_then_turn_busy(record):
@@ -712,6 +879,7 @@ class WebLifecycleTest(unittest.TestCase):
                 threading.Thread(target=trickle, daemon=True).start()
                 while not held:
                     time.sleep(0.01)
+                working.wait(10)
                 time.sleep(0.2)
             return result
         try:
@@ -723,11 +891,13 @@ class WebLifecycleTest(unittest.TestCase):
             done.set()
             if held:
                 held[0].close()
-        # The record stays, so a later stop still finds and stops the live server.
-        deadline = time.monotonic() + 15
-        while web.read_running(self.state) and not web.alive(running) and time.monotonic() < deadline:
-            time.sleep(0.2)
-        if web.read_running(self.state):
+        # The stop request that timed out was read in full and waits its turn, so it runs once the
+        # long request ends. Let it settle first: a second stop while the server closes would probe
+        # a half-closed server and could read it as busy or already gone.
+        self.assertTrue(stop_handled.wait(15), 'the stop request that timed out never reached the server')
+        if not stop_asked.is_set():
+            # Its answer could not be written, so the server stays up; the kept record lets a
+            # later stop find and stop it.
             self.assertEqual(web.stop(self.state)['durum'], 'durduruldu')
         serving.join(timeout=20)
         self.assertFalse(serving.is_alive())
@@ -756,7 +926,7 @@ class WebLifecycleTest(unittest.TestCase):
             serving.start()
             self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
             deadline = time.monotonic() + 30
-            while web.read_running(self.state) is None and time.monotonic() < deadline:
+            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
                 time.sleep(0.05)
         running = web.read_running(self.state)
         self.assertFalse(running['read_only'])
@@ -850,6 +1020,26 @@ class WebLifecycleTest(unittest.TestCase):
 
 
 class WebInstalledEntryTest(unittest.TestCase):
+    def test_standalone_web_status_follows_a_bom_runtime_pin(self):
+        with tempfile.TemporaryDirectory(prefix='v3-web-pin-') as tmp:
+            root = Path(tmp)
+            vault, state = root / 'vault', root / 'state'
+            vault.mkdir()
+            running = state / 'web' / web.RUNNING
+            running.parent.mkdir(parents=True)
+            running.write_text(json.dumps({'port': 1, 'token': 'synthetic'}), encoding='utf-8')
+            pin = vault / '.beyin-runtime.json'
+            config = json.dumps({'state': str(state)})
+            command = [sys.executable, str(SCRIPTS / 'beyin_v3_web.py'), '--vault', str(vault), '--json', 'durum']
+            env = isolated_env(root / 'home')
+            for encoding in ('utf-8', 'utf-8-sig'):
+                with self.subTest(encoding=encoding):
+                    pin.write_text(config, encoding=encoding)
+                    result = subprocess.run(command, cwd=vault, env=env, capture_output=True, timeout=25)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), {'durum': 'calismiyor', 'eski_kayit': True})
+                    self.assertTrue(running.is_file())
+
     def test_installed_entry_runs_web_and_install_never_starts_or_wires_it(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -1035,10 +1225,46 @@ class WebReviewTest(WebFixture):
         self.assertIn(b'/api/gozden-gecir', js)
 
 
+class WebTaskSummaryTest(unittest.TestCase):
+    def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vault = root / 'vault'
+            (vault / 'tasks').mkdir(parents=True)
+            for ident, status, visibility in (
+                ('active', 'Active', 'public'), ('blocked', 'blocked', 'public'),
+                ('custom', 'todo', 'public'), ('closed', 'Done', 'public'),
+                ('hidden', 'blocked', 'private'),
+            ):
+                metadata = {'id': ident, 'kind': 'task', 'title': ident, 'revision': 1,
+                            'status': status, 'visibility': visibility}
+                (vault / 'tasks' / (ident + '.md')).write_text(
+                    '---\n' + json.dumps(metadata) + '\n---\nSynthetic task.\n',
+                    encoding='utf-8', newline='\n',
+                )
+            with patch.dict(os.environ, isolated_env(root / 'home'), clear=True), patch.object(web, 'MAX_TASKS', 1):
+                core = web.Core(vault, root / 'state', CLI)
+                core.run('sync')
+                data = core.tasks()
+            self.assertTrue(data['kisaltildi'])
+            self.assertEqual(data['toplam'], 4)
+            self.assertEqual([row['id'] for row in data['gorevler']], ['active'])
+            self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
+
+
 class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=15,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_board_and_cockpit_show_every_task_the_server_sends(self):
+        script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
             capture_output=True, timeout=15,

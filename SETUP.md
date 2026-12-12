@@ -1,5 +1,8 @@
 # SETUP.md v2.3: Activate this second brain (Claude Code or Codex runbook)
 
+> **V2 legacy runbook.** For the current V3 install use [SETUP-V3.md](SETUP-V3.md) or the agent
+> paste flow in [README.md](README.md). This file stays for V2-era upgrades only.
+
 > You are Claude Code or Codex, run from inside a freshly cloned `avenoxbeyin` repo. The user wants their
 > own AI second brain, or wants to upgrade the one they already have. The scaffold lives in
 > `./template/`. Your job: decide the mode, interview the user, install or upgrade, verify.
@@ -294,8 +297,12 @@ if [ "$(uname -s)" = "Darwin" ]; then
   osacompile -o "$HOME/Desktop/{{OS_NAME}}.app" \
     -e 'do shell script "open \"obsidian://open?vault={{OS_NAME}}\""'
 
-  # 2) render 🧠 to PNG (Swift + AppKit, present on every Mac with Command Line Tools)
-  cat > /tmp/render_brain.swift <<'SWIFT'
+  # 2) render 🧠 to PNG and 3) set it as the app icon (Swift + AppKit, present on every Mac with
+  #    Command Line Tools). Everything goes into a fresh private folder from mktemp -d, never a
+  #    fixed name in a shared temp folder. Any failed step skips the icon; the launcher still works.
+  if command -v swift >/dev/null 2>&1 && ICON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/beyin-icon.XXXXXX"); then
+    (
+      cat > "$ICON_DIR/render_brain.swift" <<'SWIFT' || exit 1
 import AppKit
 let out = CommandLine.arguments[1]; let size = 1024.0
 let img = NSImage(size: NSSize(width: size, height: size)); img.lockFocus()
@@ -307,16 +314,19 @@ img.unlockFocus()
 if let t = img.tiffRepresentation, let r = NSBitmapImageRep(data: t),
    let p = r.representation(using: .png, properties: [:]) { try? p.write(to: URL(fileURLWithPath: out)) }
 SWIFT
-  command -v swift >/dev/null 2>&1 && swift /tmp/render_brain.swift /tmp/brain.png || echo "swift yok, ikon atlandı"
-
-  # 3) set as app icon (writes the custom Icon resource, overrides the default applet icon)
-  cat > /tmp/set_icon.swift <<'SWIFT'
+      # set_icon writes the custom Icon resource, overriding the default applet icon
+      cat > "$ICON_DIR/set_icon.swift" <<'SWIFT' || exit 1
 import AppKit
 let img = NSImage(contentsOfFile: CommandLine.arguments[1])!
 print(NSWorkspace.shared.setIcon(img, forFile: CommandLine.arguments[2], options: []) ? "icon ✓" : "icon FAILED")
 SWIFT
-  if command -v swift >/dev/null 2>&1 && [ -f /tmp/brain.png ]; then
-    swift /tmp/set_icon.swift /tmp/brain.png "$HOME/Desktop/{{OS_NAME}}.app"
+      swift "$ICON_DIR/render_brain.swift" "$ICON_DIR/brain.png" || exit 1
+      [ -s "$ICON_DIR/brain.png" ] || exit 1
+      swift "$ICON_DIR/set_icon.swift" "$ICON_DIR/brain.png" "$HOME/Desktop/{{OS_NAME}}.app"
+    ) || echo "ikon atlandı, varsayılan ikon kaldı"
+    rm -rf -- "$ICON_DIR"
+  else
+    echo "swift yok ya da geçici klasör açılamadı, ikon atlandı"
   fi
 
   # 4) refresh Finder
@@ -570,9 +580,12 @@ and only then write `.beyin-version` atomically as the final filesystem write. I
 it prints the failing rows, writes nothing, and the vault stays honestly on v1.
 
 Then offer this in one Turkish line, do not push it: **"Eski ChatGPT, Claude veya Gemini geçmişini
-de bu beyne aktarmak ister misin? `geçmiş import` yeter."** The `gecmis-import` skill does
-everything locally; nothing is uploaded anywhere. Large exports take several evenings to compile,
-and that is fine.
+de bu beyne aktarmak ister misin? `geçmiş import` yeter."** The `gecmis-import` skill reads the
+export locally and writes the chosen conversations into `daily/`; the export file itself is never
+uploaded. The evening compiler then sends that text to the model of whichever client runs it:
+Claude through `claude -p`, or the model selected in Antigravity through `agy -p`. The skill's
+consent gate says this to the user and asks for confirmation; do not promise more. Large exports
+take several evenings to compile, and that is fine.
 
 ## What the script guarantees, so you do not have to promise it yourself
 

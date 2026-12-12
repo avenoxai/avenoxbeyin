@@ -115,6 +115,36 @@ kimliği, bilgi adı, önceki ortak değer ve düzenleme seçimini saklar. Kulla
 bunları düzenlemez. Seçim yapılmamış sayfa otomatik bağlanmaz. Yorumlar Markdown
 okuma görünümünde gizlidir; kaynak modunda görünür. Henüz bir görsel kurucu yoktur.
 
+Bir bilginin esas kayda geri yazılıp yazılamayacağına bu yorumlar karar vermez.
+`homepage-create` her sayfanın seçimini (kaynak, kayıt kimliği, bilgi adı,
+düzenleme seçimi) kasanın dışındaki çalışma durumunda `homepage-selections.json`
+dosyasına kaydeder; geri yazım yalnız orada kayıtlı hücre için yapılır. Elle
+yazılmış, başka bir araçtan veya ajandan gelmiş bir sayfa ya da seçilmiş sayfaya
+sonradan eklenen hücre salt okunur görünüm olarak kalır. Böyle bir hücrede
+değiştirilen değer esas kayda yazılmaz, hücre de geri alınmaz; `sync` sayfayı
+`workspace_homepages.warnings` içinde adıyla bildirir. Sayfadaki düzenleme
+seçimi kayıtlı seçimi genişletemez: salt okunur seçilen bilgi yorum değiştirilse
+de salt okunur kalır.
+
+Bu kaydı tutan sürüme güncellenen bir kurulum, çalışma durumunu ilk kez
+eşitlediğinde bu cihazın indeksinde zaten bulunan ana sayfaları bir kez
+benimser: onların seçimi indeksteki haliyle kaydedilir, sayfalar uyarısız
+çalışmaya devam eder ve bekleyen düzenleme işlenir. Bu bir kez olur; kayıt
+dosyası oluştuktan sonra tekrarlanmaz. Yalnız indeksteki başka bir notun kayıt
+kimliğine bağlı hücreler benimsenir; okunamayan ya da kaydedilemeyen bir hücre
+atlanır ve eşitlemeyi durdurmaz. Güncellemeden önce kasada bulunan bir
+sayfa, eski sürümde olduğu gibi benimsenir. İlk eşitlemeden sonra ortaya çıkan
+sayfa, örneğin aynı kasayı kullanan başka bir cihazda oluşturulmuş bir sayfa,
+düzenlemeye açılmak için aynı `homepage-create` isteğinin bu cihazda bir kez
+daha çalıştırılmasını ister. Sayfa yeniden yazılmaz, yalnız seçim kaydedilir.
+Sayfada esas kayda yazılmamış bir değer görünüyorsa istek reddedilir: değeri
+esas kayıttaki haline getirip isteği tekrarlayın, düzenlemeyi sonra yeniden
+yapın. Böylece sizin görmediğiniz bir değer sizin seçiminiz sayılmaz.
+Seçim sayfanın yoluna bağlıdır. Sayfa silinir ya da taşınırsa sonraki `sync`
+seçimi unutur; o yolda sonradan oluşan bir not yetkiyi devralmaz, taşınan sayfa da
+salt okunur kalır. Taşınan sayfada düzenlemeyi yeniden açmak için sayfayı eski
+yerine geri taşıyıp aynı `homepage-create` isteğini bir kez daha çalıştırın.
+
 `note-edit` ile esas kayıt veya ana sayfa yazıldıktan sonra ve olağan `sync`
 sırasında güncel dosyalar yeniden okunur. Kişisel metin güncelleme aralığına
 alınmaz. Esas kayıt yazımı mevcut kilit, SHA-256 kontrolü, yedek ve indeks geri
@@ -152,7 +182,9 @@ kayıt, değişmiş kimlik ve indeks dışı hedef yazılmaz. `trust:untrusted`,
 oluşturma, tekrar ve eşitlemede reddedilir. Salt okunur hücrenin elle
 değiştirilmesi kaynak yazımı doğurmaz. Normal not yazımı, esas kayda geri yazarken
 frontmatter'ı mevcut JSON biçimine çevirebilir; gövde ve diğer bilgilerin
-içeriği korunur. Eşitleme olmayan salt dosya açma olayı tetikleyici değildir.
+içeriği korunur. Mevcut bir nota seçim eklenirken ve ana sayfadan esas kayda geri
+yazılırken CRLF satır sonlu notların frontmatter'ı CRLF olarak yazılır.
+Eşitleme olmayan salt dosya açma olayı tetikleyici değildir.
 Obsidian'da değiştirme sonrası olağan eşitleme gerekir. Gerçek editörün eşzamanlı
 yazımı mevcut `note-edit` SHA kontrolünün sınırlarına tabidir; çok dosyalı atomik
 bir işlem iddiası yoktur.

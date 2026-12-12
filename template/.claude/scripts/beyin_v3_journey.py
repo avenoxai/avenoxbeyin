@@ -56,9 +56,10 @@ _CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan|Kapal[ıi])
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 _POINTER_LINE = re.compile(r'^(?:Ar[şs]iv(?:lenen metin)?|Archive(?:d text)?):', re.IGNORECASE)
 _ISO_DAY_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
+# The offset may be basic (+0300), as `date +%FT%T%z` and Templater's ZZ write it.
 _ISO_STAMP_RE = re.compile(
     r'\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?'
-    r'(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?'
+    r'(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?'
 )
 _SLASH_YMD_RE = re.compile(r'(\d{4})/(\d{2})/(\d{2})')
 _DAY_FIRST_RE = re.compile(r'(\d{2})([-/.])(\d{2})\2(\d{4})')
@@ -313,7 +314,7 @@ def _closed_thread_date(lines: list[str], *, in_closed_section: bool) -> tuple[b
     return closed, explicit or status_date or heading_date
 
 
-def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[list[str], int, Path | None]:
+def _collect_closed_threads(vault: Path, state: Path | None, allowed, opening_counts=None) -> tuple[list[str], int, Path | None]:
     """Return (list of YYYY-MM for dated closed threads, undated count, threads_source)."""
     source, reason = _threads_source(vault, state)
     if reason or source is None:
@@ -331,10 +332,26 @@ def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[l
     closed_buf = []
     active_h3 = None
 
+    def count_opening(entry):
+        if opening_counts is None:
+            return
+        days = set()
+        for line in entry:
+            head, _, value = _strip_thread_field_line(line).partition(':')
+            if fold(head).replace('_', ' ') in ('opened', 'opened at', 'opened on', 'opened date',
+                                                'acilis', 'acilis tarihi', 'acilma tarihi'):
+                day = _closing_date(value)
+                if day:
+                    days.add(day)
+        if len(days) == 1:
+            month = days.pop().isoformat()[:7]
+            opening_counts[month] = opening_counts.get(month, 0) + 1
+
     def flush_active_h3():
         nonlocal undated
         if active_h3 is None:
             return
+        count_opening(active_h3)
         is_closed, closed_day = _closed_thread_date(active_h3, in_closed_section=False)
         if not is_closed:
             return
@@ -348,6 +365,7 @@ def _collect_closed_threads(vault: Path, state: Path | None, allowed) -> tuple[l
         if not closed_buf:
             return
         for entry in _split_closed_section_entries(closed_buf):
+            count_opening(entry.splitlines())
             _, closed_day = _closed_thread_date(entry.splitlines(), in_closed_section=True)
             if closed_day is not None:
                 months.append(f'{closed_day.year:04d}-{closed_day.month:02d}')
@@ -430,6 +448,8 @@ def collect_journey(
     *,
     months: int | None = None,
     today: date | None = None,
+    details: bool = False,
+    publication: bool = False,
 ) -> dict:
     """Count verifiable dated records by calendar month (read-only, no model calls)."""
     if months is not None and not 1 <= months <= 120:
@@ -454,7 +474,9 @@ def collect_journey(
         bucket[key] += 1
 
     # 1. Closed threads and journal entries from visible companion sources
-    thread_months, undated_threads, threads_source = _collect_closed_threads(vault, state, allowed)
+    opening_counts = {} if (details or publication) else None
+    first_clients = {}
+    thread_months, undated_threads, threads_source = _collect_closed_threads(vault, state, allowed, opening_counts)
     for ym in thread_months:
         bump(ym, 'closed_threads')
     undated['closed_threads'] = undated_threads
@@ -589,6 +611,11 @@ def collect_journey(
                 undated['receipts'] += 1
                 continue
             bump(f'{day.year:04d}-{day.month:02d}', 'receipts')
+            if details:
+                client = event.get('client') or event.get('harness')
+                observed = (day.isoformat(), source)
+                if isinstance(client, str) and client and (client not in first_clients or observed < first_clients[client]):
+                    first_clients[client] = observed
 
     # Filter window if --months N was requested
     from_month = None
@@ -627,7 +654,7 @@ def collect_journey(
     )
     undated_total = sum(undated.values())
 
-    return {
+    result = {
         'status': 'ok',
         'read_only': True,
         'timezone': 'local',
@@ -651,6 +678,118 @@ def collect_journey(
             'rule history and progress commentary are omitted.'
         ),
     }
+
+    if opening_counts is not None:
+        result['opened_threads'] = {month: count for month, count in sorted(opening_counts.items())
+                                    if months is None or from_month <= month <= through_month}
+    if details:
+        result['details'] = live_details(vault, state, store, result['window'], first_clients)
+    return result
+
+
+def live_details(vault, state, store, window, first_clients):
+    from beyin_v3 import _list_title
+    from beyin_v3_notes import repeated_rules
+
+    allowed = source_filter(vault, state)
+    records, _ = store._eligible()
+    superseded = store._superseded_ids()
+    concepts = []
+    earliest = {('receipt_client', plain_text(name)): seen for name, seen in first_clients.items()}
+
+    def in_window(day):
+        return window['months'] is None or window['from'] <= day[:7] <= window['through']
+
+    for record in records:
+        source = record['source']
+        if (record['id'] in superseded or record.get('generated') or not allowed(source)
+                or source.startswith(('receipts/', 'knowledge/v3/')) or source in _NON_CONTENT_NOTES):
+            continue
+        day = next((stamp.isoformat() for field in ('created', 'created_at', 'date', 'tarih')
+                    if (stamp := _verifiable_date(record.get(field))) is not None), None)
+        if not day:
+            continue
+        if is_distilled_note(source) and in_window(day):
+            concepts.append({'date': day, 'title': plain_text(_list_title(record)), 'source': source})
+        tags = record.get('tags', [])
+        names = [('project', record.get('project'))]
+        if isinstance(tags, list):
+            names.extend(('tag', tag) for tag in tags)
+        for kind, name in names:
+            if isinstance(name, str) and name.strip():
+                key = (kind, plain_text(name))
+                if key not in earliest or (day, source) < earliest[key]:
+                    earliest[key] = (day, source)
+    return {
+        'concepts': sorted(concepts, key=lambda item: (item['date'], item['source'])),
+        'first_observed': sorted(({'kind': kind, 'name': name, 'date': day, 'source': source}
+                                  for (kind, name), (day, source) in earliest.items() if in_window(day)),
+                                 key=lambda item: (item['date'], item['kind'], item['name'])),
+        'last_observed_rule_repeats': repeated_rules(store, vault, state, with_evidence=True),
+        'basis': 'Earliest explicitly dated record among currently visible, source-verified records.',
+        'rule_history': 'unavailable: retained snapshots do not establish dated monthly changes',
+        'nonrecurrence': 'unavailable: local repeated-rule counts do not establish coverage of all later edits',
+    }
+
+
+def _owned_page(kind, body):
+    data = body.encode('utf-8')
+    marker = hashlib.sha256(data).hexdigest()
+    header = f'---\nvisibility: private\ngenerated: true\n---\n<!-- beyin-journey:{kind}:v1 {marker} -->\n'
+    return header.encode('utf-8') + data
+
+
+def _page_target(path, kind, body):
+    from beyin_v3_notes import _unlinked
+    _unlinked(path)
+    desired = _owned_page(kind, body)
+    if not path.exists():
+        return None, desired, 'created'
+    if not path.is_file() or path.stat().st_size > 4_000_000:
+        return None, desired, 'user_owned'
+    original = path.read_bytes()
+    _, marker, content = original.partition(b' -->\n')
+    if not marker:
+        return original, desired, 'user_owned'
+    try:
+        owned = _owned_page(kind, content.decode('utf-8'))
+    except UnicodeError:
+        return original, desired, 'user_owned'
+    if owned != original:
+        return original, desired, 'user_owned'
+    return original, desired, 'unchanged' if original == desired else 'updated'
+
+
+def write_journey(vault, state, result):
+    """Publish only aggregate counts. The private MOC carries a fixed navigation link."""
+    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_note_metadata import staged_note
+    from beyin_v3_notes import _unlinked, vault_locked
+    keys, report = exclusions(state, vault)
+    if (report and report.get('error')) or any(dir_key(part) in keys for part in ('knowledge', 'v3')):
+        raise ValueError('Journey destination is excluded or its index settings are invalid')
+    folder = vault / 'knowledge' / 'v3'
+    # A fixed private MOC never advertises a private page in a shared MOC.
+    pages = [('journey.md', 'page', format_human({k: result[k] for k in ('months', 'totals', 'omitted', 'opened_threads')}) + '\n'),
+             ('MOC.md', 'moc', '# Yolculuk\n\n- [[knowledge/v3/journey|Aylık kayıt sayıları]]\n')]
+    with vault_locked(vault):
+        for parent in (folder.parent, folder):
+            _unlinked(parent)
+            parent.mkdir(exist_ok=True)
+        targets = [(name, *_page_target(folder / name, kind, body)) for name, kind, body in pages]
+        if any(status == 'user_owned' for _, _, _, status in targets):
+            return {'status': 'skipped_user_edit'}
+        for name, original, desired, status in targets:
+            if status == 'unchanged':
+                continue
+            path = folder / name
+            with staged_note(path, desired, expected_exists=original is not None) as publish:
+                for parent in (folder.parent, folder, path):
+                    _unlinked(parent)
+                if original is not None and path.read_bytes() != original:
+                    raise ValueError('Journey page changed during publication')
+                publish()
+        return {'status': 'ok', 'files': {f'knowledge/v3/{name}': status for name, _, _, status in targets}}
 
 
 def format_human(result: dict) -> str:
@@ -700,4 +839,19 @@ def format_human(result: dict) -> str:
         lines.append(f'Dosyası artık bulunmayan {missing_receipts} eski iş kaydı sayıma dahil edilmedi.')
     if result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
         lines.append('Uyarı: bazı kaynaklar okunamadı; sayılar eksik olabilir.')
+    for month, count in result.get('opened_threads', {}).items():
+        lines.append(f'{month} · Açılış tarihi yazılı konular: {count}')
+    details = result.get('details', {})
+    for entry in details.get('last_observed_rule_repeats', []):
+        try:
+            observed = datetime.fromtimestamp(entry['last_at'], _local_zone()).date().isoformat()
+        except (TypeError, ValueError, OSError, OverflowError):
+            continue
+        lines.append(f"{observed} · Son kayıtlı tekrar ({entry['count']}): {plain_text(entry['line'])}")
+    for entry in details.get('concepts', []):
+        lines.append(f"{entry['date']} · {entry['title']} ({plain_text(entry['source'])})")
+    for entry in details.get('first_observed', []):
+        lines.append(f"İlk gözlem ({entry['kind']}): {entry['name']} · {entry['date']} ({plain_text(entry['source'])})")
+    if result.get('publication'):
+        lines.append('Yolculuk sayfası: ' + result['publication']['status'])
     return '\n'.join(lines)

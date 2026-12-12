@@ -1,6 +1,7 @@
 """Vault-local read-only retrieval self-test command (#675)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import stat
@@ -51,7 +52,7 @@ def add_question(vault, questions_path, query, source, sentence=None):
     with vault_locked(vault):
         data = {"questions": [], "controls": []}
         if resolved.is_file():
-            data = json.loads(resolved.read_text(encoding="utf-8"))
+            data = json.loads(resolved.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict) or not isinstance(data.get("questions"), list):
                 raise ValueError("invalid questions file")
 
@@ -81,7 +82,7 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
         }
 
     try:
-        data = json.loads(resolved_q.read_text(encoding="utf-8"))
+        data = json.loads(resolved_q.read_text(encoding="utf-8-sig"))
     except Exception as exc:
         return {"status": "error", "message": f"failed to parse questions JSON: {exc}"}
 
@@ -187,7 +188,7 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     previous_data = None
     if last_file.is_file() and not last_file.is_symlink():
         try:
-            previous_data = json.loads(last_file.read_text(encoding="utf-8"))
+            previous_data = json.loads(last_file.read_text(encoding="utf-8-sig"))
         except Exception:
             pass
 
@@ -199,7 +200,7 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     regressed = [m for m in missed if m["query"] in previous_passed_queries]
 
     current_state_payload = {
-        "timestamp": runtime._utc_now() if hasattr(runtime, "_utc_now") else "",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "passed_queries": sorted(passed_query_set),
         "passed": passed,
         "total": total

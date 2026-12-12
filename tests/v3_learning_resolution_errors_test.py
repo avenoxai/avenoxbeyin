@@ -177,6 +177,27 @@ class LearningResolutionErrorsTest(unittest.TestCase):
                         learning.resolve_candidates(self.state, 'resolution-test', strict=True)
                 self.assertEqual(self.ledger.read_bytes(), self.original)
 
+    def test_invalid_utf8_ledger_is_best_effort_by_default_and_sanitized_when_strict(self):
+        corrupt = self.original + b'\xff\xfe\n'
+        self.ledger.write_bytes(corrupt)
+        self.assertEqual(learning.resolve_candidates(self.state, 'resolution-test'), 0)
+        with self.assertRaisesRegex(OSError, '^learning candidate resolution failed$'):
+            learning.resolve_candidates(self.state, 'resolution-test', strict=True)
+        receipt = self.engine.receipt('synthetic-utf8-event', 'Saved synthetic note', ['notes/synthetic.md'],
+                                      'claude', session='resolution-test')
+        self.assertEqual(receipt['status'], 'succeeded')
+        self.assertNotIn('candidates_resolved', receipt)
+        for prefix in ([], ['--json']):
+            with self.subTest(prefix=prefix):
+                result = run_python(self.vault / 'beyin.py',
+                                    prefix + ['learn', '--resolve', 'distilled', '--session', 'resolution-test'],
+                                    self.vault, self.env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(result.stdout, b'')
+                self.assertEqual(json.loads(result.stderr),
+                                 {'error': 'OSError', 'message': 'learning candidate resolution failed'})
+        self.assertEqual(self.ledger.read_bytes(), corrupt)
+
 
 if __name__ == '__main__':
     unittest.main()

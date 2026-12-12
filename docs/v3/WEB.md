@@ -31,6 +31,9 @@ reddeder ve kapanır; yeni sürümle `beyin.py web ac` ile yeniden açılır.
 | Receipt'ler | son 14 günün receipt'leri | yok |
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 
+Görevler panosu, standart sütunlara uymayan durumları **Diğer** sütununda gösterir.
+Pano 500 görevle sınırlansa da Kokpit, görünmeye uygun açık görevlerin tamamını sayar.
+
 Üst köşedeki **Eşitle** düğmesi `beyin.py sync` ile aynı işi yapar. Web görünümü vault'a kendi
 başına dosya yazmaz: her yazma, CLI komutunun kendisi aynı süreçte çalıştırılarak yapılır; revizyon
 denetimi, kilitler, sır süzgeci ve projeksiyon doğrulaması CLI'dakiyle aynıdır. Eşzamanlı bir
@@ -45,9 +48,12 @@ gösterilir. Gelen Kutusu bu görünümde notları tek tek değil, klasör bazı
 Okumalar çekirdek dizinin kendi kapısından geçer: `visibility: private` notlar ve görevler,
 `trust: untrusted` kayıtlar, kasa sınıfı klasörler (Kasa, Şifre, Müşteri, Finans...), dizinden
 hariç tutulan klasörler ve kaynağı dizinden sonra değişmiş notlar arama sonuçlarında, görev
-listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez. Gizli bir
-kaynağa bağlı receipt özeti gösterilmez. Herhangi bir vault yolu doğrudan istenemez; önizleme
-yalnız dizindeki bir kaydın kimliğiyle açılır.
+listesinde ve önizlemede görünmez; kimliği bilinse bile açılamaz ya da güncellenemez.
+Receipt listesi eşitlemeyi beklemeden güncel gizlilik ve dizin dışlama ayarlarını uygular,
+gizli, güvenilmeyen, dışlanan veya silinen kaynakların yollarını ve ilgili özetleri gizler.
+Kaynaklar için son eşitlemede kayda geçmiş kısıtlamalar da geçerliliğini korur. Receipt dosyasının
+kendisi gizliyse listeden çıkar, dizin gizlilik ayarları okunamıyorsa liste geçici olarak kullanılamaz.
+Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kaydın kimliğiyle açılır.
 
 ## Güvenlik
 
@@ -60,6 +66,24 @@ yalnız dizindeki bir kaydın kimliğiyle açılır.
   izni uygulamaz. Tarayıcı bu adresle bir kez gelir; sunucu ayrı bir `HttpOnly; SameSite=Strict`
   oturum çerezi verir ve belirteci adres çubuğundan hemen kaldırır. Belirteçli adres tarayıcı
   geçmişinde (ve geçmiş eşitleniyorsa diğer cihazlarda) kalabilir; sunucu kapanınca işe yaramaz.
+- `web ac` tarayıcıya belirteçli adresi komut satırında vermez (Linux'ta başka kullanıcılar
+  süreçlerin komut satırını görebilir). Adres, state klasöründe yalnız senin okuyabildiğin
+  `web/ac-*.html` dosyasına yazılır ve tarayıcı bu dosyayı açar; belirteç kullanılınca ya da
+  sunucu kapanınca dosya silinir. Sunucu bu tek sayfa yüklemesini başka bir kaynaktan gelse de
+  kabul eder, çünkü oturumu yalnız belirteç açar. Linux'ta state klasörü `~/.local/state`
+  altındadır; snap paketli tarayıcılar (Ubuntu'da Firefox ve Chromium) gizli klasörlerdeki
+  dosyaları okuyamaz, WSL içinden açılan bir Windows tarayıcısı da `file:///home/...` adresine
+  ulaşamaz. Tarayıcı "erişim reddedildi" derse ayrı bir terminalde
+  `beyin.py web ac --no-browser --json` çalıştırıp JSON'daki adresi tarayıcıya yapıştır; `web ac`
+  Linux'ta bunu ekrana da yazar. Aynısı `panel.py ac` için geçerlidir.
+- `web durum`, `web durdur` ve `web ac`, kaydı yazan süreç artık yoksa kaydı eski sayar ve o
+  porta hiç istek göndermez. Süreç yaşıyorsa portu tutan dinleyiciden önce belirteci bildiğini
+  kanıtlamasını ister; belirteç ancak bu kanıttan sonra gönderilir. Başka bir program o portu
+  almışsa web görünümü sanılmaz.
+- Bir isteğin tamamı (istek satırı, başlıklar, gövde) 10 saniye içinde gelmelidir; baytlarını
+  yavaş yavaş gönderen bir bağlantı bu sürede kesilir. İstekler ayrı ayrı okunur, bu yüzden yavaş
+  bir bağlantı sayfayı, `web durum` ve `web durdur` komutlarını bekletemez; okunan isteklerin işi
+  yine sırayla, birer birer yapılır. Sunucu kapanırken süren iş önce tamamlanır.
 - Sayfadan gelen her yazma isteği oturum çerezi, aynı kaynaktan `Origin`, `application/json`
   gövdesi ve o oturumun CSRF belirtecini taşımalıdır. Tek istisna `beyin.py web durdur`: belirteci
   `Authorization` başlığında gönderir, `Origin` taşımaz ve yalnız sunucuyu kapatır. CORS başlığı

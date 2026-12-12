@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 from v3_package_helpers import inherited_env, isolate_user_state
+from v3_yakala_pano_test import Entry as _PopupEntry, Label, StringVar
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1899,29 +1900,6 @@ class _PopupRoot(_Widget):
             handler(*args)
 
 
-class _PopupEntry(_Widget):
-    def __init__(self, root, **options):
-        self.text, self.handlers = '', {}
-        root.entry = self
-
-    def bind(self, sequence, handler, add=None):
-        self.handlers[sequence] = handler
-
-    def delete(self, first, last=None):
-        self.text = ''
-
-    def insert(self, index, text):
-        self.text += text
-
-    def get(self):
-        return self.text
-
-    def type(self, text):
-        self.handlers['<KeyPress>'](types.SimpleNamespace(char=text[0], keysym=text[0]))
-        self.insert('end', text)
-        self.handlers['<KeyRelease>'](None)
-
-
 class _PopupCanvas(_Widget):
     def __init__(self, root, **options):
         self.items = {}
@@ -1973,6 +1951,7 @@ class AgentPopupTest(AgentFiles):
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: root
         fake.Canvas, fake.Entry, fake.TclError = _PopupCanvas, _PopupEntry, RuntimeError
+        fake.Label, fake.StringVar = Label, StringVar
         fake.font = types.ModuleType('tkinter.font')
         fake.font.Font = lambda **options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
@@ -2516,7 +2495,7 @@ class AgentBridgeFilesTest(unittest.TestCase):
         for path in (raw, attached, unrelated, other_raw):
             self.note(path, '---\nvisibility: private\n---\nSource file text')
         card = self.vault / own['path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n- [[' + attached + ']]\n', encoding='utf-8')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + attached + ']]\n', encoding='utf-8')
         for path in (raw, attached):
             with self.subTest(path=path):
                 self.assertIn('Source file text', self.call('read_note', path=path)['text'])
@@ -3037,6 +3016,9 @@ class AgentBridgeNetworkTest(unittest.TestCase):
             def connect(self, endpoint):
                 self.endpoint = endpoint
 
+            def do_handshake(self):
+                pass
+
             def close(self):
                 self.closed = True
 
@@ -3055,7 +3037,7 @@ class AgentBridgeNetworkTest(unittest.TestCase):
                 if self.sock:
                     self.sock.close()
 
-        def tls_wrap(channel, server_hostname):
+        def tls_wrap(channel, server_hostname, do_handshake_on_connect=True):
             tls_hosts.append(server_hostname)
             return channel
 

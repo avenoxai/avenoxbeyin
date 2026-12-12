@@ -436,7 +436,7 @@ class RealLayoutTest(unittest.TestCase):
     def test_quiet_template_archive_kasa_and_code_folders_are_never_asked(self):
         questions = hygiene.folder_questions(self.vault, self.state, cooldown_days=14)
         self.assertEqual(len(questions), 1)
-        self.assertTrue(questions[0].startswith('Makaleler/ klasoru 60 gundur bos.'), questions[0])
+        self.assertTrue(questions[0].startswith('"Makaleler/" klasoru 60 gundur bos.'), questions[0])
         cold = [entry['folder'] for entry in hygiene.promotion(self.vault, self.state)['cold']]
         self.assertEqual(cold, ['Makaleler'])
 
@@ -465,6 +465,51 @@ class RealLayoutTest(unittest.TestCase):
             (self.vault / 'Makaleler' / name).write_text(text, encoding='utf-8')
             measured = hygiene.file_over_cap(self.vault, self.vault / 'Makaleler' / name)
             self.assertEqual(None if measured is None else measured[1], expected, name)
+
+    def test_utf8_bom_frontmatter_strips_header_and_respects_archive_markers(self):
+        done = self.vault / 'Makaleler/done-bom.md'
+        done.write_text('---\r\nstatus: done\r\n---\r\n' + 'kelime ' * 600, encoding='utf-8-sig', newline='')
+        archive = self.vault / 'Makaleler/arsiv-bom.md'
+        archive.write_text('---\n{"durum": "Arşiv"}\n---\n' + 'kelime ' * 600, encoding='utf-8-sig', newline='')
+        under = self.vault / 'Makaleler/under-bom.md'
+        under.write_text('---\r\ntitle: Bom Test Note Title\r\nstatus: active\r\n---\r\n' + 'kelime ' * 498,
+                         encoding='utf-8-sig', newline='')
+        over = self.vault / 'Makaleler/over-bom.md'
+        over.write_text('---\ntitle: Bom Over Cap Title\nstatus: active\n---\n' + 'kelime ' * 505,
+                        encoding='utf-8-sig', newline='')
+        self.assertIsNone(hygiene.file_over_cap(self.vault, done))
+        self.assertIsNone(hygiene.file_over_cap(self.vault, archive))
+        self.assertEqual(hygiene.file_over_cap(self.vault, under), (498, False))
+        self.assertEqual(hygiene.file_over_cap(self.vault, over), (505, True))
+        scanned = hygiene.cap_scan(self.vault)
+        self.assertEqual(scanned['checked'], 2)
+        self.assertEqual(scanned['over'], [{'file': 'Makaleler/over-bom.md', 'words': 505}])
+        for path in (done, archive, under):
+            payload = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(path)}}
+            self.assertEqual(hygiene.hook_cap_warning(self.vault, payload, harness='claude'), '', path.name)
+        over_payload = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(over)}}
+        self.assertIn('505 kelime - 5 kelime tavan uzerinde',
+                      hygiene.hook_cap_warning(self.vault, over_payload, harness='claude'))
+        self.assertEqual(hygiene._words('\ufeff---\nstatus: active\n---\nbir iki'), 2)
+        self.assertEqual(hygiene._words('\ufeff'), 0)
+        self.assertEqual(hygiene._front_values('\ufeff---\ncreated: 2020-01-01\n---\nbody', ('created',)),
+                         {'created': '2020-01-01'})
+
+    def test_deeply_nested_json_frontmatter_is_ignored_with_and_without_bom(self):
+        header = '{"durum": ' + '[' * 20000 + ']' * 20000 + '}'
+        for prefix in ('', '\ufeff'):
+            with self.subTest(bom=bool(prefix)):
+                text = f'{prefix}---\n{header}\n---\ngövde\n'
+                self.assertEqual(hygiene._front_values(text, ('durum', 'status')), {})
+
+    def test_incomplete_utf8_bom_prefix_counts_as_replacement_character(self):
+        note = self.vault / 'Makaleler' / 'partial-bom.md'
+        for fragment in (b'\xef', b'\xef\xbb'):
+            with self.subTest(fragment=fragment):
+                note.write_bytes(fragment)
+                self.assertEqual(hygiene.file_over_cap(self.vault, note), (1, False))
+                self.assertEqual(hygiene.cap_scan(self.vault, cap=0)['over'],
+                                 [{'file': 'Makaleler/partial-bom.md', 'words': 1}])
 
     def test_nfd_companion_and_root_files_never_enter_the_touch_log(self):
         companion = unicodedata.normalize('NFD', 'Aklım Özü')
@@ -568,6 +613,24 @@ class InboxReportTest(unittest.TestCase):
         (folder / 'kopya.md').unlink()
         rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
         self.assertEqual(rows['Inbox']['oldest_days'], 0, 'a malformed date falls back to the mtime')
+
+    def test_utf8_bom_frontmatter_in_inbox_excludes_processed_and_keeps_created_age(self):
+        folder = self.vault / 'Inbox'
+        folder.mkdir()
+        created = time.strftime('%Y-%m-%d', time.localtime(self.now - 20 * 86400))
+        (folder / 'islendi.md').write_text(
+            '---\r\ntur: yakala\r\ndurum: islendi\r\ncreated: ' + created + '\r\n---\r\n# islendi\r\n',
+            encoding='utf-8-sig', newline='')
+        (folder / 'indeks.md').write_text('---\n{"type": "index"}\n---\n# indeks\n', encoding='utf-8-sig', newline='')
+        (folder / 'bekleyen.md').write_text('---\r\ncreated: ' + created + '\r\n---\r\n# bekleyen\r\n',
+                                            encoding='utf-8-sig', newline='')
+        rows = {row['folder']: row for row in hygiene.inbox_report(self.vault, now=self.now)['folders']}
+        self.assertEqual((rows['Inbox']['notes'], rows['Inbox']['oldest_days']), (1, 20))
+        self.assertTrue(rows['Inbox']['attention'])
+        self.assertEqual(self.cli('preferences', '--inbox-report', 'on').returncode, 0)
+        doctor_rows = {row['folder']: row for row in json.loads(self.cli('doctor').stdout)['inbox']['folders']}
+        self.assertEqual((doctor_rows['Inbox']['notes'], doctor_rows['Inbox']['oldest_days']), (1, 20))
+        self.assertTrue(doctor_rows['Inbox']['attention'])
 
     def test_doctor_shows_it_only_after_opt_in_and_keeps_hygiene_json_untouched(self):
         default = json.loads(self.cli('doctor').stdout)

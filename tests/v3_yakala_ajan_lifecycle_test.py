@@ -427,11 +427,22 @@ class AgentApprovalCountTest(fixtures.AgentFiles):
         self.stop_without_client()
         card['path'].rename(card['path'].with_name('yeni-ad-' + card['path'].name))
         # A frontmatter value nested past the JSON decoder's recursion limit (hand edit or a broken sync):
-        # in an unrelated card, and in a job's own card at its recorded path (that one is not counted).
+        # in an unrelated card, and in a job's own card at its recorded path. The card reader keeps such a
+        # value as text, so the own card still counts as waiting for approval next to the renamed one.
         nested = b'baska: ' + b'[' * 100000 + b']' * 100000 + b'\n'
         (card['path'].parent / 'derin.md').write_bytes(b'---\ntur: "yakala"\n' + nested + b'---\n\nBozuk kart.\n')
         own['path'].write_bytes(own['path'].read_bytes().replace(b'\n---\n', b'\n' + nested + b'---\n', 1))
-        self.assertEqual(self.cli('ajan')['onay_bekliyor'], 1)
+        # From Python 3.14 the decoder's depth limit follows the C stack size (this depth decodes under a large
+        # `ulimit -s`), so the error is pinned here: the test checks the skip path, not the decoder's own limit.
+        real_loads = json.loads
+
+        def deep_limited(value, *args, **kwargs):
+            if isinstance(value, (str, bytes)) and value.count('[' if isinstance(value, str) else b'[') > 1000:
+                raise RecursionError('maximum recursion depth exceeded')
+            return real_loads(value, *args, **kwargs)
+
+        with patch.object(yakala.json, 'loads', deep_limited):
+            self.assertEqual(self.cli('ajan')['onay_bekliyor'], 2)
 
 
 

@@ -306,9 +306,12 @@ class YakalaUnitTest(unittest.TestCase):
     def test_clipboard_runs_wl_paste_only_on_wayland(self):
         with patch.dict('os.environ'), patch.object(yakala.subprocess, 'run') as run:
             os.environ.pop('WAYLAND_DISPLAY', None)
-            with patch.object(yakala, '_which', return_value='/usr/bin/wl-paste') as which:
+            installed = {'wl-paste': '/usr/bin/wl-paste'}  # present, but this is not a Wayland session
+            with patch.object(yakala, '_which', side_effect=installed.get) as which:
                 self.assertEqual(yakala._clipboard(self._Tk()), 'tk panosu: Şifre')
-            which.assert_not_called()  # macOS, Windows and X11 never look for the tool
+            # macOS, Windows and X11 never look for wl-paste. Linux X11 may look for xclip, to see a
+            # password manager's marker; without it Tk lists the targets and no tool is run.
+            self.assertLessEqual({found.args[0] for found in which.call_args_list}, {'xclip'})
             os.environ['WAYLAND_DISPLAY'] = 'wayland-1'
             with patch.object(yakala, '_which', return_value=None):  # wl-clipboard is not installed
                 self.assertIsNone(yakala._wl_paste())
@@ -334,11 +337,15 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(capped, 'ş' * (yakala.CLIP_LIMIT // 2) + yakala.CLIP_CUT)
             out['bytes'] = b'a' * yakala.CLIP_LIMIT  # exactly at the cap: untouched
             self.assertEqual(yakala._wl_paste(), 'a' * yakala.CLIP_LIMIT)
-        command, kwargs = seen[0]
-        self.assertEqual(command, ['/usr/bin/wl-paste', '--no-newline', '--type', 'text'])
-        self.assertEqual(kwargs.get('timeout'), yakala.CLIP_TIMEOUT)
-        self.assertFalse(kwargs.get('shell'))
-        self.assertFalse(kwargs.get('text') or kwargs.get('encoding') or kwargs.get('universal_newlines'))
+        # Linux first asks which types are offered, to see a password manager's marker; the text is
+        # always read with the same command, and every call is bounded and takes bytes.
+        listing = ['/usr/bin/wl-paste', '--list-types']
+        self.assertEqual([command for command, _ in seen if command != listing],
+                         [['/usr/bin/wl-paste', '--no-newline', '--type', 'text']] * 4)
+        for command, kwargs in seen:
+            self.assertEqual(kwargs.get('timeout'), yakala.CLIP_TIMEOUT)
+            self.assertFalse(kwargs.get('shell'))
+            self.assertFalse(kwargs.get('text') or kwargs.get('encoding') or kwargs.get('universal_newlines'))
 
     @unittest.skipUnless(os.name == 'posix', 'the stand-in wl-paste is a shell script')
     def test_clipboard_with_a_real_wl_paste_process(self):
@@ -587,7 +594,8 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('kaynak_guveni: guvenilmeyen', raw)
         card = yakala.find_card(self.vault, broken)
         self.assertEqual(card['meta']['baslik'], 'title�')
-        self.assertEqual(card['meta']['yazar'], 'author�')
+        self.assertNotIn('yazar', card['meta'])  # page metadata lives in the private raw record
+        self.assertIn('yazar: "author�"', raw)
         self.assertIn('existing warning', card['meta']['uyari'])
         self.assertIn('Unicode', card['meta']['uyari'])
         self.assertIn('Unicode', first['not'])
@@ -1059,7 +1067,9 @@ class YakalaUnitTest(unittest.TestCase):
                 patch.object(yakala, '_try', return_value=(0, 'tek satir neden\n')) as ask:
             result = yakala._popup_fallback(self.vault, {'metin': 'kopyalanan paragraf'})
         self.assertEqual(ask.call_args[0][0][0], '/usr/bin/kdialog')
-        self.assertIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        # argv is readable by every local account: the dialog names the kind and length, not the text.
+        self.assertNotIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        self.assertIn('Panodaki metin (19 karakter)', ask.call_args[0][0][4])
         self.assertEqual(result['status'], 'yakalandi')
         card = yakala.cards(self.vault)[0]
         self.assertIn('kopyalanan paragraf', card['body'])
@@ -1071,13 +1081,17 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(yakala._popup_fallback(self.vault, {'metin': 'x'}), {'status': 'vazgecildi'})
         self.assertEqual(yakala.cards(self.vault), [])
 
-    def _linux_context(self, clip, code=0, wayland=True, missing=()):
-        """gather_context() on Linux; `clip` is what the clipboard helper prints. -> (context, commands run)."""
+    def _linux_context(self, clip, code=0, wayland=True, missing=(), targets=None):
+        """gather_context() on Linux; `clip` is what the clipboard helper prints. -> (context, commands run).
+
+        `targets`: what the helper lists as offered clipboard targets (by default the same `clip`).
+        """
         commands = []
 
         def run(command, **kwargs):
             commands.append(command)
-            return subprocess.CompletedProcess(command, code, clip if isinstance(clip, bytes) else clip.encode('utf-8'), b'')
+            out = targets if targets is not None and ('--list-types' in command or command[-1] == 'TARGETS') else clip
+            return subprocess.CompletedProcess(command, code, out if isinstance(out, bytes) else out.encode('utf-8'), b'')
         with patch.object(yakala.sys, 'platform', 'linux'), patch.dict(yakala.os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
                 patch.object(yakala, 'linux_browser_context', return_value={}), \
                 patch.object(yakala, '_which', lambda *names: next(('/usr/bin/' + n for n in names if n not in missing), None)), \
@@ -1104,12 +1118,15 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(context.get('url') or context.get('metin'), clip.strip(), clip)
 
     def test_linux_context_reads_through_one_helper(self):
+        # The offered targets are listed first (a file list is only read from its own target), then the text.
         text = ['-o', '-selection', 'clipboard']
-        self.assertEqual(self._linux_context('duz')[1], [['/usr/bin/wl-paste', '--no-newline', '--type', 'text']])
+        wayland = [['/usr/bin/wl-paste', '--list-types'], ['/usr/bin/wl-paste', '--no-newline', '--type', 'text']]
+        x11 = [['/usr/bin/xclip'] + text + ['-t', 'TARGETS'], ['/usr/bin/xclip'] + text]
+        self.assertEqual(self._linux_context('duz')[1], wayland)
         # Only an image copied: wl-paste --type text exits 1. Nothing is taken; image bytes never become a note.
         self.assertEqual(self._linux_context(b'\x89PNG\r\n\x1a\n\x00\x00', code=1)[0], {})
-        self.assertEqual(self._linux_context('duz', wayland=False)[1], [['/usr/bin/xclip'] + text])
-        self.assertEqual(self._linux_context('duz', missing=('wl-paste',))[1], [['/usr/bin/xclip'] + text])
+        self.assertEqual(self._linux_context('duz', wayland=False)[1], x11)
+        self.assertEqual(self._linux_context('duz', missing=('wl-paste',))[1], x11)
         self.assertEqual(self._linux_context('duz', wayland=False, missing=('xclip',))[1], [['/usr/bin/xsel', '-ob']])
         self.assertEqual(self._linux_context('duz', wayland=False, missing=('xclip', 'xsel')), ({}, []))
         self.assertEqual(self._linux_context(b'caf\xe9 \xff')[0], {'metin': 'caf\ufffd \ufffd'})
@@ -1129,8 +1146,8 @@ class YakalaUnitTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'posix', 'a Linux file manager copies POSIX paths')
     def test_linux_context_copied_files(self):
-        def context(clip):
-            return self._linux_context(clip)[0]
+        def context(clip):  # a file manager offers its copy as a text/uri-list target
+            return self._linux_context(clip, targets='text/plain\nUTF8_STRING\ntext/uri-list')[0]
         folder = Path(self.tmp.name).resolve()
         first, second = folder / 'a b.txt', folder / 'Şifre ığ %50.pdf'
         for item in (first, second):
@@ -1160,7 +1177,8 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_dialog_never_takes_clipboard_text_as_an_option(self):
         hostile = '--password\x00 <b>kalin</b> a_b C:\\new\\tab\n--geticon ' + 'x' * 300
-        shown = ('--password  <b>kalin</b> a_b C:\\new\\tab --geticon ' + 'x' * 300)[:120].replace('\\', '\\\\')
+        # The clipboard never reaches argv (other accounts read it): only its kind and length are shown.
+        shown = 'Panodaki metin (%d karakter)' % len(hostile)
         _, kdialog = self._linux_fallback({'metin': hostile})
         self.assertEqual(kdialog, ['/usr/bin/kdialog', '--title', 'Beyne at', '--inputbox', 'Neden kaydediyorsun?\n' + shown, ''])
         _, zenity = self._linux_fallback({'metin': hostile}, tools=('zenity',))
@@ -1460,6 +1478,7 @@ class YakalaUnitTest(unittest.TestCase):
         state = Path(self.tmp.name) / 'mac-state'
         agent = Path(self.tmp.name) / 'agent.plist'
         with patch.object(yakala, '_launch_agent', return_value=agent), \
+                patch.object(yakala.Path, 'home', return_value=Path(self.tmp.name) / 'home'), \
                 patch.object(yakala.sys, 'platform', 'darwin'), \
                 patch.object(yakala.os, 'getuid', return_value=501, create=True), \
                 patch.object(yakala, '_listener_ok', return_value=True), \
@@ -1469,11 +1488,21 @@ class YakalaUnitTest(unittest.TestCase):
             plist = plistlib.loads(agent.read_bytes())
             self.assertIs(plist['KeepAlive'], True)
 
+    def test_mac_install_keeps_launchd_log_out_of_the_vault_state(self):
+        import plistlib
+        state, agent = Path(self.tmp.name) / 'volumes-state', Path(self.tmp.name) / 'agent.plist'
+        with self.mac(agent, lambda cmd, **_opt: subprocess.CompletedProcess(cmd, 0, b'\tstate = running\n', b'')):
+            yakala.install(self.vault, state)
+        log = Path(plistlib.loads(agent.read_bytes())['StandardErrorPath'])
+        self.assertEqual(log, agent.parent / 'home/Library/Logs/beyin-yakala.log')
+        self.assertTrue(log.parent.is_dir())
+
     def mac(self, agent, launchctl):
         """The macOS branches on any OS: a temp LaunchAgent path, `launchctl` answers every subprocess.run."""
         import contextlib
         stack = contextlib.ExitStack()
         for item in (patch.object(yakala, '_launch_agent', return_value=agent), patch.object(yakala.sys, 'platform', 'darwin'),
+                     patch.object(yakala.Path, 'home', return_value=agent.parent / 'home'),
                      patch.object(yakala.os, 'getuid', return_value=501, create=True), patch('time.sleep'),
                      patch.object(yakala.subprocess, 'run', side_effect=launchctl)):
             stack.enter_context(item)
@@ -2312,6 +2341,21 @@ class YakalaInstalledTest(unittest.TestCase):
         self.assertIsNone(self.entry('durum')['dinleyici_calisiyor'])
         self.assertIn('beyne-at.desktop', self.entry('kaldir')['kaldirilan'])
         self.assertFalse(entry.exists() or runner.exists())
+
+    def test_foreground_skill_routes_to_local_addendum_before_processing(self):
+        relative = '.agents/skills-local/beyin-yakala.md'
+        local = self.vault / relative
+        local.parent.mkdir(parents=True, exist_ok=True)
+        original = 'İlk kart bitmeden diğerine geçme.\n'.encode('utf-8')
+        local.write_bytes(original)
+        self.entry('kur', '--kisayol-yok')
+        for root in ('.agents', '.claude'):
+            path = self.vault / root / 'skills/beyin-yakala/SKILL.md'
+            text = path.read_text(encoding='utf-8')
+            foreground = text.split('## Akış', 1)[1].split('## Kurallar', 1)[0]
+            self.assertLess(foreground.index(relative), foreground.index('yakala isle'))
+        self.entry('kaldir')
+        self.assertEqual(local.read_bytes(), original)
 
     def test_user_skill_with_same_name_is_kept(self):
         own = self.vault / '.agents/skills/beyin-yakala/SKILL.md'

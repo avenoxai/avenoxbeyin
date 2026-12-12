@@ -216,6 +216,15 @@ def vendored_hint(sources, limit=5):
             'names': sorted(names.values(), key=dir_key), 'truncated': len(rows) > limit}
 
 
+def _record_source(item):
+    if isinstance(item, dict):
+        source = item.get("source")
+        return source if isinstance(source, str) else ""
+    if isinstance(item, (list, tuple)):
+        return item[0] if item and isinstance(item[0], str) else ""
+    return str(item)
+
+
 def archive_hint(sources, records=None, limit=5):
     """Indexed notes under an archive-looking directory that lack a retired status.
     Information for doctor; None when there is none.
@@ -244,15 +253,13 @@ def archive_hint(sources, records=None, limit=5):
     pool = records if records is not None else sources
     found = {}
     for item in pool:
+        source = _record_source(item)
         if isinstance(item, dict):
-            source = item.get("source") or ""
             is_retired = (_status_word(item) in RETIRED_STATUSES
                           or effective_visibility(item) not in ("public", "internal"))
         elif isinstance(item, (list, tuple)):
-            source = item[0] if item else ""
             is_retired = bool(item[1]) if len(item) > 1 else False
         else:
-            source = str(item)
             is_retired = False
         if not source or is_retired:
             continue
@@ -292,7 +299,7 @@ def doctor(state, vault, sources=(), records=None):
         report['vendored_hint'] = hint
     if records is not None:
         active_records = [r for r in records
-                          if not any(dir_key(part) in keys for part in (r.get('source', '') if isinstance(r, dict) else str(r)).split('/')[:-1])]
+                          if not any(dir_key(part) in keys for part in _record_source(r).split('/')[:-1])]
     else:
         active_records = active_sources
     arch_hint = archive_hint(active_sources, records=active_records)

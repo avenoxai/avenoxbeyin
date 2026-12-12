@@ -1,24 +1,29 @@
 """Opt-in local secret redaction for user-authored V3 write commands.
 
-Known patterns and safe custom literals are scanned in raw and Cf-normalized
-text (including code blocks), redacting the union of original spans. This is not
+Known patterns and safe custom literals are scanned in raw and normalized text
+(including code blocks), redacting the union of original spans. Normalization reads
+the text as a reader sees it: format and other default-ignorable characters, the
+blank Braille cell and Markdown escapes of token punctuation are dropped, and numeric
+character references for printable characters and blanks are decoded. This is not
 exhaustive for combined boundary/interior obfuscations: normalization can remove
 a boundary while the raw pattern sees only part of an interrupted token.
-Arbitrary base64 is not decoded: a zero-width character must not hide a secret,
-and stripping format characters must not turn a short or placeholder literal
+Arbitrary base64 is not decoded: an invisible character must not hide a secret,
+and normalization must not turn a short or placeholder literal
 into a pattern that redacts ordinary text. The existing Basic auth check stays.
 """
 from __future__ import annotations
 
-from contextlib import closing
-from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import binascii
+import bisect
+import hashlib
+import hmac
 import json
 import re
 import unicodedata
-import sqlite3
+
+from beyin_v3_secret_health import OutsideSecretRefused, health, record, refusal
 
 
 # Match whole assignment names, including ASCII environment prefixes such as
@@ -32,7 +37,26 @@ import sqlite3
 # ENCRYPTION_KEY and the Turkish parola/şifre follow the same value rules. Azure
 # connection strings hold AccountKey= and SharedAccessKey=; SharedAccessKeyName,
 # which names the policy, stays text.
-_TURKISH_NAME = r"(?:parola(?:sı)?|(?:şifre|sifre)m?)"
+# A Turkish label carries the possessive of the vowel-final stem: şifrem, şifren,
+# şifresi, şifremiz, şifreniz and the same for parola, also written without the
+# Turkish letters. A plural (şifreler:) introduces a list, not one value, and the
+# act or the policy (şifreleme, parolasız) stays text.
+# A Turkish key label names what the key is for: API anahtarı, erişim anahtarı,
+# gizli anahtar, özel anahtar, with the possessive of the consonant-final stem
+# (anahtarım, anahtarınız), and a token label takes the same possessive
+# (token'ım, tokenim, erişim tokeni). A bare anahtar stays text: "Anahtar
+# kelime" is a keyword, and genel or açık anahtar is a public key.
+_TURKISH_POSSESSIVE = r"[ıi](?:m[ıi]z|n[ıi]z|m|n)?"
+_TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
+                 r"|(?:api|erişim|erisim|gizli|özel|ozel)[ _-]?anahtar(?:" + _TURKISH_POSSESSIVE + ")?"
+                 r"|token['\u2019]?" + _TURKISH_POSSESSIVE + ")")
+# Common spellings of a password outside the name list: the passphrase, an
+# Azure API Management subscription key, the fixed PostgreSQL and MySQL client
+# variables (PGPASSWORD, MYSQL_PWD), a *_PASS name after a prefix (SMTP_PASS,
+# DB_PASS) and the ODBC Pwd= of a connection string. A bare pass and a bare
+# pwd stay text: "pass" is a word, and PWD=/path is the working directory.
+_CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
+                        r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
@@ -42,7 +66,8 @@ _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
-                r"|secret|password|passwd|" + _TURKISH_NAME + ")")
+                r"|mnemonic(?:[_ -]?phrase)?|(?:seed|recovery)[_ -]?phrase"
+                r"|secret|password|passwd|" + _CREDENTIAL_SPELLING + "|" + _TURKISH_NAME + ")")
 # The name boundary is ASCII like the prefix. Unicode IGNORECASE lets [a-z] match
 # the Turkish İ and ı, which hid the whole value of KİŞİSEL_API_KEY=... while
 # MÜŞTERI_API_KEY=... was masked.
@@ -65,8 +90,78 @@ _AFTER_VALUE = (r"""[.,;:!?)\]}'"*_~|\u2019\u201d\u00bb\u203a\u2026\u2014\u2013]
 # bounded, so it cannot take with it a long piece of a value that holds a quote
 # after a backtick, and the lookahead stays linear.
 _TURKISH_SUFFIX = r"['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _AFTER_VALUE + ")"
-# A quoted value ends at its closing quote, as in 3.17.0.
-_QUOTED_VALUE = r"""\\{0,8}["\']\S{8,}\\{0,8}["\']"""
+# A quoted value is read as in 3.17.0, from its opening quote through the
+# last quote of its token, except where its own closing quote is clear from
+# the structure alone: compact JSON ({"password":"...","user":"..."}) then
+# keeps the fields after it. No quoting language is modelled. A closing quote
+# is one that no language reads as escaped: it does not follow a backslash, a
+# backtick or another quote, it is not doubled (a run of 1 or 3
+# quotes) and a separator follows it: a space, the end, a comma, a semicolon
+# or a closing bracket. In the JSON form Jev scans, the closing quote carries
+# the backslashes of the opening one, and an escaped line break or the end of
+# the enclosing string also follows it. A value that is complete and shorter
+# than eight characters there stays text, as it does in 3.17.0 when no other
+# field follows; any other shape (a quote glued to more text, an escape this
+# rule does not know, no closing quote) falls back to the 3.17.0 reading, so
+# the mask never ends before the one 3.17.0 drew except at such a separator.
+_BASE_QUOTED_VALUE = r"""\\{0,8}["\']\S{8,}\\{0,8}["\']"""
+_FREE_QUOTE = r"""(?<![\\\x60"'])"""
+_STRUCTURAL_END = r"""(?=[,;)\]}]|\s|\Z)"""
+
+
+def _quoted_values():
+    """The guard that keeps a short complete quoted value as text, and the rule.
+
+    A value opened by one quote closes with a run of 1 or 3, one opened by
+    a run of three (a Python or TOML string) only with a run of 3; any other
+    opening run is read as in 3.17.0. No backslash may stand before the
+    closing quote: an even run looks like escaped backslashes, but an outer
+    string literal doubles a backslash too (a single quote JSON leaves as it
+    is, a JSON text inside a JavaScript or Python single-quoted string), so
+    the quote after it may be an escaped one, and the value is read as in
+    3.17.0. A short value is one that 3.17.0 would not mask had it ended
+    there: fewer than eight characters between the outer quotes, the
+    backslashes of the closing quote included. The short rule knows every
+    closing quote of a one-quote value, so the first one after it is at least
+    eight characters away.
+    """
+    values, short = [], []
+    marks = [(quote, 0, _STRUCTURAL_END) for quote in '"\'']
+    # The JSON form nests up to three levels (a command in a JSON string in a
+    # card, 1, 3 or 7 backslashes before a quote); any other depth is read as
+    # in 3.17.0. A line break of the text that holds the value carries one
+    # backslash more than a quote one level up (\n beside \", \\n beside \\\"),
+    # and a quote with fewer backslashes ends the enclosing string.
+    marks += [(r"\\{%d}" % depth + '"', depth,
+               r"(?=[,;)\]}]|\s|\Z|\\{%d}(?-i:[nrt])|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")')
+              for depth in (1, 3, 7)]
+    for mark, depth, end in marks:
+        single, alone = mark + "(?!" + mark + ")", "(?!" + mark + ")"
+
+        def close(closing):
+            return _FREE_QUOTE + closing + alone + end
+
+        triple = mark * 3
+        values.append(single + r"\S*?" + close(mark + "(?:" + mark * 2 + ")?"))
+        values.append(triple + alone + r"\S{%d,}?" % (8 - depth) + close(triple))
+        short.append(mark * 2 + alone + end)
+        # A value made only of one quote mark (an empty Python, PowerShell or
+        # shell string) holds nothing to hide where 3.17.0 could not read on
+        # either: before a space, the end or, in the JSON form, a line break
+        # or the end of the enclosing string. Before a comma it may open a
+        # string ("""",...), so it is read as above.
+        short.append("(?:" + mark + "){2,24}" + alone + (
+            r"(?=\s|\Z)" if not depth else
+            r"(?=\s|\Z|\\{%d}(?-i:[nrt])|\\{0,%d}" % ((depth + 1) // 2, depth - 1) + '")'))
+        for closing, extra in ((mark, 0), (triple, 2 * depth + 2)):
+            room = 7 - depth - extra
+            if room >= 0:
+                short.append(single + r"\S{0,%d}?" % room + close(closing))
+    return "(?!(?:" + "|".join(short) + "))", "|".join(values) + "|" + _BASE_QUOTED_VALUE
+
+
+_SHORT_QUOTED_GUARD, _QUOTED_ALTERNATIVES = _quoted_values()
+_QUOTED_VALUE = _SHORT_QUOTED_GUARD + "(?:" + _QUOTED_ALTERNATIVES + ")"
 
 
 def _unquoted_value(start="", head_runs=False, suffix=True):
@@ -157,8 +252,11 @@ _EMPTY_END = (r"""(?:\\{0,8}["']|[.,;:!?)\]}*_~|\u2019\u201d\u00bb\u203a\u2026\u
 _EMPTY_ASSIGNMENT = (r"""(?!(?-i:\x60+[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+="""
                      r"""(?:\\{0,8}"\\{0,8}"|\\{0,8}'\\{0,8}')?\x60+)(?="""
                      + _EMPTY_END + r"|['\u2019](?-i:[a-zçğıöşü]){1,20}(?=" + _EMPTY_END + ")))")
-_SECRET_VALUE = ("(?:" + _QUOTED_VALUE + "|" + _EMPTY_ASSIGNMENT + _backtick_span()
-                 + "|" + _unquoted_value() + ")")
+# A short complete quoted value stays text in the JSON form too
+# ("password":"kisa"), as it does in the note; the unquoted rule does not
+# read it either.
+_SECRET_VALUE = (_SHORT_QUOTED_GUARD + "(?:" + _QUOTED_ALTERNATIVES + "|" + _EMPTY_ASSIGNMENT
+                 + _backtick_span() + "|" + _unquoted_value() + ")")
 
 # The setx value of 3.17.0 may start with a backtick and counts backticks among
 # its first eight characters. A setx value that the span and unquoted rules
@@ -172,15 +270,41 @@ _SECRET_VALUE = ("(?:" + _QUOTED_VALUE + "|" + _EMPTY_ASSIGNMENT + _backtick_spa
 # rule above reads such a value exactly as 3.17.0 did.
 _SETX_FALLBACK = (r"""(?=[^\s,;]*\d)[^"\'\s,;](?=[^\s,;]{7})\S*?(?="""
                   + _AFTER_VALUE + ")")
+# How far a backtick setx value looks for its digit. SetEnvironmentVariable("NAME",value)
+# needs no space before the value, so one run without a space can hold a match start at
+# every repetition; an unbounded look to the end of the run made such a run quadratic.
+# A value with no digit in its first 1024 characters is not a key.
+_SETX_DIGIT_REACH = 1024
 
 
 # A quoted name may close a subscript: os.environ["NAME"] = "value". The
 # quote is required so a Markdown reference link [token]: url stays text.
 # Go short declarations (:=) and Ruby/PHP/Perl hash rockets (=>) follow the
 # same key and value rules as : and =.
+# The name, the separator and the value share a line. Any space that is not a
+# line break may stand around the separator (a no-break space from macOS
+# Option+Space or a web copy, the narrow space French puts before a colon).
+# The value may move to the next line, or past blank lines, only when it
+# has a digit, as a space-separated setx value does, and either that line is
+# indented, as in YAML, or the value is the only word on it, as a password
+# copied under its label is. A heading or label that ends its line ("## API
+# key:", "Token:") keeps a next line of prose, and a setext underline and a
+# definition list ("Password\n: ...") keep theirs. Jev scans the JSON form,
+# where a line break is \n and a tab \t, so that form is read the same way and
+# a value never starts with an escaped line break (\n or \r\n). JSON writes
+# these escapes in lower case, and a lone \r is a backslash and an r as
+# written, so a value that opens with \r, \R or \N is the value itself.
+_SPACE = r"[^\S\r\n]"
+_LINE_BREAK = r"(?:\r\n?|\n|(?-i:(?:\\{1,8}r)?\\{1,8}n))"
+_NEXT_WORD = r"(?:[^\s\\]|\\(?!(?-i:[nrt])))"
+_VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK + ")*"
+              + r"(?=(?:" + _SPACE + r"|(?-i:\\{1,8}t))*" + _NEXT_WORD + r"*\d)"
+              + "(?:(?:" + _SPACE + r"|(?-i:\\{1,8}t))+|(?=" + _NEXT_WORD + "+" + _SPACE + "*(?:"
+              + _LINE_BREAK + r"|\Z))))?(?!(?-i:\\{1,8}n|\\{1,8}r\\{1,8}n))")
 _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
-    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))\s*(?::=|=>|[:=])\s*""" + _SECRET_VALUE)
+    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|[:=])""" + _VALUE_GAP
+    + _SECRET_VALUE)
 
 # XML secret elements (<password>...</password>, <api_key>...</api_key>,
 # <passphrase>...</passphrase>, with optional namespace/prefix and attributes,
@@ -193,7 +317,8 @@ _XML_SECRET_NAME = (
     r"(?:api[_-]?key|access[_-]?token|token|secret(?:[_-]?access)?[_-]?key"
     r"|private[_-]?key|(?:client|encryption|signing|master)[_-]?(?:key|secret)"
     r"|(?:account|shared[_-]?access)[_-]?key"
-    r"|secret|password|passwd|passphrase|" + _TURKISH_NAME + ")"
+    r"|secret|password|passwd|pass[_-]?phrase|subscription[_-]?key|pgpassword|mysql_pwd"
+    r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
 _XML_SECRET = re.compile(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
@@ -213,7 +338,24 @@ _CURL_USER = re.compile(
     r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
     r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)"""
 )
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER)
+# An EVM private key (Ethereum and compatible chains) is 32 bytes: 64 hex digits,
+# with or without 0x. A transaction hash, a block hash and a SHA-256 digest have
+# the same shape, so the value alone stays text; a private-key label right before
+# it marks it. NAME=value and "private key: 0x..." are masked by the assignment
+# rule above; this reads the forms it does not: a space in place of the separator
+# ("private key 0x..."), the short privkey/priv_key names, a _HEX suffix and the
+# Turkish özel anahtar. pk stays text, since a table keyed by transaction hash
+# writes pk=0x... too. Only the value is masked, as in an XML element, so a quote
+# or backtick around it stays balanced. A 40-digit address or a 128-digit public
+# key does not end where the lookahead needs. One optional separator between the
+# blank runs keeps the scan linear; the leading class lets re skip to a candidate
+# letter (about 20 ms instead of 50 ms on a 480 KB note).
+_EVM_PRIVATE_KEY = re.compile(
+    r"""(?i)(?=[pöo])(?:(?a:(?<![a-z0-9]))|(?-i:(?<=[a-z])(?=P)))"""
+    r"""(?:priv(?:ate)?[ _-]?key(?:[_-]?hex)?|[öo]zel[ _-]?anahtar(?:ı|ım|i|im)?)"""
+    r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
+    r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY)
 
 
 def _prefixed(prefix, rest):
@@ -227,7 +369,231 @@ def _prefixed(prefix, rest):
     return re.compile(prefix + r"(?<![A-Za-z0-9_]" + prefix + ")" + rest)
 
 
+_PRIVATE_KEY_LABEL = r"[A-Z0-9 ]*(?:PRIVATE KEY(?: BLOCK)?|SECRET KEY BLOCK)"
+# One character of a URL password that may hold @, #, ? or /: no space, no
+# quote, no /@ path segment and no start of a following NAME= or scheme: field.
+_URL_PASSWORD_RUN = r"(?:(?!/@|[;,][A-Za-z_][A-Za-z0-9_.+-]*[=:])[^\s\x22\x27])"
+
+
+# A wallet recovery phrase (BIP39) is 12 to 24 words from a fixed list of 2048, and
+# whoever reads it holds the wallet. A run of at least twelve list words is a candidate.
+# The list holds many everyday English words, so a tag or enum list can form a run too;
+# a phrase is told apart by its own check (see _seed_spans) or by a label next to it.
+# A word may be lower, upper or title case (a phone keyboard capitalizes the first word
+# of every line). Between two words only list filler counts: spaces of any kind, the
+# separators , ; . / | and quotes, brackets, bullets and dashes (- * + • – — · ◦ ▪), up
+# to two line breaks, each followed by any quote marks (> of a blockquote or callout),
+# and one list number (with a colon, as in a YAML map, quoted or not as in a JSON map), so
+# a numbered list, a Markdown table, a callout, a JSON array or a numbered JSON map keeps
+# the run. Code operators (= _ < >, a colon that is not after a number) break it. Prose breaks such a run quickly: a short word
+# (a, to, is, the) or any Turkish word is not on the list.
+# Only a candidate run reaches the word check, so ordinary text costs one regex scan.
+_PHRASE_WORD = r"(?<![^\W_])(?:[a-z]{3,8}|[A-Z][a-z]{2,7}|[A-Z]{3,8})(?![^\W_])"
+_PHRASE_FILL = r"""(?:[^\S\r\n]|[,;./|"'`()\[\]*+•–—·◦▪#-]){0,16}"""
+_PHRASE_QUOTE = r"(?:[^\S\r\n]{0,16}>){0,8}"
+# A list number may be written in any digit glyph: every character str.isdigit() accepts (a
+# decimal digit, \d, or a superscript, subscript, circled, parenthesized or full-stop digit:
+# ¹, ₁, ①, ⑴, ⒈, ❶), and the enclosed numbers above nine that a card numbered that way goes
+# on with (⑩ to ⑳, ⑽, ⒑, ⓫, ❿, ㉑ to ㊿).
+_PHRASE_DIGIT = (r"[\d\u00b2\u00b3\u00b9\u1369-\u1371\u19da\u2070\u2074-\u2079\u2080-\u2089"
+                 r"\u2460-\u249b\u24ea-\u24ff\u2776-\u2793\u3251-\u325f\u32b1-\u32bf"
+                 r"\U00010a40-\U00010a43\U00010e60-\U00010e68\U00011052-\U0001105a\U0001f100-\U0001f10a]")
+_PHRASE_GAP = (r"(?>" + _PHRASE_FILL + r"(?:(?:\r\n?|\n)" + _PHRASE_QUOTE + _PHRASE_FILL
+               + r"){0,2}(?:" + _PHRASE_DIGIT + r"{1,3}[\"']?:?" + _PHRASE_FILL + r")?)")
+_PHRASE_RUN = re.compile(_PHRASE_WORD + "(?:" + _PHRASE_GAP + _PHRASE_WORD + "){11,}")
+_PHRASE_TOKEN = re.compile(_PHRASE_WORD)
+# A numbered list or a card: a list number before or after a word (`13. `, `| 13 | `,
+# `"13": "`, `shift (1)`), table cells, or a column gap (a tab, or two spaces or more)
+# between two words of a line; indentation and trailing spaces are not a column. The wallet
+# check needs the words in the order the wallet wrote them, and such a layout does not keep
+# it (a card in two columns typed row by row, numbers sorted as strings: 1, 10, 11, 2, ...).
+# A run laid out like this is masked whole, without the check and without reading the
+# numbers.
+_PHRASE_LAYOUT = re.compile(_PHRASE_DIGIT + r"|\||(?<=\S)(?:[^\S\r\n]{2,}|\t)(?=\S)")
+_PHRASE_NUMBER = re.compile(_PHRASE_DIGIT + "+")
+_PHRASE_MIN_WORDS = 12
+_BIP39_WORDS = None
+# A recovery-phrase label (English or Turkish) shortly before a run, or an object key on the
+# way to its values, marks the whole run as a phrase without a check: a partial phrase or one
+# from a wallet with another check is still masked when it is named. A passphrase is a
+# secret name too (GPG_PASSPHRASE, passphrase:), and Algorand calls its 25-word recovery
+# phrase one. A Turkish key label (gizli or özel anahtar) is not a phrase label: "özel
+# anahtar kelimeler" are special keywords, and a private key is not a word list.
+_PHRASE_LABEL = re.compile(
+    r"(?i)(?<![^\W\d_])(?:mnemonic|seed|recovery|kurtarma|c[üu]zdan|wallet|metamask|trezor"
+    r"|(?:secret|backup)[\s_-]*(?:phrase|words)|pass[\s_-]*phrase)")
+_PHRASE_LABEL_REACH = 80
+# Every window of a phrase length inside a run is checked, wherever it starts: BIP39 has 12,
+# 15, 18, 21 or 24 words, an Electrum seed (same word list, its own check) 12, or 13 when an
+# older Electrum made it. A window holds at most the last 24 words, 11 bits each.
+_PHRASE_BIP39_SIZES = (12, 15, 18, 21, 24)
+_PHRASE_ELECTRUM_SIZES = (12, 13)
+_PHRASE_ELECTRUM_PREFIXES = ('01', '100', '101', '102')
+_PHRASE_WINDOW_MASK = (1 << 11 * 24) - 1
+
+
+class _PhraseMatch:
+    __slots__ = ('_span',)
+
+    def __init__(self, start, end):
+        self._span = (start, end)
+
+    def start(self):
+        return self._span[0]
+
+    def end(self):
+        return self._span[1]
+
+    def span(self):
+        return self._span
+
+
+def _bip39_index():
+    """The list, word -> position (the 11 bits a word stands for)."""
+    global _BIP39_WORDS
+    if _BIP39_WORDS is None:
+        _BIP39_WORDS = {word: index for index, word in enumerate(_BIP39_ENGLISH.split())}
+    return _BIP39_WORDS
+
+
+def _bip39_valid(value, size):
+    """True when size words, read as one integer of 11 bits per word (the word's place on
+    the list), end in their BIP39 checksum: the last size/3 bits are the first bits of the
+    SHA-256 of the bits before them. A random word list passes once in 2 ** (size/3)."""
+    bits = size // 3
+    entropy = (value >> bits).to_bytes(size * 4 // 3, 'big')
+    return hashlib.sha256(entropy).digest()[0] >> (8 - bits) == value & ((1 << bits) - 1)
+
+
+def _electrum_valid(words):
+    """True when the words are an Electrum seed: the HMAC-SHA512 of the phrase, keyed
+    "Seed version", starts in hex with a seed-type prefix (01 standard, 100 segwit, 101 and
+    102 two-factor). Lower-case words joined by one space are Electrum's normal form of an
+    English phrase. A random word list passes about once in 200."""
+    digest = hmac.new(b'Seed version', ' '.join(words).encode(), hashlib.sha512).hexdigest()
+    return digest.startswith(_PHRASE_ELECTRUM_PREFIXES)
+
+
+def _seed_spans(words):
+    """Index ranges, within one run of list words (lower case), that hold a checked phrase.
+
+    Every window of a phrase length is checked at every offset of the run, so a phrase is
+    found however many other list words stand before or after it, in a sentence, a list or
+    next to sibling values. A window that fails every check is not a phrase. Each passing
+    window is masked, nothing around it: windows that overlap or touch are merged. Linear:
+    per word, one integer shift, five SHA-256 and two HMAC checks."""
+    index = _bip39_index()
+    windows, value = [], 0
+    for stop, word in enumerate(words, 1):
+        value = (value << 11 | index[word]) & _PHRASE_WINDOW_MASK
+        for size in _PHRASE_BIP39_SIZES:
+            if size > stop:
+                break
+            if _bip39_valid(value & ((1 << 11 * size) - 1), size):
+                windows.append((stop - size, stop))
+        for size in _PHRASE_ELECTRUM_SIZES:
+            if size <= stop and _electrum_valid(words[stop - size:stop]):
+                windows.append((stop - size, stop))
+    spans = []
+    for start, stop in sorted(windows):
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], stop)
+        else:
+            spans.append([start, stop])
+    return spans
+
+
+def _phrase_ranges(words):
+    """Index ranges of twelve or more consecutive list words.
+
+    The last word of a twelve-word window is checked first: a word that is not on the
+    list rules out every window holding it, so prose costs about one lookup per twelve
+    words."""
+    listed = _bip39_index()
+    start, total = 0, len(words)
+    while start + _PHRASE_MIN_WORDS <= total:
+        probe = start + _PHRASE_MIN_WORDS - 1
+        if words[probe].lower() not in listed:
+            start = probe + 1
+            continue
+        back = probe - 1
+        while back >= start and words[back].lower() in listed:
+            back -= 1
+        if back >= start:
+            start = back + 1
+            continue
+        stop = probe + 1
+        while stop < total and words[stop].lower() in listed:
+            stop += 1
+        yield start, stop
+        start = stop + 1
+
+
+class _RecoveryPhrase:
+    """Shaped like a compiled pattern (finditer, subn), so the redaction loops scan it in
+    raw and Cf-normalized text like every other rule."""
+
+    def finditer(self, text, whole=None):
+        """A run of twelve list words or more is masked whole, whatever its check, when a
+        recovery-phrase label is close before it, when it is laid out as a numbered list or
+        a card (see _PHRASE_LAYOUT), or when whole(start, end) says so (a label key or one
+        word per entry in a request, see recovery_phrase_spans). Otherwise each window of it
+        that passes a wallet check is a phrase (see _seed_spans)."""
+        for run in _PHRASE_RUN.finditer(text):
+            words = [word.lower() for word in _PHRASE_TOKEN.findall(text, run.start(), run.end())]
+            ranges = list(_phrase_ranges(words))
+            if not ranges:
+                continue
+            tokens = list(_PHRASE_TOKEN.finditer(text, run.start(), run.end()))
+            for start, stop in ranges:
+                first, last = tokens[start].start(), tokens[stop - 1].end()
+                # A label made of list words (seed phrase, secret phrase, pass phrase) joins
+                # the run when only a space or a line break follows it: it is then its head.
+                if (_PHRASE_LABEL.search(text[max(0, first - _PHRASE_LABEL_REACH):first])
+                        or _PHRASE_LABEL.match(text, first)
+                        or _PHRASE_LAYOUT.search(text, first, last)
+                        or (whole is not None and whole(first, last))):
+                    yield _PhraseMatch(first, last)
+                    continue
+                for low, high in _seed_spans(words[start:stop]):
+                    yield _PhraseMatch(tokens[start + low].start(), tokens[start + high - 1].end())
+
+    def subn(self, repl, text):
+        parts, end, count = [], 0, 0
+        for match in self.finditer(text):
+            parts.extend((text[end:match.start()], repl))
+            end, count = match.end(), count + 1
+        parts.append(text[end:])
+        return ''.join(parts), count
+
+
+_RECOVERY_PHRASE = _RecoveryPhrase()
+
+
 BUILTIN_PATTERNS = (
+    # First: a label rule would otherwise take the first long word of a phrase alone
+    # ("mnemonic: abstract absurd ...") and leave the rest of it below the run length.
+    _RECOVERY_PHRASE,
+    # Private key armor runs before the label rules: a label rule would take the
+    # -----BEGIN word alone as its value (private_key: -----BEGIN ..., SSH_PRIVATE_KEY=,
+    # şifre:), and the armor rules would then find no header and leave the body.
+    # Complete blocks may appear as escaped strings or with internal whitespace.
+    # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
+    # OpenPGP armor names a secret key PGP PRIVATE KEY BLOCK (older tools:
+    # PGP SECRET KEY BLOCK); public keys, signatures and messages stay text.
+    re.compile(r"-----BEGIN (?P<keytype>" + _PRIVATE_KEY_LABEL + r")-----"
+               r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
+               r"-----END (?P=keytype)-----"),
+    # Match PEM body lines locally, independent of whether the trailer is present.
+    # A second header or a prose line cannot pull the scan into the next block.
+    # OpenPGP adds armor headers (Version:, Comment:) and a =CRC line.
+    re.compile(r"-----BEGIN " + _PRIVATE_KEY_LABEL + r"-----"
+               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset"
+               r"|MessageID):[^\r\n]*){0,8}"
+               r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
+               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
+               r"(?:[ \t]*\r?\n[ \t]*=[A-Za-z0-9+/]{4}(?=[ \t]*(?:\r?\n|\Z)))?"
+               r"(?:[ \t]*\r?\n[ \t]*-----END " + _PRIVATE_KEY_LABEL + r"-----)?"),
     re.compile(r"(?i)(?<=[?&])" + _SECRET_NAME + r"=[^&\s]{8,}"),
     # An Azure SAS URL carries its HMAC as sig=; a signature is at least 16
     # characters, so a short query value such as sig=short stays text. Stop
@@ -243,7 +609,7 @@ BUILTIN_PATTERNS = (
     re.compile(r"""(?i)(?a:(?<![a-z0-9_-]))(?:(?:setx(?:[ \t]+/m)?|set[ \t]+-[a-z]{0,3}x[a-z]{0,3})"""
                r"""[ \t]+["\']?""" + _SECRET_NAME + r"""["\']?[ \t]+|setenvironmentvariable\([ \t]*["\']"""
                + _SECRET_NAME + r"""["\'][ \t]*,[ \t]*)"""
-               + "(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span() + "|"
+               + "(?:" + _QUOTED_VALUE + r"|(?=\S{0,%d}?\d)" % _SETX_DIGIT_REACH + _backtick_span() + "|"
                + _unquoted_value(start=r"(?=[^\s,;]*\d)", head_runs=True, suffix=False)
                + "|" + _SETX_FALLBACK + ")"),
     # A long command-line flag also separates the value with a space: mysql
@@ -255,7 +621,38 @@ BUILTIN_PATTERNS = (
     re.compile(r"(?i)(?a:(?<![a-z0-9_-]))--(?!no-)(?a:(?:[a-z][a-z0-9]*-){0,3})" + _SECRET_NAME
                + r"(?a:(?![a-z0-9_-]))[ \t]+(?!-)(?:" + _QUOTED_VALUE + r"|(?=\S*\d)" + _backtick_span()
                + "|" + _unquoted_value(start=r"(?=[^\s,;]*\d)") + ")"),
-    re.compile(r"(?<=://)[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+)"),
+    # URL userinfo. A pasted connection string often holds a raw @, #, ? or /
+    # in the password (P@ss#2024); those branches read on to an @ that a host
+    # follows, and the host must end at a port, a path, a space or the end.
+    # The first @ whose host looks like one (a dot, localhost or a port) ends
+    # the password, so a later @ in the path or query (repo.git@v2, ?email=a@b)
+    # stays text; otherwise the last @ in the word does. A port before a path
+    # ("localhost:3000/@vite/client") and an IPv6 host stay text: the branch
+    # needs a character other than a digit before the first /, ? or #. A path
+    # segment that opens with @ (/@vite, /@user) is never part of a password,
+    # whatever stands in the port (:PORT, :${PORT}). A user part that holds @
+    # is an scp-style git address there (git@host:org/repo.git@v1), so these
+    # branches take no @ before the colon. A port ends the host only before a
+    # path, a separator or a quote, so P@ss:1234@host is one password. The run
+    # stays inside its own string: it crosses no quote and no ,NAME= or ;NAME=
+    # field, so a bare service host (@db/app) in compact JSON or an env line
+    # never pulls the mask into the next field. An e-mail user name (SMTP,
+    # IMAP) takes a #, ? password that holds no / or @. The first branch does
+    # not stop at an @ that another @ follows before the path: a piece of the
+    # password (P@ss.w0rd"x@host, Pa@ss:5432,x@host) is not the host, and the
+    # later branches read on to the last @.
+    re.compile(r"(?<=://)(?!\[)(?:"
+               r"[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}?(?<!/)"
+               r"(?!@[^\s/?#@]*@)"
+               r"(?=@(?:(?i:localhost)(?![^\s@/?#:])|[^\s@/?#:]{0,254}\.|[^\s@/?#:]{1,255}:[0-9]))"
+               r"(?=@[^\s@/?#:\x22\x27]{1,255}(?::[0-9]{1,5}(?=[/?#,;\x22\x27)>\]\\]|\s|\Z)"
+               r"|(?=[/?#\x22\x27]|\s|\Z)))"
+               r"|[^/\s?#:@]*:(?=[^/\s?#]*[^/\s?#0-9])" + _URL_PASSWORD_RUN + r"{1,256}(?<!/)"
+               r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
+               r"|[^/\s?#:@]+@[^/\s?#:@]+:(?=[^\s/@?#\x22\x27]*[^\s/@?#0-9\x22\x27])"
+               r"(?=[^\s/@\x22\x27]*[#?])[^\s/@\x22\x27]{1,256}"
+               r"(?=@[^\s@/?#:]{1,255}(?:[:/?#]|\s|\Z))"
+               r"|[^/\s?#:]*:[^/\s?#]*(?=@[^/\s?#@]+))"),
     re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,255}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,255}\b"),
     # Hugging Face access token: hf_ plus exactly 34 letters or digits. A fixed length
@@ -265,18 +662,10 @@ BUILTIN_PATTERNS = (
     # or dash before the key, or a sentence-ending period after it, still redacts.
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,255}(?![A-Za-z0-9_-])"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
-    # Complete blocks may appear as escaped strings or with internal whitespace.
-    # Stop at the next PEM boundary, so missing trailers cannot cause repeated rescans.
-    re.compile(r"-----BEGIN (?P<keytype>[A-Z0-9 ]*PRIVATE KEY)-----"
-               r"(?:(?!-----(?:BEGIN|END) )[\s\S])*"
-               r"-----END (?P=keytype)-----"),
-    # Match PEM body lines locally, independent of whether the trailer is present.
-    # A second header or a prose line cannot pull the scan into the next block.
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
-               r"(?:[ \t]*\r?\n[ \t]*(?:Proc-Type:|DEK-Info:)[^\r\n]*){0,2}"
-               r"(?:[ \t]*\r?\n(?=[ \t]*\r?\n))?"
-               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))*"
-               r"(?:[ \t]*\r?\n[ \t]*-----END [A-Z0-9 ]*PRIVATE KEY-----)?"),
+    # A PuTTY .ppk file holds its private key as the base64 lines after
+    # Private-Lines: N; the public lines and the MAC line stay.
+    _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
+              r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
     # A copied API-key header ends at the line or its shell/Markdown quote.
     re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}"
                r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}"
@@ -305,7 +694,10 @@ BUILTIN_PATTERNS = (
     _prefixed(r"hooks\.slack\.com/", r"(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,120}(?![A-Za-z0-9+/])"),
     _prefixed(r"discord", r"(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/[0-9]{17,20}/[A-Za-z0-9_-]{60,80}(?![A-Za-z0-9_-])"),
     # Telegram bot token: the bot id, a colon and 35 characters that start with A.
-    re.compile(r"(?<![A-Za-z0-9_:])[0-9]{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
+    # The Bot API writes the token right after bot in its URLs (api.telegram.org/bot<id>:...,
+    # /file/bot<id>:...), as curl lines, client logs and HTTP errors show it; a browser may
+    # copy the colon percent-encoded.
+    re.compile(r"(?:(?<=bot)|(?<![A-Za-z0-9_:]))[0-9]{5,16}(?::|%3[Aa])A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])"),
     _prefixed(r"shp", r"(?:at|ca|pa|ss)_[a-fA-F0-9]{32}(?![A-Za-z0-9_])"),
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
@@ -367,6 +759,22 @@ BUILTIN_PATTERNS = (
     _prefixed(r"GOCSPX-", r"[A-Za-z0-9_-]{28}(?![A-Za-z0-9_-])"),
     _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
+    _EVM_PRIVATE_KEY,
+)
+
+_PROVIDER_TOKEN_PATTERNS = (
+    # AI provider, registry and OAuth tokens, shaped as in the trufflehog detectors: Groq
+    # gsk_, xAI xai-, Replicate r8_, NVIDIA nvapi-, Docker Hub dckr_pat_, Supabase sbp_
+    # and Google OAuth access tokens ya29. (variable length, at least 10). The fixed
+    # length keeps model and package names such as xai-grok-4 or xai-sdk out; the prefix
+    # alone or a short run stays text.
+    _prefixed(r"gsk_", r"[A-Za-z0-9]{52}(?![A-Za-z0-9_])"),
+    _prefixed(r"xai-", r"[A-Za-z0-9_]{80}(?![A-Za-z0-9_-])"),
+    _prefixed(r"r8_", r"[A-Za-z0-9_-]{37}(?![A-Za-z0-9_-])"),
+    _prefixed(r"nvapi-", r"[A-Za-z0-9_-]{64}(?![A-Za-z0-9_-])"),
+    _prefixed(r"dckr_pat_", r"[A-Za-z0-9_-]{27}(?![A-Za-z0-9_-])"),
+    _prefixed(r"sbp_", r"[a-z0-9]{40}(?![A-Za-z0-9_])"),
+    _prefixed(r"ya29\.", r"[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])"),
 )
 
 
@@ -393,8 +801,91 @@ def _custom_literals(state):
 _BASIC_AUTH = re.compile(r"(?i)\bbasic[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])")
 
 
-def _without_format(text):
-    return ''.join(character for character in text if unicodedata.category(character) != 'Cf')
+# Default_Ignorable_Code_Point characters outside category Cf (DerivedCoreProperties),
+# plus the blank Braille cell: each renders as nothing or as a blank, so a token
+# written with one inside still reads and copies as the whole token. The tag block
+# U+E0000-E0FFF holds the supplementary variation selectors.
+_INVISIBLE = re.compile(
+    '[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufe00-\ufe0f'
+    '\uffa0\ufff0-\ufff8\U000e0000-\U000e0fff]')
+# A Markdown backslash escape of token punctuation next to a token character, another
+# escape or a character reference (ghp\_, sk\-proj, \-\-\-\-\-BEGIN, gh&#112;\_&#81;;
+# doubled as a JSON string holds it, https:\/\/ as some JSON encoders write it; '~' as
+# Markdown writers escape it inside 8Q~ and sha256~ tokens), an
+# escaped ':' or '=' anywhere, and a numeric character reference (&#95;, &#x2d;, &#350;)
+# render as the bare character. The neighbours are read before any reference is decoded,
+# so ';' (a reference's end) and '&' (its start) count as token neighbours. A backslash
+# elsewhere (C:\Users, \n, a lone \- before a list item) is left alone.
+_ESCAPE_OR_ENTITY = re.compile(
+    r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
+    r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
+    r"|\\{1,2}(?=[:=])"
+    r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
+
+
+def _is_hidden(c):
+    return unicodedata.category(c) == 'Cf' or _INVISIBLE.match(c) is not None
+
+
+def _entity_value(match):
+    """The probe text for a character reference, or None to keep it as written."""
+    code = int(match[1]) if match[1] is not None else int(match[2], 16)
+    if code >= 0x110000:
+        return None
+    c = chr(code)
+    if _is_hidden(c):
+        return ''
+    # A blank renders as itself (a no-break space too). A line break reference renders as
+    # a blank inside a paragraph; it is read as a space, so no line edge moves. Other
+    # control references stay as written.
+    if c == '\t' or unicodedata.category(c) == 'Zs':
+        return c
+    if c.isspace():
+        return ' '
+    return c if c.isprintable() else None
+
+
+def _without_format(text, positions=None):
+    """The probe text: what a reader sees, with a map back to the original.
+
+    Format (Cf) and other default-ignorable characters are dropped; then a Markdown
+    escape of token punctuation is dropped and a numeric character reference for a
+    printable character or a blank is read as that character (a line break reference as
+    a space). positions receives the original index
+    of every probe character (a decoded reference maps to its '&') only when the
+    probe differs from text. Linear in the text length.
+    """
+    if text.isascii():
+        if '\\' not in text and '&#' not in text:
+            return text
+        visible, index = text, range(len(text))
+    elif _INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text):
+        index = [i for i, c in enumerate(text) if c < '\x80' or not _is_hidden(c)]
+        visible = ''.join(text[i] for i in index)
+    else:
+        visible, index = text, range(len(text))
+    if '\\' in visible or '&#' in visible:
+        parts, mapped, end = [], [], 0
+        for match in _ESCAPE_OR_ENTITY.finditer(visible):
+            value = '' if match[0][0] == '\\' else _entity_value(match)
+            if value is None:
+                continue
+            start = match.start()
+            parts.append(visible[end:start])
+            mapped.extend(index[end:start])
+            if value:
+                parts.append(value)
+                mapped.append(index[start])
+            end = match.end()
+        if parts:
+            parts.append(visible[end:])
+            mapped.extend(index[end:])
+            visible, index = ''.join(parts), mapped
+    if len(visible) == len(text):
+        return text
+    if positions is not None:
+        positions.extend(index)
+    return visible
 
 
 _STATUS_LABEL = re.compile(_TURKISH_NAME, re.IGNORECASE)
@@ -449,6 +940,8 @@ def _match_span(pattern, text, match):
     if pattern is _CURL_USER:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
+    if pattern is _EVM_PRIVATE_KEY:
+        return match.span('redact')
     return match.start(), match.end()
 
 
@@ -492,12 +985,14 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         spans.append((start, stop, value))
         end = mstop
         count += 1
+    if not spans:
+        return text, positions, spans, count
     parts.append(text[end:])
     mapped.extend(positions[end:])
     return ''.join(parts), mapped, spans, count
 
 
-def _restore_original(text, spans):
+def _restore_original(text, spans, collect=None):
     merged = []
     for start, stop, value in sorted(spans):
         if merged and start < merged[-1][1]:
@@ -505,6 +1000,8 @@ def _restore_original(text, spans):
             merged[-1] = (previous[0], max(stop, previous[1]), previous[2])
         else:
             merged.append((start, stop, value))
+    if collect is not None and merged:
+        collect(merged)
     parts, end = [], 0
     for start, stop, value in merged:
         parts.extend((text[end:start], value))
@@ -513,12 +1010,34 @@ def _restore_original(text, spans):
     return ''.join(parts), len(merged)
 
 
-def _redact(text, patterns, preserve_status=False):
-    # ASCII cannot contain Cf characters; preserve the original substitution path.
-    if text.isascii() or not any(unicodedata.category(character) == 'Cf' for character in text):
+def _token_spans(text, positions, provider_patterns):
+    spans = []
+    for pattern in provider_patterns:
+        offset = 0
+        while (match := pattern.search(text, offset)) is not None:
+            start, stop = match.span()
+            spans.append((positions[start], positions[stop - 1] + 1, '[REDACTED]'))
+            # Another token of the same family can start inside this match.
+            offset = start + 1
+    return spans
+
+
+def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=()):
+    if prepared is None:
+        positions = []
+        normalized = _without_format(text, positions)
+    else:
+        normalized, positions = prepared
+    has_format = len(normalized) != len(text)
+    if not has_format and not provider_spans:
         result, count = text, 0
         for pattern in patterns:
-            if preserve_status and pattern is _ASSIGNMENT:
+            if collect is not None:
+                result, _, spans, matches = _sub_normalized(
+                    pattern, result, range(len(result)), result if preserve_status else None)
+                if spans:
+                    collect(spans)
+            elif preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
                          if not _is_status_line(result, m.start(), m.end())]
                 result, matches = _restore_original(result, spans)
@@ -534,14 +1053,12 @@ def _redact(text, patterns, preserve_status=False):
             count += matches
         return result, count
     status_source = text if preserve_status else None
-    positions = [index for index, character in enumerate(text)
-                 if unicodedata.category(character) != 'Cf']
-    normalized = ''.join(text[index] for index in positions)
-    spans = []
-    for pattern in patterns:
-        normalized, positions, found, _ = _sub_normalized(
-            pattern, normalized, positions, status_source)
-        spans.extend(found)
+    spans = list(provider_spans)
+    if has_format:
+        for pattern in patterns:
+            normalized, positions, found, _ = _sub_normalized(
+                pattern, normalized, positions, status_source)
+            spans.extend(found)
     # Normalization can remove an existing regex boundary (x + Cf + sk-...).
     # Preserve raw matches too; union their original spans before replacing so a
     # raw partial match cannot prevent normalization from masking the whole key.
@@ -550,14 +1067,85 @@ def _redact(text, patterns, preserve_status=False):
         raw, raw_positions, found, _ = _sub_normalized(
             pattern, raw, raw_positions, status_source)
         spans.extend(found)
-    return _restore_original(text, spans)
+    return _restore_original(text, spans, collect)
 
 
 def redact(text, state, *, preserve_status=False):
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
-    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status)
+    normalized_positions = []
+    probe = _without_format(text, normalized_positions)
+    prepared = probe, normalized_positions
+    early_curl = []
+    # Find curl credentials before another mask can consume an argument's quote.
+    # Both the command and a user option must survive format-character removal.
+    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
+        _redact(text, (_CURL_USER,), collect=early_curl.extend, prepared=prepared)
+    # Find provider tokens before sequential substitutions can hide part of one.
+    provider_spans = _token_spans(text, range(len(text)), provider_patterns=_PROVIDER_TOKEN_PATTERNS)
+    if len(probe) != len(text):
+        provider_spans.extend(_token_spans(probe, normalized_positions,
+                                          provider_patterns=_PROVIDER_TOKEN_PATTERNS))
+    literals = _custom_literals(state)
+    if not early_curl and not provider_spans:
+        return _redact_secrets(text, literals, preserve_status, prepared=prepared)
+
+    # Run the existing sequence as well: earlier masks can shorten arguments or
+    # cover more of a credential than the curl pattern. Merge in original coordinates.
+    def scan(provider_spans=()):
+        spans = []
+        positions = range(len(text))
+
+        def collect(masks):
+            nonlocal positions
+            mapped, end = [], 0
+            for start, stop, value in masks:
+                spans.append((positions[start], positions[stop - 1] + 1, value))
+                mapped.extend(positions[end:start])
+                mapped.extend([positions[start]] * len(value))
+                end = stop
+            mapped.extend(positions[end:])
+            positions = mapped
+
+        previous = _redact_secrets(text, literals, preserve_status, collect,
+                                   prepared=prepared, provider_spans=provider_spans)
+        return previous, spans
+
+    def covered_size(masks):
+        return sum(stop - start for start, stop, _ in masks)
+
+    previous, spans = scan()
+    baseline_masks = []
+    _restore_original(text, spans, baseline_masks.extend)
+    curl_masks = []
+    curl_result = _restore_original(text, baseline_masks + early_curl, curl_masks.extend)
+    if covered_size(curl_masks) == covered_size(baseline_masks):
+        curl_result = previous
+    if not provider_spans:
+        return curl_result
+
+    # Provider masks can hide part of a Basic credential or custom literal, or
+    # expose a new match. Preserve both substitution sequences before restoring.
+    provider_result, spans_with_providers = scan(provider_spans)
+    provider_masks = []
+    _restore_original(text, spans_with_providers, provider_masks.extend)
+    combined_masks = []
+    result = _restore_original(text, curl_masks + provider_masks, combined_masks.extend)
+    # An identical rendered string can leave different copies of repeated text
+    # visible. Reuse a result only if it covers the full union of positions.
+    combined_size = covered_size(combined_masks)
+    if combined_size == covered_size(provider_masks):
+        return provider_result
+    if combined_size == covered_size(curl_masks):
+        return curl_result
+    return result
+
+
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=()):
+    result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
+                            prepared=prepared, provider_spans=provider_spans)
+    basic_spans = []
     def redact_basic(match):
         nonlocal count
         try:
@@ -566,35 +1154,36 @@ def redact(text, state, *, preserve_status=False):
             return match[0]
         if b':' not in decoded:
             return match[0]
+        if collect is not None:
+            basic_spans.append((*match.span(), '[REDACTED]'))
         count += 1
         return '[REDACTED]'
 
     result = _BASIC_AUTH.sub(redact_basic, result)
-    for literal in _custom_literals(state):
+    if basic_spans:
+        collect(basic_spans)
+    literal_probe = prepared if count == 0 else None
+    for literal in literals:
         normalized = _without_format(literal)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),))
+            if literal_probe is None:
+                positions = []
+                literal_probe = _without_format(result, positions), positions
+            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect,
+                                      prepared=literal_probe)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)
             if matches:
+                if collect is not None:
+                    collect([(m.start(), m.end(), '[REDACTED]')
+                             for m in re.finditer(re.escape(literal), result)])
                 result = result.replace(literal, '[REDACTED]')
+        if matches:
+            literal_probe = None
         count += matches
     return result, count
-
-
-class OutsideSecretRefused(ValueError):
-    """A write from a folder outside the vault, secret_filter off, carries a recognized secret."""
-
-
-def refusal(where, inside_hint=True):
-    """The refusal message: names the field or option, never the value."""
-    return ("refused: " + where + " holds what looks like a secret (API key, token or password); "
-            "nothing with it was written. Remove that value and run the command again. This check "
-            "applies to writes run from a folder outside the vault while secret_filter is off; if the "
-            "text is not a secret, write it without the full value" +
-            (", or run the same command from the vault folder." if inside_hint else "."))
 
 
 def secret_field(value, state, field, key=None):
@@ -603,8 +1192,31 @@ def secret_field(value, state, field, key=None):
     Pure: the same detectors as redact(), nothing is recorded or written. Returns None when
     the request is clean; the secret itself is never part of the answer. Like the metadata
     filter's facts walk, a string is also read with the nearest object key in front of it
-    (`password: ...`, plain and JSON-quoted), and list elements keep that key.
+    (`password: ...`, plain and JSON-quoted), and list elements keep that key. A recovery
+    phrase split over several strings (a list, a numbered map, one key per word) is found
+    by reading all the values together once, see recovery_phrase_paths().
     """
+    found = _secret_field(value, state, field, key)
+    if found is None and not isinstance(value, str):
+        runs = recovery_phrase_paths(value)
+        if not runs:
+            return None
+        # Name the innermost field that holds the whole phrase (the list, the map).
+        shared = runs[0][0]
+        for path in runs[0][1:]:
+            while path[:len(shared)] != shared:
+                shared = shared[:-1]
+        node, found = value, field
+        for part in shared:
+            found = (f'{found}[{part}]' if isinstance(node, (list, tuple))
+                     else (found + '.' if found else '') + (str(part) or "''"))
+            node = node[part]
+    # A hit is never an empty name: a caller tests the answer for truth, and a phrase split
+    # over two top-level fields of a request has no field of its own.
+    return None if found is None else found or 'the request'
+
+
+def _secret_field(value, state, field, key=None):
     if isinstance(value, str):
         candidates = [value] if key is None else [
             value, key + ': ' + value, key + ': ' + json.dumps(value, ensure_ascii=False)]
@@ -614,51 +1226,276 @@ def secret_field(value, state, field, key=None):
         return field if key is not None and redact(key + ': ' + json.dumps(value), state)[1] else None
     if isinstance(value, dict):
         for name, item in value.items():
-            if secret_field(name, state, 'key'):
+            if _secret_field(name, state, 'key'):
                 # A field name is shown to the caller: never spell out a secret used as one.
                 return (field or 'the request') + ' (an object key)'
-            found = secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
-                                 name if isinstance(name, str) else None)
+            found = _secret_field(item, state, (field + '.' if field else '') + (str(name) or "''"),
+                                  name if isinstance(name, str) else None)
             if found:
                 return found
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            found = secret_field(item, state, f'{field}[{index}]', key)
+            found = _secret_field(item, state, f'{field}[{index}]', key)
             if found:
                 return found
     return None
 
 
-def record(state, count):
-    """Persist only aggregate counts outside the vault; never persist matches."""
-    if type(count) is not int or count < 0:
-        raise ValueError('redaction count must be a nonnegative integer')
-    state = Path(state)
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = state / 'secret-filter.sqlite3'
-    if path.is_symlink():
-        raise ValueError('secret filter health database must not be a symlink')
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
-        db.execute('CREATE TABLE IF NOT EXISTS health (id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL, last_count INTEGER NOT NULL, last_at TEXT)')
-        db.execute('BEGIN IMMEDIATE')
-        row = db.execute('SELECT total FROM health WHERE id=1').fetchone()
-        total = (row[0] if row else 0) + count
-        db.execute('INSERT OR REPLACE INTO health VALUES (1,?,?,?)',
-                   (total, count, datetime.now(timezone.utc).isoformat()))
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
-    return {'total': total, 'last_count': count}
+def recovery_phrase_paths(value, sequences=(list, tuple)):
+    """Recovery phrases split over the string values of a structured value, as paths.
+
+    Returns one list per phrase found, holding the path (a tuple of keys and indexes) of
+    every string the phrase touches; empty when there is none. See recovery_phrase_spans()."""
+    return [[path for path, _, _ in run] for run in recovery_phrase_spans(value, sequences)]
 
 
-def health(state):
-    path = Path(state) / 'secret-filter.sqlite3'
-    if not path.exists():
-        return {'total': 0, 'last_count': 0, 'last_at': None}
-    if path.is_symlink() or not path.is_file():
-        raise ValueError('secret filter health database must be a regular file')
-    with closing(sqlite3.connect(path, timeout=2)) as db:
-        row = db.execute('SELECT total,last_count,last_at FROM health WHERE id=1').fetchone()
-    return ({'total': row[0], 'last_count': row[1], 'last_at': row[2]}
-            if row else {'total': 0, 'last_count': 0, 'last_at': None})
+def _numbered_key(name):
+    """True for an object key that carries a number (`7`, `"7"`, `word7`, `kelime_07`), in
+    any digit glyph (`¹`, `①`, `⑫`, see _PHRASE_DIGIT)."""
+    return (isinstance(name, (int, float)) and not isinstance(name, bool)) or (
+        isinstance(name, str) and _PHRASE_NUMBER.search(name) is not None)
+
+
+def recovery_phrase_spans(value, sequences=(list, tuple)):
+    """Recovery phrases split over the string values of a structured value.
+
+    A phrase sent one word per list element, per numbered key or per object is in no
+    single string. Here every string value of the request (object keys left out; an empty
+    one, or one that is only a number, is a list number and is skipped) is read in document
+    order, one per line, and the phrase detector runs once over that text, whatever the
+    nesting depth: a phrase is found across values, lists and maps, next to any number of
+    sibling tags or enum values. An object key on the path of the values counts as a label
+    (`seed: [...]`).
+    A list and a line keep the order their author gave them, so the wallet check can read
+    them; a map or a set of records does not (its keys may come sorted in any way). A run is
+    therefore masked whole when it holds twelve list words or more from
+    entries: a value under a key that carries a number (`"7"`, `word7`, `kelime_07`, or a
+    row under such a key), a one-word value of a map or of a record, or a one-word cell of a
+    row (a list inside a list). It is also masked whole when a number stands between its
+    first and last string in document order, as a digit between the words of a text run
+    does (see _PHRASE_LAYOUT): a number value, a string that is only a number, or a key that
+    carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
+    `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
+    Returns one list per phrase found, holding (path, start, end) for every string the
+    phrase touches: the path is a tuple of keys and indexes, start:end the part of that
+    string the phrase covers. Empty when there is none. Pure and linear."""
+    # (path, item, named: under a label key, numbered: under a key with a number, in_list: an
+    # element of a list, entry: a one-word string here is an entry of a map, record or row)
+    # marks: numbers met so far in document order (number values, number-only strings, keys
+    # with a number); each leaf keeps the count met up to it.
+    leaves, stack, marks = [], [((), value, False, False, False, False)], 0
+    while stack:
+        path, item, named, numbered, in_list, entry = stack.pop()
+        marks += numbered
+        if isinstance(item, str):
+            # Read as the probe reads it: an invisible character, a Markdown escape or a
+            # character reference turns neither a list number (`&#49;`, `1​`) nor an
+            # empty value into a word. Both are short; a long value is read in the probe.
+            bare = item.strip()
+            if len(bare) <= 64:
+                bare = _without_format(bare).strip()
+            if bare and not _PHRASE_NUMBER.fullmatch(bare):
+                leaves.append((path, item, named, numbered or (entry and len(bare.split()) == 1),
+                               marks))
+            elif bare:
+                marks += 1
+        elif isinstance(item, (int, float)) and not isinstance(item, bool):
+            marks += 1
+        elif isinstance(item, dict):
+            stack.extend(((*path, name), child,
+                          named or (isinstance(name, str)
+                                    and bool(_PHRASE_LABEL.search(_without_format(name)))),
+                          _numbered_key(name), False, True)
+                         for name, child in reversed(item.items()))
+        elif isinstance(item, sequences):
+            # A list inside a list, or under a numbered key, is a row of a card.
+            row = in_list or numbered
+            stack.extend(((*path, index), child, named, False, True, row)
+                         for index, child in reversed(list(enumerate(item))))
+    if len(leaves) < 2:
+        return []
+    starts, offset = [], 0
+    for leaf in leaves:
+        starts.append(offset)
+        offset += len(leaf[1]) + 1
+    joined = '\n'.join(leaf[1] for leaf in leaves)
+    positions = []
+    probe = _without_format(joined, positions)
+    # Where each leaf starts in the probe (the map back to the original only grows).
+    probe_starts = [bisect.bisect_left(positions, start) for start in starts] if positions else list(starts)
+    probe_starts.append(len(probe) + 1)
+
+    def touched(start, end):
+        """(leaf index, start, end in the leaf) for a span of the probe."""
+        if positions:
+            start, end = positions[start], positions[end - 1] + 1
+        index = bisect.bisect_right(starts, start) - 1
+        while index < len(leaves) and starts[index] < end:
+            yield index, max(start - starts[index], 0), min(end - starts[index], len(leaves[index][1]))
+            index += 1
+
+    def whole(start, end):
+        entries, first, last = 0, None, None
+        for index, _, _ in touched(start, end):
+            _, _, named, entry, _ = leaves[index]
+            if named:
+                return True
+            if entry:
+                # Count the words as the probe shows them (`sh&#105;ft` is one word).
+                entries += len(_PHRASE_TOKEN.findall(
+                    probe, max(start, probe_starts[index]), min(end, probe_starts[index + 1] - 1)))
+            first = index if first is None else first
+            last = index
+        # A number between the first and the last string of the run.
+        return entries >= _PHRASE_MIN_WORDS or (
+            first is not None and leaves[last][4] > leaves[first][4])
+
+    return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
+            for match in _RECOVERY_PHRASE.finditer(probe, whole)]
+
+
+# The BIP39 English wordlist (2048 words, bitcoin/bips bip-0039/english.txt). Its
+# newline-joined form hashes to SHA-256 2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda;
+# a test checks it.
+_BIP39_ENGLISH = """
+abandon ability able about above absent absorb abstract absurd abuse access accident account
+accuse achieve acid acoustic acquire across act action actor actress actual adapt add addict
+address adjust admit adult advance advice aerobic affair afford afraid again age agent agree
+ahead aim air airport aisle alarm album alcohol alert alien all alley allow almost alone alpha
+already also alter always amateur amazing among amount amused analyst anchor ancient anger angle
+angry animal ankle announce annual another answer antenna antique anxiety any apart apology
+appear apple approve april arch arctic area arena argue arm armed armor army around arrange
+arrest arrive arrow art artefact artist artwork ask aspect assault asset assist assume asthma
+athlete atom attack attend attitude attract auction audit august aunt author auto autumn average
+avocado avoid awake aware away awesome awful awkward axis baby bachelor bacon badge bag balance
+balcony ball bamboo banana banner bar barely bargain barrel base basic basket battle beach bean
+beauty because become beef before begin behave behind believe below belt bench benefit best
+betray better between beyond bicycle bid bike bind biology bird birth bitter black blade blame
+blanket blast bleak bless blind blood blossom blouse blue blur blush board boat body boil bomb
+bone bonus book boost border boring borrow boss bottom bounce box boy bracket brain brand brass
+brave bread breeze brick bridge brief bright bring brisk broccoli broken bronze broom brother
+brown brush bubble buddy budget buffalo build bulb bulk bullet bundle bunker burden burger burst
+bus business busy butter buyer buzz cabbage cabin cable cactus cage cake call calm camera camp
+can canal cancel candy cannon canoe canvas canyon capable capital captain car carbon card cargo
+carpet carry cart case cash casino castle casual cat catalog catch category cattle caught cause
+caution cave ceiling celery cement census century cereal certain chair chalk champion change
+chaos chapter charge chase chat cheap check cheese chef cherry chest chicken chief child chimney
+choice choose chronic chuckle chunk churn cigar cinnamon circle citizen city civil claim clap
+clarify claw clay clean clerk clever click client cliff climb clinic clip clock clog close cloth
+cloud clown club clump cluster clutch coach coast coconut code coffee coil coin collect color
+column combine come comfort comic common company concert conduct confirm congress connect
+consider control convince cook cool copper copy coral core corn correct cost cotton couch
+country couple course cousin cover coyote crack cradle craft cram crane crash crater crawl crazy
+cream credit creek crew cricket crime crisp critic crop cross crouch crowd crucial cruel cruise
+crumble crunch crush cry crystal cube culture cup cupboard curious current curtain curve cushion
+custom cute cycle dad damage damp dance danger daring dash daughter dawn day deal debate debris
+decade december decide decline decorate decrease deer defense define defy degree delay deliver
+demand demise denial dentist deny depart depend deposit depth deputy derive describe desert
+design desk despair destroy detail detect develop device devote diagram dial diamond diary dice
+diesel diet differ digital dignity dilemma dinner dinosaur direct dirt disagree discover disease
+dish dismiss disorder display distance divert divide divorce dizzy doctor document dog doll
+dolphin domain donate donkey donor door dose double dove draft dragon drama drastic draw dream
+dress drift drill drink drip drive drop drum dry duck dumb dune during dust dutch duty dwarf
+dynamic eager eagle early earn earth easily east easy echo ecology economy edge edit educate
+effort egg eight either elbow elder electric elegant element elephant elevator elite else embark
+embody embrace emerge emotion employ empower empty enable enact end endless endorse enemy energy
+enforce engage engine enhance enjoy enlist enough enrich enroll ensure enter entire entry
+envelope episode equal equip era erase erode erosion error erupt escape essay essence estate
+eternal ethics evidence evil evoke evolve exact example excess exchange excite exclude excuse
+execute exercise exhaust exhibit exile exist exit exotic expand expect expire explain expose
+express extend extra eye eyebrow fabric face faculty fade faint faith fall false fame family
+famous fan fancy fantasy farm fashion fat fatal father fatigue fault favorite feature february
+federal fee feed feel female fence festival fetch fever few fiber fiction field figure file film
+filter final find fine finger finish fire firm first fiscal fish fit fitness fix flag flame
+flash flat flavor flee flight flip float flock floor flower fluid flush fly foam focus fog foil
+fold follow food foot force forest forget fork fortune forum forward fossil foster found fox
+fragile frame frequent fresh friend fringe frog front frost frown frozen fruit fuel fun funny
+furnace fury future gadget gain galaxy gallery game gap garage garbage garden garlic garment gas
+gasp gate gather gauge gaze general genius genre gentle genuine gesture ghost giant gift giggle
+ginger giraffe girl give glad glance glare glass glide glimpse globe gloom glory glove glow glue
+goat goddess gold good goose gorilla gospel gossip govern gown grab grace grain grant grape
+grass gravity great green grid grief grit grocery group grow grunt guard guess guide guilt
+guitar gun gym habit hair half hammer hamster hand happy harbor hard harsh harvest hat have hawk
+hazard head health heart heavy hedgehog height hello helmet help hen hero hidden high hill hint
+hip hire history hobby hockey hold hole holiday hollow home honey hood hope horn horror horse
+hospital host hotel hour hover hub huge human humble humor hundred hungry hunt hurdle hurry hurt
+husband hybrid ice icon idea identify idle ignore ill illegal illness image imitate immense
+immune impact impose improve impulse inch include income increase index indicate indoor industry
+infant inflict inform inhale inherit initial inject injury inmate inner innocent input inquiry
+insane insect inside inspire install intact interest into invest invite involve iron island
+isolate issue item ivory jacket jaguar jar jazz jealous jeans jelly jewel job join joke journey
+joy judge juice jump jungle junior junk just kangaroo keen keep ketchup key kick kid kidney kind
+kingdom kiss kit kitchen kite kitten kiwi knee knife knock know lab label labor ladder lady lake
+lamp language laptop large later latin laugh laundry lava law lawn lawsuit layer lazy leader
+leaf learn leave lecture left leg legal legend leisure lemon lend length lens leopard lesson
+letter level liar liberty library license life lift light like limb limit link lion liquid list
+little live lizard load loan lobster local lock logic lonely long loop lottery loud lounge love
+loyal lucky luggage lumber lunar lunch luxury lyrics machine mad magic magnet maid mail main
+major make mammal man manage mandate mango mansion manual maple marble march margin marine
+market marriage mask mass master match material math matrix matter maximum maze meadow mean
+measure meat mechanic medal media melody melt member memory mention menu mercy merge merit merry
+mesh message metal method middle midnight milk million mimic mind minimum minor minute miracle
+mirror misery miss mistake mix mixed mixture mobile model modify mom moment monitor monkey
+monster month moon moral more morning mosquito mother motion motor mountain mouse move movie
+much muffin mule multiply muscle museum mushroom music must mutual myself mystery myth naive
+name napkin narrow nasty nation nature near neck need negative neglect neither nephew nerve nest
+net network neutral never news next nice night noble noise nominee noodle normal north nose
+notable note nothing notice novel now nuclear number nurse nut oak obey object oblige obscure
+observe obtain obvious occur ocean october odor off offer office often oil okay old olive
+olympic omit once one onion online only open opera opinion oppose option orange orbit orchard
+order ordinary organ orient original orphan ostrich other outdoor outer output outside oval oven
+over own owner oxygen oyster ozone pact paddle page pair palace palm panda panel panic panther
+paper parade parent park parrot party pass patch path patient patrol pattern pause pave payment
+peace peanut pear peasant pelican pen penalty pencil people pepper perfect permit person pet
+phone photo phrase physical piano picnic picture piece pig pigeon pill pilot pink pioneer pipe
+pistol pitch pizza place planet plastic plate play please pledge pluck plug plunge poem poet
+point polar pole police pond pony pool popular portion position possible post potato pottery
+poverty powder power practice praise predict prefer prepare present pretty prevent price pride
+primary print priority prison private prize problem process produce profit program project
+promote proof property prosper protect proud provide public pudding pull pulp pulse pumpkin
+punch pupil puppy purchase purity purpose purse push put puzzle pyramid quality quantum quarter
+question quick quit quiz quote rabbit raccoon race rack radar radio rail rain raise rally ramp
+ranch random range rapid rare rate rather raven raw razor ready real reason rebel rebuild recall
+receive recipe record recycle reduce reflect reform refuse region regret regular reject relax
+release relief rely remain remember remind remove render renew rent reopen repair repeat replace
+report require rescue resemble resist resource response result retire retreat return reunion
+reveal review reward rhythm rib ribbon rice rich ride ridge rifle right rigid ring riot ripple
+risk ritual rival river road roast robot robust rocket romance roof rookie room rose rotate
+rough round route royal rubber rude rug rule run runway rural sad saddle sadness safe sail salad
+salmon salon salt salute same sample sand satisfy satoshi sauce sausage save say scale scan
+scare scatter scene scheme school science scissors scorpion scout scrap screen script scrub sea
+search season seat second secret section security seed seek segment select sell seminar senior
+sense sentence series service session settle setup seven shadow shaft shallow share shed shell
+sheriff shield shift shine ship shiver shock shoe shoot shop short shoulder shove shrimp shrug
+shuffle shy sibling sick side siege sight sign silent silk silly silver similar simple since
+sing siren sister situate six size skate sketch ski skill skin skirt skull slab slam sleep
+slender slice slide slight slim slogan slot slow slush small smart smile smoke smooth snack
+snake snap sniff snow soap soccer social sock soda soft solar soldier solid solution solve
+someone song soon sorry sort soul sound soup source south space spare spatial spawn speak
+special speed spell spend sphere spice spider spike spin spirit split spoil sponsor spoon sport
+spot spray spread spring spy square squeeze squirrel stable stadium staff stage stairs stamp
+stand start state stay steak steel stem step stereo stick still sting stock stomach stone stool
+story stove strategy street strike strong struggle student stuff stumble style subject submit
+subway success such sudden suffer sugar suggest suit summer sun sunny sunset super supply
+supreme sure surface surge surprise surround survey suspect sustain swallow swamp swap swarm
+swear sweet swift swim swing switch sword symbol symptom syrup system table tackle tag tail
+talent talk tank tape target task taste tattoo taxi teach team tell ten tenant tennis tent term
+test text thank that theme then theory there they thing this thought three thrive throw thumb
+thunder ticket tide tiger tilt timber time tiny tip tired tissue title toast tobacco today
+toddler toe together toilet token tomato tomorrow tone tongue tonight tool tooth top topic
+topple torch tornado tortoise toss total tourist toward tower town toy track trade traffic
+tragic train transfer trap trash travel tray treat tree trend trial tribe trick trigger trim
+trip trophy trouble truck true truly trumpet trust truth try tube tuition tumble tuna tunnel
+turkey turn turtle twelve twenty twice twin twist two type typical ugly umbrella unable unaware
+uncle uncover under undo unfair unfold unhappy uniform unique unit universe unknown unlock until
+unusual unveil update upgrade uphold upon upper upset urban urge usage use used useful useless
+usual utility vacant vacuum vague valid valley valve van vanish vapor various vast vault vehicle
+velvet vendor venture venue verb verify version very vessel veteran viable vibrant vicious
+victory video view village vintage violin virtual virus visa visit visual vital vivid vocal
+voice void volcano volume vote voyage wage wagon wait walk wall walnut want warfare warm warrior
+wash wasp waste water wave way wealth weapon wear weasel weather web wedding weekend weird
+welcome west wet whale what wheat wheel when where whip whisper wide width wife wild will win
+window wine wing wink winner winter wire wisdom wise wish witness wolf woman wonder wood wool
+word work world worry worth wrap wreck wrestle wrist write wrong yard year yellow you young
+youth zebra zero zone zoo
+"""

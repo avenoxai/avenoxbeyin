@@ -80,7 +80,11 @@ satır çiti kapatmaz; içindeki başlıklar yeni konu veya eski devir kartı sa
 `**Durum:**` ile `**Next step:**` / `**Sonraki adım:**` paragrafları varsa bunlar, devam
 satırlarıyla birlikte aynen alınır; kalın yazılmamış `Status:` / `Next:` alanları da tanınır.
 İlk durum ve sonraki adım alanı güncel karttır; sonraki tarihli geçmiş paragrafları bu kısa
-görünümü büyütmez. Ayrıntı paragrafı boş satırla ayrılır. Eski serbest
+görünümü büyütmez. Ayrıntı paragrafı boş satırla ayrılır. Açık bir sonraki adımı olan
+kartta satır başındaki `- Geçmiş:` veya `- History:` maddesi de boş satır olmasa bile
+ayrı sayılır (liste işareti `-`, `*` veya `+`). Bu geçmiş tam kartta kalır, kısa görünümde
+durum veya sonraki adımın payını büyütmez. Girintili devam satırlarını ayırmak için
+bu kural kullanılmaz. Eski serbest
 metin biçiminde ilk cümle ve bekleyen iş/hatırlatma belirten cümleler aynen seçilir.
 Alan daralırsa bu eski biçimden bir bekleyen adım cümlesi seçilir; başlıkların kendisi de
 sığamayacak kadar küçük bütçelerde bütün başlıkların görünmesi garanti edilmez.
@@ -125,7 +129,8 @@ devam eder.
 Kapsamlı kurallar (#333, [#375](https://github.com/avenoxai/avenoxbeyin/issues/375)): tek bir
 projeye ya da alana ait düzeltme `projects/<proje>/Kurallar.md` dosyasına yazılır; global
 `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık işaretçi kalır. Etiket
-`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır),
+`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır;
+bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
 ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
@@ -237,14 +242,22 @@ Düzeltme dört parçadır:
   dışındaki bir kaynağın açılış payı kullanılabilir bir parçaya yetmiyorsa (50 karakter ve altı)
   yarım başlık yerine tek satırlık `[omitted (<N> chars); read source]` işareti gelir (#916).
   `doctor` her companion dosyasının açılış payını `companion_opening.files` altında (`chars`,
-  `share`, `clipped`, `omitted`) aynı referans açılışla verir. `chars` dosyanın değil açılışa
-  giren bölümün boyudur (örneğin `Journal.md`'de son kayıt, `Threads.md`'de açık konular bölümü);
+  `share`, `clipped`, `omitted`, `rendered_chars`) aynı referans açılışla verir. `chars` dosyanın değil
+  açılış için değerlendirilen bölümün boyudur (örneğin `Journal.md`'de son kayıt, `Threads.md`'de
+  açık konular bölümü). `share` ayrılan pay, `rendered_chars` ise kaynak başlığı hariç, varsa
+  işaret dahil oluşturulan metnin boyudur. Kimlik dosyalarında `source_chars` işaretleri saymaz.
+  Üst düzey `rendered_chars` ve `client_units` referans metnin tamamını sırasıyla karakter ve
+  Claude Code'un UTF-16 birimiyle ölçer; gerçek oturumun ek bildirimlerini veya istemcide
+  teslim edilen metni ölçmez.
   `clipped` bu bölümün tamamının gelmediğini söyler (`share` < `chars`; gerekçeleri atılan
   kurallar ve yalnız özetiyle gelen konular dahil). Etkin kimlik dosyası yalnız bu işaretle geliyorsa ya da 400 karakterin altına
   kırpılıyorsa `companion_opening.status` `warn` olur ve `--human` çıktısında tek satır görünür.
   Bu durumda kimliğin kendi boyutu belirleyici değildir: açılış payını önce `Kurallar.md`, en
-  yeni devir kartı ve konu özeti alır (#528). Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu
-  değiştirmez ve hiçbir dosya yazmaz.
+  yeni devir kartı ve konu özeti alır (#528). Onlardan kalan yer, bilgi haritası, receipt, eski
+  kartlar ve kırpılan açılışta gelen vadesi gelmiş görev özeti gibi isteğe bağlı parçalardan önce
+  etkin kimliğe gider; kimliğin bu korunan payı bütçenin en çok dörtte biridir (`IDENTITY_SHARE`,
+  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Bu ölçüm de
+  bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`
@@ -258,8 +271,18 @@ Düzeltme dört parçadır:
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
-  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Arşiv `visibility: private` işaretlidir;
-  otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Canlı dosyada
+  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
+  olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya
+  `./` ile başlayan hedeflerinin önüne `../` eklenir. Bağlantı arşivden aynı dosyaya gider.
+  Sorgu, `#başlık`, başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
+  ve satır içi kod, HTML ve HTML yorumları, `%%` yorumları ve matematik, alıntı blokları,
+  girintili ya da liste içi kod, referans tanımları (`[x]: ../yol`), tablolar, dipnotlar, wiki
+  bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, yalın göreli hedefler (`not.md`)
+  ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
+  ayrıştırması belirsiz bir yapı varsa bağlantı da olduğu gibi kalır. Arşiv `visibility: private` işaretlidir;
+  otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Var olan bir arşivin ön
+  bilgisi artık `visibility: private` değilse komut ona hiçbir şey eklemez ve hiçbir şey taşımaz
+  (`needs_attention`); arşivi yeniden gizli işaretleyip tekrar çalıştır. Canlı dosyada
   arşiv yolunu gösteren tek bir satır kalır. Frontmatter, kod blokları, CRLF satır sonları
   ve tarihsiz yapı korunur. Taşınacak tarihli kayıt yoksa ya da taşımadan sonra dosya
   hala sınırı aşıyorsa komut dosyanın kalan tam metnini aynı aylık arşive yedekler
@@ -289,6 +312,31 @@ Düzeltme dört parçadır:
   büyür. `Kararlar.md` `visibility: internal` bir nottur, arşivin aksine aramaya ve bağlama
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
   kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
+- **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
+  `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
+  `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
+  olabilir, kod bloğu içindekiler, `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
+  dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
+  başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
+  yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
+  tek başına duruyorsa altındaki aynı girintideki maddeler de aktarılır (etiketle liste arasında boş
+  satır olabilir), metni `**Alan:**` gibi bir
+  kart alanıyla başlayan madde ve `* * *`, `---` gibi yatay ayraç listeyi bitirir. Alt satıra sarılan
+  madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
+  kardeş madde yine aktarılır. Değeri yalnız bir yer tutucu olan satır ya da madde (`yok`, `none`,
+  `n/a`, `-`, `hiç`, `kalmadı`, `nothing`; büyük/küçük harf ve sondaki nokta fark etmez) aktarılmaz.
+  Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
+  kelimesine kalır. Aynı metin
+  `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi
+  engellemez. Aktarım yazılamazsa kart canlıda kalır, durum
+  `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
+  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan ya da `.beyin-remote.json`'ın
+  yerel tuttuğu bir Last-Session yalnız uzak modele kapalı (ön bilgiyle ya da aynı dosyayla) bir
+  `Threads.md`'ye aktarılır; `.beyin-remote.json` geçersizse hiçbir açık iş aktarılmaz. Sync'in reddettiği (birleştirme işaretli ya da ön
+  bilgisi bozuk) `Threads.md` varken kart canlıda kalır. Aynı madde sayılması için metnin Threads'te
+  satır, madde, etiket ya da cümle başından satır sonuna kadar bütün olarak durması gerekir; başka bir
+  cümlenin içindeki sözcük sayılmaz. Rapor `open_items_carried` (`--dry-run`'da
+  `open_items_planned`) sayısını verir.
 
 `tests/v3_companion_hygiene_test.py` sentetik verilerle #96'daki iki biçimi (en üste eklenen
 tarihli paragraflar ve budanmamış `## Previous Sessions`; konu başına onlarca tarihli

@@ -24,13 +24,22 @@ Kurulum şunları yapar:
 
 Kısayol ek paket istemez; Python'un kendisiyle çalışır. Mac'te bir oturum açılış servisi
 (LaunchAgent), Windows'ta oturum açılışında başlayan küçük bir dinleyici tuşu dinler.
+Mac'te LaunchAgent hata çıktısı `~/Library/Logs/beyin-yakala.log` dosyasına yazılır; launchd bu dosyayı
+süreçten önce açtığı için kasa harici bir diskteyse bile yolu kasadan bağımsız kalır.
 Yalnız şablon ve skill istiyorsan: `python3 beyin.py yakala kur --kisayol-yok`.
+Bu seçim kaydedilir: sonraki düz `kur` (güncelleme sonrası yenileme dahil) kısayolu kurmaz.
+Kısayolu sonradan açmak için tuşu adıyla ver: `python3 beyin.py yakala kur --tus ctrl+alt+b`.
 
 **Mevcut kurulum:** [#299 güvenlik güncellemesini](YAKALA-GUVENLIK-299.md) aldıktan sonra
 vault klasöründe `python3 beyin.py yakala kur` komutunu bir kez yeniden çalıştır
 (Windows'ta `py -3 beyin.py yakala kur`). Böylece daha önce yazılmış `beyin-yakala` skill'i
 yeni güvenilmeyen içerik ve rastgele sınır kurallarını alır. Yalnız şablon/skill kullanıyorsan
 `--kisayol-yok` ekle; kullanıcının kendi işaretsiz skill'i korunur.
+
+Etkileşimli kart işleme tercihleriniz için yönetilen skill'i değiştirmek yerine
+vault kökünde `.agents/skills-local/beyin-yakala.md` kullanabilirsiniz. Yenilenen
+skill, ilk kartı işlemeden önce bu eki okumayı ister. Bu, açılış bağlamını büyütmez
+ve kısıtlı arka plan ajanına ek dosya izni vermez.
 
 ### Linux
 
@@ -76,10 +85,13 @@ kaydedecegini panodan okur. Wayland'da `wl-clipboard` paketi (`wl-paste`) gereki
 Kurulu değilse kısayol çalışsa bile pano bağlantısı/metni pencereye gelmeyebilir; `yakala kur`,
 `yakala durum` ve boş yakalama penceresi bunu belirtir. Paketi dağıtımının paket yöneticisiyle
 kurduktan sonra `yakala durum` ile uyarının kaybolduğunu kontrol et; Yakala'yı yeniden kurman gerekmez.
-X11'de tam pencere metni kendisi okur; kopyalanan dosyalar ve `kdialog`/`zenity` yolu için `xclip`
-ya da `xsel` gerekir. Panoda tek bir bağlantı varsa bağlantı, dosya
-yöneticisinden kopyalanan dosyalar (`file://` listesi) varsa dosyalar, başka metin varsa metin
-yakalanır. Wayland'da yalnız bir PNG görsel kopyalandıysa tam pencerede küçük önizlemesi görünür;
+X11'de tam pencere metni kendisi okur; `kdialog`/`zenity` yolu için `xclip` ya da `xsel`,
+kopyalanan dosyalar için `xclip` gerekir (`xsel` pano biçimi seçemez). Panoda dosya
+yöneticisinden kopyalanan dosyalar varsa dosyalar, tek bir bağlantı varsa bağlantı, başka metin varsa
+metin yakalanır. Dosya listesi yalnız dosya yöneticisinin kendi pano biçiminden (`text/uri-list` ya da
+`x-special/gnome-copied-files`) okunur; `file://` satırlarına benzeyen düz metin metin olarak kalır,
+çünkü bir web sayfası panoya her düz metni yazabilir. Wayland'da yalnız bir PNG görsel
+kopyalandıysa tam pencerede küçük önizlemesi görünür;
 başlangıçta eklenmez, `Tab` veya karta tıklama ile seçilip PNG dosya kartı olarak kaydedilebilir.
 Metin ya da bağlantı varsa öncelik onlardadır. Görsel okunamıyorsa veya `wl-paste` yoksa mevcut
 metin akışı değişmez. X11 pano görseli bu sürümde desteklenmez. Pano metninin en fazla 1 MB'ı,
@@ -89,7 +101,19 @@ Kopyalanan dosyaların yakalanması gerçek masaüstünde denenmedi, yalnız bir
 Tam pencere `tkinter` ister. Arch tabanlı dağıtımlarda Python'un `tk` paketi ayrıdır
 (`sudo pacman -S tk`), Debian ve Ubuntu'da `sudo apt install python3-tk`. `tkinter` yoksa pencere
 yerine `kdialog`, o da yoksa `zenity` ile yalnız "neden" sorulur; iptal edersen kart yazılmaz.
+Bu iki araç metni yalnız komut satırından alır ve komut satırını makinedeki başka hesaplar da
+görebilir; bu yüzden pencere kaydedilecek şeyin kendisini değil, yalnız türünü gösterir
+("Panodaki metin (N karakter)", "Sayfa: alan adı", "N dosya"). Kaydedilen metin yine panonun tamamıdır.
 Üçü de yoksa hiçbir şey kaydedilmez ve `kur` bunu uyarı olarak söyler.
+
+Parola yöneticileri kopyaladıkları sırrı "kaydetme" işaretiyle panoya koyar: Windows'ta
+`ExcludeClipboardContentFromMonitorProcessing` (ya da `CanIncludeInClipboardHistory` = 0), macOS'ta
+`org.nspasteboard.ConcealedType`/`TransientType`, Linux'ta `x-kde-passwordManagerHint` (tam pencere
+bu işareti `wl-paste`, `xclip` ya da Tk ile görür; `tkinter` olmayan yolda yalnız `xsel` varsa
+göremez). Hatırla'nın Windows'taki özel pasaj kopyası da bu işareti taşır.
+Pano böyle işaretliyse yakalama penceresi o panodan metin, görsel ya da dosya önermez; sır seçili
+gelmez, kart adına ve başlığına girmez. Böyle bir metni gerçekten kaydetmek istersen
+`yakala ekle --metin` kullan.
 Bazı paketli Python/Tk sürümleri yalnız `fixed` yazı tipini görür; Türkçe karakterler ve oklar
 pencerede Unicode kaçışları gibi görünebilir. Linux kısayolunun durum-kopyası, kendi Python'unun
 Tk fontlarını kontrol eder; uygunsuzsa ve `/usr/bin/python3` kullanılabilir Tk fontlarına sahipse
@@ -272,6 +296,9 @@ Birincil arayuz kaynaklari (erisim 19.10.2026):
 3. Bir sayfada eklentiye bas, "Beyne at" şablonunu seç, istersen **Neden** bölümüne bir satır yaz, ekle.
 
 Web Clipper sayfayı tarayıcının içinden okur; giriş isteyen sayfalar (Gmail, ücretli makale) da böylece yakalanır.
+Şablon kartı `trust: untrusted` ile yazar: kart sayfanın metnini taşıdığı için otomatik bağlama girmez.
+Eski şablonla yazılmış kart da `isle` öncesinde ve sonrasında aynı şekilde dışarıda kalır.
+Yeni etiketi almak için `yakala kur` komutundan sonra şablonu eklentiye yeniden içe aktar.
 Bu mevcut istege bagli kurulum, yukaridaki yerel kisayol okuyucularinin gereksinimi degildir.
 
 ### Windows: kısayol dinleyicisi
@@ -361,7 +388,10 @@ Popup sıcak nötr zemin, kiremit vurgu ve küçük kısayol rozetleri kullanır
 renkli çerçeve ve onay işaretiyle ayrılır. Pencere kaynak monitörün çalışma alanına sığar;
 uzun kaynak listesi fare tekerleği veya PgUp/PgDn ile kaydırılır. Not kutusu ve kaydetme
 ipuçları yerinde kalır. Pencere görüntüsü kullanıcı seçmeden karta eklenmez; link ve görüntü
-birlikte kaydedilebilir.
+birlikte kaydedilebilir. Windows'ta kaynak kartındaki küçük resme tıklamak görüntüyü kaydetmeden
+önce büyük açar (en çok ekranın %75'i; büyük görüntü GDI+ ile okunur biçimde küçültülür). Tıklama
+veya Esc önizlemeyi kapatır; not taslağı, kaynak seçimi ve klavye odağı yerinde kalır. Kartın geri
+kalanına tıklamak seçimi eskisi gibi değiştirir.
 
 Aynı sayfanın ikinci yakalaması yeni kart açmaz, mevcut karta eklenir. Kart `cikarildi`,
 `islendi` veya `hata` durumundaysa durum değişmez ve toplu `isle` kartı almaz; ilk ham çıktı
@@ -624,6 +654,11 @@ köprüye yeniden bağlanmak veya aynı işi yeniden yüklemek bütçeyi sıfır
 adres, ağa çıkmadan reddedilir. Sayaç bozuksa veya yazılamazsa ağ çağrısı yapılmaz. İş başına
 izinli adres listesi en fazla 64 adrestir. Bu sınır MCP çağrısınadır; HTTP yönlendirmeleri,
 istemcinin hosted web araması ve model hizmetinin normal trafiği için paket sayacı değildir.
+Tek bir `fetch_source` veya `download` çağrısı DNS sorgusu, bağlantı, TLS, başlıklar, gövde ve
+yönlendirmeler dahil en fazla 10 saniye sürer; süre dolarsa kısmi içerik dönmez, çağrı zaman aşımı
+hatası verir. Kaynağın bildirdiği karakter kodlaması yalnız web metin kodlamalarından biriyse
+(UTF-8, UTF-16, ISO-8859, Windows-125x, KOI8, Shift_JIS, EUC, GBK/GB18030, Big5 gibi) kullanılır;
+başka bir kodlama adı verilirse metin UTF-8 olarak okunur.
 Çağrı sırası, adres seçimi ve zamanlama yan kanalları devam eder. Bütçe bittiğinde mevcut
 notları okumak, sonuç yazmak ve `complete` ile somut engeli bildirmek mümkündür.
 
@@ -677,7 +712,9 @@ py -3 beyin.py yakala ajan claude --gorunum gizli
    çalışmaya başladığı anlamına gelmez. Bir makinedeki bu vault kuyruğu aynı anda **bir iş** çalıştırır.
 4. Doğrulanmış sonuç, receipt ve aylık ajan günlüğü kaydı tamamlanınca **Beyin ajanı bitirdi** görünür.
    Bir engel varsa **Beyin ajanı onay bekliyor**, çalışma hatasında **Beyin ajanı tamamlayamadı**
-   görünür. Kartın `ajan_notu` alanı gerekçeyi, aylık günlük durum ve bağlantıları gösterir.
+   görünür. Kartın `ajan_notu` alanı Yakala'nın kendi kısa notudur; ajanın özeti ya da gerekçesi
+   karta kopyalanmaz, notun gösterdiği özel sonuç notunda (`visibility: private`) durur ve
+   `beyin.py yakala ajan --json` çıktısında da görünür. Aylık günlük durum ve bağlantıları gösterir.
 
 Yeni işleri kapatmak için:
 
@@ -834,17 +871,33 @@ yoktur. Birden fazla dosyada önceki
 başarılar kaybolmaz: her yayın niyeti ve tamamlanan dosya ayrı kaydedilir, kısmi sonuç da
 receipt ve ajan günlüğü kapanışına dahil edilir.
 Bridge gizli/hassas yolları, sembolik bağları ve Windows junction'larını reddeder.
+Bu karar istenen yazıma göre değil, diskteki klasör ve dosya adına göre verilir: büyük/küçük harf
+ayırmayan bir diskte `ſecrets/` ya da `Paßwords/` gibi bir yazım gerçek `secrets/` klasörünü açmaz.
 Ajan kendisine verilen karti adi ne olursa olsun okur; diger hassas notlara erisim degismez.
 `remote_allowed: false`, hassas `sensitivity` veya engellenmiş `kaynak_guveni` metadata'sı olan
 notları okumaz. `visibility: private` notlar hook bağlamına girmediği gibi bu işe de açılmaz;
-yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur.
+yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Yakala bir karta
+kopyaladığı dosyaları kartın frontmatter'ındaki `ekli_dosyalar` listesine de yazar. Bir ek bu
+listede ya da, bu listeden önce yazılmış bir kartta, `## Dosyalar` başlığı altındaki
+`- [[...]]` satırlarında geçiyorsa ve aynı klasördeki başka bir yakalama onu listelemiyorsa
+okunur. Web Clipper kartının gövdesini sayfa yazdığı için orada yalnız frontmatter listesi
+sayılır; yakalanan metinde ya da kırpılmış sayfada geçen bir bağlantı başka kartın ekini açmaz.
+Aynı kartın eşitleme çakışması ya da Obsidian kopyası (aynı `yakalandi`, `url` ve `baslik`)
+rakip sayılmaz; klasördeki kart sayısı veya boyutu bir eki okunmaz hale getirmez. Bu sürümden
+önce yeniden yakalanarak dosya eklenmiş bir Web Clipper kartının eki ajana açılmaz; dosya karta
+yeniden yakalanırsa yeni kopyası listeye yazılır.
 `Dosyalar` adı tek başına engelleme nedeni değildir. Güncel yakalama klasörünün ve kart ya da
 Yakala'nın `*` içeren `.gitignore` iziyle tanınan eski yakalama klasörlerinin ek depoları
 korunur; ilgisiz `knowledge/Dosyalar` notları diğer notlarla aynı politikadan geçer. Kartları
 taşınmış eski bir ek deposu, bu iz duruyorsa aramaya açılmaz. Kart/ham metin/izinli eklerin
 `read_note` cevabı `source_trust: untrusted` taşır; sıradan hafıza notları `vault-data` kalır.
+`trust: untrusted` (ya da `status`/`durum`/`kind: untrusted`, `trusted: false`, `untrusted: true`)
+işaretli notlar ve Yakala kartları da `untrusted` etiketiyle döner; `search_notes` her sonuca
+aynı `source_trust` alanını ekler.
 Bu mahremiyet kontrolü canonical JSON frontmatter ve düz skaler YAML alanlarını okur;
 tekrarlanan anahtar, bozuk/kapanmamış metadata veya desteklenmeyen biçim sessizce atlanmaz.
+Sync'in frontmatter saydığı ama başında boşluk, bölünmez boşluk ya da fazladan BOM olan bir
+açılış satırı da desteklenmeyen biçimdir: not okunmaz, gövde gibi de açılmaz.
 
 Claude profili `dontAsk`, `--permission-prompts none`, sınırlı built-in araçlar ve yalnız bu
 MCP yapılandırmasıyla çalışır; `--permission-prompts` için en az 2.1.259 gerekir. Codex için
@@ -1292,7 +1345,8 @@ ve acik isteklerini yazar; her uyenin isi mevcut `jobs/<is-UUID>/job.json`
 duzeninde kalir. Son asamada tek worker uyandirma cagrisi yapilir. Manifest,
 kartlar ve isler yerel dosyalardir; istekler vault disindaki mevcut makine
 durumunda saklanir. Manifest okuma siniri 4 MiB, tek kart okuma siniri 200 KiB'dir.
-Bu siniri asan veya UTF-8 olmayan bir not secilmez; onizlemenin `atlanan` listesinde
+Bu siniri asan, UTF-8 olmayan veya dosya adi ajan isine uygun olmayan (`:` iceren ya da
+`nul`, `con` gibi bir Windows aygit adi tasiyan) bir not secilmez; onizlemenin `atlanan` listesinde
 gorunur ve diger kartlarin gonderimini engellemez. Kimligiyle acikca secilirse hata verir.
 Sembolik baglar ve Windows junction/reparse yollarina izin verilmez. Okunamayan
 bir is kaydi varsa kapasite bilinmiyor sayilir ve yeni toplu gonderim reddedilir;
@@ -1491,7 +1545,9 @@ tam sarki indirme yolu acmaz.
   cookie/cache kapatma ve sifir yeniden deneme kullanilir. Playlist,
   genel extractor ve model tarafindan verilen URL/komut kullanilmaz.
 - yt-dlp HTTPS erisimi rastgele kimlik bilgili, yalniz loopback'te yasayan
-  bir CONNECT vekilinden gecer. Vekil yalniz ilgili platformun sabit
+  bir CONNECT vekilinden gecer. Kimlik bilgisi komut satirina yazilmaz (komut
+  satirini makinedeki baska hesaplar da gorebilir); yt-dlp onu yalniz o is icin
+  acilan 0600 izinli gecici bir ayar dosyasindan okur. Vekil yalniz ilgili platformun sabit
   platform/CDN alanadi son eklerini, port 443'u ve dogrulanmis genel IP'leri
   kabul eder. IP sabitleme DNS yeniden baglama ve ozel IP yonlendirmesini
   engeller. DNS sonuclari kamu/ozel IP karisiksa reddedilir. Bu bir isletim
@@ -1590,16 +1646,29 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
 | DOCX dosyası | Metin ve tablo hücreleri yerel olarak okunur; görsel, ek içerik veya metinsiz belge ajan incelemesine bırakılır, eksik kalan kısım kartın `uyari` alanında yazar |
 
+Yalnızca boşluk, sekme, sayfa sonu veya satır sonu içeren DOCX paragrafları yok sayılır. Kartın tek eki metin çıkarılamayan bir DOCX ise Yakala kartı `ajan-okusun` olarak işaretler.
+
 Metin ekleri UTF-8 olarak okunur; BOM çıkarılır. Kodlaması bozuk ek ham metne alınmaz, dosya adı kartta uyarı olarak gösterilir.
 
 Ham metin kart klasörünün içinde `.ham/` altında durur. Nokta ile başlayan klasör olduğu için
-aramaya ve Obsidian'a karışmaz. `.ham/` ve yakalanan dosyaların durduğu `dosyalar/`, içlerine yazılan
+aramaya ve Obsidian'a karışmaz. Sayfanın yazar, site ve yayın tarihi bilgisi de karta değil bu
+kaydın başlığına (`yazar`, `site`, `yayin`; her biri tek satır, en fazla 160 karakter) yazılır;
+kayıt `visibility: private` ve `trust: untrusted` taşır. Kartta sayfadan yalnız tek satırlık başlık kalır. Karta senin ya da Web Clipper şablonunun yazdığı
+`yazar`, `site`, `yayin` alanlarına dokunulmaz; yalnız sayfanın verdiği değerle aynı olan kopya (önceki sürümler bunu karta yazıyordu) karttan
+kalkar ve `.ham/` kaydında durur. `.ham/` ve yakalanan dosyaların durduğu `dosyalar/`, içlerine yazılan
 `.gitignore` ile kart klasörü hangisi olursa olsun depoya da girmez.
 
 Dosya kartı yalnız kendi klasörünün `dosyalar/` alt klasöründeki, yakalanırken oraya kopyalanmış
 dosyaları okur. Kartın `## Dosyalar` bölümü elle ya da eşitlenen bir cihazdan değiştirilse de vault'un
 geri kalanı (kasa türü klasörler, `.obsidian/`, başka notlar) `.ham/` içine kopyalanmaz; `dosyalar/`
 başka bir yere bağlantı (symlink, junction) ise hiçbir dosya okunmaz.
+
+`isle`, kartın ön bilgisindeki `ekli_dosyalar` listesini ve `## Dosyalar` altında tek başına duran
+`- [[...]]` satırlarını okur; bir satıra sıkıştırılmış ya da adın içindeki `]]` ile yarıda kesilmiş
+bağlantı hiçbir dosyayı açmaz. Bu yüzden kopyanın adında wikilink'i bölen karakterler (`[ ] | # ^`),
+`\`, `:` ve satır sonu `_` ile değiştirilir; örneğin `rapor #3.pdf`, `dosyalar/` içine
+`rapor _3.pdf` olarak kopyalanır. Seçilen dosya bir sembolik bağlantıysa (kısayol) yakalama
+reddedilir: bağlantının gösterdiği dosya, kullanıcının seçtiği ad değildir. Asıl dosyayı seç.
 
 ### Web sayfasında eksik bölüm uyarısı
 
@@ -1612,7 +1681,9 @@ okuma için zaman aşımı 15 saniyedir; yönlendirmeler dahil isteğin tamamı 
 süre dolarsa kontrol yapılmamış sayılır. Karşılaştırma için HTML en fazla 5 MB olabilir. Kontrolde
 oluşan herhangi bir hata (ağ, ayrıştırma) metni düşürmez; kart yine `cikarildi` olur. Kaynak HTML tekrar
 deneme döngüsünde indirilmez ve `.ham/` dosyasına eklenmez. Defuddle başarısızsa düz HTTP
-yedeği yine tek kaynak alımı kullanır. Video, dosya, seçili metin ve Web Clipper yollarında bu ek
+yedeği yine tek kaynak alımı kullanır. Düz HTTP yedeğinde bağlantı ve her okuma için zaman aşımı
+30 saniyedir; başlıklar ve yönlendirmeler dahil isteğin tamamı en fazla 60 saniye sürer. Süre
+dolarsa kısmi metin yazılmaz, kart `hata` olur ve kuyruktaki sonraki kartlar işlenir. Video, dosya, seçili metin ve Web Clipper yollarında bu ek
 kaynak alımı yoktur; Web Clipper metni ayrıca doğrulanmış sayılmaz.
 
 Kontrol bir sezgiseldir ve tek bir `article` veya `main` alanına bakar. Gezinme, yan panel ve
@@ -1693,10 +1764,16 @@ Hiçbiri zorunlu değil; varsa işleme genişler, yoksa elde olanla devam edilir
   `cublas64_12.dll` yok) ses bir kez CPU ile yeniden yazıya dökülür ve kartın uyarısı hatayı adıyla söyler.
   Hızlandırmak için eksik kütüphaneyi kur (ör. `pip install nvidia-cublas-cu12` ve klasörünü PATH'e ekle).
   Whisper hiç metin üretmezse kartta Whisper'ın kendi son hata satırı yazar.
+  Canlı ya da henüz başlamamış bir yayının sesi indirilmez (yayın bitmediği için indirme süre sınırına
+  kadar sürer ve metin çıkmaz); kart bunu söyler, yayın bitince `yakala isle <kart>` ile yeniden dene.
 - **pdftotext** (Poppler): PDF metni.
 
 Görüntü tabanlı PDF'den metin çıkmazsa dosya adı işlem sonucunda ve kartın uyarısında gösterilir.
 Diğer eklerden çıkarılan metin korunur; OCR yapılmaz.
+
+Bir aracın başlattığı alt süreçler (npx'in node'u, yt-dlp'nin ffmpeg'i, Whisper'ın işçileri) aracın
+işiyle birlikte biter: süre sınırı dolduğunda, çıktı sınırı aşıldığında ya da araç normal bittiğinde
+hiçbiri arkada çalışmaya devam etmez. `isle` Ctrl-C ile durdurulur ya da kapanırsa araçlar da durur.
 
 Windows'ta bu araçlar bir `.cmd`/`.bat` sarmalayici olarak kuruluysa, argumanlar komut
 yorumlayicidan (cmd.exe) gecmeden dogrudan calistirilir; bu mumkun degilse o arac atlanir ve
@@ -1731,6 +1808,10 @@ Yakala kartı oluşturmak ağ kullanmaz. HTTP(S) kaynağını işlemeden önce y
 URL kullanıcı bilgileri ve bozuk adresler reddedilir. Defuddle ve yt-dlp'ye URL gönderilmeden önce
 DNS yanıtları da denetlenir; Python HTTP yolunun yönlendirmeleri aynı kapıdan geçer. DNS geçici
 olarak çözümlenemezse kart hata notuyla kalır, sıradaki kartlar işlenmeye devam eder.
+İçinde IPv4 adresi taşıyan IPv6 adresleri (NAT64 `64:ff9b::/96`, IPv4 uyumlu, eşlenmiş ve
+çevrilmiş biçimler) içlerindeki IPv4 adresine göre değerlendirilir: özel veya yerel bir IPv4
+taşıyan adres reddedilir, herkese açık IPv4 taşıyan NAT64 adresi kullanılabilir. Eski site-local
+`fec0::/10` adresleri de yerel sayılır.
 
 Python HTTP yolu bağlanırken adı yeniden çözer, her cevabı aynı kapıdan geçirir ve soketi denetlenen
 IP adresine açar (TLS yine asıl sunucu adını doğrular). Sistemde proxy ayarlıysa da hedef
@@ -1745,6 +1826,13 @@ denetler ve soketi denetlenen IP adresine açar. Herkese açık bir sayfanın ye
 ya da sonradan değişen DNS cevabı yardımcıyı yerel ağa ulaştıramaz; kart, sayfanın yerel veya özel
 bir ağ adresine yönlendirdiğini söyleyen bir notla hata olur. HTTPS bağlantısı proxy içinde uçtan uca
 şifreli kalır. `NO_PROXY` listesi yardımcıya geçmez.
+
+`127.0.0.1` makinedeki bütün hesaplara ve programlara açıktır. Koruma proxy'si bu yüzden her
+çalıştırmada rastgele bir giriş bilgisi üretir ve bu bilgiyi göstermeyen bağlantıya
+`407 Proxy Authentication Required` ile cevap verir; başka bir yerel program koruma üzerinden,
+hele kullanıcının girişli proxy'si üzerinden dışarı çıkamaz. Giriş bilgisi yardımcıya yalnız
+ortam değişkeninde (`ALL_PROXY`) ve yt-dlp için 0600 izinli geçici bir ayar dosyasında
+(`--config-locations`) verilir; komut satırına yazılmaz, hedef sunucuya da gönderilmez.
 
 Ortamda (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) ya da yt-dlp için işletim sisteminde bir proxy
 ayarlıysa (örneğin `127.0.0.1:7890` gibi yerel bir proxy istemcisi) koruma kapanmaz, o proxy'nin

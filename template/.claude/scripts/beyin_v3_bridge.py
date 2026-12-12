@@ -1,5 +1,31 @@
 #!/usr/bin/env python3
 """Explicitly scoped global lifecycle bridge with opt-in global hook management."""
+import sys
+if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
+    # Python put this script's folder first on sys.path. It sits in the vault, where a stray
+    # json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a
+    # copy elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard it goes last.
+    def _guarded(folder):
+        guard = type(sys)('beyin_v3_import_guard')
+        guard.__file__ = __import__('os').path.join(folder, 'beyin_v3_import_guard.py')
+        with open(guard.__file__, 'rb') as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules['beyin_v3_import_guard'] = guard
+        return True
+    _folder = sys.path.pop(0)
+    try:
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 import argparse
 import base64
 import contextlib
@@ -224,9 +250,8 @@ def review_notice(vault, state):
     """Return only a bounded, source-independent due-review summary for SessionStart."""
     try:
         from beyin_v3 import MemoryStore
-        from beyin_v3_sync import SyncEngine
-        review = SyncEngine.reader(MemoryStore(state, vault, read_only=True, busy_timeout=0.5)).review_health(
-            source_verified=True)
+        from beyin_v3_projections import review_health
+        review = review_health(MemoryStore(state, vault, read_only=True, busy_timeout=0.5), source_verified=True)
         due = review.get('due') or []
         if review.get('due_count') and due:
             oldest = min(item['review_at'] for item in due if item.get('review_at'))
@@ -360,6 +385,12 @@ def _powershell_literal(value):
     return "'" + str(value).translate(_PS_ESCAPE) + "'"
 
 
+# The fail-open guard of a global hook command (shell_command); hook_arguments strips it again.
+# POSIX: `test -f <script> && exec <argv> ; exit 0` (this shape also holds in csh-family shells).
+_POWERSHELL_GUARD = 'if (-not (Test-Path -LiteralPath {} -PathType Leaf)) {{ exit 0 }}; '
+_POWERSHELL_GUARD_RE = re.compile(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
+
+
 def _powershell_unescape(value):
     for quote in _PS_QUOTES:
         value = value.replace(quote * 2, quote)
@@ -367,11 +398,17 @@ def _powershell_unescape(value):
 
 
 def shell_command(argv):
+    """The global hook command for [python, bridge script, ...], run by the client's shell.
+
+    It exits 0 and runs nothing once the bridge script is gone (an uninstalled, rolled back, moved
+    or deleted vault): the interpreter would exit 2 on a missing script, the code clients read as
+    a blocking hook result, in every session on the machine. hook_arguments reads it back as argv."""
     if any(any(c in str(value) for c in '\r\n\x00') for value in argv):
         raise ValueError('Unsupported command path')
     if os.name != 'nt':
-        return shlex.join(map(str, argv))
-    script = '& ' + ' '.join(_powershell_literal(v) for v in argv) + '; exit $LASTEXITCODE'
+        return f'test -f {shlex.quote(str(argv[1]))} && exec {shlex.join(map(str, argv))} ; exit 0'
+    script = (_POWERSHELL_GUARD.format(_powershell_literal(argv[1])) + '& '
+              + ' '.join(_powershell_literal(v) for v in argv) + '; exit $LASTEXITCODE')
     encoded = base64.b64encode(script.encode('utf-16le')).decode()
     system = Path(os.environ.get('SYSTEMROOT') or os.environ.get('WINDIR') or r'C:\Windows')
     launcher = str(system / 'System32/WindowsPowerShell/v1.0/powershell.exe').replace('\\', '/')
@@ -446,8 +483,39 @@ def _read_gemini_md(path):
 
 
 def _write_gemini_md(path, text):
-    with path.open('w', encoding='utf-8', newline='') as handle:  # no newline translation
-        handle.write(text)
+    """Replace the user's GEMINI.md whole or not at all: a failed or interrupted write leaves the
+    previous text, never a truncated file. A symlinked GEMINI.md keeps its link (the target is
+    replaced) and its mode; one with other hard links is rewritten in place and restored on a
+    failed write, so every link keeps seeing it. No newline translation."""
+    from beyin_v3_sync import atomic
+    target = Path(path).resolve()
+    if not target.parent.is_dir():
+        raise FileNotFoundError(f'GEMINI.md folder is missing: {target.parent}')
+    current = _global_json_stat(target)
+    if current is not None and current.st_nlink > 1:
+        payload = text.encode('utf-8')
+        with target.open('r+b', buffering=0) as handle:
+            original = handle.read()
+            handle.seek(0)
+            handle.truncate(0)
+            try:
+                if handle.write(payload) != len(payload):
+                    raise OSError('Incomplete GEMINI.md write')
+                os.fsync(handle.fileno())
+            except OSError:
+                handle.seek(0)
+                handle.truncate(0)
+                if handle.write(original) != len(original):
+                    raise OSError('Incomplete GEMINI.md restore')
+                os.fsync(handle.fileno())
+                raise
+        return
+
+    def prepare_replace(staged):
+        if current is not None:
+            _copy_global_json_metadata(target, staged, current)
+
+    atomic(target, text, prepare_replace=prepare_replace)
 
 
 def _gemini_eol(text):
@@ -507,7 +575,7 @@ def _antigravity_owner(state, home=None, vault=None):
     if not target.exists():
         return 'absent'
     try:
-        data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
+        data = json.loads(target.read_text(encoding='utf-8-sig')) if target.is_file() else None
     except (OSError, ValueError, UnicodeError):
         data = None
     return _bridge_owner('antigravity', state, data, vault)['state'] if isinstance(data, dict) else 'unidentified'
@@ -531,17 +599,26 @@ def _backup_file(path, *, source=None):
     if not source.is_file():
         return None
     raw = source.read_bytes()
+    # Client settings can carry API keys: the copy is owner-only whatever the source mode or umask,
+    # and numbered copies keep the .bak suffix so ignore rules written for *.bak still match.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     index = 0
     while True:
-        backup = path.with_name(path.name + '.bak' + ('.' + str(index) if index else ''))
+        backup = path.with_name(path.name + ('.' + str(index) if index else '') + '.bak')
         try:
-            with backup.open('xb') as out:
+            fd = os.open(backup, flags, 0o600)
+        except FileExistsError:
+            index += 1
+            continue
+        try:
+            with os.fdopen(fd, 'wb') as out:
                 out.write(raw)
                 out.flush()
                 os.fsync(out.fileno())
-            return backup
-        except FileExistsError:
-            index += 1
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
 
 
 def _windows_security_descriptor(path, parts):
@@ -728,11 +805,17 @@ def hook_arguments(command: str) -> list:
             script = base64.b64decode(match.group(1), validate=True).decode("utf-16le")
         except (ValueError, UnicodeError):
             return []
+        guard = _POWERSHELL_GUARD_RE.match(script)
+        script = script[guard.end():] if guard else script
         return [_powershell_unescape(item) for item in re.findall(r"'((?:[^']|'')*)'", script)]
     try:
-        return shlex.split(command)
+        arguments = shlex.split(command)
     except ValueError:
         return []
+    # The fail-open guard of shell_command: `test -f <script> && exec <argv> ; exit 0`.
+    if arguments[:2] == ['test', '-f'] and arguments[3:5] == ['&&', 'exec'] and arguments[-3:] == [';', 'exit', '0']:
+        return arguments[5:-3]
+    return arguments
 
 def _owner_binding(arguments):
     if not isinstance(arguments, list) or not all(isinstance(arg, str) for arg in arguments):
@@ -814,7 +897,7 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
         if only_harness and harness != only_harness:
             continue
         try:
-            data = json.loads(global_hook_path(harness, home=home).read_text(encoding='utf-8'))
+            data = json.loads(global_hook_path(harness, home=home).read_text(encoding='utf-8-sig'))
         except (OSError, ValueError, UnicodeError):
             continue
         if not isinstance(data, dict):
@@ -859,7 +942,7 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     # rather than a hook command embedded in client settings.
     try:
         opencode_settings = global_opencode_settings_path(home=home)
-        data = json.loads(opencode_settings.read_text(encoding='utf-8'))
+        data = json.loads(opencode_settings.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError, UnicodeError):
         data = None
     if only_harness in (None, 'opencode') and isinstance(data, dict) and data.get('managed_by') == 'beyin-v3-bridge':
@@ -906,7 +989,7 @@ def _read_global_settings(path):
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise ValueError('Cannot read global settings; preserved') from exc
     if not isinstance(data, dict):
@@ -1005,7 +1088,7 @@ const TIMEOUT = process.platform === "win32" ? 20000 : 6000
 
 function settings() {
   try {
-    const data = JSON.parse(readFileSync(SETTINGS, "utf8"))
+    const data = JSON.parse(readFileSync(SETTINGS, "utf8").replace(/^\uFEFF/, ""))
     const valid = data?.managed_by === "beyin-v3-bridge" && typeof data.python === "string" && data.python &&
       Array.isArray(data.command) && data.command.length && data.command.every((value) => typeof value === "string")
     return valid ? data : null
@@ -1216,6 +1299,15 @@ def _managed_opencode_file(path):
     return isinstance(data, dict) and data.get('managed_by') == OPENCODE_MANAGED
 
 
+def _state_in_vault(state, vault):
+    """By file identity too: another letter case or Unicode form of the vault folder is the vault."""
+    try:
+        from beyin_v3_managed import within
+    except ImportError:  # an older beyin_v3_managed left beside this module by an interrupted update
+        return state.is_relative_to(vault)
+    return within(state, vault)
+
+
 def _same_directory(a, b):
     # Two spellings of one directory (case-insensitive volumes, Windows short names) must agree.
     try:
@@ -1245,7 +1337,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
     if not vault.is_dir() or not 0 <= context_chars <= 4000:
         raise ValueError('Invalid vault or context budget')
     state = Path(state).expanduser().resolve()
-    if not state.is_absolute() or state.is_relative_to(vault):
+    if not state.is_absolute() or _state_in_vault(state, vault):
         raise ValueError('Runtime state must be absolute and outside vault')
     if harness == 'openbot':
         from beyin_v3_openbot import install_openbot_bridge
@@ -1470,6 +1562,30 @@ class _BridgeParser(argparse.ArgumentParser):
         raise _ParserExit(status)
 
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin_bytes(vault):
+    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader (a bridge hook without --state would otherwise wait until the client's timeout).
+    Raises OSError or ValueError. The caller decodes with utf-8-sig, so a UTF-8 BOM (Notepad,
+    PowerShell 5) is accepted, as the installer accepts it.
+    """
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    return data
+
+
 def main(argv=None):
     """Return argument-error/help codes to embedders; unrelated runtime exits propagate.
 
@@ -1521,7 +1637,7 @@ def _main(argv=None):
             if not target_state and vault_dir:
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
-                        rt = json.loads((vault_dir / '.beyin-runtime.json').read_text(encoding='utf-8'))
+                        rt = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))
                         target_state = Path(rt['state'])
                     except Exception:
                         pass
@@ -1563,7 +1679,9 @@ def _main(argv=None):
         else:
             # A file that does not parse names itself (#587); the exception type is kept.
             try:
-                runtime = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))
+                runtime = json.loads(_runtime_pin_bytes(vault).decode('utf-8-sig'))
+            except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+                raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: nested too deeply', '', 0) from None
             except json.JSONDecodeError as exc:
                 raise json.JSONDecodeError('.beyin-runtime.json is not valid JSON: ' + exc.msg, exc.doc, exc.pos) from None
             except UnicodeDecodeError as exc:
@@ -1573,7 +1691,7 @@ def _main(argv=None):
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
-        if state.is_relative_to(vault):
+        if _state_in_vault(state, vault):
             raise ValueError('Runtime state must be outside vault')
         if args.harness == 'openbot':
             if args.install:
@@ -1723,6 +1841,7 @@ def _main(argv=None):
         payload['cwd'] = str(cwd)
         scope = link['id'] if link else str(cwd)
         grant_origin = dict(project=link['project'], project_id=link['id']) if link else None
+        owner = None
         if link is None and args.harness != 'antigravity':
             owner = repo_root(cwd, roots)
             if owner is not None:
@@ -1781,7 +1900,7 @@ def _main(argv=None):
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
             from beyin_v3_projects import resolve_active_project
-            project = resolve_active_project(vault, cwd)
+            project = resolve_active_project(vault, owner or cwd)
             if project:
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')

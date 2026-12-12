@@ -9,7 +9,7 @@ WRITE_TOOLS = ('edit', 'write', 'ast_edit')
 
 PLUGIN = r'''// Beyin V3 OMP hook; installer-owned, removed by rollback and uninstall.
 import { execFile } from "node:child_process"
-import { readFileSync, realpathSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
 // OMP loads project hooks from <project>/.omp/hooks/pre/*.ts when the session cwd
@@ -22,11 +22,24 @@ const WRITE_TOOLS = new Set(__WRITE_TOOLS__)
 const TIMEOUT = __TIMEOUT__
 
 function runtimeState() {
+  // The installer writes a small regular file. A pipe, device or oversized file at this name
+  // is ignored: a blocking or endless read here would hang the client itself. A UTF-8 BOM from
+  // Notepad or PowerShell 5 is accepted, as the installer accepts it.
+  let fd
   try {
-    const data = JSON.parse(readFileSync(join(VAULT, ".beyin-runtime.json"), "utf8"))
+    const path = join(VAULT, ".beyin-runtime.json")
+    if (!statSync(path).isFile()) return null
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0))
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > 65536) return null
+    const buffer = Buffer.alloc(info.size)
+    const length = readSync(fd, buffer, 0, info.size, 0)
+    const data = JSON.parse(buffer.toString("utf8", 0, length).replace(/^\uFEFF/, ""))
     return typeof data?.state === "string" && isAbsolute(data.state) ? data.state : null
   } catch {
     return null
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
   }
 }
 
@@ -100,8 +113,10 @@ function send(state, event, payload) {
   })
 }
 
-// OMP lifecycle mapping (same six events as the other adapters):
-//   session_start          -> SessionStart (context pinned, injected on the first prompt)
+// OMP lifecycle mapping (six Beyin adapter events; AgentSession.newSession() emits
+// session_switch with reason "new" instead of a second session_start):
+//   session_start          -> SessionStart (context pinned per session, injected on first prompt)
+//   session_switch (new)   -> SessionStart (context pinned for the newly started session)
 //   before_agent_start     -> UserPromptSubmit (first prompt carries the SessionStart context)
 //   tool_result (writes)   -> PostToolUse
 //   session_stop           -> Stop
@@ -113,8 +128,7 @@ function send(state, event, payload) {
 export default function (pi) {
   const state = runtimeState()
   if (!state) return
-  let pinned = ""
-  let firstPromptSeen = false
+  const pinned = new Map()
   const subagents = new Map()
   const inVaultOf = (ctx) => {
     if (!inVault(ctx)) return null
@@ -124,9 +138,17 @@ export default function (pi) {
     return subagents.get(session) ? null : session
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  const startSession = async (ctx) => {
     const session = inVaultOf(ctx)
-    if (session) pinned = await send(state, "SessionStart", { session_id: session })
+    if (session) pinned.set(session, await send(state, "SessionStart", { session_id: session }))
+  }
+
+  pi.on("session_start", async (_event, ctx) => {
+    await startSession(ctx)
+  })
+
+  pi.on("session_switch", async (event, ctx) => {
+    if (event?.reason === "new") await startSession(ctx)
   })
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -134,9 +156,10 @@ export default function (pi) {
     if (!session) return
     const prompt = typeof event?.prompt === "string" ? event.prompt : ""
     let text = await send(state, "UserPromptSubmit", { prompt, session_id: session })
-    if (pinned && !firstPromptSeen) {
-      text = pinned + (text ? "\n\n" + text : "")
-      firstPromptSeen = true
+    const opening = pinned.get(session)
+    if (opening !== undefined) {
+      pinned.delete(session)
+      if (opening && opening !== text) text = opening + (text ? "\n\n" + text : "")
     }
     if (!text) return
     return {
@@ -166,8 +189,10 @@ export default function (pi) {
 
   pi.on("session_shutdown", async (_event, ctx) => {
     const session = inVaultOf(ctx)
+    const id = sessionOf(ctx)
     // Forget the decision for sub-agents too: inVaultOf returns null for them.
-    subagents.delete(sessionOf(ctx))
+    subagents.delete(id)
+    pinned.delete(id)
     if (session) await send(state, "SessionEnd", { session_id: session })
   })
 }
