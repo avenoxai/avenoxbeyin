@@ -1211,6 +1211,17 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn('abcdefghijkl', content)
         self.assertNotIn(self.token, content)
 
+    def test_escaped_label_boundaries_keep_unicode_names_and_prefixes(self):
+        value = "SyntheticFixture73"
+        for index, label in enumerate(("ŞİFREN", "özel anahtar", "_token", "apiKey", "DB_PASS")):
+            for depth in range(9):
+                with self.subTest(label=index, depth=depth):
+                    escape = '\\' * depth
+                    quoted = escape + '"' + label + escape + '"'
+                    masked, count = redact(quoted + ": " + value, self.state)
+                    self.assertEqual(count, 1)
+                    self.assertNotIn(value, masked)
+
     def test_pathological_runs_stay_linear(self):
         for text in ('\\' * 20000 + 'password', 'x://' + ':' * 20000, 'x://' + 'a:' * 10000,
                      'password: "' + 'a' * 20000, 'password: "a' * 2000,
