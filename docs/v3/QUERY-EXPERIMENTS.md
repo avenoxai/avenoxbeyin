@@ -80,3 +80,26 @@ herhangi bir kayıt teslimini ölçer. Kullanıcının mevcut indeksini/ayarlar�
 ölçmek yerine geçici runtime oluşturur; gerçek kasa veya kalıcı state yazılmaz.
 Önceki raporu kendiniz saklayın; aynı sorular/korpus/ayarlar olmadan iki sayıyı
 “sürüm iyileşmesi” olarak yorumlamayın.
+
+## Açık arama ve otomatik bağlamda konu isabeti
+
+```sh
+python3 scripts/evaluate_v3_search.py --fixture tests/fixtures/v3/context_relevance.json --limit 5 --modes explicit context strict non_strict --json
+```
+
+Bu çalışma, soruyla bazı sözcükleri paylaşan gecikmiş görevler varken ilk sırayı hangi kaydın aldığını ölçer. Yeni veri kümesinde 76 sentetik kayıt ve Türkçe veya İngilizce 69 etiketli soru var. Aynı adda farklı projeler, özel notlar, benzer görevler, sohbet dili, noktalı adlar ve bağlantı içeren sorular dahil. Kayıtlar ve etiketler ilk karşılaştırmadan önce `96a70404` üzerinde sabitlendi. Bu commit, 3.25.2 motoruyla aynı ölçüm komutunu çalıştırır. Yeni karşılaştırma için aynı komutu güncel dalda çalıştırın.
+
+`explicit`, yerel `beyin.py context` komutunun kullandığı görev alanlarını ve sözlük seçeneğini açar. `context` otomatik pasaj sıralamasını, `strict` not düzeyi yedek yolu ölçer. `non_strict` genel arama kontrolüdür. Her sorgu için bir hedef vardır. Aşağıdaki isabet sayıları hedefin ilk 1, 3 veya 5 kayıt arasında bulunma sayısıdır. MRR, ilk beşteki hedef sırasının tersinin ortalamasıdır. İlk beşte olmayan hedef sıfır puan alır.
+
+| Yol | Önce ilk 1 / 3 / 5 | Sonra ilk 1 / 3 / 5 | Önce MRR | Sonra MRR |
+|---|---|---|---|---|
+| Açık arama | 38 / 67 / 67 | 68 / 69 / 69 | 0,746 | 0,993 |
+| Otomatik pasaj | 37 / 67 / 67 | 66 / 67 / 67 | 0,754 | 0,964 |
+| Not düzeyi strict | 40 / 67 / 67 | 62 / 67 / 67 | 0,771 | 0,935 |
+| Genel arama | 36 / 65 / 65 | 36 / 65 / 65 | 0,717 | 0,717 |
+
+Her iki ana yolda da projeli soruların ilk sıra isabeti 4/8'den 8/8'e çıktı. Vade sorularında 6/6 korundu. Görevi içeriğiyle arayan 14 sorudan biri geriledi. `q26` için “Bütçe sunumu” adlı not araç rezervasyonu görevinin önüne geçti, görev ikinci sırada kaldı. `q32` ve `q33` yalnız görev alanlarından eşleşir, otomatik bağlama alınmaz.
+
+Bu örnekler belirli hata türlerini yoğunlaştırır. Kurallar geliştirilirken sonuçlarına bakıldı. Sayılar gerçek kasa performansına veya tüm sorulara genellenemez. Deney bir model çağırmaz ve istemciye sığdırılan son metni ölçmez.
+
+Ek kontrol için komuttaki dosya adını `context_relevance_control.json` olarak değiştirin. Kurallar seçildikten sonra hazırlanan bu kümede 57 kayıt, sekiz konunun her biri için üç soru ve dört yeni noktalı ad var. Her konu bir bilgi sorusu, bir görev sorusu ve bir bağlantı eklenmiş bilgi sorusu içeriyor. İki ana yolda da ilk sıra isabeti 8/28'den 28/28'e, MRR 0,595'ten 1'e çıktı. İlk üç ve ilk beş isabetleri her iki sürümde de 28/28. Aynı konuyu tekrar kullanan bu örnekler, zorlayıcı durumları ayrıca denetler.
