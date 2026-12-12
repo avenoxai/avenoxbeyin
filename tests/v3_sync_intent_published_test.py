@@ -249,6 +249,49 @@ class PublishedIntentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.engine.receipt('new-event', 'Not a historical ref.', ['notes/ref.md'], 'codex')
 
+    def test_recovery_keeps_a_receipt_journal_whose_refs_disagree_with_the_source(self):
+        entry = self.killed(kind='receipt')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        source = self.vault / intent['source']
+        original = source.read_bytes()
+        expected = intent['event'].copy()
+        intent['event']['refs'] = ['notes/never.md']
+        entry.write_text(json.dumps(intent), encoding='utf-8')
+
+        for full in (False, True):
+            result = self.engine.sync(full=full)
+            self.assertEqual(result['status'], 'conflict')
+            self.assertTrue(entry.exists())
+            self.assertTrue(any(item.get('journal') == entry.name for item in result['conflicts']))
+            self.assertEqual(source.read_bytes(), original)
+            with self.engine.store._connect() as db:
+                rows = db.execute('SELECT payload FROM receipts').fetchall()
+                self.assertEqual([json.loads(row[0]) for row in rows], [expected])
+
+    def test_recovery_does_not_publish_a_receipt_with_inconsistent_journal_refs(self):
+        original = sync._safe_replace
+
+        def interrupted(src, dst):
+            if Path(dst).parent.resolve() == (self.vault / 'receipts').resolve():
+                raise OSError('synthetic interrupted receipt')
+            return original(src, dst)
+
+        with patch.object(sync, '_safe_replace', side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, 'synthetic interrupted receipt'):
+                self.engine.receipt('synthetic-event', 'Reviewed.', ['notes/ref.md'], 'codex')
+        entry, = self.engine.journal.glob('*.json')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        intent['event']['refs'] = ['notes/never.md']
+        entry.write_text(json.dumps(intent), encoding='utf-8')
+        source = self.vault / intent['source']
+        self.assertFalse(source.exists())
+
+        self.assertEqual(self.engine.sync()['status'], 'conflict')
+        self.assertFalse(source.exists())
+        self.assertTrue(entry.exists())
+        with self.engine.store._connect() as db:
+            self.assertIsNone(db.execute('SELECT id FROM receipts').fetchone())
+
     def test_recovery_still_rejects_a_parent_path_in_journal_refs(self):
         entry = self.killed(kind='receipt')
         intent = json.loads(entry.read_text(encoding='utf-8'))

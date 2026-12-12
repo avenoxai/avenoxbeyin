@@ -1220,9 +1220,16 @@ class SyncEngine:
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
                 if intent.get('kind') == 'receipt':
-                    if receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                    event = intent['event']
+                    if receipt_forgotten(self.root, _hash(event['event_id'])):
                         completed.append(entry)
                         continue
+                    # The journal carries both the index row and the exact bytes to publish.
+                    # Check their refs before replay, even when the old note has since moved.
+                    _check_stored_receipt_refs(event['refs'])
+                    metadata, _ = parse(intent['content'])
+                    if metadata.get('refs') != event['refs']:
+                        raise ReceiptConflict('receipt journal refs differ from source')
                 # Failed note-create operations can leave an intent behind. Its
                 # replay is a note writer too. Never wait here while holding a DB
                 # transaction: another writer may hold the note lock and need it.
@@ -1261,8 +1268,6 @@ class SyncEngine:
                         # Reserve replayed notes until commit AND journal cleanup.
                         note_locks.enter_context(guard.pop_all())
                 if intent['kind'] == 'receipt':
-                    event = intent['event']
-                    _check_stored_receipt_refs(event['refs'])
                     row = db.execute('SELECT payload FROM receipts WHERE id=?', (event['event_id'],)).fetchone()
                     if row:
                         previous = json.loads(row[0])
