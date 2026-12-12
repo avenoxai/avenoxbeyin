@@ -420,13 +420,46 @@ class ReceiptIdentityTest(unittest.TestCase):
             self.assertNotIn(SUMMARY, text)
             self.assertIn(CONTROL, text)
 
+    def test_openings_recheck_the_receipt_itself_before_showing_the_indexed_summary(self):
+        from beyin_v3_bridge import project_context
+        from beyin_v3_hook import receipt_context
+        self.write('public', identity='live')
+        self.engine.receipt('fallback', CONTROL, [OTHER], 'codex', session='synthetic')
+        with self.engine.store._connect() as db:
+            db.execute("INSERT INTO receipt_checkpoints(harness,session,project_id,at) VALUES ('codex','synthetic','project',1)")
+
+        def both(visible):
+            for output in (receipt_context(self.vault, self.state),
+                           project_context(self.vault, self.state, 'project', 'display', tasks=False)):
+                self.assertIn(SUMMARY if visible else CONTROL, output)
+                self.assertNotIn(CONTROL if visible else SUMMARY, output)
+
+        for style in ('regular', 'external'):
+            result = (self.submit() if style == 'regular' else
+                      self.engine.receipt('external', SUMMARY, [], 'codex', session='synthetic',
+                                          evidence='none', reason='Synthetic external task.'))
+            path = self.vault / result['source']
+            original = path.read_text(encoding='utf-8')
+            both(True)
+            path.write_bytes(original.replace('\n', '\r\n').encode())
+            both(True)
+            path.write_bytes(b'A historical plain-text receipt.')
+            both(True)
+            for metadata in ('"visibility": "private"', '"trust": "untrusted"', '"trusted": false'):
+                with self.subTest(style=style, metadata=metadata):
+                    path.write_bytes(original.replace('{', '{\n' + metadata + ',', 1).encode())
+                    both(False)
+            path.write_bytes(b'---\nvisibility: private\n---\nReplacement.')
+            self.engine.sync(full=True)
+            both(False)
+
     def test_opening_never_reads_a_newly_excluded_or_oversize_ref(self):
         from beyin_v3_hook import receipt_context
         ref = 'vendor/evidence.md'
         path = self.vault / ref
         path.parent.mkdir()
         path.write_text(self.subject.render({'id': 'evidence', 'visibility': 'private'}, 'Body.'), encoding='utf-8')
-        self.engine.receipt(IDENT, SUMMARY, [ref], 'codex')
+        receipt = self.vault / self.engine.receipt(IDENT, SUMMARY, [ref], 'codex')['source']
         path.write_text(self.subject.render({'id': 'evidence', 'visibility': 'public'}, 'Body.'), encoding='utf-8')
         self.engine.sync()
         self.assertIn(SUMMARY, receipt_context(self.vault, self.state))
@@ -436,8 +469,8 @@ class ReceiptIdentityTest(unittest.TestCase):
 
         def checked(function):
             def read(file, *args, **kwargs):
-                if Path(file) == path:
-                    self.fail('Excluded or oversized files must not be opened.')
+                if Path(file) in (path, receipt):
+                    self.fail('Do not open the receipt or an excluded or oversized source.')
                 return function(file, *args, **kwargs)
             return read
 
