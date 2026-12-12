@@ -2615,7 +2615,15 @@ class MemoryStore:
 
     def _superseded_ids(self, records=None):
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
-        return resolve_supersedes(self._records() if records is None else records)[0]
+        if records is None:
+            records = self._records()
+        # Common case: there is no edge to resolve. Avoid constructing path/name
+        # maps or rechecking trust for the entire vault. Even one hidden or stale
+        # replacement needs the complete graph, including all ambiguity checks.
+        if isinstance(records, (list, tuple)) and not any(
+                isinstance(row, dict) and row.get("supersedes") for row in records):
+            return set()
+        return resolve_supersedes(records)[0]
 
     def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         if audience not in ("public", "internal", "private"):
