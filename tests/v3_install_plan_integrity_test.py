@@ -272,6 +272,7 @@ class CodexConfigTomlTest(InstallerCase):
 
 
 class PlanUnderLockTest(InstallerCase):
+    """Another updater that holds the lock while this install waits for it changes what the plan read."""
 
     def test_linked_version_stamp_is_written_only_after_health_check(self):
         vault, state = self.fresh()
@@ -307,7 +308,6 @@ class PlanUnderLockTest(InstallerCase):
         self.assertFalse((vault / 'AGENTS.md').exists())
         self.assertFalse((state / 'update-journal.json').exists())
 
-    """Another updater that holds the lock while this install waits for it changes what the plan read."""
     OLDER = ('beyin_v3.py', 'beyin_v3_writelog.py')
 
     def installer(self):
