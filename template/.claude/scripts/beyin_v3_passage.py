@@ -30,7 +30,7 @@ import tempfile
 import time
 import unicodedata
 
-from beyin_v3 import HARNESSES, STOPWORDS, _allowed_statuses, _fold, _json, _name_match_score, _query_compounds, _query_roots, _status_allowed, _strict_terms, _tokens, pack_context, pack_widened
+from beyin_v3 import HARNESSES, STOPWORDS, _allowed_statuses, _fold, _json, _link_topic, _link_weight, _name_match_score, _query_compounds, _query_roots, _status_allowed, _strict_terms, _tokens, pack_context, pack_widened
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
@@ -134,6 +134,8 @@ def _dotted_text(text):
 def _query_dotted_names(query):
     """Dotted host/file identifiers from the raw query (before URL cleaning), bounded and deduped."""
     text = str(query or "")
+    if "." not in text:
+        return ()
     if "://" in text and "@" in text:
         text = _URL_USERINFO.sub(r"\1", text)
     out = []
@@ -187,6 +189,15 @@ def _dotted_match_score(passage, patterns, meta_cache):
     hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
     return sum(2 if score == 2 or exact.search(hay) else 1 if score or partial.search(hay) else 0
                for score, (exact, partial) in zip(meta, patterns))
+
+
+def dotted_record_scores(query, ranked):
+    """The same signal for admitted explicit matches, with bounded text work per source."""
+    patterns = _compile_dotted_patterns(_query_dotted_names(query))
+    if not patterns:
+        return {}
+    return {record["id"]: _dotted_match_score((record, "", 0, META_CHARS, ""), patterns, {})
+            for _, record in ranked}
 
 
 def _clean_query_urls(query):
@@ -665,7 +676,8 @@ def _weight(shared, frequency, total, size):
 
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
-           rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset()):
+           rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
+           link_terms=frozenset()):
     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
 
     ignored: stems a query root may not become (the caller's stopwords and project words).
@@ -695,6 +707,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     joined = [(" " + term + " ", " " + root_of.get(term, term) + " ", stem, " " + stem + " ")
               for term, stem in sorted((compounds or {}).items()) if term in terms]
     dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
+    name_terms = terms - link_terms if link_terms else terms
     best, names, dotted_meta = {}, {}, {}
     for passage in index.passages:
         tokens = passage[4]
@@ -713,13 +726,15 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
             continue
         rank = _weight(shared, index.source_df, sources_total, size) * coverage
+        if link_terms:
+            rank *= _link_weight(shared, link_terms)
         if dotted_patterns:
             rank += _dotted_match_score(passage, dotted_patterns, dotted_meta)
         record = passage[0]
         # The name score depends on the record and the query only: once per record, not per passage.
         name_score = names.get(record["id"])
         if name_score is None:
-            name_score = names[record["id"]] = _name_match_score(record, terms)
+            name_score = names[record["id"]] = _name_match_score(record, name_terms)
         if name_score > 0:
             rank += 10.0 * name_score
         if rank_adjustments:
@@ -829,9 +844,11 @@ def context_for(store, harness, query, project=None, audience="internal", status
             return pack_context([], limit, budget_chars, stale_count)
     from beyin_v3_evidence import reference, strict_extensions
     records, wider, evidence, extensions = [], {}, {}, {}
+    topic, link_terms = _link_topic(query, terms)
     for _rank, first, second in search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
                                      rank_adjustments=adjustments, with_runner_up=True,
-                                     compounds=compounds, dotted_names=_query_dotted_names(query), due_ids=due_ids):
+                                     compounds=compounds, dotted_names=_query_dotted_names(topic),
+                                     due_ids=due_ids, link_terms=link_terms):
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.
         records.append(dict(record, text=_excerpt(record, [first]), text_truncated=_partial(record, [first])))
@@ -871,9 +888,11 @@ def loose_ranking(store, query, project=None, limit=32):
     # The strict pass's query terms (#430): a hyphenated name's joined stem only stands in for
     # a missing part, so one hyphenated word never weighs as two terms in this order either.
     terms, compounds = _query_terms(query, ignored)
+    topic, link_terms = _link_topic(query, terms)
     return [passage[0]["id"] for _rank, passage in
             search(index, terms, limit, floor=0.0, min_shared=1, ignored=ignored, rank_adjustments=adjustments,
-                   compounds=compounds, dotted_names=_query_dotted_names(query), due_ids=due_ids)]
+                   compounds=compounds, dotted_names=_query_dotted_names(topic),
+                   due_ids=due_ids, link_terms=link_terms)]
 
 
 def _excerpt(record, passages):

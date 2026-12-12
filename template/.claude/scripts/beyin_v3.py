@@ -1581,6 +1581,30 @@ _COVERAGE_FILLERS = _tokens(
 _COVERAGE_WORD_MAX = 64
 
 
+_WEB_LINK = re.compile(r"""(?<!\w)https?://[^\s<>"`\[\]()]+""", re.IGNORECASE)
+
+
+def _link_topic(query, terms=frozenset()):
+    """Keep a link as the topic unless the surrounding text has a topic of its own.
+
+    For a mixed prompt, return the prose and the terms seen only inside links.
+    This affects ranking and the optional coverage check, never candidate admission.
+    """
+    if "://" in query:
+        prose = _WEB_LINK.sub(" ", query)
+        if prose != query:
+            words = _strict_query_tokens(prose)
+            if len(_strict_terms(words - STOPWORDS - _COVERAGE_FILLERS)) >= 2:
+                return prose, terms - _tokens(prose) if terms else frozenset()
+    return query, frozenset()
+
+
+def _link_weight(shared, link_terms):
+    """Count an attached URL as at most one word's share of the lexical score."""
+    count = len(link_terms.intersection(shared))
+    return (len(shared) - count + 1) / len(shared) if count > 1 else 1.0
+
+
 def query_term_coverage(query, records):
     """(terms, unmatched): a prompt's topical words and, in prompt order, those no record contains.
 
@@ -1612,7 +1636,9 @@ def query_term_coverage(query, records):
     def is_term(stem):
         return stem not in STOPWORDS and stem not in _COVERAGE_FILLERS and _strict_terms({stem})
 
-    text = _fold(strip_query_fillers(query or ''))
+    # Repeated host/path words on unrelated links must not satisfy a topical question.
+    prose, _ = _link_topic(query or '')
+    text = _fold(strip_query_fillers(prose))
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):
@@ -2381,7 +2407,8 @@ class MemoryStore:
 
     is_due_task = staticmethod(is_due_task)
 
-    def _strict_rank(self, ranked, terms, vocabularies, name_scores=None, today=None, allowed_statuses=None):
+    def _strict_rank(self, ranked, terms, vocabularies, name_scores=None, today=None, allowed_statuses=None,
+                     link_terms=frozenset()):
         """Keep meaningful matches without making one-word queries impossible."""
         min_shared = min(self.STRICT_MIN_SHARED, len(terms))
         min_weight = self.STRICT_SINGLE_TERM_MIN_WEIGHT if len(terms) == 1 else self.STRICT_MIN_WEIGHT
@@ -2390,6 +2417,8 @@ class MemoryStore:
         due_ids = set()
         for weight, shared_count, record in self._lexical_weights(ranked, terms, vocabularies):
             if shared_count >= min_shared and weight >= min_weight:
+                if link_terms:
+                    weight *= _link_weight(terms & vocabularies[record["id"]], link_terms)
                 if name_scores and record["id"] in name_scores:
                     weight += self.NAME_MATCH_STRICT_WEIGHT * name_scores[record["id"]]
                 if is_due_task(record, today_iso):
@@ -2407,7 +2436,8 @@ class MemoryStore:
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False):
+                       factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False,
+                       link_terms=frozenset(), dotted_scores=None):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2422,6 +2452,11 @@ class MemoryStore:
         lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
         average = sum(lengths.values()) / total if total else 0
         frequency = {term: sum(1 for counts in term_counts.values() if term in counts) for term in terms}
+        # A dotted name is also one phrase. Weight each match point by the BM25
+        # idf of dotted hits, capped at a single title term even on multi-name queries.
+        if dotted_scores:
+            hits = sum(bool(score) for score in dotted_scores.values())
+            dotted_idf = math.log((total + 1) / (hits + 0.5))
         today_iso = str(today)[:10] if today else date.today().isoformat()
         weighted = []
         due_ids = set()
@@ -2436,6 +2471,10 @@ class MemoryStore:
                                for term in terms if counts.get(term))
             if factors and record["id"] in factors:
                 weight *= factors[record["id"]]
+            if link_terms:
+                weight *= _link_weight(counts.keys() & terms, link_terms)
+            if dotted_scores:
+                weight += min(self.NAME_MATCH_WEIGHT, dotted_idf * dotted_scores.get(record["id"], 0))
             if name_scores and record["id"] in name_scores:
                 weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
             if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
@@ -2847,8 +2886,16 @@ class MemoryStore:
                            and terms & vocabularies[record["id"]]]
         synonyms = {}
         expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
+        topic, link_terms = _link_topic(query, query_terms) if (strict or explicit) and not snapshot else (query, ())
+        # A host in a pasted link is not a request for a same-named note.
+        # Admission and field-only checks still use the original names.
+        rank_names = name_scores
+        if link_terms and name_scores:
+            prose_terms = query_terms - link_terms
+            rank_names = {r["id"]: self._name_match_score(r, prose_terms)
+                          for _, r in ranked if r["id"] in name_scores}
         if strict and not snapshot:
-            ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=name_scores,
+            ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=rank_names, link_terms=link_terms,
                                        today=today, allowed_statuses=allowed_statuses)
         else:
             factors = None
@@ -2861,10 +2908,19 @@ class MemoryStore:
                                                            name_scores, min_shared, dominant_weight)
             field_only = {rid for rid, baseline in task_counts_without_fields.items()
                           if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
+            dotted_scores = None
+            if topic_search and "." in topic:
+                try:
+                    from beyin_v3_passage import dotted_record_scores
+                except ImportError:
+                    pass  # Standalone runtimes retain ordinary BM25.
+                else:
+                    dotted_scores = dotted_record_scores(topic, ranked)
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
-            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
+            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=rank_names,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors,
-                                         task_field_matches_only=field_only, due_tiebreak=topic_search)
+                                         task_field_matches_only=field_only, due_tiebreak=topic_search,
+                                         link_terms=link_terms, dotted_scores=dotted_scores)
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}

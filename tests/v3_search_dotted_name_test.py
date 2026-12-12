@@ -61,6 +61,27 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
             self.assertEqual(passage._dotted_match_score((record, '', 0, end, ''), patterns, cache), expected)
         self.assertEqual(cache, {'guide': (1,)})
 
+    def test_attached_link_cannot_steal_a_thematic_query(self):
+        self.ingest('guide', 'İşlemci sıcaklık ölçümü için iki dakika bekle.', 'notes/a.md')
+        self.ingest('media', 'İşlemci https://www.example.com/play/foo', 'notes/b.md', title='Example')
+        self.ingest('hidden', 'İşlemci sıcaklık ölçümü https://www.example.com/play/bar',
+                    'notes/private.md', visibility='private')
+        prompt = 'İşlemci sıcaklık ölçümü https://www.example.com/play/bar'
+        for result in (self.strict(prompt), self.store.retrieve(prompt, strict=True),
+                       self.store.retrieve(prompt, explicit=True)):
+            self.assertEqual([r['id'] for r in result['records']], ['guide', 'media'])
+        self.assertEqual(self.sources('https://www.example.com/play/foo'), ['notes/b.md'])
+        self.assertEqual(self.sources('Example https://www.example.com/play/foo')[0], 'notes/b.md')
+
+    def test_explicit_dotted_name_uses_only_already_admitted_records(self):
+        self.ingest('manual', 'The runtime uses maple.site.json during startup.', 'notes/a.md')
+        self.ingest('filler', 'Site maple json', 'notes/b.md')
+        self.ingest('hidden', 'maple.site.json', 'notes/c.md', visibility='private')
+        for flags in ({}, {'list_mode': True}):
+            result = self.store.retrieve('maple.site.json', explicit=True, **flags)
+            self.assertEqual([r['id'] for r in result['records']], ['manual', 'filler'])
+        self.assertEqual(self.store.retrieve('venus.harbor.dev', explicit=True)['records'], [])
+
     def test_query_dotted_names_and_subparts(self):
         for query, expected in [
             ('https://api.fxtwitter.com/user/status/1', ('api.fxtwitter.com',)),
