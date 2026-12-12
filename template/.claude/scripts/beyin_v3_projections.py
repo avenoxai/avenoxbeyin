@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -626,6 +627,8 @@ def current_receipt(db, vault, state, sessions=None):
     if report and report.get('error'):
         return None
     remaining, checks = 1024 * 1024, 128
+    # Avoid a filesystem-sized read-ahead buffer on each bounded probe.
+    buffer_size = 8192
 
     def current(ref, expected):
         nonlocal remaining, checks
@@ -645,7 +648,7 @@ def current_receipt(db, vault, state, sessions=None):
             size = path.stat().st_size
             if size > remaining:
                 return False
-            with open(path, 'rb') as handle:
+            with open(path, 'rb', buffering=buffer_size) as handle:
                 raw = handle.read(size + 1)
             remaining -= len(raw)
             return len(raw) == size and hashlib.sha256(raw).hexdigest() == expected
@@ -666,7 +669,7 @@ def current_receipt(db, vault, state, sessions=None):
             if path.stat().st_nlink != 1:
                 continue
             limit = min(header_bytes, 16 * 1024)
-            with open(path, 'rb') as handle:
+            with open(path, 'rb', buffering=buffer_size) as handle:
                 raw = handle.read(limit)
             header_bytes -= len(raw)
             if len(raw) == limit:
@@ -689,6 +692,94 @@ def current_receipt(db, vault, state, sessions=None):
     return None
 
 
+_HEAD_KEY = 'receipt_head_v1'
+_HEAD_TRIGGERS = ('insert', 'update', 'delete')
+
+
+def _head_triggers_present(db):
+    names = tuple('invalidate_receipt_head_' + action for action in _HEAD_TRIGGERS)
+    return db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='receipts' "
+                      "AND name IN (?,?,?)", names).fetchone()[0] == len(names)
+
+
+def _receipt_key(event):
+    if (isinstance(event, dict) and isinstance(event.get('event_id'), str)
+            and isinstance(event.get('summary'), str)):
+        instant = _receipt_instant(event.get('created_at'))
+        if instant is not None:
+            return instant, event['event_id']
+
+
+def _head_locator(rowid, payload, tail):
+    # A different row after VACUUM or a locator restored from before an append
+    # must not take precedence. The summary and ids remain in the source table.
+    digest = hashlib.sha256(f'{rowid}:{tail}:'.encode())
+    digest.update(payload.encode())
+    return f'{rowid}:{digest.hexdigest()}'
+
+
+def _remember_receipt_head(db, events, *, rescan):
+    """An ordering hint, never permission. Old clients also invalidate it on every mutation."""
+    if not _head_triggers_present(db):
+        db.execute('DELETE FROM metadata WHERE key=?', (_HEAD_KEY,))
+        for action in _HEAD_TRIGGERS:
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS invalidate_receipt_head_{action}
+                          AFTER {action} ON receipts BEGIN
+                          DELETE FROM metadata WHERE key='{_HEAD_KEY}'; END""")
+    elif not rescan and db.execute('SELECT 1 FROM metadata WHERE key=?', (_HEAD_KEY,)).fetchone():
+        return
+    else:
+        db.execute('DELETE FROM metadata WHERE key=?', (_HEAD_KEY,))
+    newest = max((key for event in events if (key := _receipt_key(event))), default=None)
+    if newest:
+        row = db.execute('SELECT rowid,payload,(SELECT max(rowid) FROM receipts) '
+                         'FROM receipts WHERE id=?', (newest[1],)).fetchone()
+        if row and isinstance(row[1], str):
+            db.execute('INSERT INTO metadata VALUES (?,?)', (_HEAD_KEY, _head_locator(*row)))
+
+
+def _head_payload(db):
+    if not _head_triggers_present(db):
+        return None
+    # Fetch the locator and row in one read snapshot. No repair or writes on opening.
+    row = db.execute('SELECT m.value,r.rowid,r.payload,(SELECT max(rowid) FROM receipts) '
+                     'FROM metadata m JOIN receipts r ON r.rowid=CAST(m.value AS INTEGER) '
+                     'WHERE m.key=?', (_HEAD_KEY,)).fetchone()
+    if row and isinstance(row[2], str) and row[0] == _head_locator(*row[1:]):
+        return row[2]
+
+
+def _ordered_receipts(db, sessions, withheld, *, use_head):
+    def candidate(payload):
+        try:
+            event = json.loads(payload)
+        except (ValueError, TypeError, RecursionError):
+            return None
+        key = _receipt_key(event)
+        if key and key[1] not in withheld and (sessions is None or event.get('session') in sessions):
+            return (*key, event)
+
+    first = None
+    if use_head:
+        payload = _head_payload(db)
+        if payload is not None:
+            first = candidate(payload)
+            if first:
+                yield first
+    # Missing, filtered, or withheld at a later live check. Preserve the same
+    # order and budget without retaining the entire decoded history in memory.
+    from heapq import nlargest
+
+    def remainder():
+        for payload, in db.execute('SELECT payload FROM receipts'):
+            item = candidate(payload)
+            if item and (not first or item[1] != first[1]):
+                yield item
+
+    limit = LATEST_RECEIPT_CANDIDATES - (1 if first else 0)
+    yield from nlargest(limit, remainder(), key=lambda item: item[:2])
+
+
 def latest_receipts(db, vault, sessions=None, *, current=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
 
@@ -700,26 +791,17 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
     """
     vault = Path(vault)
     withheld = _withheld_view_receipts(db)
+    ordered = _ordered_receipts(db, sessions, withheld, use_head=current is not None)
+    # Defer the fallback until the first candidate actually fails a live check.
     candidates = []
-    for (payload,) in db.execute('SELECT payload FROM receipts'):
-        try:
-            event = json.loads(payload)
-        except ValueError:
-            continue
-        if not isinstance(event, dict) or not isinstance(event.get('event_id'), str) or not isinstance(event.get('summary'), str):
-            continue
-        if event['event_id'] in withheld or (sessions is not None and event.get('session') not in sessions):
-            continue
-        instant = _receipt_instant(event.get('created_at'))
-        if instant is not None:
-            candidates.append((instant, event['event_id'], event))
-    candidates.sort(key=lambda item: item[:2], reverse=True)
-    # The caller has no deadline of its own (SessionStart). A folder reorganization can withhold
-    # every older receipt at once, so the walk is bounded: past the bound it shows nothing.
-    del candidates[LATEST_RECEIPT_CANDIDATES:]
     refs_left = LATEST_RECEIPT_REFS
     position, batch_size = 0, 1
-    while position < len(candidates) and refs_left > 0:
+    while position < LATEST_RECEIPT_CANDIDATES and refs_left > 0:
+        count = min(position + batch_size, LATEST_RECEIPT_CANDIDATES) - len(candidates)
+        if count > 0:
+            candidates.extend(islice(ordered, count))
+        if position >= len(candidates):
+            break
         end = min(position + batch_size, len(candidates))
         readable = []
         for index in range(position, end):
@@ -1599,6 +1681,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
     durable = True
     checked_marker = False
     events = [json.loads(payload) for payload, in db.execute('SELECT payload FROM receipts')]
+    _remember_receipt_head(db, events, rescan=not getattr(engine, '_receipts_unchanged', False))
     _sync_private_refs(engine, db, events, names, warnings, persist)
     for event in events:
         ident, refs = event['event_id'], event.get('refs', [])
