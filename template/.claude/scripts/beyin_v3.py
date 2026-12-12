@@ -690,11 +690,24 @@ def _cyclic_supersedes(edges):
             if components[source] == components[target]}
 
 
+def _supersedes_matches(value, by_id, by_path, by_name):
+    """A moved or mistyped path must not silently select a namesake in another folder."""
+    key = _supersedes_key(value)
+    if key in by_id:
+        return [by_id[key]]
+    folded = _link_fold(key)
+    if not folded:
+        return []
+    if "/" in folded or folded in by_path:
+        return by_path.get(folded, [])
+    return by_name.get(folded, [])
+
+
 def resolve_supersedes(records):
     """Resolve trusted supersedes references to record ids and report links that do nothing.
 
     A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
-    value, else its last segment when exactly one note has that file name. Never a substring.
+    value. Only a bare file name can fall back to a unique name in another folder.
     A reference that resolves to the note itself retires nothing and is reported (#206).
     Untrusted notes neither retire nor are counted as targets. An edge on a supersedes cycle
     (A->B->...->A) retires nothing either: applying it would silently retire every member, so
@@ -720,19 +733,10 @@ def resolve_supersedes(records):
         if not isinstance(values, list):
             continue
         for raw in values:
-            key = _supersedes_key(raw)
-            target, reason = by_id.get(key), None
-            folded = _link_fold(key)
-            if target is None and folded:
-                matches = by_path.get(folded, [])
-                if not matches:
-                    matches = by_name.get(folded.rsplit("/", 1)[-1], [])
-                if len(matches) == 1:
-                    target = matches[0]
-                elif matches:
-                    reason = "ambiguous supersedes reference"
+            matches = _supersedes_matches(raw, by_id, by_path, by_name)
+            target = matches[0] if len(matches) == 1 else None
             if target is None:
-                reason = reason or "unresolved supersedes reference"
+                reason = "ambiguous supersedes reference" if matches else "unresolved supersedes reference"
             elif target is record or target.get("id") == record.get("id"):
                 target, reason = None, "supersedes reference points to the note itself"
             if target is None:
@@ -795,8 +799,8 @@ def rejected_dependents(records):
 
     Rejecting an inference keeps it out of context, but a note that cites it as support still
     delivers the claim it rests on (MARKDOWN.md asks for those to be corrected separately).
-    Links resolve like supersedes: a whole vault path (with or without .md), else a file name that
-    exactly one note has; an ambiguous name that could be a rejected note is listed apart.
+    Citations try a whole vault path (with or without .md), then a unique file name.
+    An ambiguous name that could refer to a rejected note is listed separately.
     Only the listing is produced: whether the citation still holds is the reader's call. A note
     that is itself rejected or retired (by status or by another note's supersedes), or that
     supersedes the rejected note, is not listed.
@@ -831,8 +835,7 @@ def rejected_dependents(records):
         replaces = [replaces] if isinstance(replaces, str) else replaces if isinstance(replaces, list) else []
         replaced = set()
         for value in replaces:
-            key = _supersedes_key(value)
-            found = [by_id[key]] if key in by_id else matches_for(key)
+            found = _supersedes_matches(value, by_id, by_path, by_name)
             if len(found) == 1:
                 replaced.add(id(found[0]))
         for raw, key in _link_keys(record):

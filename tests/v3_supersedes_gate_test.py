@@ -50,6 +50,25 @@ class SupersedesReportTest(Vault):
         self.assertEqual([r['id'] for r in self.store.retrieve(QUERY)['records']], ['other'])
         self.assertEqual(self.sources(QUERY), ['south/Ölçüm.md'])
 
+    def test_missing_qualified_path_never_retires_a_namesake_in_another_folder(self):
+        self.ingest('other', QUERY, 'south/O\u0308lçüm.md')
+        references = ['[[north/Ölçüm.md#Plan]]', r'north\Ölçüm.md', 'north/O\u0308lçüm']
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=references)
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual(retired, set())
+        self.assertEqual([(item['value'], item['reason']) for item in dead],
+                         [(ref, 'unresolved supersedes reference') for ref in references])
+        self.assertEqual(self.sources(QUERY), ['south/O\u0308lçüm.md'])
+
+    def test_missing_supersedes_path_does_not_excuse_a_citation_of_a_rejected_namesake(self):
+        rejected = {'id': 'old', 'source': 'south/O\u0308lçüm.md', 'kind': 'inference', 'validity': 'rejected'}
+        note = {'id': 'new', 'source': 'north/new.md', 'text': '[[south/Ölçüm]]',
+                'supersedes': ['north/Ölçüm.md']}
+        dependents, _ = runtime.rejected_dependents([rejected, note])
+        self.assertEqual([item['rejected_id'] for item in dependents], ['old'])
+        note['supersedes'] = ['south/Ölçüm.md']
+        self.assertEqual(runtime.rejected_dependents([rejected, note]), ([], []))
+
     def test_canonically_equivalent_basenames_are_ambiguous(self):
         self.ingest('old', QUERY, 'north/Ölçüm.md')
         self.ingest('other', QUERY, 'south/O\u0308lçüm.md')
