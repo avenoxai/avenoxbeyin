@@ -82,12 +82,24 @@ class LearningReviewTest(unittest.TestCase):
         for index, header in enumerate(('generated: true\npad: ' + padding, 'pad: ' + padding + '\ngenerated: true',
                                         'caption: "is a generated: true phrase"')):
             self.note(ref, '---\n' + header + '\n---\n# Kavram')
-            self.submit('header' + str(index), 'Öğrenilen: Tek satır', 'notes/a.md', ref)
-            expected = index < 2
-            self.assertEqual(self.review()['pending'], int(expected))
+            ident = 'header' + str(index)
+            source = self.submit(ident, 'Öğrenilen: Tek satır', 'notes/a.md', ref)
+            generated = index < 2
+            self.assertEqual(self.review()['pending'], int(generated))
+            self.assertEqual(bool(learning.receipt_advice(self.engine, {'id': ident, 'source': source})), generated)
+            with self.engine.store._connect() as db:
+                event = json.loads(db.execute('SELECT payload FROM receipts WHERE id=?', (ident,)).fetchone()[0])
+            self.assertEqual(learning.opening_review(self.vault, self.state, source, event), generated)
+            # Explicit review can inspect generated files live. Automatic opening
+            # also requires an indexed hash, which generated Markdown never has.
             hint = {}
-            hook.receipt_context(self.vault, self.state, learning_review=hint)
-            self.assertEqual(bool(hint), expected)
+            shown = hook.receipt_context(self.vault, self.state, learning_review=hint)
+            self.assertEqual(source in shown, not generated)
+            self.assertFalse(hint)
+        latest = self.submit('authored', 'Öğrenilen: Başka bir ders', 'notes/a.md')
+        hint = {}
+        self.assertIn(latest, hook.receipt_context(self.vault, self.state, learning_review=hint))
+        self.assertEqual(hint, {'session': 'authored'})
 
     def test_review_groups_exact_claims_and_retains_scope_and_unrelated_lessons(self):
         lesson = 'Öğrenilen: Dosya kilidini önce al.'
