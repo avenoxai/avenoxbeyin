@@ -887,6 +887,62 @@ class ComputersSyncTest(Base):
         with mock.patch.object(devices.subprocess, "run", side_effect=check_stash_env):
             self.assertEqual(devices.status(vault, state).get("stash_count"), 1)
 
+    def test_doctor_reports_gitattributes_summary_and_human_warnings_readonly(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        # 1) Archive union conflict + missing Kararlar union rule
+        (vault / ".gitattributes").write_text(
+            "receipts/** -text\n**/Arşiv/*.md merge=union\n**/Last-Session.md merge=union\n**/Journal.md merge=union\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        before_tree = self.tree(vault)
+        before_state = self.tree(state)
+        doc_unit = devices.doctor(state, vault=vault)
+        self.assertTrue(doc_unit["gitattributes"]["archive_union_conflict"])
+        self.assertEqual(doc_unit["gitattributes"]["missing_union_rules"], ["**/Kararlar.md merge=union"])
+        self.assertTrue(any("**/Arşiv/*.md merge=union" in w for w in doc_unit.get("warnings", [])))
+        self.assertEqual(self.tree(vault), before_tree)
+        self.assertEqual(self.tree(state), before_state)
+
+        done_json = subprocess.run(
+            [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "doctor"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(done_json.returncode, 0, done_json.stderr)
+        doc_payload = json.loads(done_json.stdout)
+        doc_json = doc_payload["devices"]
+        self.assertTrue(doc_json["gitattributes"]["archive_union_conflict"])
+
+        spec = importlib.util.spec_from_file_location("devices_doctor_entry_test", ROOT / "scripts/beyin_entry.py")
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        human_out = entry.human_result(doc_payload, "doctor")
+        self.assertIn(".gitattributes", human_out)
+        self.assertIn("merge=union", human_out)
+
+        # 2) Clean multi-machine .gitattributes clears gitattributes warnings
+        (vault / ".gitattributes").write_text(
+            "receipts/** -text\n**/Arşiv/*.md -text\n"
+            "**/Last-Session.md merge=union\n**/Journal.md merge=union\n**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        clean_unit = devices.doctor(state, vault=vault)
+        self.assertFalse(clean_unit["gitattributes"]["archive_union_conflict"])
+        self.assertEqual(clean_unit["gitattributes"]["missing_union_rules"], [])
+        self.assertNotIn("warnings", clean_unit)
+        clean_json = subprocess.run(
+            [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "doctor"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(clean_json.returncode, 0, clean_json.stderr)
+        clean_human = entry.human_result(json.loads(clean_json.stdout), "doctor")
+        self.assertNotIn(".gitattributes", clean_human)
+
 
 if __name__ == "__main__":
     unittest.main()
