@@ -381,7 +381,7 @@ def goal_context(vault, state, harness, event, payload):
         return ''
 
 
-def receipt_context(vault, state):
+def receipt_context(vault, state, *, learning_review=None):
     """The newest receipt by its created_at stamp (#112), read from the runtime index."""
     import sqlite3
     try:
@@ -424,6 +424,13 @@ def receipt_context(vault, state):
         if content != expected:
             content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
         else:
+            if learning_review is not None:
+                try:
+                    from beyin_v3_learning import opening_review
+                    if opening_review(vault, state, source, indexed):
+                        learning_review['session'] = indexed.get('session')
+                except Exception:
+                    pass  # Optional, like the opening's other review hints.
             content = inert_labels(content)
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
@@ -468,61 +475,14 @@ def _get_session_receipt(database, harness, session, since):
     return None
 
 
-def _tr_fold(text):
-    # str.lower() turns İ into i + U+0307 and keeps ı; fold both so İ, I, ı and i compare equal.
-    return text.replace("\u0130", "i").replace("I", "i").lower().replace("\u0307", "").replace("ı", "i")
-
-
-# Matched against _tr_fold()ed lines, so labels are written without ı/İ.
-_LEARNING_LABEL = re.compile(
-    r"^[\s>*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
-    r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$")
-# The whole remainder must be a "none" answer; "yoklama ..." is still a learning.
-# A trailing parenthetical ("yok (rutin kontrol)") only explains the answer.
-_NO_LEARNING = re.compile(
-    r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
-    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
-    r"(?:\s*\([^()]*\))?")
-
-
 def _has_declared_learning(summary):
-    """True when a line-leading learning label (Öğrenilen:, Ders:, Learned:) carries real content.
-
-    Only the label's own line counts: an empty "Öğrenilen:" must not borrow the next section,
-    and "machine learning:" or "ders-plan" in running text is not a declaration.
-    """
-    if not isinstance(summary, str):
-        return False
-    for line in summary.splitlines():
-        match = _LEARNING_LABEL.match(_tr_fold(line).strip())
-        if match:
-            content = match.group(1).strip().strip(".!*_` ").strip()
-            if content and not _NO_LEARNING.fullmatch(content):
-                return True
-    return False
-
-
-_NO_LEARNING_EXPLAINED = re.compile(
-    r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
-    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
-    r"\s*\([^()]+\)")
+    from beyin_v3_learning import receipt_learning
+    return receipt_learning(summary)[0] == 'declared'
 
 
 def _is_bare_no_learning(summary):
-    """True when receipt declares 'none'/'yok' without a parenthetical explanation.
-
-    An empty label is not an answer: "Öğrenilen:" often heads a list on the following lines,
-    and the challenge must not tell that agent it declared no learnings.
-    """
-    if not isinstance(summary, str):
-        return False
-    for line in summary.splitlines():
-        match = _LEARNING_LABEL.match(_tr_fold(line).strip())
-        if match:
-            content = match.group(1).strip().strip(".!*_` ").strip()
-            if content and _NO_LEARNING.fullmatch(content) and not _NO_LEARNING_EXPLAINED.fullmatch(content):
-                return True
-    return False
+    from beyin_v3_learning import receipt_learning
+    return receipt_learning(summary)[0] == 'bare_none'
 
 
 def _has_staged_candidates(state, session, since):
@@ -836,10 +796,11 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         # Receipt exists! Check if receipt declared learning or explicitly claimed no learning.
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
-            summary = receipt.get("summary", "")
-            reason = (KNOWLEDGE_REMINDER if _has_declared_learning(summary)
+            from beyin_v3_learning import receipt_learning
+            kind, _ = receipt_learning(receipt.get("summary", ""))
+            reason = (KNOWLEDGE_REMINDER if kind == 'declared'
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
-                      if _is_bare_no_learning(summary) else None)
+                      if kind == 'bare_none' else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
                     not _has_knowledge_update(vault, receipt, since)):
@@ -2006,8 +1967,10 @@ def main(*, grant_origin=None):
                     pass  # An informational review hint must never block or alter opening context.
                 try:
                     from beyin_v3_learning import open_candidates_summary
-                    summary = open_candidates_summary(state)
-                    if summary is not None and summary[0]:
+                    summary = open_candidates_summary(state, vault=vault)
+                    if summary == (None, None):
+                        review_notice += 'Review visible learning candidates with python3 beyin.py learn --list --all.\n'
+                    elif summary is not None and summary[0]:
                         count, oldest = summary
                         review_notice += (f'Open learning candidates: {count}'
                                           + (f'; oldest {oldest}' if oldest else '')
@@ -2092,10 +2055,14 @@ def main(*, grant_origin=None):
             warning += review_notice
 
             def remember_notice(shown):
-                if coverage_notice and coverage_notice.strip() in shown:
+                coverage = coverage_notice and coverage_notice.strip() in shown
+                learned = bool(learning_notice and learning_notice.strip() in shown)
+                if coverage or learned:
                     try:
                         from beyin_v3_dedupe import record_delivered
-                        record_delivered(state, args.harness, topic_session, [], notice=COVERAGE_NOTICE_KEY)
+                        record_delivered(state, args.harness, topic_session, [],
+                                         notice=COVERAGE_NOTICE_KEY if coverage else None,
+                                         **({'learning': True} if learned else {}))
                     except Exception:
                         pass
             from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
@@ -2103,7 +2070,26 @@ def main(*, grant_origin=None):
             # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
             # A text over the client's own measure is rendered once more with a scaled budget.
             limit = client_budget(args.harness, settings['context_chars'])
-            receipt = receipt_context(vault, state)
+            # No weekly scan or claim text at startup. Reuse the single visible receipt
+            # selected for the opening, and only mark a hint once it actually fits.
+            learning_notice, review = '', None
+            if (event == 'SessionStart' and payload.get('source') != 'compact'
+                    and isinstance(topic_session, str) and topic_session not in ('', 'unknown')
+                    and os.environ.get('BEYIN_V3_NO_RECEIPT_REMINDER') != '1'
+                    and not has_opt_out(prompt_text(payload)) and not is_synthetic_prompt(payload)):
+                review = {}
+            receipt = receipt_context(vault, state, learning_review=review)
+            if review and review['session'] not in (topic_session, session):
+                try:
+                    from beyin_v3_dedupe import learning_delivered
+                    digest = hashlib.sha256(topic_session.encode()).hexdigest()
+                    if (not reminder_opt_out(state / 'receipt-reminders', digest, strict=True)
+                            and not learning_delivered(state, args.harness, topic_session)):
+                        learning_notice = ('Unlinked lesson in latest receipt. Inspect with beyin.py learn --review '
+                                           'and verify sources before reuse.\n')
+                        warning += learning_notice
+                except Exception:
+                    pass
             usage_records = []
 
             def record_usage(records):

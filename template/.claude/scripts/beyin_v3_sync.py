@@ -2371,7 +2371,7 @@ class SyncEngine:
             try:
                 from beyin_v3_learning import resolve_candidates
                 resolved_count = resolve_candidates(self.state, session=event['session'],
-                                                    target_status="distilled", sources=refs)
+                                                    target_status="distilled", sources=refs, vault=self.root)
                 if resolved_count:
                     receipt_res['candidates_resolved'] = resolved_count
             except Exception:
