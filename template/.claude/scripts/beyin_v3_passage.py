@@ -123,7 +123,12 @@ def _passage_tokens(text):
 
 _SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
 _URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
-_DOTTED_RUN = re.compile(r"[a-z0-9_.-]+", re.I)
+_DOTTED_RUN = re.compile(r"[\w.-]+")
+
+
+def _dotted_text(text):
+    """The same Unicode spelling and word boundaries on both sides of a match."""
+    return unicodedata.normalize("NFC", text).casefold().replace("i\u0307", "i")
 
 
 def _query_dotted_names(query):
@@ -132,9 +137,11 @@ def _query_dotted_names(query):
     if "://" in text and "@" in text:
         text = _URL_USERINFO.sub(r"\1", text)
     out = []
-    for match in _DOTTED_RUN.finditer(text):
-        raw = match.group().strip(".").casefold()
+    for match in _DOTTED_RUN.finditer(_dotted_text(text)):
+        raw = match.group().strip(".")
         if "." not in raw or ".." in raw or len(raw) > 128 or not any(ch.isalpha() for ch in raw):
+            continue
+        if re.fullmatch(r"v[0-9]+(?:\.[0-9]+)+", raw):
             continue
         labels = raw.split(".")
         if labels[0] == "www" and len(labels) >= 3:
@@ -159,8 +166,8 @@ def _dotted_subparts(name):
 
 
 def _compile_dotted_patterns(dotted_names):
-    return [(re.compile(r"(?<![a-z0-9_.-])(?:www\.)?" + re.escape(n) + r"(?![a-z0-9_-]|\.[a-z0-9_-])"),
-             re.compile(r"(?<![a-z0-9_-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![a-z0-9_-])"))
+    return [(re.compile(r"(?<![\w.-])(?:www\.)?" + re.escape(n) + r"(?![\w-]|\.[\w-])"),
+             re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![\w-])"))
             for n in (dotted_names or ())[:8] if isinstance(n, str) and "." in n and len(n) <= 128]
 
 
@@ -169,9 +176,12 @@ def _dotted_match_score(passage, patterns, meta_cache):
     record, head, start, end, _ = passage
     meta = meta_cache.get(record["id"])
     if meta is None:
-        aliases = " ".join(a[:160] for a in (record.get("aliases") or ())[:32] if isinstance(a, str)) if isinstance(record.get("aliases"), list) else ""
-        meta = meta_cache[record["id"]] = f"{record.get('source', '')}\n{record.get('title', '')}\n{aliases}".casefold()
-    hay = f"{head}\n{record['text'][start:end]}".casefold()
+        aliases = record.get("aliases")
+        aka = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str)) if isinstance(aliases, list) else ""
+        source = str(record.get("source", ""))[:META_CHARS]
+        title = str(record.get("title", ""))[:META_CHARS]
+        meta = meta_cache[record["id"]] = _dotted_text(f"{source}\n{title}\n{aka}")
+    hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
     return sum(2.0 if ex.search(hay) or ex.search(meta) else 1.0 if pt.search(hay) or pt.search(meta) else 0.0
                for ex, pt in patterns)
 

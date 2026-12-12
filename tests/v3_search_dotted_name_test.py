@@ -41,6 +41,18 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
         self.assertEqual(self.sources('next.config.ts'), ['notes/guide.md', 'tasks/old.md'])
         self.assertEqual(self.sources('https://api.fxtwitter.com/user/status/1'), [])
 
+    def test_unicode_names_stay_whole_and_versions_are_not_names(self):
+        self.assertEqual(passage._query_dotted_names('türkçe.com dosya.çalışma.py İŞLEM.dev v3.24.0'),
+                         ('türkçe.com', 'dosya.çalışma.py', 'işlem.dev'))
+        for name in ('e.com', 'ma.py'):
+            exact, partial = passage._compile_dotted_patterns((name,))[0]
+            for pattern in (exact, partial):
+                self.assertIsNone(pattern.search('türkçe.com dosya.çalışma.py'))
+        names = passage._query_dotted_names('İŞLEM.dev')
+        patterns = passage._compile_dotted_patterns(names)
+        record = {'id': 'x', 'text': 'işlem.dev'}
+        self.assertEqual(passage._dotted_match_score((record, '', 0, len(record['text']), ''), patterns, {}), 2)
+
     def test_query_dotted_names_and_subparts(self):
         for query, expected in [
             ('https://api.fxtwitter.com/user/status/1', ('api.fxtwitter.com',)),
