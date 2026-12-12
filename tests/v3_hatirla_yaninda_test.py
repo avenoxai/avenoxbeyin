@@ -259,7 +259,7 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
                     elif action == 'key':
                         self.bound[value](types.SimpleNamespace(widget=self))
                     else:
-                        self.seen.append((self.entry.text, self.canvas.texts()))
+                        self.seen.append((self.entry.get(), self.canvas.texts()))
                 for _ in range(400):
                     if not (self.alive and self.timers):
                         break
@@ -269,6 +269,7 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         fake = types.ModuleType('tkinter')
         fake.Tk = lambda: roots.append(TrackedRoot(script)) or roots[-1]
         fake.Canvas, fake.Entry, fake.PhotoImage, fake.TclError = pano.Canvas, TrackedEntry, pano.Photo, RuntimeError
+        fake.Label, fake.StringVar = pano.Label, pano.StringVar
         fake.font = types.ModuleType('tkinter.font')
         fake.font.Font = lambda **_options: types.SimpleNamespace(measure=lambda text: len(text) * 6)
         environment = {k: v for k, v in os.environ.items() if k != 'BEYIN_YAKALA_SNAPSHOT'}
@@ -399,6 +400,35 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         self.assertEqual(launch.call_count, 2)
         self.assertEqual(result, {'status': 'vazgecildi'})
 
+    def test_refused_focus_keeps_the_open_hatirla_instead_of_launching_another(self):
+        yakala.configure_recall_side(self.state, 'acik')
+        proc = Mock(pid=4321)
+        proc.poll.return_value = None
+        user = Mock()
+        user.FindWindowExW.side_effect = lambda _parent, prev, _cls, _title: 0 if prev else 888
+        user.IsWindowVisible.return_value = 1
+        user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({888: 4321})
+        user.IsIconic.return_value = 0
+        user.SetForegroundWindow.return_value = 0  # Windows refuses the focus change
+        kept, focus = [], yakala._focus_existing_recall
+
+        def refused(pid):  # the real function; only its own user32 is replaced
+            with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
+                return focus(pid)
+        with patch.object(yakala, '_focus_existing_recall', side_effect=refused), \
+                patch.object(hatirla, 'launch', return_value=proc) as launch:
+            result, _root, _ = self.run_popup([
+                ('key', '<Control-f>'),
+                ('call', lambda root, _f: vars(root).update(_recall_seen=True)),  # past the startup grace
+                ('key', '<Control-f>'),
+                ('call', lambda root, _f: kept.append((vars(root).get('_recall_process'), vars(root).get('_recall_pid')))),
+                ('key', '<Escape>'),
+            ], windows=True)
+        user.SetForegroundWindow.assert_called_once_with(888)
+        launch.assert_called_once()
+        self.assertEqual(kept, [(proc, 4321)])
+        self.assertEqual(result, {'status': 'vazgecildi'})
+
     def test_watcher_stops_once_the_window_is_seen_or_the_process_ends(self):
         yakala.configure_recall_side(self.state, 'acik')
         proc = Mock(pid=4321)
@@ -454,7 +484,7 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
             self.assertIsNone(yakala._focus_existing_recall(None))
         user_foreign.SetForegroundWindow.assert_not_called()
 
-        # Denied SetForegroundWindow returns None (caller relies on alive process check).
+        # Windows may refuse the focus change; the window is still there, so it is still reported.
         user_denied = Mock()
         user_denied.FindWindowExW.side_effect = [888, 0]
         user_denied.IsWindowVisible.return_value = 1
@@ -462,7 +492,14 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         user_denied.IsIconic.return_value = 0
         user_denied.SetForegroundWindow.return_value = 0
         with patch.object(ctypes, 'WinDLL', return_value=user_denied, create=True):
-            self.assertIsNone(yakala._focus_existing_recall(4321))
+            self.assertEqual(yakala._focus_existing_recall(4321), 888)
+        user_denied.SetForegroundWindow.assert_called_once_with(888)
+
+        # The focus call itself failing says nothing about the window either.
+        user_denied.FindWindowExW.side_effect = [888, 0]
+        user_denied.SetForegroundWindow.side_effect = OSError('focus')
+        with patch.object(ctypes, 'WinDLL', return_value=user_denied, create=True):
+            self.assertEqual(yakala._focus_existing_recall(4321), 888)
 
     def test_yakala_escape_closes_only_yakala_and_leaves_hatirla_untouched(self):
         yakala.configure_recall_side(self.state, 'acik')

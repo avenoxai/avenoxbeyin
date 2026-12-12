@@ -5330,9 +5330,14 @@ def _find_recall_window(pid, user32=None, *, configure=True):
 
 
 def _focus_existing_recall(pid):
-    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None."""
+    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
+
+    None means there is no such window. Windows may refuse the focus change (SetForegroundWindow returns 0);
+    the window is still open then, so its HWND is returned and the caller does not launch another one.
+    """
     if type(pid) is not int or pid <= 0:
         return None
+    hwnd = None
     try:
         import ctypes
         user32 = ctypes.WinDLL('user32')
@@ -5346,11 +5351,10 @@ def _focus_existing_recall(pid):
                 user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
                 user32.ShowWindow(hwnd, 9)  # SW_RESTORE
         user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
-        if not user32.SetForegroundWindow(hwnd):
-            return None
-        return hwnd
+        user32.SetForegroundWindow(hwnd)
     except (AttributeError, OSError, TypeError, ValueError):
-        return None
+        pass  # whatever failed after the lookup, a found window stays found
+    return hwnd
 
 
 def _escape_own_windows(root, user32=None, *, configure=True):
