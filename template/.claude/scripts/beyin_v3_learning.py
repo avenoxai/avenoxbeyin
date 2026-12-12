@@ -15,12 +15,174 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
 import stat
 import time
 import unicodedata
 
 LEARNING_STATE_FILE = "learning-state.jsonl"
 LEARNING_LOCK_FILE = "learning-state.lock"
+
+
+# A receipt is an agent's account of work. A label is a reason for a review, never evidence
+# that a claim is correct or permission to promote it to a user preference.
+_LEARNING_LABEL = re.compile(
+    r"^[\s*#_\-\u2022]*(?:öğrenilen(?:ler)?|ogrenilen(?:ler)?|kalici\s+(?:öğrenim|ogrenim)(?:ler)?|"
+    r"ders(?:ler)?|learned|lessons?(?:\s+learned)?|learnings?)[\s*_]*[:\u2014\u2013=][\s*_]*(.*)$", re.I)
+_NO_LEARNING = re.compile(
+    r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
+    r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
+    r"(?:\s*\(([^()]*)\))?", re.I)
+_REVIEW_LIMIT = 10
+_REVIEW_RECEIPT_CHARS = 16 * 1024
+
+
+def receipt_learning(summary):
+    """Return (classification, declared lines). Empty headings never borrow the next line.
+
+    Keep original case and punctuation in the transient identity. Turkish I, İ, i and ı
+    compare alike in the labels, but two case-sensitive paths in a lesson can differ.
+    """
+    if not isinstance(summary, str):
+        return 'missing_label', ()
+    if len(summary) > _REVIEW_RECEIPT_CHARS:
+        return 'oversized', ()  # Never interpret a partial label or a clipped example.
+    from beyin_v3_companion import _markdown_text, _visible
+    lessons = []
+    kinds = set()
+    summary = '\n'.join(unicodedata.normalize('NFC', summary).splitlines())
+    for _, block in _markdown_text(summary):
+        # A label within a multi-line code span or comment is an example. Keep the
+        # original answer after a real label, including inline code that distinguishes it.
+        visible = _visible(block)[0] if '\n' in block and ('`' in block or '<' in block) else block
+        for line, shown in zip(block.split('\n'), visible.split('\n')):
+            match = _LEARNING_LABEL.match(shown)
+            if not match:
+                continue
+            original = line[match.start(1):].strip()
+            content = original.strip(".!*_` ").strip()
+            if not content or content.lower() in ('<one sentence>', '<tek cümle>'):
+                kinds.add('empty_label')
+            elif none := _NO_LEARNING.fullmatch(content):
+                kinds.add('none' if (none[1] or '').strip() else 'bare_none')
+            else:
+                lessons.append(original)
+    if lessons:
+        return 'declared', tuple(lessons)
+    kind = next((name for name in ('bare_none', 'none', 'empty_label') if name in kinds), 'missing_label')
+    return kind, ()
+
+
+def receipt_advice(summary, refs):
+    """Non-blocking feedback on the submitted fields only. No claims or paths are echoed."""
+    from beyin_v3_projections import is_distilled_note
+    kind, _ = receipt_learning(summary)
+    if kind in ('missing_label', 'empty_label'):
+        return {'reason': kind, 'hint': 'Sonraki iş kaydında ayrı bir satıra “Öğrenilen: <tek cümle>” '
+                'veya “Öğrenilen: yok (gerekçe)” yazın. Önceki kaydı değiştirmeyin.'}
+    if kind == 'declared' and not any(is_distilled_note(ref) for ref in refs):
+        return {'reason': 'no_concept_ref', 'hint': 'Kavram notu belirtilmedi. Kalıcıysa '
+                'beyin.py learn --review ile kaynağı doğrulayın ve varsa aynı notu güncelleyin.'}
+    return None
+
+
+def _current_receipt(vault, item):
+    """Recheck a recap pointer against the immutable source before suggesting anyone open it."""
+    from beyin_v3 import _receipt_lf
+    from beyin_v3_projections import render_receipt
+    from beyin_v3_sync import parse
+    from beyin_v3_writelog import _regular_bytes
+    try:
+        raw = _regular_bytes(Path(vault) / item['source'], _REVIEW_RECEIPT_CHARS * 4)
+        content = _receipt_lf(raw.decode('utf-8'))
+        if len(content) > _REVIEW_RECEIPT_CHARS:
+            return False
+        # Recap hides event ids and normalizes timestamps. Recover their original spelling
+        # only when the file name and instant match, then verify the entire canonical source.
+        meta, _ = parse(content)
+        ident, stamp = meta['event_id'], meta['created_at']
+        if (not isinstance(ident, str)
+                or item['source'] != 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
+                or datetime.fromisoformat(stamp) != datetime.fromisoformat(item['created_at'])):
+            return False
+        event = dict(item, event_id=ident, created_at=stamp, harness=item.get('client') or item.get('harness'))
+        if 'harness' not in item:
+            event.pop('client', None)  # Recap names even native harnesses as clients.
+        return content == _receipt_lf(render_receipt(event))
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+
+
+def learning_review(vault, recent):
+    """Summarize the already privacy-filtered, newest-first recap. No text leaves this view.
+
+    Collapse only *exact* declarations citing the same non-concept sources. A later
+    receipt citing a concept closes that older group in this view, not in the ledger.
+    A citation is not proof of an edit. Never merge paths across case or Unicode aliases.
+    """
+    from beyin_v3_projections import is_distillation
+    counts = dict(reviewed=0, missing_label=0, empty_label=0, declared=0, with_concept_ref=0)
+    groups, covered, missing = {}, set(), []
+    truncated = recent['truncated']
+    for item in recent['items']:
+        if (item.get('summary_withheld') or item.get('refs_withheld') or not item['refs']
+                or not isinstance(item.get('client'), str) or item['client'] == 'manual'
+                or (item.get('session') is not None and not isinstance(item['session'], str))):
+            continue
+        if not _current_receipt(vault, item):
+            truncated = True
+            continue
+        kind, lessons = receipt_learning(item['summary'])
+        counts['reviewed'] += 1
+        if kind in counts:
+            counts[kind] += 1
+        if not lessons:
+            if kind == 'missing_label':
+                missing.append(item['source'])
+            continue
+        refs = set(item['refs'])
+        origins = frozenset(ref for ref in refs if not is_distillation(vault, ref))
+        key = lessons, origins
+        if origins != refs:
+            counts['with_concept_ref'] += 1
+            covered.add(key)
+        elif key not in covered:
+            row = groups.setdefault(key, {'source': item['source'], 'created_at': item['created_at'],
+                                          'occurrences': 0, 'sessions': set()})
+            row['occurrences'] += 1
+            if item.get('session'):
+                row['sessions'].add((item.get('client'), item['session']))
+    for row in groups.values():
+        row['session_count'] = len(row.pop('sessions'))
+    # Multiple submissions in one session do not outrank independent sessions.
+    items = sorted(groups.values(), key=lambda row: row['session_count'], reverse=True)
+    return dict(status='ok', **counts, pending=len(items), items=items[:_REVIEW_LIMIT],
+                missing_sources=missing[:_REVIEW_LIMIT],
+                truncated=truncated or max(len(items), len(missing)) > _REVIEW_LIMIT)
+
+
+def opening_review(vault, state, source, event):
+    """Only the gated latest receipt already selected by SessionStart. Never run a recap here."""
+    from beyin_v3_projections import is_distillation
+    from beyin_v3_recap import source_filter
+    refs = event.get('refs')
+    if (event.get('summary_withheld') or event.get('refs_withheld') or event.get('harness') == 'manual'
+            or not isinstance(refs, list) or not 1 <= len(refs) <= 8
+            or len(event['summary']) > _REVIEW_RECEIPT_CHARS):
+        return False
+    stamp = datetime.fromisoformat(event['created_at'])
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    stamp = stamp.astimezone(timezone.utc).date()
+    if not 0 <= (datetime.now(timezone.utc).date() - stamp).days < 7:
+        return False
+    if not receipt_learning(event['summary'])[1]:
+        return False
+    allowed = source_filter(vault, state)
+    if not allowed(source) or not all(allowed(ref, reference=True) for ref in refs):
+        return False
+    return (not any(is_distillation(vault, ref) for ref in refs)
+            and _current_receipt(vault, dict(event, source=source)))
 
 
 @contextmanager

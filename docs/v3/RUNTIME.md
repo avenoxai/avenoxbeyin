@@ -346,6 +346,18 @@ POSIX'te özgün görünüm değiştirilmeden önce arşiv dosyası, arşiv dizi
 veya uzak dosya sistemi için mutlak kalıcılık garantisi değildir. Windows'ta dizin
 `fsync` desteği bulunmadığından aynı kalıcılık iddiası yapılmaz.
 
+### Öğrenim incelemesi
+
+`learn --review` son eşitlemenin dizinini salt okunur açar. Son 7 UTC takvim gününde en yeni 100 kaydı incelemek için `recap` ile aynı görünürlük denetimini kullanır. `doctor` bu incelemeyi zaten okuduğu haftalık görünüm üzerinden yapar. `SessionStart` yalnızca açılış için seçilmiş son kayda bakar ve en fazla 8 kaynak denetler.
+
+- Özel, güvenilmeyen, eksik veya başka bir kayıt üzerinden dolaylı aktarılan kaynaklar, gizlenmiş özetler, elle girilmiş kayıtlar ve kasa dışı iş beyanları listeye girmez. Kayıt dosyası 16.384 karakteri geçerse veya güncel dosya ile dizindeki beyan uyuşmazsa inceleme o kaydı atlar. Dosyalar değiştiğinde önce `sync` çalıştırın.
+- `missing_label` etiketsiz kayıtları, `empty_label` içi boş etiketleri, `declared` en az bir açık öğrenim beyanı olan kayıtları sayar. Gerekçeli veya gerekçesiz `Öğrenilen: yok` olumlu beyan sayılmaz.
+- `with_concept_ref` bir kavram notuna atıf sayar. Bu sayı notun güncellendiğini veya dersin doğru olduğunu kanıtlamaz. Üretilmiş görünümler ve `knowledge/index.md` kavram notu sayılmaz.
+- Aynı beyan satırları ve aynı kaynak yolları tek inceleme maddesi olur. Kaynak yollarından biri farklıysa benzer ifadeler birleştirilmez. Proje adı metinden tahmin edilmez. Aynı kaynaklarla ve aynı beyanla yazılan daha yeni bir kayıtta ayrıca bir kavram notu gösterilirse önceki madde listeden düşer.
+- `pending` ayrı inceleme maddelerinin sayısıdır. `items` en çok 10 maddeyi, önce en çok farklı istemci ve oturum çiftinde görülenleri, eşitlikte en yenileri verir. Her maddede son kayıt yolu, tarih, tekrar sayısı ve bilinen oturum sayısı bulunur. `missing_sources` en yeni 10 etiketsiz kaydın yolunu verir. `truncated` inceleme veya liste sınırına takılan kayıt olduğunda doğrudur. Özetler, alıntılar, kullanıcı iletileri ve oturum kimlikleri bu çıktıya kopyalanmaz.
+
+İnceleme model çağırmaz, aday defterini değiştirmez ve kalıcı not yazmaz. Kullanıcı hakkında bir gözlemi onaylamaz. [Doğrulama ve kavram notuna aktarma](PREFERENCES.md#yeni-oturuma-kalan-öğrenimleri-gözden-geçirme).
+
 ### Öğrenim adaylarını sonuçlandırma hataları
 
 Açık bir `learn --resolve distilled|discarded` isteğinde aday defterinin varlığını denetleme veya mevcut defteri okuma, kilitleme ya da yazma işlemi bir G/Ç hatasıyla başarısız olursa komut çıkış 1 verir. JSON hatası, özel dosya yolu veya defter içeriği yerine sabit `learning candidate resolution failed` mesajını taşır. Başarılı sonuçlandırma, hatasız tamamlanan eşleşmesiz istek ve defterin bulunmaması mevcut sonuçlarını ve çıkış 0 davranışını korur. Eşleşme bulunmasa da mevcut yeniden yazma adımı çalışır; bu adımın G/Ç hatası da çıkış 1 verir. Receipt'in otomatik aday takibi isteğe bağlı kalır; sonuçlandırma hatası kalıcı receipt'i geri almaz veya başarısız saymaz. Defter biçimi ve yazma/tekrar davranışı değişmez.
