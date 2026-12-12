@@ -183,6 +183,70 @@ class LearningStreamTest(unittest.TestCase):
             learning.stage_candidate(self.state, 's', 'Hidden', 'notes/article.md', vault=vault)
         self.assertFalse(self.ledger.exists())
 
+    def test_installed_resolution_leaves_invisible_candidates_untouched_per_source(self):
+        vault = self.root / 'vault'
+        (vault / 'notes').mkdir(parents=True)
+        for name in ('a', 'b'):
+            (vault / 'notes' / (name + '.md')).write_text(name, encoding='utf-8')
+        env = isolated_env(self.root / 'home')
+        env['BEYIN_UPDATES_OFF'] = '1'
+        installed = install(vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+
+        def cli(*args):
+            result = run_python(vault / 'beyin.py', [*args, '--json'], vault, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        cli('sync')
+        for session in ('automatic', 'explicit'):
+            for source in ('notes/a.md', 'notes/b.md'):
+                learning.stage_candidate(self.state, session, 'Test', source, scope='one', vault=vault)
+        hidden = self.ledger.read_bytes().splitlines(keepends=True)[::2]
+        source = vault / 'notes/a.md'
+        source.write_text('---\nvisibility: private\n---\n# A', encoding='utf-8')
+        self.assertEqual(len(cli('learn', '--list', '--session', 'explicit')['candidates']), 1)
+        explicit = cli('learn', '--resolve', 'distilled', '--session', 'explicit', '--scope', 'one')
+        self.assertEqual(explicit['resolved_count'], 1)
+        automatic = cli('receipt', '--event-id', 'mixed', '--summary', 'Terminé', '--ref', 'notes/a.md',
+                        '--ref', 'notes/b.md', '--session', 'automatic')
+        self.assertEqual(automatic.get('candidates_resolved'), 1)
+        self.assertEqual(self.ledger.read_bytes().splitlines(keepends=True)[::2], hidden)
+        self.assertEqual(cli('learn', '--list', '--all')['candidates'], [])
+        source.write_text('a', encoding='utf-8')
+        cli('sync')
+        self.assertEqual([r['session'] for r in cli('learn', '--list')['candidates']], ['automatic', 'explicit'])
+
+    def test_resolution_reads_repeated_sources_once_and_skips_removed_directories(self):
+        vault = self.root / 'vault'
+        folder = vault / 'notes'
+        folder.mkdir(parents=True)
+        path = folder / 'source.md'
+        path.write_text('# A', encoding='utf-8')
+        engine = SyncEngine(vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+        source = 'notes/source.md'
+        learning.stage_candidate(self.state, 'here', 'Test', source)
+        self.ledger.write_bytes(self.ledger.read_bytes() * 128)
+        original = self.ledger.read_bytes()
+        folder.rename(vault / 'moved')
+        self.assertEqual(learning.resolve_candidates(self.state, 'here', sources=[source], vault=vault), 0)
+        self.assertEqual(self.ledger.read_bytes(), original)
+        try:
+            folder.symlink_to(vault / 'moved', target_is_directory=True)
+        except (NotImplementedError, OSError):
+            pass  # Some Windows accounts cannot create symlinks.
+        else:
+            self.assertEqual(learning.resolve_candidates(self.state, 'here', strict=True, vault=vault), 0)
+            self.assertEqual(self.ledger.read_bytes(), original)
+            folder.unlink()
+        (vault / 'moved').rename(folder)
+        from beyin_v3_triage import _scan_front_values
+        with patch('beyin_v3_triage._scan_front_values', wraps=_scan_front_values) as reads:
+            self.assertEqual(learning.resolve_candidates(self.state, 'here', sources=[source], vault=vault), 128)
+            reads.assert_called_once()
+
     def test_receipt_does_not_decide_between_scopes_for_the_same_source(self):
         vault = self.root / 'vault'
         (vault / 'notes').mkdir(parents=True)

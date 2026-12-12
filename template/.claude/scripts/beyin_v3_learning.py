@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 import errno
 import hashlib
 import io
-from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -351,7 +350,8 @@ def _hidden_sources(state: Path, sources, *, vault=None) -> set[str]:
                 if (not _plain_vault_file(root, ref) or inside_nested_checkout(root, root / ref)
                         or not allowed(ref, reference=True)):
                     return False
-                checked.add(ref)
+                if len(checked) < 256:  # Invocation-local only, never a durable visibility decision.
+                    checked.add(ref)
             return True
 
     db_path = Path(state) / "memory.sqlite3"
@@ -609,27 +609,35 @@ def _resolution_match(line, target_session, source_keys, scope=None):
     return item
 
 
-def _receipt_rows(lines, target_session, source_keys):
-    """A receipt cites sources, not scopes. A source shared by scopes cannot choose one."""
-    groups = {}
+def _resolution_rows(lines, target_session, source_keys, scope, *, state, vault, automatic):
+    """Choose visible rows under the writer lock, keeping unrelated ledger bytes out of memory."""
+    groups, refs = {}, set()
     for position, line in enumerate(lines):
-        item = _resolution_match(line, target_session, source_keys)
+        item = _resolution_match(line, target_session, source_keys, scope)
         if item is None:
             continue
-        scope = item.get("scope", "global")
-        if not isinstance(scope, str) or not scope.strip():
-            scope = None  # A malformed scope cannot be evidence either.
-        scopes = groups.setdefault(_source_key(item["source"]), {})
-        scopes.setdefault(scope, []).append(position)
-    selected = set()
-    for scopes in groups.values():
-        if len(scopes) == 1 and None not in scopes:
-            selected.update(next(iter(scopes.values())))
+        source = item.get("source", "")
+        if not isinstance(source, str):
+            continue
+        refs.add(source)
+        # A receipt cites sources, not scopes. A shared source cannot choose
+        # one project. Explicit requests already chose their precise boundary.
+        owner = item.get("scope", "global") if automatic else "explicit"
+        if not isinstance(owner, str) or not owner.strip():
+            owner = None
+        scopes = groups.setdefault(_source_key(source) if source else None, {})
+        scopes.setdefault(owner, []).append(position)
+    hidden = _hidden_sources(state, refs, vault=vault) if vault is not None else set()
+    selected = []
+    for source, scopes in groups.items():
+        if source not in hidden and len(scopes) == 1 and None not in scopes:
+            selected.extend(next(iter(scopes.values())))
     return selected
 
 
 def resolve_candidates(state: Path, session: str | None = None, target_status: str = "distilled",
-                       sources: list[str] | None = None, *, strict: bool = False, scope: str | None = None) -> int:
+                       sources: list[str] | None = None, *, strict: bool = False, scope: str | None = None,
+                       vault: Path | None = None) -> int:
     """Mark candidates distilled or discarded; explicit CLI requests opt into IO errors.
 
     A scope is exact here: a project decision cannot also resolve global rows.
@@ -653,45 +661,29 @@ def resolve_candidates(state: Path, session: str | None = None, target_status: s
             return 0
     elif not ledger.is_file():
         return 0
-    records = []
     count = 0
     target_session = _normalize_session(session) if session else None
     source_keys = {_source_key(source) for source in sources} if sources is not None else None
     try:
         with _ledger_lock(ledger.parent):
             with open(ledger, "r", encoding="utf-8", newline="") as f:
-                selected = None
-                if not strict and source_keys is not None and scope is None:
-                    # Keep only row positions on this pass. No buffering or rewriting
-                    # of unrelated text on a miss or a wholly ambiguous receipt.
-                    selected = _receipt_rows(f, target_session, source_keys)
-                    if not selected:
-                        return 0
-                    f.seek(0)
-                elif not strict:
-                    for first, line in enumerate(f):
-                        if _resolution_match(line, target_session, source_keys, scope) is not None:
-                            break
-                    else:
-                        return 0
-                    # Same open file and writer lock. Replay only the unmatched prefix as raw text.
-                    f.seek(0)
-                    records.extend(islice(f, first))
-                for position, line in enumerate(f):
-                    if selected is not None and position not in selected:
-                        records.append(line)
-                        continue
-                    item = _resolution_match(line, target_session, source_keys, scope)
-                    if item is not None:
-                        item["status"] = target_status
-                        item["resolved_at"] = datetime.now(timezone.utc).isoformat()
-                        try:
-                            line = json.dumps(item, ensure_ascii=False) + "\n"
-                        except (ValueError, TypeError):
-                            pass  # Preserve a malformed entry verbatim.
-                        else:
-                            count += 1
-                    records.append(line)
+                selected = _resolution_rows(f, target_session, source_keys, scope, state=state, vault=vault,
+                                            automatic=not strict and source_keys is not None and scope is None)
+                if not selected and not strict:
+                    return 0  # Explicit CLI requests still probe writes on a miss.
+                f.seek(0)
+                records = list(f)
+            for position in selected:
+                item = _resolution_match(records[position], target_session, source_keys, scope)
+                if item is None:
+                    continue
+                item["status"] = target_status
+                item["resolved_at"] = datetime.now(timezone.utc).isoformat()
+                try:
+                    records[position] = json.dumps(item, ensure_ascii=False) + "\n"
+                except (ValueError, TypeError):
+                    continue  # Preserve a malformed entry verbatim.
+                count += 1
             # Same byte-preserving resolver contract as the independent #493 fix.
             temp = ledger.parent / (ledger.name + ".tmp")
             with open(temp, "w", encoding="utf-8", newline="") as out:
