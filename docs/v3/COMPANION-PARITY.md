@@ -44,6 +44,9 @@ sildiği notlar yeniden yaratılmaz. Başlatma işareti yalnız dış yerel runt
 
 Normal 5.000, Ekonomik 2.000 karakter sınırı ve kayıtlı tercihler korunur. Daha az
 bağlamda bütün dosyanın sığacağı iddia edilmez: kırpılan kaynağa okuma işareti eklenir.
+Açılış, `Journal.md` içinde son kaydı ve `Last-Session.md` içinde geçmiş bölümünün
+başlangıcını seçerken kod bloklarındaki örnek başlıkları atlar. Geçmiş bölümündeki
+kod örnekleri arşiv bağlantısı olarak da kullanılmaz.
 Private/untrusted ve indekslendikten sonra değişmiş kayıtlar otomatik bağlamdan dışlanır.
 `no_memory` olayları bağlam enjekte etmez ve kuyruğa yazılmaz.
 

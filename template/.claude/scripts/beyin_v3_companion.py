@@ -1133,6 +1133,14 @@ def thread_section(text):
     return active, closed
 
 
+def _excerpt_headings(text, pattern):
+    """Match only unfenced H2 lines. Keep ^ so splitlines-only breaks do not create entries."""
+    header = re.compile(pattern, re.MULTILINE)
+    for start in headings(text, 2):
+        if match := header.match(text, start):
+            yield match
+
+
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
         active, closed = thread_section(text)
@@ -1140,7 +1148,7 @@ def excerpt(name, text, project=None):
             return text[active:closed]
     if name == 'Journal.md':
         text = text.removeprefix('\ufeff')
-        entries = list(re.finditer(r'(?m)^## ([^\n]+)', text))
+        entries = list(_excerpt_headings(text, r'^## ([^\n]+)'))
         dated = [(moment, i) for i, item in enumerate(entries) if (moment := stamp(item[1]))]
         if entries:
             # Equal timestamps follow the file's own direction: a newest-first journal keeps
@@ -1164,12 +1172,12 @@ def excerpt(name, text, project=None):
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
         text = text.removeprefix('\ufeff')
-        previous = re.search(r'(?im)^## (?:Previous|Önceki)', text)
+        previous = next(_excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)'), None)
         if previous:
             head = text[:previous.start()]
             tail = text[previous.start():]
             pointers = []
-            for line in tail.splitlines():
+            for line in thread_prose(tail).splitlines():
                 s = line.strip()
                 if re.match(r'(?im)^## (?:Previous|Önceki)', s):
                     pointers.append(line)
@@ -2458,10 +2466,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             if omitted:
                 displayed = omitted_stubs[i]
             else:
+                # A selected Journal entry starts at its heading. A later example cannot
+                # switch a headingless journal from its newest end to its oldest.
                 displayed = (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
                              clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
                                   repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
-                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
+                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not body.startswith('## '))))
             if i < len(records):
                 # share is the allocation; the rendered section can be shorter or include
                 # a synthetic marker. Only identity uses a plain prefix + marker here.
