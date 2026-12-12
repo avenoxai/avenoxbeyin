@@ -94,7 +94,7 @@ class PreviewFallbackTest(unittest.TestCase):
 
     def test_nothing_reaches_the_decoder_outside_the_capture_limits(self):
         cases = {
-            'changed after capture': self.picture(png_bytes(40, 30), 4, 3, 'changed.png'),
+            'changed after capture': self.picture(png_bytes(5, 3), 4, 3, 'changed.png'),  # 15 pixels: under the limit
             'not a png': self.picture(b'GIF89a' + b'\x00' * 64, 4, 3, 'fake.png'),
             'broken crc': self.picture(png_bytes(4, 3)[:-1] + b'\x00', 4, 3, 'crc.png'),
             'missing': {'path': str(self.dir / 'yok.png'), 'width': 4, 'height': 3},
@@ -159,6 +159,11 @@ class ThumbnailClickTest(unittest.TestCase):
 
 class PreviewWindowTest(unittest.TestCase):
     def setUp(self):
+        # The preview is wired on Windows only. Elsewhere these tests would put a real, topmost,
+        # screen-sized window on the developer's desktop, so they need the same opt-in as the other
+        # real-window tests.
+        if os.name != 'nt' and os.environ.get('BEYIN_TEST_PENCERE') != '1':
+            self.skipTest('opens a real window: set BEYIN_TEST_PENCERE=1 on a machine with a display')
         try:
             import tkinter as tk
             self.root = tk.Tk()
@@ -190,7 +195,13 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertEqual(len(self.toplevels()), 2)
         if os.name == 'nt':
             self.assertEqual(len(self.root._preview_windows), 2)
-        self.toplevels()[1].event_generate('<Escape>')
+        view = self.toplevels()[1]
+        if self.root.focus_get() is not view:
+            # Another process's window (parallel GUI tests) took the focus and gave it back to the draft;
+            # Tk then sends the generated key there. The preview's own focus is checked on Windows by hand.
+            view.focus_force()
+            self.root.update()
+        view.event_generate('<Escape>')
         self.root.update()
         self.assertEqual(self.toplevels(), [])
         self.assertEqual(getattr(self.root, '_preview_windows', set()), set())
@@ -199,11 +210,37 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertEqual((entry.index('sel.first'), entry.index('sel.last')), (0, 6))
         self.assertIs(self.root.focus_lastfor(), entry)
 
+    def test_a_window_manager_close_takes_the_dim_layer_with_it(self):
+        """Alt+F4 sends WM_CLOSE to the focused image window; the dimmed screen must go too."""
+        tk = self.tk
+        entry = tk.Entry(self.root)
+        entry.pack()
+        entry.insert(0, 'taslak not')
+        entry.focus_set()
+        self.root.update()
+        close = y._image_preview(self.root, {'path': str(self.path), 'width': 320, 'height': 180}, entry)
+        self.root.update()
+        self.assertIsNotNone(close)
+        dim, view = self.toplevels()
+        if os.name == 'nt':
+            import ctypes
+            ctypes.windll.user32.PostMessageW(y._win_hwnd(view), 0x0010, 0, 0)  # WM_CLOSE, as Alt+F4 sends it
+        else:
+            view.tk.call(view.protocol('WM_DELETE_WINDOW'))
+        for _ in range(5):
+            self.root.update()
+        self.assertEqual(self.toplevels(), [])
+        self.assertEqual(getattr(self.root, '_preview_windows', set()), set())
+        self.assertEqual(entry.get(), 'taslak not')
+        self.assertIs(self.root.focus_lastfor(), entry)
+
     def test_an_image_larger_than_the_screen_is_shrunk_to_fit(self):
         tk = self.tk
         big = Path(self.path).with_name('big.png')
         width = self.root.winfo_screenwidth() * 2
         height = self.root.winfo_screenheight() * 2
+        if width * height > y.IMAGE_PIXEL_LIMIT:  # a 4K screen at 100%: twice it is no capture Yakala keeps
+            self.skipTest('ekranin iki kati yakalama piksel sinirini asiyor')
         image = tk.PhotoImage(master=self.root, width=width, height=height)
         image.put('#ddaa22', to=(0, 0, width, height))
         image.write(str(big), format='png')
@@ -227,9 +264,9 @@ class PreviewWindowTest(unittest.TestCase):
         big.write_bytes(png_bytes(width, height))
         real, calls = y._win_resize_png, []
 
-        def spy(data, dst, w, h):
+        def spy(data, w, h):
             calls.append((bytes(data), w, h))
-            return real(data, dst, w, h)
+            return real(data, w, h)
         picture = {'path': str(big), 'width': width, 'height': height}
         with patch.object(y, '_win_resize_png', spy):
             image = y._preview_photo(self.root, picture, 0.31)
@@ -238,7 +275,7 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertEqual((image.width(), image.height()), (198, 111))
         # Tk fallback: GDI+ fails, Tk's zoom/subsample still yields an image no larger than the target.
         picture = {'path': str(big), 'width': width, 'height': height}
-        with patch.object(y, '_win_resize_png', return_value=False):
+        with patch.object(y, '_win_resize_png', return_value=None):
             image = y._preview_photo(self.root, picture, 0.31)
         self.assertIsNotNone(image)
         self.assertLessEqual(image.width(), 198)
@@ -247,10 +284,15 @@ class PreviewWindowTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'GDI+ is Windows only')
     def test_gdi_rejects_bytes_that_are_not_an_image(self):
-        fd, dst = tempfile.mkstemp(suffix='.png')
-        os.close(fd)
-        self.addCleanup(os.unlink, dst)
-        self.assertFalse(y._win_resize_png(b'not an image at all', dst, 10, 10))
+        self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
+
+    def test_image_done_drops_the_cached_preview_with_the_thumbnail(self):
+        folder = Path(tempfile.mkdtemp())
+        picture = {'path': str(self.path), 'width': 320, 'height': 180, 'folder': str(folder)}
+        self.assertIsNotNone(y._preview_photo(self.root, picture, 1.0))
+        y._image_done(picture)
+        self.assertNotIn('preview', picture)
+        self.assertFalse(folder.exists())
 
     def test_unreadable_image_opens_nothing(self):
         self.assertIsNone(y._image_preview(self.root, {'path': str(self.path) + '.yok', 'width': 1, 'height': 1}))

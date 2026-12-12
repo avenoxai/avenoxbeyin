@@ -13,6 +13,14 @@ import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
                       _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+try:
+    from beyin_v3 import load_json
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def load_json(text, **kwargs):
+        try:
+            return json.loads(text, **kwargs)
+        except RecursionError:
+            raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -76,7 +84,7 @@ def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
 
 
-def _hidden_ref_sources(db, refs, vault=None):
+def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=()):
     """Sources that default internal context never shows: indexed records behind the _eligible
     visibility/trust gate, every path under a directory the last sync kept out of the index, and
     every source the last sync could not read or parse.
@@ -85,6 +93,14 @@ def _hidden_ref_sources(db, refs, vault=None):
     Excluding a directory must not turn a withheld ref into a shown one, so such a path is
     withheld like a private one, whatever the file says. An unreadable source is the same:
     breaking a private note's metadata must not open the receipts that describe it.
+
+    With a vault, a ref that is neither a regular file inside it nor an indexed source is
+    withheld too: renaming, moving or deleting a private note leaves its receipts pointing at
+    a path with no record, and that must not open them either. A file reached only through a
+    symlink or junction counts as unresolved: sync never indexes through one, so a folder moved
+    with a link left at its old name has no record either. Refs in may_be_missing are exempt
+    from this rule only (an external-work receipt's self-reference); a set passed as unresolved
+    receives the refs withheld for this reason alone.
     """
     refs = sorted(set(refs))
     from beyin_v3_hygiene import sensitive_source
@@ -119,13 +135,14 @@ def _hidden_ref_sources(db, refs, vault=None):
     if excluded:
         hidden.update(ref for ref in refs
                       if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
+    indexed = set()
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
         try:
             rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
                               ','.join('?' * len(chunk)) + ')', chunk).fetchall()
         except sqlite3.OperationalError:  # a bare receipts-only database has no source index
-            return hidden
+            break
         # Old receipts may spell the same file differently. Keep exact matches on the
         # existing SQL path; only unresolved refs need the Unicode casefold lookup.
         aliases = defaultdict(set)
@@ -142,10 +159,36 @@ def _hidden_ref_sources(db, refs, vault=None):
                                     'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
                 rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
         for source, payload in rows:
+            indexed.add(source)
             record = json.loads(payload)
             if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
                 hidden.add(source)
+    if vault is not None:
+        # Only refs the checks above let through; those already resolved inside the vault.
+        gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
+                and not _plain_vault_file(root, ref)}
+        hidden.update(gone)
+        if unresolved is not None:
+            unresolved.update(gone)
     return hidden
+
+def _plain_vault_file(root, relative):
+    """A regular file under the resolved vault root with no symlink or junction on the way: the
+    only kind of path sync indexes. Lexical, one lstat per component, no resolve()."""
+    from beyin_v3 import _path_redirected
+    parts = Path(relative).parts
+    if not parts or Path(relative).anchor or '..' in parts:
+        return False
+    path = root
+    try:
+        for part in parts:
+            path = path / part
+            if _path_redirected(path):
+                return False
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
 
 def _vault_file(vault, relative):
     try:
@@ -260,6 +303,10 @@ def review_health(store, today=None, source_verified=False):
         result['stale_count'] = stale_count
     return result
 
+# Bounds of the latest_receipts walk past withheld receipts: candidates looked at and refs checked.
+LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
+
+
 def latest_receipts(db, vault, sessions=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
 
@@ -285,14 +332,22 @@ def latest_receipts(db, vault, sessions=None):
         if instant is not None:
             candidates.append((instant, event['event_id'], event))
     candidates.sort(key=lambda item: item[:2], reverse=True)
+    # The caller has no deadline of its own (SessionStart). A folder reorganization can withhold
+    # every older receipt at once, so the walk is bounded: past the bound it shows nothing.
+    del candidates[LATEST_RECEIPT_CANDIDATES:]
+    refs_left = LATEST_RECEIPT_REFS
     position, batch_size = 0, 1
-    while position < len(candidates):
+    while position < len(candidates) and refs_left > 0:
         end = min(position + batch_size, len(candidates))
         readable = []
         for index in range(position, end):
             _, ident, event = candidates[index]
             source = 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
             refs = [ref for ref in event.get('refs') or [] if isinstance(ref, str)] if isinstance(event.get('refs'), list) else []
+            if len(refs) + 1 > refs_left:
+                refs_left, end = 0, index
+                break
+            refs_left -= len(refs) + 1
             if not (vault / source).is_symlink() and _vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
         hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault)
@@ -397,22 +452,28 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     shown = [(stamp, source, event, day, [ref for ref in event.get('refs') or [] if isinstance(ref, str)]
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
-    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault) if vault is not None else set()
+    unresolved = set()
+    hidden = (_hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault, unresolved=unresolved)
+              if vault is not None else set())
     items = []
     for stamp, source, event, day, refs in shown:
         if external_work_reason(event):
             refs = []  # The compatibility self-reference is never evidence of a changed note.
-        kept, private, missing = [], 0, 0
+        kept, private, missing, gone = [], 0, 0, 0
         for ref in refs:
-            if ref in hidden:
+            if ref in unresolved:
+                missing += 1
+                gone += 1  # Withheld like a private ref: the note may have been renamed or deleted.
+            elif ref in hidden:
                 private += 1
             elif vault is not None and not _vault_file(vault, ref):
+                # Indexed at the last sync but gone since; the next sync makes it unresolved.
                 missing += 1
             elif source_allowed and not source_allowed(ref, reference=True):
                 private += 1
             else:
                 kept.append(ref)
-        withhold = private or (source_allowed is not None and missing)
+        withhold = private or gone or (source_allowed is not None and missing)
         item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if withhold else event['summary'],
                 'source': source, 'refs': kept}
         if evidence_status is not None and not withhold:
@@ -890,7 +951,7 @@ def archived_receipt_view_aliases(engine, warnings):
                 if sidecar.is_symlink() or sidecar.stat().st_size > 65536:
                     raise ValueError('unsafe receipt view provenance')
                 engine._path(relative, existing=True)
-                data = json.loads(sidecar.read_text(encoding='utf-8'))
+                data = load_json(sidecar.read_text(encoding='utf-8'))
                 archive = sidecar.with_name(sidecar.name[:-len('.provenance.json')])
                 if (not isinstance(data, dict) or data.get('schema') != 1 or
                         data.get('archive') != archive.name or
@@ -985,6 +1046,27 @@ def _event_refs(event):
     return [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
 
 
+def historical_receipts(state):
+    """Receipt sources the V2 migration kept out of the V3 daily views (state/v2-migration.json).
+
+    The marker is written once and only this list is read again. A damaged one raises a
+    ValueError that names the file; sync checks it first and leaves the views as they are.
+    """
+    migration = Path(state) / 'v2-migration.json'
+    if not os.path.lexists(migration):
+        return set()
+    try:
+        previous = json.loads(migration.read_bytes().decode('utf-8-sig'))
+        historical = previous.get('historical_receipts', []) if isinstance(previous, dict) else None
+        if not isinstance(historical, list) or not all(isinstance(item, str) for item in historical):
+            raise ValueError('historical_receipts is not a list of paths')
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
+                         str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
+                         'state folder; beyin.py doctor names it.') from None
+    return set(historical)
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
                            released_format=False):
     """Render receipts without side effects; include_human_daily is for comparison only.
@@ -999,16 +1081,17 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         return {}
     # Comparison can still reproduce a prior view; it never grants write authority.
     tracked = {row[0] for row in receipt_view_rows(db)}
-    migration = engine.state/'v2-migration.json'
-    previous = json.loads(migration.read_text(encoding='utf-8')) if migration.exists() else {}
-    historical = set(previous.get('historical_receipts', []))
+    historical = historical_receipts(engine.state)
     zone = _local_zone()
     grouped = defaultdict(list)
     rows = db.execute('SELECT id, payload FROM receipts ORDER BY id')
     # An ownership proof selects a few linked receipts; skip parsing the rest.
     events = [json.loads(payload) for event_id, payload in rows
               if receipt_sources is None or 'receipts/' + _hash(event_id) + '.md' in receipt_sources]
-    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)], engine.root)
+    # An external-work receipt refers only to itself; its own file going away is no privacy signal.
+    hidden = set() if released_format else _hidden_ref_sources(
+        db, [ref for event in events for ref in _event_refs(event)], engine.root,
+        may_be_missing={'receipts/' + _hash(event['event_id']) + '.md' for event in events if external_work_reason(event)})
     for event in events:
         source = 'receipts/' + _hash(event['event_id']) + '.md'
         if source in historical or not event.get('created_at'):
@@ -1125,7 +1208,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
             if name in names or path.exists():
                 with path.open('rb') as handle:
                     raw = handle.read(4097)
-                data = json.loads(raw) if len(raw) <= 4096 else None
+                data = load_json(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
             elif persist:
@@ -1382,13 +1465,20 @@ DISTILLATION_ROOTS = ('knowledge/', '🧠 500-Knowledge/', '500-Knowledge/')
 NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
+def is_distillation_path_excluded(relative):
+    """Exclude receipt views and legacy index seeds from knowledge counts."""
+    folded = relative.casefold()
+    return any(folded.startswith(item) if item.endswith('/') else folded == item
+               for item in NOT_DISTILLATION)
+
+
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
     # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
     # an old INDEX.MD or LOG.MD seed stays a seed.
     folded = relative.casefold()
     return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
-            not any(folded == item or folded.startswith(item) for item in NOT_DISTILLATION))
+            not is_distillation_path_excluded(relative))
 
 
 def _note_frontmatter(path):

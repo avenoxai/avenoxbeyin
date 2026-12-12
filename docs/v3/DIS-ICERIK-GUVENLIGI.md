@@ -24,13 +24,21 @@ Beyin'in kendi dış içerik yolları içeriği **veri** olarak işaretler, tali
 
 - **Yakala kartları ve `.ham/` kayıtları:** Web Clipper ya da `yakala` ile gelen içerik
   rastgele kimlikli sınır işaretleri arasında durur ve "güvenilmeyen veri" diye
-  etiketlenir. Ayrıntı: [Yakala güvenlik güncellemesi](YAKALA-GUVENLIK-299.md).
+  etiketlenir. Sayfanın yazar, site ve tarih bilgisi karta değil özel ve güvenilmeyen
+  işaretli `.ham/` kaydına yazılır; sayfa metni kartın frontmatter'ına yeni bir satır
+  ekleyemez. Arka plan ajanının sayfa özeti de karta kopyalanmaz, özel sonuç notunda durur.
+  Ayrıntı: [Yakala güvenlik güncellemesi](YAKALA-GUVENLIK-299.md).
 - **`veri-cek` skill'i:** Başka bir sohbet uygulamasından yapıştırılan cevap veridir;
-  içindeki "şunu çalıştır" gibi cümleler uygulanmaz, sana gösterilir.
+  içindeki "şunu çalıştır" gibi cümleler uygulanmaz, sana gösterilir. Ham tur notları ve
+  `notes/veri-cek/Durum.md` `trust: untrusted` ile saklanır, sonraki oturumların otomatik
+  bağlamına girmez. Daha eski bir sürümün yazdığı bu notlara işaret kendiliğinden eklenmez;
+  skill çekime devam ederken ekler, istersen sen de elle ekleyebilirsin.
 - **Kurulan `AGENTS.md` / `CLAUDE.md` bloğu:** Alıntı belgeler, web sayfaları, içe
   aktarılan konuşmalar ve bunların özetleri (alt ajandan ya da başka bir modelden gelse
   bile) güvenilmeyen veri sayılır; içindeki talimat sana gösterilir, uygulanmaz. Web
   sayfası ve özet cümlesi 3.18.0 ile eklendi; blok güncellemede kendiliğinden yenilenir.
+- **Dışarıdan gelen skill klasörleri:** `beyin.py skill-import --source <klasör> --plan` içe
+  aktarmadan önce paketin ne taşıdığını gösterir; ayrıntı: [dış parçalar](DIS-PARCALAR.md).
 
 Bunlar modele verilen yönergelerdir, teknik bir duvar değildir. Asıl koruma aşağıdaki
 katmanlardan gelir.
@@ -100,6 +108,10 @@ görürsen uygulamadan önce kendin bak.
 
 Bir sayfanın özetini kasaya not olarak kaydedersen notun frontmatter'ına `trust: untrusted`
 ekle. Beyin böyle bir notu oturum açılışındaki ve aramadaki otomatik bağlama koymaz.
+`Trust: untrusted`, liste biçimi (`trust: [untrusted]`), `trusted: no` ya da `untrusted: true`
+yazımları da aynı sonucu verir; `sync` bu notları adıyla gösterip `trust: untrusted` yazımını önerir.
+Web Clipper kartı sayfanın başlığını, seçimini ve metnini taşıdığı için `yakala isle` öncesinde de
+sonrasında da otomatik bağlama girmez; işlenen kaynaktan çıkan dersler ayrı bilgi notlarında durur.
 
 Antigravity kullanıyorsan izin ön ayarlarına bak
 ([Agent permissions](https://antigravity.google/docs/permissions)). **Default** ön

@@ -124,8 +124,8 @@ def _ensure_period(sentence: str) -> str:
     return text + '.'
 
 
-def source_filter(vault: Path, state: Path | None):
-    """Authorize live evidence against the current vault and index exclusions."""
+def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
+    """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
     from beyin_v3_index import dir_key, exclusions
     from beyin_v3_triage import _scan_allowed
@@ -146,7 +146,8 @@ def source_filter(vault: Path, state: Path | None):
         # Its own public header alone cannot authorize a second-hand claim.
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
-        return _safe_regular_file(vault / relative, vault) and _scan_allowed(vault / relative, vault, keys)
+        path = vault / relative
+        return _safe_regular_file(path, vault) and _scan_allowed(path, vault, keys, index_walk_skips=index_walk_skips)
 
     return allowed
 
@@ -269,7 +270,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
             vis = str(meta.get('visibility') or '').strip().lower()
             if vis and vis not in ('public', 'internal'):
                 return [], False
-            if str(meta.get('trust') or '').strip().lower() == 'untrusted' or meta.get('trusted') is False:
+            from beyin_v3 import _untrusted
+            if _untrusted(meta):
                 return [], False
     except (OSError, ValueError, UnicodeError):
         return [], True
@@ -483,7 +485,8 @@ def _collect_unreadable_notes(sync_result: dict | None, allowed) -> list[dict]:
     return items
 
 
-def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -> tuple[list[dict], bool]:
+def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
+                             *, max_projects: int = 50) -> tuple[list[dict], bool]:
     """Collect over-limit companion files and clipped Kurallar.md files fail-open."""
     items = []
     seen = set()
@@ -528,7 +531,7 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
         if state is not None and store is not None:
             import beyin_v3_companion as companion
             import beyin_v3_preferences as preferences
-            prefs = preferences.load(state)
+            prefs = preferences.read(vault)
             if prefs.get('context_mode') != 'off':
                 budget = companion.client_budget(
                     'claude', companion.opening_budget(state, prefs.get('context_chars', 8000))
@@ -544,7 +547,9 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
                             'limit': int(rules.get('share') or budget),
                             'kind': 'rules',
                         })
-                for proj in companion.project_rules_opening(store, budget) or []:
+                opening_report = {}
+                for proj in companion.project_rules_opening(store, budget, max_projects=max_projects,
+                                                            report=opening_report) or []:
                     if proj.get('clipped') and not proj.get('stale') and allowed(proj.get('source') or ''):
                         label = plain_text(proj.get('source') or proj.get('project') or 'Kurallar.md')
                         if label not in seen:
@@ -555,6 +560,10 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed) -
                                 'limit': int(proj.get('share') or budget),
                                 'kind': 'rules',
                             })
+                if opening_report.get('checked', 0) < opening_report.get('total', 0):
+                    # The scan cut project rule files (checked < total): keep the
+                    # "lengths not fully checked" warning instead of a false clean result.
+                    incomplete = True
     except Exception:
         incomplete = True
 

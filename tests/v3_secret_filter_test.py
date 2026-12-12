@@ -412,6 +412,115 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_ai_provider_and_registry_tokens_are_redacted(self):
+        """Groq, xAI, Replicate and NVIDIA API keys, Docker Hub and Supabase personal access
+        tokens and Google OAuth access tokens have a fixed prefix. Each one passed through
+        untouched when it stood alone, outside a NAME=value assignment."""
+        values = [
+            'gsk_' + 'a1B2c3D4'*6 + 'e5F6',
+            'xai-' + 'g7H8i9J0'*9 + 'k1L2_m3N',
+            'r8_' + 'o4P5q6R7'*4 + 's8T-_',
+            'nvapi-' + 'u9V0w1X2'*7 + 'y3Z4_-a5',
+            'dckr_pat_' + 'b6C7d8E9'*3 + 'f0-',
+            'sbp_' + 'c0ffee12'*5,
+            'ya29.' + 'a0AfH6SM'*12 + '_-x9',
+        ]
+        for value in values:
+            with self.subTest(value=value[:12]):
+                for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value, filtered)
+        for text in ('gsk_ önekli Groq anahtarı', 'xai- ile başlayan anahtar', 'r8_ Replicate jetonu',
+                     'nvapi- anahtarı', 'dckr_pat_ erişim jetonu', 'sbp_ jetonu', 'ya29. erişim jetonu',
+                     'gsk_short1', 'xai-short1', 'r8_short1', 'nvapi-short1', 'dckr_pat_short1',
+                     'sbp_short1', 'ya29.short',
+                     'Model xai-grok-4 ve xai-grok-3-mini-fast-beta denendi; xai-org/grok-1 deposu açık.',
+                     'pip install xai-sdk sonra xai-sdk-python örneği',
+                     'ya29.example adresi bir jeton değil'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_webhook_secret_and_supabase_keys_leave_no_tail_and_publishable_key_stays(self):
+        """whsec_, sb_secret_ and sbp_ are masked whole at a sentence end and inside inline
+        code or quotes. A Supabase publishable key is meant for the browser and stays text, as
+        do a test fixture name and an identifier that only starts with sbp_."""
+        values = ['whsec_' + 'g7H8i9J0'*4, 'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'sbp_' + 'c0ffee12'*5]
+        for value in values:
+            for text, expected in ((f'Anahtar {value}.', 'Anahtar [REDACTED].'),
+                                   (f'`{value}`', '`[REDACTED]`'),
+                                   (f"'{value}',", "'[REDACTED]',"),
+                                   (f'({value})!', '([REDACTED])!')):
+                with self.subTest(text=text[:16]):
+                    self.assertEqual(redact(text, self.state), (expected, 1))
+        for text in ('sb_publishable_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'whsec_test', 'whsec_test_value',
+                     'sbp_init_project_config', 'sbp_' + 'c0ffee12'*5 + 'x'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_labelled_evm_private_key_is_redacted(self):
+        """An EVM private key is 64 hex digits, with or without 0x. NAME=value forms were
+        already masked; a space in place of the separator, the short privkey/priv_key names,
+        a _HEX suffix and the separator-free Turkish özel anahtar label left the key in the note.
+        The EVM rule masks just the value. Existing assignment rules still mask the full assignment."""
+        key = 'a9e3'*8 + '7f1c'*8
+        for label, value in (('privkey=', '0x' + key), ('priv_key: ', '0x' + key),
+                             ('PRIV_KEY=', key), ('ETH_PRIVKEY=', '0x' + key),
+                             ('PRIVATE_KEY_HEX=', '0x' + key), ('private key ', '0x' + key),
+                             ('Private Key ', key), ('walletPrivKey = ', '0x' + key),
+                             ('özel anahtar ', '0x' + key), ('Özel anahtarım ', '0x' + key),
+                             ('ÖZEL ANAHTAR ', key), ('ozel anahtari ', '0x' + key)):
+            for before, after in (('', ''), ('`', '`.'), ('"', '",'), ('', '.')):
+                text = f'{label}{before}{value}{after}'
+                with self.subTest(text=text[:24]):
+                    self.assertEqual(redact(text, self.state), (f'{label}{before}[REDACTED]{after}', 1))
+        for label, value in (('özel anahtar: ', '0x' + key), ('ÖZEL ANAHTAR: ', key)):
+            for wrapper, suffix, expected in (('', '', ''), ('`', '.', '.'), ('"', ',', ','), ('', '.', '')):
+                with self.subTest(label=label, wrapper=wrapper, suffix=suffix):
+                    text = f'{label}{wrapper}{value}{wrapper}{suffix}'
+                    self.assertEqual(redact(text, self.state), ('[REDACTED]' + expected, 1))
+        for text in (f'"privKey": "0x{key}"', f'{{\\"privkey\\": \\"0x{key}\\"}}',
+                     f'Notes\nprivate key 0x{key}\nnext line'):
+            with self.subTest(text=text[:24]):
+                filtered, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(key[-8:], filtered)
+
+    def test_unlabelled_or_differently_labelled_64_hex_stays_text(self):
+        """A transaction hash, a block hash and a SHA-256 digest have the private key's shape,
+        so 64 hex digits are masked only right after a private-key label. pk= stays text: a
+        table keyed by transaction hash writes pk=0x... too. A 40-digit address, a 128-digit
+        public key and a run one digit off stay text even after the label."""
+        key = 'a9e3'*8 + '7f1c'*8
+        for text in (f'0x{key}', f'tx: 0x{key}', f'Tx hash 0x{key} onaylandı.', f'block hash: 0x{key}',
+                     f'sha256: {key}', f'SHA-256 özeti `{key}`', f'pk=0x{key}',
+                     f'private key fingerprint: {key}', f'Private key for 0x{key[:40]}',
+                     f'private key 0x{key[:40]}', f'public key: 0x04{key}{key}',
+                     f'private key 0x{key}{key}', f'privkey=0x{key[:-1]}', f'privkey=0x{key}a',
+                     f'private_key_path: /home/u/{key}.pem', f'unprivkey 0x{key}'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_overlapping_provider_tokens_are_redacted_as_one_span(self):
+        nvidia = 'nvapi-' + 'm7Z2'*10 + '-sk-' + 'r4'*10
+        replicate = 'r8_' + 'm7Z2'*9 + 'Q'
+        for form, value in (
+            ('existing pattern inside new token', nvidia),
+            ('existing pattern inside normalized new token', nvidia.replace('nvapi-', 'nva\u200bpi-')),
+            ('new pattern inside existing token', 'sk-d9-' + replicate),
+            ('new pattern inside new token', 'nvapi-' + 'q2'*11 + 'q-' + replicate),
+        ):
+            with self.subTest(form=form):
+                self.assertEqual(redact(f'Before ({value}), after.', self.state),
+                                 ('Before ([REDACTED]), after.', 1))
+
+    def test_overlapping_matches_of_the_same_provider_pattern(self):
+        token = 'ya29.' + 'h7m3'*4 + '-ya29.' + 'n4Z2'*5
+        for value in (token, token.replace('ya29.', 'ya\u200b29.')):
+            with self.subTest(normalized=value != token):
+                self.assertEqual(redact(f'Before ({value}), after.', self.state),
+                                 ('Before ([REDACTED]), after.', 1))
+
     def test_provider_patterns_leave_ordinary_text_and_identifiers_alone(self):
         png = ('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk'
                'YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==')
@@ -457,6 +566,22 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn(literal, (self.vault/'knowledge/custom.md').read_text())
         database = (self.state/'secret-filter.sqlite3').read_bytes()
         self.assertNotIn(literal.encode(), database)
+
+    def test_custom_literals_reuse_format_mapping_until_text_changes(self):
+        from unittest.mock import patch
+        import beyin_v3_secrets as secrets
+
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'secret-patterns.txt').write_text(
+            'AbsentOne\nAbsentTwo\nFixtureAA1\nAbsentThree\nFixtureBB2\n',
+            encoding='utf-8', newline='\n')
+        text = '\ufeffILIK FixtureA\u2060A1 and FixtureB\u2060B2.'
+        after_first = '\ufeffILIK [REDACTED] and FixtureB\u2060B2.'
+        with patch.object(secrets, '_without_format', wraps=secrets._without_format) as normalize:
+            self.assertEqual(redact(text, self.state), ('\ufeffILIK [REDACTED] and [REDACTED].', 2))
+        processed_bodies = [call.args[0] for call in normalize.call_args_list
+                            if call.args[0].startswith('\ufeff')]
+        self.assertEqual(processed_bodies, [text, after_first])
 
     def test_quoted_json_secrets_are_redacted_and_natural_text_preserved(self):
         """JSON credentials must be redacted while natural text phrases with spaces are not."""
@@ -778,6 +903,97 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(text, self.state), (text, 0))
                 self.assertIsNone(_safe(store, {'statement': text}))
 
+    def test_curl_user_after_earlier_quoted_secret_is_still_redacted(self):
+        """An earlier quoted header, URL query or JSON body secret must not break curl -u redaction."""
+        sample_a = 'Synth3ticVal11aa'
+        sample_b = 'Synth3ticVal22bb'
+        sample_b_cf = 'Synth3tic\u200bVal22bb'
+        cred = 'admin:' + sample_b
+        cred_cf = 'admin:' + sample_b_cf
+        cases = (
+            (f'curl -H "X-Api-Key: {sample_a}" -u {cred} https://api.example.com', 2),
+            (f'curl -H "X-Api-Key: {sample_a}" --user "{cred}" https://api.example.com', 2),
+            (f'curl "https://api.example.com/?api_key={sample_a}" -u {cred}', 2),
+            (f'curl -d \'{{"api_key":"{sample_a}"}}\' -u {cred} https://api.example.com', 2),
+            (f'curl -H "X-Api-Key: {sample_a}"\u200b -u {cred_cf} https://api.example.com', 2),
+            (f'curl -u admin:password={sample_b} https://api.example.com', 1),
+        )
+        for text, expected_count in cases:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertEqual(count, expected_count, filtered)
+                self.assertNotIn(sample_b, filtered)
+                self.assertNotIn(sample_b_cf, filtered)
+                self.assertNotIn(sample_a, filtered)
+                self.assertNotIn('admin:', filtered)
+                self.assertEqual(redact(filtered, self.state), (filtered, 0))
+        # A placeholder -u value still stays text even when an earlier quoted header is masked.
+        placeholder = f'curl -H "X-Api-Key: {sample_a}" -u user:pass https://api.example.com'
+        filtered, count = redact(placeholder, self.state)
+        self.assertEqual(count, 1)
+        self.assertNotIn(sample_a, filtered)
+        self.assertIn('-u user:pass', filtered)
+
+    def test_curl_user_preserves_overlapping_secret_masks(self):
+        value = 'SampleKey42'
+        tail = 'SampleTail27'
+        url = 'https://api.example.com'
+        for suffix in (tail, 'Sample\u200bTail27'):
+            with self.subTest(suffix=suffix):
+                command = f'curl -u ops:?api_key={value},{suffix} {url}'
+                filtered, _ = redact(command, self.state)
+                self.assertEqual(filtered, f'curl -u [REDACTED] {url}')
+                self.assertEqual(redact(filtered, self.state), (filtered, 0))
+
+    def test_provider_token_and_curl_user_after_quoted_secret_are_redacted(self):
+        token = 'gsk_' + 'FakeToken1234' * 4
+        for separator in ('', '\u200b'):
+            with self.subTest(separator=separator):
+                command = f'curl -H "X-Api-Key: FakeHeader42" -u ops:Fake{separator}Password63 {token}'
+                self.assertEqual(redact(command, self.state),
+                                 ('curl -H "X-[REDACTED] -u [REDACTED] [REDACTED]', 3))
+
+    def test_curl_user_preserves_mask_after_long_url_is_shortened(self):
+        query = 'SampleKey42' * 50
+        credential = 'ops:' + 'SamplePassword63'
+        command = f'curl "https://api.example.com/?api_key={query}&format=json" -u {credential}'
+        expected = 'curl "https://api.example.com/?[REDACTED]&format=json" -u [REDACTED]'
+        self.assertEqual(redact(command, self.state), (expected, 2))
+
+    def test_curl_user_preserves_overlapping_custom_literal(self):
+        self.state.mkdir(exist_ok=True)
+        expected = 'curl -H "X-[REDACTED] -u [REDACTED] https://api.example.com'
+        for tail in ('ExampleTail27', 'ExampleTail27[REDACTED]'):
+            with self.subTest(tail=tail):
+                credential = 'ops:ExamplePass19,' + tail
+                (self.state / 'secret-patterns.txt').write_text(
+                    credential + '\n', encoding='utf-8', newline='\n')
+                command = f'curl -H "X-Api-Key: SampleKey42" -u {credential} https://api.example.com'
+                self.assertEqual(redact(command, self.state), (expected, 2))
+
+    def test_curl_user_preserves_overlapping_basic_auth(self):
+        basic = 'YTpi'  # Synthetic a:b Basic auth value.
+        command = f'curl -H "X-Api-Key: SampleKey42" -u ops:Basic {basic} https://api.example.com'
+        expected = 'curl -H "X-[REDACTED] -u [REDACTED] https://api.example.com'
+        self.assertEqual(redact(command, self.state), (expected, 2))
+
+    def test_curl_without_user_option_skips_early_scan(self):
+        from unittest.mock import patch
+        import beyin_v3_secrets as secrets
+
+        for command in ('curl -usage example.test', 'cu\u200brl --username example.test'):
+            with (
+                self.subTest(command=command),
+                patch.object(secrets, '_redact', wraps=secrets._redact) as scan,
+            ):
+                self.assertEqual(redact(command, self.state), (command, 0))
+                self.assertEqual(scan.call_count, 1)
+
+    def test_curl_user_option_split_by_format_character(self):
+        command = 'cu\u200brl -H "X-Api-Key: SampleKey42" -\u200bu ops:SamplePassword63'
+        expected = 'cu\u200brl -H "X-[REDACTED] -\u200bu [REDACTED]'
+        self.assertEqual(redact(command, self.state), (expected, 2))
+
     def test_url_query_parameter_delimiter(self):
         """URL query parameter secret redaction must stop at & delimiter."""
         url = "https://api.example.com/v1?api_key=synthetic_secret_token_123&format=json"
@@ -1030,7 +1246,10 @@ class SecretFilterTest(unittest.TestCase):
                      'curl ' + '-H "x" ' * 5000 + 'https://example.com',
                      'curl ' + 'a ' * 20000,
                      'curl -u ' + 'a' * 100000,
-                     'curl -u "' + 'a' * 100000):
+                     'curl -u "' + 'a' * 100000,
+                     'privkey' + ' ' * 100000 + 'x', 'private key ' * 20000,
+                     'privkey=' + 'a' * 100000, 'privkey' + ' =' * 50000,
+                     'özel anahtar ' + '\\' * 100000 + '"'):
             with self.subTest(text=text[:12], length=len(text)):
                 started = time.monotonic()
                 redact(text, self.state)

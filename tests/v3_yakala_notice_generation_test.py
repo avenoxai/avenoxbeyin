@@ -45,14 +45,15 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
                 (folder / name).write_text(f"---\ntur: yakala\ndurum: {status}\n---\n", encoding='utf-8')
             expected_files = sorted(folder.glob('*.md'))
             reads = []
-            open_path = Path.open
+            open_file = reader.os.open
 
             def observe(path, *args, **kwargs):
-                if path.parent == folder:
-                    reads.append(path)
-                return open_path(path, *args, **kwargs)
+                if Path(path).parent == folder:
+                    reads.append(Path(path))
+                return open_file(path, *args, **kwargs)
 
-            with patch.object(Path, 'open', observe):
+            # Cards are opened with os.open (no link following, no blocking on a pipe).
+            with patch.object(reader.os, 'open', observe):
                 notice = reader.session_notice(vault, state)
             self.assertEqual(sorted(reads), expected_files)
             active = 1 + int((folder / 'five.MD') in expected_files)
@@ -60,6 +61,27 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
                              "Kullanici isterse beyin-yakala skill'iyle isle; kendiliginden baslama.\n"
                              f"{active} Yakala karti ajana ayrildi; ikinci kez isleme.\n"
                              "1 Yakala isi onay/inceleme bekliyor; karttaki ajan_notu alanini kullaniciya bildir.\n")
+
+
+    def test_notice_uses_the_pinned_inbox_with_a_bom_runtime_file(self):
+        with patch.object(sys, 'path', [str(DIRECTORY), *sys.path]):
+            import beyin_v3_yakala_notice as reader
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault, state = root / 'vault', root / 'state'
+            folder = vault / 'custom-cards'
+            folder.mkdir(parents=True)
+            state.mkdir()
+            (state / 'yakala.json').write_text(json.dumps({'klasor': folder.name}), encoding='utf-8')
+            (folder / 'sample.md').write_text('---\ntur: yakala\ndurum: bekliyor\n---\n', encoding='utf-8')
+            pin = vault / '.beyin-runtime.json'
+            text = json.dumps({'state': str(state)})
+            pin.write_text(text, encoding='utf-8')
+            plain = reader.session_notice(vault)
+            self.assertIn(f'Yakalanan 1 kaynak bekliyor ({folder.name}).', plain)
+
+            pin.write_text(text, encoding='utf-8-sig')
+            self.assertEqual(reader.session_notice(vault), plain)
 
 
 class YakalaNoticeInstalledHookTest(unittest.TestCase):

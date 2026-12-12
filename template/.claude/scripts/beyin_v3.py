@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime
-from itertools import zip_longest
+from itertools import chain, zip_longest
 import functools
 import difflib
 import hashlib
@@ -44,6 +44,13 @@ if _MODULE_DIR not in sys.path:
 RECENCY_ALIASES = ("updated", "modified", "last_modified", "date_modified")
 
 VALID_VISIBILITIES = ("public", "internal", "private")
+# Revisions are stored as SQLite INTEGER (signed 64-bit) and every edit adds one. The bound
+# leaves room for those increments and is also the largest integer JSON readers keep exact.
+MAX_REVISION = 2 ** 53 - 1
+# Readers decode and walk a stored record recursively, from stacks deeper than the one that
+# accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
+# far above any real frontmatter, keeps every stored record readable by every reader.
+MAX_RECORD_DEPTH = 64
 PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
@@ -211,6 +218,90 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
     return result, warnings, conflict
 
 
+# A `trust`/`trusted` value that says no: `trusted: no`, `trust: false`, `Trusted: hayır`.
+# An empty property says nothing, as for the privacy aliases.
+TRUST_DENIED_VALUES = tuple(value for value in PRIVACY_FALSY_VALUES if value)
+
+
+def _trust_items(value):
+    return value if isinstance(value, (list, tuple)) else (value,)
+
+
+def _trust_denied(value):
+    """True for a trust flag that says no; a list says no when any item does."""
+    for item in _trust_items(value):
+        if item is False or (type(item) in (int, float) and item == 0):
+            return True
+        if isinstance(item, str) and _fold_privacy_token(item) in TRUST_DENIED_VALUES:
+            return True
+    return False
+
+
+def _trust_variant(entries):
+    """The first key that marks a note untrusted in any spelling, or None.
+
+    Keys fold like the visibility keys (#963): `Trust: untrusted`, `trust: [untrusted]`,
+    `trusted: no`, `untrusted: true` (the ingest server label), `Status: untrusted`.
+    """
+    for key, value in entries:
+        folded = _fold_privacy_token(key)
+        if folded in ("trust", "status", "durum", "kind"):
+            if any(_marker(item) == "untrusted" for item in _trust_items(value)):
+                return key
+            if folded == "trust" and _trust_denied(value):
+                return key
+        elif folded == "trusted" and _trust_denied(value):
+            return key
+        elif folded == "untrusted" and _is_privacy_truthy(value):
+            return key
+    return None
+
+
+def _web_clipper_card(record):
+    """True for a Web Clipper card (`tur: yakala`, `arac: web-clipper`).
+
+    The card is third-party text for its whole life: the page title, the selection and the
+    clipped page, before and after `isle` (page text and the sections yakala writes later
+    cannot be told apart). Cards from the current template say `trust: untrusted`; this rule
+    gives cards from an older template, and rows indexed before it, the same gate.
+    """
+    return _marker(record.get("tur")) == "yakala" and _marker(record.get("arac")) == "web-clipper"
+
+
+def normalize_trust_metadata(metadata, *, pairs=None):
+    """Fail-closed trust marker: any untrusted spelling becomes a canonical `trust: untrusted`.
+
+    Returns (metadata, warnings). Metadata the released gate already reads as untrusted, or
+    with no untrusted signal, comes back as the same object. A non-standard spelling is named
+    in a warning, so sync never changes the meaning of a note silently; a Web Clipper card is
+    an expected state and gets no warning.
+    """
+    if not isinstance(metadata, dict) or _untrusted_canonical(metadata):
+        return metadata, []
+    entries = list(pairs) if pairs is not None else list(metadata.items())
+    key = _trust_variant(entries)
+    if key is None and not _web_clipper_card(metadata):
+        return metadata, []
+    warnings = []
+    if key is not None:
+        value = next((v for k, v in entries if k == key), None)
+        shown = f"{key}: {value}" if isinstance(value, (str, bool, int, float)) else key
+        warnings.append(f"non-standard trust marker '{shown}'; treating note as untrusted "
+                        "- write 'trust: untrusted'")
+    # One lowercase `trust` takes the place of the first trust key, as `visibility` does.
+    result, placed = {}, False
+    for k, v in metadata.items():
+        if _fold_privacy_token(k) == "trust":
+            if not placed:
+                result["trust"] = "untrusted"
+                placed = True
+            continue
+        result[k] = v
+    if not placed:
+        result["trust"] = "untrusted"
+    return result, warnings
+
+
 def effective_visibility(record):
     """Visibility gate value for an indexed record; narrows stale pre-fix rows fail-closed.
 
@@ -248,10 +339,17 @@ def agent_sync_warnings(warnings):
     sync warnings (context, recap, history, note/task writes, receipts, doctor) reaches agents
     and carries the count instead, as it never names a `visibility: private` note. Without such
     a warning the list is returned as it was, so those outputs stay as released.
+
+    A privacy_refused warning names a note sync refused because its visibility or trust value
+    could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
+    meant to hide it. It stays in the list, counted and actionable, without its path.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
-    return kept, len(warnings) - len(kept)
+    withheld = len(warnings) - len(kept)
+    kept = [{key: value for key, value in w.items() if key != "source"}
+            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else w for w in kept]
+    return kept, withheld
 
 
 def _in_package_container(pinned: str) -> bool:
@@ -324,9 +422,11 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
     return resolved
 # Privacy must work in the contracted standalone core/no-sync checkout too.
 # Hygiene imports this same predicate instead of making retrieval depend on it.
+# A vowel-final stem (kasa, şifre, fatura, müşteri) takes -m, -n, -sı, -mız, -nız for
+# the possessive (Kasam, Wi-Fi Şifresi), a consonant-final one -im, -in, -i, -imiz, -iniz.
 SENSITIVE_WORDS = re.compile(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
-    r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
+    r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|(?:private|secret|password|credential)s?')
 _SENSITIVE_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 
@@ -337,7 +437,7 @@ def sensitive_fold(name):
 
 
 # "Yazar kasa" is a cash register, not a vault (#1207); the joined "yazarkasa" already passed.
-_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')
 
 
 def sensitive_words(words):
@@ -401,6 +501,22 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def load_json(text, **kwargs):
+    """json.loads for JSON read from a file in the vault (settings, sidecars, markers, note text).
+
+    Nesting past the decoder's limit raises RecursionError, a RuntimeError that the per-file
+    handlers written for malformed JSON never caught, so one small planted file stopped every
+    sync, context and hook. Here it is the json.JSONDecodeError (a ValueError) any other
+    malformed file gives, and each caller's own handler turns it into its usual warning.
+    Modules the installer loads by file path (exclusions, preferences, writelog) cannot import
+    this; a vault JSON reader there catches RecursionError in its own handler.
+    """
+    try:
+        return json.loads(text, **kwargs)
+    except RecursionError:
+        raise json.JSONDecodeError("JSON nested too deeply", "", 0) from None
+
+
 def _rejected_inference(record):
     """A rejected personal inference is history, not current context.
 
@@ -457,10 +573,19 @@ def _status_allowed(record, allowed):
     return word not in RETIRED_STATUSES if allowed is None else word in allowed
 
 
-def _untrusted(record):
-    """Untrusted marker in trust, status (or durum) or kind, folded like the retirement gate."""
+def _untrusted_canonical(record):
+    """The released gate: untrusted marker in trust, status (or durum) or kind, or trusted: false."""
     return record.get("trusted") is False or "untrusted" in (
         _marker(record.get("trust")), _marker(_status_value(record)), _marker(record.get("kind")))
+
+
+def _untrusted(record):
+    """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
+    if _untrusted_canonical(record):
+        return True
+    if _trust_variant(record.items()) is not None:
+        return True
+    return _web_clipper_card(record)
 
 
 def _allowed_statuses(statuses):
@@ -475,6 +600,9 @@ CLOSED_TASK_STATUSES = frozenset((
     "done", "cancelled", "canceled", "kapandi", "kapali", "completed",
     "tamamlandi", "iptal", "closed", "bitti", "cozuldu", "resolved"
 ))
+
+
+TASK_SEARCH_FIELDS = ("next_action", "completion_criterion")
 
 
 def _is_task(record):
@@ -625,7 +753,8 @@ def resolve_supersedes(records):
 _WIKI_LINK = re.compile(r"\[\[([^\[\]\n]+)\]\]")
 # A destination is <angle bracketed> (may hold spaces) or a bare path with at most one level of
 # balanced parentheses (Toplant%C4%B1%20(eski).md); an optional "title" may follow. An escaped \[ is text.
-_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
+# The label holds no '[': a nested '[' opens the next candidate, so a line of brackets is read in linear time.
+_MARKDOWN_LINK = re.compile(r"(?<![!\\])\[[^\[\]\n]*\]\(\s*(?:<([^<>\n]+)>|((?:[^()<>\s]|\([^()<>\s]*\))+))"
                             r"(?:\s+\"[^\"]*\")?\s*\)")
 
 
@@ -745,18 +874,19 @@ def _scope_key(value):
     return unicodedata.normalize("NFC", value.replace("\\", "/")).casefold()
 
 
-def _scope_folder_exists(vault_root, folder):
+def _scope_folder_exists(vault_root, folder, scope_key=_scope_key):
     """Every configured folder must name a real vault folder under the matching rule.
 
     A mistyped or renamed folder would otherwise match nothing, and with shared_unscoped
-    its notes would silently join every other project's scope.
+    its notes would silently join every other project's scope. A caller with a wider
+    matching rule passes its own scope_key.
     """
     current = Path(vault_root)
     for part in folder.split("/"):
-        key = _scope_key(part)
+        key = scope_key(part)
         try:
             with os.scandir(current) as entries:
-                match = next((entry.name for entry in entries if entry.is_dir() and _scope_key(entry.name) == key), None)
+                match = next((entry.name for entry in entries if entry.is_dir() and scope_key(entry.name) == key), None)
         except OSError:
             return False
         if match is None:
@@ -814,6 +944,18 @@ def _scope_warning(message):
         pass
 
 
+def _settings_bytes(path):
+    """A vault settings file read as beyin_v3_preferences.read_settings_bytes reads it: a pipe or
+    device under the name raises ValueError instead of blocking the hook. A 3.25.1 copy of that
+    module beside this one (interrupted update, rollback) lacks the reader; the file is then read
+    as before."""
+    try:
+        from beyin_v3_preferences import read_settings_bytes
+    except ImportError:
+        return Path(path).read_bytes()
+    return read_settings_bytes(path)
+
+
 def read_project_scopes(vault_root):
     """None when the vault has no scope file: every gate keeps its exact-field behavior.
 
@@ -833,7 +975,7 @@ def read_project_scopes(vault_root):
         return None
     try:
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        data = load_json(_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError) as exc:
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
@@ -1308,11 +1450,95 @@ def _dictation_aliases(vault):
         raw = stream.read(65537)
     if len(raw) > 65536:
         raise ValueError('query-aliases.json exceeds 64 KiB')
-    aliases = json.loads(raw)
+    aliases = load_json(raw)
     if not isinstance(aliases, dict) or not all(isinstance(word, str) and
             re.fullmatch(r'[a-z]{1,64}', _fold(word)) for pair in aliases.items() for word in pair):
         raise ValueError('query-aliases.json requires single-word dictation aliases')
     return {_fold(key): _fold(value) for key, value in aliases.items()}
+
+
+TERM_DICTIONARY_SOURCE = 'knowledge/Sozluk.md'
+TERM_DICTIONARY_CAP = 8          # words added per dictionary term, shared across all its lines
+TERM_DICTIONARY_TOTAL_CAP = 16   # words added per query, whatever the number of terms
+TERM_DICTIONARY_MAX_BYTES = 65536
+TERM_DICTIONARY_MAX_LINES = 512
+TERM_DICTIONARY_MAX_PARTS = 32   # distinct terms kept per line; the expansion walks a line per term
+
+
+def _term_dictionary(records, superseded=frozenset()):
+    """User term dictionary: lines like `- auth = kimlik dogrulama = login`, as stem sets.
+
+    One bounded read of the eligible record, so visibility and exclusion rules apply to it like
+    any note. A retired (archived, superseded, ...) or superseded dictionary is ignored, the same
+    gates the default search applies to every note. A line keeps its first
+    TERM_DICTIONARY_MAX_PARTS distinct terms; a repeated term adds nothing, so it is dropped.
+    """
+    for record in records:
+        if (record.get('source') == TERM_DICTIONARY_SOURCE and record.get('id') not in superseded
+                and _status_allowed(record, None)):
+            break
+    else:
+        return []
+    # A character is at least one byte: one more character than the limit tells a cut text apart.
+    raw = str(record.get('text', ''))[:TERM_DICTIONARY_MAX_BYTES + 1].encode('utf-8')
+    cut = raw[:TERM_DICTIONARY_MAX_BYTES]
+    # A file saved with a UTF-8 BOM keeps it in the indexed text; it must not hide the first line.
+    rows = cut.decode('utf-8', 'ignore').removeprefix('\ufeff').splitlines()
+    if len(raw) > TERM_DICTIONARY_MAX_BYTES and not cut.endswith(b'\n'):
+        rows = rows[:-1]  # the byte limit ended inside a line; a cut word is not a term
+    lines = []
+    for line in rows[:TERM_DICTIONARY_MAX_LINES]:
+        line = line.strip()
+        if line[:2] in ('- ', '* ') and '=' in line:
+            seen_raw, seen, parts = set(), set(), []
+            for raw_part in line[2:].split('='):
+                raw_part = raw_part.strip()
+                if raw_part in seen_raw:
+                    continue
+                seen_raw.add(raw_part)
+                # Sorted: which words the caps keep must not depend on a process's set order.
+                part = sorted(_tokens(raw_part) - STOPWORDS)
+                key = tuple(part)
+                if part and key not in seen:
+                    seen.add(key)
+                    parts.append(part)
+                    if len(parts) == TERM_DICTIONARY_MAX_PARTS:
+                        break
+            lines.append(parts)
+    return lines
+
+
+def _dictionary_expansion(dictionary, terms, by_term=None):
+    """Stems of the other terms on every dictionary line that holds a query term.
+
+    Each matched dictionary term adds at most TERM_DICTIONARY_CAP words over all its lines
+    together, and one query at most TERM_DICTIONARY_TOTAL_CAP, in dictionary order.
+    by_term, when given, receives the kept words per query word they stand for.
+    """
+    taken = {}
+    for parts in dictionary:
+        for part in parts:
+            if not terms.issuperset(part):
+                continue
+            words = taken.setdefault(frozenset(part), {})
+            # A full term reads no further: the cap ends the walk instead of only the additions.
+            for other in parts:
+                if len(words) >= TERM_DICTIONARY_CAP:
+                    break
+                if other is part:
+                    continue
+                for token in other:
+                    if token not in terms:
+                        words[token] = None
+                        if len(words) >= TERM_DICTIONARY_CAP:
+                            break
+    expanded = dict.fromkeys(token for words in taken.values() for token in words)
+    kept = set(list(expanded)[:TERM_DICTIONARY_TOTAL_CAP])
+    if by_term is not None:
+        for part, words in taken.items():
+            for term in part:
+                by_term.setdefault(term, set()).update(kept.intersection(words))
+    return kept
 
 
 def _delivered_typo_corrections(query, records, typo_fixes, added_terms, vocabularies):
@@ -1477,14 +1703,14 @@ def _query_compounds(query, terms):
     return terms, alternatives
 
 
-def _fold_query_roots(term_counts, terms, ignored, compounds=None):
+def _fold_query_roots(term_counts, terms, ignored, compounds=None, *, related_counts=()):
     """Count each note's _query_roots occurrences under the query term, in place.
 
     compounds (_query_compounds) fold the same way where neither the term nor its root is in the note.
     """
     term_counts = list(term_counts)
     alternatives = _query_roots(terms, lambda token: sum(1 for counts in term_counts if token in counts), ignored)
-    for counts in term_counts:
+    for counts in chain(term_counts, related_counts):
         for term, root in alternatives.items():
             if root in counts:
                 counts[term] += counts.pop(root)
@@ -1544,6 +1770,22 @@ def _name_match_score(record, terms):
     return best_score
 
 
+def receipt_forgotten(vault, digest):
+    """Read the identity-only marker without depending on the optional receipt CLI."""
+    folder = vault / 'receipts'
+    try:
+        parent = folder.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or getattr(parent, 'st_reparse_tag', 0):
+            raise ValueError('Redirected or non-directory receipts path')
+        marker = (folder / (digest + '.forgotten')).lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(marker.st_mode) or getattr(marker, 'st_reparse_tag', 0)
+            or marker.st_size or marker.st_nlink != 1):
+        raise ValueError('Invalid receipt deletion marker')
+    return True
+
+
 def inside_nested_checkout(root, target):
     """Check a resolved target already proven inside root for an intervening checkout."""
     if target == root:
@@ -1568,6 +1810,45 @@ def _path_redirected(path):
 
 class ReadBudgetExceeded(Exception):
     """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
+
+
+def _spelling_key(text):
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
+def same_vault_spelling(bound, root):
+    """True when a recorded vault path and this one are the same folder spelled differently.
+
+    A case-insensitive or normalization-insensitive volume (APFS, NTFS) answers to `Kasa` and
+    `kasa`, or to the NFC and NFD forms of one name, and Path.resolve() keeps whichever spelling
+    it was given. Only letter case and Unicode form may differ, and the file system must agree
+    that both name one directory: a moved vault, or one reached through a link under another
+    name, still needs the installer's explicit --rebind-state."""
+    if bound == root:
+        return True
+    if not isinstance(bound, str) or not isinstance(root, str) or "\0" in bound:
+        return False
+    if _spelling_key(bound) != _spelling_key(root):
+        return False
+    try:
+        return os.path.samefile(bound, root)
+    except (OSError, ValueError):
+        return False
+
+
+def _check_record_depth(record, label="record"):
+    """ValueError when objects and lists nest deeper than MAX_RECORD_DEPTH (the record is level 1).
+
+    Iterative, so the answer does not depend on the caller's stack, and a self-referencing
+    value ends at the bound instead of looping.
+    """
+    stack = [(record, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_RECORD_DEPTH:
+            raise ValueError("%s nested too deeply (at most %d levels)" % (label, MAX_RECORD_DEPTH))
+        children = value.values() if isinstance(value, dict) else value
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
 
 
 class MemoryStore:
@@ -1596,8 +1877,9 @@ class MemoryStore:
                 raise ValueError("read-only runtime is not initialized") from exc
             if not binding:
                 raise ValueError("read-only runtime is not bound to a vault")
-            if binding[0] != str(self.vault_root):
+            if not same_vault_spelling(binding[0], str(self.vault_root)):
                 raise ValueError("runtime belongs to another vault")
+            self.vault_binding = binding[0]
             return
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state_dir.chmod(0o700)
@@ -1621,11 +1903,14 @@ class MemoryStore:
             """)
             root = str(self.vault_root)
             binding = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-            if binding and binding[0] != root:
+            if binding and not same_vault_spelling(binding[0], root):
                 raise ValueError("runtime belongs to another vault")
             if not binding and db.execute("SELECT COUNT(*) FROM records").fetchone()[0]:
                 raise ValueError("unbound existing runtime requires explicit migration")
             db.execute("INSERT OR IGNORE INTO metadata VALUES ('vault_root',?)", (root,))
+            # The recorded spelling stays as it is: the bound logs and the installer's rebind
+            # carry that exact text, and a rewrite would flip it on every open from the other side.
+            self.vault_binding = binding[0] if binding else root
             # Stable across a supported vault move, distinct for a new index at the same path.
             # total_changes, not rowcount: Python 3.12 under a Turkish locale reports -1 for an ignored INSERT.
             before = db.total_changes
@@ -1702,6 +1987,7 @@ class MemoryStore:
     def _validate(self, record, *, _resolved_source=None):
         if not isinstance(record, dict):
             raise ValueError("record must be an object")
+        _check_record_depth(record)
         record = json.loads(_json(record))
         if not isinstance(record.get("id"), str) or not record["id"].strip():
             raise ValueError("record id required")
@@ -1762,9 +2048,10 @@ class MemoryStore:
         if not isinstance(record["facts"], dict):
             raise ValueError("facts must be an object")
         record.setdefault("revision", 1)
-        if type(record["revision"]) is not int or record["revision"] < 1:
-            raise ValueError("positive revision required")
+        if type(record["revision"]) is not int or not 1 <= record["revision"] <= MAX_REVISION:
+            raise ValueError("positive revision required (at most %d)" % MAX_REVISION)
         record, _, _ = normalize_privacy_metadata(record)
+        record, _ = normalize_trust_metadata(record)
         record.setdefault("visibility", "internal")
         if record["visibility"] not in VALID_VISIBILITIES:
             raise ValueError("invalid visibility (expected public, internal, or private)")
@@ -1881,6 +2168,8 @@ class MemoryStore:
         payload = _json(event)
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if receipt_forgotten(self.vault_root, hashlib.sha256(event_id.encode('utf-8')).hexdigest()):
+                raise ReceiptConflict('Receipt was explicitly forgotten')
             old = db.execute("SELECT payload FROM receipts WHERE id=?", (event_id,)).fetchone()
             if old:
                 previous = json.loads(old[0])
@@ -1891,10 +2180,11 @@ class MemoryStore:
             db.execute("INSERT OR IGNORE INTO receipts VALUES (?,?)", (event_id, payload))
         return dict(event, id=event_id, status="succeeded")
 
-    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
+    def retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, strict=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         # explicit=True is the `beyin.py context` command: see the unscoped explicit rules below.
         return self._retrieve(query, project, audience, statuses, limit, budget_chars, strict=strict, today=today,
-                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name)
+                              explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
+                              term_dictionary=term_dictionary)
 
     def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
         """Bounded eligible candidates before any final context packing.
@@ -2117,7 +2407,7 @@ class MemoryStore:
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
-                       factors=None):
+                       factors=None, task_field_matches_only=frozenset()):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2143,7 +2433,7 @@ class MemoryStore:
                 weight *= factors[record["id"]]
             if name_scores and record["id"] in name_scores:
                 weight += self.NAME_MATCH_WEIGHT * name_scores[record["id"]]
-            if is_due_task(record, today_iso):
+            if record["id"] not in task_field_matches_only and is_due_task(record, today_iso):
                 weight += self.DUE_BONUS
             elif allowed_statuses is None and _is_closed_task(record):
                 weight -= self.CLOSED_TASK_PENALTY
@@ -2327,7 +2617,7 @@ class MemoryStore:
         """Ids retired by any trusted record, not only by the ones this reader may see (#201)."""
         return resolve_supersedes(self._records() if records is None else records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2338,6 +2628,8 @@ class MemoryStore:
         if also is not None and (not explicit or strict or snapshot or candidate_only
                                  or not isinstance(also, str) or not also.strip()):
             raise ValueError("also requires a nonempty alternate for explicit local context")
+        if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
+            raise ValueError("term_dictionary requires explicit non-strict local context")
         records = self._records()
         eligible, stale_count = self._eligible(audience, project, records=records)
         superseded = self._superseded_ids(records)
@@ -2357,6 +2649,17 @@ class MemoryStore:
                         if not _path_key(str(record.get("source", ""))).startswith("receipts/")
                         and (not _path_key(str(record.get("source", ""))).startswith(prefixes)
                              or _matches_keep(_path_key(str(record.get("source", ""))), strict_keep_prefixes))]
+        screen_task_fields = False
+        redact_task_fields = None
+        if explicit and not strict and not snapshot:
+            try:
+                from beyin_v3_preferences import read as read_preferences
+                screen_task_fields = read_preferences(self.vault_root)["secret_filter"]
+                if screen_task_fields:
+                    from beyin_v3_secrets import redact as redact_task_fields
+            except (ImportError, OSError, ValueError):
+                # Standalone readers and invalid settings cannot safely expose these fields.
+                screen_task_fields = True
         scanned = []
         for record in eligible:
             if record["id"] in superseded:
@@ -2368,17 +2671,28 @@ class MemoryStore:
                 key = _path_key(source)
                 if source.startswith(self.STRICT_EXCLUDE) and not _matches_keep(key, strict_keep_prefixes):
                     continue
+            if screen_task_fields and _is_task(record):
+                # Hand-edited Markdown can carry unscreened metadata in an existing index.
+                record = dict(record)
+                for key in TASK_SEARCH_FIELDS:
+                    if redact_task_fields is None:
+                        record.pop(key, None)
+                    elif isinstance(record.get(key), str):
+                        record[key] = redact_task_fields(record[key], self.state_dir, preserve_status=True)[0]
             scanned.append(record)
         multi = also is not None and also != query
         if multi and today is None:
             today = date.today()
         dictation = _dictation_aliases(self.vault_root) if explicit and not strict else {}
+        # Opt-in per call (the `context` command only); hooks, Jev and plain retrieve never pass it.
+        # Not with --also: interleaving two rankings would put synonym-only notes between direct ones.
+        dictionary = _term_dictionary(eligible, superseded) if term_dictionary and not multi else []
         primary_query = query
         ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation)
+                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary)
         if multi:
             alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
-                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation)
+                                                             strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation, dictionary=dictionary)
             ranked, query, terms = _interleave_rankings((ranked, query, terms), (alternate, also, other_terms))
         if cache is not None and not self.read_only:
             cache.save()
@@ -2409,7 +2723,7 @@ class MemoryStore:
         return result
 
     def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None):
+                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=()):
         names = set()
         if explicit and (near_name or dictation):
             for record in scanned:
@@ -2442,6 +2756,7 @@ class MemoryStore:
         ranked = []
         vocabularies = {}
         term_counts = {}
+        task_counts_without_fields = {}
         name_scores = {}
         methods = {}
         if terms and count_cache is None:
@@ -2470,13 +2785,22 @@ class MemoryStore:
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
             counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
+            if terms and explicit and not strict and not snapshot and _is_task(record):
+                fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
+                                  if isinstance(record.get(key), str))
+                if fields.strip():
+                    # A new metadata-only hit can earn lexical weight but must not jump to the
+                    # top of an unrelated search just because the task is overdue.
+                    task_counts_without_fields[record["id"]] = counts.copy()
+                    counts.update(count_cache.counts(fields))
             for stopword in STOPWORDS & counts.keys():
                 del counts[stopword]
             term_counts[record["id"]] = counts
             if name_score:
                 name_scores[record["id"]] = name_score
         # Root use is counted over every scanned note, so the counts are final only after the scan.
-        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds)
+        _fold_query_roots(term_counts.values(), terms, STOPWORDS | project_tokens, compounds,
+                          related_counts=task_counts_without_fields.values())
         for record in scanned:
             vocabulary = set(term_counts[record["id"]])
             vocabularies[record["id"]] = vocabulary
@@ -2510,22 +2834,54 @@ class MemoryStore:
                 terms = terms | fixes
                 seen = {record["id"] for _, record in ranked}
                 ranked = [(len(terms & vocabularies[record["id"]]), record) for _, record in ranked]
-                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in eligible
-                           if record["id"] in vocabularies and record["id"] not in seen
+                ranked += [(len(terms & vocabularies[record["id"]]), record) for record in scanned
+                           if record["id"] not in seen
                            and terms & vocabularies[record["id"]]]
+        synonyms = {}
+        expanded = _dictionary_expansion(dictionary, query_terms, synonyms) - fixes if dictionary else set()
         if strict and not snapshot:
             ranked = self._strict_rank(ranked, terms, vocabularies, name_scores=name_scores,
                                        today=today, allowed_statuses=allowed_statuses)
         else:
             factors = None
+            min_shared = 1
             if explicit and project is None and not snapshot and not strict and query_terms:
                 min_shared, dominant_weight = self._unscoped_settings()
                 if min_shared > 1 or dominant_weight < 1:
                     ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
                                                            name_scores, min_shared, dominant_weight)
+            field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                          if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
-                                         today=today, allowed_statuses=allowed_statuses, factors=factors)
+                                         today=today, allowed_statuses=allowed_statuses, factors=factors,
+                                         task_field_matches_only=field_only)
+            if expanded:
+                # Synonym-only notes never outrank or reorder a direct match: they follow it.
+                direct = {record["id"] for _, record in ranked}
+                extra = [(len(expanded & vocabularies[record["id"]]), record) for record in scanned
+                         if record["id"] not in direct and record.get("source") != TERM_DICTIONARY_SOURCE
+                         and expanded & vocabularies[record["id"]]]
+                if min_shared > 1:
+                    # The opt-in admission holds here too: a synonym counts once, for the query
+                    # word it stands for, like a typo fix, never as a second shared word.
+                    stands_for = {term: typo_fixes.get(term, set()) | synonyms.get(term, set())
+                                  for term in query_terms}
+                    extra, _ = self._unscoped_rules(extra, query_terms, stands_for, vocabularies, eligible,
+                                                    name_scores, min_shared, 1.0)
+                # A synonym hit only in task fields earns no overdue boost, as for direct words (#1382).
+                extra_field_only = {rid for rid, baseline in task_counts_without_fields.items()
+                                    if not expanded.intersection(baseline)}
+                extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
+                                            allowed_statuses=allowed_statuses,
+                                            task_field_matches_only=extra_field_only)
+                # Strictly below the last direct score, so no later tie-break can move one ahead of it.
+                ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
+                ranked += [(min(weight, ceiling), record) for weight, record in extra]
+                # Excerpt terms per record: a direct match keeps the excerpt of the words it matched,
+                # only a synonym-only note centers its excerpt on the synonyms.
+                wide = terms | expanded
+                terms = {record["id"]: terms if record["id"] in direct else wide for _, record in ranked}
         if mapped:
             typo_fixes.update(mapped)
             for source, targets in mapped.items():

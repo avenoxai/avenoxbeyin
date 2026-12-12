@@ -352,7 +352,8 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         doctor = json.loads(proc.stdout)
         last_sync = doctor['hook-health.json']['sync']
         self.assertEqual(last_sync['privacy_frontmatter_count'], 2)
-        self.assertEqual([w['source'] for w in last_sync['warnings']], ['notes/broken.md'])
+        # The refused unknown visibility value stays listed and actionable, without its path.
+        self.assertEqual([(w.get('source'), w.get('kind')) for w in last_sync['warnings']], [(None, 'privacy_refused')])
         for leaked in ('Saglik Raporu', 'Banka Sifresi', 'CANARY'):
             self.assertNotIn(leaked, proc.stdout)
         # doctor --human counts the spelling warnings in its summary and names no note (3.19.0, #990).
@@ -687,7 +688,11 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         for title in self.TITLES:
             self.assertNotIn(title, proc.stdout + proc.stderr, label)
         self.assertEqual(source_sync.get('privacy_frontmatter_count'), 3, (label, source_sync))
-        self.assertEqual([w.get('source') for w in source_sync['warnings']], ['notes/broken.md'], label)
+        # The refused unknown visibility value stays counted and actionable, without its path:
+        # the user probably meant to hide that note, and its path is its title.
+        self.assertEqual([(w.get('source'), w.get('kind')) for w in source_sync['warnings']],
+                         [(None, 'privacy_refused')], label)
+        self.assertNotIn('notes/broken.md', json.dumps(source_sync), label)
         if 'warning_count' in source_sync:
             self.assertEqual(source_sync['warning_count'], 1, label)
 

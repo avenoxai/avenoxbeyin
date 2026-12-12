@@ -25,10 +25,12 @@ before any word match so a rule cannot silently stop applying on a real
 folder name.
 """
 from datetime import datetime
+from itertools import chain
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -106,6 +108,35 @@ HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is t
 FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
+# A folder or file name shown in a hook notice is not text the user wrote: a shared vault, a
+# synced device or an extracted archive can carry a line break in it (macOS and Linux allow one),
+# which would start a new, label-shaped line in the agent's context. json.dumps escapes the
+# quote, the backslash and the ASCII controls; this class adds what it leaves as is: the C1
+# controls (NEL among them), the Unicode line and paragraph separators, bidirectional controls,
+# lone surrogates and the invisible format characters that can hide text (soft hyphen, zero-width
+# space, word joiner, BOM, tag characters). str.splitlines() then finds no break inside a shown
+# name. ZWJ and ZWNJ stay as they are: emoji and some scripts need them.
+DISPLAY_NAME_LIMIT = 160
+_DISPLAY_ESCAPE = re.compile(r'[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
+                             r'\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e007f]')
+# The touch log is one row per line for str.splitlines(): a path loses every break it honours.
+_ROW_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
+
+
+def display_name(value, limit=DISPLAY_NAME_LIMIT):
+    """A vault folder or file name as one quoted, inert line for a hook notice.
+
+    Over `limit` characters the middle is elided, so the folder and the file name both stay."""
+    text = value if isinstance(value, str) else str(value)
+    if len(text) > limit:
+        keep = max(1, (limit - 3) // 2)
+        text = text[:keep] + '...' + text[-keep:]
+    return _DISPLAY_ESCAPE.sub(_escape_code_point, json.dumps(text, ensure_ascii=False))
+
+
+def _escape_code_point(match):
+    code = ord(match[0])
+    return '\\u%04x' % code if code <= 0xFFFF else '\\U%08x' % code
 
 
 
@@ -287,12 +318,12 @@ def companion_names(vault, state=None):
 
 def _words(text):
     """Whitespace word count without the frontmatter block."""
-    return len(FRONT.sub('', text, count=1).split())
+    return len(FRONT.sub('', text.lstrip('\ufeff'), count=1).split())
 
 
 def _front_header(text):
     lines = text.splitlines()
-    if not lines or lines[0].strip() != '---':
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return None, []
     end = next((index for index in range(1, len(lines)) if lines[index].strip() == '---'), None)
     if end is None:
@@ -308,7 +339,8 @@ def _front_values(text, keys):
     if header.startswith('{'):
         try:
             data = json.loads(header)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # One pathologically nested header must not take the whole report down.
             return {}
         return {key: fold(data[key]).strip() for key in keys if isinstance(data, dict) and isinstance(data.get(key), str)}
     found = {}
@@ -521,9 +553,9 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
         relative = _vault_relative(vault, path) or str(path)
         if Path(relative).name.casefold() in HANDOFF_NAMES:
             # A handoff file (project Threads.md) grows by closed topics, not by a second subject (#707).
-            lines.append('Buyuk devir dosyasi: "%s" %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
+            lines.append('Buyuk devir dosyasi: %s %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
                          'eski bolumleri ayni klasordeki Arsiv/ altina kelimesi kelimesine tasi, acik konular '
-                         'yerinde kalsin.\n' % (relative, words, words - cap))
+                         'yerinde kalsin.\n' % (display_name(relative), words, words - cap))
             continue
         # Tailor advice by file type
         advice = ('dosya tek soruyu cevapliyorsa birak; birden fazla soruyu cevapliyorsa '
@@ -537,8 +569,8 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
                       'Makbuz sadece ozet tutar, detay kaynakta kalir.')
         elif rel_lower.startswith('daily/') or rel_lower.startswith('gunluk/'):
             advice = ('gunluk kayit cok uzun; o gun icin ozet tut, detaylari konu notlarina [[wikilink]] ile bagla.')
-        lines.append('Buyuk not: "%s" %d kelime - %d kelime tavan uzerinde. Bolum SINYALI, emir degil: '
-                     '%s\n' % (relative, words, words - cap, advice))
+        lines.append('Buyuk not: %s %d kelime - %d kelime tavan uzerinde. Bolum SINYALI, emir degil: '
+                     '%s\n' % (display_name(relative), words, words - cap, advice))
     return ''.join(lines)
 
 
@@ -588,9 +620,9 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
                 empty = next(entries, None) is None
         except OSError:
             empty = False
-        questions.append('%s/ klasoru %d gundur %s. Kullaniciya sor: bu alanda yazmaya '
+        questions.append('%s klasoru %d gundur %s. Kullaniciya sor: bu alanda yazmaya '
                          'deger bir not var mi? Varsa o klasor altina kaynakli not yaz; yoksa sadece soruyu '
-                         'ilet, kendin bos icerik uretme.' % (name, int((now - newest) // 86400),
+                         'ilet, kendin bos icerik uretme.' % (display_name(name + '/'), int((now - newest) // 86400),
                                                               'bos' if empty else 'dokunulmadi'))
         if len(questions) >= limit:
             break
@@ -617,7 +649,7 @@ def touch_log(state, vault, payload):
         relative = _vault_relative(vault, path)
         if relative is None or '/' not in relative or _excluded(relative, companions):
             continue  # a root-level file has no folder to promote
-        rows.append('%d\t%s\n' % (int(time.time()), re.sub(r'[\t\r\n]', ' ', relative)))
+        rows.append('%d\t%s\n' % (int(time.time()), _ROW_BREAKS.sub(' ', relative)))
     if not rows:
         return
     log = state / 'touch-log.tsv'
@@ -677,6 +709,22 @@ def promotion(vault, state, days=30, limit=8):
             'cold': cold[:limit], 'truncated': len(cold) > limit}
 
 
+def _only_entry_bytecode(cache):
+    """Recognize a nonempty root cache containing only CPython bytecode for beyin.py."""
+    try:
+        info = cache.lstat()
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+            return False
+        with os.scandir(cache) as entries:
+            first = next(entries, None)
+            if first is None:
+                return False
+            return all(re.fullmatch(r'beyin\.cpython-[0-9]+(?:\.opt-[A-Za-z0-9]+)?\.pyc', entry.name)
+                       and entry.is_file(follow_symlinks=False) for entry in chain((first,), entries))
+    except OSError:
+        return False
+
+
 def boundary(vault):
     """Repository and vault-root boundary checks; information for the doctor.
 
@@ -721,6 +769,9 @@ def boundary(vault):
             continue
         for name in folders:
             if name in CODE_DIRS:
+                if (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
+                        and _only_entry_bytecode(vault / name)):
+                    continue
                 code.append(name if relative_dir == '.' else relative_dir + '/' + name)
         # Never descend into hidden folders or code trees: they are the finding, and a
         # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
@@ -783,7 +834,7 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 modified = path.stat().st_mtime
                 if modified > cutoff:
                     continue
-                text = path.read_text(encoding='utf-8', errors='replace')
+                text = path.read_text(encoding='utf-8-sig', errors='replace')
             except (OSError, ValueError):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
@@ -816,7 +867,7 @@ def _capture_time(path):
     if fold(path.stem) in ('inbox', 'index', 'gelenkutusu'):
         return None
     modified = path.stat().st_mtime
-    with path.open(encoding='utf-8', errors='replace') as handle:
+    with path.open(encoding='utf-8-sig', errors='replace') as handle:
         head = handle.read(4096)
     values = _front_values(head, ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))
     if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') == 'indeks':

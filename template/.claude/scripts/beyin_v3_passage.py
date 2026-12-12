@@ -52,6 +52,27 @@ MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet. At least one record
 # is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
+# The deadline is checked between records, so one record's work is bounded on its own: its
+# metadata and heading-path tokens are copied into every passage, and a note with a huge title,
+# facts or headings, tens of thousands of tiny paragraphs or megabytes of text must neither hold
+# a turn past the hook budget nor yield an entry too large for the cache (then every turn would
+# rebuild it). Ordinary prose, logs and FAQs stay below every limit and are indexed as before.
+META_CHARS = 16384  # title and facts text tokenised for a record's metadata
+META_TOKENS = 256  # metadata tokens per record; source and title come first
+META_TOKEN_CHARS = 2048  # total characters of those tokens; a longer token is left out
+HEAD_TITLE_CHARS = 160  # characters kept of each heading title in a block's heading path
+PASSAGE_TEXT_CHARS = 1_000_000  # leading text of a record that is split into passages
+MAX_PASSAGES = 1024  # passages per record; above it adjacent short blocks are merged
+# Bytes that the heading path, the heading and metadata tokens and the list itself add to every
+# passage of one record in the cache, summed over its passages: at most COPY_BYTES plus COPY_FACTOR
+# times the UTF-8 size of the indexed text. Above it adjacent short blocks are merged too. The
+# allowance grows with the note rather than being a flat amount per note, so many small notes
+# cannot fill the cache with copies of their titles and headings. Copies are measured as stored
+# (JSON-escaped, UTF-8), the unit of CACHE_MAX_BYTES: a control character in a heading is six
+# bytes there and an emoji four.
+COPY_BYTES = 2048
+COPY_FACTOR = 8
+PASSAGE_OVERHEAD = 32  # list brackets, quotes and offsets of one passage in the cache
 
 
 # A prompt that is only an acknowledgement or a continuation ("evet", "tamam, devam", "Yes, done") names no topic, yet
@@ -128,15 +149,23 @@ def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
     query = _clean_query_urls(query)
     terms, compounds = _query_compounds(query, _strict_terms(_particle_stripped_tokens(query) - ignored))
-    taken = set(compounds.values())
+    owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "-" not in identifier:
             continue
         terms.add(identifier)
         joined = identifier.replace("-", "")
-        if joined not in taken and joined not in terms:
+        if joined in terms:
+            continue
+        # _query_compounds already attaches joined (e.g. adr0007) to a component part (adr, 100);
+        # rebind it to the identifier so search() matches it even when the part also appears alone.
+        previous = owner.get(joined)
+        if previous is not None and not _IDENTIFIER.fullmatch(previous):
+            del compounds[previous]
+            owner.pop(joined, None)
+        if joined not in owner:
             compounds[identifier] = joined
-            taken.add(joined)
+            owner[joined] = identifier
     return terms, compounds
 
 
@@ -156,10 +185,21 @@ def _long_prompt_terms(index, terms, compounds):
     """(terms, compounds) of a long prompt reduced to its rarest terms that still occur in the vault."""
     total = max(1, index.sources)
     max_sources = max(1, int(LONG_SHARE * total))
-    usable = [term for term in terms if 0 < index.source_df.get(term, 0) <= max_sources]
-    usable.sort(key=lambda term: (index.source_df.get(term, 0), -len(term), term))
+    frequency = {}
+    for term in terms:
+        count = index.source_df.get(term, 0)
+        # The joined spelling may be indexed even when the hyphenated spelling is absent.
+        if not count and term in compounds and _IDENTIFIER.fullmatch(term):
+            count = index.source_df.get(compounds[term], 0)
+        if 0 < count <= max_sources:
+            frequency[term] = count
+    usable = sorted(frequency, key=lambda term: (frequency[term], -len(term), term))
     kept = set(usable[:LONG_KEEP])
-    return kept, {term: joined for term, joined in compounds.items() if term in kept}
+    # A rare exact spelling can have a joined spelling that is too common for a long paste.
+    return kept, {
+        term: joined for term, joined in compounds.items()
+        if term in kept and (not _IDENTIFIER.fullmatch(term) or index.source_df.get(joined, 0) <= max_sources)
+    }
 
 
 class IndexPending(RuntimeError):
@@ -327,7 +367,7 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
             level = heading[0]
             while heads and heads[-1][0] >= level:
                 heads.pop()
-            heads.append(heading)
+            heads.append((level, heading[1][:HEAD_TITLE_CHARS].rstrip()))
             continue
         if not bare.strip():
             close()
@@ -351,8 +391,37 @@ def _meta(record):
     aliases = aliases if isinstance(aliases, list) else []
     alias_text = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str))
     facts = record.get("facts") or {}
-    return _passage_tokens(record["source"] + " " + str(record.get("title", "")) + " " + alias_text +
-                           (" " + _json(facts) if facts else ""))
+    name = record["source"] + " " + str(record.get("title", ""))[:META_CHARS]
+    facts_text = _json(facts)[:META_CHARS] if facts else ""
+    tokens = _passage_tokens(name + " " + alias_text + (" " + facts_text if facts else ""))
+    if len(tokens) <= META_TOKENS and sum(map(len, tokens)) + len(tokens) <= META_TOKEN_CHARS:
+        return tokens
+    # Over a cap: the source and title part first, then aliases, then facts. Within a part the
+    # order is alphabetical, not the order of the words in the text.
+    kept, size = set(), 0
+    for part in (name, alias_text, facts_text):
+        for token in sorted(_passage_tokens(part) & tokens):
+            if len(kept) >= META_TOKENS:
+                return kept
+            if token not in kept and size + len(token) + 1 <= META_TOKEN_CHARS:
+                kept.add(token)
+                size += len(token) + 1
+    return kept
+
+
+def _merge(spans, limit):
+    """Adjacent spans joined, in note order, while a joined span stays within `limit` characters.
+
+    Merging is by length, not by count: short blocks are grouped and a long paragraph stays its
+    own passage, so the paragraph that matches is still the one delivered.
+    """
+    merged = []
+    for head, start, end in spans:
+        if merged and max(end, merged[-1][2]) - merged[-1][1] <= limit:
+            merged[-1] = (merged[-1][0], merged[-1][1], max(end, merged[-1][2]))
+        else:
+            merged.append((head, start, end))
+    return merged
 
 
 def _key(record):
@@ -363,6 +432,11 @@ def _key(record):
     return digest.hexdigest()
 
 
+def _stored(value):
+    """Bytes of a string as the cache stores it: JSON-escaped, then UTF-8."""
+    return len(json.dumps(value, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+
+
 def _passages(record):
     """[head, start, end, tokens, head-only tokens] per passage.
 
@@ -370,11 +444,32 @@ def _passages(record):
     so search can tell a body match from a match every passage of the note shares.
     """
     meta = _meta(record)
-    text = record["text"]
+    text = record["text"][:PASSAGE_TEXT_CHARS]
+    spans = split_blocks(text)
+    # Too many passages: merge short neighbours with a limit that starts at one block's size and
+    # doubles. Merging is by length, so a long paragraph stays its own passage.
+    limit = BLOCK_TARGET + BLOCK_OVERLAP
+    while len(spans) > MAX_PASSAGES:
+        spans, limit = _merge(spans, limit), 2 * limit
+    # Every passage carries its heading path and the tokens of that heading and of the metadata,
+    # once in its tokens and at most once more in its head-only tokens. Each distinct heading is
+    # tokenised once (at most MAX_PASSAGES of them, each path at most two capped titles) and its
+    # copy is measured, not estimated. When the copies exceed the allowance for the note's size,
+    # short neighbours are merged, starting small, so a note is merged only as far as it must be.
+    heads = {}
+    for head, _start, _end in spans:
+        if head not in heads:
+            heads[head] = _passage_tokens(head) | meta
+    copy = {head: PASSAGE_OVERHEAD + _stored(head) + 2 * _stored(" ".join(tokens))
+            for head, tokens in heads.items()}
+    budget = COPY_BYTES + COPY_FACTOR * len(text.encode("utf-8", "surrogatepass"))
+    limit = 64
+    while len(spans) > 1 and sum(copy[head] for head, _s, _e in spans) > budget:
+        spans, limit = _merge(spans, limit), 2 * limit
     out = []
-    for head, start, end in split_blocks(text):
+    for head, start, end in spans:
         body = _passage_tokens(text[start:end])
-        heading = _passage_tokens(head) | meta
+        heading = heads[head]
         out.append([head, start, end, " ".join(sorted(heading | body)),
                     " ".join(sorted(heading - body))])
     meta = " ".join(sorted(meta))
@@ -414,17 +509,18 @@ def _read_cache(path):
 def _write_cache(path, blob):
     temporary = None
     try:
-        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":"))
+        # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
+        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > CACHE_MAX_BYTES or path.is_symlink():
             return
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=".passages-",
+        with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
                                          suffix=".tmp", delete=False) as handle:
             temporary = handle.name
             os.chmod(temporary, 0o600)
             handle.write(data)
         os.replace(temporary, path)
         temporary = None
-    except OSError:
+    except (OSError, ValueError):
         pass  # a cache that cannot be written (or is locked on Windows) is a slow path
     finally:
         if temporary:
@@ -511,15 +607,17 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     terms = _strict_terms(terms)
     if not terms:
         return []
+    needs_long_minimum = min_shared >= LONG_MIN_SHARED
     # For a one-word query two shared terms are impossible; keep the calibrated weight floor.
     min_shared = min(min_shared, len(terms))
     passages_total = max(1, len(index.passages))
     sources_total = max(1, index.sources)
     wanted = min(len(terms), COVERAGE_CAP)
     probes = [(term, " " + term + " ") for term in sorted(terms)]
-    # One exact identifier (and its catenated spelling) is enough on its own: it names a thing.
-    named = {term for term in terms if _IDENTIFIER.fullmatch(term)}
-    named |= {(compounds or {})[term] for term in named if term in (compounds or {})}
+    exact = {term for term in terms if _IDENTIFIER.fullmatch(term)}
+    named = exact | {term.replace("-", "") for term in exact}
+    # In a long paste a joined spelling counts toward the minimum like any other rare term.
+    minimum_exempt = exact if needs_long_minimum else named
     # A term may also match a shorter root; shared then holds the root, so its own idf weighs it.
     root_of = _query_roots(terms, lambda token: index.source_df.get(token, 0), ignored)
     roots = [(" " + term + " ", root, " " + root + " ") for term, root in sorted(root_of.items())]
@@ -534,7 +632,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if joined:
             shared += [stem for term_probe, root_probe, stem, probe in joined
                        if term_probe not in tokens and root_probe not in tokens and probe in tokens]
-        if len(shared) < min_shared and not named.intersection(shared):
+        if len(shared) < min_shared and not minimum_exempt.intersection(shared):
             continue
         size = tokens.count(" ") - 1
         coverage = min(1.0, len(shared) / wanted)

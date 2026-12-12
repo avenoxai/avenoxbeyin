@@ -137,6 +137,53 @@ class WriteLogTest(unittest.TestCase):
         self.run_cli('note-create', {'source': 'notes/m.md', 'text': 'pi body'}, extra_env={'PI_SESSION_ID': 'only-pi'})
         self.assertEqual([(r[0], r[1]) for r in self.rows()], [(session_key('only-pi'), 'pi')])
 
+    def test_antigravity_cli_writes_are_logged_and_verify_receipt(self):
+        ag_env = {'ANTIGRAVITY_CONVERSATION_ID': 'only-antigravity'}
+        self.run_cli('note-create', {'source': 'notes/ag.md', 'text': 'first ag body'}, extra_env=ag_env)
+        first_sha = self.digest('notes/ag.md')
+        self.run_cli('note-edit', {'source': 'notes/ag.md', 'expected_sha256': first_sha,
+                                   'edits': [{'old': 'first ag body', 'new': 'second ag body'}]}, extra_env=ag_env)
+        self.assertEqual(self.rows(), [
+            (session_key('only-antigravity'), 'antigravity', 'cli', session_key('notes/ag.md'), None, first_sha),
+            (session_key('only-antigravity'), 'antigravity', 'cli', session_key('notes/ag.md'), first_sha,
+             self.digest('notes/ag.md')),
+        ])
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID',
+                     'BEYIN_V3_NO_RECEIPT_REMINDER'):
+            env.pop(name, None)
+        env.update(ag_env)
+        listed = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), 'session-writes', '--harness', 'antigravity'],
+                                text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
+                                cwd=str(self.vault))
+        self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+        writes = json.loads(listed.stdout)['writes']
+        self.assertEqual([(w['source'], w['harness'], w['kind']) for w in writes],
+                         [('notes/ag.md', 'antigravity', 'cli'), ('notes/ag.md', 'antigravity', 'cli')])
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), 'receipt', '--harness', 'antigravity', '--file', '-'],
+                              input=json.dumps({'event_id': 'ag-cli-ev', 'summary': 'synthetic ag cli write',
+                                                'refs': ['notes/ag.md']}),
+                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env,
+                              cwd=str(self.vault))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        receipt = json.loads(done.stdout)
+        self.assertEqual((receipt['status'], receipt['evidence']['status']), ('succeeded', 'verified'))
+
+    def test_scoped_session_infers_antigravity_when_harness_omitted(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as write_log
+        project = Path(self.temp.name) / 'ext-proj'
+        project.mkdir()
+        captured = []
+        with patch.dict(os.environ, {'ANTIGRAVITY_CONVERSATION_ID': 'ag-raw', 'CLAUDE_CODE_SESSION_ID': '',
+                                     'PI_SESSION_ID': ''}), \
+                patch('beyin_v3_kapi.read_links', side_effect=lambda s, v, h: (captured.append(h), [])[1]):
+            scoped = write_log.scoped_session('ag-raw', self.vault, cwd=project, state=self.state)
+        self.assertEqual(captured, ['antigravity'])
+        self.assertEqual(scoped, json.dumps([str(project.resolve()), 'ag-raw']))
+
     def test_a_keyed_replay_into_a_fresh_state_claims_nothing(self):
         create = {'source': 'notes/k1.md', 'text': 'keyed body', 'idempotency_key': 'create-key'}
         self.run_cli('note-create', create, session='session-first')
@@ -223,7 +270,8 @@ class WriteLogTest(unittest.TestCase):
         request = Path(self.temp.name) / 'request.json'
         request.write_text(json.dumps({'source': source, 'expected_sha256': None, 'content': 'replacement'}),
                            encoding='utf-8')
-        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': ''}), \
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': '',
+                                     'ANTIGRAVITY_CONVERSATION_ID': ''}), \
                 patch.object(beyin_v3_notes, '_fsync_parent', side_effect=OSError('after replace')):
             result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
                                      'note-edit', '--file', str(request)], return_result=True)
@@ -661,6 +709,188 @@ class SessionUndoPlanTest(unittest.TestCase):
                          ['a later row belongs to another writer', 'the note changed after the session wrote it',
                           'the session created this note'])
         self.assertEqual((database.read_bytes(), (self.vault / 'notes/a.md').read_bytes()), before)
+
+    def test_stale_plan_and_second_write_failure_preserve_current_notes(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        for name in ('a', 'b'):
+            src = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': src, 'text': 'original'}, session='seed')
+            self.edit_as(src, 'original', 'changed', 'undo')
+        engine = SyncEngine(self.vault, self.state)
+        key = session_key('undo')
+        token = self.plan('--session', 'undo')['plan_id']
+        originals = {src: src.read_bytes() for src in (self.vault / 'notes').glob('*.md')}
+        rewrite = log._rewrite
+        count = 0
+        def fail_second(*args):
+            nonlocal count
+            count += 1
+            if count == 2:
+                raise OSError('simulated disk error')
+            return rewrite(*args)
+        with patch.object(log, '_rewrite', side_effect=fail_second), self.assertRaisesRegex(OSError, 'simulated'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        self.assertTrue(all(src.read_bytes() == data for src, data in originals.items()))
+        src = self.vault / 'notes/a.md'
+        src.write_bytes(src.read_bytes() + b'hand edit')
+        with self.assertRaisesRegex(ValueError, 'expired'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        self.assertTrue(src.read_bytes().endswith(b'hand edit'))
+
+    def test_interrupted_restore_recovers_on_retry_from_durable_backup(self):
+        for name in ('a', 'b'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'modified', 'crash-session')
+        before = {path: path.read_bytes() for path in (self.vault / 'notes').glob('*.md')}
+        token = self.plan('--session', 'crash-session')['plan_id']
+        script = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from beyin_v3_sync import SyncEngine
+import beyin_v3_writelog as log
+engine = SyncEngine(sys.argv[2], sys.argv[3])
+original = log._rewrite
+def crash(*args):
+    original(*args)
+    os._exit(71)
+log._rewrite = crash
+log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal', None, sys.argv[4])
+"""
+        result = subprocess.run([sys.executable, '-c', script, str(ROOT / 'template/.claude/scripts'),
+                                 self.vault, self.state, token], cwd=self.vault, timeout=30)
+        self.assertEqual(result.returncode, 71)
+        self.assertEqual(sum(path.read_bytes() != data for path, data in before.items()), 1)
+        result = self.plan('--session', 'crash-session', '--apply', token)
+        self.assertEqual(result['status'], 'rolled_back')
+        self.assertTrue(all(path.read_bytes() == data for path, data in before.items()))
+
+    def test_a_stuck_rollback_never_reverts_a_note_a_newer_plan_restored(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        for name in ('a', 'b', 'c'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'changed', 'stuck')
+        session = {path: path.read_bytes() for path in (self.vault / 'notes').glob('*.md')}
+        engine = SyncEngine(self.vault, self.state)
+        key = session_key('stuck')
+        token = self.plan('--session', 'stuck')['plan_id']
+        rewrite = log._rewrite
+        def interrupt(*args):
+            rewrite(*args)
+            raise KeyboardInterrupt  # like a killed process: no in-process rollback
+        with patch.object(log, '_rewrite', side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        untouched = sorted(path for path, raw in session.items() if path.read_bytes() == raw)
+        self.assertEqual(len(untouched), 2)
+        with untouched[0].open('ab') as out:
+            out.write(b'hand edit\n')
+        hand = untouched[0].read_bytes()
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        newer = self.plan('--session', 'stuck')['plan_id']
+        self.assertEqual(self.plan('--session', 'stuck', '--apply', newer)['status'], 'committed')
+        restored = {path: path.read_bytes() for path in session if path != untouched[0]}
+        self.assertTrue(all(raw != session[path] for path, raw in restored.items()))
+        with self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        self.assertEqual(untouched[0].read_bytes(), hand)
+        self.assertTrue(all(path.read_bytes() == raw for path, raw in restored.items()))
+
+    def test_an_interrupted_plan_blocks_a_newer_plan_over_the_same_notes(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        for name in ('a', 'b', 'c'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'changed', 'cut')
+        session = {path: path.read_bytes() for path in (self.vault / 'notes').glob('*.md')}
+        engine = SyncEngine(self.vault, self.state)
+        key = session_key('cut')
+        token = self.plan('--session', 'cut')['plan_id']
+        rewrite = log._rewrite
+        def interrupt(*args):
+            rewrite(*args)
+            raise KeyboardInterrupt  # no remaining list: the retry compensates every selected note
+        with patch.object(log, '_rewrite', side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            log.apply_restore(engine, key, 'claude', 'internal', None, token)
+        mid = {path: path.read_bytes() for path in session}
+        newer = self.plan('--session', 'cut')
+        self.assertEqual(newer['pending_transactions'], [token])
+        with self.assertRaisesRegex(ValueError, 'interrupted plan'):
+            log.apply_restore(engine, key, 'claude', 'internal', None, newer['plan_id'])
+        self.assertEqual({path: path.read_bytes() for path in session}, mid)
+        self.assertEqual(self.plan('--session', 'cut', '--apply', token)['status'], 'rolled_back')
+        self.assertEqual({path: path.read_bytes() for path in session}, session)
+        fresh = self.plan('--session', 'cut')
+        self.assertNotIn('pending_transactions', fresh)
+        self.assertEqual(self.plan('--session', 'cut', '--apply', fresh['plan_id'])['status'], 'committed')
+        self.assertTrue(all(path.read_bytes() != raw for path, raw in session.items()))
+
+    def test_an_unreadable_restore_journal_blocks_apply(self):
+        import beyin_v3_writelog as log
+        self.run_cli('note-create', {'source': 'notes/a.md', 'text': 'original'}, session='seed')
+        self.edit_as('notes/a.md', 'original', 'changed', 'junk')
+        changed = (self.vault / 'notes/a.md').read_bytes()
+        folder = self.vault / '.beyin-note-write/session-undo' / ('0' * 64)
+        folder.mkdir(parents=True)
+        (folder / 'transaction.json').write_bytes(b'{not json')
+        plan = self.plan('--session', 'junk')
+        self.assertEqual(plan['pending_transactions'], ['0' * 64])
+        engine = SyncEngine(self.vault, self.state)
+        with self.assertRaisesRegex(ValueError, 'interrupted plan'):
+            log.apply_restore(engine, session_key('junk'), 'claude', 'internal', None, plan['plan_id'])
+        self.assertEqual((self.vault / 'notes/a.md').read_bytes(), changed)
+
+    def test_a_note_conflict_during_rollback_keeps_the_note_pending(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as log
+        from beyin_v3_notes import NotePartialWrite
+        for name in ('a', 'b'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            self.edit_as(source, 'original', 'changed', 'conflict')
+        engine = SyncEngine(self.vault, self.state)
+        token = self.plan('--session', 'conflict')['plan_id']
+        rewrite = log._rewrite
+        calls = []
+        def fail(*args):
+            calls.append(args[1])
+            if len(calls) == 2:
+                raise OSError('simulated disk error')
+            if len(calls) == 3:
+                raise NotePartialWrite({}, OSError('verify'))
+            return rewrite(*args)
+        with patch.object(log, '_rewrite', side_effect=fail), self.assertRaisesRegex(ValueError, 'rollback preserved'):
+            log.apply_restore(engine, session_key('conflict'), 'claude', 'internal', None, token)
+        journal = json.loads((self.vault / '.beyin-note-write/session-undo' / token / 'transaction.json').read_bytes())
+        self.assertEqual((journal['status'], journal['remaining']), ('pending', [calls[0]]))
+
+    def test_reviewed_plan_restores_two_notes_and_archives_created_note(self):
+        before = {}
+        for name in ('a', 'b'):
+            source = f'notes/{name}.md'
+            self.run_cli('note-create', {'source': source, 'text': 'original'}, session='seed')
+            before[source] = (self.vault / source).read_bytes()
+            self.edit_as(source, 'original', 'modified', 'apply-session')
+        self.run_cli('note-create', {'source': 'notes/new.md', 'text': 'session creation'}, session='apply-session')
+        created_bytes = (self.vault / 'notes/new.md').read_bytes()
+        plan = self.plan('--session', 'apply-session', '--plan')
+        result = self.plan('--session', 'apply-session', '--apply', plan['plan_id'])
+        self.assertTrue(result['applied'])
+        self.assertFalse((self.vault / 'notes/new.md').exists())
+        self.assertEqual((self.vault / result['archived'][0]['archive']).read_bytes(), created_bytes)
+        engine = SyncEngine(self.vault, self.state)
+        with engine.store._connect() as db:
+            for source, raw in before.items():
+                self.assertEqual((self.vault / source).read_bytes(), raw)
+                rid, = db.execute('SELECT id FROM markdown_sources WHERE source=?', (source,)).fetchone()
+                versions = engine.store.history(rid, 'internal')
+                self.assertGreaterEqual(len(versions), 3)
+                self.assertEqual(versions[-1]['record']['source_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(self.plan('--session', 'apply-session', '--apply', plan['plan_id'])['status'], 'already_applied')
 
     def test_a_reused_path_does_not_reveal_a_former_private_session(self):
         source = 'notes/reused.md'
