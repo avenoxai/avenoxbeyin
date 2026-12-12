@@ -602,11 +602,14 @@ class Scripted:
 
         class Widget:
             def __init__(self, master=None, **options):
-                self.options, self.handlers = dict(options), {}
+                self.master, self.options, self.handlers, self.pack_options = master, dict(options), {}, {}
                 owner.made.append(self)
 
             def configure(self, **options):
                 self.options.update(options)
+
+            def pack(self, **options):
+                self.pack_options = dict(options)
 
             def bind(self, sequence, handler, add=None):
                 self.handlers[sequence] = handler
@@ -615,6 +618,9 @@ class Scripted:
                 if name.startswith('__'):
                     raise AttributeError(name)
                 return lambda *args, **options: None
+
+        class Frame(Widget):
+            pass
 
         class Entry(Widget):
             text = ''
@@ -644,11 +650,24 @@ class Scripted:
                 self.chosen = ()
 
         class Tk(Widget):
+            def __init__(self, master=None, **options):
+                super().__init__(master, **options)
+                self.protocols, self.pos = {}, (100, 80)
+
             def winfo_screenwidth(self):
                 return 1440
 
             def winfo_screenheight(self):
                 return 900
+
+            def winfo_x(self):
+                return self.pos[0]
+
+            def winfo_y(self):
+                return self.pos[1]
+
+            def protocol(self, name, handler):
+                self.protocols[name] = handler
 
             def after(self, _delay, handler, *args):
                 owner.timers.append((handler, args))
@@ -660,9 +679,9 @@ class Scripted:
                 owner.root = self
                 owner.script(owner)
 
-        module.TclError, module.Tk, module.Frame, module.Label = TclError, Tk, Widget, type('Label', (Widget,), {})
+        module.TclError, module.Tk, module.Frame, module.Label = TclError, Tk, Frame, type('Label', (Widget,), {})
         module.Entry, module.Listbox = Entry, Listbox
-        self.module, self.Entry, self.Listbox, self.Label = module, Entry, Listbox, module.Label
+        self.module, self.Frame, self.Entry, self.Listbox, self.Label = module, Frame, Entry, Listbox, module.Label
 
     def widget(self, kind):
         return next(w for w in self.made if isinstance(w, kind))
@@ -833,6 +852,130 @@ class WindowCallbackTest(unittest.TestCase):
         self.refresh = slow_refresh
         self.run_window(lambda w: w.root.destroy())  # closed at once
         self.assertTrue(finished.is_set())
+
+
+class WindowChromeTest(unittest.TestCase):
+    """Windows custom title row, drag, close, Escape and managed chrome; non-Windows keeps the single label."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hatirla-chrome-')
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = self.state = Path(self.tmp.name)
+
+    def run_window(self, script, *, windows):
+        scripted = Scripted(script)
+        system = types.SimpleNamespace(**{**vars(os), 'name': 'nt' if windows else 'posix'})
+        with patch.dict(sys.modules, {'tkinter': scripted.module}), \
+                patch.object(hatirla, 'os', system), \
+                patch.object(hatirla, 'refresh', return_value={'status': 'guncel'}), \
+                patch.object(yakala, '_style_mac'), \
+                patch.object(yakala, '_win_dpi'), \
+                patch.object(yakala, '_win_managed_chrome') as managed_chrome, \
+                patch.object(yakala, '_win_dwm') as dwm, \
+                patch.object(yakala, '_win_place') as place:
+            self.assertEqual(hatirla.window(self.vault, self.state, yakala)['status'], 'kapandi')
+        return scripted, managed_chrome, dwm, place
+
+    def test_windows_draws_custom_title_row_and_close_button(self):
+        def script(w):
+            outer = next(x for x in w.made if isinstance(x, w.Frame))
+            title = w.label('✻  Hatırla')
+            close = w.label('×')
+            header = title.master
+            self.assertIsInstance(header, w.Frame)
+            self.assertIs(header.master, outer)
+            self.assertEqual(header.options.get('cursor'), 'fleur')
+            self.assertEqual(title.options.get('cursor'), 'fleur')
+            self.assertEqual(title.pack_options.get('side'), 'left')
+            self.assertIs(close.master, header)
+            self.assertEqual(close.options.get('cursor'), 'hand2')
+            self.assertEqual(close.pack_options.get('side'), 'right')
+            self.assertEqual(w.root.protocols.get('WM_DELETE_WINDOW'), w.root.destroy)
+            close.handlers['<Enter>'](None)
+            self.assertEqual(close.options.get('fg'), yakala.PALETTE['text'])
+            close.handlers['<Leave>'](None)
+            self.assertEqual(close.options.get('fg'), yakala.PALETTE['muted'])
+            self.assertTrue(w.alive)
+            close.handlers['<Button-1>'](None)
+            self.assertFalse(w.alive)
+
+        self.run_window(script, windows=True)
+
+    def test_windows_header_and_title_drag_calls_win_place(self):
+        def script(w):
+            title = w.label('✻  Hatırla')
+            header = title.master
+            for part in (header, title):
+                part.handlers['<B1-Motion>'](types.SimpleNamespace(x_root=500, y_root=500))
+                part.handlers['<ButtonPress-1>'](types.SimpleNamespace(x_root=140, y_root=105))
+                part.handlers['<B1-Motion>'](types.SimpleNamespace(x_root=260, y_root=185))
+                part.handlers['<ButtonRelease-1>'](None)
+                part.handlers['<B1-Motion>'](types.SimpleNamespace(x_root=900, y_root=900))
+            w.root.destroy()
+
+        w, _managed_chrome, _dwm, place = self.run_window(script, windows=True)
+        self.assertEqual(place.call_args_list, [((w.root, 220, 160), {}), ((w.root, 220, 160), {})])
+
+    def test_windows_calls_managed_chrome_instead_of_direct_dwm(self):
+        w, managed_chrome, dwm, _place = self.run_window(lambda w: w.root.destroy(), windows=True)
+        managed_chrome.assert_called_once_with(w.root)
+        dwm.assert_not_called()
+
+    def test_non_windows_keeps_single_title_label_without_managed_chrome(self):
+        def script(w):
+            outer = next(x for x in w.made if isinstance(x, w.Frame))
+            title = w.label('✻  Hatırla')
+            self.assertIs(title.master, outer)
+            self.assertEqual(title.pack_options.get('fill'), 'x')
+            self.assertNotIn('cursor', title.options)
+            self.assertEqual(title.handlers, {})
+            self.assertFalse(any(isinstance(x, w.Label) and x.options.get('text') == '×' for x in w.made))
+            w.root.destroy()
+
+        _w, managed_chrome, dwm, place = self.run_window(script, windows=False)
+        managed_chrome.assert_not_called()
+        dwm.assert_not_called()
+        place.assert_not_called()
+
+    def test_escape_closes_the_window_on_both_platforms(self):
+        for windows in (True, False):
+            with self.subTest(windows=windows):
+                def script(w):
+                    self.assertTrue(w.alive)
+                    w.key('<Escape>')
+                    self.assertFalse(w.alive)
+                self.run_window(script, windows=windows)
+
+    def test_managed_chrome_retains_ws_sysmenu_for_alt_f4(self):
+        styles = {-16: 0x00CF0000, -20: 0x08000100}  # CAPTION | SYSMENU | THICKFRAME | MIN/MAX, WS_EX_NOACTIVATE
+        swp_calls = []
+
+        def get_long(_hwnd, index):
+            return styles[index]
+
+        def put_long(_hwnd, index, value):
+            styles[index] = value
+            return value
+
+        def set_window_pos(*args):
+            swp_calls.append(args)
+            return 1
+
+        user32 = types.SimpleNamespace(
+            GetWindowLongPtrW=get_long, SetWindowLongPtrW=put_long,
+            GetWindowLongW=get_long, SetWindowLongW=put_long,
+            SetWindowPos=set_window_pos,
+        )
+        with patch('ctypes.WinDLL', return_value=user32, create=True), \
+                patch.object(yakala, '_win_hwnd', return_value=42), \
+                patch.object(yakala, '_win_dwm') as dwm:
+            self.assertEqual(yakala._win_managed_chrome(object()), 42)
+        self.assertTrue(styles[-16] & 0x00080000)  # WS_SYSMENU kept for Alt+F4
+        self.assertFalse(styles[-16] & (0x00C00000 | 0x00040000))  # WS_CAPTION | WS_THICKFRAME removed
+        self.assertFalse(styles[-20] & 0x08000000)  # WS_EX_NOACTIVATE removed
+        self.assertEqual(len(swp_calls), 1)
+        self.assertTrue(swp_calls[0][-1] & 0x20)  # SWP_FRAMECHANGED
+        dwm.assert_called_once_with(42)
 
 
 class LaunchTest(unittest.TestCase):

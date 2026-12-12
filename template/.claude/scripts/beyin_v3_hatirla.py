@@ -670,8 +670,37 @@ def window(vault, state, ui, graphical=False):
     pad = 24
     frame = tk.Frame(root, bg=P['bg'], highlightthickness=1, highlightbackground=P['line'])
     frame.pack(fill='both', expand=True)
-    tk.Label(frame, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w').pack(
-        fill='x', padx=pad, pady=(18, 10))
+    if windows:
+        # Match Yakala on Windows: custom title row with drag and close; native frame is stripped below.
+        header = tk.Frame(frame, bg=P['bg'], cursor='fleur')
+        header.pack(fill='x', padx=pad, pady=(18, 10))
+        title = tk.Label(header, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w',
+                         cursor='fleur')
+        title.pack(side='left')
+        close = tk.Label(header, text='×', bg=P['bg'], fg=P['muted'], font=ui._font(20), cursor='hand2')
+        close.pack(side='right')
+        close.bind('<Button-1>', lambda _e: root.destroy())
+        close.bind('<Enter>', lambda _e: close.configure(fg=P['text']))
+        close.bind('<Leave>', lambda _e: close.configure(fg=P['muted']))
+        drag = {}
+
+        def drag_start(event):
+            drag.update(x=event.x_root - root.winfo_x(), y=event.y_root - root.winfo_y())
+
+        def drag_move(event):
+            if drag:
+                ui._win_place(root, event.x_root - drag['x'], event.y_root - drag['y'])
+
+        def drag_end(_event=None):
+            drag.clear()
+
+        for part in (header, title):
+            part.bind('<ButtonPress-1>', drag_start)
+            part.bind('<B1-Motion>', drag_move)
+            part.bind('<ButtonRelease-1>', drag_end)
+    else:
+        tk.Label(frame, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w').pack(
+            fill='x', padx=pad, pady=(18, 10))
     entry = tk.Entry(frame, font=ui._font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'],
                      relief='flat', bd=8, highlightthickness=1, highlightbackground=P['card_line'],
                      highlightcolor=P['accent'], selectbackground=P['selected'], selectforeground=P['text'],
@@ -960,7 +989,7 @@ def window(vault, state, ui, graphical=False):
     root.deiconify()
     if windows:
         try:
-            ui._win_dwm(ui._win_hwnd(root))  # rounded corners and, in the dark theme, a dark caption
+            ui._win_managed_chrome(root)  # managed borderless frame (keeps WS_SYSMENU/Alt+F4) and DWM rounded corners
         except Exception:
             pass
     if sys.platform == 'darwin':
