@@ -438,11 +438,15 @@ Runtime klasöründeki (konumu için bkz. QUICKSTART) isteğe bağlı `retrieval
 
 Bu ayar makineye özeldir ve `.beyin-preferences.json` şemasına girmez: eski bir sürüme dönüldüğünde tanımadığı bir tercih alanı yüzünden hook'un durması istenmedi. Eski sürümler bu dosyada okumadıkları anahtarları yok sayar.
 
+### Vadenin arama sırasına etkisi
+
+`beyin.py context "<soru>"` ve otomatik bağlam aramasında vadesi gelen görev, yalnız ilgililik puanları eşitse öne geçer. Örneğin “kamera sensör temizliği” sorusunda temizlik notu, sadece “kamera sensör” kelimelerini paylaşan gecikmiş bir siparişin önüne geçebilir. Aynı kural proje içinde de geçerlidir. Açık aramada yalnız `next_action` veya `completion_criterion` alanından eşleşen görev bu önceliği almaz.
+
+Vadesi gelen göreve aramada sabit bir sıra ayrılmaz. Açılış özeti ve sadece proje adıyla alınan listede vade önceliği korunur.
+
 ### Projesiz açık arama: iki isteğe bağlı kural (#532)
 
-`beyin.py context "<soru>"` proje kapsamı olmadan çalıştığında sonuçlar BM25 ve ad eşleşmesiyle sıralanır. Vadesi gelen görev, yalnız puanlar eşitse öncelik kazanır. Sadece `next_action` veya `completion_criterion` alanından eşleşen görev bu önceliği almaz.
-
-Soruyla tek bir kelime paylaşan not da sonuca girer. Notların çoğunu tek bir projede (ders notları, eski bir arşiv) tutan bir vault'ta bu iki şey olabilir: o proje her sorunun ilk beşini hacmiyle doldurur ve vault dışı bir soru tek ortak kelime yüzünden alakasız bir not getirir. İki kural bunlar için `retrieval.json` ile açılır:
+Proje kapsamı olmadan açık aramada sonuçlar BM25 ve ad eşleşmesiyle sıralanır. Soruyla tek bir kelime paylaşan not da sonuca girer. Notların çoğunu tek bir projede (ders notları, eski bir arşiv) tutan bir vault'ta bu iki şey olabilir: o proje her sorunun ilk beşini hacmiyle doldurur ve vault dışı bir soru tek ortak kelime yüzünden alakasız bir not getirir. İki kural bunlar için `retrieval.json` ile açılır:
 
 ```json
 {"unscoped_min_shared": 2, "unscoped_dominant_weight": 0.25}

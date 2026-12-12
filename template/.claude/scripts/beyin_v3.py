@@ -2367,11 +2367,8 @@ class MemoryStore:
 
     @staticmethod
     def _by_weight(weighted, tie_priority_ids=frozenset()):
-        weighted.sort(key=lambda item: (item[1].get("updated_at", ""), item[1]["id"]), reverse=True)
-        if tie_priority_ids:
-            weighted.sort(key=lambda item: (-item[0], item[1]["id"] not in tie_priority_ids))
-        else:
-            weighted.sort(key=lambda item: -item[0])
+        weighted.sort(key=lambda item: (item[0], item[1]["id"] in tie_priority_ids,
+                                        item[1].get("updated_at", ""), item[1]["id"]), reverse=True)
         return weighted
 
     @staticmethod
@@ -2390,23 +2387,23 @@ class MemoryStore:
         min_weight = self.STRICT_SINGLE_TERM_MIN_WEIGHT if len(terms) == 1 else self.STRICT_MIN_WEIGHT
         today_iso = str(today)[:10] if today else date.today().isoformat()
         weighted = []
+        due_ids = set()
         for weight, shared_count, record in self._lexical_weights(ranked, terms, vocabularies):
             if shared_count >= min_shared and weight >= min_weight:
                 if name_scores and record["id"] in name_scores:
                     weight += self.NAME_MATCH_STRICT_WEIGHT * name_scores[record["id"]]
                 if is_due_task(record, today_iso):
-                    weight += self.DUE_STRICT_BONUS
+                    due_ids.add(record["id"])
                 elif allowed_statuses is None and _is_closed_task(record):
                     weight -= self.CLOSED_TASK_PENALTY
                 weighted.append((weight, record))
-        return self._by_weight(weighted)
+        return self._by_weight(weighted, due_ids)
 
     BM25_K1 = 1.5
     BM25_B = 0.75
     NAME_MATCH_WEIGHT = 20.0
     NAME_MATCH_STRICT_WEIGHT = 10.0
     DUE_BONUS = 50.0
-    DUE_STRICT_BONUS = 25.0
     CLOSED_TASK_PENALTY = 50.0
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
@@ -2419,7 +2416,7 @@ class MemoryStore:
         listings, snapshots) weigh 0 and keep their previous updated_at order. factors scales
         the BM25 part of a record's weight only (opt-in dominant-project demotion); name, due
         and closed-task adjustments keep their size, so a negative weight is never raised.
-        In unscoped explicit search, due tasks break ties without changing the score.
+        In explicit topic searches, due tasks break ties without changing the score.
         """
         total = len(term_counts)
         lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
@@ -2856,8 +2853,8 @@ class MemoryStore:
         else:
             factors = None
             min_shared = 1
-            unscoped_search = explicit and project is None and not snapshot and bool(query_terms)
-            if unscoped_search:
+            topic_search = explicit and not snapshot and bool(query_terms)
+            if topic_search and project is None:
                 min_shared, dominant_weight = self._unscoped_settings()
                 if min_shared > 1 or dominant_weight < 1:
                     ranked, factors = self._unscoped_rules(ranked, query_terms, typo_fixes, vocabularies, eligible,
@@ -2867,7 +2864,7 @@ class MemoryStore:
             # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=name_scores,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors,
-                                         task_field_matches_only=field_only, due_tiebreak=unscoped_search)
+                                         task_field_matches_only=field_only, due_tiebreak=topic_search)
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}
@@ -2886,7 +2883,7 @@ class MemoryStore:
                                     if not expanded.intersection(baseline)}
                 extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
                                             allowed_statuses=allowed_statuses,
-                                            task_field_matches_only=extra_field_only, due_tiebreak=unscoped_search)
+                                            task_field_matches_only=extra_field_only, due_tiebreak=topic_search)
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
                 ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]

@@ -665,13 +665,14 @@ def _weight(shared, frequency, total, size):
 
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
-           rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=()):
+           rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset()):
     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
 
     ignored: stems a query root may not become (the caller's stopwords and project words).
     with_runner_up: [(rank weight, passage, second passage or None), ...] instead.
     compounds: {term: joined stem} from _query_compounds, used like a root.
     dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
+    due_ids: overdue tasks break relevance ties before recency, never change the score.
     """
     terms = _strict_terms(terms)
     if not terms:
@@ -727,8 +728,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if current is None or rank > current[0]:
             best[record["id"]] = (rank, passage)
     ranked = list(best.values())
-    ranked.sort(key=lambda item: (item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
-    ranked.sort(key=lambda item: -item[0])
+    ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
+                                  item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
     ranked = ranked[:limit]
     if not with_runner_up:
         return ranked
@@ -811,11 +812,11 @@ def context_for(store, harness, query, project=None, audience="internal", status
     if candidates and not index.passages:
         raise RuntimeError("passage index is empty")  # a failure, not an answer: caller falls back
     from beyin_v3 import is_due_task, _is_closed_task
-    adjustments = {r["id"]: (store.DUE_STRICT_BONUS if is_due_task(r, today) else
-                   -store.CLOSED_TASK_PENALTY if statuses is None and _is_closed_task(r) else 0.0)
-                   for r in candidates}
+    due_ids = {r["id"] for r in candidates if is_due_task(r, today)}
+    adjustments = {r["id"]: -store.CLOSED_TASK_PENALTY for r in candidates
+                   if statuses is None and _is_closed_task(r)}
     # The advisor's loose pool (loose_ranking) reuses this index within the same process.
-    store._passage_index = ((audience, project, statuses), index, adjustments)
+    store._passage_index = ((audience, project, statuses), index, adjustments, due_ids)
     ignored = STOPWORDS | _tokens(project or "")
     terms, compounds = _query_terms(query, ignored)
     if not terms or terms <= ACK_WORDS:
@@ -830,7 +831,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
     records, wider, evidence, extensions = [], {}, {}, {}
     for _rank, first, second in search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
                                      rank_adjustments=adjustments, with_runner_up=True,
-                                     compounds=compounds, dotted_names=_query_dotted_names(query)):
+                                     compounds=compounds, dotted_names=_query_dotted_names(query), due_ids=due_ids):
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.
         records.append(dict(record, text=_excerpt(record, [first]), text_truncated=_partial(record, [first])))
@@ -865,14 +866,14 @@ def loose_ranking(store, query, project=None, limit=32):
     memo = getattr(store, "_passage_index", None)
     if not memo or memo[0] != ("internal", project, None):
         return []
-    _scope, index, adjustments = memo
+    _scope, index, adjustments, due_ids = memo
     ignored = STOPWORDS | _tokens(project or "")
     # The strict pass's query terms (#430): a hyphenated name's joined stem only stands in for
     # a missing part, so one hyphenated word never weighs as two terms in this order either.
     terms, compounds = _query_terms(query, ignored)
     return [passage[0]["id"] for _rank, passage in
             search(index, terms, limit, floor=0.0, min_shared=1, ignored=ignored, rank_adjustments=adjustments,
-                   compounds=compounds, dotted_names=_query_dotted_names(query))]
+                   compounds=compounds, dotted_names=_query_dotted_names(query), due_ids=due_ids)]
 
 
 def _excerpt(record, passages):
