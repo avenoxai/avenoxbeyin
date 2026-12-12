@@ -575,7 +575,7 @@ def _antigravity_owner(state, home=None, vault=None):
     if not target.exists():
         return 'absent'
     try:
-        data = json.loads(target.read_text(encoding='utf-8')) if target.is_file() else None
+        data = json.loads(target.read_text(encoding='utf-8-sig')) if target.is_file() else None
     except (OSError, ValueError, UnicodeError):
         data = None
     return _bridge_owner('antigravity', state, data, vault)['state'] if isinstance(data, dict) else 'unidentified'
@@ -897,7 +897,7 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
         if only_harness and harness != only_harness:
             continue
         try:
-            data = json.loads(global_hook_path(harness, home=home).read_text(encoding='utf-8'))
+            data = json.loads(global_hook_path(harness, home=home).read_text(encoding='utf-8-sig'))
         except (OSError, ValueError, UnicodeError):
             continue
         if not isinstance(data, dict):
@@ -942,7 +942,7 @@ def global_bridge_paths(vault: Path, state: Path, only_harness=None, home=None) 
     # rather than a hook command embedded in client settings.
     try:
         opencode_settings = global_opencode_settings_path(home=home)
-        data = json.loads(opencode_settings.read_text(encoding='utf-8'))
+        data = json.loads(opencode_settings.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError, UnicodeError):
         data = None
     if only_harness in (None, 'opencode') and isinstance(data, dict) and data.get('managed_by') == 'beyin-v3-bridge':
@@ -989,7 +989,7 @@ def _read_global_settings(path):
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise ValueError('Cannot read global settings; preserved') from exc
     if not isinstance(data, dict):
@@ -1088,7 +1088,7 @@ const TIMEOUT = process.platform === "win32" ? 20000 : 6000
 
 function settings() {
   try {
-    const data = JSON.parse(readFileSync(SETTINGS, "utf8"))
+    const data = JSON.parse(readFileSync(SETTINGS, "utf8").replace(/^\uFEFF/, ""))
     const valid = data?.managed_by === "beyin-v3-bridge" && typeof data.python === "string" && data.python &&
       Array.isArray(data.command) && data.command.length && data.command.every((value) => typeof value === "string")
     return valid ? data : null
