@@ -172,6 +172,27 @@ unreadable or index-excluded source, or one that was renamed, moved or deleted
 link: the agent-chosen event id usually names the same work, and `recap`
 shows no event id either.
 
+Once a receipt cites a private or untrusted note, moving the note and reusing
+its path does not release the original claim, its link labels or its external
+links. A new receipt for the replacement note is evaluated independently.
+Only the same trusted note with an explicit id, unchanged contents and metadata
+apart from visibility and revision, and an explicit `visibility: public` can
+make the old claim visible again. A path-derived id cannot establish identity.
+
+Keep `receipts/<hash>.md.private-<position>.json` files with their receipts on
+all devices. These markers contain a receipt hash, ref position and a fingerprint
+or a permanent hold. They contain no note text, summary or path. A damaged
+marker withholds the affected claim and produces a sync warning. Run
+`python3 beyin.py sync --full` after restoring a backup or completing a file
+transfer. Index-only reads never create markers in the vault.
+
+On upgrade, the previous source index can still identify private references.
+For a missing note with a path-derived id, a retained private deletion snapshot
+also suffices. If the old path has already been reused and no evidence remains,
+the first visibility cannot be reconstructed. A rollback to 3.25.2 or an older
+device ignores the markers and can expose those summaries again. Upgrade all
+readers before reusing such paths. The original receipt itself stays unchanged.
+
 Obsidian's graph labels every node by its file name; `aliases` and `title` do
 not change core graph labels, so receipt nodes still show the hash. That file
 name is the receipt's identity (replay, recovery, multi-device matching and
