@@ -860,17 +860,24 @@ class SyncEngine:
         path = self.root / relative
         if not path.is_relative_to(self.root):
             raise ValueError('source outside vault')
-        cursor, boundary = str(path), str(self.root.parent)
-        while cursor != boundary:
+        # The resolved vault root itself can move under a redirected ancestor.
+        cursor = str(path.parent)
+        while (parent := os.path.dirname(cursor)) != cursor:
             if _path_redirected(cursor):
-                # Preserve the original outside-vault vs symlink rejection reason.
-                checked = self._path(relative, existing=True)
-                return checked, checked.resolve()
-            cursor = os.path.dirname(cursor)
-        # Without symlinks or traversal, joining a resolved root is its realpath.
-        if not path.is_file():
-            raise ValueError('source missing')
-        return path, path
+                break
+            cursor = parent
+        else:
+            try:
+                # A single no-follow stat proves both the final component's
+                # type and that it is not redirected. Avoid stat + is_file.
+                info = path.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+                    return path, path
+            except OSError:
+                pass
+        # Keep the original error for missing, symlinked and outside sources.
+        checked = self._path(relative, existing=True)
+        return checked, checked.resolve()
 
     @staticmethod
     def _source_identity(path):

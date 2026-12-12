@@ -1842,6 +1842,16 @@ def receipt_forgotten(vault, digest):
 
 def inside_nested_checkout(root, target):
     """Check a resolved target already proven inside root for an intervening checkout."""
+    if os.name == "posix":
+        # Both arguments are canonical. Walk exactly the components beneath
+        # the vault, including a .git file, directory or dangling symlink.
+        name, boundary = os.fspath(target), len(os.fspath(root))
+        cut = name.rfind("/")
+        while cut > boundary:
+            if os.path.lexists(name[:cut] + "/.git"):
+                return True
+            cut = name.rfind("/", 0, cut)
+        return False
     if target == root:
         return False
     for folder in target.parents:
@@ -2014,29 +2024,39 @@ class MemoryStore:
         return shared_context(self, harness, query, **kwargs)
 
     def _source(self, value, *, _resolved=None):
-        if not isinstance(value, str) or not value or Path(value).is_absolute():
+        if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
-        if ".." in Path(value).parts:
-            raise ValueError("source traversal rejected")
+        # Canonical POSIX names need no extra Path just to parse and return
+        # the same spelling. Both paths below use the original fresh resolver,
+        # containment, file and checkout checks, even on consecutive reads.
+        if os.name == "posix" and not {"", ".", ".."}.intersection(value.split("/")):
+            relative = value
+        else:
+            parsed = Path(value)
+            if parsed.is_absolute():
+                raise ValueError("source must be an existing vault-relative file")
+            if ".." in parsed.parts:
+                raise ValueError("source traversal rejected")
+            relative = parsed.as_posix()
         path = self.vault_root / value
         target = _resolved if _resolved is not None and path.is_relative_to(self.vault_root) else None
         if target is not None:
             # A file or directory can become a symlink after the scan's first read.
-            # Reuse the realpath only while its vault-relative components stay real;
-            # otherwise resolve again, preserving _source's inside/outside decision.
-            cursor, boundary = str(path), str(self.vault_root.parent)
-            while cursor != boundary:
+            # Check ancestors above the vault too. Moving a parent and replacing
+            # it with a symlink can preserve the root's inode and change its realpath.
+            cursor = str(path)
+            while (parent := os.path.dirname(cursor)) != cursor:
                 if _path_redirected(cursor):
                     target = None
                     break
-                cursor = os.path.dirname(cursor)
+                cursor = parent
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
-        return Path(value).as_posix()
+        return relative
 
     def _validate(self, record, *, _resolved_source=None):
         if not isinstance(record, dict):
