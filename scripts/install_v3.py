@@ -1380,12 +1380,16 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     user_excluded = (set(stored_excluded) | set(norm_exclude)) - set(norm_include)
     exclusions.validate_exclusions(sorted(user_excluded))
 
+    stamp_target = (vault / ".beyin-version").resolve()
+
     def add(name, content):
         if is_component_excluded(name, user_excluded):
             return
         path = (vault / name).resolve()
         if path != vault and vault not in path.parents:
             raise ValueError("Managed destination escapes vault")
+        if (name == ".beyin-version") != (path == stamp_target):
+            raise ValueError("Installation conflict: version stamp redirected or shared with " + name)
         planned[path.relative_to(vault).as_posix()] = content
 
     for name, expected in legacy_hashes.items():
@@ -1770,9 +1774,12 @@ On an empty local context search, use a configured note-language hint to retry w
             pass  # still holds other files: left as it is
     spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
     updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+    # A linked stamp is keyed by its resolved target in the plan. Journal it only
+    # once, last, so _apply verifies the runtime before publishing the version.
+    stamp_name = stamp_target.relative_to(vault).as_posix()
     operations = []
     for name, content in planned.items():
-        if name == '.beyin-version': continue
+        if name == stamp_name: continue
         path = vault / name
         old = seen[name] if name in seen else (path.read_bytes() if path.exists() else None)
         operations.append({'scope':'vault','name':name,'old':encode(old),'new':encode(content),
@@ -1781,11 +1788,11 @@ On an empty local context search, use a configured note-language hint to retry w
     operations.append({'scope':'state','name':'v3-install.json',
                        'old':encode(manifest_bytes),
                        'new':encode(jbytes(next_manifest))})
-    stamp = vault / '.beyin-version'
-    operations.append({'scope':'vault','name':'.beyin-version',
-                       'old':encode(seen['.beyin-version'] if '.beyin-version' in seen else
-                                    (stamp.read_bytes() if stamp.exists() else None)),
-                       'new':encode((version+'\n').encode())})
+    stamp_op = {'scope':'vault','name':'.beyin-version',
+                'old':encode(seen[stamp_name]),'new':encode(planned[stamp_name])}
+    if stamp_name != '.beyin-version':
+        stamp_op['stamp_target'] = stamp_name
+    operations.append(stamp_op)
     marker = state / 'v2-migration.json'
     journal = {'schema':1,'vault':str(vault),'direction':'update',
                'from_version':updater.current_version(vault),'to_version':version,'operations':operations,

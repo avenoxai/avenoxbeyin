@@ -14,6 +14,7 @@ import importlib.util
 from importlib.machinery import SourceFileLoader
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -271,6 +272,41 @@ class CodexConfigTomlTest(InstallerCase):
 
 
 class PlanUnderLockTest(InstallerCase):
+
+    def test_linked_version_stamp_is_written_only_after_health_check(self):
+        vault, state = self.fresh()
+        stamp = vault / '.beyin-version'
+        try:
+            stamp.symlink_to('stamp.txt')
+        except (OSError, NotImplementedError):
+            self.skipTest('file symlinks unavailable on this runner')
+        state.mkdir()
+        database = state / 'memory.sqlite3'
+        with contextlib.closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE records(synthetic TEXT)')
+        self.assertIn('runtime schema unsupported', self.refused(vault, state))
+        self.assertTrue(stamp.is_symlink())
+        self.assertFalse(stamp.exists())
+        journal = json.loads((state / 'update-journal.json').read_bytes())
+        self.assertEqual(journal['operations'][-1]['name'], '.beyin-version')
+        self.assertEqual(journal['operations'][-1]['stamp_target'], 'stamp.txt')
+        self.assertNotIn('stamp.txt', [op['name'] for op in journal['operations']])
+        with contextlib.closing(sqlite3.connect(database)) as db:
+            db.execute('ALTER TABLE records RENAME TO synthetic_records')
+        self.installed(vault, state)
+        self.assertTrue(stamp.is_symlink())
+        self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
+
+    def test_linked_version_stamp_cannot_take_another_managed_file(self):
+        vault, state = self.fresh()
+        try:
+            (vault / '.beyin-version').symlink_to('AGENTS.md')
+        except (OSError, NotImplementedError):
+            self.skipTest('file symlinks unavailable on this runner')
+        self.assertIn('version stamp', self.refused(vault, state))
+        self.assertFalse((vault / 'AGENTS.md').exists())
+        self.assertFalse((state / 'update-journal.json').exists())
+
     """Another updater that holds the lock while this install waits for it changes what the plan read."""
     OLDER = ('beyin_v3.py', 'beyin_v3_writelog.py')
 
