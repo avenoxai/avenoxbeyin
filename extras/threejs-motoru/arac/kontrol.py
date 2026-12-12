@@ -32,10 +32,27 @@ TARAYICI_IPUCU = "Google Chrome ya da Microsoft Edge kur; bak.mjs tarayıcı ind
 PAKET_IPUCU = "Proje klasöründe: npm install three playwright-core  (kullanıcıya sormadan çalıştırma)"
 
 
+def mutlak_girdi(girdi):
+    """PATH girdisi mutlak mı? Boş, göreli ve (Windows'ta) sürücüsüz girdiler bulunduğun klasör demektir."""
+    girdi = girdi.strip().strip('"')
+    return bool(girdi) and os.path.isabs(girdi) and (os.name != "nt" or bool(os.path.splitdrive(girdi)[0]))
+
+
 def calistir(komut, sure=20):
-    """Komutu çalıştır, (kod, çıktı) döndür. Araç yoksa ya da çalışmazsa (None, '')."""
+    """Komutu çalıştır, (kod, çıktı) döndür. Araç yoksa ya da çalışmazsa (None, '').
+
+    Araç kendi klasöründe çalışır, proje ya da not kasası klasöründe değil: npm.cmd gibi bir
+    sarmalayıcı çıplak `node` başlatır (Windows'ta cmd.exe onu önce bulunduğu klasörde arar, göreli
+    PATH girdisi de o klasörü gösterir) ve npm bulunduğu klasördeki .npmrc'yi okur. Çocuğun PATH'inden
+    göreli girdiler çıkar, Windows'ta NoDefaultCurrentDirectoryInExePath de verilir."""
+    ortam = dict(os.environ)
+    if "PATH" in ortam:
+        ortam["PATH"] = os.pathsep.join(g for g in ortam["PATH"].split(os.pathsep) if mutlak_girdi(g))
+    if os.name == "nt":
+        ortam["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
-        sonuc = subprocess.run(komut, capture_output=True, text=True, timeout=sure, check=False)
+        sonuc = subprocess.run(komut, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=sure,
+                               check=False, cwd=os.path.dirname(komut[0]) or None, env=ortam)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None, ""
     return sonuc.returncode, (sonuc.stdout or "") + (sonuc.stderr or "")
@@ -48,8 +65,42 @@ def ilk_satir(metin):
     return ""
 
 
+def yoldan_bul(ad):
+    """`ad` programının PATH'teki mutlak yolu ya da None.
+
+    shutil.which Windows'ta önce bulunduğun klasöre bakar (proje ya da not kasası) ve göreli PATH
+    girdilerini her yerde izler; oraya bırakılmış bir npm.cmd ya da node.exe bu kontrolde çalışırdı.
+    Burada yalnız mutlak PATH girdileri taranır, bulunduğun klasörü gösteren girdi de atlanır."""
+    yol_listesi = os.environ.get("PATH")
+    if yol_listesi is None:
+        yol_listesi = os.defpath
+    try:
+        burasi = os.path.normcase(os.path.realpath(os.getcwd()))
+    except (OSError, ValueError):
+        burasi = None
+    adlar = [ad]
+    if os.name == "nt":
+        uzantilar = [u for u in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if u.strip()]
+        if not any(ad.lower().endswith(u.lower()) for u in uzantilar):
+            adlar = [ad + u for u in uzantilar]
+    for girdi in yol_listesi.split(os.pathsep):
+        girdi = girdi.strip().strip('"')
+        if not girdi or not os.path.isabs(girdi) or (os.name == "nt" and not os.path.splitdrive(girdi)[0]):
+            continue
+        try:
+            if burasi is not None and os.path.normcase(os.path.realpath(girdi)) == burasi:
+                continue
+        except (OSError, ValueError):
+            continue
+        for aday in adlar:
+            tam = os.path.join(girdi, aday)
+            if os.path.isfile(tam) and os.access(tam, os.X_OK):
+                return tam
+    return None
+
+
 def node_bak(rapor):
-    ikili = shutil.which("node")
+    ikili = yoldan_bul("node")
     if not ikili:
         rapor.append({"ad": "node", "durum": "yok", "zorunlu": True, "ayrinti": f"Node.js {MIN_NODE}+ bulunamadı",
                       "ipucu": NODE_IPUCU.get(platform.system(), "Node.js kur")})
@@ -65,7 +116,7 @@ def node_bak(rapor):
 
 
 def npm_bak(rapor):
-    ikili = shutil.which("npm")
+    ikili = yoldan_bul("npm")
     if not ikili:
         rapor.append({"ad": "npm", "durum": "yok", "zorunlu": True, "ayrinti": "bulunamadı",
                       "ipucu": "npm Node.js ile gelir; Node.js kurulumunu tamamla."})
@@ -99,7 +150,7 @@ def tarayici_adaylari():
                              ("microsoft-edge", "Edge", "msedge"), ("microsoft-edge-stable", "Edge", "msedge"),
                              ("chromium", "Chromium", None), ("chromium-browser", "Chromium", None),
                              ("chrome", "Chrome", "chrome"), ("msedge", "Edge", "msedge")):
-        yol = shutil.which(komut)
+        yol = yoldan_bul(komut)
         if yol:
             adaylar.append((ad, Path(yol), kanal))
     return adaylar
@@ -120,30 +171,45 @@ def tarayici_bak(rapor):
 
 
 def node_modules_klasorleri(proje):
-    """Node'un çözeceği sırayla: proje ve üst klasörleri, sonra NODE_PATH."""
-    klasorler = [kat / "node_modules" for kat in (proje, *proje.parents)]
+    """Node'un proje dışında da bakacağı yerler: üst klasörler, sonra NODE_PATH. bak.mjs bunları kullanmaz."""
+    klasorler = [kat / "node_modules" for kat in proje.parents]
     for parca in os.environ.get("NODE_PATH", "").split(os.pathsep):
         if parca.strip():
             klasorler.append(Path(parca.strip()))
     return klasorler
 
 
+def paket_surumu(tanim):
+    try:
+        veri = json.loads(tanim.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return str(veri.get("version", "?")) if isinstance(veri, dict) else "?"
+
+
 def paket_bul(proje, ad):
+    """Yalnız <proje>/node_modules/<ad>; bak.mjs ve tarayıcı da yalnız onu kullanır."""
+    tanim = proje / "node_modules" / ad / "package.json"
+    surum = paket_surumu(tanim)
+    return (tanim.parent, surum) if surum is not None else (None, "")
+
+
+def disaridaki_kopya(proje, ad):
+    """Proje dışında bulunan kopya (üst klasör ya da NODE_PATH); başka biri koymuş olabilir, kullanılmaz."""
     for klasor in node_modules_klasorleri(proje):
-        tanim = klasor / ad / "package.json"
-        try:
-            veri = json.loads(tanim.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        return tanim.parent, str(veri.get("version", "?"))
-    return None, ""
+        if paket_surumu(klasor / ad / "package.json") is not None:
+            return klasor / ad
+    return None
 
 
 def paket_bak(rapor, proje, ad):
     yer, surum = paket_bul(proje, ad)
     if not yer:
-        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True,
-                      "ayrinti": f"{proje} altında node_modules/{ad} yok", "ipucu": PAKET_IPUCU})
+        ayrinti = f"{proje} altında node_modules/{ad} yok"
+        disarida = disaridaki_kopya(proje, ad)
+        if disarida:
+            ayrinti += f"; proje dışında bulunan kopya kullanılmaz: {disarida}"
+        rapor.append({"ad": ad, "durum": "yok", "zorunlu": True, "ayrinti": ayrinti, "ipucu": PAKET_IPUCU})
         return
     durum, ipucu = "tamam", ""
     if ad == "three" and not surum.startswith(THREE_HEDEF):

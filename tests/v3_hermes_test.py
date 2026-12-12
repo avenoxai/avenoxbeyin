@@ -83,7 +83,7 @@ class HermesHarnessTest(unittest.TestCase):
                               capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
 
     def test_hook_timeout_reads_bounded_environment_at_call_time(self):
-        completed = type('Completed', (), {'returncode': 1, 'stdout': ''})()
+        completed = type('Completed', (), {'returncode': 1, 'stdout': b''})()
         with patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': '12'}):
             with patch.object(self.module.subprocess, 'run', return_value=completed) as run:
                 self.module.run_hook(self.vault, self.state, {})
@@ -91,7 +91,7 @@ class HermesHarnessTest(unittest.TestCase):
 
         # Unset keeps main's behaviour exactly; both documented bounds are accepted silently.
         self.module._INVALID_HOOK_TIMEOUT_WARNED = False
-        succeeded = type('Completed', (), {'returncode': 0, 'stdout': '{}'})()
+        succeeded = type('Completed', (), {'returncode': 0, 'stdout': b'{}'})()
         for value, expected in ((None, self.module.HOOK_TIMEOUT), ('1', 1.0), ('25', 25.0), ('7.5', 7.5)):
             with self.subTest(value=value), patch.dict(os.environ):
                 os.environ.pop('BEYIN_HERMES_HOOK_TIMEOUT', None)

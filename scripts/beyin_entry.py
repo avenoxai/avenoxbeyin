@@ -145,8 +145,9 @@ def jev_lines(result):
 
 
 def ascii_text(value):
-    """Human lines stay ASCII even if a field ever carries something else."""
-    return str(value if value is not None else '?').encode('ascii', 'replace').decode('ascii')
+    """Human lines stay ASCII even if a field ever carries something else; ESC/BEL become '?'."""
+    text = str(value if value is not None else '?').encode('ascii', 'replace').decode('ascii')
+    return ''.join('?' if unicodedata.category(ch) == 'Cc' else ch for ch in text)
 
 
 def turkish_to_ascii(value):
@@ -199,7 +200,7 @@ def safe_stream_text(text, stream=None):
 def print_human(text, stream=None):
     """Write human output safely for stream encoding without raising UnicodeEncodeError."""
     target = sys.stdout if stream is None else stream
-    print(safe_stream_text(text, target), file=target)
+    print(safe_stream_text(terminal_text(text), target), file=target)
 
 
 # Bidirectional overrides can reorder what a terminal shows (Trojan Source); category Cc covers ESC/BEL.
@@ -211,6 +212,16 @@ def plain_text(value):
     text = str(value if value is not None else '?').replace('\r\n', '\n')
     return ''.join(' / ' if ch in '\n\r\u2028\u2029\x85' else ' ' if ch == '\t' else
                    '?' if unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS else ch for ch in text)
+
+
+# Category Cc is exactly U+0000-U+001F and U+007F-U+009F; newline and tab keep the layout.
+_TERMINAL_CONTROLS = {code: '?' for code in [*range(0x20), *range(0x7f, 0xa0), *map(ord, _BIDI_CONTROLS)]
+                      if code not in (0x09, 0x0a)}
+
+
+def terminal_text(value):
+    """Multi-line terminal text: lines and tabs stay, every other control and bidi character becomes '?'."""
+    return str(value if value is not None else '?').replace('\r\n', '\n').translate(_TERMINAL_CONTROLS)
 
 
 def state_location_lines(location):
@@ -425,6 +436,18 @@ def doctor_sync_status(result):
     return sync_info.get('status') if isinstance(sync_info, dict) else None
 
 
+def damaged_file_lines(result):
+    """One doctor line per damaged settings or state file: which file, why, and the way out."""
+    lines = []
+    for item in result.get('damaged_files') or []:
+        if isinstance(item, dict) and isinstance(item.get('file'), str):
+            where = 'state klasorundeki ' if item.get('location') == 'state' else ''
+            lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadi (' +
+                         plain_text(str(item.get('reason') or 'bilinmeyen hata')) + '). ' +
+                         plain_text(str(item.get('repair') or '')))
+    return lines
+
+
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
@@ -472,6 +495,7 @@ def doctor_attention_count(result):
         count += 1
     if result.get('exclusions_error'):
         count += 1
+    count += len(damaged_file_lines(result))
     hygiene = result.get('companion_hygiene') if isinstance(result.get('companion_hygiene'), dict) else {}
     over_limit = _companion_hygiene_entries(hygiene)  # one printed line each
     if over_limit:
@@ -768,7 +792,7 @@ def unreadable_note_reason(reason):
     if 'invalid visibility' in low:
         return 'geçersiz visibility değeri; public, internal veya private kullanın'
     if 'positive revision required' in low:
-        return 'geçersiz revision değeri; 1 veya daha büyük bir tam sayı olmalı'
+        return 'geçersiz revision değeri; 1 ile 9007199254740991 arasında bir tam sayı olmalı'
     if 'facts must be an object' in low:
         return 'geçersiz facts alanı; anahtar-değer nesnesi olmalı'
     if low.endswith(' must be a string'):
@@ -798,6 +822,14 @@ def unreadable_note_reason(reason):
         return 'dosya kasanın dışında ya da bulunamadı'
     if 'source changed while scanning' in low:
         return 'tarama sırasında değişti; beyin.py sync ile tekrar deneyin'
+    if 'source too large to index' in low or 'record too large to store' in low:
+        return 'dosya indekslenemeyecek kadar büyük; bölün ya da kasanın dışına taşıyın'
+    if 'frontmatter nested too deeply' in low or 'record nested too deeply' in low:
+        return 'üst bilgi (frontmatter) çok derin iç içe; sadeleştirin'
+    if 'file name is not valid utf-8' in low:
+        return 'dosya adı geçerli UTF-8 değil; dosyayı yeniden adlandırın'
+    if 'lone surrogate escape' in low:
+        return "üst bilgide geçersiz karakter kaçışı (ör. \\ud800); yerine asıl karakteri yazın"
     if 'invalid daily layout' in low:
         return '.beyin-daily-layout.json geçersiz; dosyayı düzeltin'
     if 'state regression detected' in low:
@@ -916,6 +948,7 @@ def human_result(result, command, installed_version=None):
     if result.get('error'):
         if command == 'update' and update_conflict_text(result.get('message')):
             return update_conflict_text(result['message'])
+        result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
     if command == 'devices':
@@ -1075,6 +1108,7 @@ def human_result(result, command, installed_version=None):
             lines.append('Haric tutulan bilesenler: ' + ', '.join(result['excluded_components']))
         if result.get('exclusion_notice'):
             lines.append(result['exclusion_notice'])
+        lines += [plain_text(notice) for notice in result.get('settings_notices') or []]
         lines += index_exclusion_lines(result.get('index_exclusions'))
         if result.get('index_exclusions_notice') and not (result.get('index_exclusions') or {}).get('error'):
             lines.append(result['index_exclusions_notice'])
@@ -1145,11 +1179,16 @@ def human_result(result, command, installed_version=None):
                          else 'Birden fazla companion klasoru var; hicbir sey tasinmadi.')
         return '\n'.join(lines + ['Hicbir metin silinmedi; model cagrilmadi.'])
     if command == 'state-compact':
+        def vault_temp(count):
+            # Staging copies a killed write left beside a note; older engines do not report them.
+            return ', vault\'ta yarim kalmis yazim kopyasi: ' + str(count) if isinstance(count, int) else ''
+
         if status == 'planned':
             return ('Eski olay kaydi: ' + str(result.get('events_prunable', 0)) + ' (yaklasik ' +
                     megabytes(result.get('event_bytes_prunable', 0)) + ' MB), eski gecici dosya: ' +
                     str(result.get('stale_temp_files', 0)) + ', suresi dolmus Jev onbellegi: ' +
-                    str(result.get('expired_jev_cache', 0)) + '. Hicbir sey degismedi.')
+                    str(result.get('expired_jev_cache', 0)) + vault_temp(result.get('stale_vault_temp_files')) +
+                    '. Hicbir sey degismedi.')
         lines = ['Silinen eski olay kaydi: ' + str(result.get('events_removed', 0)) + ', eski gecici dosya: ' +
                  str(result.get('temp_files_removed', 0)) + ', suresi dolmus Jev onbellegi: ' +
                  str(result.get('jev_cache_removed', 0)) + '.']
@@ -1160,6 +1199,10 @@ def human_result(result, command, installed_version=None):
             lines.append('Indeks su an kullaniliyor; VACUUM yapilamadi. Acik oturumlar bitince tekrar dene.')
         else:
             lines.append('VACUUM tamamlanamadi: ' + ascii_text(result.get('vacuum')))
+        removed = result.get('vault_temp_files_removed')
+        if isinstance(removed, int) and removed > 0:
+            return '\n'.join(lines + ["Vault'ta yarim kalmis yazimlardan kalan gecici kopya silindi: " + str(removed) +
+                                       '. Notlara dokunulmadi.'])
         return '\n'.join(lines + ['Vault dosyalarina dokunulmadi.'])
     if command == 'feedback':
         if isinstance(result.get('notes'), list):
@@ -1230,6 +1273,7 @@ def human_result(result, command, installed_version=None):
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
+        lines += damaged_file_lines(result)
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):
@@ -1723,15 +1767,19 @@ def human_result(result, command, installed_version=None):
         message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
         message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
-    elif status == 'uninstalled':
-        message = 'Kurulum geri alindi. Kullanici notlari korundu.'
-    elif status == 'rolled_back':
-        message = 'Onceki surume donuldu: ' + str(result.get('version', '?'))
+    elif status in ('uninstalled', 'rolled_back'):
+        message = ('Kurulum geri alindi. Kullanici notlari korundu.' if status == 'uninstalled'
+                   else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+        if result.get('kept_conflicts'):
+            message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
+                        ', '.join(plain_text(name) for name in result['kept_conflicts']) +
+                        '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
     elif status == 'recovered':
         message = 'Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?'))
     elif command == 'context':
         records = result.get('records', [])
-        message = '\n\n'.join(str(r.get('source', '')) + '\n' + str(r.get('text', '')) for r in records) or 'Eslesen kaynak bulunamadi.'
+        message = '\n\n'.join(plain_text(r.get('source', '')) + '\n' + terminal_text(r.get('text', ''))
+                                for r in records) or 'Eslesen kaynak bulunamadi.'
         if result.get('hint'):
             message += '\n' + plain_text(result['hint'])
     elif command == 'project-scope':
@@ -1770,7 +1818,14 @@ def human_result(result, command, installed_version=None):
             pruned = result.get('pruned', [])
             if not pruned:
                 return 'Temizlenecek eksik klasor bulunmadi; tum klasorler kasada mevcut.'
-            return 'Kasada bulunmayan ' + str(len(pruned)) + ' klasor kapsamdan cikarildi: ' + ', '.join(plain_text(f) for f in pruned)
+            invalid = result.get('pruned_invalid', [])
+            if not invalid:
+                return 'Kasada bulunmayan ' + str(len(pruned)) + ' klasor kapsamdan cikarildi: ' + ', '.join(plain_text(f) for f in pruned)
+            # An entry the scope reader skipped (#419) is named with the reason it was skipped.
+            lines = [str(len(pruned)) + ' girdi kapsamdan cikarildi:']
+            lines += ['  ' + plain_text(entry) + ' (gecersiz)' for entry in invalid]
+            lines += ['  ' + plain_text(f) + ' (kasada bulunamadi)' for f in result.get('pruned_missing', [])]
+            return '\n'.join(lines)
     elif command == 'bridge':
         status = result.get('status')
         harness = result.get('harness', 'bilinmiyor')
@@ -1868,9 +1923,35 @@ def trust_review_line(files):
             '; '.join(TRUST_REVIEW[name] for name in changed) + '. Ardindan yeni oturum ac.')
 
 
+_RECOVERY_REQUIRED_HINT = ('Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. '
+                           'Kurtarmak icin: beyin.py recover')
+
+
+def with_recovery_hint(error):
+    """An import failure while an update or rollback journal is pending names the recovery step.
+
+    Files are replaced one at a time, so until recover finishes, a module of one release can import
+    a name the other release's module lacks. The CLI adds this itself; here it covers the modules
+    this entry imports and an older CLI. The state is the absolute one the installer pins."""
+    if not isinstance(error, dict) or error.get('error') not in ('ImportError', 'ModuleNotFoundError') or error.get('hint'):
+        return error
+    try:
+        config = read_runtime_pin(Path(__file__).resolve().parent)  # bounded, never blocks, BOM accepted
+        raw_state = config.get('state') if isinstance(config, dict) else None
+        state = Path(raw_state).expanduser() if isinstance(raw_state, str) and raw_state else None
+        import os
+        pending = state is not None and state.is_absolute() and os.path.lexists(state / 'update-journal.json')
+    except (OSError, ValueError, RuntimeError):
+        pending = False
+    if not pending:
+        return error
+    return dict({'status': 'recovery_required', 'command': 'beyin.py recover'}, **error, hint=_RECOVERY_REQUIRED_HINT)
+
+
 def print_error(error):
     """--json error on stderr with real characters as UTF-8 (#587), like the CLI's print_error.
     Kept here because a broken .beyin-runtime.json fails before the CLI module is loaded."""
+    error = with_recovery_hint(error)
     if hasattr(sys.stderr, 'reconfigure'):
         try:
             sys.stderr.reconfigure(encoding='utf-8')
@@ -1884,6 +1965,62 @@ def print_error(error):
         print(text, file=sys.stderr)
     except UnicodeEncodeError:
         print(json.dumps(error, ensure_ascii=True), file=sys.stderr)
+
+
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def read_runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like every Beyin reader of it reads it.
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
+    """
+    import os
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    try:
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+
+
+def _guard_scripts_folder(directory):
+    """Put the vault's scripts folder first on sys.path, serving only Beyin's own modules.
+
+    A stray json.py or msvcrt.py there must not replace the standard library, and this vault's
+    runtime must win over a Beyin copy elsewhere on the path (a checkout on PYTHONPATH, another
+    vault). The import guard is read from the folder by path, so a copy elsewhere on sys.path
+    cannot stand in for it. Without the guard (an interrupted update, a rollback) the folder goes
+    after the standard library instead."""
+    folder = str(directory)
+    path = Path(directory) / 'beyin_v3_import_guard.py'
+    try:
+        guard = sys.modules.get('beyin_v3_import_guard')
+        known = getattr(guard, '__file__', None)
+        if not known or Path(known).resolve() != path.resolve():
+            guard = type(sys)('beyin_v3_import_guard')
+            guard.__file__ = str(path)  # read by path, never written back as a bytecode cache
+            exec(compile(path.read_bytes(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        protected = guard.protect(folder) is True
+    except Exception:  # an older runtime folder without the guard
+        protected = False
+    if protected:
+        sys.modules['beyin_v3_import_guard'] = guard
+        if sys.path[:1] != [folder]:
+            sys.path.insert(0, folder)
+    elif folder not in sys.path:
+        sys.path.append(folder)
 
 
 def load_cli(directory):
@@ -1992,24 +2129,19 @@ def main(argv=None):
     stamp = vault / '.beyin-version'
     installed_version = None
     try:
-        installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+        try:  # shown only; a stamp that does not decode is unknown, as in --version
+            installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+        except (OSError, UnicodeError):
+            installed_version = None
         config_path = vault / '.beyin-runtime.json'
         if not config_path.is_file():
             raise ValueError('Kurulum ayari eksik; resmi V3 installer ile bu vault kurulumunu tamamlayin.')
         try:
-            config = json.loads(config_path.read_text(encoding='utf-8'))
-        except ValueError as exc:  # JSONDecodeError or UnicodeDecodeError: name the file (#587)
+            config = read_runtime_pin(vault)
+        except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
-        # After the standard library, serving only Beyin's own modules: a stray json.py or
-        # msvcrt.py in the scripts folder must not replace the standard library.
-        if str(directory) not in sys.path:
-            sys.path.append(str(directory))
-        try:
-            import beyin_v3_import_guard
-            beyin_v3_import_guard.protect(str(directory))
-        except ImportError:  # an older runtime folder without the guard
-            pass
+        _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():

@@ -15,12 +15,14 @@ observes, and releases that do not know it never open it. Like `context`, the re
 import base64
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
+import stat
 
 AUDIENCES = ('public', 'internal')
 LOG_DATABASE = 'writes.sqlite3'
@@ -30,6 +32,9 @@ LIMITS = ('Retained observations only: rows go after about 30 days, a failed or 
           'hash the file after the tool ran and may hold the bytes of another writer. `current` compares bytes only. '
           'A note changed since the last sync, or with a revision the audience may not see, is left out until it qualifies.')
 _SHA256 = re.compile(r'[0-9a-f]{64}')
+# A selection of at most 100 entries is a few tens of KiB; a backup holds a note of at most 16 MiB in base64.
+JOURNAL_LIMIT = 1024 * 1024
+BACKUP_LIMIT = 24 * 1024 * 1024
 
 
 # The log is optional: a locked log costs a row, never a wait of the command it observes.
@@ -75,17 +80,20 @@ def connect_bound_database(store, path, write, timeout=LOG_BUSY_TIMEOUT):
         with db:
             if write:
                 db.execute('BEGIN IMMEDIATE')  # first writers must not race the binding check
-            _bind(db, store.index_id, str(store.vault_root), write)
+            # The index already proved its recorded spelling names this vault (one folder may
+            # answer to several spellings); a log carries that same text, so it binds to it.
+            root = str(store.vault_root)
+            _bind(db, store.index_id, getattr(store, 'vault_binding', None) or root, write, root)
             yield db
 
 
-def _bind(db, index_id, root, write):
+def _bind(db, index_id, root, write, spelling=None):
     if not isinstance(index_id, str) or not re.fullmatch(r'[0-9a-f]{32}', index_id):
         raise ValueError('index has no write log identity')
     tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     binding = dict(db.execute('SELECT key, value FROM log_binding')) if 'log_binding' in tables else {}
     if tables:
-        if binding.get('index_id') != index_id or binding.get('vault_root') != root:
+        if binding.get('index_id') != index_id or binding.get('vault_root') not in (root, spelling or root):
             raise ValueError('write log does not belong to this index and vault')
     elif write:
         db.execute('CREATE TABLE log_binding(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
@@ -250,6 +258,34 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
     return result
 
 
+def _regular_bytes(path, limit):
+    """The bytes of the regular file at `path`, at most `limit` of them; FileNotFoundError when it is missing.
+
+    Restore journals and backups live in the vault, where a synced or unpacked folder can put a named pipe,
+    socket or device under their names. Opening one must not wait (often under the vault-wide writer lock),
+    so the entry is opened without blocking or following a final link and checked before anything is read."""
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise ValueError('expected a regular file')
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
+             getattr(os, 'O_NONBLOCK', 0))
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError('symlink or junction path rejected') from None
+        raise
+    with os.fdopen(fd, 'rb') as handle:
+        info = os.fstat(handle.fileno())  # the entry can be swapped after lstat
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('expected a regular file')
+        if info.st_size > limit:
+            raise ValueError('file too large')
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError('file too large')
+    return raw
+
+
 UNDO_LIMITS = ('Plan only: nothing was changed. The log cannot prove who wrote a note last: a writer whose row is '
                'missing, or the human saving the same bytes, leaves the same rows and hashes. So a `candidate` is '
                'never a verdict: check the note and the backup yourself before you restore anything.')
@@ -270,7 +306,7 @@ def _backup(vault, source, sha256, allowed):
         try:
             if path.is_symlink() or not path.is_file() or path.resolve().parent != folder:
                 continue
-            data = json.loads(path.read_text(encoding='utf-8'))
+            data = json.loads(_regular_bytes(path, BACKUP_LIMIT).decode('utf-8'))
         except (OSError, ValueError, UnicodeError):
             continue  # an unrelated unreadable file says nothing about this note
         if not isinstance(data, dict) or data.get('source') != source or data.get('sha256') != sha256:
@@ -580,7 +616,11 @@ def turn_write_count(vault, state, client, event, payload, delivery, editor_keys
 
 
 def restore_selection(store, plan, audience, note=None):
-    """The digest pins the reviewed source hashes, archive choices, audience, session and index."""
+    """The digest pins the reviewed source hashes, archive choices, audience, session and index.
+
+    It pins the bytes to restore, not the backup file that holds them: any later write of the same bytes,
+    such as the compensating write of a rolled back plan, adds another byte-identical backup. Apply picks
+    a backup again and verifies its source and hash before it writes."""
     entries = []
     for row in plan['notes']:
         source = row.get('source')
@@ -594,7 +634,7 @@ def restore_selection(store, plan, audience, note=None):
         else:
             continue
         entries.append({'source': source, 'action': action, 'before': row['current_sha256'],
-                        'target': row.get('target_sha256'), 'backup': row.get('backup')})
+                        'target': row.get('target_sha256')})
     return {'entries': entries, 'vault': str(store.vault_root), 'index': store.index_id, 'audience': audience,
             'session': plan['session'], 'client': plan['client'], 'selected_note': note}
 
@@ -606,9 +646,10 @@ def restore_token(selection):
 def _checked_bytes(path, digest):
     from beyin_v3_notes import _unlinked
     _unlinked(path)
-    if not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
-        raise ValueError('expected a regular file of at most 16 MiB')
-    raw = path.read_bytes()
+    try:
+        raw = _regular_bytes(path, 16 * 1024 * 1024)
+    except (FileNotFoundError, ValueError):
+        raise ValueError('expected a regular file of at most 16 MiB') from None
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError('a reviewed version changed; preserve it and make a fresh plan')
     return raw
@@ -625,10 +666,14 @@ def _restore_inputs(engine, row):
         raise ValueError('cannot safely restore a note with multiple hard links')
     if row['action'] == 'archive':
         return current, None
-    backup = inside(engine.root, row['backup'])
-    if backup is None or backup.stat().st_size > 24 * 1024 * 1024:
+    backup = inside(engine.root, row['backup']) if row.get('backup') else None
+    try:
+        raw = _regular_bytes(backup, BACKUP_LIMIT) if backup else None
+    except (FileNotFoundError, ValueError):
+        raw = None
+    if raw is None:
         raise ValueError('backup unavailable')
-    data = json.loads(backup.read_bytes())
+    data = json.loads(raw)
     target = base64.b64decode(data['bytes_base64'], validate=True)
     if data['source'] != source or hashlib.sha256(target).hexdigest() != row['target']:
         raise ValueError('the selected backup changed')
@@ -704,38 +749,78 @@ def _rollback_restore(engine, folder, saved):
                          + str(folder)) from failures[0]
 
 
-def pending_restores(vault, sources, own=None):
-    """Plan ids of other interrupted restores that would still compensate one of these notes.
+def _owned(selection, store):
+    """Whether this index may rerun a saved selection: apply_restore accepts no other, so no other may block."""
+    import beyin_v3
+    same = getattr(beyin_v3, 'same_vault_spelling', None)
+    vault, root = selection['vault'], str(store.vault_root)
+    return selection['index'] == store.index_id and (vault == root or bool(same and same(vault, root)))
 
-    Their retry rewrites notes back to session bytes, so a newer plan over the same notes must wait.
-    An unreadable journal counts as touching every note."""
+
+def restore_journals(vault, sources, own=None, store=None):
+    """(blocking, foreign): other interrupted restores that would still compensate one of these notes.
+
+    Their retry rewrites notes back to session bytes, so a newer plan over the same notes must wait for
+    one this index can rerun. A journal of another index or vault (another device that syncs hidden
+    folders, an earlier state directory) can never be rerun here; it is reported as foreign and does not
+    block. Without a store every journal counts as this index's own. Each item is (plan_id, selection);
+    an unreadable journal, or one that is not a regular file, is not read further, has no selection and
+    counts as blocking every note."""
     from beyin_v3_notes import LOCAL_DIRECTORY, _unlinked
     if not sources:
-        return []
+        return [], []
     root = Path(vault).resolve() / LOCAL_DIRECTORY / 'session-undo'
     try:
         _unlinked(root)
         journals = sorted(root.glob('*/transaction.json')) if root.is_dir() else []
     except (OSError, ValueError):
-        return ['session-undo']
-    found = []
+        return [('session-undo', None)], []
+    blocking, foreign = [], []
     for journal in journals:
         if journal.parent.name == own:
             continue
         try:
             _unlinked(journal.parent)
             _unlinked(journal)
-            saved = json.loads(journal.read_bytes())
+            saved = json.loads(_regular_bytes(journal, JOURNAL_LIMIT))
             if saved['status'] != 'pending':
                 continue
+            selection = saved['selection']
             touched = saved.get('remaining')
             if touched is None:
-                touched = [row['source'] for row in saved['selection']['entries']]
-            if set(touched) & set(sources):
-                found.append(journal.parent.name)
+                touched = [row['source'] for row in selection['entries']]
+            if not set(touched) & set(sources):
+                continue
+            ours = store is None or _owned(selection, store)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            found.append(journal.parent.name)
-    return found
+            blocking.append((journal.parent.name, None))
+            continue
+        (blocking if ours else foreign).append((journal.parent.name, selection))
+    return blocking, foreign
+
+
+def pending_restores(vault, sources, own=None, store=None):
+    """Plan ids of other interrupted restores that block a plan over these notes (see restore_journals)."""
+    return [name for name, _ in restore_journals(vault, sources, own=own, store=store)[0]]
+
+
+def _rerun_hint(name, selection):
+    """How to rerun a pending plan: its own session, client, audience and note, not the current ones."""
+    try:
+        session, client = selection['session'], selection['client']
+        audience, note = selection['audience'], selection['selected_note']
+        if not re.fullmatch(r'[0-9a-f]{24}', session) or audience not in AUDIENCES:
+            return name
+        options = ['--session-key', session]
+        if isinstance(client, str) and re.fullmatch(r'[a-z]{1,32}', client):
+            options += ['--client', client]
+        if audience != 'internal':
+            options += ['--audience', audience]
+        if note is not None:
+            options += ['--note', check_source(note)]
+    except (KeyError, TypeError, ValueError):
+        return name
+    return name + ' (' + ' '.join(options) + ')'
 
 
 def apply_restore(engine, key, client, audience, note, token):
@@ -750,10 +835,9 @@ def apply_restore(engine, key, client, audience, note, token):
         for path in (root, folder, journal):
             _unlinked(path)
         if journal.exists():
-            saved = json.loads(journal.read_bytes())
+            saved = json.loads(_regular_bytes(journal, JOURNAL_LIMIT))
             selected = saved['selection']
-            if (restore_token(selected) != token or selected['index'] != engine.store.index_id
-                    or selected['vault'] != str(engine.root) or selected['session'] != key
+            if (restore_token(selected) != token or not _owned(selected, engine.store) or selected['session'] != key
                     or selected['audience'] != audience or selected['selected_note'] != note
                     or client is not None and selected['client'] != client):
                 raise ValueError('the saved transaction does not match this request')
@@ -773,17 +857,19 @@ def apply_restore(engine, key, client, audience, note, token):
             raise ValueError('reviewed plan expired or contains no applicable notes')
         if len(entries) > 100:
             raise ValueError('select one note for a session with over 100 candidates')
-        blocking = pending_restores(engine.root, {row['source'] for row in entries}, own=token)
+        blocking, _ = restore_journals(engine.root, {row['source'] for row in entries}, own=token,
+                                       store=engine.store)
         if blocking:
             raise ValueError('an interrupted plan still covers these notes; first rerun --apply with plan_id '
-                             + ', '.join(blocking))
+                             + ', '.join(_rerun_hint(name, selection) for name, selection in blocking))
+        backups = {row['source']: row.get('backup') for row in plan['notes'] if row.get('action') == 'candidate'}
         root.mkdir(mode=0o700, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
         payloads = []
         total = 0
         for row in entries:
             path, original, archive = _undo_paths(engine, folder, row)
-            current, target = _restore_inputs(engine, row)
+            current, target = _restore_inputs(engine, dict(row, backup=backups.get(row['source'])))
             total += len(current) + len(target or b'')
             if total > 64 * 1024 * 1024:
                 raise ValueError('select individual notes for a plan larger than 64 MiB')

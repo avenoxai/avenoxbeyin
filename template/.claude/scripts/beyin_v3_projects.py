@@ -8,6 +8,12 @@ import sys
 import tempfile
 import unicodedata
 
+try:
+    from beyin_v3_preferences import read_settings_bytes
+except ImportError:  # a 3.25.1 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+    def read_settings_bytes(path):
+        return Path(path).read_bytes()
+
 PROJECT_SCOPES_FILE = ".beyin-projects.json"
 
 
@@ -154,8 +160,8 @@ def read_project_scopes(vault_root):
     if not path.exists():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (ValueError, OSError) as exc:
+        data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
+    except (ValueError, OSError, RecursionError) as exc:  # RecursionError: nested too deeply
         raise ValueError("invalid project scopes file; expected JSON") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
         raise ValueError("project scopes accept only folders and shared_unscoped")
@@ -187,8 +193,16 @@ def check_project_scopes(vault_root):
                 "folders": {}, "shared_unscoped": False, "missing_folders": [],
                 "duplicate_folders": [], "invalid_entries": [], "warnings": ["symlink_not_allowed"]}
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        from beyin_v3 import load_json  # nested too deeply reads as the same JSONDecodeError
+    except ImportError:  # a 3.25.0 beyin_v3.py beside this file: the handler below takes any error
+        load_json = json.loads
+    try:
+        data = load_json(read_settings_bytes(path).decode("utf-8-sig"))
     except Exception as exc:
+        if type(exc) is ValueError:  # a pipe, device or folder under this name: named, never waited on
+            return {"status": "error", "error": str(exc),
+                    "folders": {}, "shared_unscoped": False, "missing_folders": [],
+                    "duplicate_folders": [], "invalid_entries": [], "warnings": ["not_a_regular_file"]}
         return {"status": "error", "error": f"invalid JSON: {type(exc).__name__}",
                 "folders": {}, "shared_unscoped": False, "missing_folders": [],
                 "duplicate_folders": [], "invalid_entries": [], "warnings": ["invalid_json"]}
@@ -288,21 +302,23 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         raise ValueError('project scopes must be a regular vault-local file')
     if path.exists():
         # Never replace malformed user configuration with an empty object.
-        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data = json.loads(read_settings_bytes(path).decode('utf-8-sig'))
         if (not isinstance(data, dict) or set(data) - {'folders', 'shared_unscoped'} or
                 not isinstance(data.get('folders', {}), dict) or
                 not isinstance(data.get('shared_unscoped', False), bool)):
             raise ValueError('invalid project scopes configuration; preserve and repair it first')
-        for configured_folder, configured_project in data.get('folders', {}).items():
-            if action != "prune":
-                try:
-                    _scope_path(configured_folder)
-                except ValueError as exc:
-                    # Name the entry; prune or a manual edit repairs it (#419).
-                    raise ValueError(f"{exc}: {_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
-                                     "fix it or run project-scope prune") from None
+        # prune is the repair: it removes the entries these checks refuse (#419).
+        for configured_folder, configured_project in (data.get('folders', {}).items() if action != "prune" else ()):
+            try:
+                _scope_path(configured_folder)
+            except ValueError as exc:
+                # Name the entry; prune or a manual edit repairs it (#419).
+                raise ValueError(f"{exc}: {_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
+                                 "fix it or run project-scope prune") from None
             if not isinstance(configured_project, str) or not configured_project.strip():
-                raise ValueError('project scope names must be non-empty strings')
+                raise ValueError(f"project scope names must be non-empty strings: "
+                                 f"{_scope_entry_label(configured_folder)} in {PROJECT_SCOPES_FILE}; "
+                                 "fix it or run project-scope prune")
 
     if action == "add":
         if not folder or not isinstance(project, str) or not project.strip():
@@ -313,7 +329,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         data = {}
         if path.exists():
             try:
-                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
             except Exception as exc:
                 raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
             if not isinstance(data, dict):
@@ -342,7 +358,7 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not path.exists():
             raise ValueError(f"{PROJECT_SCOPES_FILE} does not exist")
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
         except Exception as exc:
             raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
         folders = data.get("folders", {})
@@ -363,26 +379,38 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not path.exists():
             return {"status": "ok", "action": "prune", "pruned": [], "message": f"{PROJECT_SCOPES_FILE} absent", "folders": {}}
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(read_settings_bytes(path).decode("utf-8-sig"))
         except Exception as exc:
             raise ValueError(f"existing {PROJECT_SCOPES_FILE} is invalid JSON: {exc}") from exc
         folders = data.get("folders", {})
         if not isinstance(folders, dict):
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
-        pruned = []
-        for raw_folder in list(folders.keys()):
+        # A missing folder, and an entry the scope reader skips as invalid (#419): a path that is
+        # not vault-relative, or an empty or non-string project. Every other entry stays as written.
+        pruned, invalid, missing = [], [], []
+        for raw_folder, configured_project in list(folders.items()):
             try:
                 norm = _scope_path(raw_folder)
-                if not _scope_folder_exists(vault_root, norm):
-                    pruned.append(raw_folder)
-                    del folders[raw_folder]
-            except ValueError:
-                pruned.append(raw_folder)
-                del folders[raw_folder]
+            except ValueError as exc:
+                reason = str(exc)
+            else:
+                if not isinstance(configured_project, str) or not configured_project.strip():
+                    reason = "project scope names must be non-empty strings"
+                elif not _scope_folder_exists(vault_root, norm):
+                    reason = None
+                else:
+                    continue
+            pruned.append(raw_folder)
+            if reason:
+                invalid.append(f"{_scope_entry_label(raw_folder)}: {reason}")
+            else:
+                missing.append(raw_folder)
+            del folders[raw_folder]
         if pruned:
             data["folders"] = folders
             _save_project_scopes(vault_root, data)
-            return {"status": "saved", "action": "prune", "pruned": pruned, "folders": folders,
+            return {"status": "saved", "action": "prune", "pruned": pruned, "pruned_invalid": invalid,
+                    "pruned_missing": missing, "folders": folders,
                     "shared_unscoped": data.get("shared_unscoped", False)}
         return {"status": "ok", "action": "prune", "pruned": [], "message": "no missing folders to prune",
                 "folders": folders, "shared_unscoped": data.get("shared_unscoped", False)}

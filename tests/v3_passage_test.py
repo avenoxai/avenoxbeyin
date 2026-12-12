@@ -99,7 +99,8 @@ class SplitTest(unittest.TestCase):
             started = time.perf_counter()
             spans = passage.split_blocks(text)
             self.assertLess(time.perf_counter() - started, 1.0)
-            self.assertEqual(spans[0][0], 'a' + gap + 'b')
+            # The heading path keeps the first HEAD_TITLE_CHARS characters of each title.
+            self.assertEqual(spans[0][0], ('a' + gap + 'b')[:passage.HEAD_TITLE_CHARS].rstrip())
 
     def test_oversized_text_without_spaces_preserves_overlap_and_does_not_loop(self):
         text = "a" * 49 + " " + "b" * 150

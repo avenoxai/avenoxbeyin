@@ -7,7 +7,7 @@ WRITE_TOOLS = ('edit', 'write', 'patch', 'apply_patch', 'multiedit')
 
 PLUGIN = r'''// Beyin V3 OpenCode plugin; installer-owned, removed by rollback and uninstall.
 import { execFile } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs"
 import { dirname, isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -17,16 +17,30 @@ const HOOK = join(VAULT, ".claude", "scripts", "beyin_v3_hook.py")
 const WRITE_TOOLS = new Set(__WRITE_TOOLS__)
 
 function runtimeState() {
+  // The installer writes a small regular file. A pipe, device or oversized file at this name
+  // is ignored: a blocking or endless read here would hang the client itself. A UTF-8 BOM from
+  // Notepad or PowerShell 5 is accepted, as the installer accepts it.
+  let fd
   try {
-    const data = JSON.parse(readFileSync(join(VAULT, ".beyin-runtime.json"), "utf8"))
+    const path = join(VAULT, ".beyin-runtime.json")
+    if (!statSync(path).isFile()) return null
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0))
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > 65536) return null
+    const buffer = Buffer.alloc(info.size)
+    const length = readSync(fd, buffer, 0, info.size, 0)
+    const data = JSON.parse(buffer.toString("utf8", 0, length).replace(/^\uFEFF/, ""))
     return typeof data?.state === "string" && isAbsolute(data.state) ? data.state : null
   } catch {
     return null
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
   }
 }
 
 function runHook(state, payload) {
   // Fail open: any transport failure means no context, never a broken OpenCode turn.
+  // null marks that failure (error, timeout, unreadable answer); "" is an answer with no context.
   return new Promise((resolve) => {
     try {
       const child = execFile(PYTHON, [HOOK, "--vault", VAULT, "--state", state, "--harness", "opencode"],
@@ -34,20 +48,38 @@ function runHook(state, payload) {
           env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" } },
         (error, stdout) => {
           try {
-            const text = error ? "" : JSON.parse(String(stdout || "{}"))?.hookSpecificOutput?.additionalContext
-            resolve(typeof text === "string" ? text : "")
+            const answer = error ? null : JSON.parse(String(stdout || "{}"))
+            const text = answer?.hookSpecificOutput?.additionalContext
+            resolve(answer === null || typeof answer !== "object" ? null : typeof text === "string" ? text : "")
           } catch {
-            resolve("")
+            resolve(null)
           }
         })
-      child.on("error", () => resolve(""))
+      child.on("error", () => resolve(null))
       child.stdin.on("error", () => {})
       child.stdin.end(JSON.stringify(payload))
     } catch {
-      resolve("")
+      resolve(null)
     }
   })
 }
+
+// The hook reads at most 1,000,000 characters and JSON escaping can make one character six,
+// so a pasted log or page is clipped well below that: retrieval needs only its head, and a cut
+// payload would answer nothing. An opt-out tag past the cut still holds.
+const PROMPT_LIMIT = 100000
+const OPT_OUT = /\[(?:kaydetme|nosave)\]/iu
+
+function clip(prompt) {
+  if (typeof prompt !== "string" || prompt.length <= PROMPT_LIMIT) return prompt
+  const code = prompt.charCodeAt(PROMPT_LIMIT - 1)
+  const head = prompt.slice(0, code >= 0xd800 && code <= 0xdbff ? PROMPT_LIMIT - 1 : PROMPT_LIMIT)
+  return OPT_OUT.test(prompt) ? head + "\n[kaydetme]" : head
+}
+
+// A failed SessionStart is asked again, without the prompt, on the next messages; after this many
+// tries the session goes on without its opening instead of paying for it on every message.
+const START_TRIES = 3
 
 // The session's own folder: 2.x keeps it under location (checked on 2.0.18 and 2.2.6),
 // 1.x on the session itself. Never the process directory of the service.
@@ -64,7 +96,7 @@ function lifecycle(state, infoOf) {
   const send = (event, id, prompt) => {
     const info = sessions.get(id)
     return runHook(state, { hook_event_name: event, session_id: id, ...(info?.cwd ? { cwd: info.cwd } : {}),
-      ...(prompt === undefined ? {} : { prompt }) })
+      ...(prompt === undefined ? {} : { prompt: clip(prompt) }) })
   }
   const tracked = (id) => {
     const info = typeof id === "string" && id ? sessions.get(id) : undefined
@@ -78,7 +110,7 @@ function lifecycle(state, infoOf) {
         info = (await infoOf(id)) || {}
       } catch {}
       // Sub-agent sessions never submit receipts; tracking them would report false gaps.
-      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, turn: "" })
+      sessions.set(id, { child: Boolean(info.child), cwd: info.cwd, start: null, tries: 0, turn: "" })
     }
     return sessions.get(id)
   }
@@ -90,8 +122,18 @@ function lifecycle(state, infoOf) {
       if (typeof id !== "string" || !id) return
       const info = await open(id)
       if (info.child) return
-      if (info.start === null) info.start = await send("SessionStart", id, prompt())
-      else info.turn = await send("UserPromptSubmit", id, prompt())
+      if (info.start === null && info.tries === 0) {
+        info.tries = 1
+        info.start = await send("SessionStart", id, prompt())
+        return info
+      }
+      if (info.start === null) {
+        // Only a real answer is kept for the session; the prompt goes with this turn's own event.
+        info.tries += 1
+        info.start = await send("SessionStart", id)
+        if (info.start === null && info.tries >= START_TRIES) info.start = ""
+      }
+      info.turn = (await send("UserPromptSubmit", id, prompt())) ?? ""
       return info
     },
     // SessionStart context stays for the whole session, the latest prompt context for its turn.

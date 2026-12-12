@@ -67,8 +67,35 @@ bir örnek iş: [ornek](ornek/).
   Özel ya da başkasına ait görselleri referans verirken (API ve Codex yolu) bunu bil.
 - Anahtar yalnız `OPENAI_API_KEY` ortam değişkeninden okunur. Hiçbir dosyaya, loga ya da manifest'e
   yazılmaz; API'nin hata mesajındaki anahtar parçaları da silinir. Anahtarı sohbete yapıştırma.
-- Codex yolu, görseli istenen yola kopyalayabilmesi için Codex'i `danger-full-access` ile çalıştırır.
-  Bu, iş süresince Codex'e diskte tam erişim verir.
+- `--api-url` https olmalıdır; düz http yalnız bu makinedeki bir test sunucusu için kabul edilir:
+  `http://localhost:<port>`, `http://127.0.0.1:<port>` ya da `http://[::1]:<port>`. `localhost` adı hiç
+  çözülmez (hosts dosyası ya da DNS onu başka yere gösterebilir); istek önce 127.0.0.1'e, orada dinleyen
+  yoksa [::1]'e gider. Test sunucun yalnız [::1] üzerinde dinliyorsa `http://[::1]:<port>` yaz; böylece
+  aynı porttaki 127.0.0.1'i başka bir yerel hesap tutsa bile istek ona gitmez. Bu yerel istekler tanımlı
+  proxy'yi kullanmaz, yönlendirme izlenmez. Başka adlar
+  (`ornek.localhost`, `localhost.localdomain` dahil) düz http ile reddedilir.
+- Codex yolu ajanı `workspace-write` ile çalıştırır: ajanın kabuk komutları yalnız o işe ayrılmış geçici
+  bir klasöre yazabilir (geçici klasörün geri kalanı ve `/tmp` dahil değil), ağa çıkamaz. Görseli çıktı
+  klasörüne betik kopyalar; ajanın klasörüne koyduğu bağlantı ya da düz olmayan dosya kabul edilmez. Betiğin
+  yazdığı hiçbir dosya ajanın yazabildiği yerde durmaz. Bu sandbox yalnız kabuk komutlarını kapsar; dışında
+  çalışan yollar bu koşu için kapatılır: yükseltme isteği (`approval_policy=never`, ayarındaki otomatik
+  gözden geçirici de onaylayamaz), Codex ayarlarındaki MCP sunucuları, eklentiler, uygulama bağlayıcıları ve
+  tarayıcı. Kapandıkları doğrulanamazsa ajan hiç başlamaz. Ayar dosyana dokunulmaz. Codex'te "bir daha
+  sorma" ile eklediğin izin kuralları bu kipte uygulanmaz (`--ignore-rules`): böyle bir kurala uyan komut
+  sandbox dışında çalışırdı. İstek metni
+  ajana komut olarak değil, çizilecek resmin tarifi olarak verilir; referans görseller, ajanlar
+  başlamadan alınmış, üretilmiş adlı bir kopyadan gider.
+  `--sandbox danger-full-access` iş süresince diskte tam erişim verir; yalnız istek ve referanslara
+  güveniyorsan ve dar kip görseli kaydedemediyse kullan.
+- agy yolunda da istek metni ajana komut olarak değil, çizilecek resmin tarifi olarak verilir. agy başsız
+  koşuda (`-p`) kendi kayıtlı ayarlarını uygular; orada `always-proceed` ya da "hep izin ver" kuralların
+  varsa bunlar istekteki bir cümleye de açık olurdu. Betik bu koşu için agy'yi daraltır, ayar dosyana
+  dokunmaz: `--settings` ile `toolPermission: strict` (yalnız bu oturum için; onay isteyen her araç başsız
+  koşuda reddedilir), `--sandbox` (kısıtlı terminal), `--disable-slash-commands`, `--mode accept-edits`. Ajan
+  her iş için boş bir geçici klasörde çalışır (iş bitince silinir) ve ortamdan yalnız sistemin, vekil
+  sunucunun ve agy oturumunun ihtiyacı olan değişkenleri alır; `GH_TOKEN`, bulut anahtarları ve
+  `OPENAI_API_KEY` ona verilmez. agy ajanın bir işlemini reddettiyse (JSON'daki `denied_actions`) iş `hata`
+  sayılır ve görsel alınmaz: istekte ajana komut veren bir cümle olabilir, `istek/<id>.txt` dosyasına bak.
 
 ## Sınırlar
 
@@ -81,6 +108,8 @@ bir örnek iş: [ornek](ornek/).
   Türkçe başlıklar doğru çıktı). macOS, Linux ve 3'ten fazla paralel denenmedi. agy görseli hedef yola
   yazmaz, konuşma klasörüne yazar (`~/.gemini/antigravity-cli/brain/<konuşma>/`); betik oradan alır. Klasör
   başka yerdeyse `KAPAK_AGY_BRAIN`. agy bir istekte birden çok deneme çizerse betik en yenisini alır.
+  Koşu için daraltılmış izinler (`toolPermission: strict`, `--sandbox`, boş geçici klasör) bu ölçümden sonra
+  eklendi; agy görsel aracını da reddederse iş `hata` olur ve reddedilen işlem hata satırında yazar.
 - agy boyutu seçer ve ölçümde hep 1344x756 döndü; `--boyut` yalnız oranı etkiler. `teslim` 1280x720'ye ölçekler.
 - Kota bitince agy'nin ne döndürdüğü denenmedi. Betik agy'nin `status` ve `error` alanını işin hatasına
   yazar ve işi `hata` sayar; aynı komutla yeniden çalıştırınca yalnız eksikler üretilir. Kalan payı `agy usage` gösterir.

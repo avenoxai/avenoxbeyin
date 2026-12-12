@@ -125,7 +125,8 @@ devam eder.
 Kapsamlı kurallar (#333, [#375](https://github.com/avenoxai/avenoxbeyin/issues/375)): tek bir
 projeye ya da alana ait düzeltme `projects/<proje>/Kurallar.md` dosyasına yazılır; global
 `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık işaretçi kalır. Etiket
-`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır),
+`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır;
+bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
 ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
@@ -275,7 +276,9 @@ Düzeltme dört parçadır:
   bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, `../` ile başlamayan göreli hedefler
   (`not.md`, `./not.md`) ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
   ayrıştırması belirsiz bir yapı varsa bağlantı da olduğu gibi kalır. Arşiv `visibility: private` işaretlidir;
-  otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Canlı dosyada
+  otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Var olan bir arşivin ön
+  bilgisi artık `visibility: private` değilse komut ona hiçbir şey eklemez ve hiçbir şey taşımaz
+  (`needs_attention`); arşivi yeniden gizli işaretleyip tekrar çalıştır. Canlı dosyada
   arşiv yolunu gösteren tek bir satır kalır. Frontmatter, kod blokları, CRLF satır sonları
   ve tarihsiz yapı korunur. Taşınacak tarihli kayıt yoksa ya da taşımadan sonra dosya
   hala sınırı aşıyorsa komut dosyanın kalan tam metnini aynı aylık arşive yedekler
@@ -323,8 +326,9 @@ Düzeltme dört parçadır:
   `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi
   engellemez. Aktarım yazılamazsa kart canlıda kalır, durum
   `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
-  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan bir Last-Session yalnız uzak
-  modele kapalı bir `Threads.md`'ye aktarılır. Sync'in reddettiği (birleştirme işaretli ya da ön
+  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan ya da `.beyin-remote.json`'ın
+  yerel tuttuğu bir Last-Session yalnız uzak modele kapalı (ön bilgiyle ya da aynı dosyayla) bir
+  `Threads.md`'ye aktarılır; `.beyin-remote.json` geçersizse hiçbir açık iş aktarılmaz. Sync'in reddettiği (birleştirme işaretli ya da ön
   bilgisi bozuk) `Threads.md` varken kart canlıda kalır. Aynı madde sayılması için metnin Threads'te
   satır, madde, etiket ya da cümle başından satır sonuna kadar bütün olarak durması gerekir; başka bir
   cümlenin içindeki sözcük sayılmaz. Rapor `open_items_carried` (`--dry-run`'da

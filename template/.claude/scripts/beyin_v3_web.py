@@ -17,17 +17,29 @@ The page is served from this package and fetches nothing from the network.
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
-    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a
+    # copy elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard it goes last.
+    def _guarded(folder):
+        guard = type(sys)('beyin_v3_import_guard')
+        guard.__file__ = __import__('os').path.join(folder, 'beyin_v3_import_guard.py')
+        with open(guard.__file__, 'rb') as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules['beyin_v3_import_guard'] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 import argparse
 from collections import Counter
 import errno
@@ -35,8 +47,9 @@ import hashlib
 import hmac
 import html
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -59,6 +72,10 @@ HOST = '127.0.0.1'
 PORTS = tuple(range(7373, 7394))
 IDLE_SECONDS = 30 * 60
 MAX_BODY = 64 * 1024
+# A whole request (request line, headers, body) must arrive within this many seconds, however
+# slowly its bytes drip in; a browser on this computer sends it at once.
+REQUEST_SECONDS = 10
+SOCKET_SECONDS = 10  # one blocking socket operation, also while the response is written
 MAX_SESSIONS = 16
 MAX_TASKS = 500
 MAX_RECORD_CHARS = 20000
@@ -204,7 +221,8 @@ class Core:
         CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, or PI_SESSION_ID, and the CLI would
         mark a write from this page as that agent session's edit (the Stop receipt reminder, #212).
         The page is a person's, not the session's, so these variables are out of view meanwhile;
-        the server is single-threaded, so no other command sees the gap.
+        the server runs one request's work at a time (WebServer.work_lock), so no other command
+        sees the gap.
         """
         sessions = {name: os.environ.pop(name) for name in SESSION_VARIABLES if name in os.environ}
         try:
@@ -371,7 +389,9 @@ class Core:
             raise WebError(400, 'Kullanım ambarı için kasa dışında bir state klasörü gerekli.')
         args = [sys.executable, '-I', str(folder / 'panel.py'), 'ac', '--state', str(self.state)]
         if os.name == 'nt':
-            command = '& ' + ' '.join("'" + arg.replace("'", "''") + "'" for arg in args)
+            # PowerShell also closes a literal at U+2018..U+201B; the shared helper doubles all five.
+            from beyin_v3_launchers import _powershell_literal
+            command = '& ' + ' '.join(_powershell_literal(arg) for arg in args)
         else:
             command = shlex.join(args)
         return {'kurulu': True, 'komut': command, 'kabuk': 'PowerShell' if os.name == 'nt' else 'Terminal',
@@ -444,9 +464,13 @@ class Core:
         return {'durum': _text(result.get('status')), 'dosyalar': moved, 'neden': _text(result.get('reason'))}
 
 
-class WebServer(HTTPServer):
+class WebServer(ThreadingHTTPServer):
+    """Each connection reads its request in its own thread, so a client that sends slowly holds
+    only itself; the work (the CLI, sessions, tokens) then runs one request at a time under
+    work_lock, as in a single-threaded server."""
     # SO_REUSEADDR lets a second Windows listener bind a port that is already in use.
     allow_reuse_address = os.name != 'nt'
+    request_queue_size = 64  # a page load's burst never overflows the listen backlog
 
     def __init__(self, port, core, read_only=False, token=None):
         self.core = core
@@ -455,6 +479,8 @@ class WebServer(HTTPServer):
         self.launch_token = secrets.token_urlsafe(32)
         self.sessions = {}
         self.last_activity = time.monotonic()
+        self.work_lock = threading.Lock()
+        self.closing = False
         super().__init__((HOST, port), Handler)
         self.port = self.server_address[1]
 
@@ -483,6 +509,34 @@ class WebServer(HTTPServer):
     def stop_soon(self):
         threading.Thread(target=self.shutdown, daemon=True).start()
 
+    def server_close(self):
+        """Work already running finishes before the listener goes; nothing new starts after."""
+        try:
+            with self.work_lock:
+                self.closing = True
+        except KeyboardInterrupt:  # a second Ctrl+C does not wait
+            self.closing = True
+        super().server_close()
+
+
+class _DeadlineSocketIO(socket.SocketIO):
+    """The request reader: every receive waits only for what is left of the request's deadline,
+    so a client that drips one byte at a time is cut off when the deadline passes."""
+
+    def __init__(self, handler):
+        super().__init__(handler.connection, 'rb')
+        self._handler = handler
+
+    def readinto(self, buffer):
+        left = self._handler.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError('istek zamanında tamamlanmadı')
+        self._sock.settimeout(min(left, SOCKET_SECONDS))
+        try:
+            return super().readinto(buffer)
+        finally:
+            self._sock.settimeout(SOCKET_SECONDS)
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'BeyinWeb'
@@ -490,7 +544,44 @@ class Handler(BaseHTTPRequestHandler):
 
     def setup(self):
         super().setup()
-        self.connection.settimeout(10)
+        self.connection.settimeout(SOCKET_SECONDS)
+        self.deadline = time.monotonic() + REQUEST_SECONDS
+        self.rfile.close()  # the socket stays open; only the reader changes
+        self.rfile = io.BufferedReader(_DeadlineSocketIO(self))
+        self._working = False
+
+    def handle_one_request(self):
+        self.deadline = time.monotonic() + REQUEST_SECONDS
+        try:
+            super().handle_one_request()
+        finally:
+            if self._working:
+                self._working = False
+                self.server.work_lock.release()
+
+    def parse_request(self):
+        """The request is read in full here, beside other requests; only then does its work wait
+        for its turn, so a slow client never holds anyone else."""
+        if not super().parse_request():
+            return False
+        if self.command == 'POST':
+            self._buffer_body()
+        self.server.work_lock.acquire()
+        self._working = True
+        if self.server.closing:
+            self.close_connection = True
+            return False
+        return True
+
+    def _buffer_body(self):
+        """A body _read_body will accept is read now, within the request deadline; one it rejects
+        is left unread, as before."""
+        length = self.headers.get('Content-Length')
+        if (self.headers.get('Transfer-Encoding') or length is None or not length.isdecimal()
+                or int(length) > MAX_BODY):
+            return
+        stream, self.rfile = self.rfile, io.BytesIO(self.rfile.read(int(length)))
+        stream.close()
 
     def handle(self):
         try:
@@ -1052,10 +1143,37 @@ def _replace_unprintable(stream):
         stream.reconfigure(errors='replace')
 
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
+    """
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    try:
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+
+
 def _state_for(vault, cli):
     """The state root beyin.py itself would use for this vault."""
     try:
-        raw = json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8')).get('state')
+        raw = _runtime_pin(vault).get('state')
     except (OSError, ValueError, AttributeError):
         raw = None
     if isinstance(raw, str) and raw and Path(raw).expanduser().is_absolute():
