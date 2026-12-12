@@ -409,7 +409,7 @@ def receipt_context(vault, state):
     # where it reads as the indexed event would be written; else the indexed summary alone.
     # An agent writes the summary: none of its lines may read as an opening section label.
     try:
-        with path.open(encoding="utf-8") as reader:
+        with path.open(encoding="utf-8", buffering=8192) as reader:
             content = reader.read(budget + 1)
     except UnicodeDecodeError:
         content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
