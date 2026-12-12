@@ -695,7 +695,8 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     """Count cards when every Last-Session entry (>1) is protected by an active/current session."""
     if name != 'Last-Session.md':
         return 0
-    lines = LINE.findall(text)
+    # Match plan() so a nested dated heading cannot split the first protected card.
+    lines = LINE.findall(text.removeprefix('\ufeff'))
     entries = [block for block in blocks(lines, name) if block['kind'] == 'entry']
     if len(entries) <= 1:
         return 0

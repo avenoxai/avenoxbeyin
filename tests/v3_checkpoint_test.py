@@ -1002,6 +1002,28 @@ class CheckpointTest(unittest.TestCase):
         static = companion_compact(self.vault, self.state, dry_run=True, now=now_dt)
         self.assertEqual(static["files"]["Last-Session.md"]["status"], "needs_rewrite")
 
+    def test_active_cards_after_bom_defer_without_a_backup(self):
+        from beyin_v3_compact import compact as companion_compact
+        from beyin_v3_parallel import receipt_session, touch
+
+        card = self.comp / "Last-Session.md"
+        now = datetime(2026, 11, 21, 10, 0, tzinfo=timezone.utc)
+        parts = []
+        for session in ("first", "second"):
+            touch(self.state, "claude", session, now=now.timestamp(), vault=self.vault)
+            parts.append(f"## 2026-11-21 09:50 · active · {receipt_session(session)[:8]}\n"
+                         "### 2026-11-20 09:00 · quoted heading\n" + "detail " * 250)
+        original = ("\ufeff" + "\n\n".join(parts) + "\n").encode("utf-8")
+        card.write_bytes(original)
+        for dry in (True, False):
+            result = companion_compact(self.vault, self.state, dry_run=dry, now=now)
+            entry = result["files"]["Last-Session.md"]
+            self.assertEqual(entry["status"], "deferred_active_sessions")
+            self.assertEqual(entry["protected_cards"], 2)
+            self.assertNotIn("backup", entry)
+            self.assertEqual(card.read_bytes(), original)
+            self.assertFalse((self.comp / "Arşiv").exists())
+
     def test_post_write_compaction_never_archives_freshly_written_card_with_older_timestamp(self):
         card = self.comp / "Last-Session.md"
         future_card = "## 2026-11-25 12:00 · ileride · ffffffff\nILERI_KART " + ("ileri saat notu. " * 75) + "\n"
