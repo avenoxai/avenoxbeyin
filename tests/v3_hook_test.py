@@ -2452,9 +2452,13 @@ class HookInstallerTest(unittest.TestCase):
             # (measured on the runners). cmd.exe supplies PATHEXT when it is missing, Git Bash passes the
             # environment on as it is, so this cleared environment has to carry it like a real session does.
             bash_env = dict(self.env, PATHEXT=os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD')
+            # A login shell can run Git for Windows post-install scripts and print their output
+            # before the hook JSON. Use a noisy synthetic profile to verify startup is isolated.
+            (Path(bash_env['HOME']) / '.bash_profile').write_text('echo synthetic profile output\n', encoding='utf-8')
             windows_hook_timeout = 90
             for flag in ('-c', '-lc'):
-                through_bash = subprocess.run([bash, flag, str(command)], input=payload, text=True, encoding='utf-8',
+                through_bash = subprocess.run([bash, '--noprofile', flag, str(command)], input=payload,
+                                              text=True, encoding='utf-8',
                                               capture_output=True, cwd=self.vault, env=bash_env, timeout=windows_hook_timeout)
                 self.assertEqual(through_bash.returncode, 0, (flag, through_bash.stderr))
                 self.assertIn('Synthetic Reviewer',
