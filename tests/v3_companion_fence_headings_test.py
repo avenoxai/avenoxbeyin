@@ -58,6 +58,15 @@ class FenceHeadingsTest(unittest.TestCase):
                 self.assertEqual(companion.excerpt('Last-Session.md', '\ufeff' + current + history),
                                  current + title + '\nArchive: real.md\n')
 
+    def test_inline_fence_after_unicode_line_separator_does_not_hide_real_heading(self):
+        for separator in ('\u2028', '\x0c', '\r'):
+            with self.subTest(separator=separator):
+                old = '## 2026-11-09\nExample' + separator + '```md\n'
+                new = '## 2026-11-10\nCurrent.\n'
+                self.assertEqual(companion.excerpt('Journal.md', old + new), new)
+                history = '## Previous sessions\n## 2026-11-08\nOld.\n'
+                self.assertEqual(companion.excerpt('Last-Session.md', old + history), old)
+
     def test_mid_line_headings_stay_in_the_body(self):
         for separator in ('\u2028', '\x0c', '\r'):
             with self.subTest(separator=separator):
