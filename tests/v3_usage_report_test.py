@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -418,6 +419,193 @@ class UsageReport(unittest.TestCase):
 def snapshot(root):
     return {str(p.relative_to(root)): (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
             for p in sorted(root.rglob('*')) if '__pycache__' not in p.parts}
+
+
+HERMES_V0235_DDL = """
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    parent_session_id TEXT,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    cwd TEXT
+);
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    role TEXT NOT NULL,
+    content TEXT,
+    tool_calls TEXT,
+    tool_name TEXT,
+    timestamp REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    compacted INTEGER NOT NULL DEFAULT 0,
+    api_content TEXT
+);
+"""
+
+
+class HermesUsageReport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hermes-usage-')
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        (base / 'Kasa Şube 🔮' / 'knowledge/concepts').mkdir(parents=True)
+        self.vault = (base / 'Kasa Şube 🔮').resolve()
+        self.db_path = base / 'hermes_state.db'
+
+    def _create_db(self, ddl=HERMES_V0235_DDL, schema_version=33):
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(ddl)
+        if schema_version is not None:
+            conn.execute('INSERT INTO schema_version(version) VALUES (?)', (schema_version,))
+        conn.commit()
+        return conn
+
+    def test_hermes_telegram_session_counts_opened_unopened_unsuggested_and_skips(self):
+        conn = self._create_db()
+        now = time.time()
+        conn.execute(
+            "INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) VALUES (?, ?, NULL, ?, ?, ?)",
+            ('tg-1', 'telegram', now - 60, now - 10, str(self.vault)),
+        )
+        # Turn 1 (SessionStart companion)
+        opening = (COMPANION_HEADER
+                   + '\n[Related source: knowledge/concepts/acilan.md]\nozet\n'
+                   + '\n[Related source: knowledge/concepts/acilmayan.md]\nozet\n')
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
+            ('tg-1', 'merhaba', now - 55, 'merhaba\n\n' + opening),
+        )
+        # Assistant reads acilan.md and an unsuggested note ilgisiz.md
+        tc_reads = json.dumps([
+            {'id': 'c1', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': str(self.vault / 'knowledge/concepts/acilan.md')})
+            }},
+            {'id': 'c2', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': str(self.vault / 'knowledge/concepts/ilgisiz.md')})
+            }},
+        ])
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
+            ('tg-1', tc_reads, now - 50),
+        )
+        # Turn 2 (UserPromptSubmit JSON)
+        body = json.dumps({'records': [{'id': 'r0', 'source': 'knowledge/concepts/kabuk.md', 'text': 'ozet'}]})
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
+            ('tg-1', 'kabuk sorusu', now - 40, 'kabuk sorusu\n\n' + JSON_PREFIX + body),
+        )
+        tc_term = json.dumps([
+            {'id': 'c3', 'type': 'function', 'function': {
+                'name': 'terminal', 'arguments': json.dumps({'command': 'cat knowledge/concepts/kabuk.md'})
+            }},
+        ])
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
+            ('tg-1', tc_term, now - 35),
+        )
+        # Unrecognized individual records (unknown role, broken tool_calls JSON, broken V3 context)
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'mystery_role', 'x', ?)",
+            ('tg-1', now - 30),
+        )
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
+            ('tg-1', '{broken-json', now - 25),
+        )
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
+            ('tg-1', 'bozuk', now - 20, JSON_PREFIX + '{"records": ['),
+        )
+        conn.commit()
+        conn.close()
+
+        before = snapshot(Path(self.tmp.name))
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        self.assertEqual(snapshot(Path(self.tmp.name)), before)
+
+        hermes = report['hermes']
+        self.assertEqual(hermes['status'], 'ok')
+        self.assertEqual(hermes['schema_version'], 33)
+        self.assertEqual(hermes['sessions'], 1)
+        self.assertEqual(hermes['sources'], {'telegram': 1})
+        self.assertEqual(hermes['skipped'], {
+            'unrecognized_records': 1,
+            'unrecognized_contexts': 1,
+            'unrecognized_tool_inputs': 1,
+        })
+        main = hermes['main']
+        self.assertEqual(main['ranked']['all']['suggested'], 3)
+        self.assertEqual(main['ranked']['all']['opened_read_grep'], 1)
+        self.assertEqual(main['ranked']['all']['opened_with_shell'], 2)
+        self.assertEqual(main['unsuggested_opened']['read_grep'], {'opens': 1, 'distinct_notes': 1})
+
+    def test_hermes_unsupported_schemas_produce_no_ratios(self):
+        # Missing DB
+        missing = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
+                              hermes_db=Path(self.tmp.name) / 'missing.db')['hermes']
+        self.assertEqual(missing['status'], 'unsupported')
+        self.assertNotIn('main', missing)
+
+        # Wrong schema_version
+        conn = self._create_db(schema_version=32)
+        conn.close()
+        wrong_ver = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
+                                hermes_db=self.db_path)['hermes']
+        self.assertEqual(wrong_ver['status'], 'unsupported')
+        self.assertEqual(wrong_ver['schema_version'], 32)
+        self.assertNotIn('main', wrong_ver)
+
+        # Missing required column (api_content)
+        self.db_path.unlink()
+        bad_ddl = HERMES_V0235_DDL.replace(',\n    api_content TEXT', '')
+        conn = self._create_db(ddl=bad_ddl, schema_version=33)
+        conn.close()
+        bad_col = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
+                              hermes_db=self.db_path)['hermes']
+        self.assertEqual(bad_col['status'], 'unsupported')
+        self.assertNotIn('main', bad_col)
+
+    def test_claude_output_unchanged_without_hermes_db_and_cli_hermes_db_flag(self):
+        claude_dir = Path(self.tmp.name) / 'claude-proj'
+        Transcript(self.vault).records('SessionStart', 'knowledge/concepts/a.md').write(claude_dir / 's.jsonl')
+        baseline = usage.build(self.vault, projects_dir=claude_dir)
+        self.assertNotIn('hermes', baseline)
+
+        conn = self._create_db()
+        conn.execute(
+            "INSERT INTO sessions(id, source, started_at, cwd) VALUES ('tg-2', 'telegram', ?, ?)",
+            (time.time() - 10, str(self.vault)),
+        )
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES ('tg-2', 'user', 'hi', ?, ?)",
+            (time.time() - 5, 'hi\n\n' + JSON_PREFIX + json.dumps({'records': [{'id': 'r0', 'source': f'knowledge/concepts/{SECRET}.md', 'text': 'x'}]})),
+        )
+        conn.commit()
+        conn.close()
+
+        script = ROOT / 'scripts/evaluate_v3_usage.py'
+        env = inherited_env(PYTHONIOENCODING='utf-8')
+        res_json = subprocess.run(
+            [sys.executable, str(script), '--vault', str(self.vault), '--projects-dir', str(claude_dir), '--hermes-db', str(self.db_path)],
+            cwd=self.tmp.name, env=env, capture_output=True, timeout=60,
+        )
+        self.assertEqual(res_json.returncode, 0, res_json.stderr.decode('utf-8', 'replace'))
+        out_json = res_json.stdout.decode('utf-8')
+        self.assertNotIn(SECRET, out_json)
+        parsed = json.loads(out_json)
+        self.assertEqual(parsed['main'], baseline['main'])
+        self.assertEqual(parsed['hermes']['status'], 'ok')
+
+        res_human = subprocess.run(
+            [sys.executable, str(script), '--vault', str(self.vault), '--projects-dir', str(claude_dir), '--hermes-db', str(self.db_path), '--human'],
+            cwd=self.tmp.name, env=env, capture_output=True, timeout=60,
+        )
+        self.assertEqual(res_human.returncode, 0, res_human.stderr.decode('utf-8', 'replace'))
+        self.assertIn('Hermes', res_human.stdout.decode('utf-8'))
+        self.assertNotIn(SECRET, res_human.stdout.decode('utf-8'))
 
 
 if __name__ == '__main__':
