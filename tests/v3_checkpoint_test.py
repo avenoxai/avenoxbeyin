@@ -981,6 +981,27 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(live_comp["status"], "deferred_active_sessions")
         self.assertEqual(live_comp["files"]["Last-Session.md"]["protected_cards"], 3)
 
+        # One old card can move. The rest are still active, not a rewrite request.
+        active = card.read_text(encoding="utf-8")
+        mixed = active.replace("## Önceki oturumlar", "## 2026-10-01 · old\nOLD_CARD\n\n## Önceki oturumlar")
+        card.write_text(mixed, encoding="utf-8", newline="\n")
+        for dry_run in (True, False):
+            compacted = companion_compact(self.vault, self.state, dry_run=dry_run, now=now_dt)
+            entry = compacted["files"]["Last-Session.md"]
+            self.assertEqual(entry["status"], "planned" if dry_run else "compacted")
+            self.assertEqual(entry["protected_cards"], 3)
+            self.assertFalse(entry["within_limit_after"])
+            self.assertNotIn("backup", entry)
+        self.assertNotIn("OLD_CARD", card.read_text(encoding="utf-8"))
+        saved = (self.comp / "Arşiv" / "Last-Session-2026-11.md").read_text(encoding="utf-8")
+        self.assertIn("OLD_CARD", saved)
+        self.assertNotIn("BENIM_KARTIM", saved)
+
+        # Non-card notes alone can fill the entire budget.
+        card.write_text("# Last-Session\n" + "X" * 3100 + "\n" + active, encoding="utf-8", newline="\n")
+        static = companion_compact(self.vault, self.state, dry_run=True, now=now_dt)
+        self.assertEqual(static["files"]["Last-Session.md"]["status"], "needs_rewrite")
+
     def test_post_write_compaction_never_archives_freshly_written_card_with_older_timestamp(self):
         card = self.comp / "Last-Session.md"
         future_card = "## 2026-11-25 12:00 · ileride · ffffffff\nILERI_KART " + ("ileri saat notu. " * 75) + "\n"

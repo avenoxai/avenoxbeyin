@@ -691,13 +691,16 @@ def _card_session_protected(block, lines, active_keys, owner_keys):
     return key in active_keys
 
 
-def _deferred_active_cards(text, name, active_sessions=None, protected_owners=None):
+def _deferred_active_cards(text, name, limit, active_sessions=None, protected_owners=None):
     """Count cards when every Last-Session entry (>1) is protected by an active/current session."""
     if name != 'Last-Session.md':
         return 0
     lines = LINE.findall(text)
     entries = [block for block in blocks(lines, name) if block['kind'] == 'entry']
     if len(entries) <= 1:
+        return 0
+    # Deferral cannot resolve overflow caused by the non-card content alone.
+    if len(text) - sum(len(lines[i]) for block in entries for i in range(block['start'], block['end'])) > limit:
         return 0
     active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
     owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
@@ -1322,13 +1325,17 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         result = plan(text, name, limit, POINTER.format(archive_relative), active_keys, protected_owners)
         report.update(archive=archive_relative)
         if result is None:
-            deferred_cards = _deferred_active_cards(text, name, active_keys, protected_owners)
-            backup = None if deferred_cards else text
+            deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners)
+            if deferred_cards:
+                files[name] = dict(report, status='deferred_active_sessions', protected_cards=deferred_cards,
+                                   reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
+                continue  # No move or backup, so an old archive need not even be read.
+            backup = text
         else:
             report.update(chars_after=companion_chars(name, result['live']), moved_chars=result['moved_chars'],
                           moved_entries=result['moved_entries'], moved_history=result['moved_history'],
                           within_limit_after=companion_chars(name, result['live']) <= limit)
-            deferred_cards = (_deferred_active_cards(result['live'], name, active_keys, protected_owners)
+            deferred_cards = (_deferred_active_cards(result['live'], name, limit, active_keys, protected_owners)
                               if not report['within_limit_after'] else 0)
             if deferred_cards:
                 report.update(protected_cards=deferred_cards)
@@ -1362,14 +1369,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             if backup is not None:
                 report.update(backup='planned')
             if result is None:
-                if deferred_cards:
-                    files[name] = dict(report, status='deferred_active_sessions',
-                                       protected_cards=deferred_cards,
-                                       reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
-                else:
-                    files[name] = dict(report, status='needs_rewrite',
-                                       reason='No Previous/Closed section and no older dated entry to move; a real run backs '
-                                              'up the full file to the archive first. Then rewrite the file within the limit.')
+                files[name] = dict(report, status='needs_rewrite',
+                                   reason='No Previous/Closed section and no older dated entry to move; a real run backs '
+                                          'up the full file to the archive first. Then rewrite the file within the limit.')
             else:
                 files[name] = dict(report, status='planned')
             continue
@@ -1411,7 +1413,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                 result = replanned
                 report.update(archive=archive_relative, chars_after=companion_chars(name, result['live']),
                               within_limit_after=companion_chars(name, result['live']) <= limit)
-                backup = None if report['within_limit_after'] else result['live']
+                backup = None if report['within_limit_after'] or report.get('protected_cards') else result['live']
                 if backup is not None and _hash(backup) not in locations:
                     # The scan above rebuilt only the pre-retry backup's delta; look up this one.
                     locations = None
@@ -1500,14 +1502,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             files[name] = dict(report, status='conflict', reason='file changed during compaction; nothing moved, retry')
             continue
         if result is None:
-            if deferred_cards:
-                files[name] = dict(report, status='deferred_active_sessions',
-                                   protected_cards=deferred_cards,
-                                   reason='Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.')
-            else:
-                files[name] = dict(report, status='needs_rewrite',
-                                   reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
-                                          'the archive. Rewrite the file within the limit.')
+            files[name] = dict(report, status='needs_rewrite',
+                               reason='No Previous/Closed section and no older dated entry to move; full file backed up to '
+                                      'the archive. Rewrite the file within the limit.')
             continue
         ledger_written = []
         if found:

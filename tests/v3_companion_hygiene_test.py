@@ -811,6 +811,13 @@ class HumanOutputTest(unittest.TestCase):
             'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
                                 'protected_cards': 3}}}, 'companion-compact')
         self.assertIn('Last-Session.md: tasinabilir icerik yok; kartlar calisan oturumlara ait (3 kart), oturumlar kapaninca arsivlenecek.', deferred)
+        for status in ('planned', 'compacted'):
+            mixed = self.entry.human_result({'status': status, 'files': {
+                'Last-Session.md': {'status': status, 'chars': 4200, 'chars_after': 3800, 'limit': 3000,
+                                    'within_limit_after': False, 'moved_chars': 400, 'protected_cards': 2}}},
+                'companion-compact')
+            self.assertNotIn('yeniden yaz', mixed)
+            self.assertIn('2 kart', mixed)
 
 
 class CompactionPlanTest(unittest.TestCase):

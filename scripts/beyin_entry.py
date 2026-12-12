@@ -1170,7 +1170,10 @@ def human_result(result, command, installed_version=None):
                 lines.append(name + ': ' + str(entry.get('chars')) + ' -> ' + str(entry.get('chars_after')) + ' karakter' +
                              (' olacak' if entry['status'] == 'planned' else '') + ', ' + str(entry.get('moved_chars')) +
                              ' karakter arsive ' + ('tasinacak' if entry['status'] == 'planned' else 'tasindi') + '.')
-                if not entry.get('within_limit_after'):
+                if entry.get('protected_cards'):
+                    lines.append(name + ': calisan oturumlara ait ' + str(entry['protected_cards']) +
+                                 ' kart korunuyor. Arsivlemek icin oturumlarin kapanmasini bekle.')
+                elif not entry.get('within_limit_after'):
                     lines.append(name + ' hala sinirin (' + str(entry.get('limit')) + ') ustunde' + rewrite_note(entry))
             elif entry.get('status') == 'needs_rewrite':
                 lines.append(name + ': tasinacak tarihli eski kayit yok' + rewrite_note(entry))
