@@ -35,6 +35,8 @@ _NO_LEARNING = re.compile(
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
+_OPENING_SOURCE_LIMIT = 8
+_OPENING_SOURCE_BYTES = 64 * 1024
 
 
 def receipt_learning(summary):
@@ -195,7 +197,7 @@ def _review_kind(vault, state, source, event, *, submission_db=None):
     from beyin_v3_recap import source_filter
     refs = event.get('refs')
     if (event.get('summary_withheld') or event.get('refs_withheld') or event.get('harness') == 'manual'
-            or not isinstance(refs, list) or not 1 <= len(refs) <= 8
+            or not isinstance(refs, list) or not 1 <= len(refs) <= _OPENING_SOURCE_LIMIT
             or len(event['summary']) > _REVIEW_RECEIPT_CHARS):
         return None
     stamp = datetime.fromisoformat(event['created_at'])
@@ -325,11 +327,12 @@ def _current_identity(root, record):
     return hashlib.sha256(raw).hexdigest() == record.get('source_sha256')
 
 
-def _hidden_sources(state: Path, sources, *, vault=None) -> set[str]:
+def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[str]:
     """One index walk for one or many sources, then live checks against a caller-bound vault.
 
-    Every indexed alias must pass. A public alias can never override a private one.
-    The lower-level API also supports callers with only a ledger and no bound vault.
+    Explicit reads and writes check all indexed aliases. The startup hint only
+    probes exact ids and live files, so it cannot supply a count or authorize a
+    decision. Lower-level callers with only a ledger retain the index-only gate.
     """
     targets = {_source_key(source) for source in sources if source}
     if not targets:
@@ -347,8 +350,12 @@ def _hidden_sources(state: Path, sources, *, vault=None) -> set[str]:
             if not isinstance(ref, str) or not ref:
                 return False
             if ref not in checked:
-                if (not _plain_vault_file(root, ref) or inside_nested_checkout(root, root / ref)
-                        or not allowed(ref, reference=True)):
+                try:
+                    if (not _plain_vault_file(root, ref) or inside_nested_checkout(root, root / ref)
+                            or (opening and (root / ref).stat().st_size > _OPENING_SOURCE_BYTES)
+                            or not allowed(ref, reference=True)):
+                        return False
+                except (OSError, ValueError):
                     return False
                 if len(checked) < 256:  # Invocation-local only, never a durable visibility decision.
                     checked.add(ref)
@@ -360,8 +367,15 @@ def _hidden_sources(state: Path, sources, *, vault=None) -> set[str]:
             from contextlib import closing
             import sqlite3
             from beyin_v3 import _untrusted, effective_visibility
-            with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-                for (payload,) in db.execute("SELECT payload FROM records"):
+            uri = db_path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0 if opening else 5)) as db:
+                if opening:
+                    rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?)) "
+                                      "AND length(CAST(payload AS BLOB)) <= ?",
+                                      (json.dumps(sorted(sources)), _OPENING_SOURCE_BYTES))
+                else:
+                    rows = db.execute("SELECT payload FROM records")
+                for (payload,) in rows:
                     rec = json.loads(payload)
                     identities = (_source_key(value) for value in (rec.get("id"), rec.get("source"))
                                   if isinstance(value, str) and value.strip())
@@ -567,18 +581,37 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
         raise _LedgerReadError('learning candidate listing failed') from exc
 
 
-def open_candidates_summary(state: Path, *, max_bytes: int = 512 * 1024) -> tuple[int, str | None] | None:
-    """Return the count and oldest candidate date, or None if startup cannot read the full ledger within budget."""
-    count, oldest = 0, None
+def open_candidates_summary(state: Path, *, max_bytes: int = 512 * 1024,
+                            vault: Path | None = None) -> tuple[int | None, str | None] | None:
+    """Count unsourced candidates exactly. A sourced opening can only suggest a live review.
+
+    A full alias walk belongs to the explicit CLI, not SessionStart. (None, None)
+    means a count and oldest date would risk describing hidden rows. A bare None
+    means there is no safe hint or that the ledger exceeded its read budget.
+    """
+    count, oldest, refs = 0, None, set()
     try:
         for item in _iter_candidates(state, None, "candidate", None, None, strict=True,
                                      include_cli_fallback=False, max_bytes=max_bytes):
+            source = item.get("source", "")
+            if vault is not None and not isinstance(source, str):
+                continue
+            if vault is not None and source:
+                if len(refs) < _OPENING_SOURCE_LIMIT:
+                    refs.add(source)
+                continue
             count += 1
             created = _created_at(item)
             if created is not None and (oldest is None or created < oldest):
                 oldest = created
     except _StartupBudgetExceeded:
         return None
+    if refs:
+        if not count:
+            hidden = _hidden_sources(state, refs, vault=vault, opening=True)
+            if all(_source_key(ref) in hidden for ref in refs):
+                return None
+        return None, None
     return count, datetime.fromtimestamp(oldest, timezone.utc).date().isoformat() if oldest is not None else None
 
 

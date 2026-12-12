@@ -1963,8 +1963,10 @@ def main(*, grant_origin=None):
                     pass  # An informational review hint must never block or alter opening context.
                 try:
                     from beyin_v3_learning import open_candidates_summary
-                    summary = open_candidates_summary(state)
-                    if summary is not None and summary[0]:
+                    summary = open_candidates_summary(state, vault=vault)
+                    if summary == (None, None):
+                        review_notice += 'Review visible learning candidates with python3 beyin.py learn --list --all.\n'
+                    elif summary is not None and summary[0]:
                         count, oldest = summary
                         review_notice += (f'Open learning candidates: {count}'
                                           + (f'; oldest {oldest}' if oldest else '')

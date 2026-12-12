@@ -247,6 +247,78 @@ class LearningStreamTest(unittest.TestCase):
             self.assertEqual(learning.resolve_candidates(self.state, 'here', sources=[source], vault=vault), 128)
             reads.assert_called_once()
 
+    def test_installed_opening_suppresses_counts_for_sourced_rows_and_hides_private_only(self):
+        vault = self.root / 'vault'
+        vault.mkdir()
+        note = vault / 'topic.md'
+        note.write_text('---\nid: topic-id\n---\n# Test\n', encoding='utf-8')
+        env = isolated_env(self.root / 'home')
+        env.update(BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1')
+        installed = install(vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.assertEqual(run_python(vault / 'beyin.py', ['sync'], vault, env).returncode, 0)
+
+        def start(session):
+            hook = vault / '.claude/scripts/beyin_v3_hook.py'
+            response = run_python(hook, ['--vault', vault, '--state', self.state, '--harness', 'claude'],
+                                  vault, env, dict(hook_event_name='SessionStart', session_id=session))
+            self.assertEqual(response.returncode, 0, response.stderr)
+            return json.loads(response.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+        learning.stage_candidate(self.state, 'previous', 'ID_SENTINEL', 'topic-id')
+        initial = start('id-only')
+        self.assertIn('learn --list --all', initial)
+        self.assertNotIn('Open learning candidates:', initial)
+        self.assertNotIn('ID_SENTINEL', initial)
+        learning.stage_candidate(self.state, 'previous', 'PATH_SENTINEL', 'topic.md')
+        saved = self.ledger.read_bytes()
+        note.write_text('---\nid: topic-id\nvisibility: private\n---\n# Test\n', encoding='utf-8')
+        hidden = start('hidden')
+        self.assertNotIn('Open learning candidates:', hidden)
+        self.assertNotIn('learn --list', hidden)
+        self.assertNotIn('SENTINEL', hidden)
+        self.assertEqual(self.ledger.read_bytes(), saved)
+        learning.stage_candidate(self.state, 'earlier', 'No source')
+        mixed = start('mixed')
+        self.assertIn('learn --list --all', mixed)
+        self.assertNotIn('Open learning candidates:', mixed)
+
+    def test_opening_ignores_malformed_sources_and_counts_legacy_rows_like_list(self):
+        vault = self.root / 'vault'
+        vault.mkdir()
+        row = learning.stage_candidate(self.state, 'old', 'Test')
+        row.pop('source')
+        rows = [dict(row, source=bad, created_at='2010-10-10T08:30:00Z') for bad in (None, [], {}, 0, False, 1)]
+        rows.append(dict(row, created_at='2026-12-01T00:00:00Z'))
+        self.ledger.write_text(''.join(json.dumps(item) + '\n' for item in rows), encoding='utf-8')
+        self.assertEqual(learning.list_candidates(self.state, vault=vault), [rows[-1]])
+        self.assertEqual(learning.open_candidates_summary(self.state, vault=vault), (1, '2026-12-01'))
+
+    def test_opening_never_walks_the_index_for_candidate_sources(self):
+        vault = self.root / 'vault'
+        vault.mkdir()
+        (vault / 'topic.md').write_text('---\nid: topic-id\n---\n# Test\n', encoding='utf-8')
+        engine = SyncEngine(vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+        learning.stage_candidate(self.state, 's', 'ID', 'topic-id')
+        learning.stage_candidate(self.state, 's', 'Path', 'topic.md')
+        sql = []
+        connect = sqlite3.connect
+
+        class Traced(sqlite3.Connection):
+            def execute(self, statement, *args):
+                sql.append(statement)
+                return super().execute(statement, *args)
+
+        with patch.object(sqlite3, 'connect', lambda *a, **kw: connect(*a, factory=Traced, **kw)):
+            self.assertEqual(learning.open_candidates_summary(self.state, vault=vault), (None, None))
+        self.assertTrue(sql)
+        self.assertFalse([q for q in sql if 'FROM records' in q and 'WHERE id' not in q])
+        self.assertIsNone(learning.open_candidates_summary(self.state, vault=vault, max_bytes=1))
+        (vault / 'topic.md').write_text('# Oversized\n' + 'x' * (64 * 1024), encoding='utf-8')
+        self.assertIsNone(learning.open_candidates_summary(self.state, vault=vault))
+
     def test_receipt_does_not_decide_between_scopes_for_the_same_source(self):
         vault = self.root / 'vault'
         (vault / 'notes').mkdir(parents=True)
