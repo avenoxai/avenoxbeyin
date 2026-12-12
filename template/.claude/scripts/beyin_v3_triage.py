@@ -722,7 +722,12 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
 
 
 def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: Path | None = None) -> dict:
-    from beyin_v3_projections import is_distillation_path_excluded
+    try:
+        from beyin_v3_projections import is_distillation_path_excluded
+    except ImportError:  # 3.25.1 projections during an interrupted update or rollback
+        def is_distillation_path_excluded(relative):
+            folded = relative.casefold()
+            return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
 
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
