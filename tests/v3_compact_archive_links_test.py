@@ -87,6 +87,13 @@ class ArchiveLinkTest(unittest.TestCase):
     def test_crlf(self):
         self.run_case('\r\n')
 
+    def test_leading_bom_does_not_hide_a_code_fence_from_the_link_scan(self):
+        code = '~~~md\n\n[example](../code.md)\n\n~~~\n\n'
+        paragraph = '[plain](../plain.md)\n'
+        source = '\ufeff' + code + paragraph
+        self.assertEqual(compact.relink_for_archive(code + paragraph, source, '850-Companion'),
+                         code + '[plain](../../plain.md)\n')
+
     def test_retry_after_crash_reuses_the_rewritten_record(self):
         # The live note was not rewritten (crash after the archive write); an unrelated edit to the
         # card that stays live now makes the whole note unsure, so the payload would come out raw.

@@ -209,8 +209,9 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
+    # Only match at verified line starts, including the first heading after a BOM.
     starts = _line_headings(content, 2)
-    pattern = re.compile(rf"^## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
+    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
     if opening:
@@ -224,7 +225,7 @@ def _prepare_card(content, card, session, now):
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
     preamble = content[:start]
-    if preamble and not preamble.endswith(newline * 2):
+    if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"
