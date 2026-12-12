@@ -470,8 +470,13 @@ while [ "$i" -le 100 ]; do
   assert_json_or_empty "$TEST_TMP/concurrent-$i.out" UserPromptSubmit
   i=$((i + 1))
 done
-[ "$(sed -n '1p' "$STATE/prompt_count.$CONCURRENT_KEY")" = 100 ] \
-  || fail "100 eşzamanlı çağrı sonrası sayaç 100 değil"
+CONCURRENT_FINAL=$(sed -n '1p' "$STATE/prompt_count.$CONCURRENT_KEY" 2>/dev/null || :)
+CONCURRENT_LOCK="yok"
+if [ -d "$STATE/prompt_count.$CONCURRENT_KEY.lock" ]; then
+  CONCURRENT_LOCK="kilit-dizini-kaldi"
+fi
+[ "$CONCURRENT_FINAL" = 100 ] \
+  || fail "100 eşzamanlı çağrı sonrası sayaç $CONCURRENT_FINAL değil (kilit: $CONCURRENT_LOCK)"
 pass "100 gerçek paralel prompt-counter çağrısı atomik kilitle tam olarak 100 sayılıyor"
 
 cat > "$VAULT/.claude/scripts/flush.py" <<'PY'
