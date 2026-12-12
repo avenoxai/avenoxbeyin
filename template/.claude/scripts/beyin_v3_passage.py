@@ -180,10 +180,13 @@ def _dotted_match_score(passage, patterns, meta_cache):
         aka = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str)) if isinstance(aliases, list) else ""
         source = str(record.get("source", ""))[:META_CHARS]
         title = str(record.get("title", ""))[:META_CHARS]
-        meta = meta_cache[record["id"]] = _dotted_text(f"{source}\n{title}\n{aka}")
+        # Bound metadata work to one scan per source even when many passages qualify.
+        fields = _dotted_text(f"{source}\n{title}\n{aka}")
+        meta = meta_cache[record["id"]] = tuple(2 if exact.search(fields) else 1 if partial.search(fields) else 0
+                                               for exact, partial in patterns)
     hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
-    return sum(2.0 if ex.search(hay) or ex.search(meta) else 1.0 if pt.search(hay) or pt.search(meta) else 0.0
-               for ex, pt in patterns)
+    return sum(2 if score == 2 or exact.search(hay) else 1 if score or partial.search(hay) else 0
+               for score, (exact, partial) in zip(meta, patterns))
 
 
 def _clean_query_urls(query):

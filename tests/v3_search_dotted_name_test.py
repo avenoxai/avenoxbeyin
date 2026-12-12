@@ -53,6 +53,14 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
         record = {'id': 'x', 'text': 'işlem.dev'}
         self.assertEqual(passage._dotted_match_score((record, '', 0, len(record['text']), ''), patterns, {}), 2)
 
+    def test_metadata_is_scored_once_and_does_not_hide_a_better_passage(self):
+        record = {'id': 'guide', 'title': 'next.config', 'text': 'prefix next.config.ts'}
+        patterns = passage._compile_dotted_patterns(('next.config.ts',))
+        cache = {}
+        for end, expected in ((6, 1), (len(record['text']), 2), (6, 1)):
+            self.assertEqual(passage._dotted_match_score((record, '', 0, end, ''), patterns, cache), expected)
+        self.assertEqual(cache, {'guide': (1,)})
+
     def test_query_dotted_names_and_subparts(self):
         for query, expected in [
             ('https://api.fxtwitter.com/user/status/1', ('api.fxtwitter.com',)),
