@@ -354,8 +354,14 @@ class BridgeTest(unittest.TestCase):
         stop_payload = dict(self.payload, hook_event_name='Stop')
         stop_res = self.invoke(stop_payload, harness='claude')
         self.assertEqual(stop_res.get('decision'), 'block')
+        reason = stop_res['reason']
         self.assertIn('files were edited in this external project session but no receipt was written',
-                      stop_res.get('reason', ''))
+                      reason)
+        self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH --json', reason)
+        self.assertIn('separate line in the receipt summary', reason)
+        self.assertIn('Öğrenilen:', reason)
+        self.assertIn('Learned:', reason)
+        self.assertIn('Öğrenilen: yok (<reason>)', reason)
 
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
