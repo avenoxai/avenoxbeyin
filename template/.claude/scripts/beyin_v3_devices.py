@@ -31,6 +31,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 
@@ -41,6 +42,7 @@ LEVELS = ('solo', 'phone', 'computers')
 PHONE_SYNCS = ('icloud', 'obsidian-sync', 'other')
 GIT_TIMEOUT = 20
 STASH_PROBE_TIMEOUT = 0.5
+MAX_GITATTRIBUTES_BYTES = 1024 * 1024
 SYNC_TIMEOUT = 60
 DOC = 'docs/v3/DEVICES.md'
 
@@ -322,15 +324,34 @@ def _git_facts(vault, *, timeout=GIT_TIMEOUT):
             'git_file_in_vault': (vault / '.git').is_file()}
 
 
+def _gitattributes_text(path):
+    # Doctor also inspects repositories it did not create. Never follow a link or
+    # block on a pipe, even if the directory entry changes during the check.
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_size > MAX_GITATTRIBUTES_BYTES
+            or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError('not a bounded regular file')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            raise OSError('file changed')
+        data = handle.read(MAX_GITATTRIBUTES_BYTES + 1)
+    if len(data) > MAX_GITATTRIBUTES_BYTES:
+        raise OSError('file grew')
+    return data.decode('utf-8-sig', errors='replace')
+
+
 def _gitattributes_summary(vault):
     path = Path(vault) / '.gitattributes'
+    unavailable = False
     try:
-        with path.open(encoding='utf-8-sig', errors='replace', newline='\n') as handle:
-            text = handle.read()
+        text = _gitattributes_text(path)
         exists = True
+    except FileNotFoundError:
+        text, exists = '', False
     except OSError:
-        text = ''
-        exists = False
+        text, exists, unavailable = '', True, True
     receipts_no_text = archive_no_text = archive_union_conflict = False
     archive_pattern = '**/Arşiv/*.md'
     quoted_archive = '"' + archive_pattern + '"'
@@ -355,6 +376,7 @@ def _gitattributes_summary(vault):
     missing_union = [rule for rule in _UNION_RULES if rule not in union_rules]
     return {
         'exists': exists,
+        **({'unavailable': True} if unavailable else {}),
         'receipts_no_text': receipts_no_text,
         'archive_no_text': archive_no_text,
         'archive_union_conflict': archive_union_conflict,
@@ -580,7 +602,9 @@ def _plan_computers(vault, location, manual, warnings):
     scope = _archive_union_scope()
     if attrs['archive_union_conflict']:
         warnings.append(_archive_union_warning())
-    if not attrs['receipts_no_text'] or not attrs['archive_no_text'] or attrs['missing_union_rules']:
+    if attrs.get('unavailable'):
+        warnings.append('Cannot inspect .gitattributes. Check access and use a regular file no larger than 1 MiB.')
+    elif not attrs['receipts_no_text'] or not attrs['archive_no_text'] or attrs['missing_union_rules']:
         manual.append('Add the recommended rules to .gitattributes (receipts/** -text, **/Arşiv/*.md -text, and '
                       'merge=union for Last-Session.md, Journal.md, Kararlar.md; see docs/v3/MULTI-MACHINE.md). ' + scope)
     if comp['in_progress_conflict']:

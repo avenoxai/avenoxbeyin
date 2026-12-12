@@ -68,6 +68,27 @@ class SettingsTest(Base):
         self.assertEqual(devices.doctor(state), {"enabled": False})
         self.assertEqual(list(state.iterdir()), [])
 
+    def test_attributes_summary_declines_oversize_and_special_files(self):
+        vault, state = self.machine()
+        (state / devices.SETTINGS_FILE).write_text(
+            json.dumps({"schema": 1, "level": "computers", "phone_sync": None}), encoding="utf-8")
+        path = vault / ".gitattributes"
+        path.write_bytes(b"receipts/** -text\n" + b" " * 1048576)
+        summary = devices.doctor(state, vault)["gitattributes"]
+        self.assertTrue(summary.get("unavailable"))
+        self.assertFalse(summary["receipts_no_text"])
+        path.unlink()
+        self.assertFalse(devices.doctor(state, vault)["gitattributes"]["exists"])
+        if os.name == "posix":
+            target = self.tmp / "outside"
+            target.write_text("receipts/** -text\n", encoding="utf-8")
+            path.symlink_to(target)
+            self.assertTrue(devices.doctor(state, vault)["gitattributes"]["unavailable"])
+            path.unlink()
+            os.mkfifo(path)
+            with mock.patch.object(devices.os, "open", side_effect=AssertionError("opened FIFO")):
+                self.assertTrue(devices._gitattributes_summary(vault)["unavailable"])
+
     def test_broken_settings_read_as_off_and_are_not_overwritten(self):
         vault, state = self.machine()
         (state / devices.SETTINGS_FILE).write_text("{not json", encoding="utf-8")

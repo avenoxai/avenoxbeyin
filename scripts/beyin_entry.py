@@ -1633,7 +1633,10 @@ def human_result(result, command, installed_version=None):
                              '(bkz. docs/v3/MULTI-MACHINE.md).')
             if gitattrs and (not gitattrs.get('exists') or not gitattrs.get('receipts_no_text')
                              or not gitattrs.get('archive_no_text') or gitattrs.get('missing_union_rules')):
-                if not gitattrs.get('exists'):
+                if gitattrs.get('unavailable'):
+                    lines.append('Çoklu cihaz uyarısı: .gitattributes okunamadı. Erişim iznini ve dosyanın '
+                                 'en fazla 1 MiB boyutunda normal bir dosya olduğunu kontrol edin.')
+                elif not gitattrs.get('exists'):
                     lines.append('Çoklu cihaz uyarısı: .gitattributes dosyası eksik; önerilen kuralları ekleyin '
                                  '(receipts/** -text, **/Arşiv/*.md -text ve Last-Session.md, Journal.md, '
                                  'Kararlar.md için merge=union; bkz. docs/v3/MULTI-MACHINE.md).')
