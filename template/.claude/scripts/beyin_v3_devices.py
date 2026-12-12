@@ -891,7 +891,8 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             'rebased': rebased,
             'pushed': False,
             'error_type': type(exc).__name__,
-            'message': str(exc)[:240],
+            # The error can contain private note contents and local paths.
+            'message': 'Local index sync failed.',
             'recovery_steps': [
                 'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.',
             ],

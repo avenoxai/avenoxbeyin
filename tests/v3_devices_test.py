@@ -969,8 +969,10 @@ class ComputersSyncTest(Base):
         self.assertFalse(result["pushed"])
         self.assertEqual(result["error_type"], "RuntimeError")
         self.assertTrue(result.get("recovery_steps"))
+        self.assertNotIn("index database locked", json.dumps(result))
 
         last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_text(encoding="utf-8"))
+        self.assertNotIn("index database locked", json.dumps(last_sync))
         self.assertEqual(last_sync["status"], "sync_degraded")
         self.assertTrue(last_sync["rebased"])
         self.assertFalse(last_sync["pushed"])
