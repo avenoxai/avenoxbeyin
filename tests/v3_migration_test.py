@@ -129,7 +129,11 @@ class MigrationTest(unittest.TestCase):
         tools = Path(self.temp.name) / 'bin'
         tools.mkdir()
         model = tools / 'claude'
-        model.write_bytes(b'#!/bin/sh\ncat >/dev/null\nsleep 300\n')
+        # The V2 writer records inflight *before* spawning the model. Killing the
+        # group while a fork is still starting can leave a transient copy of the
+        # lock descriptor. Synchronize after exec and stdin consumption instead.
+        ready = Path(self.temp.name) / 'model-ready'
+        model.write_bytes(b'#!/bin/sh\ncat >/dev/null\n: > "$HOME/model-ready"\nexec sleep 300\n')
         model.chmod(0o755)
         transcript = Path(self.temp.name) / 'transcript.jsonl'
         transcript.write_bytes((json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'Synthetic question.'}}) + '\n' +
@@ -164,10 +168,11 @@ class MigrationTest(unittest.TestCase):
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline and writer.poll() is None:
             sentinels = [path for path in legacy.glob('flush-*.json') if b'"inflight"' in path.read_bytes()]
-            if sentinels:
+            if sentinels and ready.is_file():
                 break
             time.sleep(0.05)
-        self.assertEqual(len(sentinels), 1, 'stock flush never reached its model call')
+        self.assertTrue(ready.is_file(), 'stock flush never reached its model call')
+        self.assertEqual(len(sentinels), 1)
         sentinel = sentinels[0]
         self.assertTrue(sentinel.with_suffix('.lock').is_file())
         with self.assertRaisesRegex(RuntimeError, 'legacy writer lock is active'):
