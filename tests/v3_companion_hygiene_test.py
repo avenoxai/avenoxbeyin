@@ -807,6 +807,10 @@ class HumanOutputTest(unittest.TestCase):
         self.assertIn('Threads.md: not UTF-8; nothing moved.', odd)
         refused = self.entry.human_result({'status': 'needs_attention', 'files': {}, 'limits_file': 'invalid'}, 'companion-compact')
         self.assertIn('Sinir ayari okunamadi', refused)
+        deferred = self.entry.human_result({'status': 'deferred_active_sessions', 'files': {
+            'Last-Session.md': {'status': 'deferred_active_sessions', 'chars': 3600, 'limit': 3000,
+                                'protected_cards': 3}}}, 'companion-compact')
+        self.assertIn('Last-Session.md: tasinabilir icerik yok; kartlar calisan oturumlara ait (3 kart), oturumlar kapaninca arsivlenecek.', deferred)
 
 
 class CompactionPlanTest(unittest.TestCase):

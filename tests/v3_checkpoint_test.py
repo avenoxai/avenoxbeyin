@@ -914,7 +914,8 @@ class CheckpointTest(unittest.TestCase):
         archive = (self.comp / "Arşiv" / "Last-Session-2026-11.md").read_text(encoding="utf-8")
         self.assertIn("TEK_BUYUK_KART", archive)
 
-    def test_post_write_compaction_reports_needs_rewrite_when_parallel_sessions_protect_all_cards(self):
+    def test_post_write_compaction_defers_when_parallel_sessions_protect_all_cards(self):
+        from beyin_v3_compact import compact as companion_compact
         from beyin_v3_parallel import receipt_session, touch
 
         card = self.comp / "Last-Session.md"
@@ -934,14 +935,51 @@ class CheckpointTest(unittest.TestCase):
             "card": {"label": "ikinci oturum", "body": "BENIM_KARTIM " + ("yeni oturum ayrıntısı. " * 60)},
             "now": now_dt.isoformat(),
         }
+        preview = run_checkpoint(None, self.vault, self.state, req, session="second-parallel-session", dry_run=True)
+        self.assertEqual(preview["steps"]["compact"], "deferred_active_sessions")
+        self.assertEqual(preview["status"], "succeeded")
+
         res = run_checkpoint(self.sync, self.vault, self.state, req, session="second-parallel-session")
         self.assertEqual(res["steps"]["card"], "written")
-        self.assertEqual(res["steps"]["compact"], "needs_rewrite")
-        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["steps"]["compact"], "deferred_active_sessions")
+        self.assertEqual(res["status"], "succeeded")
         live = card.read_text(encoding="utf-8")
         self.assertIn("PARALEL_KART", live)
         self.assertIn("BENIM_KARTIM", live)
-        self.assertTrue((self.comp / "Arşiv" / "Last-Session-2026-11.md").is_file())
+        self.assertFalse((self.comp / "Arşiv" / "Last-Session-2026-11.md").exists())
+
+        dry = companion_compact(self.vault, self.state, dry_run=True, now=now_dt)
+        self.assertEqual(dry["status"], "dry_run")
+        # Without touching second-parallel-session in active sessions, only peer_session is active.
+        touch(self.state, "claude", "second-parallel-session", now=now_dt.timestamp(), vault=self.vault)
+        dry = companion_compact(self.vault, self.state, dry_run=True, now=now_dt)
+        entry = dry["files"]["Last-Session.md"]
+        self.assertEqual(entry["status"], "deferred_active_sessions")
+        self.assertEqual(entry["protected_cards"], 2)
+        self.assertEqual(
+            entry["reason"],
+            "Taşınabilir içerik yok; kartlar çalışan oturumlara ait, oturumlar kapanınca arşivlenecek.",
+        )
+
+        # When a third active session joins and Last-Session already has a pointer-only history section,
+        # all 3 cards remain protected and compaction still defers cleanly.
+        third_session = "third-parallel-session"
+        touch(self.state, "claude", third_session, now=now_dt.timestamp(), vault=self.vault)
+        req3 = {
+            "card": {"label": "ucuncu oturum", "body": "UCUNCU_KART " + ("ek oturum ayrıntısı. " * 30)},
+            "now": now_dt.isoformat(),
+        }
+        card.write_text(
+            live.rstrip() + "\n\n## Önceki oturumlar\n\nArşivlenen metin: `Companion/Arşiv/Last-Session-2026-11.md`\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        res3 = run_checkpoint(self.sync, self.vault, self.state, req3, session=third_session)
+        self.assertEqual(res3["steps"]["compact"], "deferred_active_sessions")
+        self.assertEqual(res3["status"], "succeeded")
+        live_comp = companion_compact(self.vault, self.state, dry_run=False, now=now_dt)
+        self.assertEqual(live_comp["status"], "deferred_active_sessions")
+        self.assertEqual(live_comp["files"]["Last-Session.md"]["protected_cards"], 3)
 
     def test_post_write_compaction_never_archives_freshly_written_card_with_older_timestamp(self):
         card = self.comp / "Last-Session.md"

@@ -1174,6 +1174,10 @@ def human_result(result, command, installed_version=None):
                     lines.append(name + ' hala sinirin (' + str(entry.get('limit')) + ') ustunde' + rewrite_note(entry))
             elif entry.get('status') == 'needs_rewrite':
                 lines.append(name + ': tasinacak tarihli eski kayit yok' + rewrite_note(entry))
+            elif entry.get('status') == 'deferred_active_sessions':
+                count = entry.get('protected_cards')
+                detail = f' ({count} kart)' if count else ''
+                lines.append(name + ': tasinabilir icerik yok; kartlar calisan oturumlara ait' + detail + ', oturumlar kapaninca arsivlenecek.')
             elif entry.get('status') == 'conflict':
                 lines.append(name + ': islem sirasinda dosya degisti; hicbir sey tasinmadi, tekrar dene.')
             elif entry.get('status') == 'needs_attention':

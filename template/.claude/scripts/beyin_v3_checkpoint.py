@@ -517,11 +517,14 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if dry_run:
             if preview["status"] != "dry_run":
                 steps["compact"] = preview["status"]
-            elif any(item["status"] == "needs_rewrite" or item.get("within_limit_after") is False
+            elif any(item["status"] == "needs_rewrite"
+                     or (item.get("within_limit_after") is False and not item.get("protected_cards"))
                      for item in files_preview):
                 steps["compact"] = "needs_rewrite"
             elif any(item["status"] == "planned" for item in files_preview):
                 steps["compact"] = "planned"
+            elif any(item["status"] == "deferred_active_sessions" for item in files_preview):
+                steps["compact"] = "deferred_active_sessions"
             else:
                 steps["compact"] = "skipped_within_limit"
         else:
@@ -535,7 +538,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 ):
                     sync.sync()
             elif preview["status"] == "dry_run":
-                steps["compact"] = "skipped_within_limit"
+                if any(item["status"] == "deferred_active_sessions" for item in files_preview):
+                    steps["compact"] = "deferred_active_sessions"
+                else:
+                    steps["compact"] = "skipped_within_limit"
             else:
                 steps["compact"] = preview["status"]
     except Exception as exc:
