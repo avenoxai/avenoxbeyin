@@ -100,6 +100,41 @@ class SourcePathTest(unittest.TestCase):
         with self.subTest(phase="verify"), self.assertRaises(ValueError):
             engine.store._source("a.md", _resolved=resolved)
 
+    def test_change_during_alias_check_precedes_warm_signature_lookup(self):
+        import json
+        import beyin_v3_sync as sync
+        note = self.vault / "one.md"
+        before = b"---\nid: target\nvisibility: public \n---\nSample.\n"
+        after = before.replace(b"public ", b"private")
+        note.write_bytes(before)
+        engine = sync.SyncEngine(self.vault, self.root / "other-state")
+        self.addCleanup(engine.store.close)
+        engine.receipt("open", "SYNTHETIC_SUMMARY", ["one.md"], "codex")
+        now = sync.time.time_ns() + 5_000_000_000
+        with patch.object(sync.time, "time_ns", return_value=now):
+            engine.sync()
+            engine.sync()
+            st = note.stat()
+            original, touched = engine._source_identity, []
+
+            def change_during_identity(path):
+                if path == note and not touched:
+                    touched.append(True)
+                    # Use a new file id: Windows ctime denotes creation time.
+                    replacement = note.with_suffix(".tmp")
+                    replacement.write_bytes(after)
+                    os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+                    replacement.replace(note)
+                return original(path)
+
+            with patch.object(engine, "_source_identity", change_during_identity):
+                engine.sync()
+            self.assertTrue(touched)
+        with engine.store._connect() as db:
+            payload = db.execute("SELECT payload FROM records WHERE id='target'").fetchone()[0]
+            self.assertEqual(json.loads(payload)["visibility"], "private")
+        self.assertNotIn("SYNTHETIC_SUMMARY", (self.vault / "knowledge/v3/outcomes.md").read_text(encoding="utf-8"))
+
     @unittest.skipUnless(os.name == "posix", "ordinary POSIX path optimization")
     def test_each_ordinary_read_resolves_without_rebuilding_path_objects(self):
         original = os.path.realpath

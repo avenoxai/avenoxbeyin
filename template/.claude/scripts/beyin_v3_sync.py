@@ -855,27 +855,42 @@ class SyncEngine:
 
     def _scan_path(self, relative):
         """Prove a walk entry's realpath using the already resolved vault root."""
-        if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts:
+        if not isinstance(relative, str):
             raise ValueError('relative source required')
-        path = self.root / relative
-        if not path.is_relative_to(self.root):
-            raise ValueError('source outside vault')
-        # The resolved vault root itself can move under a redirected ancestor.
-        cursor = str(path.parent)
-        while (parent := os.path.dirname(cursor)) != cursor:
-            if _path_redirected(cursor):
-                break
-            cursor = parent
+        if os.name == 'posix':
+            if relative.startswith('/') or '..' in relative.split('/'):
+                raise ValueError('relative source required')
         else:
-            try:
-                # A single no-follow stat proves both the final component's
-                # type and that it is not redirected. Avoid stat + is_file.
-                info = path.stat(follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
-                    return path, path
-            except OSError:
-                pass
-        # Keep the original error for missing, symlinked and outside sources.
+            parsed = Path(relative)
+            if parsed.is_absolute() or '..' in parsed.parts:
+                raise ValueError('relative source required')
+        path = self.root / relative
+        if os.name != 'posix' and not path.is_relative_to(self.root):
+            raise ValueError('source outside vault')
+        # Check all parents. A rename followed by a symlink above the vault
+        # may preserve the vault inode even though its real path has changed.
+        cursor = str(path)
+        while True:
+            if os.name == 'posix':
+                cut = cursor.rfind('/')
+                if cut <= 0:
+                    break
+                cursor = cursor[:cut]
+            else:
+                parent = os.path.dirname(cursor)
+                if parent == os.path.dirname(parent):
+                    break
+                cursor = parent
+            if _path_redirected(cursor):
+                checked = self._path(relative, existing=True)
+                return checked, checked.resolve()
+        try:
+            info = path.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+                return path, path
+        except OSError:
+            pass
+        # Preserve normal errors for missing, symlinked and outside sources.
         checked = self._path(relative, existing=True)
         return checked, checked.resolve()
 
@@ -1078,6 +1093,7 @@ class SyncEngine:
                     continue
                 if relative_directory is None:
                     relative_directory = Path(directory).relative_to(self.root)
+                    prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
                     # Never read; a name that is not UTF-8 is shown printable, as below.
                     warnings.append({'source': _printable_source(relative_directory, name),
@@ -1088,7 +1104,7 @@ class SyncEngine:
                     warnings.append({'source': _printable_source(relative_directory, name),
                                      'reason': NAME_NOT_UTF8})
                     continue
-                relative = (relative_directory / name).as_posix()
+                relative = prefix + name
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
@@ -1104,7 +1120,11 @@ class SyncEngine:
                         # edited view. Omitting it also retires its owned record and
                         # signature through sync's normal stale-source cleanup.
                         continue
-                    st = os.stat(resolved)
+                    # A note can change during the view identity check. Only a
+                    # fresh stat after that check may authorize a cache hit.
+                    st = os.stat(resolved, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                        raise ValueError('source changed while scanning')
                     if cache is not None:
                         id = cache.lookup(relative, st)
                         if id is not None:
