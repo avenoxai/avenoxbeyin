@@ -30,7 +30,11 @@ import tempfile
 import time
 import unicodedata
 
-from beyin_v3 import HARNESSES, STOPWORDS, _allowed_statuses, _fold, _json, _link_topic, _link_weight, _name_match_score, _query_compounds, _query_roots, _status_allowed, _strict_terms, _tokens, pack_context, pack_widened
+from beyin_v3 import (
+    HARNESSES, STOPWORDS, _allowed_statuses, _detail_terms, _fold, _json, _link_topic, _link_weight,
+    _name_match_score, _query_compounds, _query_roots, _specific_names, _status_allowed,
+    _strict_terms, _tokens, pack_context, pack_widened,
+)
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
@@ -714,7 +718,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
               for term, stem in sorted((compounds or {}).items()) if term in terms]
     dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
     name_terms = terms - link_terms if link_terms else terms
-    best, names, dotted_meta = {}, {}, {}
+    details = _detail_terms(name_terms)
+    best, matches, dotted_meta = {}, {}, {}
     for passage in index.passages:
         tokens = passage[4]
         shared = [term for term, probe in probes if probe in tokens]
@@ -737,18 +742,18 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if dotted_patterns:
             rank += _dotted_match_score(passage, dotted_patterns, dotted_meta)
         record = passage[0]
-        # The name score depends on the record and the query only: once per record, not per passage.
-        name_score = names.get(record["id"])
-        if name_score is None:
-            name_score = names[record["id"]] = _name_match_score(record, name_terms)
-        if name_score > 0:
-            rank += 10.0 * name_score
         if rank_adjustments:
             rank += rank_adjustments.get(record["id"], 0.0)
         current = best.get(record["id"])
         if current is None or rank > current[0]:
             best[record["id"]] = (rank, passage)
-    ranked = list(best.values())
+            if len(details) >= 3 and rank >= 0:
+                matches[record["id"]] = len(details.intersection(shared))
+    # Name priority is constant across the passages of one source. Apply it
+    # once, after the admission floor and the best passage have been chosen.
+    names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage) in best.items()}
+    names = _specific_names(names, matches, len(details))
+    ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
     ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
                                   item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
     ranked = ranked[:limit]

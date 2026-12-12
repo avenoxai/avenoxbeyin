@@ -44,6 +44,50 @@ class TitleMatchSearchTest(unittest.TestCase):
         res = self.store.retrieve(query, limit=limit, strict=strict)
         return [r["id"] for r in res.get("records", [])]
 
+    def test_complete_topic_can_beat_a_broad_title_without_a_due_date(self):
+        self.ingest("show", "Kuzey festivali sahne akışı ve kapı saatleri.",
+                    "topics/index.md", title="Kuzey festivali")
+        self.ingest("detail", "Kuzey festivali günü için piyano akordu planla.",
+                    "topics/schedule.md")
+        for query, expected in (("Kuzey festivali piyano akordu", "detail"),
+                                ("Kuzey festivali piyano akordu hakkında bilgi ver", "detail"),
+                                ("Kuzey festivali piyano akordu https://sample.example/notes/report", "detail"),
+                                ("Kuzey festivali", "show"),
+                                ("Kuzey festivali kapı saatleri", "show"),
+                                ("Kuzey festivali servis saatleri", "show")):
+            for path in ("explicit", "passages", "fallback"):
+                with self.subTest(query=query, path=path):
+                    result = (self.store.context_for("claude", query, explicit=True) if path == "explicit"
+                              else self.store.context_for("claude", query, strict=True) if path == "passages"
+                              else self.store.retrieve(query, strict=True))
+                    self.assertEqual(result["records"][0]["id"], expected)
+
+    def test_opening_words_do_not_turn_a_title_lookup_into_a_body_lookup(self):
+        self.ingest("hub", "River survey overview and weather.", "topics/overview.md", title="River survey")
+        self.ingest("echo", "Read river survey notes. Open the River survey file. "
+                    "Show me the river survey document please. River survey camera tripod.", "topics/memo.md")
+        for query in ("Open the River survey file", "Read river survey notes",
+                      "Show me the river survey document please"):
+            for options in ({"explicit": True}, {"strict": True}):
+                with self.subTest(query=query, options=options):
+                    result = self.store.context_for("claude", query, **options)
+                    self.assertEqual(result["records"][0]["id"], "hub")
+        self.ingest("atlas", "Atlas altyapısı ve hedefleri.", "topics/a.md", title="Atlas")
+        self.ingest("snippet", "Atlas projesi notunu aç.", "topics/b.md")
+        result = self.store.context_for("claude", "Atlas projesi notunu aç", explicit=True)
+        self.assertEqual(result["records"][0]["id"], "atlas")
+
+    def test_unavailable_complete_match_never_suppresses_a_title(self):
+        self.ingest("hub", "River survey overview.", "topics/general.md", title="River survey")
+        self.ingest("partial", "Camera tripod survey " * 5, "topics/other.md")
+        self.ingest("missing", "River survey camera tripod", "topics/old.md")
+        (self.vault / "topics/old.md").unlink()
+        query = "River survey camera tripod"
+        for options in ({"explicit": True}, {"strict": True}):
+            result = self.store.context_for("claude", query, **options)
+            self.assertEqual(result["records"][0]["id"], "hub")
+            self.assertNotIn("missing", {r["id"] for r in result["records"]})
+
     def test_unmatched_filename_does_not_create_topic_candidate(self):
         self.ingest('actual', 'Toplanti icin not ve kararlar.', 'toplanti.md')
         self.ingest('other', 'Farkli konu ve icerik.', 'kisa-not.md')

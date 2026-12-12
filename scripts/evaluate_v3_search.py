@@ -175,7 +175,7 @@ def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10
             candidates = store.candidates(query, limit=32, strict=False, **options)
             records = rerank_candidates(query, candidates, runtime)[:limit]
         elif mode == "context":
-            ctx = store.context_for("claude", query, strict=True, budget_chars=8000, **options)
+            ctx = store.context_for("claude", query, strict=True, limit=limit, budget_chars=8000, **options)
             records = ctx.get("records", [])
         else:
             raise ValueError(f"Unknown mode: {mode}")

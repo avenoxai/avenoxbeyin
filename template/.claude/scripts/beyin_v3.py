@@ -1796,6 +1796,30 @@ def _name_match_score(record, terms):
     return best_score
 
 
+# These words do not distinguish a general title from a more specific
+# result. Unlike retrieval stopwords they do not change admission or BM25.
+_LOOKUP_WORDS = NAME_GENERIC_TERMS | _COVERAGE_FILLERS | _tokens(
+    "open read describe explain file files document documents note notes summary information "
+    "aç oku göster belge belgesi belgesini dosya dosyası dosyasını notu notunu "
+    "hakkında ilgili konusunda bilgi ver anlat açıkla")
+
+
+def _detail_terms(terms):
+    return _strict_terms(terms - _LOOKUP_WORDS)
+
+
+def _specific_names(names, matches, wanted):
+    """A general title cannot settle a more specific question.
+
+    Keep the normal title bonus unless an admitted result covers every term
+    and the title's own result misses at least two. A lone extra word may
+    simply be conversational. This affects ranking, never admission.
+    """
+    if not names or wanted < 3 or wanted not in matches.values():
+        return names
+    return {key: score for key, score in names.items() if matches.get(key, wanted) >= wanted - 1}
+
+
 def receipt_forgotten(vault, digest):
     """Read the identity-only marker without depending on the optional receipt CLI."""
     folder = vault / 'receipts'
@@ -2415,17 +2439,23 @@ class MemoryStore:
         today_iso = str(today)[:10] if today else date.today().isoformat()
         weighted = []
         due_ids = set()
+        details = _detail_terms(terms - link_terms) if name_scores else set()
+        matches = {}
         for weight, shared_count, record in self._lexical_weights(ranked, terms, vocabularies):
             if shared_count >= min_shared and weight >= min_weight:
                 if link_terms:
                     weight *= _link_weight(terms & vocabularies[record["id"]], link_terms)
-                if name_scores and record["id"] in name_scores:
-                    weight += self.NAME_MATCH_STRICT_WEIGHT * name_scores[record["id"]]
                 if is_due_task(record, today_iso):
                     due_ids.add(record["id"])
                 elif allowed_statuses is None and _is_closed_task(record):
                     weight -= self.CLOSED_TASK_PENALTY
                 weighted.append((weight, record))
+                if len(details) >= 3 and weight >= 0:
+                    matches[record["id"]] = len(details & vocabularies[record["id"]])
+        if name_scores:
+            names = _specific_names(name_scores, matches, len(details))
+            weighted = [(weight + self.NAME_MATCH_STRICT_WEIGHT * names.get(record["id"], 0), record)
+                        for weight, record in weighted]
         return self._by_weight(weighted, due_ids)
 
     BM25_K1 = 1.5
@@ -2916,6 +2946,12 @@ class MemoryStore:
                                                            name_scores, min_shared, dominant_weight)
             field_only = {rid for rid, baseline in task_counts_without_fields.items()
                           if not scoped_listing and rid not in name_scores and not terms.intersection(baseline)}
+            if topic_search and rank_names and not fixes:
+                details = _detail_terms(query_terms - link_terms)
+                if len(details) >= 3:
+                    matches = {r["id"]: len(details & vocabularies[r["id"]]) for _, r in ranked
+                               if allowed_statuses is not None or not _is_closed_task(r)}
+                    rank_names = _specific_names(rank_names, matches, len(details))
             dotted_scores = None
             if topic_search and "." in topic:
                 try:

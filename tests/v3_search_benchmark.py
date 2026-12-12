@@ -54,6 +54,8 @@ class SearchBenchmarkTest(unittest.TestCase):
                                   "d465c8e16737816b03b9adbea989d23a09e69b341cc4e7eb7b5c486bbce7249a")
         self.topic_fixture("context_relevance_control.json",
                            "24a0916869def44895d78f07962ff8d9bd54bb76a5d845962af57293de65e710")
+        self.topic_fixture("context_titles.json",
+                           "170f709f8df1247086f6433f7f93b9c0369177e73b03711a0ae09db37cb247b1")
         # Keep the CLI-only fields out of automatic prompts. Run the entire corpus
         # with evaluate_v3_search.py for a release comparison, not in every CI job.
         with tempfile.TemporaryDirectory() as folder:
