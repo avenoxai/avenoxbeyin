@@ -8,6 +8,7 @@ Usage:
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,6 +35,35 @@ class SearchBenchmarkTest(unittest.TestCase):
             self.assertIn(case["target_id"], record_ids, f"Target {case['target_id']} missing in records")
             self.assertIn("category", case)
             self.assertIn("query", case)
+
+    def topic_fixture(self, name, expected):
+        data, digest = evaluator.read_fixture(ROOT / "tests/fixtures/v3" / name)
+        self.assertEqual(digest, expected)
+        records = {r["id"]: r for r in data["records"]}
+        self.assertEqual(len(records), len(data["records"]))
+        self.assertEqual(len({q["id"] for q in data["cases"]}), len(data["cases"]))
+        for case in data["cases"]:
+            target = records[case["target_id"]]
+            self.assertNotEqual(target.get("visibility"), "private")
+            if "project" in case:
+                self.assertEqual(target.get("project"), case["project"])
+        return data
+
+    def test_topic_corpus_and_explicit_task_fields(self):
+        data = self.topic_fixture("context_relevance.json",
+                                  "d465c8e16737816b03b9adbea989d23a09e69b341cc4e7eb7b5c486bbce7249a")
+        self.topic_fixture("context_relevance_control.json",
+                           "24a0916869def44895d78f07962ff8d9bd54bb76a5d845962af57293de65e710")
+        # Keep the CLI-only fields out of automatic prompts. Run the entire corpus
+        # with evaluate_v3_search.py for a release comparison, not in every CI job.
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = evaluator.load_runtime()
+            store, _ = evaluator.seed_store(runtime, Path(folder), data)
+            self.addCleanup(store.close)
+            cases = [q for q in data["cases"] if q["category"] == "task_metadata"]
+            self.assertEqual(len(cases), 2)
+            self.assertEqual(evaluator.evaluate_mode(store, cases, "explicit")["recall_at_1"], 1.0)
+            self.assertEqual(evaluator.evaluate_mode(store, cases, "context")["recall_at_5"], 0.0)
 
     def test_benchmark_execution_and_baseline_contract(self):
         """Execute benchmark and assert operational performance boundaries."""
