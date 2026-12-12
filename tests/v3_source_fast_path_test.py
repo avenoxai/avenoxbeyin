@@ -144,3 +144,48 @@ class SourcePathTest(unittest.TestCase):
                 self.assertEqual(self.store._source(self.source), self.source)
             self.assertEqual(resolve.call_count, 3)
             self.assertEqual(paths.call_count, 0)
+
+    def test_empty_supersedes_diagnostics_skip_graph_but_report_bad_edges(self):
+        import beyin_v3_sync as sync
+        engine = sync.SyncEngine(self.vault, self.root / "diagnostic-state")
+        self.addCleanup(engine.store.close)
+        with patch.object(sync, "resolve_supersedes", wraps=sync.resolve_supersedes) as graph:
+            self.assertNotIn("supersedes_issues", engine.sync())
+            graph.assert_not_called()
+            self.path.write_text("---\nid: target\nsupersedes: [\"missing-note\"]\n---\nNew", encoding="utf-8")
+            result = engine.sync()
+            self.assertEqual(result["supersedes_issue_count"], 1)
+            self.assertEqual(result["supersedes_issues"][0]["value"], "missing-note")
+            graph.assert_called_once()
+
+    def test_homepage_probe_skips_regular_rows_but_respects_escaped_keys(self):
+        import json
+        import beyin_v3_homepages as homes
+        import beyin_v3_sync as sync
+        engine = sync.SyncEngine(self.vault, self.root / "homepage-state")
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        original = json.loads
+        decoded = []
+
+        def observed(data, *args, **kwargs):
+            item = original(data, *args, **kwargs)
+            if isinstance(item, dict) and 'source' in item:
+                decoded.append(item['source'])
+            return item
+
+        with patch.object(homes.json, 'loads', observed):
+            homes.reconcile(engine)
+            self.assertEqual(decoded, [])
+            with engine.store._connect() as db:
+                for n, key in enumerate(('"workspace_homepage"', r'"w\u006frkspace_homepage"')):
+                    raw = '{' + key + ':true,"source":"page-' + str(n) + '.md"}'
+                    db.execute('INSERT INTO records VALUES (?,?)', (str(n), raw))
+            with patch.object(homes, '_forget_gone_pages') as prune, \
+                    patch.object(engine.store, '_superseded_ids', return_value=set()):
+                report = homes.reconcile(engine)
+                prune.assert_called_once()
+                self.assertEqual(report["updated"], 0)
+                self.assertEqual(len(report["warnings"]), 2)
+                self.assertTrue(all("disappeared" in item["reason"] for item in report["warnings"]))
+            self.assertEqual(sorted(decoded), ['page-0.md', 'page-1.md'])

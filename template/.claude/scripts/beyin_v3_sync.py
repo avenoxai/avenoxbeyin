@@ -1466,6 +1466,15 @@ class SyncEngine:
         finally:
             self._homepage_busy = self._refreshing = False
 
+    @staticmethod
+    def _supersedes_issues(db):
+        # Preserve full decoding and diagnostic order. An empty string is
+        # itself a broken reference in legacy data, unlike an empty list.
+        rows = [json.loads(payload) for payload, in db.execute('SELECT payload FROM records ORDER BY id')]
+        if not any(isinstance(row, dict) and 'supersedes' in row and row['supersedes'] != [] for row in rows):
+            return []
+        return resolve_supersedes(rows)[1]
+
     def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
@@ -1683,7 +1692,7 @@ class SyncEngine:
                     conflicts.append(issue)
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
-            dead_supersedes = resolve_supersedes([json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')])[1]
+            dead_supersedes = self._supersedes_issues(db)
             if conflicts or view_issues:
                 # A receipt hidden by a directory mtime that did not move surfaces as a view
                 # conflict; the next sync then rescans receipts/ in full.
