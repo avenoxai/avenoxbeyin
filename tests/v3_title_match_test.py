@@ -77,6 +77,17 @@ class TitleMatchSearchTest(unittest.TestCase):
         result = self.store.context_for("claude", "Atlas projesi notunu aç", explicit=True)
         self.assertEqual(result["records"][0]["id"], "atlas")
 
+    def test_detail_coverage_counts_a_short_root_or_a_joined_form_once(self):
+        self.ingest("program", "Kuzey festivali sahne akışı.", "topics/a.md", title="Kuzey festivali")
+        self.ingest("piano", "Kuzey festivali için piyano boy ölçümü.", "topics/b.md")
+        self.ingest("mail", "Kuzey festivali eposta adres doğrulama.", "topics/c.md")
+        for query, expected in (("Kuzey festivali piyano boyum", "piano"),
+                                ("Kuzey festivali e-posta doğrulama", "mail"),
+                                ("Kuzey festivali boyum boyun", "program")):
+            with self.subTest(query=query):
+                result = self.store.context_for("claude", query, strict=True)
+                self.assertEqual(result["records"][0]["id"], expected)
+
     def test_unavailable_complete_match_never_suppresses_a_title(self):
         self.ingest("hub", "River survey overview.", "topics/general.md", title="River survey")
         self.ingest("partial", "Camera tripod survey " * 5, "topics/other.md")

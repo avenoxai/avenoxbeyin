@@ -719,6 +719,10 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
     name_terms = terms - link_terms if link_terms else terms
     details = _detail_terms(name_terms)
+    # Use the actual matched spelling for idf, but give coverage credit
+    # to its original query term exactly once (#430).
+    owner = {root: term for term, root in root_of.items()}
+    owner.update({stem: term for term, stem in (compounds or {}).items() if term in terms and stem not in terms})
     best, matches, dotted_meta = {}, {}, {}
     for passage in index.passages:
         tokens = passage[4]
@@ -748,7 +752,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if current is None or rank > current[0]:
             best[record["id"]] = (rank, passage)
             if len(details) >= 3 and rank >= 0:
-                matches[record["id"]] = len(details.intersection(shared))
+                covered = {owner.get(word, word) for word in shared} if owner else shared
+                matches[record["id"]] = len(details.intersection(covered))
     # Name priority is constant across the passages of one source. Apply it
     # once, after the admission floor and the best passage have been chosen.
     names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage) in best.items()}
