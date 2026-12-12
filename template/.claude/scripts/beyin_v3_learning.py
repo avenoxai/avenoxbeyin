@@ -375,13 +375,15 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
                                       (json.dumps(sorted(sources)), _OPENING_SOURCE_BYTES))
                 else:
                     rows = db.execute("SELECT payload FROM records")
-                for (payload,) in rows:
+
+                def check(payload):
+                    # Drop each decoded record before SQLite loads the next potentially large note.
                     rec = json.loads(payload)
                     identities = (_source_key(value) for value in (rec.get("id"), rec.get("source"))
                                   if isinstance(value, str) and value.strip())
                     matched = targets.intersection(identities)
                     if not matched:
-                        continue
+                        return
                     if (effective_visibility(rec) not in ("public", "internal") or _untrusted(rec)
                             or (vault is not None and not live(rec.get("source")))):
                         hidden.update(matched)
@@ -394,6 +396,9 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
                                 note_ids.add(ident)
                             else:
                                 hidden.add(ident)
+
+                for (payload,) in rows:
+                    check(payload)
         except ValueError:
             raise
         except Exception as exc:
@@ -646,6 +651,10 @@ def _resolution_rows(lines, target_session, source_keys, scope, *, state, vault,
     """Choose visible rows under the writer lock, keeping unrelated ledger bytes out of memory."""
     groups, refs = {}, set()
     for position, line in enumerate(lines):
+        # An unescaped JSON string must contain its decoded value verbatim.
+        # Keep every possible match and every escaped row on the full parser.
+        if target_session is not None and target_session not in line and "\\" not in line:
+            continue
         item = _resolution_match(line, target_session, source_keys, scope)
         if item is None:
             continue

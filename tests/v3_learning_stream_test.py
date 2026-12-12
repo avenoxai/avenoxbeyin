@@ -72,6 +72,21 @@ class LearningStreamTest(unittest.TestCase):
             replace.assert_called_once()
         self.assertEqual(self.ledger.read_bytes(), original)
 
+    def test_resolver_skips_clear_session_misses_but_decodes_json_escapes_and_false_hits(self):
+        row = learning.stage_candidate(self.state, 'elsewhere', 'Lesson', source='notes/a.md')
+        unrelated = self.ledger.read_bytes() * 200
+        # The exact session spelling occurs only in the text of an unrelated row.
+        false_hit = json.dumps(dict(row, candidate='target')) + '\r\n'
+        escaped = json.dumps(dict(row, session='target')).replace('"target"', r'"\u0074arget"') + '\n'
+        preserved = unrelated + false_hit.encode()
+        self.ledger.write_bytes(preserved + escaped.encode())
+        with patch.object(learning.json, 'loads', wraps=json.loads) as loads:
+            self.assertEqual(learning.resolve_candidates(self.state, 'target', sources=['notes/a.md']), 1)
+            self.assertLessEqual(loads.call_count, 3)
+        content = self.ledger.read_bytes()
+        self.assertTrue(content.startswith(preserved))
+        self.assertEqual(json.loads(content[len(preserved):])['status'], 'distilled')
+
     def test_receipt_preserves_unmatched_rows_before_and_after_late_match(self):
         vault = self.root / 'vault'
         (vault / 'notes').mkdir(parents=True)
