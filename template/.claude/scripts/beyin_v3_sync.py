@@ -1743,7 +1743,10 @@ class SyncEngine:
         if event:
             intent['event'] = event
         # A metadata refusal must not leave an unperformed edit queued for a later sync.
-        with staged_note(path, content.encode('utf-8')) as publish:
+        encoded = content.encode('utf-8')
+        if kind == 'task':  # Both task-create and task-update use this path.
+            _check_source_size(len(encoded))
+        with staged_note(path, encoded) as publish:
             actual = _hash(path.read_bytes()) if path.exists() else None
             if actual != old_hash:
                 raise RevisionConflict('source changed before replace')
@@ -2069,6 +2072,9 @@ class SyncEngine:
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
         intended = render(metadata, text+'\n')
+        # Scan measures the final bytes, including frontmatter, redaction and
+        # the terminating newline. Refuse before creating an idempotency record.
+        _check_source_size(len(intended.encode('utf-8')))
         # All participating note writers share this vault-local lock, even when
         # clients use different state roots. Acquire it before the DB transaction.
         with note_locked(self) as folder:

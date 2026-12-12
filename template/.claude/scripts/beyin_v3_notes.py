@@ -1084,6 +1084,11 @@ def _apply(engine, request, committed, finalize=None):
             if refs:
                 res['evidence_refs'] = refs
             return res
+        # Check the actual replacement bytes before staging or backing up.
+        # During a mixed-version update an older scanner has no size limit.
+        import beyin_v3_sync
+        if hasattr(beyin_v3_sync, '_check_source_size'):
+            beyin_v3_sync._check_source_size(len(updated))
         # Preserve the exact requested bytes. With the opt-in filter enabled,
         # reject a secret-bearing result instead of silently rewriting its anchors.
         if engine._protect(text)[1]:

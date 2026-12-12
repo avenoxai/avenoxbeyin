@@ -98,6 +98,63 @@ class SyncSourceBoundaryTest(unittest.TestCase):
         # The report itself stays encodable for the CLI and the hook.
         json.dumps(result, ensure_ascii=False).encode('utf-8')
 
+    def test_note_create_checks_rendered_bytes_before_journaling(self):
+        source, key = 'notes/size.md', 'note-size-check'
+        meta = {'title': 'Başlık'}
+        rendered = beyin_v3_sync.render(meta, 'çığ\n').encode('utf-8')
+        with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', len(rendered)):
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine.note_create(source, 'çığx', meta, idempotency_key=key)
+            self.assertFalse((self.vault / source).exists())
+            self.assertFalse(list(self.vault.rglob('*.json')))
+            self.assertFalse(list(self.engine.journal.glob('*.json')))
+            self.engine.note_create(source, 'çığ', meta, idempotency_key=key)
+            self.assertEqual((self.vault / source).read_bytes(), rendered)
+            self.assertIn(source, self.indexed_sources())
+
+    def test_note_edit_checks_final_utf8_bytes_without_losing_index_or_backup(self):
+        source = 'notes/edit.md'
+        path = self.write(source, 'ilk\r\n')
+        self.engine.sync()
+        original = path.read_bytes()
+        change = {'source': source, 'expected_sha256': hashlib.sha256(original).hexdigest(),
+                  'edits': [{'old': 'ilk', 'new': 'çığx'}], 'idempotency_key': 'edit-size-check'}
+        limit = len('çığ\r\n'.encode('utf-8'))
+        with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', limit):
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine.note_edit(change)
+            self.assertEqual(path.read_bytes(), original)
+            self.assertIn(source, self.indexed_sources())
+            self.assertFalse(list(self.vault.rglob('backups/*.json')))
+            change['edits'][0]['new'] = 'çığ'
+            self.assertEqual(self.engine.note_edit(change)['status'], 'written')
+            self.assertEqual(path.read_bytes(), 'çığ\r\n'.encode('utf-8'))
+
+    def test_note_edit_cannot_create_an_oversized_new_file(self):
+        source = 'notes/new.md'
+        with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', 7):
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine.note_edit({'source': source, 'expected_sha256': None, 'content': 'şşşş'})
+            self.assertFalse((self.vault / source).exists())
+
+    def test_oversized_task_is_rejected_before_writing(self):
+        with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', 64):
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine.task_create('tasks/large.md', 'ç' * 40,
+                                        {'id': 'large', 'status': 'active', 'title': 'Large', 'owner': 'user'})
+            self.assertFalse((self.vault / 'tasks/large.md').exists())
+
+    def test_oversized_task_update_preserves_existing_source_and_index(self):
+        source = 'tasks/existing.md'
+        self.engine.task_create(source, 'body', {'id': 'size', 'status': 'active', 'owner': 'user'})
+        original = (self.vault / source).read_bytes()
+        with mock.patch.object(beyin_v3_sync, 'SOURCE_MAX_BYTES', len(original)):
+            with self.assertRaisesRegex(ValueError, 'source too large'):
+                self.engine.update_task('size', 1, {'next_action': 'ek bilgi'})
+        self.assertEqual((self.vault / source).read_bytes(), original)
+        self.assertIn(source, self.indexed_sources())
+        self.assertFalse(list(self.engine.journal.glob('*.json')))
+
     def test_oversized_source_is_one_source_warning_without_reading_it(self):
         self.write('notes/ok.md', '# Zirkon\n\nZirkon toplantisi persembe.\n')
         big = self.vault / 'notes/zeros.md'
