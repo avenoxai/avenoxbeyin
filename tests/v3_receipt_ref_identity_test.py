@@ -453,6 +453,20 @@ class ReceiptIdentityTest(unittest.TestCase):
             self.engine.sync(full=True)
             both(False)
 
+    def test_opening_does_not_treat_a_partial_header_as_plain_text(self):
+        from beyin_v3_projections import current_receipt
+        paths = [self.vault / self.engine.receipt(f'claim-{i}', SUMMARY, [OTHER], 'codex')['source']
+                 for i in range(5)]
+        private = b'---\nvisibility: private\n---\n'
+        with self.engine.store._connect() as db:
+            for remaining in (1, 2, 5):
+                for i, path in enumerate(paths):
+                    path.write_bytes(private.ljust(16384 - (remaining if i == 1 else 0), b'x'))
+                paths[0].write_bytes((b'\xef\xbb\xbf' if remaining == 5 else b'') + private)
+                self.assertIsNone(current_receipt(db, self.vault, self.state))
+            paths[-1].write_bytes(b' ' * 16384 + private)
+            self.assertIsNone(current_receipt(db, self.vault, self.state))
+
     def test_opening_never_reads_a_newly_excluded_or_oversize_ref(self):
         from beyin_v3_hook import receipt_context
         ref = 'vendor/evidence.md'
