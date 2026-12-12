@@ -33,6 +33,13 @@ class JournalExcerptTest(unittest.TestCase):
                     self.assertNotIn('OLDER_ENTRY', excerpt)
                     self.assertNotIn('ANCIENT_ENTRY', excerpt)
 
+    def test_first_journal_entry_is_selected_after_a_bom(self):
+        latest = '## 2026-09-18\nLATEST_ENTRY\n'
+        journal = latest + '## 2026-08-01\nOLDER_ENTRY\n'
+        for prefix in ('', '\ufeff'):
+            with self.subTest(bom=bool(prefix)):
+                self.assertEqual(companion.excerpt('Journal.md', prefix + journal), latest)
+
     def test_single_date_journal_picks_the_bottom_like_an_undated_one(self):
         # Every heading on one date gives no direction; the bottom goes first (#163).
         dated = '# Journal\n## 2026-09-30 (sabah)\nOLDER_ENTRY\n## 2026-09-30 (öğlen)\nLATEST_ENTRY\n'

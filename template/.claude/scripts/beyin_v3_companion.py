@@ -1139,6 +1139,7 @@ def excerpt(name, text, project=None):
         if active is not None:
             return text[active:closed]
     if name == 'Journal.md':
+        text = text.removeprefix('\ufeff')
         entries = list(re.finditer(r'(?m)^## ([^\n]+)', text))
         dated = [(moment, i) for i, item in enumerate(entries) if (moment := stamp(item[1]))]
         if entries:
@@ -1162,6 +1163,7 @@ def excerpt(name, text, project=None):
             index = next((edge for edge in edges if edge in undated), index)
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
+        text = text.removeprefix('\ufeff')
         previous = re.search(r'(?im)^## (?:Previous|Önceki)', text)
         if previous:
             head = text[:previous.start()]
@@ -1200,6 +1202,8 @@ def _level(paragraph):
 
 
 def without_v2_window(text):
+    # Normalize the opening's rule text before scope matching and counting items.
+    text = text.removeprefix('\ufeff')
     pieces = re.split(r'(\n(?:[ \t]*\n)+)', text)
     paragraphs, gaps = pieces[0::2], [''] + pieces[1::2]
     drop = {i for i, item in enumerate(paragraphs)
