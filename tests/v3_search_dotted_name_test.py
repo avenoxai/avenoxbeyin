@@ -95,5 +95,30 @@ class SearchDottedNamePriorityTest(v3_passage_test.Vault):
                          ((), ('bbc.co.uk', 'news.bbc')))
 
 
+class MixedPassageInstallTest(v3_passage_test.Vault):
+    def test_old_core_keeps_evidence_and_stale_source_gates(self):
+        """A partial update can leave the 3.25.2 core beside a new passage reader."""
+        import importlib.util
+        import sys
+        import types
+        from unittest.mock import patch
+
+        self.ingest('guide', '# Quartz\n\nQuartz calibration owner Alpha.', 'notes/guide.md')
+        core = v3_passage_test.runtime
+        legacy = types.ModuleType('beyin_v3')
+        optional = {'_detail_terms', '_specific_names', '_link_topic', '_link_weight'}
+        legacy.__dict__.update({key: value for key, value in vars(core).items() if key not in optional})
+        spec = importlib.util.spec_from_file_location('mixed_passage', passage.__file__)
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'beyin_v3': legacy}):
+            spec.loader.exec_module(module)
+            query = 'Quartz calibration owner'
+            result = module.context_for(self.store, 'codex', query)
+            self.assertEqual([row['id'] for row in result['records']], ['guide'])
+            self.assertEqual(module.loose_ranking(self.store, query), ['guide'])
+            (self.vault / 'notes/guide.md').write_text('changed', encoding='utf-8')
+            self.assertEqual(module.context_for(self.store, 'codex', query)['records'], [])
+
+
 if __name__ == '__main__':
     unittest.main()
