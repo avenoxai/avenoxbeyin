@@ -441,6 +441,61 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_webhook_secret_and_supabase_keys_leave_no_tail_and_publishable_key_stays(self):
+        """whsec_, sb_secret_ and sbp_ are masked whole at a sentence end and inside inline
+        code or quotes. A Supabase publishable key is meant for the browser and stays text, as
+        do a test fixture name and an identifier that only starts with sbp_."""
+        values = ['whsec_' + 'g7H8i9J0'*4, 'sb_secret_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'sbp_' + 'c0ffee12'*5]
+        for value in values:
+            for text, expected in ((f'Anahtar {value}.', 'Anahtar [REDACTED].'),
+                                   (f'`{value}`', '`[REDACTED]`'),
+                                   (f"'{value}',", "'[REDACTED]',"),
+                                   (f'({value})!', '([REDACTED])!')):
+                with self.subTest(text=text[:16]):
+                    self.assertEqual(redact(text, self.state), (expected, 1))
+        for text in ('sb_publishable_' + 'u1V2w3X4'*3 + 'y5Z6_-a', 'whsec_test', 'whsec_test_value',
+                     'sbp_init_project_config', 'sbp_' + 'c0ffee12'*5 + 'x'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_labelled_evm_private_key_is_redacted(self):
+        """An EVM private key is 64 hex digits, with or without 0x. NAME=value forms were
+        already masked; a space in place of the separator, the short privkey/priv_key names,
+        a _HEX suffix and the Turkish özel anahtar label left the key in the note. Only the
+        value is masked, so the label and any quote or backtick around the value stay."""
+        key = 'a9e3'*8 + '7f1c'*8
+        for label, value in (('privkey=', '0x' + key), ('priv_key: ', '0x' + key),
+                             ('PRIV_KEY=', key), ('ETH_PRIVKEY=', '0x' + key),
+                             ('PRIVATE_KEY_HEX=', '0x' + key), ('private key ', '0x' + key),
+                             ('Private Key ', key), ('walletPrivKey = ', '0x' + key),
+                             ('özel anahtar: ', '0x' + key), ('Özel anahtarım ', '0x' + key),
+                             ('ÖZEL ANAHTAR: ', key), ('ozel anahtari ', '0x' + key)):
+            for before, after in (('', ''), ('`', '`.'), ('"', '",'), ('', '.')):
+                text = f'{label}{before}{value}{after}'
+                with self.subTest(text=text[:24]):
+                    self.assertEqual(redact(text, self.state), (f'{label}{before}[REDACTED]{after}', 1))
+        for text in (f'"privKey": "0x{key}"', f'{{\\"privkey\\": \\"0x{key}\\"}}',
+                     f'Notes\nprivate key 0x{key}\nnext line'):
+            with self.subTest(text=text[:24]):
+                filtered, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(key[-8:], filtered)
+
+    def test_unlabelled_or_differently_labelled_64_hex_stays_text(self):
+        """A transaction hash, a block hash and a SHA-256 digest have the private key's shape,
+        so 64 hex digits are masked only right after a private-key label. pk= stays text: a
+        table keyed by transaction hash writes pk=0x... too. A 40-digit address, a 128-digit
+        public key and a run one digit off stay text even after the label."""
+        key = 'a9e3'*8 + '7f1c'*8
+        for text in (f'0x{key}', f'tx: 0x{key}', f'Tx hash 0x{key} onaylandı.', f'block hash: 0x{key}',
+                     f'sha256: {key}', f'SHA-256 özeti `{key}`', f'pk=0x{key}',
+                     f'private key fingerprint: {key}', f'Private key for 0x{key[:40]}',
+                     f'private key 0x{key[:40]}', f'public key: 0x04{key}{key}',
+                     f'private key 0x{key}{key}', f'privkey=0x{key[:-1]}', f'privkey=0x{key}a',
+                     f'private_key_path: /home/u/{key}.pem', f'unprivkey 0x{key}'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_overlapping_provider_tokens_are_redacted_as_one_span(self):
         nvidia = 'nvapi-' + 'm7Z2'*10 + '-sk-' + 'r4'*10
         replicate = 'r8_' + 'm7Z2'*9 + 'Q'
@@ -1186,7 +1241,10 @@ class SecretFilterTest(unittest.TestCase):
                      'curl ' + '-H "x" ' * 5000 + 'https://example.com',
                      'curl ' + 'a ' * 20000,
                      'curl -u ' + 'a' * 100000,
-                     'curl -u "' + 'a' * 100000):
+                     'curl -u "' + 'a' * 100000,
+                     'privkey' + ' ' * 100000 + 'x', 'private key ' * 20000,
+                     'privkey=' + 'a' * 100000, 'privkey' + ' =' * 50000,
+                     'özel anahtar ' + '\\' * 100000 + '"'):
             with self.subTest(text=text[:12], length=len(text)):
                 started = time.monotonic()
                 redact(text, self.state)
