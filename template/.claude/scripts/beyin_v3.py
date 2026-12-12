@@ -707,9 +707,9 @@ def resolve_supersedes(records):
         source = str(record.get("source", "")).replace("\\", "/").strip("/")
         if not source:
             continue
-        path_key = source[:-3] if source.casefold().endswith(".md") else source
-        by_path.setdefault(path_key.casefold(), []).append(record)
-        by_name.setdefault(path_key.rsplit("/", 1)[-1].casefold(), []).append(record)
+        path_key = _link_fold(source)
+        by_path.setdefault(path_key, []).append(record)
+        by_name.setdefault(path_key.rsplit("/", 1)[-1], []).append(record)
     retired, dead = set(), []
     resolved = []  # (record, raw, target) edges, applied after the cycle check
     edges = {}
@@ -721,12 +721,12 @@ def resolve_supersedes(records):
             continue
         for raw in values:
             key = _supersedes_key(raw)
-            folded = key[:-3] if key.casefold().endswith(".md") else key
             target, reason = by_id.get(key), None
+            folded = _link_fold(key)
             if target is None and folded:
-                matches = by_path.get(folded.casefold(), [])
+                matches = by_path.get(folded, [])
                 if not matches:
-                    matches = by_name.get(folded.rsplit("/", 1)[-1].casefold(), [])
+                    matches = by_name.get(folded.rsplit("/", 1)[-1], [])
                 if len(matches) == 1:
                     target = matches[0]
                 elif matches:
