@@ -1,0 +1,58 @@
+"""Dotted-name ranking priority in strict passage search (Refs #1235)."""
+import unittest
+from tests import v3_passage_test
+
+passage = v3_passage_test.passage
+PAD = 'Ek teknik ayrıntılar ve bağlam notları bu bölümde tutulur. ' * 6
+
+
+class SearchDottedNamePriorityTest(v3_passage_test.Vault):
+    def test_exact_beats_subpart_beats_scattered(self):
+        cases = [
+            (('api.fxtwitter.com', 'https://api.fxtwitter.com/user/status/1'),
+             ('api.fxtwitter.com', 'fxtwitter.com api', 'Fxtwitter api notu.')),
+            (('next.config.ts',), ('next.config.ts ayarı', 'next.config.mjs ts ayarı', 'Next ts config baktım.')),
+        ]
+        for idx, (queries, (exact_txt, part_txt, loose_txt)) in enumerate(cases):
+            self.ingest(f'e{idx}', f'# Tam\n\n{exact_txt}. {PAD}', f'notes/e{idx}.md', updated_at='2026-09-10T10:00:00Z')
+            self.ingest(f'p{idx}', f'# Parça\n\n{part_txt}. {PAD}', f'notes/p{idx}.md', updated_at='2026-09-20T10:00:00Z')
+            self.ingest(f's{idx}', f'# Kısa\n\n{loose_txt}', f'notes/s{idx}.md', updated_at='2026-10-01T10:00:00Z')
+            for query in queries:
+                with self.subTest(query=query):
+                    self.assertEqual(self.sources(query), [f'notes/e{idx}.md', f'notes/p{idx}.md', f'notes/s{idx}.md'])
+        self.assertEqual(passage.loose_ranking(self.store, 'next.config.ts', limit=3)[:2], ['e1', 'p1'])
+
+    def test_two_label_domain_and_cctld_guards(self):
+        for i in range(10):
+            self.ingest(f'bg{i}', f'# Arka {i}\n\nFarklı proje konusu {i}.', f'notes/bg{i}.md')
+        self.ingest('ex', f'# Ana\n\nDoğrudan fxtwitter.com. {PAD}', 'notes/ex.md', updated_at='2026-09-10T10:00:00Z')
+        self.ingest('sub', f'# Alt\n\nJSON için api.fxtwitter.com. {PAD}', 'notes/sub.md', updated_at='2026-09-20T10:00:00Z')
+        self.ingest('sc', '# Kısa\n\nFxtwitter notu.', 'notes/sc.md', updated_at='2026-10-01T10:00:00Z')
+        self.assertEqual(self.sources('fxtwitter.com'), ['notes/ex.md', 'notes/sub.md', 'notes/sc.md'])
+        self.ingest('bbc', f'# Haber\n\nKaynak www.bbc.co.uk/news adresi. {PAD}', 'notes/bbc.md', updated_at='2026-09-20T10:00:00Z')
+        self.ingest('uk', '# Kısa\n\nBbc news example.co.uk notu.', 'notes/uk.md', updated_at='2026-10-01T10:00:00Z')
+        self.assertEqual(self.sources('https://www.bbc.co.uk/news'), ['notes/bbc.md', 'notes/uk.md'])
+
+    def test_section_selection_admission_and_closed_task_gates(self):
+        text = f'# Rehber\n\n## Genel\n\nNext ts config özeti.\n\n## Ayar\n\nÜretimde next.config.ts strictMode açık. {PAD}\n'
+        self.ingest('guide', text, 'notes/guide.md')
+        self.assertIn('strictMode açık', passage.context_for(self.store, 'claude', 'next.config.ts', budget_chars=900)['records'][0]['text'])
+        self.ingest('closed', '# Eski\n\nTamamlandı: next.config.ts.', 'tasks/old.md', kind='task', status='done', updated_at='2026-10-01T10:00:00Z')
+        self.assertEqual(self.sources('next.config.ts'), ['notes/guide.md', 'tasks/old.md'])
+        self.assertEqual(self.sources('https://api.fxtwitter.com/user/status/1'), [])
+
+    def test_query_dotted_names_and_subparts(self):
+        for query, expected in [
+            ('https://api.fxtwitter.com/user/status/1', ('api.fxtwitter.com',)),
+            ('https://www.bbc.co.uk/news', ('bbc.co.uk',)),
+            ('https://user.name@example.com/path/config.json', ('example.com', 'config.json')),
+            ('http://192.168.1.5:8080/x sürüm 3.24.0 oran 0.20', ()),
+            ("api.fxtwitter.com'den ve next.config.ts", ('api.fxtwitter.com', 'next.config.ts')),
+        ]:
+            self.assertEqual(passage._query_dotted_names(query), expected)
+        self.assertEqual((passage._dotted_subparts('bbc.co.uk'), passage._dotted_subparts('news.bbc.co.uk')),
+                         ((), ('bbc.co.uk', 'news.bbc')))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -121,6 +121,61 @@ def _passage_tokens(text):
     return _tokens(text) | _identifier_tokens(text)
 
 
+_SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
+_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
+_DOTTED_RUN = re.compile(r"[a-z0-9_.-]+", re.I)
+
+
+def _query_dotted_names(query):
+    """Dotted host/file identifiers from the raw query (before URL cleaning), bounded and deduped."""
+    text = str(query or "")
+    if "://" in text and "@" in text:
+        text = _URL_USERINFO.sub(r"\1", text)
+    out = []
+    for match in _DOTTED_RUN.finditer(text):
+        raw = match.group().strip(".").casefold()
+        if "." not in raw or ".." in raw or len(raw) > 128 or not any(ch.isalpha() for ch in raw):
+            continue
+        labels = raw.split(".")
+        if labels[0] == "www" and len(labels) >= 3:
+            labels, raw = labels[1:], ".".join(labels[1:])
+        if all(any(ch.isalnum() for ch in lb) for lb in labels) and raw not in out:
+            out.append(raw)
+            if len(out) >= 8:
+                break
+    return tuple(out)
+
+
+def _dotted_subparts(name):
+    """Meaningful 2+ label dotted sub-names of `name` (skipping bare second-level TLDs like co.uk)."""
+    labels = name.split(".")
+    if len(labels) < 3:
+        return ()
+    cc_second = len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_TLDS
+    slices = [labels[i:] for i in range(1, len(labels) - 1)
+              if not (len(labels) - i == 2 and labels[i] in _SECOND_LEVEL_TLDS and len(labels[-1]) == 2)]
+    slices += [labels[:i] for i in range(len(labels) - 1, 1, -1) if not (cc_second and i == len(labels) - 1)]
+    return tuple(dict.fromkeys(".".join(s) for s in slices if any(ch.isalpha() for ch in "".join(s))))
+
+
+def _compile_dotted_patterns(dotted_names):
+    return [(re.compile(r"(?<![a-z0-9_.-])(?:www\.)?" + re.escape(n) + r"(?![a-z0-9_-]|\.[a-z0-9_-])"),
+             re.compile(r"(?<![a-z0-9_-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![a-z0-9_-])"))
+            for n in (dotted_names or ())[:8] if isinstance(n, str) and "." in n and len(n) <= 128]
+
+
+def _dotted_match_score(passage, patterns, meta_cache):
+    """Ranking bonus (+2.0 exact, +1.0 sub-part) on already-admitted passages only."""
+    record, head, start, end, _ = passage
+    meta = meta_cache.get(record["id"])
+    if meta is None:
+        aliases = " ".join(a[:160] for a in (record.get("aliases") or ())[:32] if isinstance(a, str)) if isinstance(record.get("aliases"), list) else ""
+        meta = meta_cache[record["id"]] = f"{record.get('source', '')}\n{record.get('title', '')}\n{aliases}".casefold()
+    hay = f"{head}\n{record['text'][start:end]}".casefold()
+    return sum(2.0 if ex.search(hay) or ex.search(meta) else 1.0 if pt.search(hay) or pt.search(meta) else 0.0
+               for ex, pt in patterns)
+
+
 def _clean_query_urls(query):
     """Clean scheme hosts and bare www, generic-TLD or second-level ccTLD hosts.
     Other dotted words and URL paths remain unchanged."""
@@ -597,12 +652,13 @@ def _weight(shared, frequency, total, size):
 
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
-           rank_adjustments=None, with_runner_up=False, compounds=None):
+           rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=()):
     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
 
     ignored: stems a query root may not become (the caller's stopwords and project words).
     with_runner_up: [(rank weight, passage, second passage or None), ...] instead.
     compounds: {term: joined stem} from _query_compounds, used like a root.
+    dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
     """
     terms = _strict_terms(terms)
     if not terms:
@@ -624,7 +680,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     # A hyphenated name's joined stem stands in for its part like a root, never beside one.
     joined = [(" " + term + " ", " " + root_of.get(term, term) + " ", stem, " " + stem + " ")
               for term, stem in sorted((compounds or {}).items()) if term in terms]
-    best, names = {}, {}
+    dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
+    best, names, dotted_meta = {}, {}, {}
     for passage in index.passages:
         tokens = passage[4]
         shared = [term for term, probe in probes if probe in tokens]
@@ -642,6 +699,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
             continue
         rank = _weight(shared, index.source_df, sources_total, size) * coverage
+        if dotted_patterns:
+            rank += _dotted_match_score(passage, dotted_patterns, dotted_meta)
         record = passage[0]
         # The name score depends on the record and the query only: once per record, not per passage.
         name_score = names.get(record["id"])
@@ -758,7 +817,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
     records, wider, evidence, extensions = [], {}, {}, {}
     for _rank, first, second in search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
                                      rank_adjustments=adjustments, with_runner_up=True,
-                                     compounds=compounds):
+                                     compounds=compounds, dotted_names=_query_dotted_names(query)):
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.
         records.append(dict(record, text=_excerpt(record, [first]), text_truncated=_partial(record, [first])))
@@ -800,7 +859,7 @@ def loose_ranking(store, query, project=None, limit=32):
     terms, compounds = _query_terms(query, ignored)
     return [passage[0]["id"] for _rank, passage in
             search(index, terms, limit, floor=0.0, min_shared=1, ignored=ignored, rank_adjustments=adjustments,
-                   compounds=compounds)]
+                   compounds=compounds, dotted_names=_query_dotted_names(query))]
 
 
 def _excerpt(record, passages):
