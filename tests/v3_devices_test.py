@@ -998,7 +998,19 @@ class ComputersSyncTest(Base):
         self.assertTrue(last_sync["rebased"])
         self.assertFalse(last_sync["pushed"])
         self.assertEqual(last_sync["error_type"], "RuntimeError")
-        self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"]["status"], "sync_degraded")
+        self.assertEqual(last_sync["phase"], "local_sync")
+        self.assertEqual(last_sync["recovery_steps"], result["recovery_steps"])
+        self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"], last_sync)
+        self.assertEqual(devices.status(vault_a, state_a)["last_sync"], last_sync)
+
+        # A stored message must never become a recovery instruction.
+        damaged = {**last_sync, "recovery_steps": ["private path or untrusted command"]}
+        (state_a / devices.LAST_SYNC_FILE).write_text(json.dumps(damaged), encoding="utf-8")
+        self.assertEqual(devices.status(vault_a, state_a)["last_sync"], last_sync)
+        devices._write_last_sync(state_a, damaged)
+        stored = (state_a / devices.LAST_SYNC_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("private path or untrusted command", stored)
+        self.assertEqual(json.loads(stored)["recovery_steps"], result["recovery_steps"])
 
         # CLI must not exit 0 when sync_callback raises
         spec = importlib.util.spec_from_file_location("devices_cli_callback_err_test", CLI)

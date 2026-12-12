@@ -156,6 +156,16 @@ def read_settings(state):
     return merged, True
 
 
+def _local_sync_failure():
+    # Never relay arbitrary recovery text from a callback or a stored record.
+    return {
+        'phase': 'local_sync',
+        'recovery_steps': [
+            'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.',
+        ],
+    }
+
+
 def _read_last_sync(state):
     path = Path(state) / LAST_SYNC_FILE
     try:
@@ -164,8 +174,11 @@ def _read_last_sync(state):
         return None
     if not isinstance(data, dict) or 'status' not in data:
         return None
-    return {key: data.get(key) for key in ('status', 'at', 'conflicts_count', 'pushed', 'rebased', 'error_type')
-            if key in data}
+    summary = {key: data[key] for key in ('status', 'at', 'conflicts_count', 'pushed', 'rebased', 'error_type')
+               if key in data}
+    if data['status'] == 'sync_degraded' and data.get('phase') == 'local_sync':
+        summary.update(_local_sync_failure())
+    return summary
 
 
 def _write_last_sync(state, result):
@@ -176,6 +189,8 @@ def _write_last_sync(state, result):
         'pushed': bool(result.get('pushed', False)),
         'rebased': bool(result.get('rebased', False)),
     }
+    if summary['status'] == 'sync_degraded' and result.get('phase') == 'local_sync':
+        summary.update(_local_sync_failure())
     if result.get('error_type'):
         summary['error_type'] = result['error_type']
     _atomic(Path(state) / LAST_SYNC_FILE, json.dumps(summary, ensure_ascii=False, indent=2) + '\n')
@@ -909,7 +924,7 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     except Exception as exc:
         result = {
             'status': 'sync_degraded',
-            'phase': 'local_sync',
+            **_local_sync_failure(),
             'ahead_before': ahead_before,
             'behind_before': behind_before,
             'rebased': rebased,
@@ -917,9 +932,6 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             'error_type': type(exc).__name__,
             # The error can contain private note contents and local paths.
             'message': 'Local index sync failed.',
-            'recovery_steps': [
-                'Run `beyin.py sync` to inspect and resolve local vault sync errors before pushing.',
-            ],
         }
         _write_last_sync(state, result)
         return result
