@@ -86,7 +86,7 @@ def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
 
 
-def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None):
+def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
     """Sources that default internal context never shows: indexed records behind the _eligible
     visibility/trust gate, every path under a directory the last sync kept out of the index, and
     every source the last sync could not read or parse.
@@ -169,6 +169,8 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
                     proof = _publication_identity(record)
                     # Several private records matching one folded alias are not an identity.
                     private[source] = proof if private.get(source, proof) == proof else '-'
+            elif indexed_hashes is not None:
+                indexed_hashes[source] = record.get('source_sha256')
     if vault is not None:
         # Only refs the checks above let through; those already resolved inside the vault.
         gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
@@ -244,9 +246,14 @@ def _past_private_refs(db, refs, *, bounded=False):
         query = f'SELECT CASE WHEN {size}<=262144 THEN record END' + where + ' LIMIT 65'
     else:
         query = 'SELECT record' + where
+    remaining = 512 * 1024
     for count, (payload,) in enumerate(db.execute(query)):
-        if bounded and (count >= 64 or payload is None):
-            return dict.fromkeys(refs, '-')
+        if bounded:
+            if count >= 64 or payload is None:
+                return dict.fromkeys(refs, '-')
+            remaining -= len(payload.encode())
+            if remaining < 0:
+                return dict.fromkeys(refs, '-')
         try:
             row = load_json(payload)
         except (ValueError, TypeError):
@@ -261,21 +268,50 @@ def _past_private_refs(db, refs, *, bounded=False):
     return private
 
 
-def _index_private_refs(db, events, origins, *, upgrade=False):
+def unindexed_receipt_note(ref):
+    """A Markdown note outside the index cannot prove publication by path alone."""
+    if not ref.casefold().endswith('.md'):
+        return False
+    from beyin_v3_source_paths import scan_skips_dir, scan_skips_file, stamped_copy
+    from beyin_v3_hygiene import sensitive_excluded
+    parts = Path(ref).parts
+    return (scan_skips_file(parts[-1]) or stamped_copy(parts[-1]) or
+            any(scan_skips_dir(part, sensitive_excluded) for part in parts[:-1]))
+
+
+def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), markers=()):
     """Bind a private ref to its receipt, never to all future owners of the path."""
     refs = {ref for event in events for ref in _event_refs(event)}
     private = _past_private_refs(db, refs) if upgrade else {}
     _hidden_ref_sources(db, refs, private=private)
+    if upgrade:
+        # A legacy submission under a pruned directory has no note row or
+        # history. Its last committed exclusion is still evidence to retain.
+        from beyin_v3_index import dir_key
+        excluded = _excluded_dir_keys(db)
+        unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
+        for ref in refs:
+            if dir_key(ref) in unreadable or any(dir_key(part) in excluded for part in Path(ref).parts[:-1]):
+                private.setdefault(ref, '-')
+    # Imported legacy receipts may have bypassed the local submission guard.
+    if upgrade or imported:
+        for event in events:
+            if not external_work_reason(event):
+                private.update((ref, '-') for ref in _event_refs(event) if unindexed_receipt_note(ref))
     if not private:
         return
     rows = []
     for event in events:
+        if external_work_reason(event):
+            continue
         digest = hashlib.sha256(event['event_id'].encode()).hexdigest()
         # A different private owner must not be able to publish an earlier
         # public receipt. Only the original observed id and contents can.
         original = json.loads(origins[digest]) if origins.get(digest) not in (None, '{}') else {}
         for index, ref in enumerate(_event_refs(event)):
-            if ref in private:
+            # On a new machine the original marker outranks the current
+            # occupant of the path. Never replace an existing local proof.
+            if ref in private and not (digest in imported and (digest, index) in markers):
                 rows.append((digest, index, original.get(str(index), private[ref])))
     db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)', rows)
 
@@ -339,19 +375,21 @@ def private_ref_marker(engine, digest, index, proof, *, persist=True):
 
 def _sync_private_refs(engine, db, events, names, warnings, persist):
     origins = getattr(engine, '_receipt_origins', None)
+    engine._receipt_origins = None
     if origins is None:
         origins = prepare_receipt_privacy(db)
     if not events:
+        _record_names(db, _UNREADABLE_PRIVATE_REFS, ())
         return
-    _index_private_refs(db, events, origins)
     present = {hashlib.sha256(event['event_id'].encode()).hexdigest() for event in events}
     unseen = present.difference(origins)
+    markers = {(match[1], int(match[2])) for name in names if (match := _PRIVATE_MARKER.fullmatch(name))}
+    _index_private_refs(db, events, origins, imported=unseen, markers=markers)
     if unseen:
         db.executemany('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
                        ((digest, '{}') for digest in unseen))
     indexed = {(digest, index): proof for digest, index, proof in db.execute(
         'SELECT digest,position,proof FROM receipt_private_refs')}
-    markers = {(match[1], int(match[2])) for name in names if (match := _PRIVATE_MARKER.fullmatch(name))}
     retry = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
     failed = set()
     if not indexed and not markers and not retry:
@@ -385,7 +423,7 @@ def _sync_private_refs(engine, db, events, names, warnings, persist):
     _record_names(db, _UNREADABLE_PRIVATE_REFS, failed)
 
 
-def _published_identity(db, vault, ref):
+def _published_identity(db, vault, ref, *, verified=None):
     """Require live, exact public source bytes for the narrow publication exception."""
     if (vault is None or not _plain_vault_file(Path(vault), ref) or
             inside_nested_checkout(Path(vault), Path(vault) / ref)):
@@ -397,6 +435,11 @@ def _published_identity(db, vault, ref):
     record = json.loads(row[0])
     if effective_visibility(record) != 'public' or _untrusted(record):
         return None
+    if verified is not None:
+        # Only hashes survive the opening's bounded read, never whole source bodies.
+        if not verified.get(ref) or verified[ref] != record.get('source_sha256'):
+            return None
+        return _publication_identity(record)
     try:
         path = Path(vault) / ref
         size = path.stat().st_size
@@ -411,41 +454,48 @@ def _published_identity(db, vault, ref):
     return _publication_identity(record)
 
 
-def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None):
+def _before_migration(db, batch, vault, blocked, history):
+    # Before the first sync, and after any rollback that wrote new receipts,
+    # consult the retained snapshots and look for markers without writing.
+    folder = Path(vault) / 'receipts'
+    prior = (_past_private_refs(db, {ref for event in batch.values() for ref in _event_refs(event)}, bounded=True)
+             if history else {})
+    for digest, event in batch.items():
+        if external_work_reason(event):
+            continue
+        for index, ref in enumerate(_event_refs(event)):
+            if ref not in prior and not unindexed_receipt_note(ref):
+                try:
+                    (folder / f'{digest}.md.private-{index}.json').lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+            blocked[event['event_id']].add(ref)
+
+
+def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None, verified=None):
     """Extra hidden refs by event id. Read-only and bounded to the caller's candidate batch."""
     blocked = defaultdict(set)
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_private_refs'").fetchone():
-        # Readers can run before the first sync on a freshly upgraded device.
-        # Test marker existence for this bounded batch, without importing or writing it.
-        if vault is not None:
-            folder = Path(vault) / 'receipts'
-            events = list(events)
-            prior = {}
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone():
-                prior = _past_private_refs(db, {ref for e in events for ref in _event_refs(e)}, bounded=True)
-            for event in events:
-                digest = hashlib.sha256(event['event_id'].encode()).hexdigest()
-                for index, ref in enumerate(_event_refs(event)):
-                    if ref in prior:
-                        blocked[event['event_id']].add(ref)
-                        continue
-                    try:
-                        (folder / f'{digest}.md.private-{index}.json').lstat()
-                    except FileNotFoundError:
-                        continue
-                    except OSError:
-                        pass
-                    blocked[event['event_id']].add(ref)
+    by_hash = {hashlib.sha256(event['event_id'].encode()).hexdigest(): event for event in events}
+    if not by_hash:
         return blocked
     if _stored_names(db, _PRIVACY_UNAVAILABLE):
-        return {event['event_id']: set(_event_refs(event)) for event in events}
-    if not db.execute('SELECT 1 FROM receipt_private_refs LIMIT 1').fetchone():
-        return blocked
-    by_hash = {hashlib.sha256(event['event_id'].encode()).hexdigest(): event for event in events}
+        return {event['event_id']: set(_event_refs(event)) for event in by_hash.values()}
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND "
+                                           "name IN ('receipt_private_refs','receipt_ref_origins','events')")}
     failed = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
     digests, published = list(by_hash), {}
     for start in range(0, len(digests), 500):
         chunk = digests[start:start + 500]
+        known = set()
+        if 'receipt_ref_origins' in tables and 'receipt_private_refs' in tables:
+            known = {digest for digest, in db.execute('SELECT digest FROM receipt_ref_origins WHERE digest IN (' +
+                                                      ','.join('?' * len(chunk)) + ')', chunk)}
+        if vault is not None and len(known) < len(chunk):
+            _before_migration(db, {k: by_hash[k] for k in chunk if k not in known}, vault, blocked, 'events' in tables)
+        if 'receipt_private_refs' not in tables:
+            continue
         for digest, index, proof in db.execute('SELECT digest,position,proof FROM receipt_private_refs '
                                               'WHERE digest IN (' + ','.join('?' * len(chunk)) + ')', chunk):
             event = by_hash[digest]
@@ -459,9 +509,8 @@ def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None)
             if f'{digest}:{index}' in failed or proof in ('-', '?'):
                 blocked[event['event_id']].add(ref)
                 continue
-            if ref not in published:
-                if source_allowed is None or source_allowed(ref, reference=True):
-                    published[ref] = _published_identity(db, vault, ref)
+            if ref not in published and (source_allowed is None or source_allowed(ref, reference=True)):
+                published[ref] = _published_identity(db, vault, ref, verified=verified)
             if published.get(ref) != proof:
                 blocked[event['event_id']].add(ref)
     return blocked
@@ -569,7 +618,44 @@ def review_health(store, today=None, source_verified=False):
 LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
 
 
-def latest_receipts(db, vault, sessions=None):
+def current_receipt(db, vault, state, sessions=None):
+    """One opening receipt. A stale index cannot authorize changed source bytes."""
+    from beyin_v3_index import dir_key, exclusions
+    root = Path(vault).resolve()
+    excluded, report = exclusions(state, root)
+    if report and report.get('error'):
+        return None
+    remaining, checks = 1024 * 1024, 128
+
+    def current(ref, expected):
+        nonlocal remaining, checks
+        if checks <= 0:
+            return False
+        checks -= 1
+        parts = Path(ref).parts
+        if (any(part.startswith('.') for part in parts) or any(dir_key(part) in excluded for part in parts[:-1])
+                or not _plain_vault_file(root, ref)):
+            return False
+        if not ref.casefold().endswith('.md'):
+            return True  # A script or data file has no indexed Markdown record.
+        if not expected:
+            return False
+        path = root / ref
+        try:
+            size = path.stat().st_size
+            if size > remaining:
+                return False
+            with open(path, 'rb') as handle:
+                raw = handle.read(size + 1)
+            remaining -= len(raw)
+            return len(raw) == size and hashlib.sha256(raw).hexdigest() == expected
+        except (OSError, ValueError):
+            return False
+
+    return next(latest_receipts(db, root, sessions, current=current), None)
+
+
+def latest_receipts(db, vault, sessions=None, *, current=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
 
     The order is the receipt's own stamp, never the file mtime that a git pull or a sync
@@ -612,8 +698,21 @@ def latest_receipts(db, vault, sessions=None):
             refs_left -= len(refs) + 1
             if not (vault / source).is_symlink() and _vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
-        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault)
-        protected = protected_receipt_refs(db, (event for _, _, event, _ in readable), vault, hidden)
+        hashes = {} if current else None
+        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault, indexed_hashes=hashes)
+        verified = {} if current else None
+        if current:
+            for _, _, event, refs in readable:
+                if hidden.intersection(refs) or external_work_reason(event):
+                    continue
+                for ref in refs[1:]:
+                    if ref not in verified:
+                        if not current(ref, hashes.get(ref)):
+                            hidden.add(ref)
+                            break
+                        verified[ref] = hashes.get(ref)
+        protected = protected_receipt_refs(db, (event for _, _, event, _ in readable), vault, hidden,
+                                           verified=verified)
         for index, source, event, refs in readable:
             if event['event_id'] not in protected and not hidden.intersection(refs):
                 position, batch_size = index + 1, 1

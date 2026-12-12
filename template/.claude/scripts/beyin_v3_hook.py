@@ -384,14 +384,17 @@ def goal_context(vault, state, harness, event, payload):
 def receipt_context(vault, state):
     """The newest receipt by its created_at stamp (#112), read from the runtime index."""
     import sqlite3
-    from beyin_v3_projections import latest_receipts
+    try:
+        from beyin_v3_projections import current_receipt
+    except ImportError:  # Incomplete update: an older reader cannot verify live receipt refs.
+        return ""
     database = Path(state) / "memory.sqlite3"
     if database.is_symlink() or not database.is_file():
         return ""
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
-        found = next(latest_receipts(db, vault), None)
+        found = current_receipt(db, vault, state)
     except sqlite3.Error:
         found = None
     finally:
@@ -402,7 +405,7 @@ def receipt_context(vault, state):
     from beyin_v3_companion import inert_labels, one_line
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
-    # latest_receipts checked the indexed refs and summary, not today's file. Show the file only
+    # current_receipt checked the refs and indexed summary, not today's file. Show the file only
     # where it reads as the indexed event would be written; else the indexed summary alone.
     # An agent writes the summary: none of its lines may read as an opening section label.
     try:

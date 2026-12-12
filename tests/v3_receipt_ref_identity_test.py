@@ -33,6 +33,9 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.note.parent.mkdir(parents=True)
         (self.vault / OTHER).write_text('Public control.', encoding='utf-8')
         self.subject = load_module()
+        scripts = str(Path(self.subject.__file__).parent)
+        sys.path.insert(0, scripts)
+        self.addCleanup(sys.path.remove, scripts)
         self.engine = self.subject.SyncEngine(self.vault, self.state)
 
     def write(self, visibility='private', identity=None, body='Original text.', **extra):
@@ -276,12 +279,19 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.write('private', identity='other')
         self.engine.sync()
         self.assert_hidden()
+        # The durable receipt identity also wins over the new owner on a
+        # second device that first indexes the vault during the transition.
+        rebuilt = self.subject.SyncEngine(self.vault, self.state.with_name('other'))
+        rebuilt.sync()
+        self.assert_hidden(rebuilt)
         self.write('public', identity='other')
-        self.engine.sync()
-        self.assert_hidden()
+        for engine in (self.engine, rebuilt):
+            engine.sync()
+            self.assert_hidden(engine)
         self.write('public', identity='initial')
-        self.engine.sync()
-        self.assertIn(SUMMARY, self.views())
+        for engine in (self.engine, rebuilt):
+            engine.sync()
+            self.assertIn(SUMMARY, self.views())
 
     def test_excluded_at_submission_stays_hidden_after_path_reuse(self):
         ref = 'vendor/source.md'
@@ -305,6 +315,20 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.assert_hidden()
         self.engine.receipt('new-visible', CONTROL, [ref], 'codex')
         self.assertIn(CONTROL, self.views())
+
+    def test_upgrade_remembers_exclusions_in_the_last_legacy_snapshot(self):
+        ref = 'vendor/old.md'
+        path = self.vault / ref
+        path.parent.mkdir()
+        path.write_text(self.subject.render({'visibility': 'private'}, 'Old.'), encoding='utf-8')
+        config = self.state / 'index.json'
+        config.write_text('{"excluded_dirs":["vendor"]}', encoding='utf-8')
+        self.engine.receipt(IDENT, SUMMARY, [OTHER, ref], 'codex', session='synthetic')
+        self.drop_provenance()
+        config.unlink()
+        path.write_text('A replacement.', encoding='utf-8')
+        self.engine.sync()
+        self.assert_hidden()
 
     def test_transient_marker_error_blocks_but_does_not_erase_existing_proof(self):
         self.write(identity='stable')
@@ -350,6 +374,98 @@ class ReceiptIdentityTest(unittest.TestCase):
             self.assertNotIn(SUMMARY, json.dumps(data))
             verify.assert_not_called()
 
+    def test_missing_origin_after_rollback_precedes_sync(self):
+        from beyin_v3_projections import latest_receipts, recent_receipts
+        self.write('private', identity='retired')
+        self.submit()
+        self.write('public', identity='different')
+        self.engine.sync()
+        with self.engine.store._connect() as db:
+            db.execute('DELETE FROM receipt_private_refs')
+            db.execute('DELETE FROM receipt_ref_origins')
+        for marker in (self.vault / 'receipts').glob(DIGEST + '.md.private-*.json'):
+            marker.unlink()
+        with self.engine.store._connect() as db:
+            self.assertNotIn(SUMMARY, json.dumps(list(latest_receipts(db, self.vault))))
+            self.assertNotIn(SUMMARY, json.dumps(recent_receipts(db, vault=self.vault)))
+            self.assertIsNone(db.execute('SELECT 1 FROM receipt_ref_origins').fetchone())
+        self.engine.sync()
+        self.assert_hidden()
+
+    def test_opening_and_project_check_live_privacy_without_sync(self):
+        from beyin_v3_hook import receipt_context
+        from beyin_v3_bridge import project_context
+
+        def clients():
+            return (receipt_context(self.vault, self.state),
+                    project_context(self.vault, self.state, 'project', 'display', tasks=False))
+
+        self.write('public', identity='live')
+        self.engine.receipt('fallback', CONTROL, [OTHER], 'codex', session='synthetic')
+        self.submit()
+        with self.engine.store._connect() as db:
+            db.execute("INSERT INTO receipt_checkpoints(harness,session,project_id,at) VALUES ('codex','synthetic','project',1)")
+        for text in clients():
+            self.assertIn(SUMMARY, text)
+        self.write('private', identity='live')
+        for text in clients():
+            self.assertNotIn(SUMMARY, text)
+            self.assertIn(CONTROL, text)
+        self.write('public', identity='live', trusted=False)
+        for text in clients():
+            self.assertNotIn(SUMMARY, text)
+            self.assertIn(CONTROL, text)
+        self.note.unlink()
+        for text in clients():
+            self.assertNotIn(SUMMARY, text)
+            self.assertIn(CONTROL, text)
+
+    def test_opening_never_reads_a_newly_excluded_or_oversize_ref(self):
+        from beyin_v3_hook import receipt_context
+        ref = 'vendor/evidence.md'
+        path = self.vault / ref
+        path.parent.mkdir()
+        path.write_text(self.subject.render({'id': 'evidence', 'visibility': 'private'}, 'Body.'), encoding='utf-8')
+        self.engine.receipt(IDENT, SUMMARY, [ref], 'codex')
+        path.write_text(self.subject.render({'id': 'evidence', 'visibility': 'public'}, 'Body.'), encoding='utf-8')
+        self.engine.sync()
+        self.assertIn(SUMMARY, receipt_context(self.vault, self.state))
+        config = self.state / 'index.json'
+        config.write_text('{"excluded_dirs": ["vendor"]}', encoding='utf-8')
+        real_path_open, real_open = Path.open, open
+
+        def checked(function):
+            def read(file, *args, **kwargs):
+                if Path(file) == path:
+                    self.fail('Excluded or oversized files must not be opened.')
+                return function(file, *args, **kwargs)
+            return read
+
+        with patch.object(Path, 'open', checked(real_path_open)), patch('builtins.open', checked(real_open)):
+            self.assertNotIn(SUMMARY, receipt_context(self.vault, self.state))
+        config.unlink()
+        path.write_bytes(b'A' * (2 * 1024 * 1024))
+        with patch.object(Path, 'open', checked(real_path_open)), patch('builtins.open', checked(real_open)):
+            self.assertNotIn(SUMMARY, receipt_context(self.vault, self.state))
+
+    def test_unindexed_markdown_cannot_publish_its_claim_without_evidence(self):
+        from beyin_v3_projections import recent_receipts
+        from beyin_v3_recap import source_filter
+        for index, ref in enumerate(('.hidden/note.md', 'notes/config.md')):
+            path = self.vault / ref
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(self.subject.render({'visibility': 'private'}, 'Original.'), encoding='utf-8')
+            self.engine.receipt(f'skipped-{index}', SUMMARY, [ref], 'codex')
+            path.write_text('New owner.', encoding='utf-8')
+        self.engine.receipt('outside', CONTROL, [], 'codex', evidence='none', reason='Used an external document.')
+        self.engine.sync(full=True)
+        with self.engine.store._connect() as db:
+            data = recent_receipts(db, vault=self.vault, source_allowed=source_filter(self.vault, self.state))
+        for text in (json.dumps(data), self.views()):
+            self.assertNotIn(SUMMARY, text)
+            self.assertIn(CONTROL, text)
+        self.assertEqual(len(list((self.vault / 'receipts').glob('*.md.private-*.json'))), 2)
+
     def test_installed_clients_and_forget(self):
         home = self.state.with_name('home')
         home.mkdir()
@@ -390,6 +506,7 @@ class ReceiptIdentityTest(unittest.TestCase):
         run('sync', '--full')
         with self.engine.store._connect() as db:
             self.assertIsNone(db.execute('SELECT 1 FROM receipt_private_refs WHERE digest=?', (DIGEST,)).fetchone())
+            self.assertIsNone(db.execute('SELECT 1 FROM receipt_ref_origins WHERE digest=?', (DIGEST,)).fetchone())
         self.assertNotIn(DIGEST, run('recap', '--json'))
         self.assertNotIn(SUMMARY, self.views())
 

@@ -2243,15 +2243,15 @@ class SyncEngine:
         from beyin_v3 import _untrusted, effective_visibility
         excluded = applied_keys(index_exclusions(self.state, self.root)[0], EXCLUDED_DIRS)
         origins = {}
-        for index, ref in enumerate(event['refs']):
-            parts = Path(ref).parts
-            if any(dir_key(name) in excluded for name in parts[:-1]):
+        refs = () if external_work_reason(event) else event['refs']
+        for index, ref in enumerate(refs):
+            if (any(dir_key(name) in excluded for name in Path(ref).parts[:-1])
+                    or projections.unindexed_receipt_note(ref)):
                 # This receipt was submitted while reading this tree was forbidden.
                 # A future owner of the path cannot authorize the old summary.
                 projections.private_ref_marker(self, _hash(event['event_id']), index, '-')
                 continue
-            if (scan_skips_file(parts[-1]) or stamped_copy(parts[-1]) or
-                    any(scan_skips_dir(name, sensitive_excluded) for name in parts[:-1])):
+            if not ref.casefold().endswith('.md'):
                 continue
             try:
                 path = self._path(ref, existing=True)

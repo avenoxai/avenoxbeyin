@@ -199,7 +199,15 @@ The local index records receipt hashes and, for explicitly public notes with
 stable ids, fingerprints of the submitted sources. If another private note
 temporarily takes the path, restoring the original public note restores its
 own claim. A receipt submitted under an excluded directory has no such proof
-and remains withheld without reading the excluded file.
+and remains withheld without reading the excluded file. The same applies to
+Markdown excluded by the scanner, such as a hidden directory or `config.md`.
+An external-work receipt's compatibility link to itself remains valid.
+
+The session opening and the project bridge also check today's directory
+exclusions, existence and Markdown hashes, even before the next sync. They
+check up to 128 references and read up to 1 MiB of note bytes in total. An
+unconfirmed claim is skipped. If a public edit stopped a claim from appearing,
+sync the edited note and try again.
 
 An upgrade cannot recover evidence already removed from both the source
 index and history. A rollback to 3.25.2 or an older device ignores the markers
