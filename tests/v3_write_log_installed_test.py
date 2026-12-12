@@ -195,6 +195,27 @@ class InstalledWriteLogTest(unittest.TestCase):
         self.assertEqual([r['source'] for r in rows], ['notes/rebuilt.md'])
         self.assertEqual(original_log.read_bytes(), original_bytes)
 
+    def test_codex_thread_matches_hook_key_and_verifies_receipt(self):
+        env = {'CODEX_THREAD_ID': 'synthetic-thread'}
+        key = hashlib.sha256(b'synthetic-thread').hexdigest()[:24]
+        source = 'notes/example.md'
+        self.json('note-edit', '--file', '-', env=env,
+                  request={'source': source, 'expected_sha256': None, 'content': 'first body'})
+        rows = self.json('session-writes', '--session-key', key, '--client', 'codex')['writes']
+        self.assertEqual([(r['source'], r['kind']) for r in rows], [(source, 'cli')])
+        self.assertEqual(self.json('session-writes', '--harness', 'codex', env=env)['writes'], rows)
+        for event, session in [('from-env', {}), ('from-hook', {'session': key})]:
+            receipt = self.json('receipt', '--harness', 'codex', '--file', '-', env=env,
+                                request={'event_id': event, 'summary': 'synthetic', 'refs': [source], **session})
+            self.assertEqual(receipt['evidence']['status'], 'verified')
+
+    def test_nested_codex_does_not_attribute_writes_to_either_client(self):
+        for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID'):
+            with self.subTest(name=name):
+                source = 'notes/nested-' + name + '.md'
+                self.create(source, 'synthetic', env={name: 'outer', 'CODEX_THREAD_ID': 'inner'})
+                self.assertEqual(self.json('session-writes', '--source', source)['writes'], [])
+
     def test_nested_antigravity_writes_never_verify_an_outer_clients_receipt(self):
         self.create('notes/seed.md', 'seed', session='seed')
         for harness, name in [('claude', 'CLAUDE_CODE_SESSION_ID'), ('pi', 'PI_SESSION_ID')]:
