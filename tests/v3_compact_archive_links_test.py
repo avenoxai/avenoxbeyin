@@ -3,7 +3,7 @@
 The class test builds a few hundred documents from blocks whose Markdown meaning is known
 (fences open and closed, code spans, comments, HTML, math, quotes, lists, tables, footnotes,
 reference definitions, wikilinks, target forms) and checks the invariants of #1289/#1309 on
-every one: only an inserted '../' before a real '../' link target may differ from the moved
+every one: only an inserted '../' before a real '../' or './' link target may differ from the moved
 lines (D1), every rewritten link reaches the same path inside the vault (D2), and a plain
 paragraph link is rewritten whenever the document has no construct that makes it unsure.
 """
@@ -31,7 +31,8 @@ RECORD = re.compile(r'<!-- beyin-compact-v1: \{[^\n]*"kind": "move"')
 def handoff(newline):
     lines = ['# Handoff', '', '## 2026-10-01 09:00', 'OLD_PAYLOAD_UNIQUE',
              'Kaynak: [plan](../Projeler/Sentetik/Plan.md), [boşluklu](<../Projeler/Sentetik/Boş Not.md>), '
-             '[yüzde](../Projeler/Sentetik%20Klasor/Not.md)', '',
+             '[yüzde](../Projeler/Sentetik%20Klasor/Not.md), [yerel](./Local.md)', '',
+             '![yerel](<./Boş Not.md?x=1#Başlık> "Bir başlık") ve [çıplak](Local.md)', '',
              '[ref]: ../Projeler/Sentetik/Plan.md', '',
              'Dokunulmaz: [web](https://example.com/a.md) [[Wiki Not]] [bölüm](#baslik) `[kod](../kod.md)`', '',
              '```', '[çit](../cit.md)', '```', '',
@@ -51,24 +52,29 @@ class ArchiveLinkTest(unittest.TestCase):
         self.state.mkdir()
         self.target = self.vault / '850-Companion'
         self.target.mkdir(parents=True)
-        for rel in ('Projeler/Sentetik/Plan.md', 'Projeler/Sentetik/Boş Not.md', 'Projeler/Sentetik Klasor/Not.md'):
+        for rel in ('Projeler/Sentetik/Plan.md', 'Projeler/Sentetik/Boş Not.md', 'Projeler/Sentetik Klasor/Not.md',
+                    '850-Companion/Local.md', '850-Companion/Boş Not.md'):
             (self.vault / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.vault / rel).write_text('x', encoding='utf-8', newline='\n')
 
     def run_case(self, newline):
         live = self.target / 'Last-Session.md'
         live.write_bytes(handoff(newline).encode('utf-8'))
-        for target in LINK.findall(live.read_text(encoding='utf-8')):
-            if target.lstrip('<').startswith('../Projeler'):
-                self.assertTrue((self.target / unquote(target.strip('<>'))).is_file(), target)
+        source_targets = [t for t in LINK.findall(handoff(newline)) if t.lstrip('<').startswith(('../Projeler', './'))]
+        self.assertEqual(len(source_targets), 4)
+        for target in source_targets:
+            self.assertTrue((self.target / unquote(target.strip('<>'))).is_file(), target)
         self.assertEqual(compact.compact(self.vault, self.state, now=NOW)['status'], 'compacted')
         archive = self.target / 'Arşiv' / 'Last-Session-2026-10.md'
         raw = archive.read_bytes().decode('utf-8')
         self.assertIn('OLD_PAYLOAD_UNIQUE', raw)
-        moved = [t for t in LINK.findall(raw) if 'Projeler' in t]
-        self.assertEqual(len(moved), 3, moved)
-        for target in moved:
-            self.assertTrue((archive.parent / unquote(target.strip('<>'))).is_file(), target)
+        moved = [t for t in LINK.findall(raw) if 'Projeler' in t or t.endswith('./Local.md')]
+        self.assertEqual(len(moved), len(source_targets), moved)
+        for target, original in zip(moved, source_targets):
+            resolved = (archive.parent / unquote(target.strip('<>'))).resolve()
+            self.assertEqual(resolved, (self.target / unquote(original.strip('<>'))).resolve())
+            self.assertTrue(resolved.is_file(), target)
+        self.assertIn('![yerel](<.././Boş Not.md?x=1#Başlık> "Bir başlık") ve [çıplak](Local.md)', raw)
         # Out of scope or not a link: byte for byte as main wrote it.
         for kept in (newline + '[ref]: ../Projeler/Sentetik/Plan.md' + newline, '](https://example.com/a.md)',
                      '[[Wiki Not]]', '](#baslik)', '`[kod](../kod.md)`', newline + '[çit](../cit.md)' + newline):
@@ -103,9 +109,26 @@ class ArchiveLinkTest(unittest.TestCase):
         self.assertEqual(len(RECORD.findall(archive.read_text(encoding='utf-8'))), 1)
         self.assertNotIn('OLD_PAYLOAD_UNIQUE', live.read_text(encoding='utf-8'))
 
+    def test_retry_reuses_record_from_before_dot_links_were_rewritten(self):
+        live, archive = self.run_case('\n')
+        source = compact._source(self.target, live.name, self.vault)
+        moves, _ = compact._archive_history(self.target, live.name, self.vault)
+        [(identity, (payload, _))] = moves.items()
+        # In 3.24.0 the same line's '../' target was rebased, and './' targets stayed as written.
+        legacy = payload.replace('.././', './')
+        raw = archive.read_bytes().decode('utf-8')
+        old_archive = raw.replace(compact._record('move', source, identity, payload, '\n'),
+                                  compact._record('move', source, identity, legacy, '\n'), 1)
+        self.assertNotEqual(old_archive, raw)
+        archive.write_bytes(old_archive.encode('utf-8'))
+        live.write_bytes(handoff('\n').encode('utf-8'))
+        self.assertEqual(compact.compact(self.vault, self.state, now=NOW)['status'], 'compacted')
+        self.assertEqual(archive.read_bytes(), old_archive.encode('utf-8'))
+        self.assertNotIn('OLD_PAYLOAD_UNIQUE', live.read_text(encoding='utf-8'))
+
 
 class Doc:
-    """One generated document: lines plus the known meaning of every '../'-looking target."""
+    """One generated document: lines plus the known meaning of every explicitly relative target."""
 
     def __init__(self, rng, depth):
         self.rng, self.depth, self.kinds, self.clean, self.count = rng, depth, {}, True, 0
@@ -115,24 +138,25 @@ class Doc:
         # that may stay as written; n: not a link, or out of scope, and must stay byte for byte.
         self.count += 1
         token = f'Z{self.count:05d}'
-        dest = '../' * ups + self.rng.choice(['T/', 'Projeler/çğış-', 'Ö/🙂-']) + token + tail
+        prefix = '../' * ups if ups else './'
+        dest = prefix + self.rng.choice(['T/', 'Projeler/çğış-', 'Ö/🙂-']) + token + tail
         self.kinds[token] = ('n' if ups > self.depth else kind), dest
         return f'<{dest}>' if ' ' in dest else dest
 
     def r(self):
         rng = self.rng
-        ups = rng.choice([1, 1, 1, self.depth, self.depth + 1])
+        ups = rng.choice([0, 1, 1, self.depth, self.depth + 1])
         tail = rng.choice(['.md', '.md', '.md#Başlık', '.png', '%20x.md', ' boş.md', '.md?x=1'])
         return self.dest('r', ups, tail)
 
     def block(self):
         rng, r, d = self.rng, self.r, self.dest
-        n = lambda: d('n')
+        n = lambda: d('n', rng.choice([0, 1]))
         m = lambda: d('m')
         plain = [
             lambda: [f'Metin [a]({r()}) ve ![g]({r()}) son.'],
             lambda: [f'[başlıklı]({r()} "Başlık") ile [boşluk]( {r()} ) ve **[kalın]({r()})**.'],
-            lambda: [f'Dış [w](https://example.com/{n()}) [s](T/{n()}.md) [d](./{n()}.md) [k](/{n()}.md) '
+            lambda: [f'Dış [w](https://example.com/{n()}) [s](T/{n()}.md) [d]({d("r", 0)}) [k](/{n()}.md) '
                      f'[ç](#{n()}) [o](obsidian://open?x={n()}) [p](mailto:{n()}@x.y) [e](<T/{n()} b.md>)'],
             lambda: [f'Kasa dışı [x]({d("n", self.depth + 1)}) [y](../%2E%2E/%2E%2E/{n()}.md) '
                      f'[z](..%2F{n()}.md) [a](../{n()}&amp;.md) [b](..\\{n()}.md)'],
@@ -283,10 +307,27 @@ class RelinkClassTest(unittest.TestCase):
             for text in (source, source.replace('\n', '\r\n')):
                 self.assertEqual(compact.relink_for_archive(text, text, '850-Companion'), text, repr(text))
 
+    def test_rewrites_only_the_outer_link_destination(self):
+        source = '[bare](bare.md "örnek [x](./local.md)") [dot](./real.md "örnek [y](../parent.md)")\n'
+        expected = source.replace('](./real.md ', '](.././real.md ')
+        self.assertEqual(compact.relink_for_archive(source, source, '850-Companion'), expected)
+
+    def test_a_lazy_quote_continuation_is_not_a_plain_paragraph(self):
+        for newline in ('\n', '\r\n'):
+            for start in ('> Quote', '- > Quote', '1. > Quote'):
+                source = newline.join((start, '[quoted](./example.md)', '', '[plain](./here.md)', ''))
+                expected = source.replace('](./here.md)', '](.././here.md)')
+                self.assertEqual(compact.relink_for_archive(source, source, '850-Companion'), expected)
+
+    def test_dot_targets_keep_the_existing_vault_boundary(self):
+        source = '[x](./../../outside.md) [y](<./%2e%2e/%2e%2e/out.md>) [z](./a%5Cb.md) [ok](./here.md)\n'
+        expected = source.replace('](./here.md)', '](.././here.md)')
+        self.assertEqual(compact.relink_for_archive(source, source, '850-Companion'), expected)
+
     def test_large_adversarial_input_stays_fast(self):
         size = 1 << 20
         for unit in ('[', '[a](', '](../', '[a](../', '<!--', '`', '- ', '$$', '%%', '> ```\n', '```\n',
-                     '[a](../b)\n', '\n', ' ', '1. 1. ', '![', '[a](' + ' ' * (size - 6) + 'x\n'):
+                     '[a](../b)\n', '[a](./b)\n', '[a](./', '\n', ' ', '1. 1. ', '![', '[a](' + ' ' * (size - 6) + 'x\n'):
             text = (unit * (size // len(unit) + 1))[:size]
             text += '\n[a](../b)\n'  # a payload without '](' would skip the scan
             took = []

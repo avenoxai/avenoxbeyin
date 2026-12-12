@@ -5,8 +5,8 @@ no interpretation of the text. When Last-Session.md or Threads.md is over its li
 Previous/Closed history section and then the oldest dated entries move verbatim into a
 private monthly archive beside the companion files, until the file fits. The newest entry
 of every container (the handoff, each thread) always stays. Every line either stays or
-moves; nothing is rewritten, summarized or dropped, except that a plain relative `../` link in
-moved text gets one more `../` so it still reaches the same file from Arşiv/ (#1289).
+moves; nothing is rewritten, summarized or dropped, except that a plain link starting with
+`../` or `./` in moved text gets an extra `../` so it reaches the same file from Arşiv/ (#1289).
 
 Decision lines (`**Karar:**`, `**Karar (Ad):**`, `**Decision:**`) in the moved text are also
 copied, verbatim and once each, to Kararlar.md beside the companion files with the heading of
@@ -473,16 +473,18 @@ def _close_fence(line, fence):
 
 
 # #1289: the archive sits one folder deeper (Arşiv/), so a moved link that starts with '../'
-# gets one more '../' and still reaches the same file. Only the plainest form is rewritten: a
-# one-line inline link or image `[text](../path)` / `![alt](<../a b.md> "title")` on a plain
+# or './' gets an extra '../' and still reaches the same file. Only the plainest form is rewritten:
+# a one-line inline link or image `[text](../path)` / `![alt](<./a b.md> "title")` on a plain
 # line of a paragraph the whole source parses the same way in any context. Everything else keeps
 # its bytes: code, comments, HTML, math, block quotes, indented or list-nested blocks, reference
-# definitions, footnotes, tables, wikilinks, autolinks, other relative forms ('x.md', './x.md')
+# definitions, footnotes, tables, wikilinks, autolinks, bare relative targets ('x.md')
 # and targets that leave the vault. One unsure construct leaves the line, its paragraph or the
 # whole file as main wrote it.
 _LINK_HEAD = r'(?<![\\\[\]])(!?\[[^\[\]\\`<>\r\n]*\]\([ \t]*(?![ \t]))'  # no backtracking into the spaces
 _LINK_TAIL = r'((?:[ \t]+"[^"\\`$|\r\n]*")?[ \t]*\))'
-_RELINK = re.compile(_LINK_HEAD + r'(<\.\./[^<>\\&`$|\[\]\r\n]*>|\.\./[^\s()<>\\&"`$|\[\]\x00-\x1f\x7f]*)' + _LINK_TAIL)
+_RELINK_DEST = r'(<{prefix}[^<>\\&`$|\[\]\r\n]*>|{prefix}[^\s()<>\\&"`$|\[\]\x00-\x1f\x7f]*)'
+_EXPLICIT_DEST = re.compile(_RELINK_DEST.format(prefix=r'\.\.?/'))
+_LEGACY_RELINK = re.compile(_LINK_HEAD + _RELINK_DEST.format(prefix=r'\.\./') + _LINK_TAIL)
 _ANY_LINK = re.compile(_LINK_HEAD + r'(<[^<>\\`$|\[\]\r\n]*>|[^\s()<>\\`$|\[\]\x00-\x1f\x7f]*)' + _LINK_TAIL)
 # One pass per kind, so a false opening of one kind (say in code) cannot swallow a real one of
 # another. `%%` and `$$` toggle, so their pairing is unsure: from the first one to the end.
@@ -492,13 +494,16 @@ _RELINK_OPAQUE = [re.compile(p, re.S | re.I) for p in (
 _RELINK_CONTAINER = r'(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*'
 _RELINK_FENCE = re.compile('(' + _RELINK_CONTAINER + ')(?:`{3}|~{3})')
 _RELINK_HTML = re.compile(_RELINK_CONTAINER + '<')
+_RELINK_QUOTE = re.compile(_RELINK_CONTAINER + '>')
 _RELINK_PLAIN = re.compile(r' {0,3}(?:(?:[-*+]|\d{1,9}[.)]) {1,4}(?=[^ \t]))*(?!(?:[-*+]|\d{1,9}[.)])[ \t])[^ \t>]')
 # Left after one-line inline links are blanked out, any of these makes its whole paragraph unsure.
 _RELINK_RISKY = re.compile(r'[`<|$]|\[\[|\]\]|\[\^|\^\[|\]:|\]\(|://|www\.', re.I)
 
 
-def _relink_line(line, depth):
+def _relink_line(line, depth, *, legacy=False):
     def target(match):
+        if not legacy and not _EXPLICIT_DEST.fullmatch(match[2]):
+            return match[0]
         bare = match[2].strip('<>')
         path = re.split('[#?]', bare, maxsplit=1)[0]
         for form in (path, unquote(path)):
@@ -506,7 +511,9 @@ def _relink_line(line, depth):
                 return match[0]  # leaves the vault or is not a plain path: as written
         pointy = match[2][:1] == '<'
         return match[1] + '<' * pointy + '../' + match[2][pointy:] + match[3]
-    return _RELINK.sub(target, line)
+    # Consume the whole link, even for destinations we leave alone. Its title can contain
+    # text shaped like another link, which must not become a separate match.
+    return (_LEGACY_RELINK if legacy else _ANY_LINK).sub(target, line)
 
 
 def _relink_safe(source):
@@ -522,11 +529,11 @@ def _relink_safe(source):
     for span in (span for kind in _RELINK_OPAQUE for span in kind.finditer(source)):
         opaque.update(range(bisect.bisect_right(starts, span.start()) - 1,
                             bisect.bisect_right(starts, max(span.end() - 1, span.start()))))
-    unsafe, fence, html, run = set(range(front)) | opaque, None, False, []
+    unsafe, fence, html, quoted, run = set(range(front)) | opaque, None, False, False, []
     for index in range(len(lines) + 1):
         bare = lines[index].rstrip('\r\n') if index < len(lines) else ''
         if not bare.strip(' \t'):
-            html = False
+            html = quoted = False
             text = ''.join(lines[i] for i in run)
             if run and _RELINK_RISKY.search(_ANY_LINK.sub('x', text) if '](' in text else text):
                 unsafe.update(run)
@@ -545,7 +552,9 @@ def _relink_safe(source):
             unsafe.add(index)
         else:
             html = html or bool(_RELINK_HTML.match(bare))
-            if not _RELINK_PLAIN.match(bare):
+            # A quoted paragraph may continue on lines with no leading '>' until a blank line.
+            quoted = quoted or bool(_RELINK_QUOTE.match(bare))
+            if quoted or not _RELINK_PLAIN.match(bare):
                 unsafe.add(index)
     found = {}
     for index, line in enumerate(lines):
@@ -555,7 +564,7 @@ def _relink_safe(source):
 
 
 def relink_for_archive(text, source, folder):
-    """`text` (lines moved out of `source` in vault folder `folder`) with plain '../' links for Arşiv/."""
+    """`text` (lines moved out of `source` in vault folder `folder`) with explicit relative links rebased for Arşiv/."""
     safe = _relink_safe(source) if '](' in text else ()
     depth = len(PurePosixPath(folder).parts)
     return ''.join(_relink_line(line, depth) if '](' in line and line.rstrip('\r\n') in safe else line
@@ -563,9 +572,12 @@ def relink_for_archive(text, source, folder):
 
 
 def _relink_variant(committed, raw, folder):
-    """A committed move payload is `raw` as written by this or an earlier version (#1289 retries)."""
+    """Match verified move records, including those written before ./ targets were rebased."""
     depth, old, new = len(PurePosixPath(folder).parts), LINE.findall(committed), LINE.findall(raw)
-    return len(old) == len(new) and all(a == b or a == _relink_line(b, depth) for a, b in zip(old, new))
+    return len(old) == len(new) and all(
+        a == b or a == _relink_line(b, depth) or a == _relink_line(b, depth, legacy=True)
+        for a, b in zip(old, new)
+    )
 
 
 def _checkpoint_ranges(lines, start):
