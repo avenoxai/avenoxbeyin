@@ -229,6 +229,37 @@ class PublishedIntentTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), written)
         self.assertEqual(list(self.engine.journal.iterdir()), [])
 
+    def test_renamed_ref_does_not_strand_a_published_receipt(self):
+        entry = self.killed(kind='receipt')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        path = self.vault / intent['source']
+        original = path.read_bytes()
+        (self.vault / 'notes/ref.md').rename(self.vault / 'notes/moved.md')
+
+        reports = [self.engine.sync(), self.engine.sync()]
+        self.assertEqual([report['status'] for report in reports], ['succeeded', 'succeeded'],
+                         [report['conflicts'] for report in reports])
+        self.assertFalse(entry.exists())
+        self.assertEqual(path.read_bytes(), original)
+        from beyin_v3_projections import latest_receipts
+        with self.engine.store._connect() as db:
+            rows = db.execute('SELECT payload FROM receipts').fetchall()
+            self.assertEqual([json.loads(row[0]) for row in rows], [intent['event']])
+            self.assertEqual(list(latest_receipts(db, self.vault)), [])  # missing refs stay withheld
+        with self.assertRaises(ValueError):
+            self.engine.receipt('new-event', 'Not a historical ref.', ['notes/ref.md'], 'codex')
+
+    def test_recovery_still_rejects_a_parent_path_in_journal_refs(self):
+        entry = self.killed(kind='receipt')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        intent['event']['refs'] = ['../outside.md']
+        entry.write_text(json.dumps(intent), encoding='utf-8')
+
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'conflict')
+        self.assertTrue(any(item.get('journal') == entry.name for item in result['conflicts']))
+        self.assertTrue(entry.exists())
+
     def test_published_receipt_without_undo_completes_quietly(self):
         entry = self.killed(kind='receipt')
         event_id = json.loads(entry.read_text(encoding='utf-8'))['event']['event_id']
