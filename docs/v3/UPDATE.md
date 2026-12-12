@@ -51,6 +51,8 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 
 Yerel paketi yalnız güvendiğin kaynaktan al: checksum bütünlüğü kontrol eder; bağımsız bir imza veya kaynak güveninin yerine geçmez.
 
+Bu komutlar vault'taki kodla çalışır; bu makinede kendin kurduğun vault içindir. Başka bir cihazdan, paylaşılan bir kasadan veya klondan gelen bir vault'ta `beyin.py`'yi çalıştırma, içindeki kod doğrulanmamıştır. Açtığın resmi paketin kurucusunu kullan: `python3 scripts/install_v3.py --vault "<vault>" --plan`. Kurucu bu makinede kaydı olmayan kurulum dosyalarını `Unmanaged file conflict` ile korur ve durur.
+
 ## Tıklanabilir başlatıcılar
 
 Kurucu vault'a yalnız ilgili platformun başlatıcısını koyar:
@@ -76,6 +78,8 @@ python3 beyin.py rollback
 
 Yönetilen dosyada araya giren kullanıcı değişikliği varsa işlem bunu ezmek yerine conflict ile durur. Desteklenen JSON ayarlarında ilgisiz değişiklikler korunur; çakışan yönetilen bölüm için inceleme gerekir. Başka bir güncelleyici çalışıyorsa işlem güncelleme kilidini en fazla 30 saniye bekler. Çalışma zamanı veritabanındaki yazıcı için bekleme sınırı 5 saniyedir. Kilit bu süre içinde açılmazsa etkin işlem tamamlandıktan sonra tekrar dene. Kaybolmuş bir işin kilit/sentinel dosyasını gelişigüzel silme.
 
+Yarım kalan bir güncellemenin veya geri almanın hedef dosyalarından biri sonradan değiştiyse (elle düzenleme, başka cihazdan gelen senkron) `recover` o dosyayı ezmez ve conflict ile durur. Bu durumda `rollback` yarım kalan işlemi iptal eder: geri alınabilen dosyaları önceki haline döndürür, sonradan değişen dosyalara dokunmaz ve adlarını `kept_conflicts` altında listeler. Yarım kalan işlemin kaydı silinmez, state klasöründe `update-journal.abandoned-<zaman>.json` olarak saklanır. Yarım kalan bir güncellemeyi `rollback` ile iptal etmek, önceki başarılı güncellemenin yedeğini silmez. Kesilen bir yazmanın vault'ta bıraktığı `.beyin-update-*` geçici kopyalarını `recover`, `rollback` ve sonraki `update` temizler.
+
 Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir editör yönetilen dosyayı CRLF'e çevirmişse güncelleme, kaldırma ve rollback durmaz, dosya yeniden yazılırken stok LF biçimine döner. Conflict mesajı sebebi söyler: `content differs` gerçek bir düzenleme, `deleted` silinmiş dosya demektir.
 
 ## Tam kaldırma: kalan bileşenleri kontrol et
@@ -87,10 +91,15 @@ klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu s�
 1. Önce `python3 beyin.py doctor` veya `.beyin-runtime.json` üzerinden state
    klasörünün tam yolunu kaydet; saklamak istediğin verileri yedekle. Vault kaldırılınca
    bu CLI ve runtime dosyası artık bulunmayabilir.
-2. Her etkin global köprü için, vault içindeki güncel CLI ile örneğin
-   `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her harness adı
-   için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap; global ayarda olmayan bir
-   vault betiği kalırsa istemci başlangıçta hata verebilir.
+2. [Kapı](KAPI.md) kurduysan (`kapi kur`) `python3 beyin.py kapi kaldir` çalıştır. Kapı
+   istemcilere genel köprü kancaları ve `beyin-bagla` skill'leri yazar; vault kaldırıldıktan
+   sonra bu komut artık çalışmaz ve skill'ler silinmiş bir CLI'yı göstermeye devam eder.
+   Bunun dışında kendi proje kökleriyle kurduğun her global köprü için, vault içindeki güncel
+   CLI ile örneğin `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her
+   harness adı için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap. 3.25.1'den
+   sonraki bir sürümle kurulan ya da `kapi kur` / `bridge --install` ile yenilenen köprü
+   kancası betiği bulamazsa sessizce geçer; daha eski bir kurulumdan kalan kanca, olmayan vault
+   betiğini çalıştırırken her oturumda istemci hatası verir.
 3. Yakala kuruluysa `python3 beyin.py yakala kaldir` çalıştır. Bu; kısayol, başlangıç
    entegrasyonu ve Yakala skill'ini kaldırır; kartlar, indirilen dosyalar ve tanı kayıtları
    yerinde kalır.
@@ -101,7 +110,7 @@ klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu s�
    sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir.
 
 Birden çok harness veya Yakala kurulumu varsa 2. ve 3. adımları her etkin bileşen için tekrarla.
-Köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
+Kapı, köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
 sonrasında `git status --short` ile kalan dosyaları incele; kullanıcıya ait ayarları topluca silme.
 
 
@@ -119,6 +128,9 @@ sonra tekrar deneyin. Yalnız bağlama işaretlerini silmek yeterli değildir: k
 hassas değerler kalırsa eski okuyucu bunları sıradan not olarak okuyabilir. Komut
 kullanıcı notlarını silmez, gizlilik metadata'sını değiştirmez veya bağı kendiliğinden
 koparmaz. Okunamayan Markdown varsa güvenlik doğrulanamadığı için işlem durur.
+Durduğunda hata mesajı ilgili sayfaları vault içindeki yollarıyla sayar. Bağlı sayfa,
+frontmatter'ında `workspace_homepage: true` taşıyan ya da gövdesinde bağlama işareti olan
+nottur; bu kelimeleri yalnız alıntılayan bir yakala kartı veya not rollback'i durdurmaz.
 Bağlı kopyası olmayan vault'larda rollback normal çalışır. Bu koruma desteklenen
 `rollback`/`recover` akışı içindir; runtime dosyalarını elle eski sürümle değiştirmek
 veya eski bir kurucuyla yeniden kurmak güvenli geri dönüş sayılmaz.
@@ -308,7 +320,7 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.25.1.zip" --version 3.25.1
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.25.2.zip" --version 3.25.2
 ```
 
 Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç skill'i içerir. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.

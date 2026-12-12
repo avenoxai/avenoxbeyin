@@ -3,17 +3,29 @@
 import sys
 if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
-    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a
+    # copy elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard it goes last.
+    def _guarded(folder):
+        guard = type(sys)("beyin_v3_import_guard")
+        guard.__file__ = __import__("os").path.join(folder, "beyin_v3_import_guard.py")
+        with open(guard.__file__, "rb") as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules["beyin_v3_import_guard"] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 import argparse
 import errno
 import hashlib
@@ -97,6 +109,10 @@ WORKER_SPAWN_REFUSED_NOTE = (
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
+RECEIPT_LEARNING_GUIDANCE = (
+    " Add a separate line in the receipt summary using 'Öğrenilen: <one sentence>' or 'Learned: <one sentence>'. "
+    "If there was no lasting learning, use 'Öğrenilen: yok (<reason>)'."
+)
 RECEIPT_REMINDER = (
     "Files were edited in this session but no receipt was written after the edits. If the work is done, write one now: "
     'python3 beyin.py receipt --harness {harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH. '
@@ -104,6 +120,7 @@ RECEIPT_REMINDER = (
     "JSON alternative: python3 beyin.py receipt --file RECEIPT_JSON --harness {harness}. "
     "Receipt session={session}; use this value for --session or the JSON session field so the receipt closes this checkpoint. "
     "If the work produced a lasting learning, distill it under knowledge/concepts/ before the receipt and list that note in refs."
+    + RECEIPT_LEARNING_GUIDANCE
 )
 KNOWLEDGE_REMINDER = (
     "Learnings were reported in the receipt but no note under knowledge/ or 🧠 500-Knowledge/ was updated "
@@ -129,8 +146,9 @@ BRIDGE_RECEIPT_REMINDER = (
     '(stdin JSON {{"source": "knowledge/concepts/NAME.md", "text": "..."}}; a new concept also gets one line in '
     "knowledge/index.md through note-read and note-edit), 2) then receipt --harness {harness} --session {session} "
     '--event-id EVENT_ID --summary "Work result" --ref PATH --json, where PATH is that note or another existing '
-    "vault-relative source. Receipt session={session}. If the edits left nothing worth keeping or the user asked "
-    "for no memory, say so in one sentence instead."
+    "vault-relative source. Receipt session={session}."
+    + RECEIPT_LEARNING_GUIDANCE
+    + " If the edits left nothing worth keeping or the user asked for no memory, say so in one sentence instead."
 )
 HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     "<task-notification>",
@@ -240,12 +258,29 @@ def record_error(state, exc):
     full disk) must not turn the fail-open handler itself into a traceback (#417)."""
     try:
         diagnostic = {"at": time.time(), "error": type(exc).__name__}
+        if isinstance(getattr(exc, "beyin_settings_file", None), str):
+            diagnostic["file"] = exc.beyin_settings_file
         code = getattr(exc, "errno", None) if isinstance(exc, OSError) else None
         if type(code) is int:
             diagnostic["errno"] = code
         atomic(Path(state) / "hook-error.json", diagnostic)
     except OSError:
         pass
+
+
+def failure_notice(exc):
+    """The fail-open notice names a damaged settings file or index instead of blaming sync."""
+    name = getattr(exc, "beyin_settings_file", None)
+    if isinstance(name, str):
+        return (f"V3 settings file {name} in the vault is invalid, so automatic vault context is paused. "
+                "Fix the file, or replace it with `beyin.py preferences --profile normal` (the old copy is kept). "
+                "`beyin.py doctor` names the problem; verify current Markdown sources.")
+    if type(exc).__module__ == "sqlite3" and type(exc).__name__ == "DatabaseError":
+        # Malformed or not a database at all; a lock or busy error is an OperationalError.
+        return ("V3 local state database is damaged (usually the index memory.sqlite3 in the state folder). "
+                "Run the local CLI doctor: it names the file and how to rebuild it from Markdown. "
+                "Verify current Markdown sources.")
+    return "V3 source sync failed or conflicted. Run the local CLI doctor and verify current Markdown sources."
 
 
 # A single ASCII replacement preserves byte, character and UTF-16 budgets. Markdown,
@@ -364,15 +399,17 @@ def receipt_context(vault, state):
     if found is None:
         return ""
     source, indexed = found
+    from beyin_v3_companion import inert_labels, one_line
     path = Path(vault) / source
     budget, marker = 1200, "\n[truncated: read source]\n"
     # latest_receipts checked the indexed refs and summary, not today's file. Show the file only
     # where it reads as the indexed event would be written; else the indexed summary alone.
+    # An agent writes the summary: none of its lines may read as an opening section label.
     try:
         with path.open(encoding="utf-8") as reader:
             content = reader.read(budget + 1)
     except UnicodeDecodeError:
-        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + indexed["summary"]
+        content = "[Receipt source contains invalid UTF-8. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
     except OSError:
         content = "[Receipt source could not be read.]\n"
     else:
@@ -382,7 +419,9 @@ def receipt_context(vault, state):
         except (KeyError, TypeError, ValueError):
             expected = None
         if content != expected:
-            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + indexed["summary"]
+            content = "[Receipt source differs from index. Showing the indexed summary.]\n" + inert_labels(indexed["summary"])
+        else:
+            content = inert_labels(content)
     if indexed.get('session'):
         from beyin_v3 import MemoryStore
         from beyin_v3_writelog import snapshot_status
@@ -399,7 +438,7 @@ def receipt_context(vault, state):
         content = content[:budget - len(marker)] + marker
     # Name the source in the header: callers clip this block from the end, which would
     # replace a path carried in the tail marker with a generic one (#147).
-    return f"\nLatest receipt ({source}; historical agent claim, not independently verified):\n" + content
+    return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
 def _get_session_receipt(database, harness, session, since):
@@ -1192,7 +1231,7 @@ def antigravity_latest_checkpoint(transcript_path):
             continue
         try:
             row = json.loads(raw)
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             continue
         if (not isinstance(row, dict) or row.get('type') != 'CHECKPOINT'
                 or row.get('source') not in (None, 'SYSTEM')):
@@ -1583,7 +1622,9 @@ def main(*, grant_origin=None):
                 try:
                     early_payload = json.loads(raw_stdin.lstrip("\ufeff").strip() or "{}")
                     has_early_payload = True
-                except ValueError:
+                except (ValueError, RecursionError):
+                    # Deep nesting stops the decoder with RecursionError, not ValueError. Either
+                    # way the guarded parse below fails again, records it and answers quietly.
                     pass
                 if isinstance(early_payload, dict):
                     early_event = early_payload.get("hook_event_name", args.event)
@@ -1721,7 +1762,12 @@ def main(*, grant_origin=None):
         if event == 'SessionStart' and not args.metadata_only:
             from beyin_v3_releases import session_start
             notice += session_start(vault, state)
-        settings = read(vault)
+        try:
+            settings = read(vault)
+        except (ValueError, OSError) as exc:
+            # Still no vault context (the user's choices are unknown), but the notice names the file.
+            exc.beyin_settings_file = '.beyin-preferences.json'
+            raise
         if args.harness == 'pi' and event == 'SessionStart' and payload.get('goal_replay_only') is True:
             text = (goal_context(vault, state, 'pi', event, payload) if not args.metadata_only
                     and settings['auto_sync'] and settings['context_mode'] != 'off' else '')
@@ -2301,12 +2347,41 @@ def main(*, grant_origin=None):
             return
         record_error(state, exc)
         if not args.metadata_only and locals().get("event") in ("SessionStart", "UserPromptSubmit"):
-            print(json.dumps(output_context(args.harness, event, notice + "V3 source sync failed or conflicted. Run the local CLI doctor and verify current Markdown sources.")))
+            print(json.dumps(output_context(args.harness, event, notice + failure_notice(exc))))
         else:
             print(quiet(args.harness, locals().get("event") or args.event))
+
+
+def _option(argv, name):
+    """The value of a --name option as the installed hook command spells it, or None."""
+    for index, arg in enumerate(argv):
+        if arg == name and index + 1 < len(argv):
+            return argv[index + 1]
+        if arg.startswith(name + "="):
+            return arg[len(name) + 1:]
+    return None
+
+
+def run_installed():
+    """main() for a client; an import failure during an unfinished update or rollback is a quiet no-op.
+
+    An update or rollback replaces the runtime one file at a time. Until `beyin.py recover` finishes
+    an interrupted one, a module of one release can import a name the other release's module lacks.
+    The session then gets the answer that changes nothing, not a traceback; hook-error.json records
+    it, and the CLI and doctor name the recovery step. Without a pending journal nothing changes."""
+    try:
+        main()
+    except ImportError as exc:
+        argv = sys.argv[1:]
+        raw_state = _option(argv, "--state")
+        state = Path(raw_state).expanduser() if raw_state else None
+        if state is None or not state.is_absolute() or not os.path.lexists(state / "update-journal.json"):
+            raise
+        record_error(state, exc)
+        print(quiet(_option(argv, "--harness"), _option(argv, "--event")))
 
 
 if __name__ == "__main__":
     # Helpers import this adapter by name while a client runs it as a script.
     sys.modules.setdefault("beyin_v3_hook", sys.modules[__name__])
-    main()
+    run_installed()

@@ -722,6 +722,13 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
 
 
 def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: Path | None = None) -> dict:
+    try:
+        from beyin_v3_projections import is_distillation_path_excluded
+    except ImportError:  # 3.25.1 projections during an interrupted update or rollback
+        def is_distillation_path_excluded(relative):
+            folded = relative.casefold()
+            return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
+
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
     recent_items = []
@@ -766,6 +773,10 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                 if not _scan_allowed(file_path, vault, excluded) or file_path.suffix.lower() != '.md':
                     continue
 
+                rel = file_path.relative_to(vault).as_posix()
+                if is_distillation_path_excluded(rel):
+                    continue
+
                 f_key = _path_key(file_path)
                 if f_key in seen_files:
                     continue
@@ -773,11 +784,6 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
                 age, date_source = _note_age_and_source(file_path, now)
                 if age <= digest_days:
-                    try:
-                        rel = file_path.relative_to(vault).as_posix()
-                    except ValueError:
-                        rel = str(file_path)
-
                     title = ''
                     try:
                         with file_path.open(encoding='utf-8', errors='replace') as handle:
@@ -1039,8 +1045,15 @@ def triage(
     }
 
 
-def _strip_terminal_controls(text: str) -> str:
-    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+# Bidi overrides reorder what a terminal shows (Trojan Source); C0/C1 carry ESC, BEL and 8-bit CSI.
+_BIDI_CONTROLS = '\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069'
+_LINE_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x85\u2028\u2029]')
+_TERMINAL_CONTROLS = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f' + _BIDI_CONTROLS + ']')
+
+
+def _strip_terminal_controls(text) -> str:
+    """One report field: line breaks become spaces, control and bidi characters are dropped."""
+    return _TERMINAL_CONTROLS.sub('', _LINE_BREAKS.sub(' ', str(text if text is not None else '')))
 
 
 def format_human(report: dict) -> str:
@@ -1094,7 +1107,8 @@ def format_human(report: dict) -> str:
         title = _strip_terminal_controls(t.get('title', ''))
         st = t.get('status', 'open')
         st_label = f" [{st}]" if st not in ('open', 'active') else ""
-        lines.append(f"  - {t.get('path')}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
+        path = _strip_terminal_controls(t.get('path'))
+        lines.append(f"  - {path}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
     if stale_count > 5:
         lines.append(f"  ... ve {stale_count - 5} gorev daha")
     if undated_count > 0:
@@ -1149,7 +1163,7 @@ def format_human(report: dict) -> str:
         lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count}")
     for k in digest.get('items', [])[:5]:
         title = _strip_terminal_controls(k.get('title', ''))
-        lines.append(f"  - {k.get('path')}: {title}")
+        lines.append(f"  - {_strip_terminal_controls(k.get('path'))}: {title}")
     if digest_count > 5:
         lines.append(f"  ... ve {digest_count - 5} not daha")
     lines.append('')
@@ -1181,4 +1195,6 @@ def format_human(report: dict) -> str:
         for i, r in enumerate(recs, 1):
             lines.append(f"  {i}. {r}")
 
-    return '\n'.join(lines)
+    # Every remaining field (session name, recommendation text) goes through the same filter;
+    # the report's own line breaks and tabs stay.
+    return _TERMINAL_CONTROLS.sub('', '\n'.join(lines))

@@ -572,5 +572,35 @@ print('captured', flush=True)
                 process.communicate(timeout=5)
 
 
+class LocalDiskPathTest(unittest.TestCase):
+    """The network-path guard must not refuse a local disk written with the long-path prefix.
+
+    Python under the Claude desktop app (an MSIX package) resolves the state folder to
+    `\\\\?\\C:\\Users\\...`; every agent path then starts with two backslashes like a share.
+    """
+
+    def test_long_path_prefix_on_a_drive_is_local(self):
+        for text in ('C:\\Users\\a\\state', '\\\\?\\C:\\Users\\a\\state', '\\\\?\\d:\\x', '//?/C:/Users/a'):
+            with self.subTest(text=text):
+                self.assertTrue(yakala._agent_local_path(text))
+
+    def test_shares_devices_and_bare_prefixes_stay_refused(self):
+        for text in ('\\\\server\\share\\x', '//server/share/x', '\\\\?\\UNC\\server\\share\\x',
+                     '\\\\.\\C:\\x', '\\\\.\\pipe\\x', '\\\\?\\Volume{0}\\x', '\\\\?\\C:', '\\\\?\\', '\\\\?\\1:\\x'):
+            with self.subTest(text=text):
+                self.assertFalse(yakala._agent_local_path(text))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows long-path prefix')
+    def test_agent_paths_under_a_long_path_state_are_accepted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            long = Path('\\\\?\\' + str(Path(folder).resolve()))
+            self.assertEqual(yakala._agent_no_links(long / 'yakala' / 'ajan'), long / 'yakala' / 'ajan')
+            created = yakala._agent_private_dir(long / 'yakala' / 'ajan' / 'jobs')
+            self.assertTrue(Path(folder, 'yakala', 'ajan', 'jobs').is_dir())
+            self.assertEqual(created, long / 'yakala' / 'ajan' / 'jobs')
+        with self.assertRaisesRegex(ValueError, 'yerel diskte'):
+            yakala._agent_no_links(Path('\\\\?\\UNC\\server\\share\\state'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -153,8 +153,9 @@ class Base(unittest.TestCase):
         self.vault.mkdir()
         self.state.mkdir()
 
-    def follow_launch_file(self, opened, folder, port):
-        """What a browser does with the file the CLI opened: load it, follow its refresh."""
+    def follow_launch_file(self, opened, folder, port, scoped=False):
+        """What a browser does with the file the CLI opened: load it, follow its refresh.
+        scoped: the session cookie is bound to a random app path instead of the root (panel)."""
         self.assertTrue(opened.startswith('file:'), opened)
         self.assertNotIn('token=', opened)
         path = Path(urllib.request.url2pathname(urllib.parse.urlsplit(opened).path))
@@ -173,8 +174,13 @@ class Base(unittest.TestCase):
         cookie = headers['Set-Cookie']
         self.assertIn('SameSite=Strict', cookie)
         # The next hop starts from the server's own page, so the Strict cookie goes with it.
-        self.assertIn(b'http-equiv="refresh" content="0;url=/"', body)
-        status, _, page = request(port, 'GET', '/', {'Cookie': cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin',
+        hop = re.search(rb'http-equiv="refresh" content="0;url=([^"]+)"', body).group(1).decode()
+        if scoped:  # cookies are not split by port, so the panel's cookie never covers the root
+            self.assertRegex(hop, r'^/s/[A-Za-z0-9_-]{16,}/$')
+            self.assertIn('Path=' + hop, cookie)
+        else:
+            self.assertEqual(hop, '/')
+        status, _, page = request(port, 'GET', hop, {'Cookie': cookie.split(';')[0], 'Sec-Fetch-Site': 'same-origin',
                                                      **NAVIGATION})
         self.assertEqual(status, 200)
         self.assertFalse(path.exists())  # redeemed: the file is gone
@@ -396,7 +402,7 @@ class PanelLaunchTokenTest(Base):
         token = urllib.parse.parse_qs(urllib.parse.urlsplit(started['adres']).query)['token'][0]
         (url,), _ = opened.call_args
         self.assertNotIn(token, url)
-        self.assertIn(b'panel-csrf', self.follow_launch_file(url, self.state / 'kullanim-paneli', running['port']))
+        self.assertIn(b'panel-csrf', self.follow_launch_file(url, self.state / 'kullanim-paneli', running['port'], scoped=True))
         self.assertEqual(panel.stop(self.state)['durum'], 'durduruldu')
         self.assertEqual(list((self.state / 'kullanim-paneli').glob('ac-*.html')), [])
 

@@ -510,7 +510,7 @@ class CheckCommandTest(unittest.TestCase):
 
     def run_check(self, which, run, model="gemini-4-neon-high"):
         out = io.StringIO()
-        with patch.object(kg.shutil, "which", side_effect=which), patch.object(kg, "calistir", side_effect=run), \
+        with patch.object(kg, "arac", side_effect=which), patch.object(kg, "calistir", side_effect=run), \
                 redirect_stdout(out):
             code = kg.komut_kontrol(argparse.Namespace(json=True, model=model))
         return code, json.loads(out.getvalue())
@@ -565,7 +565,7 @@ class CheckCommandTest(unittest.TestCase):
         err = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
             audio = Path(tmp) / "a.wav"; audio.write_bytes(b"x")
-            with patch.object(kg.shutil, "which", return_value=None), redirect_stderr(err):
+            with patch.object(kg, "arac", return_value=None), redirect_stderr(err):
                 code = kg.main(["sor", str(audio), "ne duyuyorsun"])
         self.assertEqual(code, 1)
         self.assertIn("agy (Antigravity CLI) bulunamadı", err.getvalue())

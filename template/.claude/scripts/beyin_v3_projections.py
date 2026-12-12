@@ -13,6 +13,14 @@ import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
                       _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+try:
+    from beyin_v3 import load_json
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def load_json(text, **kwargs):
+        try:
+            return json.loads(text, **kwargs)
+        except RecursionError:
+            raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -943,7 +951,7 @@ def archived_receipt_view_aliases(engine, warnings):
                 if sidecar.is_symlink() or sidecar.stat().st_size > 65536:
                     raise ValueError('unsafe receipt view provenance')
                 engine._path(relative, existing=True)
-                data = json.loads(sidecar.read_text(encoding='utf-8'))
+                data = load_json(sidecar.read_text(encoding='utf-8'))
                 archive = sidecar.with_name(sidecar.name[:-len('.provenance.json')])
                 if (not isinstance(data, dict) or data.get('schema') != 1 or
                         data.get('archive') != archive.name or
@@ -1038,6 +1046,27 @@ def _event_refs(event):
     return [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
 
 
+def historical_receipts(state):
+    """Receipt sources the V2 migration kept out of the V3 daily views (state/v2-migration.json).
+
+    The marker is written once and only this list is read again. A damaged one raises a
+    ValueError that names the file; sync checks it first and leaves the views as they are.
+    """
+    migration = Path(state) / 'v2-migration.json'
+    if not os.path.lexists(migration):
+        return set()
+    try:
+        previous = json.loads(migration.read_bytes().decode('utf-8-sig'))
+        historical = previous.get('historical_receipts', []) if isinstance(previous, dict) else None
+        if not isinstance(historical, list) or not all(isinstance(item, str) for item in historical):
+            raise ValueError('historical_receipts is not a list of paths')
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
+                         str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
+                         'state folder; beyin.py doctor names it.') from None
+    return set(historical)
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
                            released_format=False):
     """Render receipts without side effects; include_human_daily is for comparison only.
@@ -1052,9 +1081,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         return {}
     # Comparison can still reproduce a prior view; it never grants write authority.
     tracked = {row[0] for row in receipt_view_rows(db)}
-    migration = engine.state/'v2-migration.json'
-    previous = json.loads(migration.read_text(encoding='utf-8')) if migration.exists() else {}
-    historical = set(previous.get('historical_receipts', []))
+    historical = historical_receipts(engine.state)
     zone = _local_zone()
     grouped = defaultdict(list)
     rows = db.execute('SELECT id, payload FROM receipts ORDER BY id')
@@ -1181,7 +1208,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
             if name in names or path.exists():
                 with path.open('rb') as handle:
                     raw = handle.read(4097)
-                data = json.loads(raw) if len(raw) <= 4096 else None
+                data = load_json(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
             elif persist:
@@ -1438,13 +1465,20 @@ DISTILLATION_ROOTS = ('knowledge/', '🧠 500-Knowledge/', '500-Knowledge/')
 NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
+def is_distillation_path_excluded(relative):
+    """Exclude receipt views and legacy index seeds from knowledge counts."""
+    folded = relative.casefold()
+    return any(folded.startswith(item) if item.endswith('/') else folded == item
+               for item in NOT_DISTILLATION)
+
+
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
     # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
     # an old INDEX.MD or LOG.MD seed stays a seed.
     folded = relative.casefold()
     return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
-            not any(folded == item or folded.startswith(item) for item in NOT_DISTILLATION))
+            not is_distillation_path_excluded(relative))
 
 
 def _note_frontmatter(path):

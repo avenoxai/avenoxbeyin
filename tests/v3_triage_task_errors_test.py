@@ -258,6 +258,9 @@ class InstalledTaskScanErrorsTest(unittest.TestCase):
                             report = json.loads(result.stdout)['tasks']
                             self.assert_partial(report, expected)
                             self.assertNotIn('blocked', json.dumps(report))
+                            # Separate CLI calls may cross an age rounding boundary.
+                            for task in report['stale_tasks']:
+                                task.pop('age_days')
                             reports.append(report)
                     self.assertEqual(reports[0], reports[1])
                 finally:

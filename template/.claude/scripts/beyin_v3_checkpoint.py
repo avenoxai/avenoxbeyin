@@ -177,6 +177,15 @@ def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
     return raw.decode("utf-8")
 
 
+def _line_headings(content, level):
+    """headings() offsets that begin a LF line (or follow a leading BOM), as thread_section reads them.
+
+    An offset after U+2028, a form feed or another splitlines() break is mid-line: writing there
+    would cut that line and turn its tail into a real heading."""
+    return [pos for pos in headings(content, level)
+            if pos == 0 or content[pos - 1] == "\n" or (pos == 1 and content[0] == "\ufeff")]
+
+
 def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
@@ -200,8 +209,9 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    starts = headings(content, 2)
-    pattern = re.compile(rf"^## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
+    # Only match at verified line starts, including the first heading after a BOM.
+    starts = _line_headings(content, 2)
+    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
     if opening:
@@ -215,7 +225,7 @@ def _prepare_card(content, card, session, now):
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
     preamble = content[:start]
-    if preamble and not preamble.endswith(newline * 2):
+    if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"
@@ -223,7 +233,7 @@ def _prepare_card(content, card, session, now):
 
 def _leads_file(content, owner):
     """True when this owner's card is still the first level-2 card: nothing was prepended above it."""
-    starts = headings(content, 2)
+    starts = _line_headings(content, 2)
     return bool(starts) and re.match(
         rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?$", content[starts[0]:],
         re.MULTILINE) is not None
@@ -284,7 +294,7 @@ def _prepare_threads(content, threads, session):
             if key in applied:
                 replayed = True
                 continue
-            starts = headings(content, 3)
+            starts = _line_headings(content, 3)
             pattern = re.compile(rf"### {re.escape(heading)}[ \t]*(?:\r?\n|\Z)")
             matches = [match for start in starts if (match := pattern.match(content, start))]
             if len(matches) > 1:
@@ -306,7 +316,7 @@ def _prepare_threads(content, threads, session):
                                        "the opening shows (e.g. under Closed Threads); "
                                        "no Threads step of this request was written")
                 start = matches[0].end()
-                boundaries = starts + headings(content, 2) + headings(content, 1)
+                boundaries = starts + _line_headings(content, 2) + _line_headings(content, 1)
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))
                 body = content[start:end]
                 if line in body.splitlines():
@@ -507,11 +517,14 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if dry_run:
             if preview["status"] != "dry_run":
                 steps["compact"] = preview["status"]
-            elif any(item["status"] == "needs_rewrite" or item.get("within_limit_after") is False
+            elif any(item["status"] == "needs_rewrite"
+                     or (item.get("within_limit_after") is False and not item.get("protected_cards"))
                      for item in files_preview):
                 steps["compact"] = "needs_rewrite"
             elif any(item["status"] == "planned" for item in files_preview):
                 steps["compact"] = "planned"
+            elif any(item["status"] == "deferred_active_sessions" for item in files_preview):
+                steps["compact"] = "deferred_active_sessions"
             else:
                 steps["compact"] = "skipped_within_limit"
         else:
@@ -525,7 +538,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 ):
                     sync.sync()
             elif preview["status"] == "dry_run":
-                steps["compact"] = "skipped_within_limit"
+                if any(item["status"] == "deferred_active_sessions" for item in files_preview):
+                    steps["compact"] = "deferred_active_sessions"
+                else:
+                    steps["compact"] = "skipped_within_limit"
             else:
                 steps["compact"] = preview["status"]
     except Exception as exc:

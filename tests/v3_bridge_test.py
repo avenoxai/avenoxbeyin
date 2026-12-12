@@ -354,8 +354,14 @@ class BridgeTest(unittest.TestCase):
         stop_payload = dict(self.payload, hook_event_name='Stop')
         stop_res = self.invoke(stop_payload, harness='claude')
         self.assertEqual(stop_res.get('decision'), 'block')
+        reason = stop_res['reason']
         self.assertIn('files were edited in this external project session but no receipt was written',
-                      stop_res.get('reason', ''))
+                      reason)
+        self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH --json', reason)
+        self.assertIn('separate line in the receipt summary', reason)
+        self.assertIn('Öğrenilen:', reason)
+        self.assertIn('Learned:', reason)
+        self.assertIn('Öğrenilen: yok (<reason>)', reason)
 
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
@@ -837,6 +843,35 @@ class BridgeTest(unittest.TestCase):
                                capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
         self.assertEqual(moved.returncode, 0, moved.stderr)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['vault'], str(self.vault))
+
+    def test_print_config_without_explicit_state_reads_a_bom_runtime_pin(self):
+        pin = self.vault / '.beyin-runtime.json'
+        settings = json.dumps({'state': str(self.state)})
+        command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                   '--harness', 'claude', '--project-root', str(self.project), '--print-config']
+        outputs = []
+        for encoding in ('utf-8', 'utf-8-sig'):
+            pin.write_text(settings, encoding=encoding)
+            result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
+                                    env=self.env, cwd=self.project, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs.append(json.loads(result.stdout))
+        self.assertIn('hooks', outputs[0])
+        self.assertEqual(outputs[0], outputs[1])
+
+    def test_uninstall_without_explicit_state_reads_a_bom_runtime_pin(self):
+        self.state.mkdir()
+        pin = self.vault / '.beyin-runtime.json'
+        pin.write_text(json.dumps({'state': str(self.state)}), encoding='utf-8-sig')
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'mine')
+        result = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                                 '--harness', 'claude', '--uninstall'],
+                                capture_output=True, text=True, encoding='utf-8',
+                                env=self.env, cwd=self.project, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(json.loads(result.stdout)['removed_count'], 0)
+        self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
 
     def test_uninstall_with_a_home_relative_vault_removes_its_own_bridge(self):
         vault = self.home / 'Tilde Brain'; vault.mkdir()

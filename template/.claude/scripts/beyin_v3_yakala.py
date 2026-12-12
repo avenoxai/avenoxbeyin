@@ -9,17 +9,29 @@ SessionStart notice (state/yakala.json, outside the preferences schema so rollba
 import sys
 if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', False):
     # Python put this script's folder first on sys.path. It sits in the vault, where a stray
-    # json.py or msvcrt.py must not replace the standard library: the folder goes last and
-    # serves only Beyin's own modules.
-    sys.path.append(sys.path.pop(0))
-    _bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no cache in the vault
+    # json.py or msvcrt.py must not replace the standard library: the import guard makes the
+    # folder serve only Beyin's own modules. The guard is read from this folder by path, so a
+    # copy elsewhere on sys.path cannot stand in for it. Guarded, the folder stays first and this
+    # vault's runtime wins over a Beyin copy on PYTHONPATH; without the guard it goes last.
+    def _guarded(folder):
+        guard = type(sys)('beyin_v3_import_guard')
+        guard.__file__ = __import__('os').path.join(folder, 'beyin_v3_import_guard.py')
+        with open(guard.__file__, 'rb') as source:  # no bytecode cache in the vault
+            exec(compile(source.read(), guard.__file__, 'exec', dont_inherit=True), guard.__dict__)
+        if guard.protect(folder) is not True:
+            return False
+        sys.modules['beyin_v3_import_guard'] = guard
+        return True
+    _folder = sys.path.pop(0)
     try:
-        import beyin_v3_import_guard
-        beyin_v3_import_guard.protect(sys.path[-1])
-    except ImportError:  # run alone, outside the installed folder
-        pass
-    sys.dont_write_bytecode = _bytecode
-    del _bytecode
+        _first = _guarded(_folder)
+    except Exception:  # run alone, outside the installed folder, or a folder from before the guard
+        _first = False
+    if _first:
+        sys.path.insert(0, _folder)
+    else:
+        sys.path.append(_folder)
+    del _guarded, _folder, _first
 import argparse
 import ipaddress
 import socket
@@ -62,6 +74,28 @@ class _LocalAddress(ValueError):
     """A well-formed HTTP(S) URL whose host is a local or private network address (#486)."""
 
 
+# IPv6 forms that carry an IPv4 address in their low 32 bits: NAT64 (RFC 6052 well-known prefix),
+# IPv4-compatible, IPv4-mapped and IPv4-translated. A NAT64 gateway or translator delivers the
+# connection to that IPv4 address, and Python judges only the IPv6 prefix.
+_EMBEDDED_IPV4 = tuple(ipaddress.ip_network(net) for net in ('64:ff9b::/96', '::/96', '::ffff:0:0/96',
+                                                               '::ffff:0:0:0/96'))
+_SITE_LOCAL = ipaddress.ip_network('fec0::/10')  # deprecated, yet Python calls it global
+
+
+def _public_ip(address):
+    """True only for a global unicast address; an embedded IPv4 address must be public too."""
+    if isinstance(address, str):
+        address = ipaddress.ip_address(address)
+    if not address.is_global or address.is_multicast:
+        return False
+    if address.version == 6:
+        if address in _SITE_LOCAL:
+            return False
+        if any(address in net for net in _EMBEDDED_IPV4):
+            return _public_ip(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+    return True
+
+
 def _safe_source_url(url):
     """Accept a public HTTP(S) URL, never a helper option or a local file address.
 
@@ -95,7 +129,7 @@ def _safe_source_url(url):
                 ('.localhost', '.local', '.lan', '.internal', '.home.arpa')):
             raise _LocalAddress('Yakala yerel ag ve localhost adreslerini islemez.')
     else:
-        if not address.is_global or address.is_multicast:
+        if not _public_ip(address):
             raise _LocalAddress('Yakala ozel veya yerel IP adreslerini islemez.')
     return url
 
@@ -104,9 +138,7 @@ def _public_answers(host, port):
     """DNS answers for host, all of them public, or ValueError."""
     try:
         answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        if not answers or any(not ipaddress.ip_address(item[4][0].split('%')[0]).is_global or
-                              ipaddress.ip_address(item[4][0].split('%')[0]).is_multicast
-                              for item in answers):
+        if not answers or any(not _public_ip(item[4][0].split('%')[0]) for item in answers):
             raise ValueError('Yakala adresi herkese acik bir IP adresine cozulmuyor.')
     except OSError as exc:
         raise ValueError('Yakala DNS adresi cozumlenemedi.') from exc
@@ -196,7 +228,9 @@ def _public_opener(*handlers):
 # a loopback proxy as its only proxy: every connection it opens, every redirect hop included, names
 # its target here and goes through the same public-address gate as the stdlib path, dialled to the
 # checked IP. A proxy the user configured stays in use behind the guard (_proxy_open): the gate runs
-# first, then the user's proxy carries the connection.
+# first, then the user's proxy carries the connection. Loopback is shared by every local account and
+# process, so the guard serves only a client that presents its per-run login; the helper gets that
+# login through its environment or a private config file, never on a command line (`ps` shows those).
 _PROXY_VARIABLES = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY')
 _PROXY_SCHEMES = ('http', 'socks4', 'socks4a', 'socks5', 'socks5h')
 _HOP_HEADERS = frozenset(('connection', 'proxy-connection', 'keep-alive', 'proxy-authorization', 'te',
@@ -370,20 +404,50 @@ def _proxy_head(sock, limit=65536):
 
 def _proxy_reply(code, reason):
     text = 'Yakala: ' + reason
-    return ('HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s'
-            % (code, {403: 'Forbidden', 502: 'Bad Gateway'}[code], len(text), text)).encode('ascii')
+    challenge = 'Proxy-Authenticate: Basic realm="yakala"\r\n' if code == 407 else ''
+    return ('HTTP/1.1 %d %s\r\n%sContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s'
+            % (code, {403: 'Forbidden', 407: 'Proxy Authentication Required', 502: 'Bad Gateway'}[code],
+               challenge, len(text), text)).encode('ascii')
+
+
+def _proxy_login_matches(head, expected):
+    """Whether a proxy request head carries exactly one `Proxy-Authorization: Basic <expected>`
+    (`expected`: the base64 login as bytes), compared in constant time."""
+    values = [line.split(':', 1)[1].strip() for line in head.split('\r\n')[1:]
+              if line.split(':', 1)[0].strip().lower() == 'proxy-authorization']
+    if len(values) != 1:
+        return False
+    scheme, _, value = values[0].partition(' ')
+    return scheme.lower() == 'basic' and secrets.compare_digest(value.strip().encode('latin-1'), expected)
+
+
+def _ytdlp_proxy_file(folder, url, *options):
+    """A yt-dlp config file in `folder` (a private one) that sets each of `options` to `url`; its path,
+    for `--config-locations`, which yt-dlp reads even under --ignore-config. The proxy URL carries a
+    login, and a command line is readable by every local account. Created 0600, never replaced."""
+    if not re.fullmatch(r'[A-Za-z0-9:/@.\[\]_-]+', url):
+        raise ValueError('Yakala proxy adresi ayar dosyasina yazilamaz.')
+    handle, path = tempfile.mkstemp(prefix='vekil-', suffix='.conf', dir=folder)
+    with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as config:
+        config.write(''.join(option + ' ' + url + '\n' for option in options))
+    return path
 
 
 class _EgressGuard:
     """Loopback proxy for one helper run: CONNECT tunnels (TLS stays end to end) and plain HTTP
     GET/HEAD, one request per connection. Nothing reaches a local or private address. `proxies`
-    (_user_proxies) are the user's own: a target that passes the gate goes on through them."""
+    (_user_proxies) are the user's own: a target that passes the gate goes on through them.
+    `url` carries a per-run login; a request without it gets 407 before anything is opened."""
 
     def __init__(self, proxies=None):
+        import base64
         import socketserver
         guard = self
         self.proxies = dict(proxies or {})
         self.blocked, self.sockets, self.lock, self.closed = [], set(), threading.Lock(), False
+        self.folder = None  # private folder of the yt-dlp config file, made on first use
+        secret = secrets.token_hex(24)  # this run's login: only the helper learns it (see _ytdlp)
+        self.login = base64.b64encode(('yakala:' + secret).encode('ascii'))
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
@@ -393,10 +457,20 @@ class _EgressGuard:
             daemon_threads, block_on_close = True, False  # close() ends live relays; never wait on them
 
         self.server = Server(('127.0.0.1', 0), Handler)
-        self.url = 'http://127.0.0.1:%d' % self.server.server_address[1]
+        self.url = 'http://yakala:%s@127.0.0.1:%d' % (secret, self.server.server_address[1])
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05},
                                        name='yakala-egress', daemon=True)
         self.thread.start()
+
+    def ytdlp_config(self):
+        """Path of a private config file that names this guard, login included, as yt-dlp's --proxy."""
+        with self.lock:
+            if self.closed:  # close() already removed the folder; a new one would be left behind
+                raise OSError('Yakala koruma proxy\'si kapandi.')
+            if self.folder is None:
+                self.folder = tempfile.mkdtemp(prefix='beyin-yakala-vekil-')  # 0700
+            folder = self.folder
+        return _ytdlp_proxy_file(folder, self.url, '--proxy')
 
     def _track(self, sock, keep=True):
         with self.lock:
@@ -467,6 +541,9 @@ class _EgressGuard:
         try:
             client.settimeout(30)
             head, rest = _proxy_head(client)
+            if not _proxy_login_matches(head, self.login):  # another local account or process
+                client.sendall(_proxy_reply(407, 'bu proxy yalniz kendi yardimci aracina hizmet eder.'))
+                return
             try:
                 upstream, start, early = self._open(head)
             except ValueError:
@@ -530,6 +607,8 @@ class _EgressGuard:
         for sock in live:
             _socket_end(sock)
         self.thread.join(1)
+        if self.folder is not None:
+            shutil.rmtree(self.folder, ignore_errors=True)
 
 
 class _HelperNetwork:
@@ -560,10 +639,10 @@ class _HelperNetwork:
 INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
 SENSITIVE_WORDS = re.compile(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
-    r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
+    r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|(?:private|secret|password|credential)s?')
 ARCHIVE_WORDS = re.compile(r'(?:arsiv|archive)\w*')  # any suffix: "Inbox Arşivi", "Archived"
-_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')  # beyin_v3: yazar kasa (#1207)
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')  # beyin_v3: yazar kasa (#1207)
 _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 
 
@@ -746,17 +825,74 @@ def canonical(url):
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
+        # reader and the card rewrite always agree on a field's type. One pass over the line: each
+        # escape, quote and bracket is looked at once, so an unclosed string costs no more than json.
+        depth, quoted = 0, False
+        for match in re.finditer(r'\\.|["\[\]{}]', raw):
+            token = match.group()
+            if token == '"':
+                quoted = not quoted
+            elif quoted or token[0] == '\\':
+                continue
+            elif token in '[{':
+                depth += 1
+                if depth > 64:
+                    return raw.strip('"')
+            else:
+                depth -= 1
         try:
             return json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text
             return raw.strip('"')
     if raw.startswith("'") and raw.endswith("'") and len(raw) > 1:
         return raw[1:-1].replace("''", "'")
     return raw
 
 
+CARD_BYTES = 16 * 1024 * 1024  # a card is a note; a larger inbox file is not read as one
+
+
+def _card_bytes(path, limit):
+    """At most limit + 1 bytes of a regular card file, read without following a link.
+
+    A cloned or synced vault can put a link, pipe, device or huge file under a card name.
+    Such an entry raises OSError before any read, so no reader blocks or streams without end.
+    """
+    import stat
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('Kart normal bir dosya degil: ' + str(path))
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
+                         getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('Kart normal bir dosya degil: ' + str(path))
+        if info.st_size > CARD_BYTES:  # the head readers skip what the card list skips
+            raise OSError('Kart okuma sinirini asiyor: ' + str(path))
+        return stream.read(limit + 1)
+
+
+def _card_head(path):
+    """The first 600 characters of a card, as SessionStart reads them."""
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
+
+
+def _card_snapshot(path):
+    """A card's full bytes, with the same regular-file and size checks as the card list."""
+    raw = _card_bytes(path, CARD_BYTES)
+    if len(raw) > CARD_BYTES:
+        raise OSError('Kart okuma sinirini asiyor: ' + str(path))
+    return raw
+
+
+def _card_text(path):
+    return _card_snapshot(path).decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+
+
 def read_card(path):
-    return _parse_card_text(Path(path).read_text(encoding='utf-8'))
+    return _parse_card_text(_card_text(path))
 
 
 def _parse_card_text(text):
@@ -774,13 +910,74 @@ def _parse_card_text(text):
     return meta, text[end + 4:].lstrip('\n')
 
 
-def _dump(meta, body):
-    lines = ['---']
-    for key, value in meta.items():
-        if value is None or value == '':
+_LINE_ENDS = {0x85: '\\u0085', 0x2028: '\\u2028', 0x2029: '\\u2029'}
+
+
+def _json_line(value):
+    """A frontmatter value as JSON that stays on one line for every reader.
+
+    json.dumps escapes the ASCII controls but leaves NEL, U+2028 and U+2029 raw; str.splitlines(),
+    which the card parser and sync use, ends a line at each of them. Such a character in page text
+    would start a new key. JSON allows them only inside strings, so the escape keeps the value.
+    """
+    return json.dumps(value, ensure_ascii=False).translate(_LINE_ENDS)
+
+
+def _field_line(key, value):
+    return key + ': ' + _json_line(value) + '\n'
+
+
+def _dump(meta, body, original=None):
+    """Card text. With the card's current text, an unchanged field keeps its own lines.
+
+    The card parser reads one line per field. An Obsidian list or flow property (tags,
+    aliases, a private tag) or a comment would otherwise be lost on every status update.
+    """
+    lines = _kept_header(meta, original) if original is not None else None
+    if lines is None:
+        lines = [_field_line(key, value) for key, value in meta.items() if value is not None and value != '']
+    header = ''.join(lines)
+    if header and not header.endswith('\n'):
+        header += '\n'  # a kept line can end in U+2028 or NEL; the closing --- must start its own line
+    return '---\n' + header + '---\n\n' + body.rstrip() + '\n'
+
+
+def _kept_header(meta, original):
+    if not original.startswith('---'):
+        return None
+    end = original.find('\n---', 3)
+    if end < 0:
+        return None
+    before, _ = _parse_card_text(original)
+    raw = original[3:end + 1].splitlines(keepends=True)  # with the newline before ---: every line ends
+    if raw and not raw[0].strip():
+        raw = raw[1:]  # the rest of the opening line
+    groups = []  # [field or None, its lines]; an indented or list line belongs to the field above it
+    for line in raw:
+        content = line.splitlines()[0]
+        match = re.match(r'^([A-Za-z_][\w-]*):\s?(.*)$', content)
+        if match:
+            groups.append([match.group(1), [line]])
+        elif groups and groups[-1][0] is not None and line[:1] in (' ', '\t', '-'):
+            groups[-1][1].append(line)
+        else:
+            groups.append([None, [line]])
+    lines, seen = [], set()
+    for key, chunk in groups:
+        if key is None:
+            lines.extend(chunk)
             continue
-        lines.append(key + ': ' + json.dumps(value, ensure_ascii=False))
-    return '\n'.join(lines) + '\n---\n\n' + body.rstrip() + '\n'
+        if key not in meta:
+            continue  # the caller removed this field
+        value = meta[key]
+        if type(value) is type(before.get(key)) and value == before.get(key):
+            lines.extend(chunk)
+        elif key not in seen and value is not None and value != '':
+            lines.append(_field_line(key, value))
+        seen.add(key)
+    lines.extend(_field_line(key, value) for key, value in meta.items()
+                 if key not in seen and value is not None and value != '')
+    return lines
 
 
 def _atomic_text(path, text, prefix='.yakala-'):
@@ -803,14 +1000,12 @@ def _atomic_text(path, text, prefix='.yakala-'):
 
 
 def write_card(path, meta, body):
-    if os.name == 'nt':
-        return _atomic_text(path, _dump(meta, body))
-    # Preserve the existing non-Windows write path; this PR hardens Windows capture.
-    path = Path(path)
-    fd, temp = tempfile.mkstemp(prefix='.yakala-', dir=path.parent)
-    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
-        handle.write(_dump(meta, body))
-    os.replace(temp, path)
+    """Replace a card; the fields the caller did not change keep their original lines."""
+    try:
+        original = _card_text(path)
+    except (OSError, ValueError):
+        original = None  # a new card, or one that is not a readable regular file
+    return _atomic_text(path, _dump(meta, body, original))
 
 
 def cards(vault, state=None, folder=None):
@@ -821,7 +1016,7 @@ def cards(vault, state=None, folder=None):
     for path in sorted(folder.glob('*.md')):
         try:
             meta, body = read_card(path)
-        except (OSError, UnicodeDecodeError):
+        except (OSError, ValueError):  # a link, pipe, oversized or non-UTF-8 file is not a card
             continue
         if meta.get('tur') == 'yakala':
             found.append({'path': path, 'id': path.stem, 'meta': meta, 'body': body})
@@ -855,10 +1050,9 @@ def pending(vault, state=None):
     except OSError:
         return 0
     for entry in entries:
-        if entry.name.endswith('.md') and entry.is_file():
+        if entry.name.endswith('.md'):
             try:
-                with open(entry.path, encoding='utf-8', errors='ignore') as handle:
-                    head = handle.read(600)
+                head = _card_head(entry.path)
             except OSError:
                 continue
             if _card_head_status(head) == 'bekliyor':
@@ -1217,15 +1411,52 @@ def _stored_list(value):
     return value if isinstance(value, list) else [value] if isinstance(value, str) else []
 
 
+# Characters that end or split a wikilink (`]]`, `|`, `#`, `^`, `[`), a path separator or stream
+# marker the file card reader refuses (`\`, `:`), and line breaks: never part of a stored copy's name.
+_STORED_NAME_UNSAFE = re.compile(r'[\[\]|#^\\:\x00-\x1f\x7f-\x9f\u2028\u2029]')
+
+
+def _stored_name(name):
+    """The name of the copy in `dosyalar/`: its `- [[...]]` line is one link to that copy, and isle can open it."""
+    name = _STORED_NAME_UNSAFE.sub('_', name).rstrip(' .') or 'dosya'
+    return ('_' + name) if _windows_reserved_name(name) else name
+
+
+def _capture_source(source):
+    """Open a selected file for copying. A symlink is refused, not followed: its target is another
+    file than the one whose name the user selected (an archive can carry `notlar.txt -> ~/.ssh/...`)."""
+    import stat
+    try:
+        info = os.lstat(source)
+    except OSError:
+        raise ValueError('Dosya bulunamadi: ' + str(source)) from None
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError('Dosya bir kisayol (sembolik baglanti); asil dosyayi sec: ' + str(source))
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('Dosya bulunamadi: ' + str(source))
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
+             getattr(os, 'O_NONBLOCK', 0))  # a name swapped for a link or a pipe is not opened or waited on
+    try:
+        descriptor = os.open(source, flags)
+    except OSError:
+        if os.path.islink(source):
+            raise ValueError('Dosya bir kisayol (sembolik baglanti); asil dosyayi sec: ' + str(source)) from None
+        raise
+    reader = os.fdopen(descriptor, 'rb')
+    opened = os.fstat(reader.fileno())
+    if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+        reader.close()
+        raise ValueError('Dosya yakalanirken degisti; yeniden sec: ' + str(source))
+    return reader
+
+
 def _capture_files(vault, folder, files):
     copied, target = [], None
     try:
         for source in files:
             target = None
-            if not source.is_file():
-                raise ValueError('Dosya bulunamadi: ' + str(source))
-            candidate = _unique(_local_only(vault, folder / FILES) / source.name)
-            with open(source, 'rb') as reader:
+            with _capture_source(source) as reader:
+                candidate = _unique(_local_only(vault, folder / FILES) / _stored_name(source.name))
                 writer = _new_file(candidate)  # the copy2 result, without following a planted name
                 target = candidate  # created here: a failed capture may remove it
                 with writer:
@@ -1371,10 +1602,69 @@ def _wait_bounded(process, timeout, out, limit):
             pass
 
 
-def _posix_run_bounded(command, timeout, cwd, env, limit):
+# Leader of one helper run's process group. It holds the group while the run lasts and ends it,
+# itself included, when its stdin closes: the engine closed it, or the engine itself ended.
+_HELPER_GROUP_LEADER = ('import os, signal\n'
+                        'def stop(*_):\n'
+                        '    raise SystemExit\n'
+                        'for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):\n'
+                        '    signal.signal(sig, stop)\n'
+                        'try:\n'
+                        '    while os.read(0, 512):\n'
+                        '        pass\n'
+                        'finally:\n'
+                        '    os.killpg(os.getpgrp(), signal.SIGKILL)\n')
+
+
+class _HelperGroup:
+    """POSIX: `with _HelperGroup() as options:` puts a helper started with `options` in a process
+    group of its own, and nothing in that group outlives the block: a timeout, a stopped output
+    flood or a normal exit ends npx's node, yt-dlp's ffmpeg and every other descendant too.
+
+    A small leader process owns the group. The group stays in the caller's session, so a closed
+    terminal still reaches the engine, and the engine's end (Ctrl-C, a kill) closes the leader's
+    stdin, so the leader ends the group. The leader is our unreaped child until the group is
+    killed, so its group ID can never belong to anyone else. Without a leader (no interpreter,
+    no process groups) the options are empty and the helper runs as before."""
+
+    def __init__(self):
+        self.leader = None
+
+    def __enter__(self):
+        if os.name == 'nt' or not hasattr(os, 'killpg'):
+            return {}
+        try:
+            self.leader = subprocess.Popen([sys.executable, '-I', '-S', '-c', _HELPER_GROUP_LEADER],
+                                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                           stderr=subprocess.DEVNULL, process_group=0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+        return {'process_group': self.leader.pid}
+
+    def __exit__(self, *_):
+        leader, self.leader = self.leader, None
+        if leader is None:
+            return
+        import signal
+        try:
+            os.killpg(leader.pid, signal.SIGKILL)  # before the leader is reaped, never after
+        except OSError:
+            pass
+        try:
+            leader.stdin.close()
+        except OSError:
+            pass
+        try:
+            leader.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            leader.kill()
+            leader.wait()
+
+
+def _posix_run_bounded(command, timeout, cwd, env, limit, **group):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(command, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                   cwd=cwd, env=env, creationflags=NO_WINDOW)
+                                   cwd=cwd, env=env, creationflags=NO_WINDOW, **group)
         try:
             exceeded = _wait_bounded(process, timeout, out, limit)
         finally:
@@ -1410,10 +1700,11 @@ def _launch(command, timeout, cwd, limit):
         env = _guarded_env(env, guard.url)
     if os.name == 'nt' and sys.platform == 'win32':
         return _windows_run(command, timeout, cwd, env, **({'limit': limit} if limit is not None else {}))
-    if limit is not None:
-        return _posix_run_bounded(command, timeout, cwd, env, limit)
-    result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
-                            stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+    with _HelperGroup() as group:  # the helper's descendants end with this run
+        if limit is not None:
+            return _posix_run_bounded(command, timeout, cwd, env, limit, **group)
+        result = subprocess.run(command, capture_output=True, timeout=timeout, cwd=cwd, env=env,
+                                stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, **group)
     return result.returncode, result.stdout.decode('utf-8', 'replace'), result.stderr.decode('utf-8', 'replace')
 
 
@@ -1589,6 +1880,23 @@ def _prompt_defuddle_approval(state):
     return False
 
 
+PAGE_META_CHARS = 160  # page title, author, site and date: a label, not a place for page text
+PAGE_META_KEYS = (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
+
+
+def _page_meta(value):
+    """A page label on one line (any line break or control folds to a space), short."""
+    return ' '.join(str(value).split())[:PAGE_META_CHARS]
+
+
+def _page_meta_copy(value, page):
+    """Whether a card's field is a copy of this run's page value (as an earlier release wrote it).
+
+    A value the user or their Web Clipper template wrote differs and stays on the card.
+    """
+    return bool(page) and isinstance(value, str) and _page_meta(value) == page
+
+
 def via_defuddle(url, found, info=None, lang=None, state=None):
     """Main text as Markdown; title, author, date and language go into `info` when given.
 
@@ -1625,8 +1933,10 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
     if info is not None:
-        info.update({key: str(data[key]).strip() for key in ('title', 'author', 'published', 'site', 'language')
-                     if data.get(key) and str(data[key]).strip()})
+        # The page sets these: one line each (any line break or control folds to a space), short.
+        page = {key: _page_meta(data[key]) for key in
+                ('title', 'author', 'published', 'site', 'language') if data.get(key)}
+        info.update({key: value for key, value in page.items() if value})
     text = str(data.get('content') or '').strip()
     return text if len(text) > 80 else None
 
@@ -1687,11 +1997,12 @@ def _spoken(data, recognised):
 def _ytdlp(executable, guard, *args):
     """yt-dlp argv for `isle`. yt-dlp also takes options from config files, one of them in its
     working folder; such a file could add --exec or a --proxy, and a --proxy outranks the guard's
-    ALL_PROXY. No config file is read, --exec is cleared and the guard is named on the command line.
-    A proxy the user set still applies: the guard chains to it. The guard address carries no secret;
-    if it ever gains a credential it must move off argv, which other local users can read."""
-    url = getattr(guard, 'url', None)
-    return [executable, '--ignore-config', '--no-exec', *(['--proxy', url] if isinstance(url, str) else []), *args]
+    ALL_PROXY. No config file of the user or the folder is read and --exec is cleared. The guard is
+    named as --proxy (which yt-dlp also hands to ffmpeg) in the guard's own private config file:
+    its address carries the run's login, and a command line is readable by other local users.
+    A proxy the user set still applies: the guard chains to it."""
+    config = guard.ytdlp_config() if isinstance(guard, _EgressGuard) else None
+    return [executable, '--ignore-config', '--no-exec', *(['--config-locations', config] if config else []), *args]
 
 
 def youtube_tracks(url, found, workdir):
@@ -1777,9 +2088,27 @@ def _last_line(text, pattern=None):
     return lines[-1][:160] if lines else ''
 
 
+# yt-dlp --match-filter: not live, not yet started. The old option name is kept on purpose: older
+# yt-dlp releases know only `--match-filter`, today's take it as the prefix of `--match-filters`.
+LIVE_FILTER = '!is_live & live_status!=?is_upcoming'
+LIVE_SKIPPED = 'Canli ya da henuz baslamamis yayin; ses indirilmedi. Yayin bitince `yakala isle <kart>` ile yeniden dene.'
+
+
+def _live_stream(workdir):
+    """True when the metadata `youtube_tracks` wrote into `workdir` names a live or upcoming stream."""
+    try:
+        data = json.loads((Path(workdir) / YT_INFO).read_text(encoding='utf-8', errors='replace'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and (data.get('is_live') is True or data.get('live_status') in ('is_live', 'is_upcoming'))
+
+
 def via_audio(url, found, workdir, lang=None, problems=None):
     """Last resort: download only the audio, transcribe locally, delete the audio.
 
+    A live or upcoming stream is never downloaded: it does not end, so the download would only spend
+    the whole helper budget pulling the stream and leave no transcript. The metadata `youtube_tracks`
+    wrote says so; without it yt-dlp's own filter skips such a video. The card then names the reason.
     `lang` is the spoken language when yt-dlp could tell it; see `_whisper_options`. whisper-ctranslate2
     picks CUDA by itself on an NVIDIA machine, and a CUDA library it cannot load (cuBLAS is not in the
     ctranslate2 wheel) fails the run while the tool still exits 0. That run is tried once more on the
@@ -1789,13 +2118,20 @@ def via_audio(url, found, workdir, lang=None, problems=None):
     if not (found['yt_dlp'] and found['whisper']):
         return None
     _safe_network_url(url)
+    if _live_stream(workdir):
+        if problems is not None:
+            problems.append(LIVE_SKIPPED)
+        return None
     audio = Path(workdir) / 'ses'
     try:
         with _HelperNetwork(system=True) as guard:
-            _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist', '-o', str(audio) + '.%(ext)s', '--', url),
-                 timeout=900)
+            _code, out, err = _run(_ytdlp(found['yt_dlp'], guard, '-f', 'bestaudio/best', '--no-playlist',
+                                          '--match-filter', LIVE_FILTER, '-o', str(audio) + '.%(ext)s', '--', url),
+                                   timeout=900)
         files = sorted(Path(workdir).glob('ses.*'))
         if not files:
+            if 'does not pass filter' in out + err and problems is not None:
+                problems.append(LIVE_SKIPPED)
             return None
         whisper = Path(found['whisper']).name.lower()
         model, language = _whisper_options(lang)
@@ -1891,54 +2227,71 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
 
 CHECK_TIMEOUT = 15  # seconds per connect/read of the optional completeness check
 CHECK_BUDGET = 30  # seconds for its whole request: redirects and body reads stop after this
+FETCH_TIMEOUT = 30  # seconds per connect/read of the plain-HTTP fallback
+FETCH_BUDGET = 60  # seconds for the fallback's whole request, generous for a 5 MB page
 
 
 def _fetch_html(url, complete=False, budget=None):
     """One bounded, guarded HTML request, shared by the check and the fallback.
 
-    With `budget` (the optional completeness check) the request also has a total deadline, so a
-    server that drips bytes just under the per-read timeout cannot hold `isle`; the answer is then
-    None (unknown), never partial evidence.
+    Every request has a total deadline (`budget`, FETCH_BUDGET unless the caller names one): name
+    lookup, the connection, every redirect, the headers and the body all count against it, so a
+    server that drips bytes just under the per-read timeout cannot hold `isle`. A request that runs
+    out of time answers None (unknown), never partial text or partial evidence.
     """
     from urllib.request import HTTPRedirectHandler, Request
 
-    deadline = None if budget is None else time.monotonic() + budget
+    budget = FETCH_BUDGET if budget is None else budget
+    deadline = time.monotonic() + budget
 
     def late():
-        return deadline is not None and time.monotonic() > deadline
+        return time.monotonic() > deadline
 
     class PublicRedirects(HTTPRedirectHandler):
         def redirect_request(self, request, fp, code, msg, headers, new_url):
-            _safe_network_url(new_url)
             if late():
-                raise TimeoutError('kaynak kontrolu suresi doldu')
+                raise TimeoutError('kaynak suresi doldu')
+            _safe_network_url(new_url)
             return super().redirect_request(request, fp, code, msg, headers, new_url)
 
-    _safe_network_url(url)
-    try:
+    def fetch():
         request = Request(url, headers={'User-Agent': 'Mozilla/5.0 (beyin-yakala)'})
-        timeout = 30 if budget is None else min(CHECK_TIMEOUT, budget)
+        timeout = min(CHECK_TIMEOUT if complete else FETCH_TIMEOUT, budget)  # complete: the check
         with _public_opener(PublicRedirects()).open(request, timeout=timeout) as response:
             if 'html' not in response.headers.get('Content-Type', 'text/html'):
                 return None
-            if deadline is None:
-                raw = response.read(5_000_000 + int(complete))
-            else:
-                parts, size = [], 0
-                while size <= 5_000_000:
-                    if late():
-                        return None
-                    part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
-                    if not part:
-                        break
-                    parts.append(part)
-                    size += len(part)
-                raw = b''.join(parts)
+            parts, size = [], 0
+            while size <= 5_000_000:
+                if late():
+                    return None
+                part = response.read1(65536)  # returns what arrived; read(n) would wait for all n bytes
+                if not part:
+                    break
+                parts.append(part)
+                size += len(part)
+            raw = b''.join(parts)
             if len(raw) > 5_000_000:
-                return None  # never compare headings from a truncated response
+                if complete:
+                    return None  # never compare headings from a truncated response
+                raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
             return raw.decode(response.headers.get_content_charset() or 'utf-8', 'replace')
-    except Exception:
-        return None
+
+    def run():
+        try:
+            answer.append(fetch())
+        except Exception:
+            pass
+
+    # urllib reads the status line and headers before any check above can run, and a byte every few
+    # seconds keeps each socket read alive, so only a wait outside the request bounds that phase. A
+    # request still running at the deadline is abandoned (a daemon thread): it stops at its next
+    # redirect or body read, or when the server stops sending.
+    _safe_network_url(url)
+    answer = []
+    worker = threading.Thread(target=run, name='beyin-yakala-fetch', daemon=True)
+    worker.start()
+    worker.join(max(0, deadline - time.monotonic()))
+    return answer[0] if answer else None
 
 
 def _completeness_check(html, markdown):
@@ -2125,7 +2478,7 @@ def via_stdlib(url):
             elif not self.depth:
                 self.parts.append(data)
 
-    html = _fetch_html(url)
+    html = _fetch_html(url, budget=FETCH_BUDGET)
     if html is None:
         return None
     parser = Text()
@@ -2184,7 +2537,10 @@ def _clipper_text(vault, card, clipped):
     head = stored.split('\n---\n', 1)[0] + '\n'
     kart = card['path'].relative_to(vault).as_posix()
     boundary = re.search(r'^<!-- yakala-kaynak:([0-9a-f]{32}):baslangic -->\n', stored, re.M)
-    if not boundary or '\nkart: ' + json.dumps(kart, ensure_ascii=False) + '\n' not in head \
+    # This release writes the card path with _json_line; 3.25.0 and earlier wrote json.dumps (the two
+    # differ only when the name holds NEL, U+2028 or U+2029).
+    if not boundary or not any('\nkart: ' + form + '\n' in head
+                               for form in (_json_line(kart), json.dumps(kart, ensure_ascii=False))) \
             or '\nyontem: "web-clipper"\n' not in head:
         return '', None  # not this card's clipped intro: the old fallback, the raw file stays as it is
     closing = '\n<!-- yakala-kaynak:' + boundary.group(1) + ':bitis -->'
@@ -2230,9 +2586,13 @@ def _windows_reserved_name(part):
 
 
 def _safe_vault_file(vault_root, link):
-    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O."""
+    """Reject Windows anchors/UNC and traversal before resolve can initiate SMB I/O.
+
+    Yakala writes links with `/`. A backslash is a separator only on Windows; elsewhere it is part
+    of a file name, so it never splits a link into folders there.
+    """
     windows = PureWindowsPath(link)
-    if (windows.drive or windows.anchor or not windows.parts or any(
+    if (windows.drive or windows.anchor or not windows.parts or (os.name != 'nt' and '\\' in link) or any(
             part == '..' or ':' in part or part.endswith((' ', '.')) or _windows_reserved_name(part)
             for part in windows.parts)):
         raise ValueError('Yakala dosya baglantisi vault disinda veya gecersiz: ' + link)
@@ -2270,6 +2630,23 @@ def _card_file(vault_root, card, link):
     if folder is None or not _fold_path(path).startswith(_fold_path(folder).rstrip('\\/') + os.sep):
         raise ValueError('Yakala dosya baglantisi kartin dosyalar klasorunde degil: ' + link)
     return path
+
+
+# One `## Dosyalar` line that is exactly one link, as capture writes it (`- [[...]]`; a bare
+# `[[...]]` line from an edited card too). Anchored on the whole line, so a run of `[` costs one pass.
+_FILES_SECTION_LINK = re.compile(r'(?:- )?\[\[([^\]\r\n]+)\]\][ \t]*')
+
+
+def _card_attachment_links(meta, body):
+    """The files a file card lists: whole link lines under `## Dosyalar` (the only record on a card
+    from an older release), then the host-written `ekli_dosyalar` entries they do not repeat. A line
+    holding more than one link, or a link cut short by `]]` inside a name, names no file."""
+    links = []
+    for line in _section(body, 'Dosyalar').splitlines():
+        match = _FILES_SECTION_LINK.fullmatch(line.strip())
+        if match:
+            links.append(match.group(1))
+    return links + [item for item in _attached_files(meta) if item not in links]
 
 
 def _docx_reader():
@@ -2352,7 +2729,7 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             if cut or over:
                 document_issues.append(path.name + ': output_text_limit')
 
-        for link in re.findall(r'\[\[([^\]]+)\]\]', _section(body, 'Dosyalar')):
+        for link in _card_attachment_links(meta, body):
             path = _card_file(vault_root, card, link)
             identity = path.stat()
             identity = (identity.st_dev, identity.st_ino) if identity.st_ino else str(path)
@@ -2462,8 +2839,13 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
         [c for c in cards(vault, state) if c['meta'].get('durum') == 'bekliyor' or (retry and c['meta'].get('durum') == 'hata')]
     results = []
     for card in targets:
-        expected = card['path'].read_bytes()
-        meta, body = _parse_card_text(expected.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n'))
+        try:  # a sync can replace a listed card while earlier cards are extracted
+            expected = _card_snapshot(card['path'])
+            meta, body = _parse_card_text(expected.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n'))
+        except (OSError, ValueError):
+            results.append({'id': card['id'], 'durum': 'hata',
+                            'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
+            continue
         card = dict(card, meta=meta, body=body)
         raw_write = None
         if meta.get('durum') in AGENT_CARD_BUSY:
@@ -2496,15 +2878,22 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             if info.get('title') and (not meta.get('baslik') or str(meta.get('baslik')).startswith(('http://', 'https://'))):
                 body = re.sub(r'^# .*$', lambda _m: '# ' + _first_line(info['title'], 160), body, count=1, flags=re.M)
                 meta['baslik'] = entry['baslik'] = _first_line(info['title'], 160)
-            meta.update({target: info[source] for source, target in (('author', 'yazar'), ('published', 'yayin'), ('site', 'site'))
-                         if info.get(source)})
             if text:
                 raw = _local_only(vault, card['path'].parent / RAW) / (card['id'] + '.md')
-                header = ['---', 'tur: yakala-ham', 'kart: ' + json.dumps(entry['kart'], ensure_ascii=False),
-                          'baslik: ' + json.dumps(meta.get('baslik') or '', ensure_ascii=False),
-                          'url: ' + json.dumps(meta.get('url') or '', ensure_ascii=False),
+                # The page's author, date and site are page text: they go to the private record that is
+                # marked untrusted, after its own markers, never into the internal card.
+                page = [_field_line(target, info[source]).rstrip('\n') for source, target in PAGE_META_KEYS
+                        if info.get(source)]
+                header = ['---', 'tur: yakala-ham', 'kart: ' + _json_line(entry['kart']),
+                          'baslik: ' + _json_line(meta.get('baslik') or ''),
+                          'url: ' + _json_line(meta.get('url') or ''),
                           'yontem: ' + json.dumps(method), 'cikarildi: ' + json.dumps(now().isoformat(timespec='seconds')),
-                          'visibility: private', 'kaynak_guveni: guvenilmeyen', '---', '']
+                          'visibility: private', 'kaynak_guveni: guvenilmeyen', 'trust: untrusted', *page, '---', '']
+                for source, target in PAGE_META_KEYS:
+                    # Drop only the copy an earlier release put on the card (it is in the record now);
+                    # the user's own value, or a Web Clipper template property, stays.
+                    if _page_meta_copy(meta.get(target), info.get(source)):
+                        meta.pop(target, None)
                 boundary = secrets.token_hex(16)
                 opening = '<!-- yakala-kaynak:' + boundary + ':baslangic -->'
                 closing = '<!-- yakala-kaynak:' + boundary + ':bitis -->'
@@ -2551,7 +2940,11 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
             if note:
                 entry['not'] = note
             with _WindowsCommitLock(vault):
-                if card['path'].read_bytes() != expected:
+                try:
+                    current = _card_snapshot(card['path'])
+                except OSError:
+                    current = None  # a link, pipe or oversized entry is not the card that was read
+                if current != expected:
                     entry.update(durum='hata', not_='Kart islenirken degisti; uzerine yazilmadi.')
                     entry['not'] = entry.pop('not_')
                 else:
@@ -2614,12 +3007,11 @@ def session_notice(vault, state=None):
     if folder.is_dir():
         for path in folder.glob('*.md'):
             try:
-                with path.open(encoding='utf-8', errors='ignore') as stream:
-                    head = stream.read(600)
-                status = _card_head_status(head)
+                # A link, pipe or device under a card name is skipped before any read.
+                status = _card_head_status(_card_head(path))
                 # pending() counts only regular files with the literal .md suffix;
                 # glob also finds .MD on Windows for the other two notices.
-                if status == 'bekliyor' and path.name.endswith('.md') and path.is_file():
+                if status == 'bekliyor' and path.name.endswith('.md'):
                     count += 1
                 active += status == 'ajanda'
                 approval += status == 'onay-bekliyor'
@@ -5511,11 +5903,18 @@ def linux_browser_context(timeout=LINUX_BROWSER_TIMEOUT, cancel=None):
 LINUX_FILE_LIST_TYPES = ('text/uri-list', 'x-special/gnome-copied-files')
 
 
-def _linux_clipboard_files():
-    """Paths copied in a file manager; None when the clipboard holds no file list.
+# "Do not capture" markers a password manager puts next to a copied secret (nspasteboard.org; KDE's
+# hint, which KeePassXC also sets on X11; Microsoft's clipboard monitor opt-out, which Hatirla writes
+# too). Yakala reads the clipboard like any monitor: a marked clipboard is never offered.
+MAC_CONCEALED_TYPES = frozenset({'org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'})
+LINUX_CONCEALED_TYPES = frozenset({'x-kde-passwordManagerHint'})
+WIN_CONCEALED_FORMATS = ('ExcludeClipboardContentFromMonitorProcessing', 'Clipboard Viewer Ignore')
 
-    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
-    for a target). The offered targets are listed first, so plain text costs one extra call.
+
+def _linux_clipboard_targets():
+    """(read command without its target, offered targets) of wl-paste on Wayland, else xclip; None without either.
+
+    xsel cannot list targets, so neither copied files nor a password manager's marker can be seen through it.
     """
     tool = _which('wl-paste') if os.environ.get('WAYLAND_DISPLAY') else None
     if tool:
@@ -5526,7 +5925,67 @@ def _linux_clipboard_files():
             return None
         read = [tool, '-o', '-selection', 'clipboard', '-t']
         listing = read + ['TARGETS']
-    offered = set(_tool_text(listing).split())
+    return read, set(_tool_text(listing).split())
+
+
+def _mac_pasteboard_types(board=None):
+    """Type names on the general (or the given) pasteboard; an empty set when AppKit cannot be asked."""
+    import ctypes
+    pool = None
+    try:
+        objc, send = _objc()
+        pool = send(send(objc.objc_getClass(b'NSAutoreleasePool'), b'alloc'), b'init')
+        board = board or send(objc.objc_getClass(b'NSPasteboard'), b'generalPasteboard')
+        listed = send(board, b'types') if board else None
+        found = set()
+        for index in range(min(send(listed, b'count', ctypes.c_ulong), 256) if listed else 0):
+            raw = send(send(listed, b'objectAtIndex:', ctypes.c_void_p, ctypes.c_ulong(index)), b'UTF8String', ctypes.c_char_p)
+            if raw:
+                found.add(raw.decode('utf-8', 'replace'))
+        return found
+    except Exception:
+        return set()
+    finally:
+        if pool:
+            send(pool, b'drain', None)
+
+
+def _tk_clipboard_targets(root):
+    """Targets Tk itself lists for the clipboard (X11 or XWayland); an empty set when it cannot."""
+    try:
+        listed = root.clipboard_get(type='TARGETS') if root is not None else ''
+    except Exception:
+        return set()
+    if isinstance(listed, (tuple, list)):
+        return {str(name) for name in listed}
+    return set(str(listed or '').split())
+
+
+def _clipboard_concealed(root=None):
+    """True when the macOS or Linux clipboard carries a password manager's "do not capture" marker.
+
+    On Linux the targets come from wl-paste or xclip; without either (X11 needs neither, since the
+    window reads the text through Tk), Tk lists them. A listing that fails counts as unmarked.
+    """
+    if sys.platform == 'darwin':
+        return bool(MAC_CONCEALED_TYPES & _mac_pasteboard_types())
+    if sys.platform.startswith('linux'):
+        targets = _linux_clipboard_targets()
+        offered = (targets[1] if targets else set()) or _tk_clipboard_targets(root)
+        return bool(LINUX_CONCEALED_TYPES & offered)
+    return False
+
+
+def _linux_clipboard_files(targets=None):
+    """Paths copied in a file manager; None when the clipboard holds no file list.
+
+    Read through the same helper as the text: wl-paste on Wayland, else xclip (xsel cannot ask
+    for a target). The offered targets are listed first, so plain text costs one extra call.
+    """
+    targets = targets or _linux_clipboard_targets()
+    if not targets:
+        return None
+    read, offered = targets
     kind = next((kind for kind in LINUX_FILE_LIST_TYPES if kind in offered), None)
     if not kind:
         return None
@@ -5541,8 +6000,11 @@ def _linux_clipboard_files():
 
 
 def _linux_clipboard_context():
-    """Portable fallback: copied files, one copied link or plain text."""
-    files = _linux_clipboard_files()
+    """Portable fallback: copied files, one copied link or plain text; nothing from a concealed clipboard."""
+    targets = _linux_clipboard_targets()
+    if targets and LINUX_CONCEALED_TYPES & targets[1]:
+        return {}
+    files = _linux_clipboard_files(targets)
     if files is not None:
         return {'dosyalar': files[:20]} if files else {}  # a folder is not a file to copy into the vault
     text = _linux_clipboard().strip()
@@ -5676,20 +6138,22 @@ def _win_dwm(hwnd):
         pass
 
 
-def _win_resize_png(data, dst, width, height):
-    """Scale PNG bytes to a PNG file of width x height with GDI+ high-quality bicubic; False on any failure.
+def _win_resize_png(data, width, height):
+    """PNG bytes scaled to width x height with GDI+ high-quality bicubic, as PNG bytes; None on any failure.
 
     Tk can only shrink by dropping pixels, which leaves text in a window capture unreadable. GDI+ ships
-    with every Windows, so this adds no dependency. GDI+ reads `data` from memory, never from a path, so
-    it decodes exactly the bytes the caller checked.
+    with every Windows, so this adds no dependency. Both ends stay in memory: GDI+ reads `data` from one
+    stream and encodes into another, so no file is written and no path is read back. The caller still
+    checks the result before Tk decodes it.
     """
     import ctypes as C
     import uuid
     try:
         g = C.WinDLL('gdiplus')
         shlwapi = C.WinDLL('shlwapi')
+        ole32 = C.WinDLL('ole32')
     except (AttributeError, OSError):
-        return False
+        return None
 
     class StartupInput(C.Structure):
         _fields_ = [('version', C.c_uint32), ('callback', C.c_void_p), ('no_thread', C.c_int), ('no_codecs', C.c_int)]
@@ -5712,25 +6176,35 @@ def _win_resize_png(data, dst, width, height):
     g.GdipGetImageWidth.argtypes = [vp, C.POINTER(C.c_uint)]
     g.GdipGetImageHeight.argtypes = [vp, C.POINTER(C.c_uint)]
     g.GdipDrawImageRectRectI.argtypes = [vp, vp] + [C.c_int] * 9 + [vp, vp, vp]
-    g.GdipSaveImageToFile.argtypes = [vp, C.c_wchar_p, C.POINTER(GUID), vp]
+    g.GdipSaveImageToStream.argtypes = [vp, vp, C.POINTER(GUID), vp]
+    ole32.CreateStreamOnHGlobal.argtypes = [vp, C.c_int, C.POINTER(vp)]
     for name in ('GdipDeleteGraphics', 'GdipDisposeImage', 'GdipDisposeImageAttributes'):
         getattr(g, name).argtypes = [vp]
+
+    def method(pointer, slot, *argtypes):  # IStream vtable: 3 Read, 5 Seek
+        vtable = C.cast(pointer, C.POINTER(C.POINTER(C.c_void_p))).contents
+        return C.WINFUNCTYPE(C.c_long, C.c_void_p, *argtypes)(vtable[slot])
     stream = shlwapi.SHCreateMemStream(bytes(data), len(data))  # a copy: the caller's bytes stay untouched
     if not stream:
-        return False
+        return None
+    out = vp()
+    if ole32.CreateStreamOnHGlobal(None, 1, C.byref(out)) or not out:  # grows in memory, freed on release
+        _com_release(stream)
+        return None
     token = C.c_size_t()
     if g.GdiplusStartup(C.byref(token), C.byref(StartupInput(1, None, 0, 0)), None):
         _com_release(stream)
-        return False
+        _com_release(out)
+        return None
     image, bitmap, graphics, attrs = vp(), vp(), vp(), vp()
     try:
         if g.GdipLoadImageFromStream(stream, C.byref(image)):
-            return False
+            return None
         sw, sh = C.c_uint(), C.c_uint()
         g.GdipGetImageWidth(image, C.byref(sw))
         g.GdipGetImageHeight(image, C.byref(sh))
         if g.GdipCreateBitmapFromScan0(int(width), int(height), 0, 0x26200A, None, C.byref(bitmap)):  # 32bppARGB
-            return False
+            return None
         g.GdipGetImageGraphicsContext(bitmap, C.byref(graphics))
         g.GdipSetInterpolationMode(graphics, 7)   # HighQualityBicubic
         g.GdipSetPixelOffsetMode(graphics, 4)     # Half: no half-pixel shift at the edges
@@ -5739,12 +6213,22 @@ def _win_resize_png(data, dst, width, height):
         g.GdipSetImageAttributesWrapMode(attrs, 3, 0, 0)  # TileFlipXY: edge pixels stay opaque
         if g.GdipDrawImageRectRectI(graphics, image, 0, 0, int(width), int(height), 0, 0, sw.value, sh.value,
                                     2, attrs, None, None):  # 2 = UnitPixel
-            return False
+            return None
         png = GUID()
         C.memmove(png.raw, uuid.UUID('557cf406-1a04-11d3-9a73-0000f81ef32e').bytes_le, 16)
-        return g.GdipSaveImageToFile(bitmap, str(dst), C.byref(png), None) == 0
+        if g.GdipSaveImageToStream(bitmap, out, C.byref(png), None):
+            return None
+        seek = method(out, 5, C.c_int64, C.c_uint32, C.POINTER(C.c_uint64))
+        size = C.c_uint64()
+        if seek(out, 0, 2, C.byref(size)) or not 0 < size.value <= IMAGE_LIMIT:  # 2 = STREAM_SEEK_END
+            return None
+        if seek(out, 0, 0, None):  # 0 = STREAM_SEEK_SET
+            return None
+        buffer, got = C.create_string_buffer(size.value), C.c_uint32()
+        method(out, 3, C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32))(out, buffer, size.value, C.byref(got))
+        return buffer.raw[:size.value] if got.value == size.value else None
     except (AttributeError, OSError, ValueError):
-        return False
+        return None
     finally:
         if attrs:
             g.GdipDisposeImageAttributes(attrs)
@@ -5756,6 +6240,7 @@ def _win_resize_png(data, dst, width, height):
             g.GdipDisposeImage(image)
         g.GdiplusShutdown(token)
         _com_release(stream)  # GDI+ reads the stream while the image lives: released only after it
+        _com_release(out)
 
 
 def _com_release(pointer):
@@ -5793,11 +6278,11 @@ def _preview_fit(width, height, room_w, room_h):
 def _preview_photo(root, picture, scale):
     """A PhotoImage of the picture at `scale`, or None; kept on the picture, so reopening it is instant.
 
-    Both decoders get the bytes `_checked_png` read and bounded, never the file: shrinking uses GDI+ on
-    Windows. Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
+    Both decoders get bytes in memory, never a file: GDI+ gets the bytes `_checked_png` read and bounded, and
+    Tk gets GDI+'s PNG only when png_info finds exactly the size asked for. Shrinking uses GDI+ on Windows.
+    Elsewhere, and when GDI+ fails, Tk's integer zoom/subsample with the closest up/down ratio.
     """
     import base64
-    import tempfile
     import tkinter as tk
     cached = picture.get('preview')
     if cached and cached[0] == scale:
@@ -5808,18 +6293,13 @@ def _preview_photo(root, picture, scale):
     image = None
     if scale < 1 and os.name == 'nt':
         width, height = max(1, int(picture['width'] * scale)), max(1, int(picture['height'] * scale))
-        fd, dst = tempfile.mkstemp(prefix='beyin-onizleme-', suffix='.png')
-        os.close(fd)
-        try:
-            if _win_resize_png(data, dst, width, height):
-                image = tk.PhotoImage(master=root, file=dst)  # GDI+ wrote it from the checked bytes
-        except tk.TclError:
-            image = None
-        finally:
+        small = _win_resize_png(data, width, height)
+        info = png_info(small)
+        if info and info[:2] == (width, height):
             try:
-                os.unlink(dst)
-            except OSError:
-                pass
+                image = tk.PhotoImage(master=root, data=base64.b64encode(small[:info[2]]).decode('ascii'), format='png')
+            except tk.TclError:
+                image = None
     if image is None:
         try:
             full = tk.PhotoImage(master=root, data=base64.b64encode(data).decode('ascii'), format='png')
@@ -6152,7 +6632,32 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
             return ctypes.string_at(pointer, size)
         finally:
             kernel32.GlobalUnlock(handle)
+
+    def concealed():
+        """A password manager's (or Hatirla's) opt-out from clipboard monitors and history."""
+        for name in WIN_CONCEALED_FORMATS:
+            code = user32.RegisterClipboardFormatW(name)
+            if code and user32.IsClipboardFormatAvailable(code):
+                return True
+        code = user32.RegisterClipboardFormatW('CanIncludeInClipboardHistory')
+        if not code or not user32.IsClipboardFormatAvailable(code):
+            return False
+        handle = user32.GetClipboardData(code)
+        size = kernel32.GlobalSize(handle) if handle else 0
+        pointer = kernel32.GlobalLock(handle) if 4 <= size <= 64 else None
+        if not pointer:
+            return True  # the marker is there but unreadable: treated as the opt-out it usually is
+        try:
+            return ctypes.string_at(pointer, 4) == bytes(4)  # DWORD 0: keep out
+        finally:
+            kernel32.GlobalUnlock(handle)
     try:
+        if concealed():
+            # The marker covers every format on the clipboard: none of it is read or handed on.
+            found['gizli'] = True
+            if snapshot:
+                found.update(text='', sequence=_clipboard_sequence())
+            return found
         if snapshot:
             before = _clipboard_sequence()
             raw = take(13)
@@ -6429,6 +6934,8 @@ def _wl_paste():
 
 
 def _clipboard(root):
+    if _clipboard_concealed(root):
+        return ''  # a password manager's copy is neither shown, preselected nor saved
     value = _wl_paste()
     if value:
         return repair_mojibake(value)
@@ -6948,10 +7455,30 @@ def _linux_window():
         return _which('kdialog', 'zenity')
 
 
+def _linux_described(url=None, files=(), text=''):
+    """What the Linux dialog says will be saved: a kind and a size, never the value itself.
+
+    kdialog and zenity take their label only as an argument, and every local account can read another
+    process's argv while the dialog waits for up to five minutes. So the label names the page's host,
+    the number of files or the length of the text: never a copied password, a token in a URL's query
+    or a file name.
+    """
+    if url:
+        try:
+            host = urlparse(url).hostname or ''
+        except ValueError:
+            host = ''
+        return 'Sayfa: ' + host if host else 'Sayfa'
+    if files:
+        return str(len(files)) + ' dosya'
+    return 'Panodaki metin (' + str(len(text)) + ' karakter)' if text else ''
+
+
 def _linux_ask(shown=''):
     """Reason typed in kdialog or zenity; None when cancelled. Neither tool: an error, nothing is saved unseen.
 
-    `shown` comes from the clipboard. It is never an argument of its own and never the start of one:
+    `shown` is the fixed description from _linux_described, never captured data (argv is public).
+    It is still never an argument of its own and never the start of one:
     it follows the fixed question inside the value of --inputbox / --text. That fixed first line also
     keeps Qt from reading the label as rich text. Both tools expand backslash escapes, and zenity
     drops a single underscore as a mnemonic (--entry has no Pango markup), hence the doubling.
@@ -7068,7 +7595,7 @@ def _popup_fallback(vault, context, state=None):
         if why is None:  # Cancel, timeout or a dialog error is never an empty confirmation.
             return {'status': 'vazgecildi'}
     elif sys.platform.startswith('linux'):
-        why = _linux_ask(url or ', '.join(Path(f).name for f in files) or text)
+        why = _linux_ask(_linux_described(url, files, text))
         if why is None:
             return {'status': 'vazgecildi'}
     if not (url or files or text or why):
@@ -7531,10 +8058,38 @@ WGC_TIMEOUT = 2.5
 PRINTWINDOW_TIMEOUT = 1.2
 
 
-def _windows_python():
-    exe = Path(sys.executable)
+def _windows_console(executable):
+    exe = Path(executable)
     console = exe.with_name('python.exe')
-    return str(console if exe.name.lower() == 'pythonw.exe' and console.is_file() else exe)
+    return console if exe.name.lower() == 'pythonw.exe' and console.is_file() else exe
+
+
+def _windows_launch():
+    """(interpreter, environment additions) for a Python helper child.
+
+    A Windows venv's python.exe is a redirector that runs the base interpreter as its own child,
+    so the started pid would not be the process running our code (the popup's READY check, the
+    foreground grant). Like multiprocessing (bpo-35797), start the base interpreter and name the
+    venv in __PYVENV_LAUNCHER__ so it still runs inside it. Elsewhere nothing changes.
+    """
+    current = _windows_console(sys.executable)
+    base = getattr(sys, '_base_executable', None)
+    in_venv = sys.prefix != sys.base_prefix
+    if sys.platform == 'win32' and in_venv and base and \
+            os.path.normcase(str(base)) != os.path.normcase(sys.executable):
+        real = _windows_console(base)
+        if real.is_file():
+            return str(real), {'__PYVENV_LAUNCHER__': str(current)}
+    return str(current), {}
+
+
+def _windows_python():
+    return _windows_launch()[0]
+
+
+def _windows_python_env(env):
+    """A child environment for a command that starts with _windows_python()."""
+    return dict(env, **_windows_launch()[1])
 
 
 class _OwnedProcess:
@@ -7623,7 +8178,8 @@ def _process_packet(command, request, timeout, cancel=None):
             return {'error': 'cancelled'}
         deadline = time.monotonic() + timeout
         owned = _OwnedProcess(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              env=dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1'))
+                              env=_windows_python_env(dict(os.environ, PYTHONIOENCODING='utf-8',
+                                                           PYTHONDONTWRITEBYTECODE='1')))
         while True:
             left = deadline - time.monotonic()
             if left <= 0 or (cancel and cancel.is_set()):
@@ -8169,8 +8725,8 @@ class _WindowsPopupBroker:
     def _spawn(self):
         instance = self.instance = secrets.token_hex(16)
         self.temp = tempfile.TemporaryDirectory(prefix='beyin-popup-')
-        env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
-                   TMP=self.temp.name, TEMP=self.temp.name)
+        env = _windows_python_env(dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
+                                       TMP=self.temp.name, TEMP=self.temp.name))
         self.owned = _OwnedProcess(self.command('--hazir', '--instance', instance), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, allow_breakaway=True)
         self.pipe = _JsonPipe(self.owned.process.stdout, self.owned.process.stdin)
@@ -8476,6 +9032,8 @@ def _collect_windows(context, vault, state, cancel=None):
     success = False
     try:
         payload = _windows_clipboard(cancel)
+        if payload.get('gizli'):  # a password manager's copy: no text, picture or file from it is offered
+            payload = {'sequence': payload.get('sequence'), 'image': False}
         sequence = payload.get('sequence')
         fresh = clipboard_fresh(vault, sequence, state, context.get('clipboard_baseline'),
                                 context.get('clipboard_generation'))
@@ -9101,8 +9659,38 @@ def _linux_hotkey_install(kde, qt, gnome, command):
     return None
 
 
+def _hotkey_registered(vault):
+    """This vault's listener or launcher entry is in place (the owner checks `durum` and `kaldir` use)."""
+    vault = str(Path(vault).resolve())
+    if sys.platform == 'darwin':
+        return _agent_vault() == vault
+    if sys.platform.startswith('linux'):
+        return _desktop_owner(_desktop_file()) == vault
+    if os.name == 'nt':
+        return _windows_listener_link(vault).exists()
+    return False
+
+
+def _saved_hotkey_choice(vault, state):
+    """Whether `kur` without a key flag sets up the hotkey: a fresh install does, and an earlier
+    --kisayol-yok stays off. A saved null key with this vault's listener still in place (a Linux
+    desktop that could not be bound, an older opt-out that left it running) keeps it refreshed."""
+    try:
+        saved = json.loads(_state_path(state).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return True
+    if not isinstance(saved, dict) or 'kisayol' not in saved or saved['kisayol']:
+        return True
+    return _hotkey_registered(vault)
+
+
 def install(vault, state, hotkey=True, spec=None, folder_spec=None):
+    """hotkey=None: no choice in this call (plain `kur`), the saved one stands; a named key turns it on."""
     vault, state = Path(vault).resolve(), Path(state).resolve()
+    kept_off = False
+    if hotkey is None:
+        hotkey = bool(spec) or _saved_hotkey_choice(vault, state)
+        kept_off = not hotkey
     spec = spec or saved_hotkey(state)
     # Validate before anything is written, so a bad key or folder changes nothing.
     if hotkey and sys.platform == 'darwin':
@@ -9129,6 +9717,9 @@ def install(vault, state, hotkey=True, spec=None, folder_spec=None):
             'kisayol': None, 'gonder_menusu': False, 'skill': []}
     if left:
         done.update(onceki_klasor=previous, onceki_klasorde_kalan=len(left))
+    if kept_off:
+        done['ipucu'] = ('Onceki --kisayol-yok secimi korundu; kisayol kurulmadi. Acmak icin: '
+                         'beyin.py yakala kur --tus ' + DEFAULT_HOTKEY)
     # A vault without the beyin.py entry (standalone use) gets the direct module command.
     if (vault / 'beyin.py').is_file():
         prefix = 'python3 beyin.py yakala'
@@ -9692,6 +10283,19 @@ def _agent_root(state):
     return Path(state).resolve() / 'yakala' / 'ajan'
 
 
+def _agent_local_path(text):
+    """A drive path is local, also when written with the long-path prefix (\\\\?\\C:\\...).
+
+    Python inside an MSIX package (the Claude desktop app) resolves the state folder to that
+    spelling. Shares (\\\\server, \\\\?\\UNC\\), device paths (\\\\.\\) and volume GUIDs stay refused.
+    """
+    text = str(text).replace('/', '\\')
+    if text.startswith('\\\\?\\'):
+        rest = text[4:]
+        return len(rest) >= 3 and rest[0].isascii() and rest[0].isalpha() and rest[1:3] == ':\\'
+    return not text.startswith('\\\\')
+
+
 def _agent_no_links(path):
     """Inspect ancestors before descendants, including Windows junctions and dangling links.
 
@@ -9700,7 +10304,7 @@ def _agent_no_links(path):
     root is still refused.
     """
     path = Path(path).absolute()
-    if str(path).startswith(('\\\\', '//')):
+    if not _agent_local_path(path):
         raise ValueError('Ajan durum ve indirme yolu yerel diskte olmali.')
     for part in reversed((path, *path.parents)):
         try:
@@ -10071,6 +10675,21 @@ def _agent_find_renamed_card(vault, state, job):
 
 def _agent_owns_card(meta, job):
     return meta.get('ajan_isi') == job['id'] and meta.get('durum') == 'ajanda'
+
+
+class _AgentText(str):
+    """Text the agent or its CLI wrote (a result summary, an error line): it can echo the page.
+
+    The job record and the private result note keep it; the card gets the host's own pointer.
+    """
+
+
+def _agent_card_note(job, status):
+    where = ('ozel sonuc notunda: ' + job['outcome'] if job.get('outcome') else
+             'is kaydinda (python3 beyin.py yakala ajan --json).')
+    return {'completed': 'Ajan isi tamamlandi; ozeti ',
+            'approval_required': 'Ajan onay veya inceleme istiyor; gerekcesi ',
+            }.get(status, 'Ajan isi tamamlanamadi; bildirdigi neden ') + where
 
 
 def _agent_update_card(vault, job, status, reason='', **fields):
@@ -10513,6 +11132,18 @@ def _agent_claude_tools(config):
     return ['--tools', '', '--allowedTools', 'mcp__yakala__*']
 
 
+def _agent_toml_value(value):
+    """A TOML value for Codex `-c` (strings, string arrays, booleans, integers).
+
+    ASCII JSON writes a non-BMP character (an emoji vault name) as a UTF-16
+    surrogate pair, which TOML rejects; Codex then reads the whole value as a plain
+    string and refuses the config. Keep such characters raw. JSON still escapes
+    quote, backslash and C0 controls in TOML-compatible form; DEL may only appear
+    inside a string here and TOML requires it escaped.
+    """
+    return json.dumps(value, ensure_ascii=False).replace('\x7f', '\\u007f')
+
+
 def _agent_command(vault, state, job, config):
     prefix = _agent_executable(job['client'], config.get('executable'))
     folder = _agent_job_dir(vault, state, job['id'])
@@ -10552,8 +11183,7 @@ def _agent_command(vault, state, job, config):
     command = [*prefix, '--strict-config', *_agent_codex_flags(job.get('codex_mcp_off') or ()),
                *_agent_codex_permissions()]
     for key, value in settings:
-        # JSON strings/arrays/booleans form a valid TOML value for these scalar-only settings.
-        command += ['-c', key + '=' + json.dumps(value, ensure_ascii=True)]
+        command += ['-c', key + '=' + _agent_toml_value(value)]
     if _agent_windowed(config):
         return _agent_windows_argv([*command, '-C', str(vault),
                                     *config['extra_args'], '--', _agent_prompt(vault, job)])
@@ -10648,7 +11278,8 @@ def _agent_events(path, client):
                     # An error result keeps subtype 'success' and puts the reason in 'result'
                     # (e.g. a usage limit); show that reason, not the word 'success'.
                     reason = item.get('result') if item.get('is_error') and isinstance(item.get('result'), str) else None
-                    result['error'] = str(reason or item.get('error') or item.get('subtype') or 'Claude tamamlanmadi')[:300]
+                    result['error'] = _AgentText(str(reason or item.get('error') or item.get('subtype') or
+                                                     'Claude tamamlanmadi')[:300])
             result['denied'] |= (item.get('type') == 'permission_denied' or
                                  (item.get('type') == 'system' and item.get('subtype') == 'permission_denied'))
         else:
@@ -10657,7 +11288,7 @@ def _agent_events(path, client):
                 result['ok'] = True
             if item.get('type') in ('turn.failed', 'error'):
                 result['ok'] = False
-                result['error'] = str(item.get('error') or item.get('message') or 'Codex tamamlanmadi')[:300]
+                result['error'] = _AgentText(str(item.get('error') or item.get('message') or 'Codex tamamlanmadi')[:300])
         if sid:
             try:
                 sid = _agent_uuid(sid)
@@ -10815,7 +11446,7 @@ def _agent_finalize(vault, state, job):
     job.update(receipt=receipt, outcome=outcome.relative_to(vault).as_posix())
     _agent_json(folder / 'job.json', job)
     _agent_write_journal(vault, state, job, terminal)
-    return terminal, summary
+    return terminal, _AgentText(summary)
 
 
 def _agent_write_journal(vault, state, job, terminal):
@@ -10914,10 +11545,15 @@ def _agent_end(vault, state, job, status, reason):
     if status == 'cancelled':
         return _agent_end_cancelled(vault, state, job, reason)
     mapped = AGENT_CARD_RESULT[status]
-    job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=reason, card_reconcile=True)
+    # A retried card update gets the stored summary back as plain text; the job record says whose it is.
+    agent_text = isinstance(reason, _AgentText) or (job.get('result_by_agent') is True and
+                                                    reason == job.get('result_summary'))
+    job.update(state=status, ended=now().isoformat(timespec='seconds'), result_summary=str(reason),
+               result_by_agent=agent_text, card_reconcile=True)
     _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
     try:
-        _agent_update_card(vault, job, mapped, reason, ajan_asama=status, ajan_oturum=job.get('session_id'),
+        _agent_update_card(vault, job, mapped, _agent_card_note(job, status) if agent_text else reason,
+                           ajan_asama=status, ajan_oturum=job.get('session_id'),
                            ajan_sonuc=job.get('outcome'), ajan_receipt=job.get('receipt'))
         job['card_reconcile'] = False
         _agent_json(_agent_job_dir(vault, state, job['id']) / 'job.json', job)
@@ -12257,7 +12893,7 @@ def _agent_public_addresses(url):
     addresses = []
     for family, kind, proto, _name, endpoint in answers:
         address = ipaddress.ip_address(endpoint[0].split('%')[0])
-        if not address.is_global or address.is_multicast or '%' in endpoint[0]:
+        if not _public_ip(address) or '%' in endpoint[0]:
             raise ValueError('A source resolves to a private or non-public address.')
         if family not in (socket.AF_INET, socket.AF_INET6):
             raise ValueError('Unsupported source address family.')
@@ -12269,105 +12905,210 @@ def _agent_public_addresses(url):
     return parsed, addresses[:4]
 
 
+_AGENT_FETCH_SECONDS = 10  # one fetch_source/download call: every lookup, connection, head, body and redirect
+
+
+def _agent_public_addresses_until(url, deadline):
+    """_agent_public_addresses, but a stalled OS resolver cannot outlast the call's deadline.
+
+    getaddrinfo cannot be cancelled portably, so it runs in a daemon thread. The lookup slots are
+    shared with the music tools: at most four lookups linger per process, and a call finding no free
+    slot fails closed instead of queueing threads.
+    """
+    if deadline <= time.monotonic() or not _AGENT_MUSIC_DNS_SLOTS.acquire(blocking=False):
+        raise TimeoutError('Source name lookup exceeded its time or concurrency limit.')
+    ready, result = threading.Event(), []
+
+    def resolve():
+        try:
+            result.append((True, _agent_public_addresses(url)))
+        except Exception as exc:
+            result.append((False, exc))
+        finally:
+            _AGENT_MUSIC_DNS_SLOTS.release()
+            ready.set()
+
+    threading.Thread(target=resolve, name='beyin-yakala-dns', daemon=True).start()
+    if not ready.wait(max(0, deadline - time.monotonic())):
+        raise TimeoutError('Source name lookup exceeded its time limit.')
+    if result[0][0]:
+        return result[0][1]
+    raise result[0][1]
+
+
 def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
     """A bounded public GET: no proxy, cookies, auth, shell or second DNS lookup after validation.
 
     Revalidate every redirect and preserve TLS hostname/certificate checking while pinning
     the socket destination. Content-Encoding is refused so a compressed bomb cannot expand.
+    One deadline covers the whole call: name lookups, connections, TLS handshakes, response
+    heads, bodies and redirects. Socket timeouts bound one read only, so a watchdog also shuts
+    the open socket at the deadline; a source that sends a byte every few seconds cannot hold
+    the bridge, and a transfer cut there is a timeout, never a shorter body.
     """
     import hashlib
     import http.client
     import ssl
-    import time
     from urllib.parse import quote, urljoin
 
+    if not isinstance(url, str) or len(url) > 8192:
+        raise ValueError('Source URL is missing or too long.')
+    deadline = time.monotonic() + _AGENT_FETCH_SECONDS
+    watch, watch_lock = {'expired': False, 'channel': None}, threading.Lock()
+
+    def timeout():
+        return TimeoutError('Public source transfer exceeded ten seconds.')
+
+    def left():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or watch['expired']:
+            raise timeout()
+        return remaining
+
+    def watched(channel):
+        with watch_lock:
+            expired = watch['expired']
+            if not expired:
+                watch['channel'] = channel
+        if expired:
+            raise timeout()
+
+    def expire():
+        with watch_lock:
+            watch['expired'] = True
+            channel = watch['channel']
+        if channel is not None:
+            try:
+                channel.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     class Pinned(http.client.HTTPConnection):
-        def __init__(self, parsed, address, timeout):
-            super().__init__(parsed.hostname, address[2], timeout=timeout)
+        def __init__(self, parsed, address):
+            super().__init__(parsed.hostname, address[2], timeout=left())
             self.address, self.tls = address, parsed.scheme.lower() == 'https'
 
         def connect(self):
             family, address, port = self.address
             channel = socket.socket(family, socket.SOCK_STREAM)
             try:
-                channel.settimeout(self.timeout)
+                watched(channel)
+                channel.settimeout(left())
                 channel.connect((address, port, 0, 0) if family == socket.AF_INET6 else (address, port))
-                self.sock = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host) if self.tls else channel
-                self.transport = self.sock
+                if self.tls:
+                    # The handshake runs after the watchdog knows the TLS socket: wrap_socket detaches
+                    # the plain one, and shutting that down would no longer reach the connection.
+                    channel = ssl.create_default_context().wrap_socket(channel, server_hostname=self.host,
+                                                                        do_handshake_on_connect=False)
+                    watched(channel)
+                    channel.settimeout(left())
+                    channel.do_handshake()
+                channel.settimeout(left())
+                self.sock = channel
             except BaseException:
                 channel.close()
                 raise
 
-    if not isinstance(url, str) or len(url) > 8192:
-        raise ValueError('Source URL is missing or too long.')
-    for redirect in range(6):
-        parsed, addresses = _agent_public_addresses(url)
-        target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
-        if parsed.query:
-            target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
-        connection, response, failure = None, None, None
-        deadline = time.monotonic() + 10
-        for address in addresses:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            connection = Pinned(parsed, address, remaining)
-            try:
-                # HTTPConnection chooses the correct IPv6 Host brackets. No ambient headers are copied.
-                connection.request('GET', target, headers={'User-Agent': 'avenoxbeyin-yakala/1',
-                                   'Accept': '*/*', 'Accept-Encoding': 'identity', 'Connection': 'close'})
-                response = connection.getresponse()
-                break
-            except (OSError, http.client.HTTPException) as exc:
-                failure = exc
-                connection.close()
-                connection = None
-        if response is None:
-            raise OSError('Public source connection failed: ' + type(failure).__name__)
-        try:
-            if response.status in (301, 302, 303, 307, 308):
-                destination = response.getheader('Location')
-                if not destination or redirect == 5:
-                    raise ValueError('Source has a missing or excessive redirect.')
-                following = urljoin(url, destination)
-                if parsed.scheme.lower() == 'https' and urlparse(following).scheme.lower() != 'https':
-                    raise ValueError('HTTPS-to-HTTP redirects are not allowed.')
-                _safe_source_url(following)
-                url = following
-                continue
-            if not 200 <= response.status < 300:
-                raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
-            if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
-                raise ValueError('Compressed source bodies are not accepted by the background downloader.')
-            size = response.getheader('Content-Length')
-            if size and (not size.isdecimal() or int(size) > byte_limit):
-                raise ValueError('Source exceeds the background transfer limit.')
-            pieces, total, digest = [], 0, hashlib.sha256()
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError('Public source transfer exceeded ten seconds.')
-                # HTTPConnection may relinquish self.sock when response.will_close is true;
-                # HTTPResponse's file object still holds this transport open until response.close().
-                connection.transport.settimeout(remaining)
-                chunk = response.read1(min(65536, byte_limit + 1 - total))
-                if not chunk:
+    guard = threading.Timer(_AGENT_FETCH_SECONDS, expire)
+    guard.daemon = True
+    guard.start()
+    try:
+        for redirect in range(6):
+            parsed, addresses = _agent_public_addresses_until(url, deadline)
+            target = quote(parsed.path or '/', safe="/%:@!$&'()*+,;=-._~")
+            if parsed.query:
+                target += '?' + quote(parsed.query, safe="/%?:@!$&'()*+,;=-._~[]")
+            connection, response, failure = None, None, None
+            for address in addresses:
+                connection = Pinned(parsed, address)
+                try:
+                    # HTTPConnection chooses the correct IPv6 Host brackets. No ambient headers are copied.
+                    connection.request('GET', target, headers={'User-Agent': 'avenoxbeyin-yakala/1',
+                                       'Accept': '*/*', 'Accept-Encoding': 'identity', 'Connection': 'close'})
+                    response = connection.getresponse()
                     break
-                total += len(chunk)
-                if total > byte_limit:
+                except (OSError, http.client.HTTPException) as exc:
+                    failure = exc
+                    connection.close()
+                    connection = None
+                    left()
+            if response is None:
+                raise OSError('Public source connection failed: ' + type(failure).__name__)
+            try:
+                if response.status in (301, 302, 303, 307, 308):
+                    destination = response.getheader('Location')
+                    if not destination or redirect == 5:
+                        raise ValueError('Source has a missing or excessive redirect.')
+                    following = urljoin(url, destination)
+                    if parsed.scheme.lower() == 'https' and urlparse(following).scheme.lower() != 'https':
+                        raise ValueError('HTTPS-to-HTTP redirects are not allowed.')
+                    _safe_source_url(following)
+                    url = following
+                    continue
+                if not 200 <= response.status < 300:
+                    raise ValueError('Source returned HTTP ' + str(response.status) + '; no login/cookies are used.')
+                if response.getheader('Content-Encoding', 'identity').strip().lower() not in ('', 'identity'):
+                    raise ValueError('Compressed source bodies are not accepted by the background downloader.')
+                size = response.getheader('Content-Length')
+                if size and (not size.isdecimal() or int(size) > byte_limit):
                     raise ValueError('Source exceeds the background transfer limit.')
-                digest.update(chunk)
-                if output is None:
-                    pieces.append(chunk)
-                else:
-                    output.write(chunk)
-            return {'url': url, 'content_type': response.getheader('Content-Type', '')[:512],
-                    'body': b''.join(pieces) if output is None else None,
-                    'bytes': total, 'sha256': digest.hexdigest()}
-        finally:
-            response.close()
-            connection.close()
-    raise ValueError('Source exceeded the redirect limit.')
+                pieces, total, digest = [], 0, hashlib.sha256()
+                while True:
+                    left()
+                    # Each read keeps the socket timeout set at connect, never more than the time left
+                    # then; the watchdog ends a read still waiting at the deadline. The socket is not
+                    # touched here: http.client closes it once a Content-Length body is complete.
+                    try:
+                        chunk = response.read1(min(65536, byte_limit + 1 - total))
+                    except (OSError, http.client.HTTPException) as exc:
+                        if watch['expired']:
+                            raise timeout() from exc
+                        raise
+                    if not chunk:
+                        if watch['expired']:
+                            raise timeout()
+                        break
+                    total += len(chunk)
+                    if total > byte_limit:
+                        raise ValueError('Source exceeds the background transfer limit.')
+                    digest.update(chunk)
+                    if output is None:
+                        pieces.append(chunk)
+                    else:
+                        output.write(chunk)
+                return {'url': url, 'content_type': response.getheader('Content-Type', '')[:512],
+                        'body': b''.join(pieces) if output is None else None,
+                        'bytes': total, 'sha256': digest.hexdigest()}
+            finally:
+                response.close()
+                connection.close()
+        raise ValueError('Source exceeded the redirect limit.')
+    finally:
+        guard.cancel()
+
+
+# Python codec names of the web's text encodings (the WHATWG Encoding Standard, plus UTF-32 and
+# ASCII). All of them decode in linear time; iso8859-1..16 and cp1250..1258 are matched below.
+_WEB_CHARSETS = frozenset((
+    'utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'ascii', 'cp866',
+    'cp874', 'koi8-r', 'koi8-u', 'mac-roman', 'mac-cyrillic', 'tis-620', 'gbk', 'gb2312', 'gb18030',
+    'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp'))
+
+
+def _web_charset(name):
+    """The codec for a charset a source names, or utf-8 when it is not a web text encoding.
+
+    The name comes from the source, and Python resolves it to any codec: punycode decodes in
+    quadratic time, while utf-7, idna and unicode_escape rewrite or reject the text.
+    """
+    import codecs
+    try:
+        codec = codecs.lookup(name).name
+    except (LookupError, TypeError, ValueError):
+        return 'utf-8'
+    if codec in _WEB_CHARSETS or re.fullmatch(r'iso8859-(?:[1-9]|1[0-6])|cp125[0-8]', codec):
+        return codec
+    return 'utf-8'
 
 
 def _agent_fetch_source(url):
@@ -12378,10 +13119,7 @@ def _agent_fetch_source(url):
     if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
         raise ValueError('This source is not text; use download for a media file.')
     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
-    try:
-        text = fetched['body'].decode(charset.group(1) if charset else 'utf-8', 'replace')
-    except LookupError:
-        text = fetched['body'].decode('utf-8', 'replace')
+    text = fetched['body'].decode(_web_charset(charset.group(1) if charset else 'utf-8'), 'replace')
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
 
@@ -13043,7 +13781,8 @@ class _AgentMusicProxy:
                         if not separator or key in headers:
                             return
                         headers[key] = value.strip()
-                    if not match or headers.get('proxy-authorization') != owner.auth:
+                    if not match or not secrets.compare_digest(
+                            headers.get('proxy-authorization', '').encode('ascii'), owner.auth.encode('ascii')):
                         self.request.sendall(b'HTTP/1.1 407 Proxy Authentication Required\r\nConnection: close\r\n\r\n')
                         return
                     if 'content-length' in headers or 'transfer-encoding' in headers:
@@ -13193,14 +13932,16 @@ def _agent_music_ytdlp(vault, state, job, platform, canonical, deadline):
     executable = _agent_music_executable('yt-dlp', vault, state)
     folder = _agent_job_folder(vault, state, job['id'])
     cutoff = min(deadline, time.monotonic() + 18)
-    with _AgentMusicProxy(platform, cutoff) as proxy:
-        command = [executable, '--ignore-config', '--no-plugin-dirs', '--no-js-runtimes',
+    # The gateway's URL carries its login: yt-dlp reads it from a private 0600 file, not from argv.
+    with _AgentMusicProxy(platform, cutoff) as proxy, \
+            tempfile.TemporaryDirectory(prefix='beyin-muzik-vekil-', ignore_cleanup_errors=True) as private:
+        config = _ytdlp_proxy_file(private, proxy.url, '--proxy', '--geo-verification-proxy')
+        command = [executable, '--ignore-config', '--config-locations', config, '--no-plugin-dirs', '--no-js-runtimes',
                    '--no-remote-components', '--no-exec', '--no-playlist', '--simulate',
                    '--dump-single-json', '--no-warnings', '--no-progress', '--no-cache-dir',
                    '--no-cookies', '--no-cookies-from-browser', '--no-write-comments',
                    '--socket-timeout', '4', '--retries', '0', '--extractor-retries', '0',
                    '--fragment-retries', '0', '--no-check-formats', '--xff', 'never',
-                   '--proxy', proxy.url, '--geo-verification-proxy', proxy.url,
                    '--use-extractors', {'youtube': 'Youtube', 'instagram': 'Instagram',
                                          'tiktok': 'TikTok,TikTokVM'}[platform], '--', canonical]
         data = _agent_music_run(command, folder, max(0.01, cutoff - time.monotonic()), 4 * 1024 * 1024)
@@ -14058,8 +14799,9 @@ def _agent_batch_jobs(vault, state):
 def _agent_batch_cards(vault, state):
     """Read bounded local card snapshots without following a captured/synced link.
 
-    An oversized or non-UTF-8 note is never selected, but it is reported instead of
-    blocking every other card in the inbox. A link is still refused outright.
+    An oversized or non-UTF-8 note, or a card whose file name an agent job cannot use, is
+    never selected, but it is reported instead of blocking every other card in the inbox.
+    A link is still refused outright.
     """
     import hashlib
     folder = _agent_no_links(inbox(vault, state))
@@ -14083,7 +14825,18 @@ def _agent_batch_cards(vault, state):
         meta, body = _parse_card_text(text.replace('\r\n', '\n').replace('\r', '\n'))
         if meta.get('tur') == 'yakala':
             relative = path.relative_to(vault).as_posix()
-            _agent_parts(relative)
+            try:
+                _agent_parts(relative)
+            except ValueError:
+                try:
+                    _agent_parts(path.name)
+                except ValueError:
+                    # A synced or tool-made name (':' or a device name) is this card's own
+                    # problem; it must not make every other card unpreviewable.
+                    unreadable.append({'id': path.stem, 'neden': 'Kart dosya adi ajan icin desteklenmiyor; '
+                                       'yeniden adlandir. Toplu ise alinmadi.'})
+                    continue
+                raise  # the inbox folder itself is unusable: refuse as before
             found.append({'id': path.stem, 'path': path, 'meta': meta, 'body': body,
                           'snapshot': hashlib.sha256(raw).hexdigest()})
     return found, unreadable
@@ -14470,18 +15223,59 @@ def default_state(vault):
     return base / 'beyin-v3' / hashlib.sha256(str(vault).encode()).hexdigest()[:16]
 
 
-def resolve_state(vault):
-    config = Path(vault) / '.beyin-runtime.json'
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
+    """
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
     try:
-        raw_state = json.loads(config.read_text(encoding='utf-8'))['state']
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+
+
+def resolve_state(vault):
+    try:
+        raw_state = _runtime_pin(vault)['state']
         if not isinstance(raw_state, str) or '\0' in raw_state:
             pinned = None
         else:
             pinned = Path(raw_state).expanduser()
     except (OSError, ValueError, KeyError, TypeError):
         pinned = None
+    local = default_state(Path(vault).resolve())
     # A pin from another OS through a synced vault is not absolute here (#249).
-    return pinned if pinned and pinned.is_absolute() else default_state(Path(vault).resolve())
+    if not pinned or not pinned.is_absolute():
+        return local
+    # Another account's or OS's conventional default state, synced with the vault, is resolved to
+    # this machine's default, the rule beyin_v3.resolve_state applies for `beyin.py` (#318): the
+    # popup, the listener and the notice must use the state `beyin.py yakala` writes. An MSIX
+    # package container pin never has this layout and is kept, as there.
+    portable = str(Path(raw_state)).replace('\\', '/')
+    conventional = re.fullmatch(
+        r'(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|'
+        r'/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}',
+        portable, re.IGNORECASE)
+    if conventional and portable.rsplit('/', 1)[0].casefold() != \
+            str(local.resolve().parent).replace('\\', '/').casefold():
+        return local
+    return pinned
 
 
 def human(result, command):
@@ -14762,7 +15556,9 @@ def main(argv=None, vault=None, state=None):
         if args.ajan:
             client, selection = _agent_select_client(args.ajan, as_json)
             _agent_validate_settings(dict(agent_settings(vault, state), client=client), vault)
-        result = install(vault, state, hotkey=not args.kisayol_yok, spec=args.tus, folder_spec=args.klasor)
+        # No flag keeps the saved choice: the after-update refresh must not undo --kisayol-yok.
+        hotkey = False if args.kisayol_yok else True if args.tus else None
+        result = install(vault, state, hotkey=hotkey, spec=args.tus, folder_spec=args.klasor)
         if args.ajan:
             view = args.ajan_gorunum or _agent_ask_view(client, as_json)
             result['ajan'] = configure_agent(vault, state, client, view=view)

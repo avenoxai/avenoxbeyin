@@ -68,6 +68,27 @@ class SettingsTest(Base):
         self.assertEqual(devices.doctor(state), {"enabled": False})
         self.assertEqual(list(state.iterdir()), [])
 
+    def test_attributes_summary_declines_oversize_and_special_files(self):
+        vault, state = self.machine()
+        (state / devices.SETTINGS_FILE).write_text(
+            json.dumps({"schema": 1, "level": "computers", "phone_sync": None}), encoding="utf-8")
+        path = vault / ".gitattributes"
+        path.write_bytes(b"receipts/** -text\n" + b" " * 1048576)
+        summary = devices.doctor(state, vault)["gitattributes"]
+        self.assertTrue(summary.get("unavailable"))
+        self.assertFalse(summary["receipts_no_text"])
+        path.unlink()
+        self.assertFalse(devices.doctor(state, vault)["gitattributes"]["exists"])
+        if os.name == "posix":
+            target = self.tmp / "outside"
+            target.write_text("receipts/** -text\n", encoding="utf-8")
+            path.symlink_to(target)
+            self.assertTrue(devices.doctor(state, vault)["gitattributes"]["unavailable"])
+            path.unlink()
+            os.mkfifo(path)
+            with mock.patch.object(devices.os, "open", side_effect=AssertionError("opened FIFO")):
+                self.assertTrue(devices._gitattributes_summary(vault)["unavailable"])
+
     def test_broken_settings_read_as_off_and_are_not_overwritten(self):
         vault, state = self.machine()
         (state / devices.SETTINGS_FILE).write_text("{not json", encoding="utf-8")
@@ -886,6 +907,129 @@ class ComputersSyncTest(Base):
 
         with mock.patch.object(devices.subprocess, "run", side_effect=check_stash_env):
             self.assertEqual(devices.status(vault, state).get("stash_count"), 1)
+
+    def test_doctor_reports_gitattributes_summary_and_human_warnings_readonly(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        # 1) Archive union conflict + missing Kararlar union rule
+        (vault / ".gitattributes").write_text(
+            "receipts/** -text\n**/Arşiv/*.md merge=union\n**/Last-Session.md merge=union\n**/Journal.md merge=union\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        before_tree = self.tree(vault)
+        before_state = self.tree(state)
+        doc_unit = devices.doctor(state, vault=vault)
+        self.assertTrue(doc_unit["gitattributes"]["archive_union_conflict"])
+        self.assertEqual(doc_unit["gitattributes"]["missing_union_rules"], ["**/Kararlar.md merge=union"])
+        self.assertTrue(any("**/Arşiv/*.md merge=union" in w for w in doc_unit.get("warnings", [])))
+        self.assertEqual(self.tree(vault), before_tree)
+        self.assertEqual(self.tree(state), before_state)
+
+        done_json = subprocess.run(
+            [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "doctor"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(done_json.returncode, 0, done_json.stderr)
+        doc_payload = json.loads(done_json.stdout)
+        doc_json = doc_payload["devices"]
+        self.assertTrue(doc_json["gitattributes"]["archive_union_conflict"])
+
+        spec = importlib.util.spec_from_file_location("devices_doctor_entry_test", ROOT / "scripts/beyin_entry.py")
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        human_out = entry.human_result(doc_payload, "doctor")
+        self.assertIn(".gitattributes", human_out)
+        self.assertIn("merge=union", human_out)
+
+        # 2) Clean multi-machine .gitattributes clears gitattributes warnings
+        (vault / ".gitattributes").write_text(
+            "receipts/** -text\n**/Arşiv/*.md -text\n"
+            "**/Last-Session.md merge=union\n**/Journal.md merge=union\n**/Kararlar.md merge=union\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        clean_unit = devices.doctor(state, vault=vault)
+        self.assertFalse(clean_unit["gitattributes"]["archive_union_conflict"])
+        self.assertEqual(clean_unit["gitattributes"]["missing_union_rules"], [])
+        self.assertNotIn("warnings", clean_unit)
+        clean_json = subprocess.run(
+            [sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), "doctor"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(clean_json.returncode, 0, clean_json.stderr)
+        clean_human = entry.human_result(json.loads(clean_json.stdout), "doctor")
+        self.assertNotIn(".gitattributes", clean_human)
+
+    def test_sync_once_records_degraded_state_and_nonzero_exit_when_callback_raises(self):
+        _, (vault_a, state_a), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_a, state_a, {"level": "computers"})
+        devices.apply(vault_b, state_b, {"level": "computers"})
+
+        # Machine B pushes a commit so Machine A will rebase during --sync-once
+        (vault_b / "from_b.md").write_text("# From B\n", encoding="utf-8")
+        git(vault_b, "add", "from_b.md")
+        git(vault_b, "commit", "-q", "-m", "commit from B")
+        git(vault_b, "push", "-q", "origin", "main")
+
+        # Machine A also has a local commit so push=True would push if callback didn't fail
+        (vault_a / "from_a.md").write_text("# From A\n", encoding="utf-8")
+        git(vault_a, "add", "from_a.md")
+        git(vault_a, "commit", "-q", "-m", "commit from A")
+
+        def failing_sync():
+            raise RuntimeError("index database locked")
+
+        result = devices.sync_once(vault_a, state_a, push=True, sync_callback=failing_sync)
+        self.assertEqual(result["status"], "sync_degraded")
+        self.assertEqual(result["phase"], "local_sync")
+        self.assertTrue(result["rebased"])
+        self.assertFalse(result["pushed"])
+        self.assertEqual(result["error_type"], "RuntimeError")
+        self.assertTrue(result.get("recovery_steps"))
+        self.assertNotIn("index database locked", json.dumps(result))
+
+        last_sync = json.loads((state_a / devices.LAST_SYNC_FILE).read_text(encoding="utf-8"))
+        self.assertNotIn("index database locked", json.dumps(last_sync))
+        self.assertEqual(last_sync["status"], "sync_degraded")
+        self.assertTrue(last_sync["rebased"])
+        self.assertFalse(last_sync["pushed"])
+        self.assertEqual(last_sync["error_type"], "RuntimeError")
+        self.assertEqual(last_sync["phase"], "local_sync")
+        self.assertEqual(last_sync["recovery_steps"], result["recovery_steps"])
+        self.assertEqual(devices.doctor(state_a, vault=vault_a)["last_sync"], last_sync)
+        self.assertEqual(devices.status(vault_a, state_a)["last_sync"], last_sync)
+
+        # A stored message must never become a recovery instruction.
+        damaged = {**last_sync, "recovery_steps": ["private path or untrusted command"]}
+        (state_a / devices.LAST_SYNC_FILE).write_text(json.dumps(damaged), encoding="utf-8")
+        self.assertEqual(devices.status(vault_a, state_a)["last_sync"], last_sync)
+        devices._write_last_sync(state_a, damaged)
+        stored = (state_a / devices.LAST_SYNC_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("private path or untrusted command", stored)
+        self.assertEqual(json.loads(stored)["recovery_steps"], result["recovery_steps"])
+
+        # CLI must not exit 0 when sync_callback raises
+        spec = importlib.util.spec_from_file_location("devices_cli_callback_err_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        engine.sync.side_effect = RuntimeError("cli index failure")
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+        ):
+            cli_result, exit_code = cli.main(
+                ["--vault", str(vault_a), "--state", str(state_a), "devices", "--sync-once"],
+                return_result=True,
+            )
+        self.assertEqual(exit_code, 2)
+        self.assertEqual(cli_result["status"], "sync_degraded")
+        self.assertEqual(cli_result["error_type"], "RuntimeError")
 
 
 if __name__ == "__main__":
