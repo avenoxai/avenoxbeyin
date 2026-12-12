@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -128,12 +129,16 @@ class MigrationTest(unittest.TestCase):
             shutil.copyfile(ROOT / 'template/.claude/scripts' / name, scripts / name)
         tools = Path(self.temp.name) / 'bin'
         tools.mkdir()
+        model_ready = Path(self.temp.name) / 'model-ready'
         model = tools / 'claude'
-        # The V2 writer records inflight *before* spawning the model. Killing the
-        # group while a fork is still starting can leave a transient copy of the
-        # lock descriptor. Synchronize after exec and stdin consumption instead.
-        ready = Path(self.temp.name) / 'model-ready'
-        model.write_bytes(b'#!/bin/sh\ncat >/dev/null\n: > "$HOME/model-ready"\nexec sleep 300\n')
+        model.write_bytes(
+            (
+                '#!/bin/sh\n'
+                'cat >/dev/null\n'
+                f': > {shlex.quote(str(model_ready))}\n'
+                'exec sleep 300\n'
+            ).encode('utf-8')
+        )
         model.chmod(0o755)
         transcript = Path(self.temp.name) / 'transcript.jsonl'
         transcript.write_bytes((json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'Synthetic question.'}}) + '\n' +
@@ -164,15 +169,17 @@ class MigrationTest(unittest.TestCase):
             writer.wait(timeout=60)
             stopped = True
         self.addCleanup(stop)
+        # Wait for the stub model to finish execve before stopping the group; until then a
+        # forked pre-exec child of flush.py still holds an inherited reference to the lock FD (#1474).
         sentinels = []
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline and writer.poll() is None:
             sentinels = [path for path in legacy.glob('flush-*.json') if b'"inflight"' in path.read_bytes()]
-            if sentinels and ready.is_file():
+            if sentinels and model_ready.is_file():
                 break
             time.sleep(0.05)
-        self.assertTrue(ready.is_file(), 'stock flush never reached its model call')
-        self.assertEqual(len(sentinels), 1)
+        self.assertEqual(len(sentinels), 1, 'stock flush never recorded an inflight sentinel')
+        self.assertTrue(model_ready.is_file(), 'stock flush never reached its model call')
         sentinel = sentinels[0]
         self.assertTrue(sentinel.with_suffix('.lock').is_file())
         with self.assertRaisesRegex(RuntimeError, 'legacy writer lock is active'):
