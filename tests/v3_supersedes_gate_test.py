@@ -43,6 +43,22 @@ class StatusGateTest(Vault):
 
 
 class SupersedesReportTest(Vault):
+    def test_composed_path_retires_decomposed_source_not_another_projects_note(self):
+        self.ingest('old', QUERY, 'north/O\u0308lçüm.md')
+        self.ingest('other', QUERY, 'south/Ölçüm.md')
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['[[north/Ölçüm.md#Plan]]'])
+        self.assertEqual([r['id'] for r in self.store.retrieve(QUERY)['records']], ['other'])
+        self.assertEqual(self.sources(QUERY), ['south/Ölçüm.md'])
+
+    def test_canonically_equivalent_basenames_are_ambiguous(self):
+        self.ingest('old', QUERY, 'north/Ölçüm.md')
+        self.ingest('other', QUERY, 'south/O\u0308lçüm.md')
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['O\u0308lçüm'])
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual(retired, set())
+        self.assertEqual([(item['value'], item['reason']) for item in dead],
+                         [('O\u0308lçüm', 'ambiguous supersedes reference')])
+
     def test_self_reference_and_unknown_link_are_reported_not_applied(self):
         self.ingest('md-self', 'Zirkon kovası tek karar.', 'knowledge/self.md', supersedes=['[[self#Karar]]'])
         self.ingest('md-dead', 'Zirkon kovası ikinci karar.', 'knowledge/dead.md', supersedes=['[[yok-boyle-not]]'])
