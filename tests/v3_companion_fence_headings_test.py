@@ -40,6 +40,32 @@ class FenceHeadingsTest(unittest.TestCase):
                 self.assertEqual(companion.handoff_card(text), current)
                 self.assertEqual(companion.latest_handoff(text), current)
 
+    def test_journal_examples_neither_win_the_date_nor_split_the_entry(self):
+        for opener, invalid_close, closer in self.CASES:
+            with self.subTest(opener=opener):
+                example = f'{opener}\n{invalid_close}\n## 2099-01-01\nExample.\n{closer}\n'
+                current = '## 2026-11-10\nCurrent.\n' + example + 'Still current.\n'
+                older = '## 2026-11-09\nOlder.\n' + example
+                for entries in (current + older, older + current):
+                    self.assertEqual(companion.excerpt('Journal.md', '\ufeff' + entries), current)
+
+    def test_handoff_keeps_tail_and_only_the_real_archive_pointer(self):
+        for title in ('## Previous sessions', '## Önceki oturumlar'):
+            with self.subTest(title=title):
+                example = f'```markdown\n{title}\nArchive: sample.md\n```\n'
+                current = '## 2026-11-10\nCurrent.\n' + example + 'Next: review.\n'
+                history = title + '\n' + example + 'Archive: real.md\n## 2026-11-09\nOlder.\n'
+                self.assertEqual(companion.excerpt('Last-Session.md', '\ufeff' + current + history),
+                                 current + title + '\nArchive: real.md\n')
+
+    def test_mid_line_headings_stay_in_the_body(self):
+        for separator in ('\u2028', '\x0c', '\r'):
+            with self.subTest(separator=separator):
+                current = f'## 2026-11-10\nNote{separator}## 2099-01-01\nCurrent.\n'
+                self.assertEqual(companion.excerpt('Journal.md', current), current)
+                card = f'## 2026-11-10\nNote{separator}## Previous\nNext: review.\n'
+                self.assertEqual(companion.excerpt('Last-Session.md', card), card)
+
     def test_leading_bom_does_not_hide_the_first_heading(self):
         # #1412: Windows editors save Threads.md with a BOM; the opening and checkpoint
         # must still see the heading on the first line.
