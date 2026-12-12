@@ -366,6 +366,12 @@ def _contained(root, path):
 def _destination(vault, state, operation):
     root = vault if operation['scope'] == 'vault' else state
     name = operation['name']
+    if name == '.beyin-version' and 'stamp_target' in operation:
+        # Keep the logical name for final verification and rollback ordering. Replace the
+        # planned file, never its symlink, and reject a redirected link on recovery too.
+        name = operation['stamp_target']
+        if (root / '.beyin-version').resolve() != root / name:
+            raise ValueError('update conflict: version stamp target changed')
     if Path(name).is_absolute() or '..' in Path(name).parts:
         raise ValueError('unsafe transaction path')
     path = root / name
@@ -783,6 +789,17 @@ def _installation_plan(stage, vault, state, manifest):
     return plan, trust_review
 
 
+def _planned_preimage(vault, name, preimage_hashes):
+    """Bind the journal preimage to the bytes accepted by the incoming installer."""
+    path = vault / name
+    previous = path.read_bytes() if path.exists() else None
+    if preimage_hashes is not None:  # Older release installers expose no checked hashes.
+        actual_hash = digest(previous) if previous is not None else None
+        if name not in preimage_hashes or actual_hash != preimage_hashes[name]:
+            raise ValueError('update conflict: managed target changed after planning ' + name)
+    return previous
+
+
 def update(vault, state, package=None, check=False, *, preview=False):
     vault, state = roots(vault, state)
     if check and preview:
@@ -837,17 +854,31 @@ def update(vault, state, package=None, check=False, *, preview=False):
                 if new == old: return {'status': 'noop', 'version': old}
                 raise ValueError('downgrade requires rollback')
             with _migration_guard(vault, state, stage / 'template/.claude/scripts') as migration:
+                # The installer keys in-vault links by the target it actually plans.
+                stamp = vault / '.beyin-version'
+                stamp_name = stamp.resolve().relative_to(vault).as_posix()
                 plan, trust_review = _installation_plan(stage, vault, state, manifest)
+                preimage_hashes = plan.get('preimage_hashes')
                 operations = []
                 for name, data in plan['planned'].items():
-                    if name == '.beyin-version': continue
+                    if name == stamp_name: continue
                     path = vault / name
-                    previous = path.read_bytes() if path.exists() else None
+                    previous = _planned_preimage(vault, name, preimage_hashes)
                     operations.append({'scope': 'vault', 'name': name, 'old': encode(previous), 'new': encode(data), 'old_mode': stat.S_IMODE(path.stat().st_mode) if path.exists() else None, 'old_mtime': path.stat().st_mtime if path.exists() else None, 'new_mode': plan.get('modes', {}).get(name, 0o644)})
                 path = state / 'v3-install.json'
                 operations.append({'scope': 'state', 'name': 'v3-install.json', 'old': encode(path.read_bytes() if path.exists() else None), 'new': encode(jbytes(plan['manifest']))})
-                path = vault / '.beyin-version'
-                operations.append({'scope': 'vault', 'name': '.beyin-version', 'old': encode(path.read_bytes() if path.exists() else None), 'new': encode((new + '\n').encode())})
+                if stamp.resolve() != vault / stamp_name:
+                    raise ValueError('update conflict: managed target changed after planning .beyin-version')
+                previous_stamp = _planned_preimage(vault, stamp_name, preimage_hashes)
+                stamp_op = {'scope': 'vault', 'name': '.beyin-version', 'old': encode(previous_stamp),
+                            'new': encode((new + '\n').encode())}
+                if stamp_name != '.beyin-version':
+                    stamp_op['stamp_target'] = stamp_name
+                    if previous_stamp is not None:
+                        info = stamp.stat()
+                        stamp_op.update(old_mode=stat.S_IMODE(info.st_mode), old_mtime=info.st_mtime,
+                                        new_mode=plan.get('modes', {}).get(stamp_name, 0o644))
+                operations.append(stamp_op)
                 journal = {'schema': 1, 'vault': str(vault), 'direction': 'update', 'from_version': old, 'to_version': new, 'operations': operations, 'migration_plan': migration[1] if migration else None, 'migration_backup': encode((state/'v2-migration.json').read_bytes() if (state/'v2-migration.json').exists() else None)}
                 atomic(state / 'update-journal.json', jbytes(journal))
                 _apply(vault, state, journal, migration)
