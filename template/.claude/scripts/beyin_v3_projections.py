@@ -652,7 +652,35 @@ def current_receipt(db, vault, state, sessions=None):
         except (OSError, ValueError):
             return False
 
-    return next(latest_receipts(db, root, sessions, current=current), None)
+    # Only after the index, exclusions, markers and live references agree may
+    # we read the receipt itself. Its edited header can further restrict the
+    # original claim. A changed body never replaces the indexed summary.
+    header_bytes = 64 * 1024
+    for source, event in latest_receipts(db, root, sessions, current=current):
+        if not header_bytes:
+            break
+        if not _plain_vault_file(root, source):
+            continue
+        path = root / source
+        try:
+            if path.stat().st_nlink != 1:
+                continue
+            with open(path, 'rb') as handle:
+                raw = handle.read(min(header_bytes, 16 * 1024))
+            header_bytes -= len(raw)
+            text = raw.decode('utf-8-sig', errors='replace').replace('\r\n', '\n')
+            # Normal receipts need no import of the Markdown parser. An incomplete
+            # or malformed header cannot authorize the claim.
+            if (not event.get('harness') or 'refs' not in event or
+                    not text.startswith(render_receipt(dict(event, summary=''))[:-1])):
+                from beyin_v3_sync import parse
+                meta, _ = parse(text)
+                if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
+                    continue
+            return source, event
+        except (OSError, ValueError, TypeError, RecursionError, KeyError):
+            continue
+    return None
 
 
 def latest_receipts(db, vault, sessions=None, *, current=None):
