@@ -310,6 +310,38 @@ geçerlidir.
 - **Gizli alanlar.** Parça kapatmak gizlilik kapsamını değiştirmez; indeks dışı klasörler
   ayrı ayardır ([PREFERENCES.md](PREFERENCES.md), `index.json`).
 
+## Dağıtıcıdan istem bağlamı alma
+
+Kendi dağıtıcınızdan kurulu kasanın kökünde şu komutu çağırın.
+
+```sh
+printf '%s\n' '{"hook_event_name":"UserPromptSubmit","prompt":"Turnusol feneri","session_id":"abc"}' |
+  python3 beyin.py hook run prompt-context --harness claude --budget-ms 800
+```
+
+Standart girdiye tek bir UTF-8 JSON nesnesi yazıp akışı kapatın (en çok 1 MiB).
+`prompt` metin veya metin bloklarıdır. Olay adı verilirse `UserPromptSubmit` olmalıdır.
+`session_id`, `project` ve `cwd` isteğe bağlıdır. Standart çıktı her zaman JSON'dur.
+Örneğin süre bitmişse şu biçimde döner.
+
+```json
+{"contract_version":1,"elapsed_ms":18.2,"timed_out":true,"context":"","truncated":false}
+```
+
+- **0** ile dönen sürüm 1 yanıtında yalnızca dolu `context` alanını kaynak verisi olarak
+  iletin. `truncated` metin sınırı nedeniyle kısaltmayı veya kaynak atlandığını bildirir.
+  Bozuk olay, kapalı istem bağlamı, `no_memory: true`, okunamayan indeks veya sonuç
+  bulunmaması normalde boş metin verir. **2** komut kullanımı, **1** kurulum veya
+  çalıştırma hatasıdır. Hata, bilinmeyen sürüm veya okunamayan yanıtta oturumu sürdürün.
+- `elapsed_ms` CLI işinin süresidir. İsteğe bağlı tam sayı `--budget-ms` ile 3800 ms
+  sınırının küçüğü uygulanır. Süre dolarsa `timed_out` doğru olur ve metin boş döner.
+  Python açılışı, kurulum ayarını okuma ve süreç kapanışı bu ölçümün dışındadır.
+  Kesin duvar saati sınırı için dağıtıcı da süreci zaman aşımıyla çağırmalıdır.
+- İş mevcut yerel indeksi okur. Kasaya veya durum klasörüne yazmaz, eşitleme yapmaz,
+  kuyruk işlemez, işçi başlatmaz, Jev çağırmaz, receipt hatırlatmaz. İndeksin güncelliğini
+  dağıtıcı yönetir. Tam kancanın oturum özeti, teslim kaydı ve istemciye özel yanıt zarfı
+  bu işin kapsamı dışındadır. Komut kanca kaydını değiştirmez.
+
 ## Yalnız bağlan
 
 Hedef tanım: kasaya hiçbir dosya yazmadan, kural dosyalarına ve kancalara dokunmadan indeks,

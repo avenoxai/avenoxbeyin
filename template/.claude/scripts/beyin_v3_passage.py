@@ -946,7 +946,7 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
 
 
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
-                budget_chars=8000, strict=True, today=None):
+                budget_chars=8000, strict=True, today=None, *, write=True):
     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
     if harness not in HARNESSES:
         raise ValueError("unsupported harness")
@@ -966,7 +966,7 @@ def context_for(store, harness, query, project=None, audience="internal", status
     # passages.json is derived data, written atomically and ignored when stale or unwritable. A read-only
     # store (the hook while a sync is pending or deferred) protects the database, not this cache: without
     # its progress every such turn would rebuild the index from nothing and fall back to whole notes.
-    index = build(store.state_dir, candidates, write=True,
+    index = build(store.state_dir, candidates, write=write,
                   deadline=time.monotonic() + BUILD_SECONDS)
     if candidates and not index.passages:
         raise RuntimeError("passage index is empty")  # a failure, not an answer: caller falls back
