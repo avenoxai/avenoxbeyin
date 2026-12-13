@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unicodedata
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -60,6 +61,127 @@ class ContinuityTopicTest(unittest.TestCase):
                 text, _ = runtime.render_context(result, 5000)
                 self.assertIn(self.rollback, text)
                 self.assertNotIn(self.deployment, text)
+
+    def test_pronoun_commands_need_no_word_from_the_old_excerpt(self):
+        for query in (unicodedata.normalize('NFD', 'Şuna da bak.'), 'Şuna da bak.', 'Onu da yapar mısın?', 'Bunu biraz daha açar mısın?',
+                      'Şimdi bunu tekrar dene', 'bunları da uygula', 'lütfen, onu bir daha anlat',
+                      'Onu da kontrol eder misin?', 'Şuna da bir bakabilir misin?'):
+            with self.subTest(query=query):
+                context, inherited = self.resolve(query, runtime.pack_context([]))
+                self.assertTrue(inherited)
+                text, _ = runtime.render_context(context, 5000)
+                self.assertIn(self.rollback, text)
+                self.assertNotIn(self.deployment, text)
+
+    def test_reference_missing_saved_project_is_not_an_unscoped_anchor(self):
+        path = continuity._path(self.store, 'claude', 'session')
+        marker = json.loads(path.read_text(encoding='utf-8'))
+        self.assertIsNone(marker.pop('project'))
+        path.write_text(json.dumps(marker), encoding='utf-8')
+        local = runtime.pack_context([])
+        context, inherited = self.resolve('onu da yap', local)
+        self.assertFalse(inherited)
+        self.assertIs(context, local)
+
+    def test_plain_commands_do_not_swallow_names_or_other_tasks(self):
+        for query in (unicodedata.normalize('NFD', 'Bunu da açar mısın?'), 'bunu aç', 'bunu da', 'onu da kontrol et', 'buna bir bak', 'Şunu detaylandır!'):
+            self.assertTrue(continuity.reference_only(query), query)
+        for query in ('Bunu.md aç', 'bunu-yap', 'Bunu da yap ADR-0007', 'ONU da yap',
+                      'Sunu aç', 'bunu aç 2', 'onu da kur', 'onu', 'test et', 'buna test yap',
+                      'bu arada başka konu', 'bunu da yap https://example.org', 'bunu /yap',
+                      'bu konuyu açıkla', 'bunu da yap!\nyeni konu', 'bunu “aç”', 'onu da sil',
+                      'önce bunu yap, sonra teyit formunu doldur', 'bunu' + ' da' * 100 + ' yap'):
+            self.assertFalse(continuity.reference_only(query), query)
+
+    def test_identifiers_and_quoted_words_do_not_inherit_after_token_folding(self):
+        for query in ('Sunu aç', 'sunu göster', 'ONU kontrol et', 'ONU da yap', 'bunu “aç”',
+                      'Bunu /yap', 'bunu + yap', 'Bunu.md aç', 'bunu-yap', 'bunu.aç', 'bunu aç 2',
+                      'Bunu 東京 aç', 'Bunu Δ aç', 'Bunu WHO aç', 'bunu da yap AC', 'teşekkür ederim'):
+            with self.subTest(query=query):
+                fresh = runtime.pack_context([])
+                result, inherited = self.resolve(query, fresh)
+                self.assertFalse(inherited)
+                self.assertIs(result, fresh)
+
+    def test_unanchored_or_changed_source_never_turns_a_pronoun_into_a_search_topic(self):
+        from v3_package_helpers import isolated_env, run_python
+        with tempfile.TemporaryDirectory(prefix='v3-cont-pronoun-') as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            vault.mkdir()
+            env = isolated_env(root / 'home')
+            env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
+            target = vault / 'guide.md'
+            target.write_text(self.rollback, encoding='utf-8')
+            (vault / 'fiber.md').write_text('ONU fiber cihaz ayarı. Onu da yap, bunu aç ve onu kontrol et. FIBERPROOF', encoding='utf-8')
+            (vault / 'slides.md').write_text('Sunu aç ve sunu göster komutları. SLIDEPROOF', encoding='utf-8')
+            (vault / 'other.md').write_text('Bunu biraz daha açar mısın? Onu da yap. OTHERPROOF', encoding='utf-8')
+            for n in range(12):
+                (vault / f'other{n}.md').write_text(f'Yeşil bahçe serası ve kargo teslimi {n}.', encoding='utf-8')
+            self.assertEqual(sync_mod.SyncEngine(vault, state).sync()['status'], 'succeeded')
+            hook = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
+
+            def send(query, turn, session='main'):
+                event = dict(hook_event_name='UserPromptSubmit', session_id=session, event_id=turn,
+                             cwd=str(vault), prompt=query)
+                result = run_python(hook, ['--vault', vault, '--state', state, '--harness', 'claude'],
+                                    vault, env, payload=event)
+                self.assertEqual(result.returncode, 0)
+                self.assertFalse((state / 'hook-error.json').exists())
+                return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+            self.assertIn(self.rollback, send('quartz rollback switch', 'first'))
+            self.assertNotIn('PROOF', send('onu da yap', 'outside', 'other'))
+            self.assertIn(self.rollback, send('Bunu biraz daha açar mısın?', 'second'))
+            for turn, prompt, marker in (('fiber', 'ONU kontrol et', 'FIBERPROOF'),
+                                         ('slides', 'Sunu aç', 'SLIDEPROOF')):
+                self.assertIn(self.rollback, send('quartz rollback switch', 'anchor-' + turn, turn))
+                actual = send(prompt, 'change-' + turn, turn)
+                self.assertNotIn(self.rollback, actual)
+                self.assertIn(marker, actual)
+            target.write_text('Replaced before sync.', encoding='utf-8')
+            answer = send('Onu da yap.', 'changed')
+            self.assertNotIn(self.rollback, answer)
+            self.assertNotIn('PROOF', answer)
+            self.assertIn('FIBERPROOF', send('ONU fiber cihaz ayarı', 'topic'))
+
+    def test_folder_change_blocks_scoped_inheritance_but_not_shared_notes(self):
+        from v3_package_helpers import isolated_env, run_python
+        with tempfile.TemporaryDirectory(prefix='v3-cont-cwd-') as tmp:
+            root = Path(tmp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            env = isolated_env(root / 'home')
+            env.update(BEYIN_UPDATES_OFF='1', BEYIN_JEV_DISABLE='1')
+            for name in ('garden', 'harbor'):
+                (vault / 'Projects' / name).mkdir(parents=True)
+            mapping = {'folders': {'Projects/garden': 'garden', 'Projects/harbor': 'harbor'}}
+            (vault / '.beyin-projects.json').write_text(json.dumps(mapping), encoding='utf-8')
+            (vault / 'Projects/garden/design.md').write_text(
+                '---\nid: sector\nproject: garden\n---\nOrchid terrace design. GARDENPROOF', encoding='utf-8')
+            (vault / 'Projects/garden/mapped.md').write_text('Ginkgo bronze butterfly. MAPPEDPROOF', encoding='utf-8')
+            (vault / 'guide.md').write_text('Winter plum calendar. GLOBALPROOF', encoding='utf-8')
+            self.assertEqual(sync_mod.SyncEngine(vault, state).sync()['status'], 'succeeded')
+
+            def ask(session, folder, prompt, project=None):
+                event = dict(hook_event_name='UserPromptSubmit', session_id=session,
+                             event_id=session + prompt, prompt=prompt, project=project,
+                             cwd=str(vault / 'Projects' / folder))
+                script = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
+                result = run_python(script, ['--vault', vault, '--state', state, '--harness', 'codex'],
+                                    vault, env, payload=event)
+                self.assertEqual(result.returncode, 0)
+                self.assertFalse((state / 'hook-error.json').exists())
+                return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+            for session, folder, explicit, keep in (('same', 'garden', None, True), ('new', 'harbor', None, False),
+                                                     ('override', 'harbor', 'garden', True)):
+                self.assertIn('GARDENPROOF', ask(session, 'garden', 'Orchid terrace design'))
+                self.assertEqual('GARDENPROOF' in ask(session, folder, 'Şuna da bak.', explicit), keep)
+            for session, folder, keep in (('mapped', 'garden', True), ('switch', 'harbor', False)):
+                self.assertIn('MAPPEDPROOF', ask(session, 'garden', 'Ginkgo bronze butterfly'))
+                self.assertEqual('MAPPEDPROOF' in ask(session, folder, 'Şuna da bak.'), keep)
+            self.assertIn('GLOBALPROOF', ask('common', 'garden', 'Winter plum calendar'))
+            self.assertIn('GLOBALPROOF', ask('common', 'harbor', 'Bunu da yap.'))
 
     def test_concrete_words_in_delivered_passage_still_allow_followup(self):
         result, inherited = self.resolve('amber switch anlat', runtime.pack_context([]))

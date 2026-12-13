@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -288,6 +289,26 @@ class PerfBudgetTest(unittest.TestCase):
                 self.invoke(fixture, modules[2], 'UserPromptSubmit', 'advisor', 'tamam')
             self.assertEqual(stats['passage'].call_count, 1)
 
+    def test_unresolved_pronoun_skips_search_and_advisor_even_with_config(self):
+        fixture = self.fixtures[0]
+        _, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            config = state / 'jev.json'
+            self.assertFalse(config.exists())
+            self.addCleanup(config.unlink, missing_ok=True)
+            advisor = importlib.import_module('beyin_v3_jev')
+            for i, data in enumerate(('{}', 'invalid', '{"mode":"off"}', '{"mode":"on"}')):
+                config.write_text(data, encoding='utf-8')
+                session = f'no-object-{i}'
+                with patch.object(advisor, 'auto_context', return_value={'records': []}) as suggest, \
+                        patch.object(modules[0].MemoryStore, 'context_for', return_value={'records': []}) as search:
+                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session,
+                                       'Bunu biraz daha açar mısın?')
+                suggest.assert_not_called()
+                search.assert_not_called()
+                self.assertNotIn('notes/note-', text)
+                self.assertFalse(modules[3]._path(SimpleNamespace(state_dir=state), 'claude', session).exists())
+
     def test_failed_anchor_and_new_topic_fall_back_to_strict_search(self):
         fixture = self.fixtures[0]
         count, vault, _, env = fixture
@@ -297,12 +318,21 @@ class PerfBudgetTest(unittest.TestCase):
                                'tamam filler1 experiment anlat')
             self.assert_delivery('different', count, text, 'notes/note-0001.md')
             self.anchor(fixture, modules, 'changed')
+            self.anchor(fixture, modules, 'changed-topic')
             path = vault / 'notes/note-0000.md'
             original = path.read_bytes()
             try:
                 path.write_bytes(original + b'\nEdited outside the index.\n')
                 with operations(vault, modules[0], modules[3], modules[4]) as stats:
                     text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'changed', CONTINUATION)
+                self.assertNotIn('notes/note-0000.md', text)
+                self.assertEqual(stats['current'].call_count, 1)
+                self.assertEqual(stats['passage'].call_count, 0)
+                self.assertEqual(stats['reads']['strict'], 0)
+                # An actual topic still requires a full search when its anchor no longer validates.
+                with operations(vault, modules[0], modules[3], modules[4]) as stats:
+                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'changed-topic',
+                                       'quartzanchor rollbackanchor anlat')
                 self.assertNotIn('notes/note-0000.md', text)
                 self.assertEqual(stats['current'].call_count, 1)
                 self.assertEqual(stats['passage'].call_count, 1)
