@@ -1599,6 +1599,65 @@ def _link_topic(query, terms=frozenset()):
     return query, frozenset()
 
 
+_ATTACHED_CASE = re.compile(r"(?<=[a-z0-9])['’](?:[dt][ae]n?|y?[aeiu]|n?[iu]n|y?l[ae])\b(?![.-][a-z0-9])")
+
+
+def _explicit_query_tokens(query):
+    """Do not count an attached case ending as a second word, even for min_shared.
+
+    A standalone duplicate in prose still counts. A pasted link that happens
+    to repeat the ending cannot restore it as its own topic.
+    """
+    terms = _tokens(query)
+    if "'" not in query and "’" not in query:
+        return terms
+    folded = _fold(_WEB_LINK.sub(" ", query))
+    stripped = _ATTACHED_CASE.sub(" ", folded)
+    if stripped == folded:
+        return terms
+    return terms - (_tokens(folded) - _tokens(stripped))
+
+
+def _guess_weights(typo_fixes, fixes):
+    """One missing word splits its vote across guesses. Exact terms keep full weight."""
+    weights = {}
+    for candidates in typo_fixes.values():
+        for word in candidates & fixes:
+            weights[word] = max(weights.get(word, 0), 1 / len(candidates))
+    return weights
+
+
+# A written day and month are a phrase. Only score literal adjacent words, never
+# infer a date from a file timestamp or expand a search to include daily notes.
+_NAMED_DAY = re.compile(
+    r"(?<!\w)(0?[1-9]|[12][0-9]|3[01])[ \t]+"
+    r"(ocak|[şs]ubat|mart|nisan|mayıs|haziran|temmuz|a[ğg]ustos|eyl[üu]l|ekim|kasım|aralık)"
+    r"\b(?:[ \t]+([0-9]{4})\b)?", re.I)
+
+
+def _named_day_hits(topic, ranked):
+    """A single day/month mention can distinguish near-duplicate dated entries."""
+    def standalone(m):
+        return m.start() == 0 or m.string[m.start() - 1] not in "/.,-"
+
+    topic = unicodedata.normalize("NFC", topic)
+    match = _NAMED_DAY.search(topic)
+    if not match or not standalone(match) or _NAMED_DAY.search(topic, match.end()):
+        return frozenset()
+    day, month, year = int(match[1]), _fold(match[2]), match[3]
+
+    def mentions(text, limit):
+        # A cut through a longer word must not create a word boundary.
+        sample = unicodedata.normalize("NFC", text[:limit])
+        probe = sample + text[limit:limit + 1]
+        return any(m.end() <= len(sample) and standalone(m) and int(m[1]) == day
+                   and _fold(m[2]) == month and (not year or m[3] == year)
+                   for m in _NAMED_DAY.finditer(probe))
+
+    return {r["id"] for _, r in ranked if mentions(str(r.get("title", "")), 160)
+            or mentions(r["text"], 2048)}
+
+
 def _link_weight(shared, link_terms):
     """Count an attached URL as at most one word's share of the lexical score."""
     count = len(link_terms.intersection(shared))
@@ -1842,6 +1901,16 @@ def receipt_forgotten(vault, digest):
 
 def inside_nested_checkout(root, target):
     """Check a resolved target already proven inside root for an intervening checkout."""
+    if os.name == "posix":
+        # Both arguments are canonical. Walk exactly the components beneath
+        # the vault, including a .git file, directory or dangling symlink.
+        name, boundary = os.fspath(target), len(os.fspath(root))
+        cut = name.rfind("/")
+        while cut > boundary:
+            if os.path.lexists(name[:cut] + "/.git"):
+                return True
+            cut = name.rfind("/", 0, cut)
+        return False
     if target == root:
         return False
     for folder in target.parents:
@@ -2014,29 +2083,39 @@ class MemoryStore:
         return shared_context(self, harness, query, **kwargs)
 
     def _source(self, value, *, _resolved=None):
-        if not isinstance(value, str) or not value or Path(value).is_absolute():
+        if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
-        if ".." in Path(value).parts:
-            raise ValueError("source traversal rejected")
+        # Canonical POSIX names need no extra Path just to parse and return
+        # the same spelling. Both paths below use the original fresh resolver,
+        # containment, file and checkout checks, even on consecutive reads.
+        if os.name == "posix" and not {"", ".", ".."}.intersection(value.split("/")):
+            relative = value
+        else:
+            parsed = Path(value)
+            if parsed.is_absolute():
+                raise ValueError("source must be an existing vault-relative file")
+            if ".." in parsed.parts:
+                raise ValueError("source traversal rejected")
+            relative = parsed.as_posix()
         path = self.vault_root / value
         target = _resolved if _resolved is not None and path.is_relative_to(self.vault_root) else None
         if target is not None:
             # A file or directory can become a symlink after the scan's first read.
-            # Reuse the realpath only while its vault-relative components stay real;
-            # otherwise resolve again, preserving _source's inside/outside decision.
-            cursor, boundary = str(path), str(self.vault_root.parent)
-            while cursor != boundary:
+            # Check ancestors above the vault too. Moving a parent and replacing
+            # it with a symlink can preserve the root's inode and change its realpath.
+            cursor = str(path)
+            while (parent := os.path.dirname(cursor)) != cursor:
                 if _path_redirected(cursor):
                     target = None
                     break
-                cursor = os.path.dirname(cursor)
+                cursor = parent
         if target is None:
             target = path.resolve()
         if not target.is_relative_to(self.vault_root) or not target.is_file():
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
-        return Path(value).as_posix()
+        return relative
 
     def _validate(self, record, *, _resolved_source=None):
         if not isinstance(record, dict):
@@ -2471,7 +2550,7 @@ class MemoryStore:
 
     def _weighted_rank(self, ranked, terms, term_counts, name_scores=None, today=None, allowed_statuses=None,
                        factors=None, task_field_matches_only=frozenset(), *, due_tiebreak=False,
-                       link_terms=frozenset(), dotted_scores=None):
+                       link_terms=frozenset(), dotted_scores=None, guess_weights=None, day_hits=()):
         """Order without dropping anything: Okapi BM25 over stem counts, no thresholds.
 
         A raw shared-term count favours whichever note has the largest vocabulary, so one long
@@ -2485,7 +2564,13 @@ class MemoryStore:
         total = len(term_counts)
         lengths = {rid: sum(counts.values()) for rid, counts in term_counts.items()}
         average = sum(lengths.values()) / total if total else 0
-        frequency = {term: sum(1 for counts in term_counts.values() if term in counts) for term in terms}
+        # Compute idf once per term, including its share of a spelling guess.
+        term_weights = {}
+        for term in terms:
+            hits = sum(1 for counts in term_counts.values() if term in counts)
+            idf = math.log((total - hits + 0.5) / (hits + 0.5) + 1)
+            term_weights[term] = idf * guess_weights.get(term, 1) if guess_weights else idf
+        day_idf = math.log((total + 1) / (len(day_hits) + 0.5)) if day_hits else 0.0
         # A dotted name is also one phrase. Weight each match point by the BM25
         # idf of dotted hits, capped at a single title term even on multi-name queries.
         if dotted_scores:
@@ -2500,9 +2585,10 @@ class MemoryStore:
         for _, record in ranked:
             counts = term_counts[record["id"]]
             norm = self.BM25_K1 * (1 - self.BM25_B + self.BM25_B * (lengths[record["id"]] / average if average else 0))
-            weight = sum_terms(math.log((total - frequency[term] + 0.5) / (frequency[term] + 0.5) + 1) *
-                               counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
+            weight = sum_terms(term_weights[term] * counts[term] * (self.BM25_K1 + 1) / (counts[term] + norm)
                                for term in terms if counts.get(term))
+            if record["id"] in day_hits:
+                weight += day_idf
             if factors and record["id"] in factors:
                 weight *= factors[record["id"]]
             if link_terms:
@@ -2832,7 +2918,8 @@ class MemoryStore:
                     return target
                 return match[0]
             query = re.sub(r'\w+', substitute, query)
-        query_tokens = _tokens(query)
+        query_tokens = (_explicit_query_tokens(query) if explicit and not strict and not snapshot
+                        else _tokens(query))
         project_tokens = _tokens(project or "")
         terms = query_tokens - STOPWORDS - project_tokens
         scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
@@ -2964,11 +3051,15 @@ class MemoryStore:
                     pass  # Standalone runtimes retain ordinary BM25.
                 else:
                     dotted_scores = dotted_record_scores(topic, ranked)
-            # Sum BM25 components in a fixed order across CLI processes for the merged ranking.
-            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms, term_counts, name_scores=rank_names,
+            # Date and spelling weights apply only to candidates already admitted.
+            guesses = _guess_weights(typo_fixes, fixes) if topic_search and fixes else None
+            days = _named_day_hits(topic, ranked) if topic_search else frozenset()
+            ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms,
+                                         term_counts, name_scores=rank_names,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors,
                                          task_field_matches_only=field_only, due_tiebreak=topic_search,
-                                         link_terms=link_terms, dotted_scores=dotted_scores)
+                                         link_terms=link_terms, dotted_scores=dotted_scores,
+                                         guess_weights=guesses, day_hits=days)
             if expanded:
                 # Synonym-only notes never outrank or reorder a direct match: they follow it.
                 direct = {record["id"] for _, record in ranked}
