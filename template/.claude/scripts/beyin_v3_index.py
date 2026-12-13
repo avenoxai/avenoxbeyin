@@ -11,6 +11,7 @@ is what keeps a source out of context.
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import unicodedata
@@ -36,6 +37,19 @@ ARCHIVE_HINT_DIRS = frozenset({
     '📦 900-arsiv', '900-arsiv', 'arsiv', 'arsivler',
     '📦 900-arşiv', '900-arşiv', 'arşiv', 'arşivler',
 })
+# Words that often name a private top-level folder but that the built-in filter
+# (beyin_v3.sensitive_excluded) does not skip: "🔐 400-Vault", "Personal-Finance", "Wallet".
+# Matched against whole folded words, so "Vaultwarden Notes" or "Keyboard" are not named. Only a
+# review list: the user decides, and a release that adds a word here leaves the index as it was.
+# Left out on purpose because ordinary notes folders carry them: key (Key Ideas), bank (Memory
+# Bank), personal, health, accounts, tokens, anahtar (Anahtar Kelimeler). A pattern string, not a
+# compiled one: sync imports this module on the hook path and never needs it.
+REVIEW_WORDS = (
+    r'(?:vault|wallet|finance|passport|invoice|keychain)s?|financial|banking|tax(?:es)?|salary|salaries|payroll'
+    r'|passwd|keys|confidential|sensitive'
+    r'|(?:cuzdan|banka|pasaport|hassas|mahrem)(?:lar|ler)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
+    r'|anahtarlar(?:i|im|in|imiz|iniz|m|n|miz|niz)?')
+REVIEW_LIMIT = 20
 
 
 def dir_key(name):
@@ -192,6 +206,42 @@ def save(state, vault, add=(), remove=()):
     return result
 
 
+def review_name(name):
+    """True when a folder name carries a REVIEW_WORDS word once emoji, digits, punctuation, case
+    and camelCase are set aside: "🔐 400-Vault", "Personal-Finance", "MyWallet", "Cüzdanım"."""
+    from beyin_v3 import sensitive_fold
+    spaced = re.sub(r'(?<=[a-zçğıöşü])(?=[A-ZÇĞİÖŞÜ])', ' ', unicodedata.normalize('NFC', name))
+    return any(re.fullmatch(REVIEW_WORDS, word) for word in re.findall(r'[^\W\d_]+', sensitive_fold(spaced)))
+
+
+def sensitive_folders(vault, names=()):
+    """Top-level folders of the vault by how their name reads for privacy. Reads one directory.
+
+    `skipped`: the built-in filter already keeps them out of sync and automatic context.
+    `review`: the name looks private, but the next sync indexes the folder because neither the
+    built-in filter nor the user's list (`names`) covers it. Dot folders and links are left out:
+    sync never enters them. Each list stops at REVIEW_LIMIT; `truncated` says `review` did.
+    """
+    from beyin_v3 import sensitive_excluded
+    keys = {dir_key(name) for name in names}
+    skipped, review = [], []
+    with os.scandir(vault) as entries:
+        for entry in entries:
+            name = entry.name
+            if name.startswith('.') or not entry.is_dir(follow_symlinks=False) or dir_key(name) in keys:
+                continue
+            if sensitive_excluded(name):
+                skipped.append(name)
+            elif review_name(name):
+                review.append(name)
+    skipped.sort(key=dir_key)
+    review.sort(key=dir_key)
+    report = {'skipped': skipped[:REVIEW_LIMIT], 'review': review[:REVIEW_LIMIT]}
+    if len(review) > REVIEW_LIMIT:
+        report['truncated'] = True
+    return report
+
+
 def vendored_hint(sources, limit=5):
     """Indexed notes under a vendored-looking directory that also holds upstream documents
     (README, SECURITY, CONTRIBUTING ...). Information for doctor; None when there is none."""
@@ -305,4 +355,19 @@ def doctor(state, vault, sources=(), records=None):
     arch_hint = archive_hint(active_sources, records=active_records)
     if arch_hint:
         report['archive_hint'] = arch_hint
+    if vault is not None:
+        # Top-level folders whose name looks private and that sync indexes; reads one directory.
+        try:
+            found = sensitive_folders(vault, names)
+        except OSError:  # an unreadable vault root fails in sync and boundary on its own
+            found = {'review': []}
+        if found['review']:
+            counts = {dir_key(name): 0 for name in found['review']}
+            for source in sources:
+                key = dir_key(source.split('/', 1)[0]) if '/' in source else None
+                if key in counts:
+                    counts[key] += 1
+            report['sensitive_review'] = {
+                'dirs': [{'dir': name, 'notes': counts[dir_key(name)]} for name in found['review']],
+                **({'truncated': True} if found.get('truncated') else {})}
     return report

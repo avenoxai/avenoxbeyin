@@ -214,6 +214,8 @@ Adında `Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi hassasiyet 
 
 Sözcüğün çoğul ve iyelik ekli biçimleri de sayılır: `Şifrem`, `Kasam`, `Wi-Fi Şifresi`, `Elektrik Faturası`, `Müşterilerimiz` gibi. Aynı harflerle başlayan başka sözcükler (`Kasım`, `Kasaba`) hassas sayılmaz.
 
+Bu liste bilerek dar tutulur ve bir güncellemeyle sessizce genişletilmez: genişlerse kullanıcının bugün aradığı notlar haber vermeden aramadan düşer. Onun yerine adı özel ya da finansal içerik gibi görünen ama bu listeye girmeyen **üst klasörler** gösterilir: `vault`, `wallet`, `finance`/`financial`, `banking`, `tax`, `invoice`, `salary`/`payroll`, `passport`, `keychain`, `keys`, `passwd`, `confidential`, `sensitive` ile Türkçe `cüzdan`, `banka`, `pasaport`, `anahtarlar`, `hassas`, `mahrem` (ekli biçimleriyle). Eşleşme tam sözcükle yapılır; emoji, numara, noktalama, büyük/küçük harf ve bitişik yazım (`PersonalFinance`, `MyWallet`) fark etmez: `🔐 400-Vault`, `Personal-Finance`, `Cüzdanım` gösterilir; `Key Ideas`, `Memory Bank`, `Keyboard`, `Anahtar Kelimeler`, `Personal`, `Health` gösterilmez. Bu klasörler `install_v3.py --plan` çıktısında `index_scope.review`, `doctor` çıktısında `Gizlilik (bilgi)` satırı ve `index_exclusions.sensitive_review` alanında (indeksli not sayısıyla) görünür; yanında indeks dışında tutma komutu yazar. Karar kullanıcınındır: aşağıdaki "İndeks dışı klasör adları (`index.json`)" bölümündeki listeyle, kurulumda ilk taramadan önce de dışlanabilirler. Plan aynı yerde yerleşik listenin zaten atladığı üst klasörleri `index_scope.skipped` altında sayar.
+
 Eski sürümden kalan bir indeks henüz senkronize edilmemiş olsa bile bu klasörlerdeki kaynaklar otomatik hafıza bağlamında gösterilmez. Bu kaynaklara bağlı receipt özetleri de otomatik açılış bağlamından çıkarılır. Görünür bir hafıza kaydı istiyorsan dosyayı hassas klasör dışında tutmalısın. `visibility: private` kişisel notlar için ayrıca kullanılabilir; yalnızca klasör adı, dosyanın işletim sistemi ve Git izinlerini değiştirmez.
 
 ## Opt-in hijyen sinyalleri
@@ -525,6 +527,14 @@ python3 beyin.py preferences --index-include-dir target   # listeden çıkar
 python3 beyin.py sync
 ```
 
+- **Kurulumda, ilk taramadan önce:** mevcut bir kasaya kurarken aynı adlar kurucuya verilebilir; böylece ilk tarama o klasörlere hiç girmez:
+
+  ```bash
+  python3 scripts/install_v3.py --vault /mutlak/kasa --plan --index-exclude-dir "🔐 400-Vault" --index-exclude-dir Wallet
+  python3 scripts/install_v3.py --vault /mutlak/kasa --index-exclude-dir "🔐 400-Vault" --index-exclude-dir Wallet
+  ```
+
+  Seçenek aynı `index.json` dosyasına, aynı doğrulama ve yazıcıyla yazar (tek kaynak); var olan listeye ekler, onu değiştirmez. Plan sonucu `index_scope.excluded_dirs` alanında gösterir ve hiçbir şey yazmaz. Reddedilen bir ad (yol, korunan ad) kurulumu hiçbir dosya değişmeden durdurur. Kurucu kasayı kendisi taramaz; ilk tarama ilk istemci oturumunda ya da `beyin.py sync` ile olur. Seçenek verilmezse kurulum eskisi gibidir ve `index.json` yazılmaz. Plan, adı özel içerik gibi görünen üst klasörleri `index_scope.review` altında listeler ([Hassas klasörlerin korunması](#hassas-klasörlerin-korunması)).
 - Liste klasör **adı** tutar, yol değil: `3rdparty` yazınca vault'un her derinliğindeki `3rdparty` klasörleri taranmaz. Eşleşme yol parçasının tamamıyla yapılır (`3rdparty-notlari` ya da `my3rdparty` etkilenmez), büyük/küçük harf ve Unicode biçimi (NFC/NFD) fark etmez, Türkçe `İ/i/I/ı` aynı harf sayılır. En fazla 64 ad.
 - Beyin kendiliğinden yalnız `node_modules`, `receipts`, `__pycache__`, nokta ile başlayan klasörleri ve sembolik bağları atlar; bu adları listeye yazmak serbesttir ama hiçbir şeyi değiştirmez. `vendor`, `external`, `third_party` gibi adlar **otomatik atlanmaz**: bir vault'ta gömülü kod ağacı olan `Vendor`, başka bir vault'ta tedarikçi notlarının klasörüdür ve bir güncellemeyle notların sessizce aramadan düşmesi istenmedi. Bunun yerine `doctor`, bu adlardan birini taşıyan ve içinde `README.md`, `SECURITY.md`, `CONTRIBUTING.md` gibi yukarı akış belgeleri bulunan indeksli klasörleri sayısıyla birlikte gösterir (`İndeks kapsamı (bilgi): ...`) ve çalıştırılacak komutu yazar. Karar senindir.
 - `notes`, `knowledge`, `tasks` ve companion klasörü listeye alınamaz: `note-create` ve `task-create` yazdığını indeksten geri okur, oturum başı hafıza bağlamı da companion dosyalarını indeksten alır. Komut bu adları gerekçesiyle reddeder. Aynı nedenle `note-create` ve `task-create`, listedeki bir adın altına düşen yeni bir kaynağı dosyayı yazmadan reddeder.
