@@ -59,14 +59,51 @@ class ContextRefreshTest(unittest.TestCase):
             self.assertEqual(output['unmatched_terms'], ['melamin'])
             self.assertEqual([r['id'] for r in output['records']], ['calibration'])
 
-    def write_task(self, slug, **fields):
+    def write_task(self, slug, *, body='Waiting on the consulate.', **fields):
         folder = self.vault / 'tasks'
         folder.mkdir(exist_ok=True)
         metadata = {'id': slug, 'title': 'Passport renewal', 'status': 'waiting',
                     'due_at': '2020-11-01', 'visibility': 'internal', **fields}
         (folder / f'{slug}.md').write_text(
-            '---\n' + json.dumps(metadata) + '\n---\nWaiting on the consulate.\n',
+            '---\n' + json.dumps(metadata) + '\n---\n' + body + '\n',
             encoding='utf-8')
+
+    def test_unscoped_context_prefers_relevant_note_over_overdue_task(self):
+        self.write('Replace the office printer toner with a new toner cartridge.')
+        self.write_task('renew-passport', body='Bring the form to the office.')
+        for flags in ((), ('--list',)):
+            with self.subTest(flags=flags):
+                result = self.run_cli('context', 'office printer toner', *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = json.loads(result.stdout)
+                self.assertEqual([r['id'] for r in output['records']], ['calibration', 'renew-passport'])
+
+    def test_unscoped_context_uses_due_date_to_break_relevance_ties(self):
+        text = 'Replace the toner cartridge.'
+        self.write_task('due', body=text, updated_at='2025-01-01')
+        self.write_task('field-hit', body='', next_action=text, updated_at='2025-02-01')
+        self.write_task('future', body=text, due_at='2099-01-01', updated_at='2025-03-01')
+        result = self.run_cli('context', 'toner cartridge', '--list')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = json.loads(result.stdout)['records']
+        self.assertEqual([r['id'] for r in records], ['due', 'future', 'field-hit'])
+        self.assertEqual(len({r['score'] for r in records}), 1)
+
+    def test_unscoped_due_tie_survives_term_iteration_order(self):
+        from unittest.mock import patch
+        # Equal lengths and document frequencies give the same three BM25 contributions
+        # in reverse order. A one-ulp difference can hide the tie on Python 3.11.
+        self.source.unlink()
+        self.write_task('due', body='nebula quartz quartz orbit orbit orbit orbit orbit')
+        self.write_task('future', body='nebula nebula nebula nebula nebula quartz quartz orbit',
+                        due_at='2099-01-01')
+        for seed in ('1', '3'):
+            with self.subTest(seed=seed), patch.dict('os.environ', PYTHONHASHSEED=seed):
+                result = self.run_cli('context', 'nebula quartz orbit', '--list')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                records = json.loads(result.stdout)['records']
+                self.assertEqual([r['id'] for r in records], ['due', 'future'])
+                self.assertEqual(records[0]['score'], records[1]['score'])
 
     def test_context_retrieves_task_fields_without_overdue_boosting_a_metadata_only_match(self):
         self.write('Espresso descaling instructions: descale the machine with a descaling solution.')

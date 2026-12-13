@@ -13033,6 +13033,10 @@ def _agent_public_get(url, byte_limit=_AGENT_NOTE_BYTES, output=None):
                     connection = None
                     left()
             if response is None:
+                # Socket timeouts can fire just before left() observes the deadline.
+                # Keep trying eligible addresses, but preserve the last error's type.
+                if isinstance(failure, TimeoutError):
+                    raise TimeoutError('Public source connection timed out.')
                 raise OSError('Public source connection failed: ' + type(failure).__name__)
             try:
                 if response.status in (301, 302, 303, 307, 308):

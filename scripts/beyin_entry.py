@@ -934,6 +934,12 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def learning_review_line(review):
+    return (f"Son 7 günden {review['reviewed']} iş kaydı incelendi. "
+            f"Öğrenilen satırı {review['missing_label']} kayıtta eksik, {review['empty_label']} kayıtta boş. "
+            f"Kavram notuna bağlanmamış {review['pending']} farklı öğrenim beyanı var.")
+
+
 def human_result(result, command, installed_version=None):
     status = result.get('status', '')
     if command == 'scheduled-check' and 'status' in result:
@@ -957,6 +963,18 @@ def human_result(result, command, installed_version=None):
         result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
+    if command == 'learn' and 'pending' in result:
+        lines = [learning_review_line(result)]
+        for item in result['items']:
+            lines.append(f"{item['occurrences']} kayıt, {item['session_count']} bilinen oturum. "
+                         + plain_text(item['source']))
+        for source in result['missing_sources']:
+            lines.append('Etiketsiz kayıt. ' + plain_text(source))
+        if result['truncated']:
+            lines.append('İnceleme veya gösterilen liste sınırlı.')
+        if result.get('next_step'):
+            lines.append(plain_text(result['next_step']))
+        return '\n'.join(lines)
     if command == 'devices':
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'hook-reconcile':
@@ -1386,6 +1404,9 @@ def human_result(result, command, installed_version=None):
         if hermes_without_terminal > 0:
             lines.append('Hermes: ' + str(hermes_without_terminal) +
                          ' oturumda son tur için kapanış sinyali gözlenmedi (oturum kaydı kapsamı dışında).')
+        review = result.get('learning_review') or {}
+        if review.get('pending') or review.get('missing_label') or review.get('empty_label'):
+            lines.append(learning_review_line(review) + ' İncelemek için ' + py_cmd + ' beyin.py learn --review')
         kf = result.get('knowledge_freshness')
         if isinstance(kf, dict) and kf.get('status') == 'unavailable':
             lines.append('Son bilgi damıtması: ölçülemedi (' + plain_text(kf.get('error') or 'hata') + '); daha sonra tekrar deneyin.')
@@ -1934,6 +1955,8 @@ def human_result(result, command, installed_version=None):
         evidence_status = result['evidence'].get('status', 'unknown')
         label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
         message += '\n' + label + plain_text(str(evidence_status))
+    if command == 'receipt' and (result.get('learning') or {}).get('hint'):
+        message += '\n' + plain_text(result['learning']['hint'])
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):

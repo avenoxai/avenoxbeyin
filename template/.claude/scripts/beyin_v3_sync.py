@@ -696,6 +696,7 @@ class SyncEngine:
         self.writes = None  # enabled only for the lifetime of an attributed CLI command
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS markdown_source_lookup ON markdown_sources(source)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')
 
     @classmethod
@@ -863,22 +864,44 @@ class SyncEngine:
 
     def _scan_path(self, relative):
         """Prove a walk entry's realpath using the already resolved vault root."""
-        if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts:
+        if not isinstance(relative, str):
             raise ValueError('relative source required')
+        if os.name == 'posix':
+            if relative.startswith('/') or '..' in relative.split('/'):
+                raise ValueError('relative source required')
+        else:
+            parsed = Path(relative)
+            if parsed.is_absolute() or '..' in parsed.parts:
+                raise ValueError('relative source required')
         path = self.root / relative
-        if not path.is_relative_to(self.root):
+        if os.name != 'posix' and not path.is_relative_to(self.root):
             raise ValueError('source outside vault')
-        cursor, boundary = str(path), str(self.root.parent)
-        while cursor != boundary:
+        # Check all parents. A rename followed by a symlink above the vault
+        # may preserve the vault inode even though its real path has changed.
+        cursor = str(path)
+        while True:
+            if os.name == 'posix':
+                cut = cursor.rfind('/')
+                if cut <= 0:
+                    break
+                cursor = cursor[:cut]
+            else:
+                parent = os.path.dirname(cursor)
+                if parent == os.path.dirname(parent):
+                    break
+                cursor = parent
             if _path_redirected(cursor):
-                # Preserve the original outside-vault vs symlink rejection reason.
                 checked = self._path(relative, existing=True)
                 return checked, checked.resolve()
-            cursor = os.path.dirname(cursor)
-        # Without symlinks or traversal, joining a resolved root is its realpath.
-        if not path.is_file():
-            raise ValueError('source missing')
-        return path, path
+        try:
+            info = path.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+                return path, path
+        except OSError:
+            pass
+        # Preserve normal errors for missing, symlinked and outside sources.
+        checked = self._path(relative, existing=True)
+        return checked, checked.resolve()
 
     @staticmethod
     def _source_identity(path):
@@ -1079,6 +1102,7 @@ class SyncEngine:
                     continue
                 if relative_directory is None:
                     relative_directory = Path(directory).relative_to(self.root)
+                    prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
                     # Never read; a name that is not UTF-8 is shown printable, as below.
                     warnings.append({'source': _printable_source(relative_directory, name),
@@ -1089,7 +1113,7 @@ class SyncEngine:
                     warnings.append({'source': _printable_source(relative_directory, name),
                                      'reason': NAME_NOT_UTF8})
                     continue
-                relative = (relative_directory / name).as_posix()
+                relative = prefix + name
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
@@ -1105,7 +1129,11 @@ class SyncEngine:
                         # edited view. Omitting it also retires its owned record and
                         # signature through sync's normal stale-source cleanup.
                         continue
-                    st = os.stat(resolved)
+                    # A note can change during the view identity check. Only a
+                    # fresh stat after that check may authorize a cache hit.
+                    st = os.stat(resolved, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                        raise ValueError('source changed while scanning')
                     if cache is not None:
                         id = cache.lookup(relative, st)
                         if id is not None:
@@ -1310,6 +1338,7 @@ class SyncEngine:
 
     def _scan_receipts(self, db, *, full=False):
         """Re-index receipt sources missing from local state, e.g. after a state reset or on a new device."""
+        self._receipts_unchanged = False
         try:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
@@ -1320,6 +1349,7 @@ class SyncEngine:
             stat = receipts_dir.stat()
             signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
+                self._receipts_unchanged = True
                 return [], []
             names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
@@ -1351,6 +1381,11 @@ class SyncEngine:
                                      'reason': 'a deletion marker this device did not create removed this receipt '
                                                'from the local index; if nobody forgot it, delete the marker and '
                                                'keep or restore its source'})
+        if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='receipt_private_refs'").fetchone():
+            db.executemany('DELETE FROM receipt_private_refs WHERE digest=?', ((digest,) for digest in forgotten))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_ref_origins'").fetchone():
+                db.executemany('DELETE FROM receipt_ref_origins WHERE digest=?', ((digest,) for digest in forgotten))
         if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                                     "AND name='receipt_view_receipts'").fetchone():
             # The view quarantine keeps exact event ids; a forgotten one must not stay behind there.
@@ -1443,10 +1478,29 @@ class SyncEngine:
         finally:
             self._homepage_busy = self._refreshing = False
 
+    @staticmethod
+    def _supersedes_issues(db):
+        """Return diagnostics and whether exact ids suffice for topic lookup."""
+        # Preserve full decoding and diagnostic order. An empty string is
+        # itself a broken reference in legacy data, unlike an empty list.
+        rows, aligned = [], True
+        for key, payload in db.execute('SELECT id,payload FROM records ORDER BY id'):
+            row = json.loads(payload)
+            rows.append(row)
+            aligned = aligned and isinstance(row, dict) and row.get('id') == key
+        if not any(isinstance(row, dict) and 'supersedes' in row and row['supersedes'] != [] for row in rows):
+            return [], aligned
+        return resolve_supersedes(rows)[1], False
+
     def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS learning_map_epoch('
+                       'singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce BLOB NOT NULL, entries INTEGER NOT NULL)')
+            import beyin_v3_projections as projections
+            if hasattr(projections, 'prepare_receipt_privacy'):  # interrupted upgrade
+                self._receipt_origins = projections.prepare_receipt_privacy(db)
             state_regression_warnings = []
             now_sec = int(time.time())
             stored_sync = db.execute("SELECT value FROM metadata WHERE key='last_sync_time'").fetchone()
@@ -1485,7 +1539,8 @@ class SyncEngine:
                     pass  # a mixed install reads it the old way, in the views
                 except ValueError as exc:
                     layout_issue = {'source': 'v2-migration.json', 'reason': str(exc)}
-            desired_views = {} if layout_issue else _receipt_view_contents(self, db, receipt_warnings)
+            plan = getattr(projections, 'receipt_view_plan', _receipt_view_contents)
+            desired_views = {} if layout_issue else plan(self, db, receipt_warnings)
             view_paths = set(desired_views)
             # First sync has no tracking table. Keep edited stale views excluded
             # even when no receipt currently produces them; unexpected tracking
@@ -1660,7 +1715,7 @@ class SyncEngine:
                     conflicts.append(issue)
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
-            dead_supersedes = resolve_supersedes([json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')])[1]
+            dead_supersedes, independent = self._supersedes_issues(db)
             if conflicts or view_issues:
                 # A receipt hidden by a directory mtime that did not move surfaces as a view
                 # conflict; the next sync then rescans receipts/ in full.
@@ -1692,6 +1747,12 @@ class SyncEngine:
                     sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                        (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
+            try:
+                from beyin_v3_learning import remember_verified_map
+            except ImportError:
+                pass  # Mixed versions use the full scan.
+            else:
+                remember_verified_map(db, records, indexed, independent=independent)
         for entry in completed:
             entry.unlink(missing_ok=True)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
@@ -2223,6 +2284,56 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
+    def _protect_receipt_refs(self, db, event):
+        """Persist privacy before the receipt can be published or queued for recovery.
+
+        The last index may be stale, or absent at the very first submission. Inspect
+        only scan-eligible notes cited by this event, never an excluded subtree.
+        """
+        import beyin_v3_projections as projections
+        if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
+            return
+        from beyin_v3 import _untrusted, effective_visibility
+        excluded = applied_keys(index_exclusions(self.state, self.root)[0], EXCLUDED_DIRS)
+        origins = {}
+        refs = () if external_work_reason(event) else event['refs']
+        for index, ref in enumerate(refs):
+            if (any(dir_key(name) in excluded for name in Path(ref).parts[:-1])
+                    or projections.unindexed_receipt_note(ref)):
+                # This receipt was submitted while reading this tree was forbidden.
+                # A future owner of the path cannot authorize the old summary.
+                projections.private_ref_marker(self, _hash(event['event_id']), index, '-')
+                continue
+            if not ref.casefold().endswith('.md'):
+                continue
+            try:
+                path = self._path(ref, existing=True)
+                size = path.stat().st_size
+                _check_source_size(size)
+                with path.open('rb') as stream:
+                    raw = stream.read(size + 1)
+                if len(raw) != size:
+                    raise ValueError('source changed while reading receipt evidence')
+                metadata, body, _, _ = _parse_frontmatter(decode_utf8(raw))
+                record = dict(metadata, source=ref, text=body)
+                visible = effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
+                record.setdefault('kind', 'note')
+                proof = projections._publication_identity(self.store._validate(record)) if record.get('id') else '-'
+                if visible:
+                    if proof != '-':
+                        origins[index] = proof
+                    continue
+            except (ValueError, OSError, RecursionError):
+                proof = '-'  # A malformed or unreadable note cannot prove publication.
+            saved = projections.private_ref_marker(self, _hash(event['event_id']), index, proof)
+            if saved not in (proof, '-'):
+                raise ReceiptConflict('receipt privacy marker conflict')
+        # The empty mapping also records that this writer checked the refs.
+        if hasattr(projections, '_origin_table'):
+            projections._origin_table(db)
+            db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                       (_hash(event['event_id']), _json(origins)))
+
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
@@ -2278,6 +2389,8 @@ class SyncEngine:
                 if _receipt_lf(path.read_bytes()) != _receipt_lf(content.encode('utf-8')):
                     raise ReceiptConflict('receipt source manually changed')
             else:
+                if not row:
+                    self._protect_receipt_refs(db, event)
                 self._intent(source, None, content, 'receipt', event)
         result = self.sync()
         referenced_ids = {self.source_ids.get(ref) for ref in refs}
@@ -2311,7 +2424,7 @@ class SyncEngine:
             try:
                 from beyin_v3_learning import resolve_candidates
                 resolved_count = resolve_candidates(self.state, session=event['session'],
-                                                    target_status="distilled", sources=refs)
+                                                    target_status="distilled", sources=refs, vault=self.root)
                 if resolved_count:
                     receipt_res['candidates_resolved'] = resolved_count
             except Exception:

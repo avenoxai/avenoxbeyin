@@ -190,6 +190,24 @@ uzatmaz. Farklı proje, yeni konu, kaynak değişikliği veya izin kaybında kay
 devralınmaz. Konu ayırımı sınırlı Türkçe/İngilizce kelime kurallarıdır; genel
 dil anlama garantisi değildir. Bu yerel özellik Jev modlarından bağımsızdır.
 
+“Onu da yap” veya “Şuna bir bakar mısın?” gibi bir komutta doğrulanmış önceki
+kaynak yoksa kanca, sırf aynı sözcükleri içeren notları aramaz ve Jev'e danışmaz.
+Bu dar kural, hedefi yalnız bir zamirle belirtilen kısa Türkçe komutlar için geçerli.
+“Sunu aç”, “ONU kontrol et”, “Bunu.md aç” gibi bir ad veya dosya içeren istekler
+normal aramaya gider. Elle çalıştırılan `context` komutu değişmez.
+
+Örneğin “Sunu aç” bir sunum notu döndürdüyse “Onu da yap” o sunuma
+dönebilir. Adı zamirle karışabilen bu tür kısa isteklerde tek bir kaynak
+gelmeli ve ad, gösterilen metinde ayrı bir sözcük olarak yer almalıdır.
+“Sunu” ile “şunu”, “ONU” ile “onu” aynı kanıt sayılmaz. Birkaç olası
+kaynak geldiyse veya ad yalnız başlıktaysa önceki konuya geri dönülmez.
+
+İstemci bir proje belirttiyse o kapsam geçerlidir. Proje belirtmediyse ve çalışma
+dizininden başka bir proje açıkça belirlenebiliyorsa önceki konu devralınmaz.
+Notun kendi proje alanı ve klasör eşlemesi dikkate alınır. Kapsamı olmayan ortak
+bir not, tek başına klasör değişimi yüzünden kaybolmaz. Dizin denetimi normal
+aramayı o projeyle sınırlamaz.
+
 Güncel uygulama, araştırma bağlantıları, ölçüm ve sınırlar:
 [PR 69 inceleme kanıtı](decision-quality/REVIEW.md).
 

@@ -151,12 +151,14 @@ class RealGdiInMemoryTest(unittest.TestCase):
     """The real GDI+ round trip: PNG bytes in, a PNG of exactly the target size out, no file involved."""
 
     def test_gdi_returns_a_png_of_the_target_size(self):
-        before = set(os.listdir(tempfile.gettempdir()))
-        out = y._win_resize_png(png_bytes(640, 360), 198, 111)
-        self.assertIsInstance(out, bytes)
-        self.assertEqual(y.png_info(out)[:2], (198, 111))
-        staged = [name for name in set(os.listdir(tempfile.gettempdir())) - before if name.startswith('beyin-')]
-        self.assertEqual(staged, [])
+        # Parallel test workers create their own beyin-* directories in the OS
+        # temp root. Check only this call's workspace, regardless of filename.
+        with tempfile.TemporaryDirectory() as scratch, patch.object(tempfile, 'tempdir', scratch), \
+                patch.dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch):
+            out = y._win_resize_png(png_bytes(640, 360), 198, 111)
+            self.assertIsInstance(out, bytes)
+            self.assertEqual(y.png_info(out)[:2], (198, 111))
+            self.assertEqual(os.listdir(scratch), [])
 
     def test_gdi_returns_nothing_for_bytes_that_are_not_an_image(self):
         self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
