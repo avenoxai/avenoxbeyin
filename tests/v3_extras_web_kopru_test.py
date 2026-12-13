@@ -368,5 +368,163 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(json.loads(bad_cfg.stdout)["config"], "config_invalid_ek_notlar")
 
 
+GITHUB_TOKEN = "ghp_" + "A1b2C3d4E5" * 3 + "abcdef"
+CUSTOM_SECRET = "CORP-TOP-SECRET-9999"
+
+
+class WebKopruStateAndGatesTest(unittest.TestCase):
+    """Maintainer review of #1483: the state whose secret-patterns.txt the hooks use, on a
+    vault synced between two devices, and every send gate on every input of `ozet`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="web-kopru-gates-")
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.vault = make_vault(self.base)
+        self.home = self.base / "home"
+        self.home.mkdir()
+        self.out = self.base / "BEYIN-OZET.md"
+
+    def env(self):
+        # This machine's conventional state root lives in the temp folder, never the real home.
+        return inherited_env(HOME=str(self.home), USERPROFILE=str(self.home),
+                             XDG_STATE_HOME=str(self.home / ".local/state"),
+                             LOCALAPPDATA=str(self.home / "AppData/Local"))
+
+    def ozet(self, *args, config=None):
+        if self.out.exists():
+            self.out.unlink()
+        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "ozet", "--vault", str(self.vault),
+                   "--out", str(self.out), "--json", *args]
+        if config is not None:
+            path = self.base / "kopru-config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            command += ["--config", str(path)]
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=self.env(), timeout=60)
+        info = json.loads(result.stdout)
+        text = self.out.read_text(encoding="utf-8") if self.out.exists() else None
+        return result.returncode, info, text
+
+    def local_default_state(self):
+        probe = subprocess.run(
+            [sys.executable, "-I", "-B", "-c",
+             "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import beyin_v3; "
+             "print(beyin_v3.default_state(Path(sys.argv[2]).resolve()))",
+             str(ROOT / "template/.claude/scripts"), str(self.vault)],
+            capture_output=True, text=True, encoding="utf-8", env=self.env(), timeout=30)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        return Path(probe.stdout.strip())
+
+    def pin(self, state):
+        (self.vault / ".beyin-runtime.json").write_text(json.dumps({"state": str(state), "schema": 1}),
+                                                        encoding="utf-8")
+
+    def secret_state(self, path):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "secret-patterns.txt").write_text(CUSTOM_SECRET + "\n", encoding="utf-8")
+        return path
+
+    def put_custom_secret_in_core(self):
+        (self.vault / "🔮 850-Companion/Core.md").write_text(f"# Core\nKod: {CUSTOM_SECRET}\n", encoding="utf-8")
+
+    def test_custom_pinned_state_applies_its_secret_list_without_the_flag(self):
+        # PR head: without --state the local default was used, the pinned custom list was not
+        # read and the literal went into BEYIN-OZET.md.
+        self.put_custom_secret_in_core()
+        self.pin(self.secret_state(self.base / "custom-state").resolve())
+        code, info, text = self.ozet()
+        self.assertEqual(code, 0, info)
+        self.assertNotIn(CUSTOM_SECRET, text)
+        self.assertIn({"source": "🔮 850-Companion/Core.md", "reason": "contains_secret"}, info["skipped"])
+
+    def test_pin_written_by_another_device_resolves_to_this_machines_state(self):
+        # A synced vault keeps the pin of the device that installed last. beyin.py maps that
+        # device's conventional default to this machine's own; web-kopru must read the same list.
+        self.put_custom_secret_in_core()
+        local = self.secret_state(self.local_default_state())
+        self.pin("/home/otheruser/.local/state/beyin-v3/0123456789abcdef")
+        code, info, text = self.ozet()
+        self.assertEqual(code, 0, info)
+        self.assertNotIn(CUSTOM_SECRET, text)
+        code, info, _ = self.ozet("--state", str(local))
+        self.assertEqual(code, 0, info)
+        # The flag cannot replace an existing pinned state with a folder lacking its list.
+        code, info, text = self.ozet("--state", str(self.secret_state(self.base / "elsewhere")))
+        self.assertEqual((code, info["error"], text), (1, "state_differs_from_runtime_pin", None))
+
+    def test_custom_pin_of_another_device_requires_the_flag_and_writes_nothing(self):
+        self.put_custom_secret_in_core()
+        self.pin((self.base / "other-device-custom-state").resolve())
+        code, info, text = self.ozet()
+        self.assertEqual((code, info["error"], text), (1, "runtime_state_not_found_use_state", None))
+        code, info, text = self.ozet("--state", str(self.secret_state(self.base / "this-device-state")))
+        self.assertEqual(code, 0, info)
+        self.assertNotIn(CUSTOM_SECRET, text)
+        code, info, text = self.ozet("--state", str(self.base / "missing-state"))
+        self.assertEqual((code, info["error"], text), (1, "state_dir_not_found", None))
+
+    def test_unreadable_pin_fails_closed(self):
+        state = self.secret_state(self.base / "custom-state")
+        for body in ("{not json", '{"state": "a", "state": "b"}', '{"state": 5}', "[]"):
+            with self.subTest(body=body):
+                (self.vault / ".beyin-runtime.json").write_text(body, encoding="utf-8")
+                for extra in ((), ("--state", str(state))):
+                    code, info, text = self.ozet(*extra)
+                    self.assertEqual((code, info["error"], text), (1, "runtime_pin_invalid", None))
+
+    def test_every_send_gate_holds_on_every_input(self):
+        state = self.secret_state(self.base / "custom-state")
+        comp = self.vault / "🔮 850-Companion"
+        (self.vault / "Notlar").mkdir()
+        slots = {
+            "🔮 850-Companion/Core.md": "# Core\n{canary}\n",
+            "🔮 850-Companion/Kurallar.md": "# Kurallar\n- {canary}\n",
+            "🔮 850-Companion/Threads.md": "# Threads\n\n## Active Threads\n**Konu.** {canary}\n",
+            "🔮 850-Companion/Last-Session.md": "# Son oturum\n\n## 2026-12-12 · Kart\n{canary}\n",
+            "knowledge/index.md": "# Bilgi dizini\n- {canary}\n",
+            "tasks/t-gate.md": "# Gorev {canary}\n",
+            "Notlar/ek.md": "# Ek\n{canary}\n",
+        }
+        gates = {
+            "visibility_private": ("visibility: private", ""),
+            "remote_allowed_false": ("remote_allowed: false", ""),
+            "sensitivity_secret": ("sensitivity: secret", ""),
+            "trust_untrusted": ("trust: untrusted", ""),
+            "trusted_false": ("trusted: false", ""),
+            "builtin_secret": ("", " " + GITHUB_TOKEN),
+            "custom_secret": ("", " " + CUSTOM_SECRET),
+            "remote_policy": ("", ""),
+        }
+        (self.vault / "tasks/t-open.md").unlink()
+        for gate, (field, payload) in gates.items():
+            with self.subTest(gate=gate):
+                for rel, body in slots.items():
+                    canary = f"GATE_{gate.upper()}_{Path(rel).stem.upper().replace('-', '_')}"
+                    front = ["status: open"] if rel.startswith("tasks/") else []
+                    front += [field] if field else []
+                    text = ("---\n" + "\n".join(front) + "\n---\n" if front else "") + body.format(canary=canary + payload)
+                    (self.vault / rel).write_text(text, encoding="utf-8")
+                policy = self.vault / ".beyin-remote.json"
+                if gate == "remote_policy":
+                    policy.write_text(json.dumps({"local_only_files": list(slots)}), encoding="utf-8")
+                elif policy.exists():
+                    policy.unlink()
+                code, info, text = self.ozet("--state", str(state), config={"ek_notlar": ["Notlar/ek.md"]})
+                self.assertEqual(code, 0, info)
+                self.assertNotIn(f"GATE_{gate.upper()}", text)
+                self.assertNotIn(GITHUB_TOKEN, text)
+                self.assertNotIn(CUSTOM_SECRET, text)
+                self.assertEqual({s["source"] for s in info["skipped"]}, set(slots), info["skipped"])
+                self.assertEqual(info["included"], [], info)
+        # A sensitive folder is refused by its path, before frontmatter is read.
+        (self.vault / "Şifreler").mkdir()
+        (self.vault / "Şifreler/ek.md").write_text("# Ek\nGATE_SENSITIVE_PATH\n", encoding="utf-8")
+        code, info, text = self.ozet("--state", str(state), config={"ek_notlar": ["Şifreler/ek.md"]})
+        self.assertEqual(code, 0, info)
+        self.assertNotIn("GATE_SENSITIVE_PATH", text)
+        self.assertIn({"source": "Şifreler/ek.md", "reason": "sensitive_source"}, info["skipped"])
+        self.assertTrue(comp.is_dir())
+
+
 if __name__ == "__main__":
     unittest.main()

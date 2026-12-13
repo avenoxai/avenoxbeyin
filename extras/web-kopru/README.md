@@ -35,7 +35,7 @@ python3 -I -B .agents/skills/web-kopru/web_kopru.py kontrol --vault . --json
 python3 -I -B .agents/skills/web-kopru/web_kopru.py ozet --vault . --dry-run --json
 ```
 
-Kasanı özel bir `--state` klasörüyle kurduysan `ozet` ve `ayristir` komutlarına `--state <yol>` ver ki o dizindeki `secret-patterns.txt` özel sır listesi de uygulansın.
+`ozet` ve `ayristir`, `secret-patterns.txt` özel sır listesini `beyin.py` ile aynı state klasöründen okur: kasadaki `.beyin-runtime.json` kaydını izler, başka cihazın varsayılan yolunu bu makinenin kendi state klasörüne çevirir. Kasa iki cihaz arasında eşitleniyorsa ve kayıt diğer cihazın özel state klasörünü gösteriyorsa araç dosya yazmadan durur (`runtime_state_not_found_use_state`); bu makinenin state klasörünü `--state <yol>` ile ver. Kayıt bu makinede var olan bir klasörü gösteriyorsa başka bir `--state` kabul edilmez, bozuk kayıtta da araç durur.
 
 Web AI tarafında (ör. Gemini Gem veya ChatGPT/Claude Project) `WEB-AI-TALIMATI.md` içindeki talimatı yapıştır ve üretilen `BEYIN-OZET.md` dosyasını bilgi kaynağı olarak bağla.
 

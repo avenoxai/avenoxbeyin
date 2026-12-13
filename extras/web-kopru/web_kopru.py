@@ -219,11 +219,59 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
             sys.path.remove(dir_str)
 
 
+def _pinned_state(vault: Path, core: dict[str, ModuleType]) -> tuple[Path | None, str | None]:
+    """This machine's state as beyin.py resolves it from .beyin-runtime.json.
+
+    A synced vault carries the pin of whichever device installed last: the core's
+    resolve_state maps another device's conventional default to this machine's own
+    default and keeps a custom path. (None, None) when the vault has no pin.
+    """
+    try:
+        raw = _read_regular_bounded(vault / ".beyin-runtime.json", max_bytes=MAX_CONFIG_BYTES)
+    except FileNotFoundError:
+        return None, None  # A standalone vault may have no installation record.
+    except (OSError, ValueError):
+        return None, "runtime_pin_invalid"
+    try:
+        pin = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique_keys)
+    except ValueError:
+        return None, "runtime_pin_invalid"
+    saved = pin.get("state") if isinstance(pin, dict) else None
+    if not isinstance(saved, str) or not saved.strip() or "\0" in saved:
+        return None, "runtime_pin_invalid"
+    beyin_v3 = core["beyin_v3"]
+    try:
+        if not Path(saved).expanduser().is_absolute():
+            # Another OS's path (C:\ on POSIX, /home on Windows): beyin.py uses the local default.
+            return Path(beyin_v3.default_state(vault)).resolve(), None
+        return Path(beyin_v3.resolve_state(vault, Path(saved))).resolve(), None
+    except (OSError, RuntimeError, ValueError, AttributeError, TypeError):
+        return None, "runtime_pin_invalid"
+
+
 def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state: str | None = None) -> tuple[Path | None, str | None]:
+    """The state whose secret-patterns.txt the installed hooks use on this machine.
+
+    The custom secret list lives only there, so a guessed directory would silently drop it.
+    An installed vault follows its pin; --state may name the state only when the pin does
+    not name an existing directory here (a synced vault installed last on another device).
+    """
+    pinned, pin_err = _pinned_state(vault.resolve(), core)
+    if pin_err:
+        return None, pin_err
     if explicit_state:
         st_dir = Path(explicit_state)
         if _is_link_or_junction(st_dir):
             return None, "state_dir_symlink"
+        if not st_dir.is_dir():
+            return None, "state_dir_not_found"
+        if pinned is not None and pinned.is_dir() and st_dir.resolve() != pinned:
+            return None, "state_differs_from_runtime_pin"
+    elif pinned is not None:
+        st_dir = pinned
+        if not st_dir.is_dir():
+            # The pin names no state on this machine: its secret list cannot be read here.
+            return None, "runtime_state_not_found_use_state"
     else:
         default_fn = getattr(core["beyin_v3"], "default_state", None)
         st_dir = Path(default_fn(vault.resolve())) if callable(default_fn) else vault

@@ -22,7 +22,7 @@ Bu skill yerel Beyin kasası ile tarayıcı tabanlı web AI uygulamaları (Gemin
 
 ## Akış 1: Yerel Beyin -> Web AI ("web'e gönder" / "gemini'ye gönder")
 1. Önce kapsamı görmek için `--dry-run --json` çalıştır; ilk gönderimde üretilen dosyayı kullanıcının incelemesine sun.
-2. Kısıtlı izinli geçici dosyaya özet üret (kasa özel state klasörüyle kuruluysa `--state <yol>` ekle):
+2. Kısıtlı izinli geçici dosyaya özet üret (araç `runtime_state_not_found_use_state` ile durursa bu makinenin state klasörünü `--state <yol>` ile ekle):
    ```text
    python3 -I -B <skill-klasörü>/web_kopru.py ozet --vault <kasa> --config <skill-klasörü>/kopru-config.json --out <geçici>/BEYIN-OZET.md --json
    ```
