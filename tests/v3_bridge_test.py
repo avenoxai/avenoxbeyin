@@ -344,6 +344,15 @@ class BridgeTest(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertIn('hookSpecificOutput', data)
 
+    def test_receipt_gate_off_preserves_bridge_without_product_handoff(self):
+        (self.vault / '.beyin-parts.json').write_text('{"parts":{"jobs/receipt-gate":"off"}}')
+        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('Beyin bridge active', text)
+        self.assertNotIn('receipt --harness', text)
+        self.create_cli_knowledge()
+        self.assertFalse(list((self.state / 'receipt-reminders').glob('*.cli')))
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude'), {})
+
     def test_stop_forwards_receipt_reminder_when_session_was_edited(self):
         # 1. Startup instructions contain note-create instruction
         start_res = self.invoke(harness='claude')

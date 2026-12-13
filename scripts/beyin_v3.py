@@ -143,6 +143,9 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         return
     try:
         _ensure_scripts_path()
+        from beyin_v3_preferences import receipt_gate_enabled
+        if not receipt_gate_enabled(vault):
+            return
         from beyin_v3_writelog import scoped_session
         harness = "claude" if claude else "antigravity" if antigravity else "pi"
         session = scoped_session(session, vault, state=state, harness=harness)
@@ -685,8 +688,8 @@ DAMAGED_REPAIRS = {
     '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
     '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
     '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
-                          'seed/companion ve jobs/skill-mirror duzelene kadar calismaz: companion notlari ekilmez, '
-                          "skill'ler kokler arasinda esitlenmez. Dosyayi silerseniz ikisi de yeniden acik calisir."),
+                          'seed/companion, jobs/skill-mirror ve jobs/receipt-gate duzelene kadar calismaz: companion notlari ekilmez, '
+                          "skill'ler kokler arasinda esitlenmez, receipt kapisi bekler. Dosyayi silerseniz hepsi yeniden acik calisir."),
     'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
@@ -2931,11 +2934,35 @@ def main(argv=None, return_result=False, outside_check=True):
             result = {"pending_events": len(list((state / "hook-queue").glob("*.json"))),
                       "quarantined_hook_events": sum(1 for _ in (state / "hook-queue").glob("*.invalid")),
                       **done}
+            # .beyin-parts.json: a file that cannot be read, or an entry this release cannot apply,
+            # holds the parts it switches (they do not run). These keys are absent without the file.
+            try:
+                import beyin_v3_parts as parts_module
+                switches = parts_module.read_switches(vault)
+            except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
+                from beyin_v3_preferences import receipt_gate_enabled
+                gate = receipt_gate_enabled(vault)
+                result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            else:
+                gate = 'jobs/receipt-gate' not in parts_module.stopped(switches)
+                if 'jobs/receipt-gate' in switches['off']:
+                    result['parts_off'] = switches['off']
+                if switches['error']:
+                    damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
+                        switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
+                elif switches['held']:
+                    result['parts_held'] = switches['held']
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
+                if not gate and filename == 'receipt-gaps.json':
+                    result[filename] = None
+                    continue
                 result[filename] = doctor_state_json(state / filename, damaged)
             # A note kept private through a non-standard spelling (#963) is named by `sync`, where the
             # user fixes it; doctor output reaches agents, so it carries only the count, not the path.
             last_sync = (result["hook-health.json"] or {}).get("sync") if isinstance(result["hook-health.json"], dict) else None
+            if not gate and isinstance(last_sync, dict):
+                for key in ('potential_missing_receipts', 'recent_missing_receipts', 'recent_no_observed_edit'):
+                    last_sync.pop(key, None)
             if isinstance(last_sync, dict) and isinstance(last_sync.get("warnings"), list):
                 kept, withheld = engine.agent_sync_warnings(last_sync["warnings"])
                 if withheld:
@@ -3047,19 +3074,6 @@ def main(argv=None, return_result=False, outside_check=True):
                     check(vault)
                 except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
                     damaged.append(damaged_entry(name, 'vault', exc, vault / name))
-            # .beyin-parts.json: a file that cannot be read, or an entry this release cannot apply,
-            # holds the parts it switches (they do not run). Both keys are absent without the file.
-            try:
-                import beyin_v3_parts as parts_module
-                switches = parts_module.read_switches(vault)
-            except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
-                result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
-            else:
-                if switches['error']:
-                    damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
-                        switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
-                elif switches['held']:
-                    result['parts_held'] = switches['held']
             result['env_overrides'] = read_env_overrides()
             # First-use setup summary: context budget, secret filter, remote transmission (#691.3)
             if prefs is not None:
@@ -3150,7 +3164,7 @@ def main(argv=None, return_result=False, outside_check=True):
             gaps_info = result['receipt-gaps.json']
             result['potential_missing_receipts'] = gaps_info.get('potential_missing_receipts') if gaps_info is not None else None
             result['receipt_coverage'] = None
-            if store is not None:
+            if gate and store is not None:
                 from beyin_v3_projections import hermes_without_terminal, receipt_coverage
                 try:
                     with store._connect() as db:

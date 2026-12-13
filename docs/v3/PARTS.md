@@ -12,10 +12,10 @@ desteklenen bir yol haline getirmek:
 
 Hiçbir ayar yapmayan kullanıcı için bir şey değişmez: ayarsız kurulum bugünkü tam kurulumdur.
 
-**Durum.** Bu sürümde sözleşmenin ilk iki dilimi var: parça kaydı (`beyin_v3_parts.py`), salt
-okunur `beyin.py parts` komutu, kaydı gerçek kurulumla karşılaştıran sözleşme testleri ve iki
-parçayı kapatan [`.beyin-parts.json`](#beyin-partsjson) dosyası (`seed/companion`,
-`jobs/skill-mirror`). Bu dosya olmayan kasada kurulum, güncelleme, rollback ve kanca davranışı
+**Durum.** Bu sürümde parça kaydı (`beyin_v3_parts.py`), salt
+okunur `beyin.py parts` komutu, kaydı gerçek kurulumla karşılaştıran sözleşme testleri ve üç
+parçayı kapatan [`.beyin-parts.json`](#beyin-partsjson) dosyası vardır. `seed/companion`,
+`jobs/skill-mirror` ve `jobs/receipt-gate` bu dosyayı kullanır. Dosya yoksa kurulum, güncelleme, rollback ve kanca davranışı
 değişmez. Aşağıda "hedef" diye işaretlenen maddeler sonraki dilimlerde gelir; sırası
 [Yol haritası](#yol-haritası) bölümünde.
 
@@ -75,7 +75,7 @@ ayrı bir iştir: kurulu kopyaların kaldırılması kendi planını ve rollback
 - `.beyin-exclusions.json` içindeki on iki ad (`beyin.py preferences --exclude-component`,
   `--include-component`; [PREFERENCES.md](PREFERENCES.md)).
 - Kendi ayar dosyası olan parçalar (örnek: `beyin.py preferences --person-template off`).
-- `.beyin-parts.json` içindeki yeni parça adları: bugün `seed/companion` ve `jobs/skill-mirror`
+- `.beyin-parts.json` içindeki yeni parça adları: bugün `seed/companion`, `jobs/skill-mirror` ve `jobs/receipt-gate`
   ([aşağıda](#beyin-partsjson)).
 - Anahtarı olmayan parçalar. Bunlar bugün kapatılamaz; kayıtta `switch: none` olarak görünür
   ve hangi dilimde anahtar alacakları yol haritasında yazar.
@@ -157,6 +157,7 @@ kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı `beyin.py
 | `seed/person-template` | seed | `📋 Templates/Kisi.md` | preferences --person-template |
 | `seed/companion` | seed | `🔮 850-Companion/` altında altı başlangıç notu | .beyin-parts.json |
 | `jobs/skill-mirror` | job | üç skill kökü (`.agents/skills/`, `.claude/skills/`, `.kiro/skills/`) ve yanlarındaki `.skill-backups/` klasörleri | .beyin-parts.json |
+| `jobs/receipt-gate` | job | `daily/v3/` ve `knowledge/v3/outcomes.md` (ürün görünümleri) | .beyin-parts.json |
 | `legacy/v2-runners` | files | `.claude/hooks/` altında dört eski kanca betiği (`.sh`, `.ps1`), `.claude/scripts/flush.py`, `compile.py` | yok (V2 göçü) |
 <!-- parts-table:end -->
 
@@ -224,10 +225,10 @@ onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
   bunu henüz göstermez).
 - Kapatmak silmez: daha önce oluşturulmuş notlar ve skill kopyaları yerinde kalır; Beyin yalnız
   onları yazmayı ve yeniden oluşturmayı bırakır. Karar kurulumda ve bir sonraki kanca işçisi
-  turunda uygulanır. Dosyayı kanca değil işçi okur; oturum açılışı işçiyi kısa bir süre
+  turunda uygulanır. Bu iki iş için dosyayı işçi okur. Receipt kapısı kararı ayrıca kancada okunur. Oturum açılışı işçiyi kısa bir süre
   beklediği için okumanın maliyeti ölçüldü: modül yüklemesi yaklaşık 2 ms, okuma 0,1 ms'nin
   altında. İşçi bu modülü yükleyemezse (yarım kalmış bir güncelleme) eşitleme durmaz; kasada
-  `.beyin-parts.json` varsa iki parça o turda çalışmaz, yoksa bugünkü gibi çalışır.
+  `.beyin-parts.json` varsa üç parça o turda çalışmaz, yoksa bugünkü gibi çalışır.
 - Bu sürümün tanımadığı parça adı ya da üst düzey anahtar hata değildir: yok sayılır. Hariç
   tutma adları (`.beyin-exclusions.json` tek yeridir), çekirdek parçalar ve bu dosyayla
   kapatılamayan parçalar da yok sayılır; `beyin.py parts` bunları nedeniyle listeler.
@@ -244,13 +245,59 @@ onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
   parts` parçayı `bilinmiyor` gösterir ve nedenini yazar; `doctor` bozuk dosyayı "Bozuk dosya"
   satırında, bilinmeyen değeri ayrı bir satırda bildirir ve sağlık durumu `needs_attention` olur;
   kurulum çıktısında `companion` `held` görünür. Dosya düzelince bir sonraki kurulum ya da işçi
-  turu parçayı yeniden çalıştırır. Dosyayı silmek iki parçayı da açar.
+  turu parçayı yeniden çalıştırır. Dosyayı silmek üç parçayı da açar.
 
   Neden açık değil de beklemede: açık kalmak kullanıcının kapattığı parçayı sessizce geri getirir;
   companion notları ve skill kopyaları kasaya yazılır, kullanıcının aynı yerdeki dosyalarıyla
-  çakışabilir ve geri alınması elle iş ister. Beklemek yalnız iki isteğe bağlı işi dosya
+  çakışabilir ve geri alınması elle iş ister. Beklemek bu işleri dosya
   düzelene kadar erteler; hiçbir şey silinmez. Aynı ilke Jev'in uzak istek kuralında da geçerli
   ([JEV.md](JEV.md)): bozuk dosya izin vermez.
+
+### Receipt kapısını devretmek
+
+Kasanın kendi iş kaydı ve Stop kancası varsa kökteki `.beyin-parts.json` dosyasında
+`parts` nesnesine şu kararı ekleyin. Diğer parça kararlarını koruyun.
+
+```json
+{"version": 1, "parts": {"jobs/receipt-gate": "off"}}
+```
+
+Yeniden kurulum gerekmez. Karar bir sonraki kanca olayı ve eşitlemede geçerlidir.
+`python3 beyin.py parts --human` ile kontrol edin. Beyin başka bir motorun kayıtlarını
+aramaz, biçimini yorumlamaz ve kendi oturum kimliğiyle eşleştirmez. Kullanıcının
+kancasını kurmaz veya sınamaz. İsterseniz `beyin.py receipt` ile ürünün kendi
+deposuna elle kayıt gönderebilirsiniz.
+
+| Yol | Kapalıyken davranış |
+| --- | --- |
+| Kasa ve global köprü | PostToolUse ve CLI yazmaları düzenleme işareti açmaz. Stop kabuk düzenlemesi aramaz, oturum receipt'ini sorgulamaz, receipt veya öğrenim için bloklamaz. Sonraki istemde bekleyen hatırlatmayı teslim etmez. |
+| Ek bildirimler | Receipt bildirimi ve tur sayacı, receipt isteyen bağlam doluluk uyarısı, Hermes'in 15 mesajlık hatırlatması ve açılıştaki bağlantısız öğrenim uyarısı susar. |
+| İşçi ve eşitleme | Receipt kontrol noktası kaydetmez. Kuyrukta kalan kapalı dönem olaylarını yeniden açınca da saymaz. `receipt-gaps.json`, günlük receipt görünümü ve `knowledge/v3/outcomes.md` üretmez, mevcut görünümleri kaldırmaz. |
+| Açılış ve doctor | Eski kanca raporundaki sayıları kullanmaz. Açılışta eksik kayıt uyarısı yoktur. Doctor kapalı parçayı bilgi olarak gösterir. `potential_missing_receipts` ve `receipt_coverage` değeri `null` olur. |
+| Ajan talimatları | Köprü açılışı ürün receipt'i istemez. Normal SessionStart bağlamı gelirse ajana AGENTS.md, CLAUDE.md ve skill'lerdeki ürün receipt talimatlarını atlamasını söyler. Kurucunun statik metinleri ve OpenBot skill metni değişmez. Açılış bağlamı gelmiyorsa bu metinler hala receipt isteyebilir. |
+
+Olay kuyruğu, bağımsız yazma günlüğü, `[kaydetme]` tercihi, ürünün daha önce aldığı
+receipt'ler ve son kayıt bağlamı korunur. İşaretçiler durum klasöründedir. Kayıtta
+varsayılan görünüm yolları bulunur. `flat` düzeninde `daily/YYYY-MM-DD.md` üretimi de
+durur. Bu yol insan notu da olabildiği için yalnız adına bakarak parçaya bağlanmaz.
+Eski işaretçiler ve sayım dosyası silinmez. Aynı oturumda yeniden açarsanız önceki
+işaretçiler yeniden etkili olabilir. Açmak için `on` yazın veya yalnız bu girdiyi kaldırın.
+Bu adı tanımayan sürüme dönünce kapı yeniden çalışır.
+
+`BEYIN_V3_NO_RECEIPT_REMINDER=1` eskisi gibi süreç düzeyinde hatırlatmayı susturur.
+Tek başına kapsam sayımını ve görünüm üretimini kapatmaz. `on` bu değişkeni geçersiz
+kılmaz. `off` veya beklemede durumunda `BEYIN_V3_RECEIPT_REMINDER=context` dahil
+hiçbir hatırlatma tercihi kapıyı açmaz.
+
+Okunamayan dosyada kapı da **bekler**. Sahibinin kim olduğunu bilemediğimiz için
+ikinci bir Stop engeli ve yanlış eksik kayıt uyarıları üretmeyiz. Kendi kancası olmayan
+kasada bu sürede otomatik kontrol yoktur. Doctor bu nedenle ayar sorununu
+`needs_attention` olarak bildirir. Dosyayı düzeltene kadar gerekirse elle kayıt gönderin.
+
+Kanca maliyeti için macOS üzerinde Python 3.15 ile geçici kasada, yedi kez biner çağrının
+ortancası ölçüldü. `receipt_gate_enabled` dosya yokken tek `lstat` ile yaklaşık 7 µs,
+kapalı ayarda 54 µs, bozuk JSON'da 76 µs sürdü. Modül yüklemesiyle ilk kapalı okuma
+8,2 ms sürdü. Bunlar yalnız karar süresidir. İşçi her turda tek okuma yapar.
 
 ## Birlikte yaşama kuralları
 

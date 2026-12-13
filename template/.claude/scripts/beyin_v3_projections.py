@@ -1028,7 +1028,7 @@ def backfill_edit_at(db, state):
                 data = json.loads(path.read_text(encoding='utf-8'))
             except (OSError, ValueError, UnicodeError):
                 continue
-            if not isinstance(data, dict) or data.get('no_memory'):
+            if not isinstance(data, dict) or data.get('no_memory') or data.get('receipt_gate_off'):
                 continue
             harness, session = data.get('harness'), data.get('session')
             if not isinstance(harness, str) or not isinstance(session, str):
@@ -1073,7 +1073,7 @@ def record_checkpoints(engine, events):
     with engine.store._connect() as db:
         _checkpoint_schema(db)
         for event in sorted(events, key=lambda item: item.get('at', 0)):
-            if not event.get('session') or event.get('no_memory'):
+            if not event.get('session') or event.get('no_memory') or event.get('receipt_gate_off'):
                 continue
             if event.get('synthetic') and event.get('event') in ('UserPromptSubmit', 'SessionStart'):
                 # A harness or app turn no person typed (task notification, Codex Desktop suggestion fork)

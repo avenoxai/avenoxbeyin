@@ -64,6 +64,8 @@ PARTS = (
     # (always on Windows, elsewhere when a link cannot be made) parks backups beside the root it writes.
     _part('jobs/skill-mirror', 'job', (*(root + '/skills/' for root in SKILL_ROOTS),
                                        *(root + '/.skill-backups/' for root in SKILL_ROOTS)), 'parts_file'),
+    # Only the reserved view area. A flat daily filename alone never distinguishes a human note.
+    _part('jobs/receipt-gate', 'job', ('daily/v3/', 'knowledge/v3/outcomes.md'), 'parts_file'),
     _part('legacy/v2-runners', 'files', LEGACY_RUNNERS, 'none'),
 )
 
@@ -263,7 +265,7 @@ def held_text(error, held):
     if error:
         return (PARTS_FILE + ' okunamadı (' + _shown(error, 240) + '). Hangi parçayı kapattığınız bilinemediği için '
                 'bu dosyanın açıp kapattığı parçalar (' + names + ') dosya düzelene kadar çalışmaz: companion '
-                'notları ekilmez, skill\'ler kökler arasında eşitlenmez. Dosyayı düzeltin; silerseniz ikisi de '
+                'notları ekilmez, skill\'ler kökler arasında eşitlenmez, receipt kapısı bekler. Dosyayı düzeltin; silerseniz hepsi '
                 'açık çalışır.')
     entry = held[0]
     return (PARTS_FILE + ': ' + names + ' için bu sürümün bilmediği değer ' + _shown(entry.get('value', '?')) +
@@ -301,5 +303,6 @@ def format_human(result):
     lines.append('Bu liste salt okunurdur ve kurulu hali değil ayarı gösterir: bir hariç tutma bir sonraki '
                  'kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı beyin.py doctor '
                  'pending_exclusions alanında gösterir. ' + PARTS_FILE + ' kararı kurulumda ve bir sonraki '
-                 'kanca işçisi turunda uygulanır; kapatmak dosya silmez. Yollar --json çıktısında.')
+                 'kanca işçisi turunda uygulanır. Receipt kapısı bir sonraki kancada ayarı okur. '
+                 'Kapatmak dosya silmez. Yollar --json çıktısında.')
     return '\n'.join(lines)

@@ -685,7 +685,7 @@ def _receipt_reminder_result(marker, pending, event, deferred, reason, harness=N
     return {"decision": "block", "reason": reason}
 
 
-def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None, *, grant_origin=None):
+def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None, *, grant_origin=None, gate=None):
     """Track edits and return a one-time Stop block or deferred user-prompt notice.
 
     Installed PostToolUse hooks match Edit|Write|apply_patch|MultiEdit|NotebookEdit for Claude and
@@ -706,6 +706,21 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
     if harness not in ("claude", "codex", "pi", "antigravity") or event not in ("UserPromptSubmit", "PostToolUse", "Stop"):
         return None
     if os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
+        return None
+    if gate is None:
+        from beyin_v3_preferences import receipt_gate_enabled
+        gate = receipt_gate_enabled(vault)
+    if not gate:
+        # Chat trace, corrections and the write log share the user's no-memory choice.
+        session = payload.get('session_id')
+        if (event == 'UserPromptSubmit' and isinstance(session, str) and session
+                and not is_synthetic_prompt(payload) and has_opt_out(prompt_text(payload))):
+            try:
+                folder = Path(state) / 'receipt-reminders'
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / (hashlib.sha256(session.encode()).hexdigest() + '.optout')).touch()
+            except (OSError, UnicodeError):
+                pass
         return None
     deferred = (harness == "claude" and bridge_cli is None
                 and os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
@@ -821,10 +836,13 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         return None  # fail open: never block Stop on a bookkeeping error
 
 
-def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None, observed_keys=None):
+def enqueue_event(vault, state, payload, harness, observed=None, at=None, *, grant_origin=None, observed_keys=None, receipt_gate=True):
     state = Path(state)
     metadata = {"event": payload.get("hook_event_name"), "harness": harness,
                 "session": hashlib.sha256(str(payload.get("session_id", "unknown")).encode()).hexdigest()[:24]}
+    if not receipt_gate:
+        # A delayed worker may run after ownership changes again.
+        metadata['receipt_gate_off'] = True
     # Keep a bounded label and opaque identity, never the full project path.
     from beyin_v3_bridge import origin
     # Only the bridge supplies a resolved Kapı grant. Native events derive their origin from cwd.
@@ -976,7 +994,7 @@ def drain_queue(vault, state, maintenance=False):
     try:
         # Read in the worker, once per run. A part held by a file that cannot be read does not run,
         # as an off one: it never writes into a vault whose user may have switched it off. A release
-        # caught half way (this module missing or broken) must still sync; the two parts then run
+        # caught half way (this module missing or broken) must still sync; the parts then run
         # only when there is no .beyin-parts.json for the reader to have honoured.
         try:
             from beyin_v3_parts import read_switches, stopped
@@ -984,7 +1002,7 @@ def drain_queue(vault, state, maintenance=False):
             off, held = stopped(switches), [entry['name'] for entry in switches['held']]
         except Exception:
             held = []
-            off = (('seed/companion', 'jobs/skill-mirror')
+            off = (('seed/companion', 'jobs/skill-mirror', 'jobs/receipt-gate')
                    if os.path.lexists(Path(vault) / '.beyin-parts.json') else ())
         if (state / 'v3-install.json').exists() and 'seed/companion' not in off:
             from beyin_v3_companion import initialize
@@ -1006,8 +1024,9 @@ def drain_queue(vault, state, maintenance=False):
                 except FileNotFoundError:
                     continue
                 quarantined += 1
-        record_checkpoints(engine, events.values())
-        result = engine.sync()
+        if 'jobs/receipt-gate' not in off:
+            record_checkpoints(engine, events.values())
+        result = engine.sync(receipt_gate='jobs/receipt-gate' not in off)
         # Replaying a queue file must keep the same delivery id.
         record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])
         if quarantined:
@@ -1017,7 +1036,7 @@ def drain_queue(vault, state, maintenance=False):
         from beyin_v3_secret_health import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
-        if gap_path.exists():
+        if 'jobs/receipt-gate' not in off and gap_path.exists():
             gaps = json.loads(gap_path.read_text(encoding='utf-8'))
             result['potential_missing_receipts'] = gaps['potential_missing_receipts']
             # The prompt warning names only the last 7 days, already counted by this sync (#373, #462).
@@ -1556,7 +1575,7 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     return 'UserPromptSubmit', False
 
 
-def main(*, grant_origin=None):
+def main(*, grant_origin=None, gate=None):
     started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
@@ -1837,10 +1856,14 @@ def main(*, grant_origin=None):
         if not settings['auto_sync']:
             print(json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event))
             return
+        if gate is None:
+            from beyin_v3_preferences import receipt_gate_enabled
+            gate = receipt_gate_enabled(vault)
         turn = None
         observed_keys = set()
         try:
-            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin, observed_keys=observed_keys)
+            turn = enqueue_event(vault, state, payload, args.harness, grant_origin=grant_origin,
+                                 observed_keys=observed_keys, receipt_gate=gate)
         except OSError as exc:
             if not permission_refused(exc):
                 raise
@@ -1879,14 +1902,15 @@ def main(*, grant_origin=None):
         # A refused state write stops the main body before this bookkeeping, so its Stop answers {}
         # (#417); an earlier edit marker must not reopen that path as a block in a state this client
         # cannot write. The writable path keeps its reminder untouched.
-        reminder = None if args.metadata_only or sync_note else receipt_reminder(payload, state, args.harness, event, vault=vault)
+        reminder = None if args.metadata_only or sync_note else receipt_reminder(
+            payload, state, args.harness, event, vault=vault, gate=gate)
         if event == "UserPromptSubmit" and reminder:
             notice = (notice + "\n" if notice else "") + reminder["context"] + "\n"
             reminder = None
-        if not args.metadata_only and not sync_note and not reminder and event == 'Stop' and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
+        if gate and not args.metadata_only and not sync_note and not reminder and event == 'Stop' and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
             from beyin_v3_context_fill import context_fill_reminder
             reminder = context_fill_reminder(payload, state, args.harness, event)
-        if (turn and not args.metadata_only and not sync_note and args.harness in ('claude', 'codex')
+        if (gate and turn and not args.metadata_only and not sync_note and args.harness in ('claude', 'codex')
                 and event in ('UserPromptSubmit', 'PostToolUse', 'Stop')
                 and (state / 'receipt-notice.enabled').is_file() and not is_synthetic_prompt(payload)):
             try:
@@ -2048,7 +2072,7 @@ def main(*, grant_origin=None):
                     warning += 'Shared skills differ between harnesses; both versions are preserved. Run doctor before trusting skill text.\n'
                 # Only recent gaps reach the prompt; the all-time count never clears and stays in doctor (#373).
                 # Checkpoints without observed edits are reported separately (#462).
-                recent = sync.get('recent_missing_receipts')
+                recent = sync.get('recent_missing_receipts') if gate else None
                 no_edits = sync.get('recent_no_observed_edit', 0)
                 if isinstance(recent, int) and not isinstance(recent, bool) and recent > 0:
                     if isinstance(no_edits, int) and not isinstance(no_edits, bool) and no_edits > 0:
@@ -2091,11 +2115,13 @@ def main(*, grant_origin=None):
             # No weekly scan or claim text at startup. Reuse the single visible receipt
             # selected for the opening, and only mark a hint once it actually fits.
             learning_notice, review = '', None
-            if (event == 'SessionStart' and payload.get('source') != 'compact'
+            if (gate and event == 'SessionStart' and payload.get('source') != 'compact'
                     and isinstance(topic_session, str) and topic_session not in ('', 'unknown')
                     and os.environ.get('BEYIN_V3_NO_RECEIPT_REMINDER') != '1'
                     and not has_opt_out(prompt_text(payload)) and not is_synthetic_prompt(payload)):
                 review = {}
+            if not gate and event == 'SessionStart':
+                warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
             receipt = receipt_context(vault, state, learning_review=review)
             if review and review['session'] not in (topic_session, session):
                 try:
@@ -2424,7 +2450,21 @@ def run_installed():
     The session then gets the answer that changes nothing, not a traceback; hook-error.json records
     it, and the CLI and doctor name the recovery step. Without a pending journal nothing changes."""
     try:
-        main()
+        # Only a configured Hermes reminder turn asks for the switch alongside its usual
+        # context. Keep the reminder outside the context budget, even for a quiet hook.
+        if sys.argv[-1:] == ['--hermes-receipt-gate'] and _option(sys.argv, '--harness') == 'hermes':
+            import contextlib
+            import io
+            from beyin_v3_preferences import receipt_gate_enabled
+            sys.argv.pop()
+            gate = receipt_gate_enabled(_option(sys.argv, '--vault'))
+            with contextlib.redirect_stdout(io.StringIO()) as captured:
+                main(gate=gate)
+            output = json.loads(captured.getvalue() or '{}')
+            output['receipt_gate'] = gate
+            print(json.dumps(output))
+        else:
+            main()
     except ImportError as exc:
         argv = sys.argv[1:]
         raw_state = _option(argv, "--state")

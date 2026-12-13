@@ -1318,6 +1318,8 @@ def human_result(result, command, installed_version=None):
         ]
         lines += damaged_file_lines(result)
         lines += parts_held_lines(result)
+        if 'jobs/receipt-gate' in result.get('parts_off', ()):
+            lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):

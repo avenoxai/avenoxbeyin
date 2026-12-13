@@ -1422,14 +1422,14 @@ class SyncEngine:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         return warnings, conflicts
 
-    def sync(self, full=False, recover_views=False, *, index_only=False):
+    def sync(self, full=False, recover_views=False, *, index_only=False, receipt_gate=None):
         """Refresh the state index. Full scans ignore cached signatures.
 
         An index-only scan leaves journal replay and vault writes to an explicit sync.
         """
         adoption = self._adopt_homepages()
         with ExitStack() as note_locks:
-            result = self._sync(full, recover_views, note_locks, index_only)
+            result = self._sync(full, recover_views, note_locks, index_only, receipt_gate)
         if adoption:
             result.setdefault('warnings', []).append({'source': 'state', 'reason': adoption})
             if result.get('status') == 'succeeded':
@@ -1488,7 +1488,7 @@ class SyncEngine:
             return [], aligned
         return resolve_supersedes(rows)[1], False
 
-    def _sync(self, full, recover_views, note_locks, index_only=False):
+    def _sync(self, full, recover_views, note_locks, index_only=False, gate=None):
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -1536,7 +1536,10 @@ class SyncEngine:
                 except ValueError as exc:
                     layout_issue = {'source': 'v2-migration.json', 'reason': str(exc)}
             plan = getattr(projections, 'receipt_view_plan', _receipt_view_contents)
-            desired_views = {} if layout_issue else plan(self, db, receipt_warnings)
+            if gate is None:  # A worker already has the switches for this drain.
+                from beyin_v3_preferences import receipt_gate_enabled
+                gate = receipt_gate_enabled(self.root)
+            desired_views = {} if not gate or layout_issue else plan(self, db, receipt_warnings)
             view_paths = set(desired_views)
             # First sync has no tracking table. Keep edited stale views excluded
             # even when no receipt currently produces them; unexpected tracking
@@ -1696,14 +1699,16 @@ class SyncEngine:
             # exclusion/unreadable evidence before rendering from the new index.
             _record_excluded_dirs(self, db)
             _record_unreadable_sources(self, db)
-            if not index_only and not layout_issue:
+            if gate and not index_only and not layout_issue:
                 # Render again from the records this scan indexed, for the same paths: whether a
                 # summary refers to a private source is decided by this sync, not the previous one.
                 rendered = _receipt_view_contents(self, db)
                 desired_views = {path: rendered.get(path, content) for path, content in desired_views.items()}
-            view_issues = project_receipts(self, db, warnings, recover_views=recover_views,
-                                          recovered=recovered_views, desired=desired_views,
-                                          allow_view_writes=not index_only and provenance_durable and not layout_issue)
+            view_issues = []
+            if gate:
+                view_issues = project_receipts(self, db, warnings, recover_views=recover_views,
+                                               recovered=recovered_views, desired=desired_views,
+                                               allow_view_writes=not index_only and provenance_durable and not layout_issue)
             for issue in view_issues:
                 if is_receipt_view_conflict(issue):
                     warnings.append(dict(issue, kind='receipt_view'))
