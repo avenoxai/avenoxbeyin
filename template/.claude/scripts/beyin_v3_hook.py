@@ -451,28 +451,41 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
-def _get_session_receipt(database, harness, session, since):
-    """Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps."""
+def _get_session_receipts(database, harness, session, since):
+    """Every receipt of the edit window, oldest first.
+
+    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps. The
+    learning check reads all of them: a later receipt can cite the note an earlier one
+    lacked, or declare a learning after an earlier 'Öğrenilen: yok' (#1517).
+    """
     from datetime import datetime
     import sqlite3
     if database.is_symlink():
         raise ValueError("database must not be a symlink")
     if not database.is_file():
-        return None
+        return []
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
         rows = db.execute("SELECT payload FROM receipts WHERE instr(payload, ?) > 0", (session,)).fetchall()
     finally:
         db.close()
+    found = []
     for (raw,) in rows:
         try:
             receipt = json.loads(raw)
-            if (receipt.get("harness") == harness and receipt.get("session") == session and
-                    datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp() >= since):
-                return receipt
+            created = datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp()
+            if receipt.get("harness") == harness and receipt.get("session") == session and created >= since:
+                found.append((created, receipt))
         except Exception:
             continue
-    return None
+    found.sort(key=lambda item: item[0])  # stable: equal times keep insertion order
+    return [receipt for _, receipt in found]
+
+
+def _get_session_receipt(database, harness, session, since):
+    """The oldest receipt of the edit window, or None."""
+    receipts = _get_session_receipts(database, harness, session, since)
+    return receipts[0] if receipts else None
 
 
 def _has_declared_learning(summary):
@@ -767,8 +780,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
-        receipt = _get_session_receipt(db_path, harness, session, since)
-        if not receipt:
+        receipts = _get_session_receipts(db_path, harness, session, since)
+        if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
                 return None
@@ -793,17 +806,18 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if next_prompt and not pending_knowledge.is_file():
             return None
 
-        # Receipt exists! Check if receipt declared learning or explicitly claimed no learning.
+        # Receipt exists! Check if any receipt of the window declared learning or explicitly
+        # claimed no learning; a declared learning outranks a bare 'yok' (#1517).
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kind, _ = receipt_learning(receipt.get("summary", ""))
-            reason = (KNOWLEDGE_REMINDER if kind == 'declared'
+            kinds = {receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts}
+            reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
-                      if kind == 'bare_none' else None)
+                      if 'bare_none' in kinds else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
-                    not _has_knowledge_update(vault, receipt, since)):
+                    not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
                 if continued:
                     return None
                 if bridge_cli is not None:

@@ -913,6 +913,38 @@ class HookInstallerTest(unittest.TestCase):
         # A second stop passes open
         self.assertEqual(self.lifecycle('Stop', sess_name, 'claude'), {})
 
+    def test_stop_knowledge_reminder_reads_every_receipt_of_the_window(self):
+        # Issue #1517: the check read only the window's first receipt. A later receipt that
+        # cites the note written with note-edit closes it; a later declared learning after an
+        # earlier 'Öğrenilen: yok' still needs a note.
+        engine = self.seed()
+        learned = 'Refactor bitti.\nÖğrenilen: WAL timeout en az 5 sn.'
+        interim = 'Ara sonuç.\nÖğrenilen: yok (kalıcı öğrenim yok).'
+        for name, steps, blocked in (
+                ('later-cites', [('r', learned, 'notes/task.md'), ('n',), ('r', learned, 'NOTE')], False),
+                ('middle-none', [('r', learned, 'notes/task.md'), ('r', interim, 'notes/task.md'), ('n',),
+                                 ('r', learned, 'NOTE')], False),
+                ('none-then-learned', [('r', interim, 'notes/task.md'), ('r', learned, 'notes/task.md')], True),
+                ('learned-then-bare', [('r', learned, 'notes/task.md'), ('r', 'Bitti.\nÖğrenilen: Yok', 'notes/task.md')],
+                 True)):
+            with self.subTest(case=name):
+                session = hashlib.sha256(name.encode()).hexdigest()[:24]
+                note = f'knowledge/concepts/{name}.md'
+                self.lifecycle('PostToolUse', name, 'claude')
+                for index, step in enumerate(steps):
+                    if step[0] == 'n':
+                        engine.note_create(note, 'WAL timeout en az 5 sn.', {'id': name})
+                    else:
+                        engine.receipt(f'{name}-{index}', step[1], [note if step[2] == 'NOTE' else step[2]],
+                                       'claude', session=session)
+                response = self.lifecycle('Stop', name, 'claude')
+                if blocked:
+                    self.assertEqual(response.get('decision'), 'block')
+                    self.assertIn('Learnings were reported', response.get('reason', ''))
+                    self.assertEqual(self.lifecycle('Stop', name, 'claude'), {})
+                else:
+                    self.assertEqual(response, {})
+
     def test_learning_declaration_reads_only_the_label_line(self):
         declared = self.hook._has_declared_learning
         cases = {
