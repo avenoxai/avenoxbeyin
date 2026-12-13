@@ -691,23 +691,36 @@ def _cyclic_supersedes(edges):
 
 
 def _supersedes_matches(value, by_id, by_path, by_name):
-    """A moved or mistyped path must not silently select a namesake in another folder."""
+    """A moved or mistyped path must not silently select a namesake in another folder.
+
+    A value with a folder matches the whole vault path, else (like the lint resolver and
+    Obsidian) notes whose path ends with it: "kavramlar/plan" finds "knowledge/kavramlar/plan.md"
+    but never "south/plan.md". Only a bare file name falls back to the name alone.
+    """
     key = _supersedes_key(value)
     if key in by_id:
         return [by_id[key]]
     folded = _link_fold(key)
     if not folded:
         return []
-    if "/" in folded or folded in by_path:
-        return by_path.get(folded, [])
-    return by_name.get(folded, [])
+    if folded in by_path:
+        return by_path[folded]
+    name = folded.rsplit("/", 1)[-1]
+    if "/" not in folded:
+        return by_name.get(name, [])
+    if folded.startswith(("./", "../")):
+        return []
+    suffix = "/" + folded
+    return [record for record in by_name.get(name, [])
+            if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
 
 
 def resolve_supersedes(records):
     """Resolve trusted supersedes references to record ids and report links that do nothing.
 
     A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
-    value. Only a bare file name can fall back to a unique name in another folder.
+    value, else a path's trailing folders when exactly one note ends that way. Only a bare file
+    name can fall back to a unique name in another folder.
     A reference that resolves to the note itself retires nothing and is reported (#206).
     Untrusted notes neither retire nor are counted as targets. An edge on a supersedes cycle
     (A->B->...->A) retires nothing either: applying it would silently retire every member, so

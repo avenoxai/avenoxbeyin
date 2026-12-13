@@ -60,6 +60,18 @@ class SupersedesReportTest(Vault):
                          [(ref, 'unresolved supersedes reference') for ref in references])
         self.assertEqual(self.sources(QUERY), ['south/O\u0308lçüm.md'])
 
+    def test_trailing_folders_resolve_like_lint_but_never_by_name_alone(self):
+        self.ingest('old', QUERY, 'knowledge/kavramlar/Ölçüm.md')
+        self.ingest('other', QUERY, 'south/Ölçüm.md')
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['[[kavramlar/Ölçüm#Plan]]'])
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual((retired, dead), ({'old'}, []))
+        self.assertEqual(self.sources(QUERY), ['south/Ölçüm.md'])
+        self.ingest('twin', QUERY, 'arsiv/kavramlar/Ölçüm.md')
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual(retired, set())
+        self.assertEqual([item['reason'] for item in dead], ['ambiguous supersedes reference'])
+
     def test_missing_supersedes_path_does_not_excuse_a_citation_of_a_rejected_namesake(self):
         rejected = {'id': 'old', 'source': 'south/O\u0308lçüm.md', 'kind': 'inference', 'validity': 'rejected'}
         note = {'id': 'new', 'source': 'north/new.md', 'text': '[[south/Ölçüm]]',
