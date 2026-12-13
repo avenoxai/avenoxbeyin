@@ -290,6 +290,99 @@ class CheckpointTest(unittest.TestCase):
         self.assertIn("Güncel kart.", content)
         self.assertNotIn("Eski kartın sonucu.", content)
 
+    def _archive_checkpoint_card(self):
+        old = {
+            "card": {"label": "previous", "body": "Synthetic previous card. " * 35},
+            "receipt": {"event_id": "checkpoint-previous", "summary": "Synthetic result",
+                        "refs": ["knowledge/test.md"]},
+            "now": "2026-11-18T12:00:00",
+        }
+        first = run_checkpoint(self.sync, self.vault, self.state, old, "claude", "archive-owner")
+        self.assertEqual(first["steps"]["card"], "written")
+        self.assertEqual(first["steps"]["receipt"], "succeeded")
+        newer = {"card": {"body": "Synthetic filler. " * 128}, "now": "2026-11-18T12:46:00"}
+        moved = run_checkpoint(self.sync, self.vault, self.state, newer, "claude", "other-owner")
+        self.assertEqual(moved["steps"]["compact"], "compacted")
+        archive = self.comp / "Ar\u015fiv" / "Last-Session-2026-11.md"
+        self.assertIn("Synthetic previous card.", archive.read_text(encoding="utf-8"))
+        self.assertNotIn("Synthetic previous card.", (self.comp / "Last-Session.md").read_text(encoding="utf-8"))
+        return old, archive
+
+    def test_checkpoint_reports_its_different_archived_revision_without_card_text(self):
+        old, archive = self._archive_checkpoint_card()
+        retry = run_checkpoint(self.sync, self.vault, self.state, old, "claude", "archive-owner")
+        self.assertEqual(retry["steps"]["card"], "unchanged")
+        self.assertEqual(retry["steps"]["receipt"], "succeeded")
+        self.assertNotIn("previous_card_archived", retry)
+
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        other = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "unrelated-owner")
+        self.assertNotIn("previous_card_archived", other)
+
+        before_archive = archive.read_bytes()
+        resumed = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+        self.assertEqual(resumed["steps"]["card"], "written")
+        self.assertIs(resumed.get("previous_card_archived"), True)
+        self.assertNotIn("Synthetic previous card.", json.dumps(resumed))
+        self.assertNotIn(archive.name, json.dumps(resumed))
+        self.assertEqual(archive.read_bytes(), before_archive)
+
+        script = Path(__file__).resolve().parents[1] / "scripts" / "beyin_entry.py"
+        with patch.object(sys, "dont_write_bytecode", True):
+            entry = runpy.run_path(str(script))
+        rendered = entry["human_result"](resumed, "checkpoint")
+        self.assertIn("Bu oturumun \u00f6nceki devir kart\u0131 ar\u015fivde.", rendered)
+        self.assertNotIn("Synthetic previous card.", rendered)
+        repeated = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+        self.assertEqual(repeated["steps"]["card"], "unchanged")
+        self.assertNotIn("previous_card_archived", repeated)
+
+    def test_checkpoint_archive_notice_reads_a_leading_bom_before_a_card_or_fence(self):
+        from beyin_v3_checkpoint import _prepare_card
+        from beyin_v3_compact import _record
+
+        old, archive = self._archive_checkpoint_card()
+        path = self.comp / "Last-Session.md"
+        source = path.relative_to(self.vault).as_posix()
+        card, *_ = _prepare_card("", old["card"], "archive-owner", datetime.fromisoformat(old["now"]))
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        for fenced in (False, True):
+            with self.subTest(fenced=fenced):
+                path.write_bytes(b"# Last-Session\r\n")
+                payload = "~~~md\n" + card + "~~~\n" if fenced else card
+                record = _record("move", source, "example", "\ufeff" + payload, "\n")
+                archive.write_bytes(record.encode())
+                result = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+                self.assertEqual(result["steps"]["card"], "written")
+                self.assertIs(result.get("previous_card_archived"), None if fenced else True)
+                self.assertEqual(archive.read_bytes(), record.encode())
+
+    def test_checkpoint_archive_notice_requires_verified_move_and_shareable_live_note(self):
+        from beyin_v3_checkpoint import _prepare_card
+        from beyin_v3_compact import _record
+
+        old, archive = self._archive_checkpoint_card()
+        card_path = self.comp / "Last-Session.md"
+        live = card_path.read_text(encoding="utf-8")
+        saved = archive.read_text(encoding="utf-8")
+        source = card_path.relative_to(self.vault).as_posix()
+        archived_card, *_ = _prepare_card("", old["card"], "archive-owner", datetime.fromisoformat(old["now"]))
+        fenced = _record("move", source, "example", "```md\n" + archived_card + "```\n", "\n")
+        corrupt = saved.replace("Synthetic previous card.", "Synthetic altered card.")
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        for label, prefix, content in (
+            ("private", "---\nvisibility: private\n---\n", saved),
+            ("remote disallowed", "---\nremote_allowed: false\n---\n", saved),
+            ("corrupt move", "", corrupt),
+            ("fenced example", "", fenced),
+        ):
+            with self.subTest(label=label):
+                card_path.write_text(prefix + live, encoding="utf-8", newline="\n")
+                archive.write_text(content, encoding="utf-8", newline="\n")
+                result = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+                self.assertEqual(result["steps"]["card"], "written")
+                self.assertNotIn("previous_card_archived", result)
+
     def test_disabled_compaction_limit_uses_characters_and_stays_off(self):
         limits = self.state / "companion-limits.json"
         limits.write_text(json.dumps({"Last-Session.md": 0, "Threads.md": 1000}),
