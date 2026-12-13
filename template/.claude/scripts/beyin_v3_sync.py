@@ -1487,6 +1487,8 @@ class SyncEngine:
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS learning_map_epoch('
+                       'singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce BLOB NOT NULL, entries INTEGER NOT NULL)')
             import beyin_v3_projections as projections
             if hasattr(projections, 'prepare_receipt_privacy'):  # interrupted upgrade
                 self._receipt_origins = projections.prepare_receipt_privacy(db)
@@ -1736,6 +1738,12 @@ class SyncEngine:
                     sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                        (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
+            try:
+                from beyin_v3_learning import remember_source_map
+            except ImportError:
+                pass  # Mixed versions use the full scan.
+            else:
+                remember_source_map(db, records, indexed)
         for entry in completed:
             entry.unlink(missing_ok=True)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
