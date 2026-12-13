@@ -3297,7 +3297,8 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['context_dedupe'] = {'status': 'unavailable', 'error': type(exc).__name__}
             # Information only: the user's index exclusions, an index.json that is not applied, and
-            # indexed trees that look vendored. Reads the index and one small file; no vault walk.
+            # indexed trees that look vendored or top-level folders whose name looks private. Reads the
+            # index, one small file and the vault's top-level listing; no vault walk.
             try:
                 import beyin_v3_index as index_settings
                 # Before the first sync this table may legitimately be absent. Any

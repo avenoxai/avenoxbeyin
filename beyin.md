@@ -132,6 +132,12 @@ vault'u icin yol
 
 ### Her iki yol icin gecerli
 
+Vault'ta zaten notlar varsa kurulumdan once ayni komutu sonuna `--plan` ekleyerek de calistir.
+Plan ciktisinda `index_scope.review` varsa bu ust klasorlerin adi ozel veya finansal icerik gibi
+duruyor ve ilk taramada indekslenecek. Listeyi kullaniciya goster ve indeks disinda kalmasini
+istediklerini sor. Isterse kurulum komutuna her biri icin `--index-exclude-dir "<klasor-adi>"` ekle;
+istemezse secenek verme, kurulum degismez. Klasorlere ve notlara dokunulmaz.
+
 Vault'ta `.beyin-runtime.json` varsa 3b'deki kurala gore `--state` ile o dis yerel state
 konumu korunur. Yeni kurulumda state macOS, Linux veya Windows icin uygun yerel uygulama
 verisi dizinine, vault disina yazilir. State'i iCloud, OneDrive, Dropbox veya vault icine

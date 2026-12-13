@@ -353,6 +353,23 @@ def index_exclusion_lines(report, pruned=False):
     return lines
 
 
+def sensitive_review_lines(report, py_cmd):
+    """Doctor line for top-level folders whose name looks private and that sync still indexes."""
+    review = report.get('sensitive_review') if isinstance(report, dict) else None
+    dirs = [entry for entry in (review or {}).get('dirs') or [] if isinstance(entry, dict) and entry.get('dir')]
+    if not dirs:
+        return []
+    shown = ', '.join(plain_text(entry['dir']) + (' (' + str(entry['notes']) + ' not)' if entry.get('notes') else '')
+                      for entry in dirs[:5])
+    arguments = ' '.join('--index-exclude-dir ' + (plain_text(entry['dir']) if all(
+        ch.isascii() and (ch.isalnum() or ch in '._-') for ch in entry['dir']) else '"' + plain_text(entry['dir']) + '"')
+        for entry in dirs)
+    return ['Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ' + shown +
+            (' ve başka klasörler' if len(dirs) > 5 or review.get('truncated') else '') +
+            '. Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ' + py_cmd +
+            ' beyin.py preferences ' + arguments + ', ardından ' + py_cmd + ' beyin.py sync']
+
+
 def env_override_lines(overrides):
     """Single-line summary of active allowlisted BEYIN_V3_* env overrides (#961)."""
     if not isinstance(overrides, dict) or not overrides:
@@ -1700,6 +1717,7 @@ def human_result(result, command, installed_version=None):
                          (' ve başka klasörler' if more > 0 or arch_hint.get('truncated') else '') +
                          '). Bağlamdan uzak tutmak için notlara "status: archived" yazın veya klasörü indeks dışında tutun: ' +
                          py_cmd + ' beyin.py preferences ' + exclude_args)
+        lines += sensitive_review_lines(index_scope, py_cmd)
         lines += state_location_lines(result.get('state_location'))
         lines += receipt_line_endings_lines(result.get('receipt_line_endings'))
         backup = result.get('backup') or {}
