@@ -39,6 +39,32 @@ class ReadOnlyPassageCacheTest(unittest.TestCase):
         self.addCleanup(store.close)
         return store
 
+    def test_existing_utf8_cache_below_64_mib_is_reused_without_rewriting(self):
+        store = self.read_only_store()
+        with patch.object(passage, 'CACHE_MAX_BYTES', 64 * 1024 * 1024):
+            expected = passage.context_for(store, 'claude', QUERY)
+        self.assertTrue(expected['records'])
+        original = self.cache.read_bytes()
+        with patch.object(passage, '_passages', side_effect=AssertionError('rebuilt')), \
+                patch.object(passage, '_write_cache', side_effect=AssertionError('rewritten')):
+            actual = passage.context_for(self.read_only_store(), 'claude', QUERY)
+        self.assertEqual(actual, expected)
+        self.assertEqual(self.cache.read_bytes(), original)
+
+    def test_note_fallback_does_not_keep_the_pending_build_alive(self):
+        store = self.read_only_store()
+        retrieve = store._retrieve
+        active = []
+
+        def fallback(*args, **kwargs):
+            active.append(isinstance(sys.exception(), passage.IndexPending))
+            return retrieve(*args, **kwargs)
+
+        with patch.object(passage, 'BUILD_SECONDS', -1), patch.object(store, '_retrieve', fallback):
+            result = passage.context_for(store, 'claude', QUERY, fallback_pending=True)
+        self.assertTrue(result['records'])
+        self.assertEqual(active, [False], 'the traceback retains the whole cache during note ranking')
+
     def test_progress_survives_between_read_only_turns(self):
         database = hashlib.sha256((self.state / "memory.sqlite3").read_bytes()).hexdigest()
         with patch.object(passage, "BUILD_SECONDS", -1.0):  # one record of progress per turn

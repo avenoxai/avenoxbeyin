@@ -1576,7 +1576,46 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     return 'UserPromptSubmit', False
 
 
-def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None):
+def _first_warning(state, harness, session, category):
+    # A ledger has one notice slot. Keep these independent of receipt coverage and each other.
+    try:
+        from beyin_v3_dedupe import notice_delivered, record_delivered
+        scope = harness + '/' + category
+        if notice_delivered(state, scope, session, category):
+            return False
+        record_delivered(state, scope, session, [], notice=category)
+    except Exception:
+        pass  # A diagnostic cannot block the hook.
+    return True
+
+
+def _opening_parts(vault, state, harness, session):
+    """Use one snapshot for the gate and the warning. Keep the default path to one stat."""
+    try:
+        os.lstat(vault / '.beyin-parts.json')
+    except FileNotFoundError:
+        return True, ''
+    except OSError:
+        pass  # Let the reader report an unreadable file.
+    try:
+        from beyin_v3_parts import FILE_SWITCHED, read_switches, stopped
+        switches = read_switches(vault)
+        enabled = 'jobs/receipt-gate' in FILE_SWITCHED and 'jobs/receipt-gate' not in stopped(switches)
+    except Exception:
+        return False, ''  # A partial update cannot establish ownership.
+    held = switches['held']
+    if not held or not _first_warning(state, harness, session, 'parts-held'):
+        return enabled, ''
+    # Never echo parser errors or values from the vault into a client message.
+    reason = 'okunamadı' if switches['error'] else 'içinde tanınmayan değer var'
+    names = ', '.join(entry['name'] for entry in held)
+    gate = ' Otomatik receipt kontrolü durdu.' if any(
+        entry['name'] == 'jobs/receipt-gate' for entry in held) else ''
+    return enabled, (f'Beyin: .beyin-parts.json {reason}. Bekleyen kararlar: {names}.{gate} '
+                     'Dosyayı düzeltip beyin.py doctor ile doğrulayın.')
+
+
+def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None, warnings=None):
     vault, state = store.vault_root, store.state_dir
     topic_session = payload.get('session_id', 'unknown')
     if query and project is None:
@@ -1645,6 +1684,11 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
                 # the standalone job (cache=False) writes nothing to the state folder.
                 if cache:
                     record_error(state, exc)
+                    if warnings is not None and _first_warning(state, harness, topic_session, 'context-timeout'):
+                        message = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. '
+                                   'Tekrarlanırsa beyin.py doctor ile kontrol edin.')
+                        warnings.append(message)
+                        notice = message + '\n' + notice
             except (ValueError, OSError):
                 pass
     return notice, context, inherited, search_turn
@@ -1884,6 +1928,14 @@ def main(*, grant_origin=None, gate=None):
         if result["failed"]:
             raise SystemExit(1)
         return
+    warnings = []
+
+    def response(text):
+        result = output_context(args.harness, event, text)
+        if warnings and args.harness in ('claude', 'codex'):
+            result['systemMessage'] = '\n'.join(warnings)
+        return result
+
     notice = ''
     sync_note = ''  # set when a client refuses the state write or the sync worker spawn
     try:
@@ -2078,8 +2130,16 @@ def main(*, grant_origin=None, gate=None):
                             reset_session_state(state, payload['session_id'])
             except Exception:
                 pass
+        if (event == 'SessionStart' and not args.metadata_only and payload.get('source') != 'compact'
+                and not is_synthetic_prompt(payload)):
+            enabled, held = _opening_parts(vault, state, args.harness, payload.get('session_id'))
+            if gate is None:
+                gate = enabled
+            if held:
+                warnings.append(held)
+                notice = held + '\n' + notice
         if not settings['auto_sync']:
-            print(json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event))
+            print(json.dumps(response(notice)) if notice else quiet(args.harness, event))
             return
         if gate is None:
             from beyin_v3_preferences import receipt_gate_enabled
@@ -2183,7 +2243,7 @@ def main(*, grant_origin=None, gate=None):
                 pass
         inject = settings['context_mode'] == 'turn' or (settings['context_mode'] == 'session' and (event == 'SessionStart' or antigravity_compacted))
         if not inject or args.metadata_only or (event == 'UserPromptSubmit' and is_synthetic_prompt(payload)):
-            print(json.dumps(reminder) if reminder else (json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event)))
+            print(json.dumps(reminder) if reminder else (json.dumps(response(notice)) if notice else quiet(args.harness, event)))
             return
         if event in ("SessionStart", "UserPromptSubmit"):
             deferred = not due and not disabled and not sync_note
@@ -2217,7 +2277,7 @@ def main(*, grant_origin=None, gate=None):
                                "readable yet. Run the local CLI doctor and verify current Markdown sources.")
                     else:
                         msg = skip_notice + ". Read current sources or use beyin.py context for fresh information." + skip_hint
-                    print(json.dumps(output_context(args.harness, event, notice + msg)))
+                    print(json.dumps(response(notice + msg)))
                     return
             else:
                 store = MemoryStore(state, vault)
@@ -2464,7 +2524,7 @@ def main(*, grant_origin=None, gate=None):
                 from beyin_v3_continuity import remember
                 notice, context, inherited, search_turn = _prompt_lookup(
                     store, args.harness, payload, query, project, limit, notice, cache=True,
-                    deadline=started + HOOK_BUDGET)
+                    deadline=started + HOOK_BUDGET, warnings=warnings)
                 # Vague continuations use current local references, not remote transcripts.
                 # Without a jev.json the provider module is never even imported.
                 if search_turn and (state / 'jev.json').exists():
@@ -2507,7 +2567,7 @@ def main(*, grant_origin=None, gate=None):
                     record_usage([])
                     diagnostic = fit_client(args.harness, (notice + warning)[:limit])
                     remember_notice(diagnostic)
-                    print(json.dumps(output_context(args.harness, event, diagnostic)) if diagnostic else "{}")
+                    print(json.dumps(response(diagnostic)) if diagnostic else "{}")
                     return
             if own_notice and own_card in text and own_notice in notice:
                 # A roomy opening already shows the whole card; dropping the copy only shortens it.
@@ -2515,10 +2575,10 @@ def main(*, grant_origin=None, gate=None):
             shown = fit_client(args.harness, (notice + text)[:limit])
             record_usage(usage_records if shown == notice + text else [])
             remember_notice(shown)
-            output = output_context(args.harness, event, shown)
+            output = response(shown)
             print(json.dumps(output))
         else:
-            print(json.dumps(reminder) if reminder else (json.dumps(output_context(args.harness, event, notice)) if notice else quiet(args.harness, event)))
+            print(json.dumps(reminder) if reminder else (json.dumps(response(notice)) if notice else quiet(args.harness, event)))
     except Exception as exc:
         if (locals().get("pending") is True or locals().get("deferred") is True) and type(exc).__module__ == "sqlite3":
             # The previous index stayed locked past the hook budget: the
@@ -2528,11 +2588,11 @@ def main(*, grant_origin=None, gate=None):
                    (locals().get("skip_notice") or 'V3 automatic check deferred by your interval preference') +
                    ". Read current sources or use beyin.py context for fresh information." +
                    str(locals().get("skip_hint") or ''))
-            print(json.dumps(output_context(args.harness, event, notice + msg)))
+            print(json.dumps(response(notice + msg)))
             return
         record_error(state, exc)
         if not args.metadata_only and locals().get("event") in ("SessionStart", "UserPromptSubmit"):
-            print(json.dumps(output_context(args.harness, event, notice + failure_notice(exc))))
+            print(json.dumps(response(notice + failure_notice(exc))))
         else:
             print(quiet(args.harness, locals().get("event") or args.event))
 

@@ -230,7 +230,11 @@ class PerfBudgetTest(unittest.TestCase):
                     patch.object(passage, 'build', wraps=passage.build) as build:
                 text = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
                                    expected_error='ContextDeadlineExceeded')
-            self.assertNotIn('notes/note-0000.md', text)
+                self.assertNotIn('notes/note-0000.md', text)
+                again = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
+                                    expected_error='ContextDeadlineExceeded')
+            self.assertIn('süre sınırı', text)
+            self.assertNotIn('süre sınırı', again)
             build.assert_not_called()
 
     def test_deadline_stops_eligibility_and_note_fallback(self):
