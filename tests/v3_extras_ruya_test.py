@@ -35,6 +35,17 @@ def skills_module():
     return load("v3_skills_ruya", ROOT / "template/.claude/scripts/beyin_v3_skills.py")
 
 
+def vault_engine(vault, state):
+    """The engine a real install puts next to the pack, with the vault's state pinned to `state`.
+
+    The Jev snapshot is taken only with the vault's core filter; without it preview and send refuse.
+    """
+    shutil.copytree(ROOT / "template/.claude/scripts", Path(vault) / ".claude/scripts",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (Path(vault) / ".beyin-runtime.json").write_text(json.dumps({"state": str(Path(state).resolve())}),
+                                                     encoding="utf-8")
+
+
 def links_supported():
     with tempfile.TemporaryDirectory() as tmp:
         try:
@@ -345,10 +356,11 @@ class RuyaPackTest(unittest.TestCase):
         jev = load("ruya_jev_onele", PACK / "jev_onele.py")
         args = mock.Mock(gonder=info["yol"], yeniden=False, esik=0.3)
         preview.write_text("", encoding="utf-8")  # the user removes the only row
+        # The send goes through the core Jev client's opener (redirects refused), not urlopen.
         with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "test"}), \
-                mock.patch.object(jev.urllib.request, "urlopen") as urlopen, mock.patch("builtins.print"):
+                mock.patch.object(jev.urllib.request, "build_opener") as build, mock.patch("builtins.print"):
             jev.gonder(args)
-        urlopen.assert_not_called()
+        build.return_value.open.assert_not_called()
 
         preview.write_text(json.dumps({"oturum": "aaaaaaaa", "ts": "2026-02-01T10:00",
                                        "metin": "ONAYLI METIN", "onceki": ""}) + "\n", encoding="utf-8")
@@ -357,9 +369,11 @@ class RuyaPackTest(unittest.TestCase):
             {"answers": {"kalici": {"noul": 0.9}}, "usage": {"input_tokens": 5}}).encode()
         args.yeniden = True
         with mock.patch.dict(os.environ, {"TYPESAFE_API_KEY": "test"}), \
-                mock.patch.object(jev.urllib.request, "urlopen", return_value=reply) as urlopen, \
+                mock.patch.object(jev.urllib.request, "build_opener") as build, \
                 mock.patch("builtins.print"):
+            build.return_value.open.return_value = reply
             jev.gonder(args)
+        urlopen = build.return_value.open
         self.assertEqual(urlopen.call_count, 1)
         sent = json.loads(urlopen.call_args[0][0].data)
         self.assertEqual(sent["state"], {"previous_assistant_reply": "", "user_message": "ONAYLI METIN"})
@@ -372,6 +386,7 @@ class RuyaPackTest(unittest.TestCase):
     def test_installed_commands_with_cp1252_pipes(self):
         vault = self.base / "Kasa 📥"; vault.mkdir()
         state = self.base / "state"; state.mkdir()
+        vault_engine(vault, state)
         skills_module().import_skill(vault, state, PACK, mode="copy")
         scripts = vault / ".agents/skills/ruya"
         project = "-çalışma-📥"
@@ -404,6 +419,7 @@ class RuyaPackTest(unittest.TestCase):
     def test_installed_run_changes_only_the_note_and_cursor(self):
         vault = self.base / "deneme-kasa"; vault.mkdir(); vault = vault.resolve()
         state = self.base / "state"; state.mkdir()
+        vault_engine(vault, state)
         skills_module().import_skill(vault, state, PACK, mode="copy")
         self.scripts = vault / ".agents/skills/ruya"
         self.ruya = vault / "📥 000-Inbox" / "Ruya"

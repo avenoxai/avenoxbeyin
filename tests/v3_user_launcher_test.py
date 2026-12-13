@@ -146,7 +146,8 @@ class LauncherRecoveryTest(unittest.TestCase):
             config = home / 'config'
             with patch.object(self.launcher, 'directories', return_value=(directory, config)), \
                     patch.object(self.launcher, 'wrapper', return_value=b'complete command'), \
-                    patch.object(self.launcher.shutil, 'which', return_value=None):
+                    patch.object(self.launcher.shutil, 'which', return_value=None), \
+                    patch.object(self.launcher, 'path_command', return_value=None):
                 with patch.object(os, 'link', side_effect=OSError('interrupted')):
                     with self.assertRaisesRegex(OSError, 'interrupted'):
                         self.launcher.manage(home, ['install', '--default', 'agy'], report=False)

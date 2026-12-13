@@ -84,7 +84,9 @@ class NoteCompactLockTest(unittest.TestCase):
         self.write(LIVE, '# Handoff\r\n\r\n## 2026-10-01 09:00\r\nOLD_CARD\r\n'
                    '**Decision:** Synthetic choice.\r\n' + 'old data ' * 130 + '\r\n\r\n'
                    '## 2026-10-25 09:00\r\nCURRENT_CARD\r\n')
-        self.write(ARCHIVE, '\ufeff# Archive\r\nARCHIVE_ANCHOR\r\n')
+        # A private archive as this command writes it; compaction never appends to one that is not.
+        self.write(ARCHIVE, '\ufeff---\r\n{"kind":"note","visibility":"private"}\r\n---\r\n'
+                   '# Archive\r\nARCHIVE_ANCHOR\r\n')
         self.write(LEDGER, '---\r\n{"kind":"note","remote_allowed":false}\r\n---\r\n'
                    '# Decisions\r\nLEDGER_ANCHOR\r\n')
         (self.state / 'companion-limits.json').write_text(

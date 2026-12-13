@@ -18,6 +18,7 @@ import unicodedata
 import urllib.parse
 
 from beyin_v3_index import dir_key
+from beyin_v3_source_paths import EXCLUDED_FILES as EXCLUDED_FILE_NAMES
 
 # ReDoS-safe wikilink pattern: bounded character class prevents catastrophic backtracking.
 # Matches [[target]], [[target|display]], [[target#heading]], [[target#heading|display]], and embeds ![[...]]
@@ -26,11 +27,6 @@ WIKILINK_PATTERN = re.compile(r"!?\[\[([^\[\]\r\n]{1,500})\]\]")
 EXCLUDED_DIR_NAMES = {
     ".git", ".claude", ".agents", ".gemini", ".codex", ".kiro", ".omp", ".opencode",
     ".obsidian", ".trash", "node_modules", "__pycache__", "receipts",
-}
-
-EXCLUDED_FILE_NAMES = {
-    "agents.md", "claude.md", "gemini.md", "skill.md", "hooks.md", "config.md",
-    "settings.md", "instructions.md", "codex.md", "setup.md", "install.md",
 }
 
 MOC_START_MARKER = "<!-- beyin-moc:start -->"
@@ -57,6 +53,8 @@ LINT_REPORT_LIMIT = 100
 MAX_RAW_LINK_CHARS = 200
 _UNPARSEABLE_FRONTMATTER = object()
 _WITHHELD_SENTINEL = object()
+# A larger note is indexed as present but never read into lint or the MOC.
+NOTE_READ_MAX_BYTES = 32 * 1024 * 1024
 
 
 def _norm_key(text):
@@ -290,6 +288,40 @@ def _withheld_metadata(metadata):
             or _status_word(metadata) in RETIRED_STATUSES)
 
 
+class _NoteTooLarge(ValueError):
+    pass
+
+
+def _read_note_text(path):
+    """Text of a regular, non-link note (as read_text would decode it); None for any other file.
+
+    Only a regular file is a note, as for sync: a named pipe, device or socket with a .md name
+    is skipped. The open never blocks and the open descriptor is checked again, so an entry
+    swapped after the first check is not read either. Raises _NoteTooLarge past the cap.
+    """
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    if info.st_size > NOTE_READ_MAX_BYTES:
+        raise _NoteTooLarge()
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags)
+    try:
+        handle = os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            return None
+        data = handle.read(NOTE_READ_MAX_BYTES + 1)  # a file growing after the check stays bounded
+    if len(data) > NOTE_READ_MAX_BYTES:
+        raise _NoteTooLarge()
+    # The same text Path.read_text(encoding='utf-8-sig') returns: universal newlines.
+    return data.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+
+
 def _note_metadata(vault_root, path, *, include_withheld=False, include_content=False):
     """Read note metadata or flag a withheld path or unparseable frontmatter for the index.
 
@@ -302,7 +334,13 @@ def _note_metadata(vault_root, path, *, include_withheld=False, include_content=
             return None
         if _withheld_path(relative):
             return _WITHHELD_SENTINEL if include_withheld and path.is_file() else None
-        text = path.read_text(encoding='utf-8-sig')
+        try:
+            text = _read_note_text(path)
+        except _NoteTooLarge:
+            # Present, so a link to it is not broken, but its body is never checked.
+            return _WITHHELD_SENTINEL if include_withheld else None
+        if text is None:
+            return None
         try:
             metadata, body = parse(text)
         except (ValueError, RecursionError):
@@ -534,6 +572,28 @@ def lint_vault(vault_root, folder=None, *, state=None):
     outgoing_links = defaultdict(set)
     incoming_links = defaultdict(set)
     all_extracted_count = 0
+    # One read and one parse per target and run: [text, headings, anchors], or None when unreadable.
+    # Re-parsing per link made many links to one large note cost links x target size.
+    target_headings = {}
+
+    def has_heading(resolved_path, heading, markdown):
+        if resolved_path not in target_headings:
+            try:
+                text = (vault_root / resolved_path).read_text(encoding='utf-8-sig')
+            except (OSError, UnicodeError):
+                target_headings[resolved_path] = None
+            else:
+                target_headings[resolved_path] = [text, _headings(text), None]
+        entry = target_headings[resolved_path]
+        if entry is None:
+            return False
+        if _norm_key(heading) in entry[1]:
+            return True
+        if not markdown:
+            return False
+        if entry[2] is None:
+            entry[2], entry[0] = _heading_anchors(entry[0]), None
+        return heading.lower() in entry[2]
 
     for rel_path in all_files:
         full_path = vault_root / rel_path
@@ -587,16 +647,9 @@ def lint_vault(vault_root, folder=None, *, state=None):
             public_target = res["exists"]
             # Receipt targets prove file existence only; their bodies are never lint input.
             if (res['exists'] and link['heading']
-                    and _norm_key(res['resolved_path']) not in vault_index.get('receipts', {})):
-                try:
-                    target_text = (vault_root / res['resolved_path']).read_text(encoding='utf-8-sig')
-                    heading = _norm_key(link['heading'])
-                    if (heading not in _headings(target_text) and
-                            (link_type != 'markdown' or
-                             link['heading'].lower() not in _heading_anchors(target_text))):
-                        res = {'exists': False, 'resolved_path': None}
-                except (OSError, UnicodeError):
-                    res = {'exists': False, 'resolved_path': None}
+                    and _norm_key(res['resolved_path']) not in vault_index.get('receipts', {})
+                    and not has_heading(res['resolved_path'], link['heading'], link_type == 'markdown')):
+                res = {'exists': False, 'resolved_path': None}
             if res["exists"]:
                 resolved = res["resolved_path"]
                 outgoing_links[rel_path].add(resolved)
@@ -737,6 +790,16 @@ def _note_title(stem, metadata, body, content):
 
 class MocConflict(ValueError):
     """The MOC file changed outside this command; nothing of the user's text was replaced."""
+
+
+# A wikilink cannot carry these in its target: brackets and "|" end or split it, "#" and
+# "^" start a heading or block reference, and a line break or the MOC markers would break
+# the generated block itself. Obsidian refuses such names for the same reason.
+_UNLINKABLE_PATH = re.compile(r"[\[\]|#^\x00-\x1f\x7f\x85\u2028\u2029]")
+
+
+def _unlinkable_path(relative):
+    return bool(_UNLINKABLE_PATH.search(relative)) or MOC_START_MARKER in relative or MOC_END_MARKER in relative
 
 
 def _link_title(title, fallback):
@@ -922,7 +985,9 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
     _plain_folder_parts(vault_root, folder_path)
 
     moc_path = folder_path / _moc_name(moc_filename)
-    if not moc_path.resolve().is_relative_to(vault_root):
+    # realpath, not resolve(): a looping link raises RuntimeError there on Python 3.11/3.12.
+    moc_real = os.path.realpath(moc_path)
+    if not Path(moc_real).is_relative_to(vault_root):
         raise ValueError("MOC output must remain inside the vault")
     moc_rel = moc_path.relative_to(vault_root).as_posix()
 
@@ -957,14 +1022,14 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
 
     # Collect notes in folder (excluding moc itself)
     notes_by_category = defaultdict(list)
-    skipped = {"other_scope": 0, "narrower_visibility": 0, "untrusted": 0}
+    skipped = {"other_scope": 0, "narrower_visibility": 0, "untrusted": 0, "unlinkable": 0}
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in EXCLUDED_DIR_NAMES]
         for f in files:
             if not f.lower().endswith(".md") or f.startswith("."):
                 continue
             f_path = Path(root) / f
-            if f_path == moc_path or f_path.resolve() == moc_path.resolve():
+            if f_path == moc_path or os.path.realpath(f_path) == moc_real:
                 continue
             note = _note_metadata(vault_root, f_path, include_content=True)
             if note is None:
@@ -977,6 +1042,10 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             reason = _moc_skip_reason(metadata, rel_to_vault, scopes, moc_scope, moc_rank)
             if reason is not None:
                 skipped[reason] += 1
+                continue
+            # The path is written raw into the link and its folders into category headings.
+            if _unlinkable_path(rel_to_vault):
+                skipped["unlinkable"] += 1
                 continue
             rel_to_folder = f_path.relative_to(folder_path).as_posix()
             title = _link_title(_note_title(f_path.stem, metadata, body, content), f_path.stem)

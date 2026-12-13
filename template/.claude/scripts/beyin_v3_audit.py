@@ -16,6 +16,7 @@ import functools
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 _MODULE_DIR = str(Path(__file__).resolve().parent)
@@ -87,6 +88,9 @@ SYSTEM_EXCLUDED_DIRS = _ARCHIVE_TEMPLATE_DIRS | {
 # The official template numbers and decorates its folders: "📦 900-Archive", "📋 Templates".
 _LEADING_NON_LETTERS = re.compile(r'^[\W\d_]+')
 
+# A larger note is never read into the report.
+NOTE_READ_MAX_BYTES = 32 * 1024 * 1024
+
 SYSTEM_EXCLUDED_FILES = {
     'claude.md', 'agents.md', 'readme.md', 'core.md', 'soul.md', 'kurallar.md', 'last-session.md',
     'threads.md', 'journal.md', 'beyin.py'
@@ -116,6 +120,11 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
     if path.is_symlink() or sensitive_source(rel_path):
         return None
     try:
+        info = os.lstat(path)
+        # Only a regular file is a note, as for sync and lint: opening a named pipe, device
+        # or socket with a .md name would block the scan, so it is skipped like a non-note.
+        if not stat.S_ISREG(info.st_mode) or info.st_size > NOTE_READ_MAX_BYTES:
+            return None
         meta, body = parse_frontmatter_and_body(path.read_text(encoding='utf-8', errors='replace'))
     except OSError as exc:
         if strict:
