@@ -24,7 +24,7 @@ OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'of
 # The triage example: one extra comma in a file that switched both parts off.
 BROKEN_OFF = '{"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off",}}\n'
 BOTH = ['seed/companion', 'jobs/skill-mirror']
-ALL_SWITCHES = ['seed/person-template', *BOTH]
+ALL_SWITCHES = ['hooks/claude', 'hooks/codex', 'seed/person-template', *BOTH]
 SKILL = '---\nname: kendi-skill\ndescription: {}\n---\n'
 
 
@@ -95,7 +95,8 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(parts.stopped(result), {'seed/companion'})
         status = parts.status(self.vault)
         self.assertEqual({p['id']: p['state'] for p in status['parts'] if p['switch'] == 'parts_file'},
-                         {'seed/person-template': 'on', 'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
+                         {'hooks/claude': 'on', 'hooks/codex': 'on', 'seed/person-template': 'on',
+                          'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
         self.assertIn('seed/companion için bu sürümün bilmediği değer "replaced"', parts.format_human(status))
         self.assertEqual(self.read(json.dumps({'version': 1})), {'off': [], 'held': [], 'ignored': [], 'error': None})
         for value in (False, 'OFF', None, {'state': 'off'}):
@@ -105,8 +106,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_exclusion_core_and_other_parts_are_ignored_and_named(self):
         names = {'skills': 'exclusion', 'launchers': 'exclusion', 'adapters/hermes': 'exclusion',
-                 'core/runtime': 'core', 'core/note-lock': 'core', 'hooks/claude': 'not_switchable',
-                 'skills/veri-cek': 'not_switchable'}
+                 'core/runtime': 'core', 'core/note-lock': 'core', 'skills/veri-cek': 'not_switchable'}
         result = self.read(json.dumps({'parts': dict.fromkeys(names, 'off')}))
         self.assertEqual(result['off'], [])
         self.assertEqual(result['ignored'], [{'name': name, 'reason': reason} for name, reason in names.items()])
@@ -138,7 +138,7 @@ class ReaderTest(unittest.TestCase):
                 self.assertIn('parts_file_error', status)
                 human = parts.format_human(status)
                 self.assertIn('okunamadı', human)
-                self.assertIn('(seed/person-template, seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
+                self.assertIn('(hooks/claude, hooks/codex, seed/person-template, seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
 
     def test_folder_and_symlink_are_not_read(self):
         # A folder can be made on every platform; a symlink only where the OS lets this user.
@@ -368,7 +368,8 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertTrue((self.vault / '.kiro/skills/beyin/SKILL.md').is_file())
         result = self.beyin('parts')
         self.assertEqual({p['id']: p['state'] for p in result['parts'] if p['switch'] == 'parts_file'},
-                         {'seed/person-template': 'on', 'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
+                         {'hooks/claude': 'on', 'hooks/codex': 'on', 'seed/person-template': 'on',
+                          'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
         # A skill-sync the user runs says the part is off and writes nothing.
         before = all_files(self.vault)
         synced = self.beyin('skill-sync')

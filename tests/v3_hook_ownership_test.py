@@ -1,0 +1,197 @@
+"""Per-client hook ownership through the real installer and update journal."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from v3_package_helpers import INSTALLER, build_package, inherited_env, isolated_env, run_python
+from v3_parts_file_test import all_files
+
+CLAUDE = '.claude/settings.local.json'
+CODEX = '.codex/hooks.json'
+CONFIG = '.codex/config.toml'
+SHARED = '.claude/settings.json'
+EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PreCompact', 'SessionEnd')
+
+
+class OwnershipTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.vault, self.state = self.base / 'vault', self.base / 'state'
+        self.vault.mkdir()
+        self.env = inherited_env(**isolated_env(self.base / 'home'))
+        self.parts = self.vault / '.beyin-parts.json'
+
+    def cli(self, *args, installed=False):
+        script = self.vault / 'beyin.py' if installed else INSTALLER
+        flags = ['--json'] if installed else ['--vault', self.vault, '--state', self.state]
+        done = run_python(script, [*flags, *args], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
+        return json.loads(done.stdout)
+
+    def switches(self, claude, codex):
+        self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': claude, 'hooks/codex': codex}}).encode())
+
+    def seed(self, timeout):
+        groups = [{'hooks': [{'type': 'command', 'command': command, 'timeout': timeout}]}
+                  for command in ('mine', 'second')]
+        data = json.dumps({'hooks': dict.fromkeys(EVENTS, groups)}, indent=4).encode() + b'\r\n'
+        files = {CLAUDE: data, CODEX: data, SHARED: data, CONFIG: b'# mine\r\n[features]\r\nhooks = false\r\n'}
+        for name, raw in files.items():
+            path = self.vault / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(raw)
+        return files
+
+    def check_files(self, files):
+        for name, expected in files.items():
+            raw = (self.vault / name).read_bytes()
+            self.assertTrue(raw == expected, name)
+            if name != CONFIG:
+                for groups in json.loads(raw)['hooks'].values():
+                    self.assertEqual([h['command'] for group in groups for h in group['hooks']], ['mine', 'second'])
+
+    def lifecycle(self, claude, codex):
+        self.switches(claude, codex)
+        files = self.seed(27)
+        before = all_files(self.vault)
+        plan = self.cli('--plan')
+        self.assertEqual(before, all_files(self.vault))
+        self.assertFalse(self.state.exists())
+        self.assertFalse(set(files).intersection(plan['write']))
+        self.assertEqual(plan['hook_ownership']['hooks/claude']['state'], claude)
+        self.cli()
+        self.check_files(files)
+        self.assertIn('Beyin kancasını varsayma', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
+        status = self.cli('parts', installed=True)
+        self.assertEqual({p['id']: p['state'] for p in status['parts'] if p['id'].startswith('hooks/')},
+                         {'hooks/claude': claude, 'hooks/codex': codex})
+        files = self.seed(42)
+        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+        preview = self.cli('update', '--plan', '--package', package, installed=True)
+        self.assertEqual(preview['hook_ownership'], plan['hook_ownership'])
+        self.assertEqual(self.cli('update', '--package', package, installed=True)['status'], 'updated')
+        self.check_files(files)
+        files = self.seed(71)
+        doctor = self.cli('doctor', installed=True)
+        self.assertNotEqual(doctor['status'], 'needs_attention')
+        self.assertEqual(doctor['hook_ownership']['hooks/codex'], codex)
+        self.assertEqual(self.cli('rollback', installed=True)['status'], 'rolled_back')
+        self.check_files(files)
+        self.cli('--uninstall')
+        self.check_files(files)
+
+    def test_replaced_and_off(self):
+        self.lifecycle('replaced', 'off')
+
+    def test_off_and_replaced(self):
+        self.lifecycle('off', 'replaced')
+
+    def test_block_names_inactive_hooks_with_companion_off(self):
+        # The companion-off paragraph has no hook sentence of its own; the note must still land.
+        self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced', 'seed/companion': 'off'}}).encode())
+        self.cli()
+        block = (self.vault / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn('claude için Beyin kancasını varsayma veya kurma. Oturum kimliği verilmediyse uydurma.', block)
+        self.assertNotIn('kart başlığında', block)
+
+    def test_held_and_independent(self):
+        self.switches('future', 'on')
+        self.cli()
+        self.assertFalse((self.vault / CLAUDE).exists())
+        self.assertTrue((self.vault / CODEX).exists())
+        self.parts.write_bytes(b'{')
+        files = self.seed(42)
+        self.cli()
+        self.check_files(files)
+        self.cli('--uninstall')
+        self.check_files(files)
+
+    def test_transition_from_managed(self):
+        files = self.seed(31)
+        self.cli()
+        self.switches('off', 'replaced')
+        for name in (CODEX, CONFIG):
+            (self.vault / name).write_bytes(files[name])
+        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+        self.cli('update', '--package', package, installed=True)
+        self.check_files(files)
+        files = self.seed(81)
+        self.cli('rollback', installed=True)
+        self.check_files(files)
+        self.cli('--uninstall')
+        self.check_files(files)
+
+    def test_active_order_and_timeout(self):
+        self.cli()
+        expected = {}
+        for name in (CLAUDE, CODEX):
+            path = self.vault / name
+            data = json.loads(path.read_bytes())
+            for groups in data['hooks'].values():
+                groups[0]['hooks'][0]['timeout'] = 47
+                groups[0]['hooks'].append({'type': 'command', 'command': 'inner'})
+                groups.append({'hooks': [{'type': 'command', 'command': 'outer'}]})
+            path.write_bytes(json.dumps(data).encode())
+            expected[name] = data
+        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+        self.cli('update', '--package', package, installed=True)
+        for name, data in expected.items():
+            self.assertEqual(json.loads((self.vault / name).read_bytes()), data)
+
+    def test_default_and_explicit_on_are_byte_identical(self):
+        self.seed(12)
+        self.cli()
+        names = (CLAUDE, SHARED, CODEX, CONFIG, 'AGENTS.md', 'CLAUDE.md')
+        expected = {name: (self.vault / name).read_bytes() for name in names}
+        self.cli('--uninstall')
+        self.switches('on', 'on')
+        self.cli()
+        for name, raw in expected.items():
+            self.assertEqual((self.vault / name).read_bytes(), raw)
+
+    def test_other_clients_keep_their_original_switches(self):
+        names = ('harnesses/antigravity', 'adapters/kiro', 'adapters/omp', 'adapters/opencode')
+        paths = {'.agents/hooks.json', '.kiro/hooks/beyin-v3.json', '.omp/hooks/pre/beyin-v3.ts',
+                 '.opencode/plugins/beyin-v3.js'}
+        pi = '.pi/extensions/beyin-v3.ts'
+        self.switches('replaced', 'off')
+        self.assertTrue(paths.union({pi}).issubset(self.cli('--plan')['write']))
+        plan = self.cli('--plan', *[arg for name in names for arg in ('--exclude-component', name)])
+        self.assertFalse(paths.intersection(plan['write']))
+        self.assertIn(pi, plan['write'])
+        self.assertNotIn(pi, self.cli('--plan', '--exclude-component', 'adapters')['write'])
+
+    def test_off_after_timeout_edit_retires_only_recorded_handlers(self):
+        files = self.seed(31)
+        self.cli()
+        self.switches('off', 'off')
+        for name in (CLAUDE, CODEX):
+            path = self.vault / name
+            data = json.loads(path.read_bytes())
+            for groups in data['hooks'].values():
+                groups[-1]['hooks'][0]['timeout'] = 77
+            path.write_bytes(json.dumps(data).encode())
+        self.cli()
+        self.check_files(files)
+
+    def test_replaced_wraps_recorded_commands_and_skips_path_repair(self):
+        self.cli()
+        self.switches('replaced', 'replaced')
+        files = {}
+        for name in (CLAUDE, CODEX):
+            path = self.vault / name
+            data = json.loads(path.read_bytes())
+            for groups in data['hooks'].values():
+                handler = groups[0]['hooks'][0]
+                handler['command'] = 'dispatch ' + handler['command']
+                handler['timeout'] = 91
+            files[name] = json.dumps(data).encode()
+            path.write_bytes(files[name])
+        self.cli()
+        self.cli('hook-reconcile', '--force', installed=True)
+        self.cli('--uninstall')
+        for name, raw in files.items():
+            self.assertEqual((self.vault / name).read_bytes(), raw)
