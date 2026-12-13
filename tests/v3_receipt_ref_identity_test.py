@@ -138,6 +138,21 @@ class ReceiptIdentityTest(unittest.TestCase):
         self.engine.sync()
         self.assert_hidden()
 
+    def test_recovery_after_a_move_keeps_the_claim_hidden_when_the_path_is_reused(self):
+        self.write()
+        with patch.object(self.engine, 'sync', side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                self.submit()
+        self.assertTrue(list(self.engine.journal.glob('*.json')))
+        self.note.rename(self.note.with_name('moved.md'))
+        reports = [self.engine.sync(), self.engine.sync()]
+        self.assertEqual([report['status'] for report in reports], ['succeeded', 'succeeded'],
+                         [report['conflicts'] for report in reports])
+        self.assertEqual(list(self.engine.journal.glob('*.json')), [])
+        self.write('public', body='Unrelated public note at the old path.')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assert_hidden()
+
     def test_legacy_move_already_synced_keeps_the_last_private_deletion(self):
         self.write()
         self.submit()
