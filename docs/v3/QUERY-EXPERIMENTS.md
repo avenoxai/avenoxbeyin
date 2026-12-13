@@ -105,3 +105,28 @@ Bu örnekler belirli hata türlerini yoğunlaştırır. Kurallar geliştirilirke
 Ek kontrol için komuttaki dosya adını `context_relevance_control.json` olarak değiştirin. İlk kurallardan sonra hazırlanan bu kümede 57 kayıt, sekiz konunun her biri için üç soru ve dört yeni noktalı ad var. Her konu bir bilgi sorusu, bir görev sorusu ve bir bağlantı eklenmiş bilgi sorusu içeriyor. İki ana yolda da ilk sıra isabeti 8/28'den 28/28'e, MRR 0,595'ten 1'e çıktı. İlk üç ve ilk beş isabetleri her iki sürümde de 28/28. Aynı konuyu tekrar kullanan bu örnekler, zorlayıcı durumları ayrıca denetler.
 
 `context_titles.json` aynı başlığın altında farklı işler aramayı sınar. 12 başlığın her birinde yalnız başlık, başlıkla birlikte doğru ayrıntı, başka bir notta geçen ayrıntı ve tek bir notta birlikte bulunmayan kelimeler için birer soru var. Her konudaki bir ek notun görünürlüğü gizli olarak ayarlandı. İlk denemedeki başlık hatasını araştırmak için hazırlanan bu 48 soruda açık arama ve otomatik pasaj aramasının ilk sıra isabeti 36/48'den 48/48'e çıktı. Önceden var olan `search_benchmark.json` kümesindeki ilk sıra isabetleri değişmedi. Açık aramada 30/32, otomatik pasajda 31/32.
+
+## Bağımsız Türkçe sorular
+
+İki kümede de her sorunun tek hedef notu var. İlk kümede 84 kurmaca not ve 60 soru bulunuyor. İlk sonuçları inceledikten sonra bu kümeyi geliştirme için kullandık. İkinci kümede 96 farklı not ve 64 soru var. Sorularla cevap anahtarını ayrı hazırladık. İkinci kümeyi ilk kez çalıştırmadan önce verileri `e4fb5650`, arama kodunu `8a88878c` üzerinde sabitledik.
+
+Aşağıdaki komutları bu iki sürümde de depo kökünden çalıştırabilirsin. Her dosyanın yanında SHA-256 özeti bulunur. Değerlendirici bu özeti denetler.
+
+```sh
+python3 scripts/evaluate_v3_search.py --fixture tests/fixtures/v3/context_turkish.json --limit 5 --modes explicit context strict non_strict reranked --json
+python3 scripts/evaluate_v3_search.py --fixture tests/fixtures/v3/context_turkish_holdout.json --limit 5 --modes explicit context strict non_strict reranked --json
+```
+
+| Küme ve arama | Önce ilk 1 / 3 / 5 | Sonra ilk 1 / 3 / 5 | Önce MRR | Sonra MRR |
+| --- | --- | --- | --- | --- |
+| 60 soru, açık arama | 50 / 57 / 59 | 53 / 57 / 59 | 0,896 | 0,923 |
+| 60 soru, otomatik bağlam | 40 / 43 / 43 | 40 / 43 / 43 | 0,692 | 0,692 |
+| 64 soru, açık arama | 47 / 56 / 62 | 48 / 56 / 63 | 0,825 | 0,830 |
+| 64 soru, otomatik bağlam | 42 / 54 / 63 | 42 / 54 / 63 | 0,777 | 0,777 |
+
+Python 3.11 ve 3.14 aynı hedef sıralarını verdi. 3.25.2 motorunu aynı değerlendirme koduyla çalıştırınca iki kümede de önceki sonuçları aldık. 3.25.2 ile gelen değerlendirme komutu `explicit` seçeneğini tanımaz.
+
+- Açık aramada “Kumsal’da” sözcüğündeki ek, tek başına ilgisiz bir notu artık getirmez. Ayrı yazılmış “da” korunur. Bir sözcük için birden çok olası yazım düzeltmesi varsa bunlar o sözcüğün ağırlığını paylaşır.
+- Tek bir gün ve Türkçe ay adı yan yana yazılırsa, aynı tarih başlığın ilk 160 veya metnin ilk 2.048 karakterinde geçiyorsa o sonuç ek puan alır. Soruda bitişik bir yıl da varsa yılın eşleşmesi gerekir. Birden fazla gün ve ay içeren sorular bu puanı almaz. Dosya zamanından tarih çıkarılmaz.
+- Ayrı tutulan 64 soruda `soru-030` ikincilikten birinciliğe, `soru-036` ilk beşin dışından beşinciliğe geldi. Güncel kararı soran `soru-047` ve `soru-051` ikincilikten üçüncülüğe geriledi. Bu ölçüm, farklı kasalarda genel bir iyileşme garantisi vermez.
+- Otomatik bağlamın kapsamı değişmedi. İlk kümede hedefi günlük kaydı olan 14 soru bu yolda varsayılan olarak kapsam dışındadır. Tarih içeren 12 sorunun tamamı da bu gruptadır. Sonuçları otomatik tarih arama başarısı olarak yorumlamamak gerekir.
