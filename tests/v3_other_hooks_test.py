@@ -135,6 +135,10 @@ class OtherHooksInstallTest(unittest.TestCase):
         self.assertEqual(by_key(plan['diger_hooklar']), by_key(expected_rows()))
         self.assertIn('Stop iki kez', plan['diger_hooklar_notu'])
         self.assertIn('harnesses/antigravity', plan['diger_hooklar_notu'])
+        # Claude Code and Codex registrations can be switched off or handed over since hooks/*.
+        for switch in ('.beyin-parts.json', 'hooks/claude', 'hooks/codex', '"off"', '"replaced"'):
+            self.assertIn(switch, plan['diger_hooklar_notu'])
+        self.assertNotIn('henüz yok', plan['diger_hooklar_notu'])
         # Beyin's own Antigravity handlers are left out of that file, so nothing runs twice there.
         plan = self.plan('--exclude-component', 'harnesses/antigravity')
         self.assertEqual(by_key(plan['diger_hooklar']),

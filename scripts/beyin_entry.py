@@ -1842,6 +1842,8 @@ def human_result(result, command, installed_version=None):
         actions = {'register': 'kancaları kaydet', 'enable': 'kancaları etkinleştir',
                    'clean_legacy': 'eski kayıtları temizle', 'skip': 'dokunma', 'retire': 'ürün kaydını kaldır'}
         for part, entry in result.get('hook_ownership', {}).items():
+            if entry['state'] == 'on':
+                continue  # the default: the preview reads as the previous release's did
             for name, action in entry['files'].items():
                 lines.append(f"{part} ({entry['state']}) {name} — {actions.get(action, action)}")
             for name, events in entry.get('registered', {}).items():

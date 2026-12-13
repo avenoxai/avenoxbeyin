@@ -85,12 +85,21 @@ ayrı bir iştir: kurulu kopyaların kaldırılması kendi planını ve rollback
 ## Değişmezler
 
 Sözleşmenin her dilimi bu kurallara uyar. İkincisi, üçüncüsü ve yedincisi bugün testle sabittir
-(`tests/v3_parts_contract_test.py`, `tests/v3_parts_file_test.py`). Birincisi için test, yalnız
-tanınmayan girdiler taşıyan ayar dosyasının kurulumu değiştirmediğini sınar; bir önceki sürümle
-karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
+(`tests/v3_parts_contract_test.py`, `tests/v3_parts_file_test.py`). Birincisi için
+`tests/v3_hook_previous_release_test.py` önceki sürümün (bugün `v3.26.0`) kendi kurucusunu git
+etiketinden çıkarıp aynı kasa yolunda çalıştırır ve kanca dosyalarını, kural dosyalarını, planı ve
+güncelleme önizlemesini karşılaştırır; etiketi olmayan sığ bir klonda atlanır. O sürüme rollback
+her dilimde elle koşulur.
 
 1. **Ayarsız kurulum aynıdır.** Parça ayarı olmayan kasada kurulumun yazdığı dosyalar, kanca
-   girdileri ve çıktılar bir önceki sürümle aynıdır.
+   girdileri ve çıktılar bir önceki sürümle aynıdır. Bilinçli istisnalar:
+   - Kullanıcı Beyin'in kanca girdisini başka bir gruba ya da sıraya taşıdıysa veya zaman aşımını
+     pozitif bir tam sayıya değiştirdiyse yeniden kurulum ve güncelleme bunu korur (aşağıda
+     [Kanca kayıtları](#kanca-kayıtları), Açık). Önceki sürüm girdiyi sona yeniden kuruyor, zaman
+     aşımı değişikliğinde ise çakışma verip duruyordu. Dokunulmamış kasada baytlar aynıdır.
+   - `--plan` JSON çıktısına alan eklenir: her zaman `hook_ownership` ve `diger_hooklar`; duruma göre
+     `diger_hooklar_notu`, `preserved_rollback_version` ve `index_scope`. Var olan alanların değeri
+     aynıdır. İnsan okunur güncelleme önizlemesi açık (`on`) kanca kayıtları için satır eklemez.
 2. **Sahipsiz dosya yoktur.** Varsayılan düzendeki bir kasada kurucunun ve bir tam kanca turunun
    (Claude Code'un bütün olayları ve ardından işçi) kasaya yazdığı her dosya tam bir parçanın
    alanındadır. Kasaya yeni bir dosya yazan değişiklik, o dosyayı bir parçaya bağlamadan giremez
