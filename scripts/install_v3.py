@@ -56,6 +56,7 @@ is_component_excluded = managed.is_component_excluded
 # _install has a local named `managed`; it reaches these through module names.
 AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
 unpaired_marker_line = managed.unpaired_marker_line
+other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
@@ -1478,6 +1479,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     def foreign(name, event):
         return lambda path: retired_foreign.append({"file": name, "event": event, "path": path})
 
+    # The merged hook files as planned, for the plan's report of other tools' handlers.
+    hook_views = {}
+
     # A user edit outside a managed block passes the semantic check. It must still be the
     # same input we merged, or the stale plan would silently discard that edit.
     merge_inputs = {}
@@ -1518,6 +1522,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 group["matcher"] = "Edit|Write|apply_patch|MultiEdit|NotebookEdit"
             hooks.setdefault(event, []).append(group)
         add(name, jbytes(data))
+        hook_views[name] = data
         manifest.setdefault("new_commands", []).extend([posix, windows])
     kiro_hooks = []
     for event in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"):
@@ -1538,6 +1543,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
+        hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
     data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
     data.pop("avenox-beyin", None)
@@ -1557,6 +1563,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                               else [handler])
         data["beyin-v3"] = managed
         add(".agents/hooks.json", jbytes(data))
+        hook_views[".agents/hooks.json"] = data
     cfg = vault / ".codex/config.toml"
     text = read_for_merge(cfg)
     add(".codex/config.toml", codex_hooks_enabled(text).encode())
@@ -1735,6 +1742,9 @@ On an empty local context search, use a configured note-language hint to retry w
     else:
         next_manifest.pop("excluded_components", None)
     if plan_only:
+        # Information only, read from the merged files: handlers of other tools that will run on
+        # the same events as Beyin's. The install keeps them as they are.
+        found_other_hooks = other_hooks(hook_views, next_manifest["commands"], kept)
         # The updater that applies this plan may be an older release that sets these modes as
         # they are. Ask for no group or other bit an existing file does not already have, the
         # same rule the current updater applies; a new file keeps its planned mode.
@@ -1749,7 +1759,8 @@ On an empty local context search, use a configured note-language hint to retry w
                 if kept != wanted:
                     modes[name] = kept
         plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
-                "preserved_excluded": preserved_excluded, "preimage_hashes": preimage_hashes}
+                "preserved_excluded": preserved_excluded, "preimage_hashes": preimage_hashes,
+                "other_hooks": found_other_hooks}
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
         return plan
@@ -2013,6 +2024,9 @@ def plan_report(plan):
             "excluded": sorted(plan["manifest"].get("excluded_components", [])),
             "removed": sorted(plan.get("removed", [])),
             "preserved_excluded": sorted(plan.get("preserved_excluded", [])),
+            # Other tools' hook handlers on Beyin's events: kept, and run next to Beyin's.
+            "diger_hooklar": plan.get("other_hooks", []),
+            **({"diger_hooklar_notu": OTHER_HOOKS_NOTE} if plan.get("other_hooks") else {}),
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 
