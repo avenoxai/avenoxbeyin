@@ -416,6 +416,15 @@ def companion_opening_lines(opening):
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
+    identity_name = opening.get('identity') or 'Core.md'
+    identity_entry = files.get(identity_name)
+    pinned = identity_entry.get('pinned_omitted') if isinstance(identity_entry, dict) else None
+    if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
+        # Information, like the rules' pin overflow (#890): the opening still shows the rules first.
+        lines.append(f'Sabitlenmiş (beyin:pin) {pinned} kimlik maddesi açılışa sığmıyor '
+                     f'({plain_text(identity_name)}, bilgi): sabitlenen kimlik maddeleri açılış bütçesinin '
+                     'en fazla %10\'unu kullanır. İşaretli maddeyi kısaltın, işareti en önemli birkaç '
+                     'maddeye indirin ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):
