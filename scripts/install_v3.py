@@ -1734,6 +1734,8 @@ On an empty local context search, use a configured note-language hint to retry w
         next_manifest["excluded_components"] = sorted(user_excluded)
     else:
         next_manifest.pop("excluded_components", None)
+    spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
+    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     if plan_only:
         # The updater that applies this plan may be an older release that sets these modes as
         # they are. Ask for no group or other bit an existing file does not already have, the
@@ -1750,6 +1752,9 @@ On an empty local context search, use a configured note-language hint to retry w
                     modes[name] = kept
         plan = {"planned": planned, "manifest": next_manifest, "modes": modes, "removed": removed,
                 "preserved_excluded": preserved_excluded, "preimage_hashes": preimage_hashes}
+        previous = updater.previous_release(vault, state, updater.current_version(vault), version)
+        if previous is not None:
+            plan["preserved_rollback_version"] = previous["from_version"]
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
         return plan
@@ -1772,8 +1777,6 @@ On an empty local context search, use a configured note-language hint to retry w
             folder.rmdir()
         except OSError:
             pass  # still holds other files: left as it is
-    spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
-    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     # A linked stamp is keyed by its resolved target in the plan. Journal it only
     # once, last, so _apply verifies the runtime before publishing the version.
     stamp_name = stamp_target.relative_to(vault).as_posix()
@@ -2013,6 +2016,8 @@ def plan_report(plan):
             "excluded": sorted(plan["manifest"].get("excluded_components", [])),
             "removed": sorted(plan.get("removed", [])),
             "preserved_excluded": sorted(plan.get("preserved_excluded", [])),
+            **({"preserved_rollback_version": plan["preserved_rollback_version"]}
+               if "preserved_rollback_version" in plan else {}),
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 

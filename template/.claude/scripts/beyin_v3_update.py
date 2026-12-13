@@ -614,8 +614,39 @@ def _planned_mode(new_mode, old_mode):
     return (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
 
 
+def previous_release(vault, state, installed, target):
+    """Only carry a real upgrade forward, never a fresh install or another vault's paths."""
+    path = state / 'last-update.json'
+    if installed != target or not path.exists():
+        return None
+    record = json.loads(path.read_bytes())
+    if (record.get('direction') == 'update' and record.get('vault') == str(vault)
+            and record.get('to_version') == target and record.get('from_version') not in (None, '0.0.0', target)):
+        return record
+
+
+def _reinstall_backup(record, journal):
+    # Keep the original preimages, modes and timestamps. Only advance a baseline
+    # we still own: adopting user edits here would let rollback silently erase them.
+    changes = {(op['scope'], op['name']): op for op in journal['operations']}
+    for item in record['operations']:
+        change = changes.pop((item['scope'], item['name']), None)
+        if change and unchanged(decode(change['old']), decode(item['new'])):
+            item['new'] = change['new']
+            if 'new_mode' in change:
+                item['new_mode'] = change['new_mode']
+    # A newly included component also needs undoing. Keep verification last.
+    record['operations'][-1:-1] = changes.values()
+    if 'migration_result' in journal and journal['migration_backup'] == record.get('migration_result'):
+        record['migration_result'] = journal['migration_result']
+    return record
+
+
 def _apply(vault, state, journal, migration=None):
     finalized_bytes = None
+    previous = None
+    if journal['direction'] == 'update':
+        previous = previous_release(vault, state, journal['from_version'], journal['to_version'])
     _sweep_update_temps(vault, state, journal)
     if journal['direction'] == 'uninstall':
         _unlink_skill_mirrors(vault, journal)
@@ -674,6 +705,9 @@ def _apply(vault, state, journal, migration=None):
         transaction_hook('after_replace', index)
     _prune_emptied_skill_folders(vault, state, journal)
     if journal['direction'] == 'update':
+        # Keep the pending journal separate so a stopped reinstall can still be cancelled.
+        if previous is not None:
+            finalized_bytes = jbytes(_reinstall_backup(previous, journal))
         atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
