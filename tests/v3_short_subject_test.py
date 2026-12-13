@@ -74,6 +74,8 @@ class ShortSubjectTest(v3_passage_test.Vault):
         name = unicodedata.normalize('NFD', 'İETT')
         self.seed('bus', name)
         self.assertEqual(self.sources("İETT'yi kısaca açıkla"), ['notes/bus.md'])
+        self.seed('mixed', 'I\u0307ŞLEM')
+        self.assertEqual(self.sources("İŞLEM kısaca açıkla"), ['notes/mixed.md'])
         self.ingest('shadow', 'TXC' + chr(0x0327) + ' haberleri.', 'notes/other.md', title='TXC haberleri')
         self.assertEqual(self.sources("TXC'yi kısaca açıkla"), [])
 
@@ -154,12 +156,20 @@ class ShortSubjectTest(v3_passage_test.Vault):
 
     def test_name_boundaries_reject_each_literal_independently(self):
         forms = (r'folder\{}', r'{}\cfg', '{}‐2', '{}‑2', '{}́', '{}．com',
+                 '{}?client=yes', '{}!text', "{}'other", "{}'yiz", "{}’yıx", '{};version', '{},ext',
                  'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}', '{}#', '{}+')
         for n, form in enumerate(forms):
             code = 'NET' + str(n)
             self.seed(str(n), form.format(code))
             with self.subTest(form=form):
                 self.assertEqual(self.sources(f"{code} için bilgi verir misin?"), [])
+
+    def test_real_sentence_boundaries_and_inflected_names_remain_visible(self):
+        for n, surface in enumerate(('{}?', '{}!', '{}…', '“{}”', "'{}'", "{}'yi", '{}’de.', '{}: rapor')):
+            code = 'BUS' + str(n)
+            self.seed(str(n), surface.format(code))
+            with self.subTest(surface=surface):
+                self.assertEqual(self.sources(f"{code} kısaca açıkla"), [f'notes/{n}.md'])
 
     def test_existing_match_does_not_need_a_second_search(self):
         self.seed()

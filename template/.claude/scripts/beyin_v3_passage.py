@@ -889,9 +889,19 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     # Match an entire literal, including in decomposed Markdown. Use
     # separators, not \b: a dot, a path separator or a combining mark
     # must not turn one part of a different identifier into this name.
-    spellings = dict.fromkeys((name, unicodedata.normalize('NFD', name)))
-    literal = '|'.join(re.escape(s) for s in spellings)
-    pattern = re.compile(r"""(?<![^\s(“"'‘\[`])(?:""" + literal + r""")(?=$|[\s)\]”"`,!?;]|[.:](?!\S)|['’])""")
+    def spelling(char):
+        nfd = unicodedata.normalize('NFD', char)
+        if nfd == char:
+            return re.escape(char)
+        return '(?:' + re.escape(char) + '|' + re.escape(nfd) + ')'
+
+    # A single word may mix precomposed and decomposed characters. Match
+    # on the original text so all offsets still address the actual source.
+    literal = ''.join(map(spelling, name))
+    suffix = '|'.join(sorted(_CASE_SUFFIX))
+    left = r"""(?<![^\s(“"'‘\[`])"""
+    right = r"""(?:$|[\s)\]”"`]|[.,:;!?…](?!\S))"""
+    pattern = re.compile(left + literal + r"(?=(?:['’](?:" + suffix + r")?)?" + right + ")")
     owner = None
     for record in candidates:
         title = record.get('title')
@@ -914,7 +924,7 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
         if record['id'] != owner:
             return None
         stop = min(end, start + 4096)
-        found = pattern.search(record['text'], start, stop + 2)
+        found = pattern.search(record['text'], start, stop + 8)  # include suffix and punctuation lookahead
         return found if found and found.end() <= stop else None
 
     for rank, match in search(index, reduced, 1, floor, ignored=ignored, compounds=compounds,
