@@ -460,10 +460,11 @@ durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmez
 Her dilim ayrı ve küçük bir PR'dır; sıra bağımlılığa göredir.
 
 1. Parça kaydı, `beyin.py parts`, sözleşme testleri.
-2. `.beyin-parts.json` ve ilk yeni anahtarlar: `seed/person-template`, `seed/companion`, `jobs/skill-mirror`.
+2. `.beyin-parts.json` ve ilk yeni anahtarlar: `seed/person-template`, `seed/companion`, `jobs/skill-mirror` (var).
 3. Aynı sürümde uygulama: parça durumu değişince bir sonraki sürümü beklemeden uygulanması.
-4. `hooks/claude` ve `hooks/codex` için kapalı ve devralındı durumları (bu dilim).
-5. Kasaya yazmayan kanca işlerinin kaydı ve iş başına anahtar.
+4. `hooks/claude` ve `hooks/codex` için kapalı ve devralındı durumları (var).
+5. Kasaya yazmayan kanca işlerinin kaydı ve iş başına anahtar. Bugün var olanlar: tek bağımsız iş
+   `hook run prompt-context` ve receipt kapısı anahtarı `jobs/receipt-gate`.
 6. Doctor'da parça bölümü: kapalı ve devralınmış parçalar bilgi olarak.
 7. Kayıt, görev ve görünüm depoları için parça ve yer ayarı.
 8. Yalnız bağlan profili.
