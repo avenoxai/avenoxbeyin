@@ -862,7 +862,7 @@ def _requested_name(query):
     for word in words:
         word = word.removesuffix(',')
         lower = word.replace('İ', 'i').lower()
-        if lower in _REQUEST_WORDS and not word.isupper():
+        if lower in _REQUEST_WORDS and (word.islower() or word.istitle()):
             continue
         base, mark, suffix = word.replace('’', "'").partition("'")
         if name is not None or not 2 <= len(base) <= 64 or (mark and suffix not in _CASE_SUFFIX):

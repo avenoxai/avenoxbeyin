@@ -34,6 +34,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
     def test_real_second_topic_unknown_terms_and_urls_never_count_as_padding(self):
         self.seed()
         for query in ('MQTT kuantum', 'MQTT öneri maliyeti', 'MQTT HTTP', 'geçelim MQTT video',
+                      'MQTT ile VaR hakkında bilgi ver', 'VaR ile MQTT hakkında bilgi ver',
                       'https://example.org/MQTT geçelim', 'MQTT göndermeyin', 'MQTT değil kısaca açıkla',
                       'MQTT x açıkla', 'MQTT 8 açıkla', 'MQTT 🐍 açıkla', 'MQTT こんにちは açıkla', 'MQTT + VPS', 'MQTT.org konusuna geçelim'):
             with self.subTest(query=query):
