@@ -656,33 +656,91 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     _finalize_injections(injections, last, last_note_read, scope)
 
 
-def _hermes_snapshot(db_path, directory):
-    """Copy state.db (and its -wal) into a private folder; never open the original with SQLite.
+# The copy of state.db and its -wal together: larger databases are skipped, not copied.
+HERMES_COPY_MAX_BYTES = 1 << 30
+# A copy taken while Hermes wrote is discarded; after this many attempts the source is unavailable.
+HERMES_SNAPSHOT_ATTEMPTS = 3
 
-    Even `mode=ro` makes SQLite create -wal and -shm beside a WAL database, and a reader of
-    the live file shares its locks. The -wal is copied first: a checkpoint between the two
-    copies then leaves a database that already holds the copied frames. A torn copy fails as
-    invalid_sqlite. This runs in its own process: a raw read of the file there never touches
-    the locks Hermes holds.
-    """
-    copied = directory / 'state.db'
-    for suffix in ('-wal', ''):
-        source = Path(str(db_path) + suffix)
+
+class HermesSnapshotTooLarge(Exception):
+    pass
+
+
+class HermesSnapshotUnstable(Exception):
+    pass
+
+
+def _hermes_mark(path):
+    """Identity, size, mtime and header bytes of one file, or None when it does not exist."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError('not a regular file')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    with open(os.open(path, flags), 'rb') as stream:
+        header = stream.read(100)  # the database header, or the WAL header and first frame header
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, header
+
+
+def _hermes_copy_once(db_path, copied):
+    sources = [(Path(str(db_path) + suffix), Path(str(copied) + suffix)) for suffix in ('-wal', '')]
+    budget = HERMES_COPY_MAX_BYTES
+    for source, target in sources:
+        if target.exists():
+            target.unlink()
         try:
             info = os.lstat(source)
         except FileNotFoundError:
-            if suffix:
+            if source.name.endswith('-wal'):
                 continue
             raise
         if not stat.S_ISREG(info.st_mode):
             raise OSError('not a regular file')
         flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
-        with open(os.open(source, flags), 'rb') as stream, open(str(copied) + suffix, 'xb') as target:
+        with open(os.open(source, flags), 'rb') as stream, open(target, 'xb') as out:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise OSError('not a regular file')
             while chunk := stream.read(1 << 20):
-                target.write(chunk)
-    return copied
+                budget -= len(chunk)
+                if budget < 0:
+                    raise HermesSnapshotTooLarge()
+                out.write(chunk)
+
+
+def _hermes_snapshot(db_path, directory):
+    """Copy state.db (and its -wal) into a private folder; never open the original with SQLite.
+
+    Even `mode=ro` makes SQLite create -wal and -shm beside a WAL database, and a reader of
+    the live file shares its locks. A copy is kept only when neither file changed while it
+    was taken (device, inode, size, mtime and header bytes before and after) and the copy
+    passes SQLite's quick_check: a commit plus a checkpoint between the two copies otherwise
+    leaves a torn database. A changed copy is retried, then reported unavailable. This runs
+    in its own process: a raw read of the file there never touches the locks Hermes holds.
+    """
+    copied = directory / 'state.db'
+    wal = Path(str(db_path) + '-wal')
+    for _ in range(HERMES_SNAPSHOT_ATTEMPTS):
+        before = (_hermes_mark(db_path), _hermes_mark(wal))
+        if before[0] is None:
+            raise FileNotFoundError(str(db_path))
+        if sum(mark[2] for mark in before if mark) > HERMES_COPY_MAX_BYTES:
+            raise HermesSnapshotTooLarge()
+        _hermes_copy_once(db_path, copied)
+        if (_hermes_mark(db_path), _hermes_mark(wal)) != before:
+            continue
+        try:
+            check = sqlite3.connect(f'{copied.resolve().as_uri()}?mode=ro', uri=True, timeout=1.0)
+            try:
+                ok = check.execute('PRAGMA quick_check').fetchone() == ('ok',)
+            finally:
+                check.close()
+        except sqlite3.Error:
+            ok = False
+        if ok:
+            return copied
+    raise HermesSnapshotUnstable()
 
 
 # Hermes platform names a report may show; any other sessions.source value is counted as 'other'.
@@ -716,27 +774,59 @@ def _hermes_served_keys(vault):
         return set()
 
 
-def _hermes_in_vault(rows, roots, served):
-    """Session ids of this vault: a recorded cwd inside it, or a cwd-less session (a gateway
-    chat, which Hermes v0.23.5 stores without cwd) that this vault's plugin served. A child
-    session belongs where its parent does."""
+def _hermes_cwd_inside(vault_info, cwd):
+    """True only for an absolute cwd that exists here and whose canonical path is the vault or
+    lies under it. Compared by file identity, not by spelling: case never conflates two POSIX
+    folders, a case-insensitive volume still matches, and a symlink out of the vault is out."""
+    if vault_info is None or not isinstance(cwd, str) or '\0' in cwd:
+        return False
+    path = Path(cwd)
+    if not path.is_absolute():
+        return False  # A relative cwd names no folder on its own.
+    try:
+        real = path.resolve(strict=True)
+        for candidate in (real, *real.parents):
+            if os.path.samestat(os.stat(candidate), vault_info):
+                return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return False
+
+
+def _hermes_in_vault(rows, vault, served):
+    """Session ids of this vault. Precedence, first match decides:
+
+    1. a recorded cwd: inside the vault (canonical containment) or not;
+    2. no cwd, and this vault's Beyin plugin served the session (a gateway chat, which
+       Hermes v0.23.5 stores without cwd): inside;
+    3. no own evidence: the parent session's membership (a subagent of a served chat);
+    4. otherwise outside.
+    A session's own cwd is the strongest fact: a subagent started in another vault's
+    folder works there, whatever its parent was.
+    """
+    try:
+        vault_info = os.stat(Path(vault).resolve(strict=True)) if vault is not None else None
+    except (OSError, RuntimeError, ValueError):
+        vault_info = None
     by_id = {row['id']: row for row in rows}
     decided = {}
 
-    def inside(session_id, depth=0):
+    def inside(session_id, seen=()):
         if session_id in decided:
             return decided[session_id]
         row = by_id.get(session_id)
-        result = False
-        if row is not None and depth < 32:
-            cwd = row['cwd']
-            if isinstance(cwd, str) and cwd.strip():
-                result = roots.relative(cwd.rstrip('/\\') + '/x', None) is not None
-            elif isinstance(session_id, str) and hashlib.sha256(
-                    session_id.encode('utf-8', errors='surrogatepass')).hexdigest() in served:
-                result = True
-            elif row['parent_session_id'] is not None:
-                result = inside(row['parent_session_id'], depth + 1)
+        if row is None or session_id in seen:
+            return False
+        cwd = row['cwd']
+        if isinstance(cwd, str) and cwd.strip():
+            result = _hermes_cwd_inside(vault_info, cwd)
+        elif isinstance(session_id, str) and hashlib.sha256(
+                session_id.encode('utf-8', errors='surrogatepass')).hexdigest() in served:
+            result = True
+        elif row['parent_session_id'] is not None:
+            result = inside(row['parent_session_id'], (*seen, session_id))
+        else:
+            result = False
         decided[session_id] = result
         return result
 
@@ -755,6 +845,11 @@ def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
     with tempfile.TemporaryDirectory(prefix='beyin-hermes-usage-') as private:
         try:
             copied = _hermes_snapshot(db_path, Path(private))
+        except HermesSnapshotTooLarge:
+            return {'status': 'skipped', 'schema_version': None, 'reason': 'too_large',
+                    'limit_bytes': HERMES_COPY_MAX_BYTES}
+        except HermesSnapshotUnstable:
+            return {'status': 'unavailable', 'schema_version': None, 'reason': 'unstable_snapshot'}
         except OSError:
             return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
         try:
@@ -776,7 +871,7 @@ def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
             try:
                 rows = conn.execute('SELECT id, source, parent_session_id, started_at, ended_at, cwd '
                                     'FROM sessions ORDER BY started_at, id').fetchall()
-                own = _hermes_in_vault(rows, roots, _hermes_served_keys(vault) if vault is not None else set())
+                own = _hermes_in_vault(rows, vault, _hermes_served_keys(vault) if vault is not None else set())
                 for srow in rows:
                     if since is not None:
                         ts = srow['ended_at'] if srow['ended_at'] is not None else srow['started_at']
@@ -881,7 +976,8 @@ def human(report):
         hermes = report['hermes']
         lines.append('')
         if hermes.get('status') != 'ok':
-            lines.append(f"[Hermes Agent] durum: desteklenmiyor ({hermes.get('reason', 'unknown')})")
+            label = {'skipped': 'atlandı', 'unavailable': 'okunamadı'}.get(hermes.get('status'), 'desteklenmiyor')
+            lines.append(f"[Hermes Agent] durum: {label} ({hermes.get('reason', 'unknown')})")
         else:
             sources = ', '.join(f'{k}={v}' for k, v in hermes.get('sources', {}).items()) or 'yok'
             lines.append(f"[Hermes Agent] şema v{hermes['schema_version']} | oturum {hermes['sessions']} ({sources})")

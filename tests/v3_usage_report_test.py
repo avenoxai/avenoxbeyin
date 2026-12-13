@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch as mock_patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -679,6 +680,134 @@ class HermesUsageReport(unittest.TestCase):
         dumped = json.dumps(report, ensure_ascii=False)
         for private in ('4815162342', 'Baska Kasa', 'tg-foreign', 'cli-other'):
             self.assertNotIn(private, dumped)
+
+    # Second review of #1458: snapshot consistency, size cap, canonical membership, precedence.
+
+    def _build(self, names=False):
+        return usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path,
+                           names=names)['hermes']
+
+    def _racing_open(self, live, times, tag):
+        """os.open that commits a new session in the live Hermes database while the report copies it."""
+        real_open, calls = usage.os.open, []
+
+        def racing(path, flags, *args, **kwargs):
+            if str(path) == str(self.db_path) and len(calls) < times:
+                calls.append(path)
+                self._session(live, f'during-copy-{tag}-{len(calls)}', 'cli', str(self.vault))
+                live.commit()
+                live.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            return real_open(path, flags, *args, **kwargs)
+        return mock_patch.object(usage.os, 'open', racing)
+
+    def test_hermes_copy_taken_while_hermes_writes_is_retried_then_reported_unavailable(self):
+        hermes, live = self._wal_db()
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        self._session(live, 'cli-1', 'cli', str(self.vault))
+        live.commit()
+        self.addCleanup(live.close)
+        with self._racing_open(live, 1, 'once'):
+            once = self._build()
+        # PR head took the copy as it was: one write between WAL and main file went unnoticed.
+        self.assertEqual((once['status'], once['sessions']), ('ok', 2), once)
+        with self._racing_open(live, 1000, 'always'):
+            always = self._build()
+        self.assertEqual((always['status'], always['reason']), ('unavailable', 'unstable_snapshot'))
+        self.assertNotIn('main', always)
+        self.assertEqual(sorted(p.name for p in hermes.iterdir()), ['state.db', 'state.db-shm', 'state.db-wal'])
+
+    def test_hermes_database_over_the_copy_cap_is_skipped(self):
+        _, conn = self._wal_db()
+        self._session(conn, 'cli-1', 'cli', str(self.vault))
+        conn.commit()
+        conn.close()
+        size = self.db_path.stat().st_size
+        with mock_patch.object(usage, 'HERMES_COPY_MAX_BYTES', size - 1, create=True):
+            skipped = self._build()
+        self.assertEqual((skipped['status'], skipped['reason']), ('skipped', 'too_large'))
+        self.assertNotIn('main', skipped)
+        self.assertEqual(self._build()['status'], 'ok')
+
+    def test_hermes_membership_is_canonical_containment(self):
+        base = Path(self.tmp.name)
+        outside = base / 'disarisi'
+        (outside / 'alt').mkdir(parents=True)
+        _, conn = self._wal_db()
+        cases = {'vault-root': (str(self.vault), True), 'vault-child': (str(self.vault / 'knowledge'), True),
+                 'relative': ('knowledge', False), 'missing': (str(self.vault / 'yok'), False),
+                 'prefix': (str(self.vault) + '-kopya', False)}
+        try:
+            (self.vault / 'link').symlink_to(outside, target_is_directory=True)
+            cases['through-link'] = (str(self.vault / 'link' / 'alt'), False)
+        except (OSError, NotImplementedError):
+            pass  # no symlinks on this runner
+        upper = Path(str(self.vault).upper())
+        case_sensitive = not upper.exists()
+        if case_sensitive:
+            upper.mkdir()  # a different folder whose name differs only by case
+        cases['case-variant'] = (str(upper), not case_sensitive)
+        for session_id, (cwd, _) in cases.items():
+            self._session(conn, session_id, 'cli', cwd)
+        conn.commit()
+        conn.close()
+        expected = {sid for sid, (_, inside) in cases.items() if inside}
+        hermes = self._build()
+        # PR head: relative, missing and symlinked cwds counted as inside by spelling.
+        self.assertEqual((hermes['sessions'], hermes['sessions_outside_vault']),
+                         (len(expected), len(cases) - len(expected)), cases)
+        rows = [{'id': sid, 'cwd': cwd, 'parent_session_id': None} for sid, (cwd, _) in cases.items()]
+        self.assertEqual(usage._hermes_in_vault(rows, self.vault, set()), expected)
+
+    def test_hermes_membership_precedence_own_cwd_then_served_then_parent(self):
+        other = Path(self.tmp.name) / 'Baska Kasa'
+        other.mkdir()
+        served = {hashlib.sha256(b'served').hexdigest(), hashlib.sha256(b'served-child-elsewhere').hexdigest()}
+        rows = [
+            {'id': 'served', 'cwd': None, 'parent_session_id': None},
+            {'id': 'foreign', 'cwd': None, 'parent_session_id': None},
+            # 1. own cwd decides, whatever the parent or the served record says
+            {'id': 'child-in-other-vault', 'cwd': str(other), 'parent_session_id': 'served'},
+            {'id': 'served-child-elsewhere', 'cwd': str(other), 'parent_session_id': 'served'},
+            {'id': 'child-in-vault', 'cwd': str(self.vault), 'parent_session_id': 'foreign'},
+            # 3. no own evidence: the parent's membership, through several levels
+            {'id': 'child-of-served', 'cwd': '', 'parent_session_id': 'served'},
+            {'id': 'grandchild', 'cwd': None, 'parent_session_id': 'child-of-served'},
+            {'id': 'child-of-foreign', 'cwd': None, 'parent_session_id': 'foreign'},
+            # 4. no evidence at all, including a parent cycle and a missing parent
+            {'id': 'cycle-a', 'cwd': None, 'parent_session_id': 'cycle-b'},
+            {'id': 'cycle-b', 'cwd': None, 'parent_session_id': 'cycle-a'},
+            {'id': 'orphan', 'cwd': None, 'parent_session_id': 'gone'},
+        ]
+        self.assertEqual(usage._hermes_in_vault(rows, self.vault, served),
+                         {'served', 'child-in-vault', 'child-of-served', 'grandchild'})
+
+    def test_hermes_session_outside_the_vault_adds_no_names_or_counts(self):
+        other = Path(self.tmp.name) / 'Baska Kasa'
+        other.mkdir()
+        _, conn = self._wal_db()
+        self._session(conn, 'own', 'cli', str(self.vault))
+        conn.commit()
+        conn.close()
+        alone = self._build(names=True)
+        conn = sqlite3.connect(self.db_path)
+        now = time.time()
+        conn.execute('INSERT INTO sessions(id, source, started_at, ended_at, cwd) VALUES (?, ?, ?, ?, ?)',
+                     ('foreign', 'cli', now - 60, now - 10, str(other)))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, api_content) "
+                     "VALUES ('foreign', 'user', 'x', ?, ?)",
+                     (now - 50, 'x\n\n' + COMPANION_HEADER + '\n[Related source: knowledge/concepts/DISARI_ONERI.md]\nozet\n'))
+        calls = json.dumps([{'id': 'c1', 'type': 'function', 'function': {'name': 'read_file', 'arguments': json.dumps(
+            {'path': str(self.vault / 'knowledge/concepts/DISARI_OKUMA.md')})}}])
+        conn.execute("INSERT INTO messages(session_id, role, content, tool_calls, timestamp) "
+                     "VALUES ('foreign', 'assistant', '', ?, ?)", (calls, now - 40))
+        conn.commit()
+        conn.close()
+        with_foreign = self._build(names=True)
+        self.assertEqual(with_foreign['sessions_outside_vault'], 1)
+        for scope in ('main', 'subagent'):
+            self.assertEqual(with_foreign[scope], alone[scope])
+        dumped = json.dumps(with_foreign, ensure_ascii=False)
+        self.assertNotIn('DISARI_', dumped)
 
 
 if __name__ == '__main__':
