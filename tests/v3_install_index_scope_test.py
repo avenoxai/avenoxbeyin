@@ -232,6 +232,55 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(self.beyin(vault, 'sync')[0], 0)
         self.assertIn('🔐 400-Vault/icerik.md', self.indexed(state))
 
+    def interrupted(self, vault, state, fault):
+        """The installer's main() with one fault injected: 'exit' ends the process the moment
+        install() returns, 'disk_full' makes the index.json write fail with ENOSPC."""
+        script = '''
+import errno, os, sys
+sys.path.insert(0, sys.argv[1])
+import install_v3
+fault = sys.argv[2]
+if fault == 'exit':
+    real = install_v3.install
+    def install(*args, **kwargs):
+        result = real(*args, **kwargs)
+        os._exit(9)
+    install_v3.install = install
+else:
+    import tempfile
+    real = tempfile.mkstemp
+    def mkstemp(*args, **kwargs):
+        if kwargs.get('prefix') == '.index-':  # beyin_v3_index.save, nothing else
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return real(*args, **kwargs)
+    tempfile.mkstemp = mkstemp
+sys.argv = ['install_v3.py'] + sys.argv[3:]
+raise SystemExit(install_v3.main())
+'''
+        return subprocess.run([sys.executable, '-c', script, str(INSTALLER.parent), fault, '--vault', str(vault),
+                               '--state', str(state), '--version', '3.0.0', '--index-exclude-dir', 'Wallet'],
+                              capture_output=True, env=self.env, cwd=str(self.base), timeout=120)
+
+    def hooks_installed(self, vault):
+        return any((vault / name).exists() for name in ('.claude/settings.json', '.claude/settings.local.json',
+                                                         '.codex/hooks.json'))
+
+    def test_the_list_is_in_place_before_any_hook_can_start_a_scan(self):
+        vault, state = self.vault('Wallet')
+        done = self.interrupted(vault, state, 'exit')
+        self.assertEqual(done.returncode, 9, done.stderr)
+        self.assertTrue(self.hooks_installed(vault), 'the fault must hit after the hooks are written')
+        self.assertEqual(json.loads((state / 'index.json').read_text(encoding='utf-8')),
+                         {'schema': 1, 'excluded_dirs': ['Wallet']})
+
+    def test_a_list_that_cannot_be_written_stops_the_install_before_the_hooks(self):
+        vault, state = self.vault('Wallet')
+        done = self.interrupted(vault, state, 'disk_full')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertFalse(self.hooks_installed(vault), 'no hook may run without the list')
+        self.assertFalse((state / 'index.json').exists())
+        self.assertFalse((vault / 'beyin.py').exists())
+
     @staticmethod
     def indexed(state):
         db = sqlite3.connect(str(state / 'memory.sqlite3'))

@@ -260,6 +260,12 @@ def save(state, vault, add=(), remove=()):
             out.flush()
             os.fsync(out.fileno())
         os.replace(temporary, state / CONFIG_NAME)
+        if os.name != 'nt':  # the rename itself survives a crash; Windows has no directory fsync here
+            directory = os.open(state, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)

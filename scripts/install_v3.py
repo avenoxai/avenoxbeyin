@@ -2330,20 +2330,24 @@ def main():
         excluded = tuple(name.replace("\\", "/") for name in args.exclude_component)
         included = tuple(name.replace("\\", "/") for name in args.include_component)
         selected_state = args.state or defaults.default_state(args.vault.resolve())
+        saved = None
         if args.index_exclude_dir and not args.plan:
-            index_exclusions(args.vault, selected_state, args.index_exclude_dir)  # a refused name changes nothing
+            # Written, durably, before install() creates or keeps a single hook: a hook is what
+            # starts the first scan, so no crash or full disk may leave hooks without the list.
+            # A refused name raises before anything is written. An install that fails later
+            # leaves the list in place: it only narrows the index and the same command adds
+            # the same names again.
+            try:
+                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True)
+            except OSError as exc:
+                raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
+                                 '); nothing was installed') from exc
         result = install(args.vault, selected_state, args.uninstall,
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
                          exclude_components=excluded,
                          include_components=included, rebind_state=args.rebind_state)
-        if args.index_exclude_dir and not args.plan:
-            # Before any client opens the vault: the installer itself never scans it.
-            try:
-                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True)
-            except OSError as exc:
-                raise ValueError('Installed, but the index exclusion list was not written (' + type(exc).__name__ +
-                                 '); run the same command again before a client opens the vault') from exc
+        if saved is not None:
             result['index_exclusions'] = {'excluded_dirs': saved}
         if args.launcher_default:
             options = ['install', '--default', args.launcher_default]
