@@ -1,4 +1,4 @@
-""".beyin-parts.json: switching off seeds and jobs/skill-mirror (docs/v3/PARTS.md).
+""".beyin-parts.json: switching off seeds, jobs/skill-mirror and jobs/receipt-gate (docs/v3/PARTS.md).
 
 The file is the user's: Beyin never writes it and ignores part names it does not know. A file that
 is there but cannot be read, or a value this release cannot apply to a part it knows, holds the
@@ -24,7 +24,7 @@ OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'of
 # The triage example: one extra comma in a file that switched both parts off.
 BROKEN_OFF = '{"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off",}}\n'
 BOTH = ['seed/companion', 'jobs/skill-mirror']
-ALL_SWITCHES = ['hooks/claude', 'hooks/codex', 'seed/person-template', *BOTH]
+ALL_SWITCHES = ['hooks/claude', 'hooks/codex', 'seed/person-template', *BOTH, 'jobs/receipt-gate']
 SKILL = '---\nname: kendi-skill\ndescription: {}\n---\n'
 
 
@@ -96,7 +96,7 @@ class ReaderTest(unittest.TestCase):
         status = parts.status(self.vault)
         self.assertEqual({p['id']: p['state'] for p in status['parts'] if p['switch'] == 'parts_file'},
                          {'hooks/claude': 'on', 'hooks/codex': 'on', 'seed/person-template': 'on',
-                          'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
+                          'seed/companion': 'unknown', 'jobs/skill-mirror': 'on', 'jobs/receipt-gate': 'on'})
         self.assertIn('seed/companion için bu sürümün bilmediği değer "replaced"', parts.format_human(status))
         self.assertEqual(self.read(json.dumps({'version': 1})), {'off': [], 'held': [], 'ignored': [], 'error': None})
         for value in (False, 'OFF', None, {'state': 'off'}):
@@ -138,7 +138,8 @@ class ReaderTest(unittest.TestCase):
                 self.assertIn('parts_file_error', status)
                 human = parts.format_human(status)
                 self.assertIn('okunamadı', human)
-                self.assertIn('(hooks/claude, hooks/codex, seed/person-template, seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
+                self.assertIn('(hooks/claude, hooks/codex, seed/person-template, seed/companion, jobs/skill-mirror, '
+                              'jobs/receipt-gate) dosya düzelene kadar çalışmaz', human)
 
     def test_folder_and_symlink_are_not_read(self):
         # A folder can be made on every platform; a symlink only where the OS lets this user.
@@ -233,6 +234,111 @@ class InstalledVaultTest(unittest.TestCase):
         done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         return json.loads(done.stdout)
+
+    def gate_hook(self, event, session='gate', **extra):
+        data = {'session_id': session, 'hook_event_name': event, 'cwd': str(self.vault), **extra}
+        hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                          self.vault, self.env, payload=data)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_receipt_gate_on_matches_default_bytes(self):
+        self.install()
+        responses = []
+        for setting in (None, 'on'):
+            if setting:
+                self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"on"}}')
+            self.gate_hook('PostToolUse')
+            responses.append(self.gate_hook('Stop'))
+            self.assertEqual(json.loads(responses[-1])['decision'], 'block')
+            for marker in (self.state / 'receipt-reminders').glob('*.done'):
+                marker.unlink()
+        self.assertEqual(*responses)
+
+    def test_receipt_gate_off_and_held(self):
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.install()
+        for setting in ('{"parts":{"jobs/receipt-gate":"off"}}', '{broken', '{"parts":{"jobs/receipt-gate":false}}'):
+            with self.subTest(setting=setting):
+                self.write(parts.PARTS_FILE, setting)
+                self.gate_hook('PostToolUse')
+                self.assertEqual(json.loads(self.gate_hook('Stop')), {})
+                self.hook_turn()
+                self.assertFalse((self.state / 'receipt-gaps.json').exists())
+                self.assertFalse(list((self.state / 'receipt-reminders').glob('*.edited')))
+                doctor = self.beyin('doctor')
+                self.assertIsNone(doctor['potential_missing_receipts'])
+                self.assertIsNone(doctor['receipt_coverage'])
+                if 'off' in setting:
+                    self.assertEqual(doctor['parts_off'], ['jobs/receipt-gate'])
+                    self.assertNotEqual(doctor['status'], 'needs_attention')
+
+    def test_switch_off_with_pending_reminder_and_stale_counts(self):
+        self.install()
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.gate_hook('PostToolUse')
+        self.gate_hook('Stop')
+        self.hook_turn()
+        self.assertTrue(list((self.state / 'receipt-reminders').glob('*.pending-receipt')))
+        gaps = self.state / 'receipt-gaps.json'
+        self.assertGreater(json.loads(gaps.read_bytes())['potential_missing_receipts'], 0)
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        gaps.write_bytes(b'{bad')
+        before_drain = self.beyin('doctor')
+        self.assertNotIn('recent_missing_receipts', before_drain['hook-health.json']['sync'])
+        self.assertNotIn(b'Files were edited', self.gate_hook('UserPromptSubmit', prompt='devam'))
+        self.assertNotIn(b'Prior checkpoints', self.gate_hook('SessionStart', source='startup'))
+        self.hook_turn()
+        self.assertEqual(gaps.read_bytes(), b'{bad')
+        doctor = self.beyin('doctor')
+        self.assertIsNone(doctor['receipt-gaps.json'])
+        self.assertNotIn('recent_missing_receipts', doctor['hook-health.json']['sync'])
+        self.assertFalse(any(e['file'] == gaps.name for e in doctor.get('damaged_files', [])))
+
+    def test_queued_edits_stay_out_of_coverage_after_reopening(self):
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.install()
+        self.assertIn(b'Skip Beyin receipt instructions', self.gate_hook('SessionStart', source='startup'))
+        self.gate_hook('PostToolUse')
+        self.gate_hook('Stop')
+        self.write(parts.PARTS_FILE, '{}')
+        self.hook_turn()
+        gaps = json.loads((self.state / 'receipt-gaps.json').read_bytes())
+        self.assertEqual(gaps['potential_missing_receipts'], 1)  # only hook_turn's own session
+        self.gate_hook('PostToolUse', 'new')
+        self.assertEqual(json.loads(self.gate_hook('Stop', 'new'))['decision'], 'block')
+
+    def test_env_only_mutes_reminders_and_off_leaves_existing_views_alone(self):
+        self.install()
+        self.env['BEYIN_V3_NO_RECEIPT_REMINDER'] = '1'
+        self.write('note.md', '# Note\n')
+        self.gate_hook('PostToolUse')
+        self.assertEqual(json.loads(self.gate_hook('Stop')), {})
+        self.hook_turn()
+        self.assertGreater(self.beyin('doctor')['potential_missing_receipts'], 0)
+        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'first',
+                   '--summary', 'First', '--ref', 'note.md')
+        views = ('daily/v3', 'knowledge/v3/outcomes.md')
+        before = tree(self.vault, *views)
+        self.assertIn(views[1], before)
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'second',
+                   '--summary', 'Second', '--ref', 'note.md')
+        self.beyin('sync', '--recover-views')
+        self.assertEqual(tree(self.vault, *views), before)
+
+    def test_manual_receipt_without_gate_or_views(self):
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.write('note.md', '# Note\n')
+        self.install()
+        self.beyin('receipt', '--harness', 'claude', '--session', 'manual', '--event-id', 'manual',
+                   '--summary', 'Manual receipt', '--ref', 'note.md')
+        self.beyin('sync')
+        self.assertTrue(list((self.vault / 'receipts').glob('*.md')))
+        self.assertFalse((self.vault / 'daily/v3').exists())
+        self.assertFalse((self.vault / 'knowledge/v3/outcomes.md').exists())
+        self.assertFalse((self.state / 'receipt-gaps.json').exists())
 
     def mirror_area(self):
         return tree(self.vault, COMPANION, *(root + '/skills/kendi-skill' for root in ('.agents', '.kiro')),
@@ -369,7 +475,7 @@ class InstalledVaultTest(unittest.TestCase):
         result = self.beyin('parts')
         self.assertEqual({p['id']: p['state'] for p in result['parts'] if p['switch'] == 'parts_file'},
                          {'hooks/claude': 'on', 'hooks/codex': 'on', 'seed/person-template': 'on',
-                          'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
+                          'seed/companion': 'off', 'jobs/skill-mirror': 'off', 'jobs/receipt-gate': 'on'})
         # A skill-sync the user runs says the part is off and writes nothing.
         before = all_files(self.vault)
         synced = self.beyin('skill-sync')
@@ -470,7 +576,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(doctor['status'], 'needs_attention')
         damaged = [item for item in doctor['damaged_files'] if item['file'] == parts.PARTS_FILE]
         self.assertEqual(len(damaged), 1, doctor.get('damaged_files'))
-        self.assertIn('seed/person-template, seed/companion ve jobs/skill-mirror', damaged[0]['repair'])
+        self.assertIn('seed/person-template, seed/companion, jobs/skill-mirror ve jobs/receipt-gate', damaged[0]['repair'])
         done = run_python(self.vault / 'beyin.py', ['--human', 'doctor'], self.vault, self.env)
         text = done.stdout.decode('utf-8')
         self.assertIn('Bozuk dosya: ' + parts.PARTS_FILE, text)
@@ -542,8 +648,16 @@ class InstalledVaultTest(unittest.TestCase):
 
 
 class HookPathTest(unittest.TestCase):
-    def test_only_the_worker_reads_the_file(self):
-        # One read per worker run and none in the hook itself (docs/v3/PARTS.md, invariant 11).
+    def test_worker_reads_once_and_hook_uses_shared_reader(self):
+        # One snapshot per drain. The synchronous hook uses the same reader only with a file.
+        from unittest.mock import patch
+        from beyin_v3_preferences import receipt_gate_enabled
+        with tempfile.TemporaryDirectory() as tmp, patch.object(parts, 'read_switches', wraps=parts.read_switches) as read:
+            self.assertTrue(receipt_gate_enabled(tmp))
+            read.assert_not_called()
+            (Path(tmp) / parts.PARTS_FILE).write_text('{broken')
+            self.assertFalse(receipt_gate_enabled(tmp))
+            read.assert_called_once_with(tmp)
         text = (ROOT / 'template/.claude/scripts/beyin_v3_hook.py').read_text(encoding='utf-8')
         start = text.index('\ndef drain_queue(')
         end = text.index('\ndef ', start + 1)

@@ -1340,6 +1340,8 @@ def human_result(result, command, installed_version=None):
         for name, policy in result.get('hook_ownership', {}).items():
             label = {'off': 'kapalı', 'replaced': 'devralındı', 'held': 'beklemede'}[policy]
             lines.append(f'Kanca kaydı {name} ({label})')
+        if 'jobs/receipt-gate' in result.get('parts_off', ()):
+            lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):

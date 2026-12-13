@@ -590,6 +590,22 @@ class HermesHarnessTest(unittest.TestCase):
             hooks['on_session_finalize'](session_id='gecis', platform='gateway')
         self.assertNotIn('SessionEnd', [c.args[2]['hook_event_name'] for c in run.call_args_list])
 
+    def test_configured_receipt_gate_on_preserves_suffix_off_and_held_silence_it(self):
+        hooks = self.hooks()
+        every = self.module.REMINDER_EVERY
+        due = {'turns': every, 'platform': self.CHAT}
+        with patch.object(self.module, '_update_turns', return_value=due):
+            for value in ('on', 'off', 'unknown'):
+                (self.vault / '.beyin-parts.json').write_text(json.dumps({'parts': {'jobs/receipt-gate': value}}))
+                result = hooks['pre_llm_call'](session_id='long', turn_id=value, user_message='klima',
+                                               is_first_turn=False, platform=self.CHAT)
+                text = result['context']
+                self.assertIn('klima', text.lower())
+                if value == 'on':
+                    self.assertTrue(text.endswith('\n\n' + self.module.REMINDER.format(n=every)))
+                else:
+                    self.assertNotIn('[Hafıza]', text)
+
     def test_receipt_reminder_every_nth_user_turn(self):
         hooks = self.hooks()
         seen = []
