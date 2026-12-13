@@ -1194,6 +1194,8 @@ def human_result(result, command, installed_version=None):
         from beyin_v3_imports import format_human
         return format_human(result)
     if command == 'companion-compact':
+        if result.get('status') == 'off':
+            return 'seed/companion kapalı veya beklemede. Hiçbir şey taşınmadı.'
         lines = []
         for name, entry in result.get('files', {}).items():
             if entry.get('status') in ('compacted', 'planned'):

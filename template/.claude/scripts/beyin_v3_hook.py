@@ -2055,8 +2055,10 @@ def main(*, grant_origin=None):
                         detail = f'{recent} in the last 7 days ({no_edits} without observed edits)'
                     else:
                         detail = f'{recent} in the last 7 days'
+                    from beyin_v3_companion import enabled as companion_enabled
+                    sources = 'Last-Session/Threads and current sources' if companion_enabled(vault) else 'current sources'
                     coverage_notice = (f'Prior checkpoints may lack structured receipts ({detail}); '
-                                       'check Last-Session/Threads and current sources for unfinished work.\n')
+                                       f'check {sources} for unfinished work.\n')
             topic_session = payload.get('session_id', 'unknown')
             dedupe_enabled = (state / 'context-dedupe.json').is_file() or os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1'
             # The coverage notice is once per session regardless of context-dedupe (#960):

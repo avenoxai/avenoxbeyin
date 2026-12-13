@@ -1,4 +1,4 @@
-""".beyin-parts.json: switching off seed/companion and jobs/skill-mirror (docs/v3/PARTS.md).
+""".beyin-parts.json: switching off seeds and jobs/skill-mirror (docs/v3/PARTS.md).
 
 The file is the user's: Beyin never writes it and ignores part names it does not know. A file that
 is there but cannot be read, or a value this release cannot apply to a part it knows, holds the
@@ -24,6 +24,7 @@ OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'of
 # The triage example: one extra comma in a file that switched both parts off.
 BROKEN_OFF = '{"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off",}}\n'
 BOTH = ['seed/companion', 'jobs/skill-mirror']
+ALL_SWITCHES = ['seed/person-template', *BOTH]
 SKILL = '---\nname: kendi-skill\ndescription: {}\n---\n'
 
 
@@ -94,7 +95,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(parts.stopped(result), {'seed/companion'})
         status = parts.status(self.vault)
         self.assertEqual({p['id']: p['state'] for p in status['parts'] if p['switch'] == 'parts_file'},
-                         {'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
+                         {'seed/person-template': 'on', 'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
         self.assertIn('seed/companion için bu sürümün bilmediği değer "replaced"', parts.format_human(status))
         self.assertEqual(self.read(json.dumps({'version': 1})), {'off': [], 'held': [], 'ignored': [], 'error': None})
         for value in (False, 'OFF', None, {'state': 'off'}):
@@ -105,7 +106,7 @@ class ReaderTest(unittest.TestCase):
     def test_exclusion_core_and_other_parts_are_ignored_and_named(self):
         names = {'skills': 'exclusion', 'launchers': 'exclusion', 'adapters/hermes': 'exclusion',
                  'core/runtime': 'core', 'core/note-lock': 'core', 'hooks/claude': 'not_switchable',
-                 'seed/person-template': 'not_switchable', 'skills/veri-cek': 'not_switchable'}
+                 'skills/veri-cek': 'not_switchable'}
         result = self.read(json.dumps({'parts': dict.fromkeys(names, 'off')}))
         self.assertEqual(result['off'], [])
         self.assertEqual(result['ignored'], [{'name': name, 'reason': reason} for name, reason in names.items()])
@@ -129,22 +130,22 @@ class ReaderTest(unittest.TestCase):
             with self.subTest(label):
                 result = self.read(content)
                 self.assertEqual(result['off'], [])
-                self.assertEqual(parts.stopped(result), set(BOTH))
-                self.assertEqual(result['held'], [{'name': name, 'reason': 'unreadable_file'} for name in BOTH])
+                self.assertEqual(parts.stopped(result), set(ALL_SWITCHES))
+                self.assertEqual(result['held'], [{'name': name, 'reason': 'unreadable_file'} for name in ALL_SWITCHES])
                 self.assertTrue(result['error'].startswith(parts.PARTS_FILE + ': '), result['error'])
                 status = parts.status(self.vault)
                 self.assertEqual({p['state'] for p in status['parts'] if p['switch'] == 'parts_file'}, {'unknown'})
                 self.assertIn('parts_file_error', status)
                 human = parts.format_human(status)
                 self.assertIn('okunamadı', human)
-                self.assertIn('(seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
+                self.assertIn('(seed/person-template, seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
 
     def test_folder_and_symlink_are_not_read(self):
         # A folder can be made on every platform; a symlink only where the OS lets this user.
         self.path.mkdir()
         self.assertEqual(parts.read_switches(self.vault)['off'], [])
         self.assertIn('not a regular file', parts.read_switches(self.vault)['error'])
-        self.assertEqual(parts.stopped(parts.read_switches(self.vault)), set(BOTH))
+        self.assertEqual(parts.stopped(parts.read_switches(self.vault)), set(ALL_SWITCHES))
         self.path.rmdir()
         if hasattr(os, 'mkfifo'):  # a pipe is never opened, so the worker cannot wait on it
             os.mkfifo(self.path)
@@ -162,7 +163,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result['off'], [])
         if linked:
             self.assertIn('symbolic link', result['error'])
-            self.assertEqual(parts.stopped(result), set(BOTH))
+            self.assertEqual(parts.stopped(result), set(ALL_SWITCHES))
             # The link itself is untouched. os.readlink is not compared: Windows answers with a \\?\ prefix.
             self.assertTrue(self.path.is_symlink())
             self.assertEqual(self.path.resolve(), target.resolve())
@@ -183,7 +184,7 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
             result = json.loads(done.stdout)
             self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'off'}, off)
-            self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'unknown'}, set() if off else set(BOTH))
+            self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'unknown'}, set() if off else set(ALL_SWITCHES))
             self.assertEqual('parts_file_error' in result, not off)
             self.assertEqual(all_files(vault), before)
         self.assertFalse((base / 'missing').exists())
@@ -237,6 +238,125 @@ class InstalledVaultTest(unittest.TestCase):
         return tree(self.vault, COMPANION, *(root + '/skills/kendi-skill' for root in ('.agents', '.kiro')),
                     *(root + '/.skill-backups' for root in ('.agents', '.claude', '.kiro')))
 
+    def test_triage_omits_disabled_sections(self):
+        self.switch_off()
+        self.install()
+        result = run_python(self.vault / 'beyin.py', ['--human', 'triage'], self.vault, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotRegex(result.stdout, b'Threads|Eslikci|companion-compact')
+
+    def test_disabled_identity_is_never_selected(self):
+        import beyin_v3_companion as companion
+        import beyin_v3_hygiene as hygiene
+        import beyin_v3_triage as triage
+        self.write('MyEcho/Last-Session.md', 'FOREIGN_CARD')
+        self.write('MyEcho/Threads.md', '## Foreign\n' + 'word ' * 10000)
+        before = tree(self.vault, 'MyEcho')
+        for data in (json.dumps(OFF), BROKEN_OFF):
+            self.write(parts.PARTS_FILE, data)
+            self.install()
+            self.hook_turn()
+            self.assertEqual(tree(self.vault, 'MyEcho'), before)
+            self.assertFalse((self.state / 'companion-bootstrap.json').exists())
+            marker = self.state / 'companion-bootstrap.json'
+            marker.write_text('{"directory":"MyEcho"}', encoding='utf-8')
+            doctor = self.beyin('doctor')
+            for key, value, expected in (
+                    ('directory', companion.directory(self.vault), None),
+                    ('word cap', hygiene.file_over_cap(self.vault, self.vault / 'MyEcho/Threads.md'), None),
+                    ('cap scan', hygiene.cap_scan(self.vault)['over'], []),
+                    ('marker', hygiene.companion_names(self.vault, self.state), set()),
+                    ('threads', triage._threads_source(self.vault, self.state)[0], None),
+                    ('hygiene', doctor['companion_hygiene']['over_limit'], []),
+                    ('sources', doctor['companion_sources']['status'], 'absent'),
+                    ('edit', companion.note_edit_limit_notice(self.vault, self.state, 'MyEcho/Threads.md', 'x' * 50000), ''),
+                    ('compact', self.beyin('companion-compact', '--dry-run')['files'], {})):
+                with self.subTest(key, data=data):
+                    self.assertEqual(value, expected)
+            for name in ('AGENTS.md', 'CLAUDE.md'):
+                with self.subTest(name, data=data):
+                    content = (self.vault / name).read_text(encoding='utf-8')
+                    self.assertNotIn('Last-Session', content)
+                    self.assertIn('note-edit' if name == 'AGENTS.md' else '@AGENTS.md', content)
+            for skill, instruction in (('beyin', 'Oturum kartını en üste'), ('beyin-kontrol', 'Ardından companion')):
+                with self.subTest(skill, data=data):
+                    text = (self.vault / '.agents/skills' / skill / 'SKILL.md').read_text(encoding='utf-8')
+                    self.assertNotIn(instruction, text)
+            hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
+            for source in ('startup', 'compact'):
+                done = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
+                                  self.vault, self.env, payload={'session_id': 'parts-file', 'source': source,
+                                                               'hook_event_name': 'SessionStart', 'cwd': str(self.vault)})
+                with self.subTest(source, data=data):
+                    self.assertIn(b'Receipt session=', done.stdout)
+                    self.assertNotRegex(done.stdout, b'FOREIGN_CARD|companion|Memory hygiene|Threads.md')
+            marker.unlink()
+
+    def test_person_seed_in_plan_install_and_update(self):
+        path = self.vault / parts.PERSON_TEMPLATE
+        for data in (BROKEN_OFF, '{"parts":{"seed/person-template":"off"}}'):
+            self.write(parts.PARTS_FILE, data)
+            before = all_files(self.vault)
+            plan = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, '--plan'], ROOT, self.env)
+            self.assertEqual(all_files(self.vault), before)
+            with self.subTest(plan=data):
+                self.assertNotIn(parts.PERSON_TEMPLATE, json.loads(plan.stdout)['write'])
+            self.install()
+            with self.subTest(install=data):
+                self.assertFalse(path.exists())
+            path.unlink(missing_ok=True)
+        self.write(parts.PARTS_FILE, '{}')
+        self.install()
+        self.assertTrue(path.is_file())
+        path.unlink()
+        self.write(parts.PARTS_FILE, '{"parts":{"seed/person-template":"off"}}')
+        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+        self.assertEqual(self.beyin('update', '--package', str(package))['status'], 'updated')
+        self.assertFalse(path.exists())
+        self.assertEqual(self.beyin('rollback')['status'], 'rolled_back')
+        self.assertFalse(path.exists())
+
+    def test_incoming_plan_uses_its_own_switches(self):
+        import importlib.util
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('incoming_installer', INSTALLER)
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        self.write(parts.PARTS_FILE, '{"parts":{"seed/person-template":"off"}}')
+        with patch.object(parts, 'FILE_SWITCHED', tuple(BOTH)):
+            plan = installer.install(self.vault, self.state, plan_only=True)
+        self.assertNotIn(parts.PERSON_TEMPLATE, plan['planned'].keys())
+
+    def test_user_settings_survive_uninstall(self):
+        self.install()
+        template = self.vault / parts.PERSON_TEMPLATE
+        template.unlink()
+        self.beyin('preferences', '--person-template', 'off')
+        self.write(parts.PARTS_FILE, '{"parts":{"seed/person-template":"on"}}')
+        self.install()
+        self.assertFalse(template.exists())
+        self.assertEqual(next(p['state'] for p in self.beyin('parts')['parts']
+                              if p['id'] == 'seed/person-template'), 'off')
+        names = [parts.PARTS_FILE, '.beyin-person-template.json', '.beyin-note-write']
+        before = tree(self.vault, *names)
+        done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, '--uninstall'], ROOT, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(tree(self.vault, *names), before)
+        for key in ('preferences', 'daily-layout', 'person-template', 'note-language', 'parts', 'projects',
+                    'workspaces', 'remote'):
+            with self.subTest(key):
+                self.assertEqual(parts.owners('.beyin-' + key + '.json'), ['core/runtime'])
+        self.assertEqual(parts.owners('.beyin-note-write/lock'), ['core/note-lock'])
+        self.assertEqual(parts.owners('.beyin-unrelated.json'), [])
+
+    def test_explicit_on_matches_unconfigured_install_bytes(self):
+        self.install()
+        names = ('AGENTS.md', 'CLAUDE.md', parts.PERSON_TEMPLATE, COMPANION, '.agents/skills')
+        before = tree(self.vault, *names)
+        self.write(parts.PARTS_FILE, '{"parts":{"seed/person-template":"on","seed/companion":"on"}}')
+        self.install()
+        self.assertEqual(tree(self.vault, *names), before)
+
     def test_file_present_before_the_first_install(self):
         written = self.switch_off()
         self.assertEqual(self.install()['companion'], {'status': 'off'})
@@ -248,7 +368,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertTrue((self.vault / '.kiro/skills/beyin/SKILL.md').is_file())
         result = self.beyin('parts')
         self.assertEqual({p['id']: p['state'] for p in result['parts'] if p['switch'] == 'parts_file'},
-                         {'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
+                         {'seed/person-template': 'on', 'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
         # A skill-sync the user runs says the part is off and writes nothing.
         before = all_files(self.vault)
         synced = self.beyin('skill-sync')
@@ -343,13 +463,13 @@ class InstalledVaultTest(unittest.TestCase):
         before = all_files(self.vault)
         self.assertFalse((self.state / 'hook-error.json').exists())
         health = json.loads((self.state / 'hook-health.json').read_text(encoding='utf-8'))
-        self.assertEqual(health['sync']['parts_held'], BOTH)
+        self.assertEqual(health['sync']['parts_held'], ALL_SWITCHES)
         self.assertEqual(self.beyin('parts')['parts_file_error'][:len(parts.PARTS_FILE)], parts.PARTS_FILE)
         doctor = self.beyin('doctor')
         self.assertEqual(doctor['status'], 'needs_attention')
         damaged = [item for item in doctor['damaged_files'] if item['file'] == parts.PARTS_FILE]
         self.assertEqual(len(damaged), 1, doctor.get('damaged_files'))
-        self.assertIn('seed/companion ve jobs/skill-mirror', damaged[0]['repair'])
+        self.assertIn('seed/person-template, seed/companion ve jobs/skill-mirror', damaged[0]['repair'])
         done = run_python(self.vault / 'beyin.py', ['--human', 'doctor'], self.vault, self.env)
         text = done.stdout.decode('utf-8')
         self.assertIn('Bozuk dosya: ' + parts.PARTS_FILE, text)

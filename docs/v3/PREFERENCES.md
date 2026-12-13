@@ -556,7 +556,7 @@ Hariç tutma tercihleri vault kökünde bağımsız `.beyin-exclusions.json` dos
 Dosya başında isteğe bağlı bir UTF-8 BOM bulunabilir.
 Salt okunur `beyin.py parts` her parçanın bu ayara göre açık mı kapalı mı olduğunu gösterir; parçaların kasadaki yolları `--json` çıktısındadır. Gösterilen kurulu hal değil ayardır: bekleyen fark `doctor` çıktısında `pending_exclusions` alanındadır ([parça sözleşmesi](PARTS.md)).
 
-Companion başlangıç notlarını (`seed/companion`) ve skill eşitlemeyi (`jobs/skill-mirror`) bu listeye yeni ad eklemeden, kasa kökündeki ayrı ve ileri uyumlu `.beyin-parts.json` dosyası kapatır ([biçimi ve rollback sınırı](PARTS.md#beyin-partsjson)).
+Kişi şablonunu (`seed/person-template`), companion işlevlerini (`seed/companion`) ve skill eşitlemeyi (`jobs/skill-mirror`) bu listeye yeni ad eklemeden, kasa kökündeki ayrı ve ileri uyumlu `.beyin-parts.json` dosyası kapatır ([biçimi ve rollback sınırı](PARTS.md#beyin-partsjson)).
 
 Dosya vault ile eşitlendiğinde seçim öbür makineye de geçer. Her makine seçimi bir sonraki kurulumda veya daha yeni bir sürüme güncellenirken uygular. O zamana kadar `doctor` bekleyen farkı `pending_exclusions` alanında gösterir. Kurulum, hariç tutulan dosyalardan değişmemiş olanları kaldırır ve kullanıcının değiştirdiklerini korur. Ayrıntılar [çok makineli kullanım bölümünde](MULTI-MACHINE.md#ne-eşitlenir).
 
@@ -587,4 +587,4 @@ Claude Code `Stop` olayında sayı satır içi dökümden okunuyorsa son turdaki
 
 ## Kişi notu şablonu
 
-`python3 beyin.py preferences --person-template off` kurulum ve güncellemenin `📋 Templates/Kisi.md` dosyasını yeniden oluşturmasını durdurur; var olan dosyaya dokunulmaz. Geri dönmek için `--person-template seed`. Ayar vault kökündeki `.beyin-person-template.json` dosyasındadır; `.beyin-exclusions.json` ve `.beyin-preferences.json` şemasını değiştirmez. 3.20.0 ve öncesine rollback bu dosyayı okumaz: hata vermez, şablonu yeniden tohumlar.
+`python3 beyin.py preferences --person-template off` kurulum ve güncellemenin `📋 Templates/Kisi.md` dosyasını yeniden oluşturmasını durdurur; var olan dosyaya dokunulmaz. Geri dönmek için `--person-template seed` seçin ve `.beyin-parts.json` içinde `seed/person-template` kapalıysa açın. Ayar vault kökündeki `.beyin-person-template.json` dosyasındadır; `.beyin-exclusions.json` ve `.beyin-preferences.json` şemasını değiştirmez. 3.20.0 ve öncesine rollback bu dosyayı okumaz: hata vermez, şablonu yeniden tohumlar.

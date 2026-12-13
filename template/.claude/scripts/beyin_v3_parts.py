@@ -19,8 +19,8 @@ from beyin_v3_preferences import read_person_template
 
 KINDS = ('core', 'files', 'region', 'seed', 'job')
 # exclusion: a name in .beyin-exclusions.json (the part's id, or only its group);
-# person_template: .beyin-person-template.json; parts_file: .beyin-parts.json; none: always on today.
-SWITCHES = ('exclusion', 'person_template', 'parts_file', 'none')
+# parts_file: .beyin-parts.json; none: always on today.
+SWITCHES = ('exclusion', 'parts_file', 'none')
 GROUPS = ('adapters', 'skills')
 # Kept equal to install_v3.PERSON_TEMPLATE_PATH, install_v3.EMBEDDED_SKILLS and
 # beyin_v3_companion.DEFAULT_DIRECTORY / STARTERS by the contract test.
@@ -47,7 +47,10 @@ def _part(part_id, kind, paths, switch, group=None):
 # Hermes adapter's, not the runtime's.
 PARTS = (
     _part('core/runtime', 'core', ('.claude/scripts/beyin_v3*.py', 'beyin.py', '.beyin-runtime.json',
-                                   '.beyin-version', '.beyin-exclusions.json'), 'none'),
+                                   '.beyin-version', '.beyin-exclusions.json', '.beyin-parts.json',
+                                   '.beyin-preferences.json', '.beyin-person-template.json', '.beyin-daily-layout.json',
+                                   '.beyin-note-language.json', '.beyin-projects.json', '.beyin-workspaces.json',
+                                   '.beyin-remote.json'), 'none'),
     _part('core/note-lock', 'core', ('.beyin-note-write/',), 'none'),
     _part('hooks/claude', 'region', ('.claude/settings.local.json', '.claude/settings.json'), 'none'),
     _part('hooks/codex', 'region', ('.codex/hooks.json', '.codex/config.toml'), 'none'),
@@ -58,7 +61,7 @@ PARTS = (
     _part('agents_block', 'region', ('AGENTS.md', 'CLAUDE.md'), 'exclusion'),
     *(_part('skills/' + name, 'files', (root + '/skills/' + name + '/' for root in SKILL_ROOTS), 'exclusion', 'skills')
       for name in SKILLS),
-    _part('seed/person-template', 'seed', (PERSON_TEMPLATE,), 'person_template'),
+    _part('seed/person-template', 'seed', (PERSON_TEMPLATE,), 'parts_file'),
     _part('seed/companion', 'seed', (COMPANION_DIRECTORY + '/' + name for name in COMPANION_STARTERS), 'parts_file'),
     # The worker mirrors every skill folder, the user's own included, across the three roots. A copy
     # (always on Windows, elsewhere when a link cannot be made) parks backups beside the root it writes.
@@ -232,11 +235,11 @@ def status(vault):
         if part['switch'] == 'exclusion':
             state = ('unknown' if excluded is None else
                      'off' if part['id'] in excluded or part['group'] in excluded else 'on')
-        elif part['switch'] == 'person_template':
-            state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
         elif part['switch'] == 'parts_file':
             # Held: the file cannot say, so the part does not run until it is fixed.
             state = 'off' if part['id'] in switches['off'] else 'unknown' if part['id'] in held else 'on'
+            if part['id'] == 'seed/person-template' and state == 'on':
+                state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
         else:
             state = 'on'
         result['parts'].append({**part, 'paths': list(part['paths']), 'state': state})
@@ -244,8 +247,8 @@ def status(vault):
 
 
 def switch_text(part):
-    if part['switch'] == 'person_template':
-        return 'preferences --person-template'
+    if part['id'] == 'seed/person-template':
+        return PARTS_FILE + ' ve preferences --person-template'
     if part['switch'] == 'parts_file':
         return PARTS_FILE
     if part['switch'] == 'exclusion':

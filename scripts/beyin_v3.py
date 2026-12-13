@@ -685,8 +685,8 @@ DAMAGED_REPAIRS = {
     '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
     '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
     '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
-                          'seed/companion ve jobs/skill-mirror duzelene kadar calismaz: companion notlari ekilmez, '
-                          "skill'ler kokler arasinda esitlenmez. Dosyayi silerseniz ikisi de yeniden acik calisir."),
+                          'seed/person-template, seed/companion ve jobs/skill-mirror bekler. Kisi sablonu ve companion notlari ekilmez, '
+                          "skill'ler kokler arasinda esitlenmez. Dosyayi silerseniz bu dosyadaki kararlar kalkar."),
     'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
@@ -3099,7 +3099,10 @@ def main(argv=None, return_result=False, outside_check=True):
             try:
                 import beyin_v3_companion as companion
                 prefs = result['preferences']
-                if prefs is None:
+                if not companion.enabled(vault):
+                    result['companion_rules_opening'] = {'status': 'off'}
+                    result['companion_opening'] = {'status': 'off'}
+                elif prefs is None:
                     result['companion_rules_opening'] = {'status': 'preferences_invalid'}
                     result['companion_opening'] = {'status': 'preferences_invalid'}
                 elif prefs['context_mode'] == 'off':
