@@ -2495,7 +2495,7 @@ class AgentBridgeFilesTest(unittest.TestCase):
         for path in (raw, attached, unrelated, other_raw):
             self.note(path, '---\nvisibility: private\n---\nSource file text')
         card = self.vault / own['path']
-        card.write_text(card.read_text(encoding='utf-8') + '\n- [[' + attached + ']]\n', encoding='utf-8')
+        card.write_text(card.read_text(encoding='utf-8') + '\n## Dosyalar\n\n- [[' + attached + ']]\n', encoding='utf-8')
         for path in (raw, attached):
             with self.subTest(path=path):
                 self.assertIn('Source file text', self.call('read_note', path=path)['text'])
@@ -3016,6 +3016,9 @@ class AgentBridgeNetworkTest(unittest.TestCase):
             def connect(self, endpoint):
                 self.endpoint = endpoint
 
+            def do_handshake(self):
+                pass
+
             def close(self):
                 self.closed = True
 
@@ -3034,7 +3037,7 @@ class AgentBridgeNetworkTest(unittest.TestCase):
                 if self.sock:
                     self.sock.close()
 
-        def tls_wrap(channel, server_hostname):
+        def tls_wrap(channel, server_hostname, do_handshake_on_connect=True):
             tls_hosts.append(server_hostname)
             return channel
 

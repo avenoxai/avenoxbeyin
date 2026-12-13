@@ -155,6 +155,20 @@ ATTENTION_GRID = (
                                                  'skill_conflicts': ['beyin']}, 2),
     ('devices invalid', {'devices': {'valid': False}}, 1),
     ('devices pending stash', {'devices': {'enabled': True, 'valid': True, 'level': 'computers', 'stash_count': 2}}, 1),
+    ('devices gitattributes archive union', {
+        'devices': {
+            'enabled': True, 'valid': True, 'level': 'computers',
+            'gitattributes': {'exists': True, 'receipts_no_text': True, 'archive_no_text': True,
+                              'archive_union_conflict': True, 'missing_union_rules': []},
+        },
+    }, 1),
+    ('devices gitattributes missing rules', {
+        'devices': {
+            'enabled': True, 'valid': True, 'level': 'computers',
+            'gitattributes': {'exists': False, 'receipts_no_text': False, 'archive_no_text': False,
+                              'archive_union_conflict': False, 'missing_union_rules': ['**/Last-Session.md merge=union']},
+        },
+    }, 1),
     ('devices unavailable', {'devices': {'status': 'unavailable', 'error': 'OSError'}}, 0),
     ('index scope unavailable', {'index_exclusions': {'status': 'unavailable', 'error': 'OSError'}}, 1),
     ('index json invalid', {'index_exclusions': {'status': 'ok', 'excluded_dirs': [], 'error': 'not valid JSON'}}, 1),

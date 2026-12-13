@@ -4,11 +4,13 @@ from contextlib import closing
 from datetime import datetime, timezone, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import tempfile
 
-from beyin_v3 import _untrusted, sensitive_fold, sensitive_source
+from beyin_v3 import _untrusted, effective_visibility, sensitive_fold, sensitive_source
 
 DATABASE = "note-usage.sqlite3"
 MAX_ENTRIES = 2000
@@ -28,7 +30,7 @@ def _is_private_or_sensitive(record):
         return True
     # Count only what the default internal audience may already see; any other
     # or unknown visibility stays out (#891).
-    if record.get("visibility", "internal") not in ("public", "internal"):
+    if effective_visibility(record) not in ("public", "internal"):
         return True
     if record.get("trust") in ("false", "private") or _untrusted(record):
         return True
@@ -40,11 +42,42 @@ def _is_private_or_sensitive(record):
     )
 
 
-def _targets(records):
-    return {record["id"]: record["source"] for record in records
-            if isinstance(record.get("id"), str) and record["id"].strip()
+def _trackable(record):
+    return (isinstance(record.get("id"), str) and record["id"].strip()
             and isinstance(record.get("source"), str) and record["source"].strip()
-            and not _is_private_or_sensitive(record)}
+            and not _is_private_or_sensitive(record))
+
+
+def _targets(records):
+    return {record["id"]: record["source"] for record in records if _trackable(record)}
+
+
+def _version(record):
+    """Bind a verdict to the full source the user saw, never to a prompt or excerpt."""
+    digest, revision = record.get("source_sha256"), record.get("revision")
+    if not (isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest)
+            and type(revision) is int and revision > 0):
+        return None
+    identity = [record["id"], record["source"], revision, digest]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
+
+
+def version_warnings(state, records):
+    """Only explicit, exact-version negatives, restricted to already eligible local results."""
+    if not records or not (state / DATABASE).is_file():
+        return {}
+    versions = {key: row["id"] for row in records if _trackable(row) and (key := _version(row))}
+    if not versions:
+        return {}
+    try:
+        with _connect(state, mode="ro") as db:
+            matches = db.execute("SELECT version, verdict FROM version_feedback "
+                                 "WHERE version IN (SELECT value FROM json_each(?))",
+                                 (json.dumps(list(versions)),))
+            return {versions[key]: verdict for key, verdict in matches
+                    if key in versions and verdict in ("wrong", "stale")}
+    except (sqlite3.Error, ValueError):
+        return {}  # Previous schema, contention or damaged counters cannot block retrieval.
 
 
 def _connect(state, *, mode="rw", timeout=0):
@@ -67,6 +100,17 @@ def _schema(db):
         session TEXT PRIMARY KEY, at REAL NOT NULL, targets TEXT NOT NULL
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS turns_at ON turns(at)")
+    # Keep turns and its JSON values readable by earlier clients. A rolled-back
+    # writer can replace a turn but cannot bind an old verdict to its new target.
+    db.execute("CREATE TABLE IF NOT EXISTS turn_versions (session TEXT PRIMARY KEY, versions TEXT NOT NULL)")
+    for action in ("UPDATE", "DELETE"):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS clear_turn_versions_{action}
+                       AFTER {action} ON turns BEGIN
+                       DELETE FROM turn_versions WHERE session = OLD.session;
+                       END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS version_feedback (
+        version TEXT PRIMARY KEY, verdict TEXT NOT NULL, at REAL NOT NULL
+    )""")
     db.execute("CREATE TABLE IF NOT EXISTS deliveries (id TEXT PRIMARY KEY)")
     db.execute("CREATE TABLE IF NOT EXISTS citations (id TEXT PRIMARY KEY)")
 
@@ -93,9 +137,52 @@ def _remember_injection(previous, at):
     return json.dumps(values)
 
 
-def record_injected(state, records, *, session, turn, now=None):
+def _gap(state, session):
+    return state / ("feedback-gap-" + hashlib.sha256(session.encode()).hexdigest())
+
+
+def missed_delivery(state, session):
+    """A locked counter DB cannot invalidate its own stale feedback target."""
+    if not session or not (state / DATABASE).is_file():
+        return
+    try:
+        with _connect(state, mode="ro") as db:
+            if not _turn(db, session):
+                return  # No previous target could be mistaken for this delivery.
+    except sqlite3.Error:
+        pass  # An exclusive writer may even block the read.
+    with tempfile.NamedTemporaryFile(dir=state, delete=False) as marker:
+        pass
+    try:
+        os.replace(marker.name, _gap(state, session))
+    finally:
+        Path(marker.name).unlink(missing_ok=True)
+
+
+def _gap_stat(state, session):
+    try:
+        return _gap(state, session).lstat() if session else None
+    except FileNotFoundError:
+        return None
+
+
+def record_injected(state, records, *, session, turn, now=None, keep_target=False):
     """Record the delivered projection in one non-waiting transaction."""
-    targets = _targets(records)
+    gap = _gap_stat(state, session)
+    try:
+        won = _record_injected(state, records, session, turn, now, keep_target)
+    except (OSError, ValueError, sqlite3.Error):
+        if not keep_target:
+            missed_delivery(state, session)
+        raise
+    # A replay, older delivery or failed commit cannot restore a binding.
+    if won and gap and gap == _gap_stat(state, session):
+        _gap(state, session).unlink(missing_ok=True)
+
+
+def _record_injected(state, records, session, turn, now, keep_target):
+    records = [r for r in records if _trackable(r)]
+    targets = {r["id"]: r["source"] for r in records}
     if not targets and (not session or not (state / DATABASE).is_file()):
         return
     at = _timestamp(now)
@@ -104,7 +191,7 @@ def record_injected(state, records, *, session, turn, now=None):
         if targets:
             _schema(db)
         elif _turn(db, session) is None:
-            return  # Only tracked sessions need empty deliveries remembered for replay.
+            return True  # No previous target or replay to protect, so an orphan gap can clear.
         event = hashlib.sha256((str(session) + ":" + turn).encode("utf-8")).hexdigest()
         if not _inserted(db, "INSERT OR IGNORE INTO deliveries VALUES (?)", (event,)):
             return
@@ -114,14 +201,21 @@ def record_injected(state, records, *, session, turn, now=None):
                           ON CONFLICT(id) DO UPDATE SET source=excluded.source, injected=injected+1,
                           recent=remember_injection(recent, excluded.touched), touched=MAX(touched, excluded.touched)""",
                        ((note_id, source, at, at) for note_id, source in targets.items()))
-        if session:
-            db.execute("""INSERT INTO turns VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE
-                          SET at=excluded.at, targets=excluded.targets WHERE excluded.at >= turns.at""",
-                       (session, at, json.dumps(targets, ensure_ascii=False)))
+        won = False
+        if session and not keep_target:
+            won = _inserted(db, """INSERT INTO turns VALUES (?, ?, ?) ON CONFLICT(session) DO UPDATE
+                                   SET at=excluded.at, targets=excluded.targets WHERE excluded.at >= turns.at""",
+                            (session, at, json.dumps(targets, ensure_ascii=False)))
+            if won and targets:
+                versions = {r["id"]: key for r in records if (key := _version(r))}
+                if versions:
+                    db.execute("INSERT OR REPLACE INTO turn_versions VALUES (?, ?)",
+                               (session, json.dumps(versions)))
             _prune(db, "turns", MAX_ENTRIES)
         _prune(db, "notes", MAX_ENTRIES)
         db.execute("DELETE FROM deliveries WHERE rowid <= (SELECT MAX(rowid) - ? FROM deliveries)",
                    (MAX_ENTRIES * 10,))
+        return won
 
 
 def record_cited(state, event_id, refs, sync):
@@ -165,6 +259,22 @@ def _turn(db, session):
     return json.loads(row[0]) if row else None
 
 
+def _delivered_version(db, session, note_id):
+    # An older installation may have written the turn. In that case the
+    # aggregate counter remains valid, but no revision can be inferred.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_versions'").fetchone():
+        return None
+    row = db.execute("SELECT versions FROM turn_versions WHERE session=?", (session,)).fetchone()
+    if not row:
+        return None
+    try:
+        versions = json.loads(row[0])
+    except (ValueError, TypeError, RecursionError):
+        return None
+    key = versions.get(note_id) if isinstance(versions, dict) else None
+    return key if isinstance(key, str) and re.fullmatch("[a-f0-9]{64}", key) else None
+
+
 def record_feedback(state, target, verdict, *, session):
     if not session or not (state / DATABASE).is_file():
         raise ValueError(NO_SESSION)
@@ -175,7 +285,7 @@ def record_feedback(state, target, verdict, *, session):
         raise ValueError("Geri bildirim için bir not kimliği veya yolu belirtin.")
     with _connect(state, timeout=1) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        targets = _turn(db, session)
+        targets = None if _gap_stat(state, session) else _turn(db, session)
         if not targets:
             raise ValueError("Bu oturumda geri bildirim verilebilecek bir not kaydı yok; --session değerini doğrulayın.")
         normalized = target.replace("\\", "/")
@@ -187,6 +297,14 @@ def record_feedback(state, target, verdict, *, session):
         db.execute(f"""INSERT INTO notes(id, source, {verdict}, touched) VALUES (?, ?, 1, ?)
                        ON CONFLICT(id) DO UPDATE SET {verdict}={verdict}+1,
                        touched=MAX(touched, excluded.touched)""", (note_id, source, _timestamp(None)))
+        # Never infer a version from today's index: feedback can arrive after an edit.
+        key = _delivered_version(db, session, note_id)
+        if key and verdict == "ok":
+            db.execute("DELETE FROM version_feedback WHERE version=?", (key,))
+        elif key:
+            db.execute("INSERT OR REPLACE INTO version_feedback VALUES (?, ?, ?)",
+                       (key, verdict, _timestamp(None)))
+            _prune(db, "version_feedback", MAX_ENTRIES)
         counts = db.execute("SELECT ok, wrong, stale FROM notes WHERE id=?", (note_id,)).fetchone()
         _prune(db, "notes", MAX_ENTRIES)
     return {"success": True, "target": note_id, "verdict": verdict, "feedback": dict(zip(VERDICTS, counts))}
@@ -216,8 +334,8 @@ OPENING_MAX_FLAGGED_BYTES = 512 * 1024
 def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
     """Notes with more wrong/stale than ok verdicts that the internal audience may still see.
 
-    Verdicts are counters with no time or note revision, so a later fix or `ok` cannot be told
-    apart from an earlier one: the balance of the counters is the only stored fact.
+    These historical counters include votes cast by older clients without revision data.
+    The separate, revision-specific delivery warning never changes the balance.
     With a budget (the SessionStart hint) the result is None, never a partial list, when the
     check would pass max_notes flagged notes, max_bytes of index payload or of live note files
     (the freshness gate hashes each file), or a homepage dependency (it reads the whole index).
@@ -278,7 +396,7 @@ def flagged_notes(state, store, *, max_notes=None, max_bytes=None):
             for record in sorted(eligible, key=lambda record: record["source"])]
 
 
-def feedback_hint(state, query, *, session):
+def feedback_hint(state, query, *, session, vault=None):
     if not session or not query:
         return ""
     query = query.strip()
@@ -290,8 +408,15 @@ def feedback_hint(state, query, *, session):
         return ""
     with _connect(state, mode="ro") as db:
         targets = _turn(db, session)
-    if not targets:
+    if not targets or _gap_stat(state, session):
         return ""
-    sources = ", ".join(list(targets.values())[:10])
+    sources = list(targets.values())[:10]
+    if vault is not None:
+        from beyin_v3_recap import source_filter
+        allowed = source_filter(vault, state)
+        sources = [source for source in sources if allowed(source, reference=True)]
+    if not sources:
+        return ""
+    sources = ", ".join(sources)
     return (f"[Hafıza geri bildirimi] Önceki turda sunulan kaynaklar: {sources}. "
             f"Geri bildirim vermek için: beyin.py feedback <hedef> <ok|wrong|stale> --session {session}")

@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.24.0** kurulu sürümü gösteren `beyin.py --version` seçeneğini ekler; sıkıştırma sonrası açılış bütçesi, Threads adımları, arşiv bağlantıları ve Windows ekran ölçeği için düzeltmeler getirir. [Sürüm notu](docs/v3/releases/3.24.0.md) · [Önceki sürüm](docs/v3/releases/3.23.0.md).
+> **V3.26.0** kısa onaylarda gereksiz taramayı atlar, aramada ilgili notu öne çıkarır ve tekrar eden dersleri `python3 beyin.py learn --review` ile incelemene açar. Özel notların eski oturum özetlerini korumak için aynı kasayı okuyan bütün cihazları güncelle. [Sürüm notu](docs/v3/releases/3.26.0.md) · [Önceki sürüm](docs/v3/releases/3.25.2.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -56,7 +56,7 @@ kurulum adımlarını sen yap. Sonunda örnek bir bilgiyi kaydedip yeni
 oturumda geri okuyarak birlikte doğrulayalım.
 ```
 
-Ajan resmi kararlı paketi indirir, checksum'u doğrular ve kurulumu kontrol eder. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
+Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da bu paketin kurucusuyla günceller ve kurulumu kontrol eder. Klasörde zaten duran kodu kurulumdan önce çalıştırmaz. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
 
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>

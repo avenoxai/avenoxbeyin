@@ -556,6 +556,26 @@ class HookInstallerTest(unittest.TestCase):
             self.lifecycle('PostToolUse', 'other-' + harness, harness)
             self.assertEqual(self.lifecycle('Stop', 'other-' + harness, harness), {})
 
+    def test_installed_stop_receipt_reminder_includes_learning_line(self):
+        self.install()
+        script = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        note = self.vault / 'notes/synthetic.md'
+        note.parent.mkdir(exist_ok=True)
+        note.write_text('# Synthetic result\n', encoding='utf-8')
+        session = {'session_id': 'learning-reminder'}
+        edit = dict(session, hook_event_name='PostToolUse', tool_name='Write',
+                    tool_input={'file_path': str(note)})
+        self.assertEqual(self.invoke(edit, 'claude', script=script), {})
+
+        stop = self.invoke(dict(session, hook_event_name='Stop'), 'claude', script=script)
+        self.assertEqual(stop['decision'], 'block')
+        reason = stop['reason']
+        self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', reason)
+        self.assertIn('separate line in the receipt summary', reason)
+        self.assertIn('Öğrenilen:', reason)
+        self.assertIn('Learned:', reason)
+        self.assertIn('Öğrenilen: yok (<reason>)', reason)
+
     def test_claude_context_mode_defers_receipt_once_and_keeps_retrieval(self):
         self.seed()
         self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
@@ -2432,9 +2452,13 @@ class HookInstallerTest(unittest.TestCase):
             # (measured on the runners). cmd.exe supplies PATHEXT when it is missing, Git Bash passes the
             # environment on as it is, so this cleared environment has to carry it like a real session does.
             bash_env = dict(self.env, PATHEXT=os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD')
+            # A login shell can run Git for Windows post-install scripts and print their output
+            # before the hook JSON. Use a noisy synthetic profile to verify startup is isolated.
+            (Path(bash_env['HOME']) / '.bash_profile').write_text('echo synthetic profile output\n', encoding='utf-8')
             windows_hook_timeout = 90
             for flag in ('-c', '-lc'):
-                through_bash = subprocess.run([bash, flag, str(command)], input=payload, text=True, encoding='utf-8',
+                through_bash = subprocess.run([bash, '--noprofile', flag, str(command)], input=payload,
+                                              text=True, encoding='utf-8',
                                               capture_output=True, cwd=self.vault, env=bash_env, timeout=windows_hook_timeout)
                 self.assertEqual(through_bash.returncode, 0, (flag, through_bash.stderr))
                 self.assertIn('Synthetic Reviewer',
@@ -3146,7 +3170,9 @@ class HookFailOpenTest(unittest.TestCase):
         (self.state / 'hook-queue' / ('a' * 64 + '.json')).write_text(
             json.dumps({'event': 'UserPromptSubmit', 'harness': 'claude', 'session': 's', 'at': time.time()}),
             encoding='utf-8')
-        (self.state / 'skills.sqlite3').mkdir()  # skill mirroring fails after the source sync
+        # The secret filter health read fails after the source sync. Skill mirroring is no longer a
+        # trigger: its failures are reported without failing the drain.
+        (self.state / 'secret-filter.sqlite3').mkdir()
         result = self.run_hook(b'', '--drain-queue')
         self.assertEqual(result.returncode, 1, result.stderr.decode())
         self.assertEqual(json.loads(result.stdout)['failed'], 1)

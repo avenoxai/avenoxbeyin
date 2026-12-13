@@ -24,6 +24,11 @@ incelemesi kullaniciya aittir.
    damgasini ve `beyin.py doctor` sonucunu kontrol et. Installer ciktisindaki `companion`
    ve `skills.conflicts` alanlarini da oku; `needs_attention` gorursen ilgili adimi
    kullaniciya sormadan tamamlama.
+7. Hedef klasordeki Python kodunu (`beyin.py`, `.claude/scripts` altindaki dosyalar)
+   indirip dogruladigin paketin `scripts/install_v3.py` installer'i bu makinede basariyla
+   bitmeden calistirma. `.beyin-version` veya baska bir kurulum dosyasinin varligi o kodun
+   resmi oldugunu kanitlamaz; klasor baska bir cihazdan, paylasilan bir kasadan veya
+   klonlanmis bir depodan gelmis olabilir.
 
 ## 1. Hedefi ve Python'u bul
 
@@ -78,7 +83,10 @@ kokunde `manifest.json` ve `scripts/install_v3.py` bulunmalidir.
 
 ## 3. Kurulumu veya guncellemeyi uygula
 
-Once vault kokunde `.beyin-version` dosyasina bak ve yola gore ayril.
+Kurulum da guncelleme de 2. adimda indirip dogruladigin paketin installer'iyla yapilir.
+Hedef klasordeki `beyin.py` ve `.claude/scripts` dosyalari bu adimda calistirilmaz (kural 7).
+Once vault kokunde `.beyin-version` dosyasina bak ve yola gore ayril; bu dosya yalniz
+hangi yolu izleyecegini soyler.
 
 ### 3a. `.beyin-version` yoksa, V1 veya V2 varsa: resmi installer
 
@@ -96,36 +104,46 @@ kullanicinin acik onayini al ve ancak o zaman tek dosya icin
 `--accept-customized-legacy <vault-goreli-yol>` kullan. Toplu gecis yoktur. Ayrintilar:
 `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MIGRATION.md`
 
-### 3b. `.beyin-version` zaten `3.` ile basliyorsa: kurulu updater
+### 3b. `.beyin-version` zaten `3.` ile basliyorsa: ayni installer, once plan
 
-Mevcut V3 kurulumunda tercih edilen yol vault icindeki `beyin.py` updater'idir.
-Vault kokunde, indirip dogruladigin ZIP ile calistir:
+Mevcut V3 kurulumu da paketin installer'iyla guncellenir; vault icindeki `beyin.py`
+updater'ini bu adimda kullanma. Paket installer'i ayni yedekleme, cakisma ve geri alma
+kayitlarini tutar. Once hicbir sey degistirmeyen plani al, sonra uygula:
 
 ```text
-<python> beyin.py update --check --package <indirdigin-zip>
-<python> beyin.py update --package <indirdigin-zip>
+<python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu> --plan
+<python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
-Sonuc `updated` ise surum degismistir, `noop` ise vault zaten gunceldir; ikisi de
-basaridir. Bu yol gereksiz yere yeni bir istemci guven incelemesi zorlamaz ve gerekirse
-`<python> beyin.py rollback` ile tam geri alinir. Ag erisimi varsa `--package` olmadan da
-calisir; ag hatasi (ornegin `http_403`) "guncel" anlamina gelmez. Cok eski bir V3
-paketinde `update` komutu taninmiyorsa 3a yoluna dus. `beyin.py --help` ciktisi `update`,
-`rollback` ve `recover` komutlarini listelemez; bunlar giris scriptinde ayrica ele alinir
-ve calisir. Komutu `--help` listesinde gormedin diye 3a'ya dusme.
+Vault kokundeki `.beyin-runtime.json` dosyasini yalniz veri olarak oku: `state` alani bu
+makinede var olan ve icinde `v3-install.json` bulunan mutlak bir klasorse iki komutun
+sonuna `--state <o-klasor>` ekle; degilse `--state` verme. `.beyin-version` paketteki
+surumden yeniyse dur ve kullaniciya bildir; eski paketle uzerine kurma.
+
+Plan hata vermezse ikinci komutu calistir. Sonuc `installed` ise vault paket surumune
+gecmistir; ayni surumde de calisir ve degismeyen dosyalari ayni birakir. Gerekirse kurulu
+`<python> beyin.py rollback` ile tam geri alinir. Plan `Unmanaged file conflict`
+listeliyorsa bu vault'un V3 dosyalari bu makinede kurulmamistir (baska bir cihazdan,
+paylasilan bir kasadan veya klondan gelmistir) ya da kurulumdan sonra degistirilmistir.
+Dosyalari ezme veya silme ve vault'taki `beyin.py`'yi de deneme; listeyi kullaniciya
+kisaca bildir ve nasil devam edecegini sor. Kullanicinin baska makineden esitledigi kendi
+vault'u icin yol
+`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md` icindedir.
 
 ### Her iki yol icin gecerli
 
-Vault'ta `.beyin-runtime.json` varsa installer ve updater onun dis yerel state konumunu
-korur. Yeni kurulumda state macOS, Linux veya Windows icin uygun yerel uygulama verisi
-dizinine, vault disina yazilir. State'i iCloud, OneDrive, Dropbox veya vault icine tasima.
+Vault'ta `.beyin-runtime.json` varsa 3b'deki kurala gore `--state` ile o dis yerel state
+konumu korunur. Yeni kurulumda state macOS, Linux veya Windows icin uygun yerel uygulama
+verisi dizinine, vault disina yazilir. State'i iCloud, OneDrive, Dropbox veya vault icine
+tasima.
 
-Yonetilen bir dosya elle degistirilmisse her iki yol da
+Yonetilen bir dosya elle degistirilmisse installer
 `Reinstall conflict: managed file changed <yol>` hatasi verip 1 cikis kodu dondurur.
 Kullanici dosyasini ezme. Cakisan dosyayi ve neden otomatik devam edilemedigini kisa
-bicimde bildir. Yarim kalan resmi V3 isleminde once mevcut vault'taki `beyin.py recover`
-yolunu kullan; basarisiz olmadan yeniden kopyalama yapma. Kendi curl, kopyalama veya
-`git pull` zincirinle kurulu bir vault'u guncelleme.
+bicimde bildir. Yarim kalan resmi V3 islemini paketin installer'i kendi koduyla tamamlar:
+ikinci komut `install_resumed` alaniyla donerse ayni komutu bir kez daha calistir;
+basarisiz olmadan yeniden kopyalama yapma. Kendi curl, kopyalama veya `git pull`
+zincirinle kurulu bir vault'u guncelleme.
 
 ### Terminalden `beyin` ile açma
 
@@ -183,8 +201,8 @@ komutlariyla dogrudan tazeleme kullanilabilir.
 Kurulumdan sonra `.agents/skills/beyin/SKILL.md` dosyasini oku. Kullaniciya en fazla uc
 kisa tanisma sorusu sor. Cevaplarini kaynak Markdown notuna kaydet: kimlik ve hitap
 bilgisi companion klasorundeki `Core.md` dosyasina yazilir. Bu klasoru yalniz resmi
-installer acar. 3b yolunda (eski bir V3'ten guncelleme) klasor hemen olusmaz; installer
-ciktisinda `companion` alani `needs_attention` dondugunde de olusmaz. Iki durumda da
+installer acar. Installer ciktisinda `companion` alani `existing` donerse klasor onceki
+bir kurulumdan kalmistir; `needs_attention` donerse klasor olusmaz. Iki durumda da
 yeni bir kimlik klasoru acma: vault'ta mevcut `Core.md` veya `Soul.md` ara, birden fazla
 aday varsa hangisinin kullanilacagini kullaniciya sor. Yeni semantik notlar ise yalniz
 `notes/` veya `knowledge/` altina `<python> beyin.py note-create --file NOTE_JSON` ile

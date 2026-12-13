@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,14 @@ import math
 
 from beyin_v3 import (RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, _receipt_lf, _rejected_inference,
                       _status_word, _untrusted, effective_visibility, inside_nested_checkout)
+try:
+    from beyin_v3 import load_json
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback)
+    def load_json(text, **kwargs):
+        try:
+            return json.loads(text, **kwargs)
+        except RecursionError:
+            raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
@@ -22,6 +31,8 @@ UNREADABLE_SOURCES_ROW = 'index_unreadable_sources'
 # metadata row: bounded summary of degraded sync warnings (with reasons) from the last sync (#964).
 LAST_SYNC_WARNINGS_ROW = 'last_sync_warnings'
 RECEIPT_VIEW_SOURCES_ROW = 'receipt_view_sources'
+_PRIVACY_UNAVAILABLE = 'receipt_privacy_unavailable'
+_UNREADABLE_PRIVATE_REFS = 'receipt_private_markers_unreadable'
 # Shown in place of a summary whose receipt refers to a private or untrusted source: removing the
 # ref alone does not anonymize the summary, which usually describes that source.
 WITHHELD_SUMMARY = '[summary withheld: the receipt refers to a private or untrusted source]'
@@ -76,7 +87,7 @@ def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
 
 
-def _hidden_ref_sources(db, refs, vault=None):
+def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
     """Sources that default internal context never shows: indexed records behind the _eligible
     visibility/trust gate, every path under a directory the last sync kept out of the index, and
     every source the last sync could not read or parse.
@@ -85,6 +96,14 @@ def _hidden_ref_sources(db, refs, vault=None):
     Excluding a directory must not turn a withheld ref into a shown one, so such a path is
     withheld like a private one, whatever the file says. An unreadable source is the same:
     breaking a private note's metadata must not open the receipts that describe it.
+
+    With a vault, a ref that is neither a regular file inside it nor an indexed source is
+    withheld too: renaming, moving or deleting a private note leaves its receipts pointing at
+    a path with no record, and that must not open them either. A file reached only through a
+    symlink or junction counts as unresolved: sync never indexes through one, so a folder moved
+    with a link left at its old name has no record either. Refs in may_be_missing are exempt
+    from this rule only (an external-work receipt's self-reference); a set passed as unresolved
+    receives the refs withheld for this reason alone.
     """
     refs = sorted(set(refs))
     from beyin_v3_hygiene import sensitive_source
@@ -119,13 +138,14 @@ def _hidden_ref_sources(db, refs, vault=None):
     if excluded:
         hidden.update(ref for ref in refs
                       if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
+    indexed = set()
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
         try:
             rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m JOIN records r ON r.id = m.id WHERE m.source IN (' +
                               ','.join('?' * len(chunk)) + ')', chunk).fetchall()
         except sqlite3.OperationalError:  # a bare receipts-only database has no source index
-            return hidden
+            break
         # Old receipts may spell the same file differently. Keep exact matches on the
         # existing SQL path; only unresolved refs need the Unicode casefold lookup.
         aliases = defaultdict(set)
@@ -142,10 +162,42 @@ def _hidden_ref_sources(db, refs, vault=None):
                                     'WHERE m.source IN (' + ','.join('?' * len(part)) + ')', part).fetchall()
                 rows.extend((ref, payload) for source, payload in folded for ref in aliases[ref_key(source)])
         for source, payload in rows:
+            indexed.add(source)
             record = json.loads(payload)
             if effective_visibility(record) not in ('public', 'internal') or _untrusted(record):
                 hidden.add(source)
+                if private is not None:
+                    proof = _publication_identity(record)
+                    # Several private records matching one folded alias are not an identity.
+                    private[source] = proof if private.get(source, proof) == proof else '-'
+            elif indexed_hashes is not None:
+                indexed_hashes[source] = record.get('source_sha256')
+    if vault is not None:
+        # Only refs the checks above let through; those already resolved inside the vault.
+        gone = {ref for ref in refs if ref not in hidden and ref not in indexed and ref not in may_be_missing
+                and not _plain_vault_file(root, ref)}
+        hidden.update(gone)
+        if unresolved is not None:
+            unresolved.update(gone)
     return hidden
+
+def _plain_vault_file(root, relative):
+    """A regular file under the resolved vault root with no symlink or junction on the way: the
+    only kind of path sync indexes. Lexical, one lstat per component, no resolve()."""
+    from beyin_v3 import _path_redirected
+    parts = Path(relative).parts
+    if not parts or Path(relative).anchor or '..' in parts:
+        return False
+    path = root
+    try:
+        for part in parts:
+            path = path / part
+            if _path_redirected(path):
+                return False
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
 
 def _vault_file(vault, relative):
     try:
@@ -160,6 +212,309 @@ def _withheld_view_receipts(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_view_receipts'").fetchone():
         return {row[0] for row in db.execute('SELECT id FROM receipt_view_receipts')}
     return set()
+
+
+def _publication_identity(record):
+    """Only an explicit id and the same trusted note can prove deliberate publication.
+
+    A default Markdown id is derived from the path itself, so a replacement has the
+    same one. Never treat that as proof, even if both documents have an empty body.
+    """
+    ident = record.get('id')
+    if (not isinstance(ident, str) or not ident or re.fullmatch(r'md-[0-9a-f]{24}', ident) or _untrusted(record)
+            or effective_visibility(record) not in ('private', 'public')):
+        return '-'
+    stable = {k: v for k, v in record.items() if k not in ('visibility', 'revision', 'source_sha256')}
+    return hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()
+
+
+def _past_private_refs(db, refs, *, bounded=False):
+    """Only retired snapshots can identify a private source already moved by an older engine."""
+    from beyin_v3_index import dir_key
+    aliases, private = defaultdict(set), {}
+    for ref in refs:
+        aliases[dir_key(ref.replace('\\', '/'))].add(ref)
+    if not aliases:
+        return {}
+    # Moves with an explicit id are updates, not deletes. A path-derived id
+    # alone cannot find either the old name of such a note or its last record.
+    where = (" FROM events e WHERE e.event_type='delete' OR EXISTS "
+             "(SELECT 1 FROM events n WHERE n.record_id=e.record_id AND n.sequence>e.sequence)")
+    if bounded:
+        # The first opening can precede migration. Never let it decode unbounded
+        # history. In doubt withhold this batch until sync verifies the identities.
+        size = 'length(CAST(record AS BLOB))'
+        query = f'SELECT CASE WHEN {size}<=262144 THEN record END' + where + ' LIMIT 65'
+    else:
+        query = 'SELECT record' + where
+    remaining = 512 * 1024
+    for count, (payload,) in enumerate(db.execute(query)):
+        if bounded:
+            if count >= 64 or payload is None:
+                return dict.fromkeys(refs, '-')
+            remaining -= len(payload.encode())
+            if remaining < 0:
+                return dict.fromkeys(refs, '-')
+        try:
+            row = load_json(payload)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get('source'), str):
+            continue
+        matches = aliases.get(dir_key(row['source'].replace('\\', '/')))
+        if matches and (effective_visibility(row) not in ('public', 'internal') or _untrusted(row)):
+            proof = _publication_identity(row)
+            for ref in matches:
+                private[ref] = proof if private.get(ref, proof) == proof else '-'
+    return private
+
+
+def unindexed_receipt_note(ref):
+    """A Markdown note outside the index cannot prove publication by path alone."""
+    if not ref.casefold().endswith('.md'):
+        return False
+    from beyin_v3_source_paths import scan_skips_dir, scan_skips_file, stamped_copy
+    from beyin_v3_hygiene import sensitive_excluded
+    parts = Path(ref).parts
+    return (scan_skips_file(parts[-1]) or stamped_copy(parts[-1]) or
+            any(scan_skips_dir(part, sensitive_excluded) for part in parts[:-1]))
+
+
+def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), markers=()):
+    """Bind a private ref to its receipt, never to all future owners of the path."""
+    refs = {ref for event in events for ref in _event_refs(event)}
+    private = _past_private_refs(db, refs) if upgrade else {}
+    _hidden_ref_sources(db, refs, private=private)
+    if upgrade:
+        # A legacy submission under a pruned directory has no note row or
+        # history. Its last committed exclusion is still evidence to retain.
+        from beyin_v3_index import dir_key
+        excluded = _excluded_dir_keys(db)
+        unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
+        for ref in refs:
+            if dir_key(ref) in unreadable or any(dir_key(part) in excluded for part in Path(ref).parts[:-1]):
+                private.setdefault(ref, '-')
+    # Imported legacy receipts may have bypassed the local submission guard.
+    if upgrade or imported:
+        for event in events:
+            if not external_work_reason(event):
+                private.update((ref, '-') for ref in _event_refs(event) if unindexed_receipt_note(ref))
+    if not private:
+        return
+    rows = []
+    for event in events:
+        if external_work_reason(event):
+            continue
+        digest = hashlib.sha256(event['event_id'].encode()).hexdigest()
+        # A different private owner must not be able to publish an earlier
+        # public receipt. Only the original observed id and contents can.
+        original = json.loads(origins[digest]) if origins.get(digest) not in (None, '{}') else {}
+        for index, ref in enumerate(_event_refs(event)):
+            # On a new machine the original marker outranks the current
+            # occupant of the path. Never replace an existing local proof.
+            if ref in private and not (digest in imported and (digest, index) in markers):
+                rows.append((digest, index, original.get(str(index), private[ref])))
+    db.executemany('INSERT OR IGNORE INTO receipt_private_refs VALUES (?,?,?)', rows)
+
+
+def _origin_table(db):
+    db.execute('CREATE TABLE IF NOT EXISTS receipt_ref_origins(digest TEXT PRIMARY KEY, proofs TEXT NOT NULL)')
+
+
+def prepare_receipt_privacy(db):
+    # Run before sync replaces the previous source index. Re-upgrades may have
+    # new receipts even if a prior upgrade already created the protection table.
+    first = not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_private_refs'").fetchone()
+    if first:
+        db.execute('CREATE TABLE receipt_private_refs(digest TEXT, position INTEGER, proof TEXT NOT NULL, '
+                   'PRIMARY KEY(digest,position))')
+        db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+    _origin_table(db)
+    origins = dict(db.execute('SELECT digest,proofs FROM receipt_ref_origins'))
+    legacy = [ident for ident, in db.execute('SELECT id FROM receipts')
+              if first or hashlib.sha256(ident.encode()).hexdigest() not in origins]
+    if legacy:
+        events = []
+        for start in range(0, len(legacy), 500):
+            chunk = legacy[start:start + 500]
+            events.extend(json.loads(row[0]) for row in db.execute(
+                'SELECT payload FROM receipts WHERE id IN (' + ','.join('?' * len(chunk)) + ')', chunk))
+        _index_private_refs(db, events, origins, upgrade=True)
+    return origins
+
+
+_PRIVATE_MARKER = re.compile(r'([0-9a-f]{64})\.md\.private-([0-9]{1,10})\.json')
+
+
+def private_ref_marker(engine, digest, index, proof, *, persist=True):
+    """Immutable, portable protection without the note, its path, the claim or its event id."""
+    from beyin_v3_notes import _fsync_parent, _unlinked
+    _, atomic, _ = engine.projection_helpers()
+    path = engine._path(f'receipts/{digest}.md.private-{index}.json')
+    _unlinked(path.parent)
+    _unlinked(path)
+    fields = {'schema': 1, 'event_id_sha256': digest, 'position': index}
+    if path.exists():
+        if not path.is_file():
+            raise ValueError('invalid private receipt marker')
+        with path.open('rb') as stream:
+            raw = stream.read(1025)
+        data = load_json(raw) if len(raw) <= 1024 else None
+        saved = data.pop('proof', None) if isinstance(data, dict) else None
+        if (data != fields or type(data['schema']) is not int or type(data['position']) is not int or
+                not isinstance(saved, str) or not re.fullmatch(r'-|[0-9a-f]{64}', saved)):
+            raise ValueError('invalid private receipt marker')
+        return saved
+    if proof is None:
+        raise ValueError('missing private receipt marker')
+    if persist:
+        atomic(path, json.dumps(dict(fields, proof=proof), sort_keys=True) + '\n')
+        _fsync_parent(path)
+        _fsync_parent(path.parent)
+    return proof
+
+
+def _sync_private_refs(engine, db, events, names, warnings, persist):
+    origins = getattr(engine, '_receipt_origins', None)
+    engine._receipt_origins = None
+    if origins is None:
+        origins = prepare_receipt_privacy(db)
+    if not events:
+        _record_names(db, _UNREADABLE_PRIVATE_REFS, ())
+        return
+    present = {hashlib.sha256(event['event_id'].encode()).hexdigest() for event in events}
+    unseen = present.difference(origins)
+    markers = {(match[1], int(match[2])) for name in names if (match := _PRIVATE_MARKER.fullmatch(name))}
+    _index_private_refs(db, events, origins, imported=unseen, markers=markers)
+    if unseen:
+        db.executemany('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                       ((digest, '{}') for digest in unseen))
+    indexed = {(digest, index): proof for digest, index, proof in db.execute(
+        'SELECT digest,position,proof FROM receipt_private_refs')}
+    retry = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
+    failed = set()
+    if not indexed and not markers and not retry:
+        return
+    for digest, index in sorted(indexed.keys() | markers):
+        if digest not in present:
+            continue
+        proof = indexed.get((digest, index))
+        # The immutable marker and receipt share a directory signature. A
+        # full sync always revalidates both, as does the first scan on a device.
+        if (proof is not None and f'{digest}:{index}' not in retry and (digest, index) in markers and
+                getattr(engine, '_receipts_unchanged', False)):
+            continue
+        try:
+            saved = private_ref_marker(engine, digest, index, None if proof == '?' else proof, persist=persist)
+        except (ValueError, OSError, UnicodeError):
+            # Keep hiding this claim, including in the views written by *this* sync.
+            warnings.append({'source': f'receipts/{digest}.md.private-{index}.json',
+                             'reason': 'private receipt provenance unavailable'})
+            # Do not overwrite a valid identity on a temporary read failure.
+            # Keep a new device fail-closed even if the marker later disappears.
+            failed.add(f'{digest}:{index}')
+            if proof is None:
+                db.execute('INSERT INTO receipt_private_refs VALUES (?,?,?)', (digest, index, '?'))
+            continue
+        if proof != saved:
+            # A second device may have seen a different private version. Never
+            # widen a local restriction using a conflicting synced marker.
+            db.execute('INSERT OR REPLACE INTO receipt_private_refs VALUES (?,?,?)',
+                       (digest, index, saved if proof in (None, '?') else '-'))
+    _record_names(db, _UNREADABLE_PRIVATE_REFS, failed)
+
+
+def _published_identity(db, vault, ref, *, verified=None):
+    """Require live, exact public source bytes for the narrow publication exception."""
+    if (vault is None or not _plain_vault_file(Path(vault), ref) or
+            inside_nested_checkout(Path(vault), Path(vault) / ref)):
+        return None
+    row = db.execute('SELECT r.payload FROM markdown_sources m JOIN records r ON r.id=m.id WHERE m.source=?',
+                     (ref,)).fetchone()
+    if not row:
+        return None
+    record = json.loads(row[0])
+    if effective_visibility(record) != 'public' or _untrusted(record):
+        return None
+    if verified is not None:
+        # Only hashes survive the opening's bounded read, never whole source bodies.
+        if not verified.get(ref) or verified[ref] != record.get('source_sha256'):
+            return None
+        return _publication_identity(record)
+    try:
+        path = Path(vault) / ref
+        size = path.stat().st_size
+        if size > 16 * 1024 * 1024:
+            return None
+        with path.open('rb') as stream:
+            raw = stream.read(size + 1)
+    except OSError:
+        return None
+    if hashlib.sha256(raw).hexdigest() != record.get('source_sha256'):
+        return None
+    return _publication_identity(record)
+
+
+def _before_migration(db, batch, vault, blocked, history):
+    # Before the first sync, and after any rollback that wrote new receipts,
+    # consult the retained snapshots and look for markers without writing.
+    folder = Path(vault) / 'receipts'
+    prior = (_past_private_refs(db, {ref for event in batch.values() for ref in _event_refs(event)}, bounded=True)
+             if history else {})
+    for digest, event in batch.items():
+        if external_work_reason(event):
+            continue
+        for index, ref in enumerate(_event_refs(event)):
+            if ref not in prior and not unindexed_receipt_note(ref):
+                try:
+                    (folder / f'{digest}.md.private-{index}.json').lstat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+            blocked[event['event_id']].add(ref)
+
+
+def protected_receipt_refs(db, events, vault, hidden=(), *, source_allowed=None, verified=None):
+    """Extra hidden refs by event id. Read-only and bounded to the caller's candidate batch."""
+    blocked = defaultdict(set)
+    by_hash = {hashlib.sha256(event['event_id'].encode()).hexdigest(): event for event in events}
+    if not by_hash:
+        return blocked
+    if _stored_names(db, _PRIVACY_UNAVAILABLE):
+        return {event['event_id']: set(_event_refs(event)) for event in by_hash.values()}
+    tables = {name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND "
+                                           "name IN ('receipt_private_refs','receipt_ref_origins','events')")}
+    failed = _stored_names(db, _UNREADABLE_PRIVATE_REFS)
+    digests, published = list(by_hash), {}
+    for start in range(0, len(digests), 500):
+        chunk = digests[start:start + 500]
+        known = set()
+        if 'receipt_ref_origins' in tables and 'receipt_private_refs' in tables:
+            known = {digest for digest, in db.execute('SELECT digest FROM receipt_ref_origins WHERE digest IN (' +
+                                                      ','.join('?' * len(chunk)) + ')', chunk)}
+        if vault is not None and len(known) < len(chunk):
+            _before_migration(db, {k: by_hash[k] for k in chunk if k not in known}, vault, blocked, 'events' in tables)
+        if 'receipt_private_refs' not in tables:
+            continue
+        for digest, index, proof in db.execute('SELECT digest,position,proof FROM receipt_private_refs '
+                                              'WHERE digest IN (' + ','.join('?' * len(chunk)) + ')', chunk):
+            event = by_hash[digest]
+            refs = _event_refs(event)
+            if not 0 <= index < len(refs):
+                blocked[event['event_id']].update(refs)
+                continue
+            ref = refs[index]
+            if ref in hidden:
+                continue  # Already withheld. Never read a private source to try to publish it.
+            if f'{digest}:{index}' in failed or proof in ('-', '?'):
+                blocked[event['event_id']].add(ref)
+                continue
+            if ref not in published and (source_allowed is None or source_allowed(ref, reference=True)):
+                published[ref] = _published_identity(db, vault, ref, verified=verified)
+            if published.get(ref) != proof:
+                blocked[event['event_id']].add(ref)
+    return blocked
 
 
 def render(metadata, body):
@@ -260,7 +615,172 @@ def review_health(store, today=None, source_verified=False):
         result['stale_count'] = stale_count
     return result
 
-def latest_receipts(db, vault, sessions=None):
+# Bounds of the latest_receipts walk past withheld receipts: candidates looked at and refs checked.
+LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
+
+
+def current_receipt(db, vault, state, sessions=None):
+    """One opening receipt. A stale index cannot authorize changed source bytes."""
+    from beyin_v3_index import dir_key, exclusions
+    root = Path(vault).resolve()
+    excluded, report = exclusions(state, root)
+    if report and report.get('error'):
+        return None
+    remaining, checks = 1024 * 1024, 128
+    # Avoid a filesystem-sized read-ahead buffer on each bounded probe.
+    buffer_size = 8192
+
+    def current(ref, expected):
+        nonlocal remaining, checks
+        if checks <= 0:
+            return False
+        checks -= 1
+        parts = Path(ref).parts
+        if (any(part.startswith('.') for part in parts) or any(dir_key(part) in excluded for part in parts[:-1])
+                or not _plain_vault_file(root, ref)):
+            return False
+        if not ref.casefold().endswith('.md'):
+            return True  # A script or data file has no indexed Markdown record.
+        if not expected:
+            return False
+        path = root / ref
+        try:
+            size = path.stat().st_size
+            if size > remaining:
+                return False
+            with open(path, 'rb', buffering=buffer_size) as handle:
+                raw = handle.read(size + 1)
+            remaining -= len(raw)
+            return len(raw) == size and hashlib.sha256(raw).hexdigest() == expected
+        except (OSError, ValueError):
+            return False
+
+    # Only after the index, exclusions, markers and live references agree may
+    # we read the receipt itself. Its edited header can further restrict the
+    # original claim. A changed body never replaces the indexed summary.
+    header_bytes = 64 * 1024
+    for source, event in latest_receipts(db, root, sessions, current=current):
+        if not header_bytes:
+            break
+        if not _plain_vault_file(root, source):
+            continue
+        path = root / source
+        try:
+            if path.stat().st_nlink != 1:
+                continue
+            limit = min(header_bytes, 16 * 1024)
+            with open(path, 'rb', buffering=buffer_size) as handle:
+                raw = handle.read(limit)
+            header_bytes -= len(raw)
+            if len(raw) == limit:
+                # A clipped opening delimiter must never look like plain text.
+                raw, newline, _ = raw.rpartition(b'\n')
+                if not newline:
+                    continue
+            text = raw.decode('utf-8-sig', errors='replace').replace('\r\n', '\n')
+            # Normal receipts need no import of the Markdown parser. An incomplete
+            # or malformed header cannot authorize the claim.
+            if (not event.get('harness') or 'refs' not in event or
+                    not text.startswith(render_receipt(dict(event, summary=''))[:-1])):
+                from beyin_v3_sync import parse
+                meta, _ = parse(text)
+                if effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta):
+                    continue
+            return source, event
+        except (OSError, ValueError, TypeError, RecursionError, KeyError):
+            continue
+    return None
+
+
+_HEAD_KEY = 'receipt_head_v1'
+_HEAD_TRIGGERS = ('insert', 'update', 'delete')
+
+
+def _head_triggers_present(db):
+    names = tuple('invalidate_receipt_head_' + action for action in _HEAD_TRIGGERS)
+    return db.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='receipts' "
+                      "AND name IN (?,?,?)", names).fetchone()[0] == len(names)
+
+
+def _receipt_key(event):
+    if (isinstance(event, dict) and isinstance(event.get('event_id'), str)
+            and isinstance(event.get('summary'), str)):
+        instant = _receipt_instant(event.get('created_at'))
+        if instant is not None:
+            return instant, event['event_id']
+
+
+def _head_locator(rowid, payload, tail):
+    # A different row after VACUUM or a locator restored from before an append
+    # must not take precedence. The summary and ids remain in the source table.
+    digest = hashlib.sha256(f'{rowid}:{tail}:'.encode())
+    digest.update(payload.encode())
+    return f'{rowid}:{digest.hexdigest()}'
+
+
+def _remember_receipt_head(db, events, *, rescan):
+    """An ordering hint, never permission. Old clients also invalidate it on every mutation."""
+    if not _head_triggers_present(db):
+        db.execute('DELETE FROM metadata WHERE key=?', (_HEAD_KEY,))
+        for action in _HEAD_TRIGGERS:
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS invalidate_receipt_head_{action}
+                          AFTER {action} ON receipts BEGIN
+                          DELETE FROM metadata WHERE key='{_HEAD_KEY}'; END""")
+    elif not rescan and db.execute('SELECT 1 FROM metadata WHERE key=?', (_HEAD_KEY,)).fetchone():
+        return
+    else:
+        db.execute('DELETE FROM metadata WHERE key=?', (_HEAD_KEY,))
+    newest = max((key for event in events if (key := _receipt_key(event))), default=None)
+    if newest:
+        row = db.execute('SELECT rowid,payload,(SELECT max(rowid) FROM receipts) '
+                         'FROM receipts WHERE id=?', (newest[1],)).fetchone()
+        if row and isinstance(row[1], str):
+            db.execute('INSERT INTO metadata VALUES (?,?)', (_HEAD_KEY, _head_locator(*row)))
+
+
+def _head_payload(db):
+    if not _head_triggers_present(db):
+        return None
+    # Fetch the locator and row in one read snapshot. No repair or writes on opening.
+    row = db.execute('SELECT m.value,r.rowid,r.payload,(SELECT max(rowid) FROM receipts) '
+                     'FROM metadata m JOIN receipts r ON r.rowid=CAST(m.value AS INTEGER) '
+                     'WHERE m.key=?', (_HEAD_KEY,)).fetchone()
+    if row and isinstance(row[2], str) and row[0] == _head_locator(*row[1:]):
+        return row[2]
+
+
+def _ordered_receipts(db, sessions, withheld, *, use_head):
+    def candidate(payload):
+        try:
+            event = json.loads(payload)
+        except (ValueError, TypeError, RecursionError):
+            return None
+        key = _receipt_key(event)
+        if key and key[1] not in withheld and (sessions is None or event.get('session') in sessions):
+            return (*key, event)
+
+    first = None
+    if use_head:
+        payload = _head_payload(db)
+        if payload is not None:
+            first = candidate(payload)
+            if first:
+                yield first
+    # Missing, filtered, or withheld at a later live check. Preserve the same
+    # order and budget without retaining the entire decoded history in memory.
+    from heapq import nlargest
+
+    def remainder():
+        for payload, in db.execute('SELECT payload FROM receipts'):
+            item = candidate(payload)
+            if item and (not first or item[1] != first[1]):
+                yield item
+
+    limit = LATEST_RECEIPT_CANDIDATES - (1 if first else 0)
+    yield from nlargest(limit, remainder(), key=lambda item: item[:2])
+
+
+def latest_receipts(db, vault, sessions=None, *, current=None):
     """Receipts an automatic context may show, newest first by created_at, then event_id, as (source, event).
 
     The order is the receipt's own stamp, never the file mtime that a git pull or a sync
@@ -271,33 +791,46 @@ def latest_receipts(db, vault, sessions=None):
     """
     vault = Path(vault)
     withheld = _withheld_view_receipts(db)
+    ordered = _ordered_receipts(db, sessions, withheld, use_head=current is not None)
+    # Defer the fallback until the first candidate actually fails a live check.
     candidates = []
-    for (payload,) in db.execute('SELECT payload FROM receipts'):
-        try:
-            event = json.loads(payload)
-        except ValueError:
-            continue
-        if not isinstance(event, dict) or not isinstance(event.get('event_id'), str) or not isinstance(event.get('summary'), str):
-            continue
-        if event['event_id'] in withheld or (sessions is not None and event.get('session') not in sessions):
-            continue
-        instant = _receipt_instant(event.get('created_at'))
-        if instant is not None:
-            candidates.append((instant, event['event_id'], event))
-    candidates.sort(key=lambda item: item[:2], reverse=True)
+    refs_left = LATEST_RECEIPT_REFS
     position, batch_size = 0, 1
-    while position < len(candidates):
+    while position < LATEST_RECEIPT_CANDIDATES and refs_left > 0:
+        count = min(position + batch_size, LATEST_RECEIPT_CANDIDATES) - len(candidates)
+        if count > 0:
+            candidates.extend(islice(ordered, count))
+        if position >= len(candidates):
+            break
         end = min(position + batch_size, len(candidates))
         readable = []
         for index in range(position, end):
             _, ident, event = candidates[index]
             source = 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
             refs = [ref for ref in event.get('refs') or [] if isinstance(ref, str)] if isinstance(event.get('refs'), list) else []
+            if len(refs) + 1 > refs_left:
+                refs_left, end = 0, index
+                break
+            refs_left -= len(refs) + 1
             if not (vault / source).is_symlink() and _vault_file(vault, source):
                 readable.append((index, source, event, [source, *refs]))
-        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault)
+        hashes = {} if current else None
+        hidden = _hidden_ref_sources(db, [ref for *_, refs in readable for ref in refs], vault, indexed_hashes=hashes)
+        verified = {} if current else None
+        if current:
+            for _, _, event, refs in readable:
+                if hidden.intersection(refs) or external_work_reason(event):
+                    continue
+                for ref in refs[1:]:
+                    if ref not in verified:
+                        if not current(ref, hashes.get(ref)):
+                            hidden.add(ref)
+                            break
+                        verified[ref] = hashes.get(ref)
+        protected = protected_receipt_refs(db, (event for _, _, event, _ in readable), vault, hidden,
+                                           verified=verified)
         for index, source, event, refs in readable:
-            if not hidden.intersection(refs):
+            if event['event_id'] not in protected and not hidden.intersection(refs):
                 position, batch_size = index + 1, 1
                 yield source, event
                 # A caller may change privacy/index/source state while the generator
@@ -397,22 +930,30 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
     matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
     shown = [(stamp, source, event, day, [ref for ref in event.get('refs') or [] if isinstance(ref, str)]
               if isinstance(event.get('refs'), list) else []) for stamp, _, source, event, day in matches[:limit]]
-    hidden = _hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault) if vault is not None else set()
+    unresolved = set()
+    hidden = (_hidden_ref_sources(db, [ref for *_, refs in shown for ref in refs], vault, unresolved=unresolved)
+              if vault is not None else set())
+    protected = protected_receipt_refs(db, (event for _, _, event, _, _ in shown), vault, hidden,
+                                       source_allowed=source_allowed)
     items = []
     for stamp, source, event, day, refs in shown:
         if external_work_reason(event):
             refs = []  # The compatibility self-reference is never evidence of a changed note.
-        kept, private, missing = [], 0, 0
+        kept, private, missing, gone = [], 0, 0, 0
         for ref in refs:
-            if ref in hidden:
+            if ref in unresolved:
+                missing += 1
+                gone += 1  # Withheld like a private ref: the note may have been renamed or deleted.
+            elif ref in hidden or ref in protected.get(event['event_id'], ()):
                 private += 1
             elif vault is not None and not _vault_file(vault, ref):
+                # Indexed at the last sync but gone since; the next sync makes it unresolved.
                 missing += 1
             elif source_allowed and not source_allowed(ref, reference=True):
                 private += 1
             else:
                 kept.append(ref)
-        withhold = private or (source_allowed is not None and missing)
+        withhold = private or gone or event['event_id'] in protected or (source_allowed is not None and missing)
         item = {'created_at': stamp.isoformat(), 'summary': WITHHELD_SUMMARY if withhold else event['summary'],
                 'source': source, 'refs': kept}
         if evidence_status is not None and not withhold:
@@ -421,7 +962,7 @@ def recent_receipts(db, days=7, limit=20, today=None, vault=None, since=None, un
             item.update(session=event.get('session'), client=event.get('client') or event.get('harness'))
         if withhold:
             item['summary_withheld'] = True
-        if isinstance(event.get('links'), list) and event['links']:
+        if not withhold and isinstance(event.get('links'), list) and event['links']:
             item['links'] = [link for link in event['links'] if isinstance(link, str)]
         if day is not None:
             item['day'] = day.isoformat()  # the local day that placed it in the range; created_at stays UTC
@@ -890,7 +1431,7 @@ def archived_receipt_view_aliases(engine, warnings):
                 if sidecar.is_symlink() or sidecar.stat().st_size > 65536:
                     raise ValueError('unsafe receipt view provenance')
                 engine._path(relative, existing=True)
-                data = json.loads(sidecar.read_text(encoding='utf-8'))
+                data = load_json(sidecar.read_text(encoding='utf-8'))
                 archive = sidecar.with_name(sidecar.name[:-len('.provenance.json')])
                 if (not isinstance(data, dict) or data.get('schema') != 1 or
                         data.get('archive') != archive.name or
@@ -985,8 +1526,34 @@ def _event_refs(event):
     return [ref for ref in refs if isinstance(ref, str)] if isinstance(refs, list) else []
 
 
+def historical_receipts(state):
+    """Receipt sources the V2 migration kept out of the V3 daily views (state/v2-migration.json).
+
+    The marker is written once and only this list is read again. A damaged one raises a
+    ValueError that names the file; sync checks it first and leaves the views as they are.
+    """
+    migration = Path(state) / 'v2-migration.json'
+    if not os.path.lexists(migration):
+        return set()
+    try:
+        previous = json.loads(migration.read_bytes().decode('utf-8-sig'))
+        historical = previous.get('historical_receipts', []) if isinstance(previous, dict) else None
+        if not isinstance(historical, list) or not all(isinstance(item, str) for item in historical):
+            raise ValueError('historical_receipts is not a list of paths')
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
+                         str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
+                         'state folder; beyin.py doctor names it.') from None
+    return set(historical)
+
+
+def receipt_view_plan(engine, db, warnings):
+    """Only paths and warnings are needed before the source scan. Never publish stale evidence."""
+    return _receipt_view_contents(engine, db, warnings, plan_only=True)
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
-                           released_format=False):
+                           released_format=False, plan_only=False):
     """Render receipts without side effects; include_human_daily is for comparison only.
 
     released_format reproduces the bytes V3.10-V3.12 wrote (hash-named links, no
@@ -999,16 +1566,18 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
         return {}
     # Comparison can still reproduce a prior view; it never grants write authority.
     tracked = {row[0] for row in receipt_view_rows(db)}
-    migration = engine.state/'v2-migration.json'
-    previous = json.loads(migration.read_text(encoding='utf-8')) if migration.exists() else {}
-    historical = set(previous.get('historical_receipts', []))
+    historical = historical_receipts(engine.state)
     zone = _local_zone()
     grouped = defaultdict(list)
     rows = db.execute('SELECT id, payload FROM receipts ORDER BY id')
     # An ownership proof selects a few linked receipts; skip parsing the rest.
     events = [json.loads(payload) for event_id, payload in rows
               if receipt_sources is None or 'receipts/' + _hash(event_id) + '.md' in receipt_sources]
-    hidden = set() if released_format else _hidden_ref_sources(db, [ref for event in events for ref in _event_refs(event)], engine.root)
+    # An external-work receipt refers only to itself; its own file going away is no privacy signal.
+    hidden = set() if released_format or plan_only else _hidden_ref_sources(
+        db, [ref for event in events for ref in _event_refs(event)], engine.root,
+        may_be_missing={'receipts/' + _hash(event['event_id']) + '.md' for event in events if external_work_reason(event)})
+    protected = {} if released_format or plan_only else protected_receipt_refs(db, events, engine.root, hidden)
     for event in events:
         source = 'receipts/' + _hash(event['event_id']) + '.md'
         if source in historical or not event.get('created_at'):
@@ -1019,7 +1588,7 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             if warnings is not None:
                 warnings.append({'source': source, 'reason': 'unreadable receipt created_at; omitted from daily/v3'})
             continue
-        withheld = bool(hidden.intersection(_event_refs(event)))
+        withheld = plan_only or event['event_id'] in protected or bool(hidden.intersection(_event_refs(event)))
         summary = WITHHELD_SUMMARY if withheld else event['summary']
         # The agent-chosen event id usually names the same work as the summary, so a
         # withheld receipt keeps the bare hash link, as recap shows no event id either.
@@ -1102,13 +1671,20 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
         directory = engine._path('receipts')
         names = set(os.listdir(directory)) if directory.exists() else set()
     except (ValueError, OSError) as exc:
+        # The first scan might have read all claims before the directory became
+        # inaccessible. It is unsafe to expose them without the marker inventory.
+        _record_names(db, _PRIVACY_UNAVAILABLE, {'receipts'})
         warnings.append({'source': 'receipts', 'reason': 'receipt quarantine provenance unavailable: ' + str(exc)})
         return False
+    _record_names(db, _PRIVACY_UNAVAILABLE, ())
     withheld = _withheld_view_receipts(db)
     durable = True
     checked_marker = False
-    for ident, payload in db.execute('SELECT id,payload FROM receipts').fetchall():
-        refs = json.loads(payload).get('refs', [])
+    events = [json.loads(payload) for payload, in db.execute('SELECT payload FROM receipts')]
+    _remember_receipt_head(db, events, rescan=not getattr(engine, '_receipts_unchanged', False))
+    _sync_private_refs(engine, db, events, names, warnings, persist)
+    for event in events:
+        ident, refs = event['event_id'], event.get('refs', [])
         proven = isinstance(refs, list) and any(isinstance(ref, str) and
                      (ref in sources or is_receipt_view_source(ref)) for ref in refs)
         digest = _hash(ident)
@@ -1125,7 +1701,7 @@ def _durable_receipt_quarantine(engine, db, sources, warnings, persist=True):
             if name in names or path.exists():
                 with path.open('rb') as handle:
                     raw = handle.read(4097)
-                data = json.loads(raw) if len(raw) <= 4096 else None
+                data = load_json(raw) if len(raw) <= 4096 else None
                 if data != expected or type(data.get('schema')) is not int:
                     raise ValueError('invalid receipt quarantine marker')
             elif persist:
@@ -1382,13 +1958,20 @@ DISTILLATION_ROOTS = ('knowledge/', '🧠 500-Knowledge/', '500-Knowledge/')
 NOT_DISTILLATION = ('knowledge/v3/', 'knowledge/index.md', 'knowledge/log.md')
 
 
+def is_distillation_path_excluded(relative):
+    """Exclude receipt views and legacy index seeds from knowledge counts."""
+    folded = relative.casefold()
+    return any(folded.startswith(item) if item.endswith('/') else folded == item
+               for item in NOT_DISTILLATION)
+
+
 def is_distilled_note(relative):
     relative = relative.replace('\\', '/')
     # A .MD note is read by sync (scan_skips_file folds the case), so it is distilled knowledge too;
     # an old INDEX.MD or LOG.MD seed stays a seed.
     folded = relative.casefold()
     return (relative.startswith(DISTILLATION_ROOTS) and folded.endswith('.md') and
-            not any(folded == item or folded.startswith(item) for item in NOT_DISTILLATION))
+            not is_distillation_path_excluded(relative))
 
 
 def _note_frontmatter(path):

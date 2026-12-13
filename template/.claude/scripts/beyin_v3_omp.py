@@ -9,7 +9,7 @@ WRITE_TOOLS = ('edit', 'write', 'ast_edit')
 
 PLUGIN = r'''// Beyin V3 OMP hook; installer-owned, removed by rollback and uninstall.
 import { execFile } from "node:child_process"
-import { readFileSync, realpathSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, resolve } from "node:path"
 
 // OMP loads project hooks from <project>/.omp/hooks/pre/*.ts when the session cwd
@@ -22,11 +22,24 @@ const WRITE_TOOLS = new Set(__WRITE_TOOLS__)
 const TIMEOUT = __TIMEOUT__
 
 function runtimeState() {
+  // The installer writes a small regular file. A pipe, device or oversized file at this name
+  // is ignored: a blocking or endless read here would hang the client itself. A UTF-8 BOM from
+  // Notepad or PowerShell 5 is accepted, as the installer accepts it.
+  let fd
   try {
-    const data = JSON.parse(readFileSync(join(VAULT, ".beyin-runtime.json"), "utf8"))
+    const path = join(VAULT, ".beyin-runtime.json")
+    if (!statSync(path).isFile()) return null
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK || 0))
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > 65536) return null
+    const buffer = Buffer.alloc(info.size)
+    const length = readSync(fd, buffer, 0, info.size, 0)
+    const data = JSON.parse(buffer.toString("utf8", 0, length).replace(/^\uFEFF/, ""))
     return typeof data?.state === "string" && isAbsolute(data.state) ? data.state : null
   } catch {
     return null
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
   }
 }
 
