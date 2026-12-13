@@ -304,12 +304,14 @@ def source_path(engine, source):
     """
     path = _checked_source(engine, source)
     cursor = engine.root
+    info = None
     for part in path.relative_to(engine.root).parts:
         candidate = cursor / part
         _unlinked(candidate)
         try:
             info = candidate.lstat()
         except FileNotFoundError:
+            info = None
             cursor = candidate
             continue
         with os.scandir(cursor) as entries:
@@ -325,6 +327,9 @@ def source_path(engine, source):
         if len(matches) != 1:
             raise ValueError('ambiguous source alias; use the stored path spelling')
         cursor = cursor / matches[0]
+    # A note is a regular file: never read, stage or replace a pipe, socket, device or folder.
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        raise ValueError('source is not a regular file')
     return _checked_source(engine, cursor.relative_to(engine.root).as_posix())
 
 
@@ -361,10 +366,32 @@ def _refuse_tracked_view(engine, source):
 
 
 def _bytes(path):
+    """A note's bytes, or None when it is missing.
+
+    Only a regular file is read. A named pipe, socket or device named like a note would
+    block or never end while the caller holds the vault-wide writer lock.
+    """
     try:
-        return path.read_bytes()
+        info = os.lstat(path)
     except FileNotFoundError:
         return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError('source is not a regular file')
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) |
+             getattr(os, 'O_NONBLOCK', 0))
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError('symlink or junction path rejected') from None
+        raise
+    with os.fdopen(fd, 'rb') as handle:
+        # Recheck the opened file: the entry can be swapped after lstat.
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError('source is not a regular file')
+        return handle.read()
 
 
 @contextmanager
@@ -660,9 +687,8 @@ def _replay_idempotency(engine, path, source, fingerprint, source_path, refs=(),
     """Answer a retry from the journal, or None when the keyed request never replaced the source."""
     from beyin_v3_sync import _hash
     _unlinked(path)
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
+    raw = _bytes(path)
+    if raw is None:
         return None
     try:
         saved = json.loads(raw.decode('utf-8'))
@@ -1058,6 +1084,11 @@ def _apply(engine, request, committed, finalize=None):
             if refs:
                 res['evidence_refs'] = refs
             return res
+        # Check the actual replacement bytes before staging or backing up.
+        # During a mixed-version update an older scanner has no size limit.
+        import beyin_v3_sync
+        if hasattr(beyin_v3_sync, '_check_source_size'):
+            beyin_v3_sync._check_source_size(len(updated))
         # Preserve the exact requested bytes. With the opt-in filter enabled,
         # reject a secret-bearing result instead of silently rewriting its anchors.
         if engine._protect(text)[1]:

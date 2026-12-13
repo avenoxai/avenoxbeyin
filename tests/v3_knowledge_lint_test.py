@@ -527,7 +527,8 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertIn('Ortak not', text)
         self.assertIn('Açık not', text)
         self.assertNotIn('Canary', text)
-        self.assertEqual(result['skipped'], {'other_scope': 1, 'narrower_visibility': 0, 'untrusted': 2})
+        self.assertEqual(result['skipped'], {'other_scope': 1, 'narrower_visibility': 0, 'untrusted': 2,
+                                            'unlinkable': 0})
         self.assertTrue(all(len(link['display']) <= linter.MAX_MOC_TITLE_CHARS + 1
                             for link in linter.extract_wikilinks(text)))
         start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER

@@ -126,6 +126,89 @@ class OfflineUpdateTest(unittest.TestCase):
                 self.assertIn('Unmanaged file conflict ' + unmanaged, error['message'])
                 self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
 
+    def test_update_rejects_a_managed_file_change_after_planning(self):
+        target = self.vault / 'AGENTS.md'
+        appended = target.read_bytes() + b'\n# Synthetic instructions added after planning.\n'
+        before_state = snapshot(self.state)
+        plan_installation = self.module._installation_plan
+        after_edit = {}
+
+        def plan_then_edit(*args, **kwargs):
+            plan = plan_installation(*args, **kwargs)
+            target.write_bytes(appended)
+            after_edit.update(snapshot(self.vault))
+            return plan
+
+        conflict = r'update conflict: managed target changed after planning AGENTS\.md'
+        with patch.dict(os.environ, self.env, clear=True), patch.object(
+                self.module, '_installation_plan', side_effect=plan_then_edit):
+            with self.assertRaisesRegex(ValueError, conflict):
+                self.module.update(self.vault, self.state, self.package)
+
+        self.assertEqual(target.read_bytes(), appended)
+        self.assertEqual(snapshot(self.vault), after_edit)
+        self.assertEqual(snapshot(self.state), before_state)
+        self.assertEqual(self.version(), '3.0.0')
+        self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_update_keeps_edits_while_the_planner_merges_user_content(self):
+        target = self.vault / 'AGENTS.md'
+        appended = target.read_bytes() + b'\r\n# Synthetic instructions saved during planning.\r\n'
+        before_state = snapshot(self.state)
+        original_open = Path.open
+        expected = snapshot(self.vault)
+        expected['AGENTS.md'] = hashlib.sha256(appended).hexdigest()
+        edited = False
+
+        def edit_between_routers(path, *args, **kwargs):
+            # AGENTS.md has been rendered, but the shared conflict check is still ahead.
+            nonlocal edited
+            if not edited and path == self.vault.resolve() / 'CLAUDE.md':
+                edited = True
+                target.write_bytes(appended)
+            return original_open(path, *args, **kwargs)
+
+        with patch.dict(os.environ, self.env, clear=True), patch.object(Path, 'open', edit_between_routers):
+            with self.assertRaisesRegex(ValueError, r'changed during planning AGENTS\.md'):
+                self.module.update(self.vault, self.state, self.package)
+        self.assertEqual(target.read_bytes(), appended)
+        self.assertTrue(edited)
+        self.assertEqual(snapshot(self.vault), expected)
+        self.assertEqual(snapshot(self.state), before_state)
+
+    def test_update_checks_the_resolved_version_stamp_and_keeps_the_link(self):
+        vault, state = self.base / 'Linked Vault', self.base / 'linked-state'
+        vault.mkdir()
+        stamp = vault / '.beyin-version'
+        try:
+            stamp.symlink_to('stamp.txt')
+        except (OSError, NotImplementedError):
+            self.skipTest('file symlinks unavailable on this runner')
+        result = install(vault, state, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stamp.is_symlink())
+        with patch.dict(os.environ, self.env, clear=True):
+            with patch.object(self.module, '_runtime_health', side_effect=OSError('before stamp')):
+                with self.assertRaisesRegex(OSError, 'before stamp'):
+                    self.module.update(vault, state, self.package)
+            self.assertTrue(stamp.is_symlink())
+            self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
+            other = vault / 'other.txt'
+            other.write_bytes(stamp.read_bytes())
+            stamp.unlink()
+            stamp.symlink_to(other.name)
+            with self.assertRaisesRegex(ValueError, 'version stamp target changed'):
+                self.module.recover(vault, state)
+            self.assertEqual(other.read_bytes(), b'3.0.0\n')
+            stamp.unlink()
+            stamp.symlink_to('stamp.txt')
+            self.assertEqual(self.module.recover(vault, state)['status'], 'recovered')
+            self.assertTrue(stamp.is_symlink())
+            self.assertEqual(stamp.read_bytes(), b'3.0.1\n')
+            self.assertEqual(self.module.rollback(vault, state)['status'], 'rolled_back')
+            self.assertTrue(stamp.is_symlink())
+            self.assertEqual(stamp.read_bytes(), b'3.0.0\n')
+
     def test_preview_noop_and_deleted_file(self):
         same = build_package(self.base / 'same.zip', self.version(), self.env)
         name = '.claude/scripts/beyin_v3.py'

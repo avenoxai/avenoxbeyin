@@ -264,9 +264,9 @@ class PreviewWindowTest(unittest.TestCase):
         big.write_bytes(png_bytes(width, height))
         real, calls = y._win_resize_png, []
 
-        def spy(data, dst, w, h):
+        def spy(data, w, h):
             calls.append((bytes(data), w, h))
-            return real(data, dst, w, h)
+            return real(data, w, h)
         picture = {'path': str(big), 'width': width, 'height': height}
         with patch.object(y, '_win_resize_png', spy):
             image = y._preview_photo(self.root, picture, 0.31)
@@ -275,7 +275,7 @@ class PreviewWindowTest(unittest.TestCase):
         self.assertEqual((image.width(), image.height()), (198, 111))
         # Tk fallback: GDI+ fails, Tk's zoom/subsample still yields an image no larger than the target.
         picture = {'path': str(big), 'width': width, 'height': height}
-        with patch.object(y, '_win_resize_png', return_value=False):
+        with patch.object(y, '_win_resize_png', return_value=None):
             image = y._preview_photo(self.root, picture, 0.31)
         self.assertIsNotNone(image)
         self.assertLessEqual(image.width(), 198)
@@ -284,10 +284,7 @@ class PreviewWindowTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', 'GDI+ is Windows only')
     def test_gdi_rejects_bytes_that_are_not_an_image(self):
-        fd, dst = tempfile.mkstemp(suffix='.png')
-        os.close(fd)
-        self.addCleanup(os.unlink, dst)
-        self.assertFalse(y._win_resize_png(b'not an image at all', dst, 10, 10))
+        self.assertIsNone(y._win_resize_png(b'not an image at all', 10, 10))
 
     def test_image_done_drops_the_cached_preview_with_the_thumbnail(self):
         folder = Path(tempfile.mkdtemp())

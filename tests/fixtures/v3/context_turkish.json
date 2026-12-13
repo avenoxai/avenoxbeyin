@@ -1,0 +1,1496 @@
+{
+  "version": 1,
+  "description": "Bağımsız kör Türkçe sentetik değerlendirme. Kurmaca iş ve kişisel notlar. 12 konu, 60 tek hedefli soru, 24 ek yakın not.",
+  "records": [
+    {
+      "id": "rec-e660eddc9067",
+      "kind": "project",
+      "source": "project/nergis-sonbahar-ekimi.md",
+      "title": "Nergis sonbahar ekimi",
+      "text": "Nergis ortak bahçesinde kışlık ıspanak için D3 parselini ayırdık. Kuzey sınırına çit gelecek.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-14T09:45:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-566bef33e86c",
+      "kind": "project",
+      "source": "project/sumak-adres-temizligi.md",
+      "title": "Sumak adres temizliği",
+      "text": "Sumak teslimat adreslerinde eksik mahalle bilgisini Yakut ekibinden Pınar tamamlayacak. Posta koduna dokunmuyoruz.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-15T18:53:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-aa310b21cc69",
+      "kind": "project",
+      "source": "project/nergis-tohum-degisimi.md",
+      "title": "Nergis tohum değişimi",
+      "text": "Nergis bahçesinde ata tohumlarının zarflarını Kök ekibinden Nilgün etiketleyecek. Dağıtımı pazar günü.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-11T14:34:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-67815fd795bc",
+      "kind": "runbook",
+      "source": "runbook/sarnic-mobil-dagitim.md",
+      "title": "Sarnıç mobil dağıtım",
+      "text": "Sarnıç Android beta için rollback sırasında dağıtıma geri alınacak sürüm 2.7.4. Mağaza kanalı ayrı tutuldu.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-03T17:42:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-9312a1d9c6ea",
+      "kind": "daily",
+      "source": "daily/sedir-esya-teslimi.md",
+      "title": "Sedir eşya teslimi",
+      "text": "6 Eylül Sedir evinde kitaplığı getiren firma eksik rafı salı öğleden sonra getireceğini söyledi.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-06T11:39:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-aec4b772fd25",
+      "kind": "project",
+      "source": "project/misket-salon-yerlesimi.md",
+      "title": "Misket salon yerleşimi",
+      "text": "Misket konserinde viyolalar ön sırada sol kenara oturacak. Şef bunu genel provada deneyecek.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-03T10:23:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-01ab64731f59",
+      "kind": "decision",
+      "source": "decision/defne-harita-yazilari.md",
+      "title": "Defne harita yazıları",
+      "text": "Defne gezi rehberindeki harita açıklamalarını iki satıra böldük. Tek satırda sokak adlarının üstüne geliyordu.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-07T08:33:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-3ad4f32f562e",
+      "kind": "decision",
+      "source": "decision/misket-konser-arasinda.md",
+      "title": "Misket konser arasında",
+      "text": "Misket konserinde ara sonrası ilk parçayı değiştirdik. Piyanonun akorduna vakit kalsın diye yaylı dörtlüsüyle başlıyoruz.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-12T20:25:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-bf04aa2e975f",
+      "kind": "project",
+      "source": "project/pelikan-baslangic-grubu.md",
+      "title": "Pelikan başlangıç grubu",
+      "text": "Pelikan kano kulübünde yeni başlayanlar için buluşma yeri Küçük İskele. Eğitmenleri turuncu yelekten tanıyacağız.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-04T17:50:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-262469fb32d4",
+      "kind": "project",
+      "source": "project/ekin-tarti-nobeti.md",
+      "title": "Ekin tartı nöbeti",
+      "text": "Ekin pazarı Lale ekibinde tartıların kalibrasyon işini Nehir üstlendi. Kurulum cuma sabahı.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-08T09:24:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-7085dbdf27c0",
+      "kind": "daily",
+      "source": "daily/misket-hafta-ici-prova-notu.md",
+      "title": "Misket hafta içi prova notu",
+      "text": "23 Ekim Misket provasında nefesliler 57. ölçüden aldı. Viyolalar son bölümde geldi.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-23T20:31:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-16ae5238244b",
+      "kind": "project",
+      "source": "project/cati-aylik-isler.md",
+      "title": "Çatı aylık işler",
+      "text": "Çatı apartmanında asansörün aylık kontrolünü Hüsnü takip ediyor. 26 Ekim toplantısında bahçe lambaları konuşuldu.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-26T13:52:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-63cf61007749",
+      "kind": "project",
+      "source": "project/fener-dugun-portreleri.md",
+      "title": "Fener düğün portreleri",
+      "text": "Fener albümündeki düğün fotoğraflarında tanımadığımız akrabaları dayım İlhami teşhis edecek. Arka yüzleri de çek.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-04T18:19:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-ac957a174da7",
+      "kind": "daily",
+      "source": "daily/cati-apartmani-sayac-dolabi.md",
+      "title": "Çatı apartmanı, sayaç dolabı",
+      "text": "Çatı apartmanında ortak su sayacının anahtarı kapıcının yanındaki kırmızı kutuda duruyor.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-05T19:30:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-d4e443447829",
+      "kind": "decision",
+      "source": "decision/sarnic-eszamanli-duzenleme.md",
+      "title": "Sarnıç eşzamanlı düzenleme",
+      "text": "Sarnıç’ta iki gözlemci aynı kaydı değiştirirse her iki sürümü de saklayıp sorumluya seçim yaptırıyoruz.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-09T11:14:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-c8ac7cc33a2a",
+      "kind": "daily",
+      "source": "daily/telve-soylesi-prova-raporu.md",
+      "title": "Telve söyleşi prova raporu",
+      "text": "14 Ekim Telve söyleşisinde konuk mikrofonu dip ses verdi. Yedek olarak mavi yaka mikrofonu takıldı.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-14T20:07:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-336fcdcbe36b",
+      "kind": "runbook",
+      "source": "runbook/telve-muzik-kanali.md",
+      "title": "Telve müzik kanalı",
+      "text": "Telve jingle kanalı için kompresör eşiği eksi 18 dB. Anlatıcı mikrofonundaki ayarı ayrı tut.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-18T10:45:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-1f368b16edf6",
+      "kind": "daily",
+      "source": "daily/ekin-pazari-peynir-tadimi.md",
+      "title": "Ekin pazarı, peynir tadımı",
+      "text": "Ekin pazarında peynir tadım tezgahı C15 oldu. Ürünler 12 Eylül tesliminde yan girişten geldi.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-12T18:04:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-44586424afc1",
+      "kind": "decision",
+      "source": "decision/telve-bolum-sonu.md",
+      "title": "Telve bölüm sonu",
+      "text": "Telve sesli dergisinde son jingle arkasına üç saniye boşluk bıraktık. Bazı oynatıcılar finaldeki heceyi kesiyordu.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-10T15:33:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-1a3207254a53",
+      "kind": "runbook",
+      "source": "runbook/sumak-iade-ekrani.md",
+      "title": "Sumak iade ekranı",
+      "text": "Sumak panelinde iade kayıtları için açıklama alanı en fazla 280 karakter alıyor. Kullanıcıya kalan sayıyı göster.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-02T12:58:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-329760b5b42e",
+      "kind": "project",
+      "source": "project/koruk-tarif-calismasi.md",
+      "title": "Koruk tarif çalışması",
+      "text": "Koruk yemek atölyesinin erişte hamurunda bir ölçü siyez ununa iki ölçü beyaz un karıştırdık.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-13T14:11:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-e8a41706b64c",
+      "kind": "decision",
+      "source": "decision/sedir-calisma-odasi.md",
+      "title": "Sedir çalışma odası",
+      "text": "Sedir evinde masayı kuzey duvarına aldım. Görüşmelerde yüzüm pencerenin önünde karanlık çıkıyordu.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-02T17:41:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-160f6e4f8f26",
+      "kind": "project",
+      "source": "project/defne-yer-adlari.md",
+      "title": "Defne yer adları",
+      "text": "Defne kıyı rehberindeki ada adlarını yerel kaynaklardan Tarçın ekibinden Burak doğrulayacak. Koylar sonraki iş.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-10T09:06:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-b0323bbf5cb7",
+      "kind": "runbook",
+      "source": "runbook/misket-kayit-masasi.md",
+      "title": "Misket kayıt masası",
+      "text": "Misket canlı konser kaydında soundcheck çıktısı için dosya adı salon_prova.wav olacak. Asıl kaydın adını değiştirme.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-15T13:03:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-634332ace2f5",
+      "kind": "daily",
+      "source": "daily/pelikan-aksam-turu.md",
+      "title": "Pelikan akşam turu",
+      "text": "27 Eylül Pelikan kano turu dönüş saati 19.05. İleri seviye grubun buluşma yeri Taş İskele oldu.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-27T19:54:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-405b48a3346a",
+      "kind": "decision",
+      "source": "decision/pelikan-fotograf-arsivi.md",
+      "title": "Pelikan fotoğraf arşivi",
+      "text": "Pelikan kulübünde kano turu fotoğraflarını çekerken konumu kaydetmiyoruz. Kuşların yuvalama alanları açığa çıkmasın.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-23T12:05:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-bf0bc8c835d8",
+      "kind": "decision",
+      "source": "decision/fener-album-sirasi.md",
+      "title": "Fener albüm sırası",
+      "text": "Fener albümünde arkasında tarih olmayan baskıları mevsime göre sıraladım. Giysilere ve ağaçlara baktım.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-03T19:02:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-5961b4e36887",
+      "kind": "decision",
+      "source": "decision/cati-bisiklet-parki.md",
+      "title": "Çatı bisiklet parkı",
+      "text": "Çatı apartmanında bisikletleri bodruma indirmeyi bıraktık. Merdivenlerde gidon duvarı çiziyordu. Yeni yer avlunun saçağı.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-13T12:24:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-0fd7290bf6f5",
+      "kind": "runbook",
+      "source": "runbook/nergis-acik-hava-olcumleri.md",
+      "title": "Nergis açık hava ölçümleri",
+      "text": "Nergis bahçesinin dış sensörü 30 dakika aralıkla örnek alıyor. Kök ekibi seranın kayıtlarını da ayrı saklıyor.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-30T18:57:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-a25359d7b1f9",
+      "kind": "daily",
+      "source": "daily/telve-yeni-kayit.md",
+      "title": "Telve yeni kayıt",
+      "text": "20 Ekim Telve söyleşisinde konuğun yedek mikrofonu kırmızı el tipi oldu. Mor masa o gün yayın linkini aldı.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-20T09:40:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-393d1a9586a4",
+      "kind": "daily",
+      "source": "daily/fener-piknik-taramalari.md",
+      "title": "Fener piknik taramaları",
+      "text": "17 Kasım Fener aile pikniğinden 31 kare taradım. Kişileri teyzem Gönül hatırlayacak.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-17T09:07:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f66a69641d12",
+      "kind": "daily",
+      "source": "daily/cati-apartmani-yonetim-toplantisi.md",
+      "title": "Çatı apartmanı yönetim toplantısı",
+      "text": "11 Ekim Çatı apartmanı toplantısında bahçe sulaması için pazar sabahı seçildi. Duyuru panoya asıldı.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-11T12:24:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-e96afcd3ea5c",
+      "kind": "runbook",
+      "source": "runbook/fener-yedek-kopya.md",
+      "title": "Fener yedek kopya",
+      "text": "Fener albümünde yalnız paylaşım kopyasına watermark ekle. Opacity ayarı yüzde 18 kalacak.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-06T18:33:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-5ce7bdae7394",
+      "kind": "daily",
+      "source": "daily/ekin-icin-teslim-turu.md",
+      "title": "Ekin için teslim turu",
+      "text": "9 Eylül Ekin pazarı tesliminde kasaları arka bahçe kapısından aldılar. Soğuk zincir kutuları ayrı geldi.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-09T08:07:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-7d7e9420de9d",
+      "kind": "daily",
+      "source": "daily/fener-tarama-gunlugu.md",
+      "title": "Fener tarama günlüğü",
+      "text": "12 Kasım Fener albümünde vapur yolculuğundan 23 kareyi dijitale aktardım. Üç baskı lekeli.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-12T20:12:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-4fc00af4ffb4",
+      "kind": "runbook",
+      "source": "runbook/sarnic-cevrimdisi-harita.md",
+      "title": "Sarnıç çevrimdışı harita",
+      "text": "Sarnıç saha uygulamasında çevrimdışı harita önbelleği cihaz başına 320 MB ile sınırlı.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-06T12:23:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-28d43783f2b2",
+      "kind": "runbook",
+      "source": "runbook/fener-kartpostallar.md",
+      "title": "Fener kartpostallar",
+      "text": "Fener kartpostalları için tarayıcıya 600 dpi gir. Negatif film profilini değiştirme. Ana kopyada filigran yok.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-18T10:50:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-adf5c2692c2e",
+      "kind": "runbook",
+      "source": "runbook/sumak-veri-aktarimi.md",
+      "title": "Sumak veri aktarımı",
+      "text": "Sumak toplu sipariş import işleminde dry run raporu hatalar_ozet.tsv dosyasına yazılıyor. Asıl aktarımda rapor başka.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-12T17:44:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f278dc012c20",
+      "kind": "daily",
+      "source": "daily/cati-elektrik-panosu.md",
+      "title": "Çatı elektrik panosu",
+      "text": "Çatı apartmanında elektrik sayacı dolabının anahtarı girişteki sarı zarfta. Su faturası yönetime verilecek.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-25T20:35:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-7dd21359edef",
+      "kind": "runbook",
+      "source": "runbook/defne-teslim-oncesi-denetim.md",
+      "title": "Defne teslim öncesi denetim",
+      "text": "Defne çeviri belleğinde fuzzy match alt sınırı yüzde 82 olarak tanımlandı. Kesin eşleşmeleri otomatik onayla.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-08T11:42:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f854538d2c75",
+      "kind": "runbook",
+      "source": "runbook/sedir-kutu-envanteri.md",
+      "title": "Sedir kutu envanteri",
+      "text": "Sedir taşınma listesindeki unpacked filtresi yalnız yeşil etiketli kutuları gösteriyor. Sarı henüz açılmadı demek.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-07T08:45:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-190034006617",
+      "kind": "decision",
+      "source": "decision/nergis-kabak-yatagi.md",
+      "title": "Nergis kabak yatağı",
+      "text": "Nergis bahçesinde kabakların altına saman serdik. Meyveler ıslak toprağa değmesin diye bu yöntemi seçtik.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-08T15:20:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-55842cc79881",
+      "kind": "daily",
+      "source": "daily/sarnic-dogu-rotasi.md",
+      "title": "Sarnıç doğu rotası",
+      "text": "12 Kasım Sarnıç doğu rotasında hat kesildiğinde 19 nokta çevrimdışı girildi. Turna ekibi formları inceledi.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-12T08:00:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-909704d91337",
+      "kind": "daily",
+      "source": "daily/nergis-hasat-defteri.md",
+      "title": "Nergis hasat defteri",
+      "text": "21 Eylül Nergis ortak bahçesinden 8 kilo sarı domates topladık. Mahalle mutfağına verdik.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-21T20:26:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-69d227ac3a17",
+      "kind": "project",
+      "source": "project/ekin-pazari-zeytin-tadimi.md",
+      "title": "Ekin pazarı, zeytin tadımı",
+      "text": "Ekin üretici pazarında zeytin tadım tezgahı C14 olarak kesinleşti. Peynir masasıyla yan yana olacak.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-05T20:08:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f2e1addfba22",
+      "kind": "runbook",
+      "source": "runbook/cati-ortak-alan-takvimi.md",
+      "title": "Çatı ortak alan takvimi",
+      "text": "Çatı apartmanı ortak alan rezervasyonunda takvimdeki all-day event seçeneği kapatılacak. Yoksa tüm günü dolu gösteriyor.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-16T11:16:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-d66b626072df",
+      "kind": "daily",
+      "source": "daily/koruk-cocuk-grubu.md",
+      "title": "Koruk çocuk grubu",
+      "text": "15 Eylül Koruk yemek atölyesinde çocuk grubu için 17 önlük ayrıldı. S bedenler üst rafta.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-15T16:06:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-5d2c9d7a1c41",
+      "kind": "project",
+      "source": "project/telve-dokum-isi.md",
+      "title": "Telve döküm işi",
+      "text": "Telve söyleşisinin deşifresinde kişi adlarını ve yer isimlerini Mor masa ekibinden Çağla kontrol edecek.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-13T19:16:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-b309149f8efe",
+      "kind": "daily",
+      "source": "daily/misket-hafta-sonu-prova-notu.md",
+      "title": "Misket hafta sonu prova notu",
+      "text": "17 Ekim Misket provasında yaylılar için 42. ölçüden tekrar aldık. Nefesliler o turu dinledi.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-17T19:49:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-fd04a3082930",
+      "kind": "project",
+      "source": "project/pelikan-kiyi-temizligi.md",
+      "title": "Pelikan kıyı temizliği",
+      "text": "Pelikan kulübünün kıyı temizliği için bez çuvalları martılar grubundan Uygar getirecek. Eldivenleri belediye veriyor.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-21T16:23:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f924c10f947a",
+      "kind": "project",
+      "source": "project/cati-asansor-bakimi.md",
+      "title": "Çatı asansör bakımı",
+      "text": "Çatı apartmanında asansörün yıllık bakım randevusunu giriş katından Berrin alacak. Aylık kontrol zaten yapıldı.",
+      "facts": {
+        "topic": "Çatı apartmanı"
+      },
+      "updated_at": "2026-10-18T10:42:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-d006687fbc55",
+      "kind": "daily",
+      "source": "daily/sedir-mutfak-esyasi.md",
+      "title": "Sedir mutfak eşyası",
+      "text": "Sedir evinin mutfak 09 kolisinden cezve ve kahve fincanları çıktı. Çalışma odasına yeni bir lamba aldım.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-12T12:34:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-655ce7511eab",
+      "kind": "daily",
+      "source": "daily/sedir-ikinci-kargo.md",
+      "title": "Sedir ikinci kargo",
+      "text": "11 Eylül Sedir evine gelen masanın eksik vidası çarşamba teslim edilecek. Kitaplık kuruldu.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-11T14:32:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-e8be960c8df0",
+      "kind": "runbook",
+      "source": "runbook/misket-canli-album.md",
+      "title": "Misket canlı albüm",
+      "text": "Misket konserinin canlı kaydını salon_final.wav olarak yaz. Sahne ekibinden Esin albüm kapağını basacak.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-25T12:32:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-32f75344ad9c",
+      "kind": "runbook",
+      "source": "runbook/koruk-kayit-listesi.md",
+      "title": "Koruk kayıt listesi",
+      "text": "Koruk kayıtlarında waitlist açılması için bir sınıfta 16 katılımcıya ulaşmak gerekiyor. Yedeklere bildirim otomatik.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-16T15:45:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-cfa0509711ea",
+      "kind": "daily",
+      "source": "daily/nergis-son-hasat.md",
+      "title": "Nergis son hasat",
+      "text": "28 Eylül Nergis bahçesinde 14 kilo kırmızı domates toplandı. Kışlık pazı için D4 parseli hazırlandı.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-28T11:05:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-355e2bc550c3",
+      "kind": "daily",
+      "source": "daily/defne-dag-rehberi.md",
+      "title": "Defne dağ rehberi",
+      "text": "20 Kasım Defne dağ rehberinin ilk 54 sayfası tamamlandı. Dağ adlarını Tarçın ekibinden Selvi kontrol etti.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-20T09:34:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f018b7f5cb4e",
+      "kind": "daily",
+      "source": "daily/koruk-yetiskinler.md",
+      "title": "Koruk yetişkinler",
+      "text": "20 Eylül Koruk erişte atölyesinde yetişkin sınıfına 24 önlük bırakıldı. Un paketlerini Fesleğen ekibi taşıdı.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-20T15:05:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-20ad74691d08",
+      "kind": "daily",
+      "source": "daily/defne-duzeltme-teslimi.md",
+      "title": "Defne düzeltme teslimi",
+      "text": "16 Kasım Defne redaksiyonunda kıyı rehberinin ilk 38 sayfası tamamlandı. Dizine dokunulmadı.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-16T15:24:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-ebdd16a79afc",
+      "kind": "daily",
+      "source": "daily/sumak-adres-incelemesi.md",
+      "title": "Sumak adres incelemesi",
+      "text": "23 Ekim Sumak adreslerinde 27 mükerrer kayıt çıktı. Yakut ekibinden Volkan posta kodlarını düzeltti.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-23T10:30:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-ce7fd82749dc",
+      "kind": "project",
+      "source": "project/misket-nota-dagitimi.md",
+      "title": "Misket nota dağıtımı",
+      "text": "Misket’te nefesli çalgıların yeni partilerini Sahne ekibinden Sarp basacak. Yaylılar eski kopyayı kullanıyor.",
+      "facts": {
+        "topic": "Misket oda orkestrası"
+      },
+      "updated_at": "2026-10-13T20:25:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-17f2e66dc436",
+      "kind": "decision",
+      "source": "decision/sumak-teslimat-uyarisi.md",
+      "title": "Sumak teslimat uyarısı",
+      "text": "Sumak panelinde zil simgesini kaldırdık. Müşteriler bunu kuryeyi arayan bir düğme sanıyordu. Şimdi teslimat notu yazıyor.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-09T19:07:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-c8b4ae0e6785",
+      "kind": "daily",
+      "source": "daily/sumak-teslimat-incelemesi.md",
+      "title": "Sumak teslimat incelemesi",
+      "text": "6 Ekim Sumak siparişlerinde kurye seçimi sırasında 13 mükerrer kayıt ayıkladık. Depo sayımı temiz çıktı.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-06T18:54:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-8367c3f8ea36",
+      "kind": "daily",
+      "source": "daily/sedir-paket-listesi.md",
+      "title": "Sedir paket listesi",
+      "text": "Sedir evine taşınırken kahve değirmenini mutfak 06 kolisine koydum. Cezve başka kutuda.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-03T13:53:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-b62ca0500b67",
+      "kind": "project",
+      "source": "project/sedir-bitki-nakli.md",
+      "title": "Sedir bitki nakli",
+      "text": "Sedir evine taşınma günü büyük kauçuğu komşumuz Jale kendi arabasına alacak. Kaktüsleri ben götüreceğim.",
+      "facts": {
+        "topic": "Sedir ev taşıma"
+      },
+      "updated_at": "2026-09-04T10:26:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-6c13b35fc82e",
+      "kind": "runbook",
+      "source": "runbook/ekin-sayim-dosyasi.md",
+      "title": "Ekin sayım dosyası",
+      "text": "Ekin stok sayımındaki CSV export için ayraç olarak dikey çizgi seçilecek. Tarih alanı aynı kalsın.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-07T18:58:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-824182e7996a",
+      "kind": "daily",
+      "source": "daily/pelikan-sabah-turu.md",
+      "title": "Pelikan sabah turu",
+      "text": "18 Eylül Pelikan kano turu dönüşünde iskeleye 10.35’te yanaştık. Kahvaltıya yetiştik.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-18T19:39:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-5318dca2e006",
+      "kind": "daily",
+      "source": "daily/sarnic-bati-rotasi.md",
+      "title": "Sarnıç batı rotası",
+      "text": "8 Kasım Sarnıç saha testinde batı rotasında 11 nokta çevrimdışı girildi. Hat gelince hepsi aktarıldı.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-08T18:17:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-41b0b0e23c0e",
+      "kind": "decision",
+      "source": "decision/ekin-sise-toplama.md",
+      "title": "Ekin şişe toplama",
+      "text": "Ekin pazarında boş cam şişe getirene beş liralık alışveriş fişi veriyoruz. Kapakları ayrı biriktiriyoruz.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-06T11:35:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-bfe7771f8160",
+      "kind": "runbook",
+      "source": "runbook/nergis-olcum-cihazi.md",
+      "title": "Nergis ölçüm cihazı",
+      "text": "Nergis sera sensörü için data logger sampling interval ayarı 15 dakika. Dışarıdaki sensöre ayrı profil var.",
+      "facts": {
+        "topic": "Nergis ortak bahçe"
+      },
+      "updated_at": "2026-09-16T16:28:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-bdb212d2f427",
+      "kind": "project",
+      "source": "project/koruk-sofra-hazirligi.md",
+      "title": "Koruk sofra hazırlığı",
+      "text": "Koruk için bakır tabakları temin etme görevi Fesleğen ekibinden Ender’de. Bardakları mekan sağlıyor.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-11T08:55:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-e94faad5a447",
+      "kind": "decision",
+      "source": "decision/defne-sozluk-degisikligi.md",
+      "title": "Defne sözlük değişikliği",
+      "text": "Defne’de yeni gezi rehberi için boardwalk karşılığını ahşap yürüyüş yolu seçtik. Sahil şeridi başka maddede.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-05T12:27:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-18b7ee88d613",
+      "kind": "runbook",
+      "source": "runbook/pelikan-gonullu-cizelgesi.md",
+      "title": "Pelikan gönüllü çizelgesi",
+      "text": "Pelikan kano kulübünde gönüllü check-in formu için açılır listedeki varsayılan değer misafir. İlk gelişte değiştirme.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-10T19:21:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-efa5f1a54a6e",
+      "kind": "project",
+      "source": "project/telve-on-dinleme.md",
+      "title": "Telve ön dinleme",
+      "text": "Telve podcast için preview link expiry süresini 48 saat yaptık. Dinleme bağlantısı yalnız editörlere gidiyor.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-05T20:00:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-e9a1fe89ed15",
+      "kind": "project",
+      "source": "project/pelikan-kiyi-fotograflari.md",
+      "title": "Pelikan kıyı fotoğrafları",
+      "text": "Pelikan kıyı temizliği fotoğraflarını martılar grubundan Seda toplayacak. Gönüllü isimleri ayrı klasörde.",
+      "facts": {
+        "topic": "Pelikan kano kulübü"
+      },
+      "updated_at": "2026-09-29T11:17:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-196511536c47",
+      "kind": "runbook",
+      "source": "runbook/sumak-siparis-notlari.md",
+      "title": "Sumak sipariş notları",
+      "text": "Sumak panelinde sipariş notu en fazla 450 karakter. Canlı import işleminin raporu aktarim_son.tsv olarak çıkıyor.",
+      "facts": {
+        "topic": "Sumak sipariş paneli"
+      },
+      "updated_at": "2026-10-17T13:35:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-2c12eb967e5d",
+      "kind": "runbook",
+      "source": "runbook/telve-sesli-dergisi-ana-kayit.md",
+      "title": "Telve sesli dergisi, ana kayıt",
+      "text": "Telve anlatıcı kanalında gürültü kapısının eşiği eksi 44 dB. Eşiği müzik kanalına kopyalama.",
+      "facts": {
+        "topic": "Telve sesli dergisi"
+      },
+      "updated_at": "2026-10-07T12:03:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-e3a33a081538",
+      "kind": "inbox",
+      "source": "inbox/lale-ekibi-ve-ekin-teslimati.md",
+      "title": "Lale ekibi ve Ekin teslimatı",
+      "text": "Lale ekibinden Burcu, Ekin pazarındaki zeytin kasalarını ön kapıya taşıyacak. Stok dosyasını da o getirecek.",
+      "facts": {
+        "topic": "Ekin üretici pazarı"
+      },
+      "updated_at": "2026-09-14T17:02:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-62b670542b33",
+      "kind": "decision",
+      "source": "decision/defne-sozluk-ikinci-tur.md",
+      "title": "Defne sözlük ikinci tur",
+      "text": "Defne rehberindeki promenade için gezinti yolu seçildi. Kıyı rehberinde aynı karşılığı kullanacağız.",
+      "facts": {
+        "topic": "Defne çeviri bürosu"
+      },
+      "updated_at": "2026-11-24T12:10:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-a7a7428a0d90",
+      "kind": "project",
+      "source": "project/koruk-manti-hamuru.md",
+      "title": "Koruk mantı hamuru",
+      "text": "Koruk mantı sınıfı için iki ölçü siyez ununa bir ölçü beyaz un hazırladık. Masalar büyük salonda kalacak.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-25T16:54:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-9a961ceadf55",
+      "kind": "decision",
+      "source": "decision/koruk-kucuk-sinif.md",
+      "title": "Koruk küçük sınıf",
+      "text": "Koruk atölyesinin küçük sınıfına tekerlekli masa aldık. Dar kapıdan taşınırken ayakları katlanabiliyor.",
+      "facts": {
+        "topic": "Koruk yemek atölyesi"
+      },
+      "updated_at": "2026-09-12T20:18:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-f157900913e3",
+      "kind": "project",
+      "source": "project/sarnic-saha-formlari.md",
+      "title": "Sarnıç saha formları",
+      "text": "Sarnıç gözlem formundaki zorunlu alanların son kontrolünü Turna ekibinden Nükhet yapıyor. Harita etiketleri kapsam dışı.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-01T18:13:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-81522cf8f3c8",
+      "kind": "runbook",
+      "source": "runbook/sarnic-ios-beta.md",
+      "title": "Sarnıç iOS beta",
+      "text": "Sarnıç iOS beta rollback hedefi 2.8.1. Cihaz başına fotoğraf kotası 640 MB. Harita bu kotaya girmiyor.",
+      "facts": {
+        "topic": "Sarnıç saha uygulaması"
+      },
+      "updated_at": "2026-11-14T08:10:00Z",
+      "visibility": "internal"
+    },
+    {
+      "id": "rec-6dd6e23ec802",
+      "kind": "runbook",
+      "source": "runbook/fener-negatif-arsivi.md",
+      "title": "Fener negatif arşivi",
+      "text": "Fener aile albümünün 35 mm negatifleri için tarayıcı çözünürlüğü 2400 dpi. Kartpostallar için ayrı ayar kaydettim.",
+      "facts": {
+        "topic": "Fener aile albümü"
+      },
+      "updated_at": "2026-11-02T20:21:00Z",
+      "visibility": "internal"
+    }
+  ],
+  "cases": [
+    {
+      "id": "q-ed9be9fca83b",
+      "category": "karisik_dil",
+      "description": "Nergis ortak bahçe / Beklenen bilgi: 15 dakika",
+      "query": "Nergis greenhouse logger ne sıklıkla örnek alıyor?",
+      "target_id": "rec-bfe7771f8160",
+      "target_source": "runbook/nergis-olcum-cihazi.md"
+    },
+    {
+      "id": "q-73dc93790cfc",
+      "category": "sorumluluk",
+      "description": "Sarnıç saha uygulaması / Beklenen bilgi: Nükhet",
+      "query": "Turna ekibinde Sarnıç form zorunluluklarına kim bakıyor?",
+      "target_id": "rec-f157900913e3",
+      "target_source": "project/sarnic-saha-formlari.md"
+    },
+    {
+      "id": "q-aa415e134f27",
+      "category": "tarih",
+      "description": "Defne çeviri bürosu / Beklenen bilgi: 38 sayfa",
+      "query": "Defne kıyı rehberinde 16 Kasım’da kaç sayfa bitmişti?",
+      "target_id": "rec-20ad74691d08",
+      "target_source": "daily/defne-duzeltme-teslimi.md"
+    },
+    {
+      "id": "q-7dbdb374bb46",
+      "category": "dolayli",
+      "description": "Koruk yemek atölyesi / Beklenen bilgi: tekerlekli masa",
+      "query": "Koruk’ta dar kapıdan geçsin diye ne almıştık?",
+      "target_id": "rec-9a961ceadf55",
+      "target_source": "decision/koruk-kucuk-sinif.md"
+    },
+    {
+      "id": "q-11c716c19ebf",
+      "category": "dolayli",
+      "description": "Pelikan kano kulübü / Beklenen bilgi: Kuşların yuvalama alanları açığa çıkmasın",
+      "query": "Pelikan gezi fotoğraflarından yer bilgisini niye çıkarıyoruz?",
+      "target_id": "rec-405b48a3346a",
+      "target_source": "decision/pelikan-fotograf-arsivi.md"
+    },
+    {
+      "id": "q-9dd87e3b5bf1",
+      "category": "tarih",
+      "description": "Sarnıç saha uygulaması / Beklenen bilgi: 11 nokta",
+      "query": "8 Kasım’da Sarnıç batı rotasında internetsiz kaç nokta kaydettik?",
+      "target_id": "rec-5318dca2e006",
+      "target_source": "daily/sarnic-bati-rotasi.md"
+    },
+    {
+      "id": "q-01232dad21dd",
+      "category": "sorumluluk",
+      "description": "Sumak sipariş paneli / Beklenen bilgi: Pınar",
+      "query": "Yakut ekibi Sumak’taki mahalle eksiklerini kime atadı?",
+      "target_id": "rec-566bef33e86c",
+      "target_source": "project/sumak-adres-temizligi.md"
+    },
+    {
+      "id": "q-686d8617a6ab",
+      "category": "tarih",
+      "description": "Pelikan kano kulübü / Beklenen bilgi: 10.35",
+      "query": "18 Eylül Pelikan turunda saat kaçta geri dönmüşüz?",
+      "target_id": "rec-824182e7996a",
+      "target_source": "daily/pelikan-sabah-turu.md"
+    },
+    {
+      "id": "q-ee995d7c792f",
+      "category": "tarih",
+      "description": "Nergis ortak bahçe / Beklenen bilgi: 8 kilo",
+      "query": "Nergis’te 21 Eylül sarı domates hasadı ne kadardı?",
+      "target_id": "rec-909704d91337",
+      "target_source": "daily/nergis-hasat-defteri.md"
+    },
+    {
+      "id": "q-bd731748b707",
+      "category": "tarih",
+      "description": "Telve sesli dergisi / Beklenen bilgi: mavi yaka mikrofonu",
+      "query": "14 Ekim Telve provasında konuğa hangi yedeği taktık?",
+      "target_id": "rec-c8ac7cc33a2a",
+      "target_source": "daily/telve-soylesi-prova-raporu.md"
+    },
+    {
+      "id": "q-46474331261f",
+      "category": "dolayli",
+      "description": "Sedir ev taşıma / Beklenen bilgi: kuzey duvarına",
+      "query": "Sedir’de görüntülü konuşurken ışık düzelsin diye masayı nereye çektim?",
+      "target_id": "rec-e8a41706b64c",
+      "target_source": "decision/sedir-calisma-odasi.md"
+    },
+    {
+      "id": "q-7139df38a310",
+      "category": "dolayli",
+      "description": "Fener aile albümü / Beklenen bilgi: mevsime göre",
+      "query": "Fener’de ne zaman çekildiği yazmayan fotoğrafları nasıl dizmiştik?",
+      "target_id": "rec-bf0bc8c835d8",
+      "target_source": "decision/fener-album-sirasi.md"
+    },
+    {
+      "id": "q-22a3493b58f5",
+      "category": "kisa",
+      "description": "Koruk yemek atölyesi / Beklenen bilgi: bir ölçü siyez ununa iki ölçü beyaz un",
+      "query": "Koruk erişte oranı?",
+      "target_id": "rec-329760b5b42e",
+      "target_source": "project/koruk-tarif-calismasi.md"
+    },
+    {
+      "id": "q-98a8c0f35729",
+      "category": "sorumluluk",
+      "description": "Defne çeviri bürosu / Beklenen bilgi: Burak",
+      "query": "Tarçın ekibinde Defne için ada isimlerini kim teyit ediyor?",
+      "target_id": "rec-160f6e4f8f26",
+      "target_source": "project/defne-yer-adlari.md"
+    },
+    {
+      "id": "q-d0e5e4516fd4",
+      "category": "sorumluluk",
+      "description": "Pelikan kano kulübü / Beklenen bilgi: Uygar",
+      "query": "Pelikan’da martılar grubunun çuval işi kimde?",
+      "target_id": "rec-fd04a3082930",
+      "target_source": "project/pelikan-kiyi-temizligi.md"
+    },
+    {
+      "id": "q-6ae3292c8d5e",
+      "category": "tarih",
+      "description": "Misket oda orkestrası / Beklenen bilgi: 42. ölçüden",
+      "query": "17 Ekim Misket provasında yaylılara nereden dönmüştük?",
+      "target_id": "rec-b309149f8efe",
+      "target_source": "daily/misket-hafta-sonu-prova-notu.md"
+    },
+    {
+      "id": "q-a059f9f7ab1f",
+      "category": "dolayli",
+      "description": "Misket oda orkestrası / Beklenen bilgi: yaylı dörtlüsü",
+      "query": "Misket’te piyanoyu yetiştirmek için aradan sonra ne çalınacak?",
+      "target_id": "rec-3ad4f32f562e",
+      "target_source": "decision/misket-konser-arasinda.md"
+    },
+    {
+      "id": "q-c6386ae7d89c",
+      "category": "dolayli",
+      "description": "Nergis ortak bahçe / Beklenen bilgi: saman serdik",
+      "query": "Nergis’te kabakları çamurdan uzak tutmak için ne yaptık?",
+      "target_id": "rec-190034006617",
+      "target_source": "decision/nergis-kabak-yatagi.md"
+    },
+    {
+      "id": "q-8529388316de",
+      "category": "sorumluluk",
+      "description": "Nergis ortak bahçe / Beklenen bilgi: Nilgün",
+      "query": "Kök ekibinde Nergis tohum zarflarına ad yazma işi kimindi?",
+      "target_id": "rec-aa310b21cc69",
+      "target_source": "project/nergis-tohum-degisimi.md"
+    },
+    {
+      "id": "q-6d065cd96f71",
+      "category": "kisa",
+      "description": "Telve sesli dergisi / Beklenen bilgi: eksi 44 dB",
+      "query": "Telve kapı eşiği?",
+      "target_id": "rec-2c12eb967e5d",
+      "target_source": "runbook/telve-sesli-dergisi-ana-kayit.md"
+    },
+    {
+      "id": "q-df94c4bb319a",
+      "category": "kisa",
+      "description": "Fener aile albümü / Beklenen bilgi: 2400 dpi",
+      "query": "Fener negatif kaç dpi?",
+      "target_id": "rec-6dd6e23ec802",
+      "target_source": "runbook/fener-negatif-arsivi.md"
+    },
+    {
+      "id": "q-9472462adfd5",
+      "category": "karisik_dil",
+      "description": "Telve sesli dergisi / Beklenen bilgi: 48 saat",
+      "query": "When does the Telve preview link expire?",
+      "target_id": "rec-efa5f1a54a6e",
+      "target_source": "project/telve-on-dinleme.md"
+    },
+    {
+      "id": "q-a9a713867e41",
+      "category": "tarih",
+      "description": "Çatı apartmanı / Beklenen bilgi: pazar sabahı",
+      "query": "11 Ekim toplantısında Çatı’nın bahçesini ne zaman sulayalım dedik?",
+      "target_id": "rec-f66a69641d12",
+      "target_source": "daily/cati-apartmani-yonetim-toplantisi.md"
+    },
+    {
+      "id": "q-6ce9f98e4d74",
+      "category": "tarih",
+      "description": "Fener aile albümü / Beklenen bilgi: 23 kare",
+      "query": "12 Kasım’da Fener vapur gezisinden kaç kare taradım?",
+      "target_id": "rec-7d7e9420de9d",
+      "target_source": "daily/fener-tarama-gunlugu.md"
+    },
+    {
+      "id": "q-ee2dcb688656",
+      "category": "karisik_dil",
+      "description": "Misket oda orkestrası / Beklenen bilgi: salon_prova.wav",
+      "query": "Misket soundcheck filename neydi?",
+      "target_id": "rec-b0323bbf5cb7",
+      "target_source": "runbook/misket-kayit-masasi.md"
+    },
+    {
+      "id": "q-c887da8cde28",
+      "category": "dolayli",
+      "description": "Çatı apartmanı / Beklenen bilgi: gidon duvarı çiziyordu",
+      "query": "Çatı’da bisikletleri neden artık aşağı taşımıyoruz?",
+      "target_id": "rec-5961b4e36887",
+      "target_source": "decision/cati-bisiklet-parki.md"
+    },
+    {
+      "id": "q-82f466ac4c02",
+      "category": "tarih",
+      "description": "Sedir ev taşıma / Beklenen bilgi: salı öğleden sonra",
+      "query": "6 Eylül’de Sedir’e gelen kitaplığın eksik parçası ne zamana söz verildi?",
+      "target_id": "rec-9312a1d9c6ea",
+      "target_source": "daily/sedir-esya-teslimi.md"
+    },
+    {
+      "id": "q-cabe2d90260c",
+      "category": "dolayli",
+      "description": "Telve sesli dergisi / Beklenen bilgi: oynatıcılar finaldeki heceyi kesiyordu",
+      "query": "Telve’nin kapanışında neden biraz sessizlik var?",
+      "target_id": "rec-44586424afc1",
+      "target_source": "decision/telve-bolum-sonu.md"
+    },
+    {
+      "id": "q-3cfdf2248fe3",
+      "category": "kisa",
+      "description": "Misket oda orkestrası / Beklenen bilgi: ön sırada sol kenara",
+      "query": "Misket viyolalar nereye?",
+      "target_id": "rec-aec4b772fd25",
+      "target_source": "project/misket-salon-yerlesimi.md"
+    },
+    {
+      "id": "q-912263187a72",
+      "category": "dolayli",
+      "description": "Sarnıç saha uygulaması / Beklenen bilgi: her iki sürümü de saklayıp sorumluya seçim yaptırıyoruz",
+      "query": "Sarnıç’ta bir noktayı iki kişi aynı anda düzeltirse hangisi kalıyor?",
+      "target_id": "rec-d4e443447829",
+      "target_source": "decision/sarnic-eszamanli-duzenleme.md"
+    },
+    {
+      "id": "q-e3f098425c4d",
+      "category": "kisa",
+      "description": "Sedir ev taşıma / Beklenen bilgi: mutfak 06",
+      "query": "Sedir değirmen hangi koli?",
+      "target_id": "rec-8367c3f8ea36",
+      "target_source": "daily/sedir-paket-listesi.md"
+    },
+    {
+      "id": "q-1a39053b7957",
+      "category": "karisik_dil",
+      "description": "Sarnıç saha uygulaması / Beklenen bilgi: 2.7.4",
+      "query": "Sarnıç Android beta rollback target hangisi?",
+      "target_id": "rec-67815fd795bc",
+      "target_source": "runbook/sarnic-mobil-dagitim.md"
+    },
+    {
+      "id": "q-9b90d8ae6053",
+      "category": "sorumluluk",
+      "description": "Fener aile albümü / Beklenen bilgi: İlhami",
+      "query": "Fener’deki düğün resimlerinde kimin kim olduğunu kime soruyorduk?",
+      "target_id": "rec-63cf61007749",
+      "target_source": "project/fener-dugun-portreleri.md"
+    },
+    {
+      "id": "q-6fbd8a085122",
+      "category": "karisik_dil",
+      "description": "Ekin üretici pazarı / Beklenen bilgi: dikey çizgi",
+      "query": "Ekin inventory export hangi delimiter ile çıkıyor?",
+      "target_id": "rec-6c13b35fc82e",
+      "target_source": "runbook/ekin-sayim-dosyasi.md"
+    },
+    {
+      "id": "q-0c5fcc1cc890",
+      "category": "kisa",
+      "description": "Çatı apartmanı / Beklenen bilgi: kırmızı kutuda",
+      "query": "Çatı su sayacı anahtarı?",
+      "target_id": "rec-ac957a174da7",
+      "target_source": "daily/cati-apartmani-sayac-dolabi.md"
+    },
+    {
+      "id": "q-bd37079172cc",
+      "category": "karisik_dil",
+      "description": "Sedir ev taşıma / Beklenen bilgi: yeşil etiketli",
+      "query": "Sedir moving list unpacked hangi renk?",
+      "target_id": "rec-f854538d2c75",
+      "target_source": "runbook/sedir-kutu-envanteri.md"
+    },
+    {
+      "id": "q-4e0407cc5b0d",
+      "category": "karisik_dil",
+      "description": "Koruk yemek atölyesi / Beklenen bilgi: 16 katılımcı",
+      "query": "Koruk workshop waitlist ne zaman açılıyor?",
+      "target_id": "rec-32f75344ad9c",
+      "target_source": "runbook/koruk-kayit-listesi.md"
+    },
+    {
+      "id": "q-3d3b1f5a5d9d",
+      "category": "karisik_dil",
+      "description": "Sumak sipariş paneli / Beklenen bilgi: hatalar_ozet.tsv",
+      "query": "Sumak bulk import dry run rapor dosyası?",
+      "target_id": "rec-adf5c2692c2e",
+      "target_source": "runbook/sumak-veri-aktarimi.md"
+    },
+    {
+      "id": "q-c2be261c5009",
+      "category": "tarih",
+      "description": "Koruk yemek atölyesi / Beklenen bilgi: 17 önlük",
+      "query": "15 Eylül Koruk çocuk atölyesine kaç önlük ayırmışız?",
+      "target_id": "rec-d66b626072df",
+      "target_source": "daily/koruk-cocuk-grubu.md"
+    },
+    {
+      "id": "q-fef48f80faa1",
+      "category": "kisa",
+      "description": "Sarnıç saha uygulaması / Beklenen bilgi: 320 MB",
+      "query": "Sarnıç harita kotası?",
+      "target_id": "rec-4fc00af4ffb4",
+      "target_source": "runbook/sarnic-cevrimdisi-harita.md"
+    },
+    {
+      "id": "q-a23f1b6201c2",
+      "category": "sorumluluk",
+      "description": "Sedir ev taşıma / Beklenen bilgi: Jale",
+      "query": "Sedir’e giderken kauçuk ağacını kim taşıyacaktı?",
+      "target_id": "rec-b62ca0500b67",
+      "target_source": "project/sedir-bitki-nakli.md"
+    },
+    {
+      "id": "q-8dffcd3c72be",
+      "category": "tarih",
+      "description": "Ekin üretici pazarı / Beklenen bilgi: arka bahçe kapısından",
+      "query": "9 Eylül’de Ekin pazarının kasaları hangi girişten geçmişti?",
+      "target_id": "rec-5ce7bdae7394",
+      "target_source": "daily/ekin-icin-teslim-turu.md"
+    },
+    {
+      "id": "q-caa08fb15bd7",
+      "category": "sorumluluk",
+      "description": "Misket oda orkestrası / Beklenen bilgi: Sarp",
+      "query": "Sahne ekibinde Misket nefesli notalarını kim bastıracak?",
+      "target_id": "rec-ce7fd82749dc",
+      "target_source": "project/misket-nota-dagitimi.md"
+    },
+    {
+      "id": "q-c73832b27ecd",
+      "category": "karisik_dil",
+      "description": "Fener aile albümü / Beklenen bilgi: yüzde 18",
+      "query": "Fener paylaşım watermark opacity?",
+      "target_id": "rec-e96afcd3ea5c",
+      "target_source": "runbook/fener-yedek-kopya.md"
+    },
+    {
+      "id": "q-ddccb4706fef",
+      "category": "kisa",
+      "description": "Nergis ortak bahçe / Beklenen bilgi: D3",
+      "query": "Nergis ıspanak parseli?",
+      "target_id": "rec-e660eddc9067",
+      "target_source": "project/nergis-sonbahar-ekimi.md"
+    },
+    {
+      "id": "q-e13edafb136a",
+      "category": "sorumluluk",
+      "description": "Koruk yemek atölyesi / Beklenen bilgi: Ender",
+      "query": "Fesleğen ekibinden kim Koruk’un bakır tabaklarını bulacak?",
+      "target_id": "rec-bdb212d2f427",
+      "target_source": "project/koruk-sofra-hazirligi.md"
+    },
+    {
+      "id": "q-d9b16d079466",
+      "category": "kisa",
+      "description": "Defne çeviri bürosu / Beklenen bilgi: ahşap yürüyüş yolu",
+      "query": "Defne boardwalk çevirisi?",
+      "target_id": "rec-e94faad5a447",
+      "target_source": "decision/defne-sozluk-degisikligi.md"
+    },
+    {
+      "id": "q-05f48f53cc62",
+      "category": "karisik_dil",
+      "description": "Defne çeviri bürosu / Beklenen bilgi: yüzde 82",
+      "query": "What is the Defne fuzzy match threshold?",
+      "target_id": "rec-7dd21359edef",
+      "target_source": "runbook/defne-teslim-oncesi-denetim.md"
+    },
+    {
+      "id": "q-c747b4694287",
+      "category": "dolayli",
+      "description": "Defne çeviri bürosu / Beklenen bilgi: harita açıklamalarını iki satıra böldük",
+      "query": "Defne’de sokak isimleri kapandığı için nasıl bir değişiklik yaptık?",
+      "target_id": "rec-01ab64731f59",
+      "target_source": "decision/defne-harita-yazilari.md"
+    },
+    {
+      "id": "q-9a96545e9d79",
+      "category": "kisa",
+      "description": "Ekin üretici pazarı / Beklenen bilgi: C14",
+      "query": "Ekin zeytin standı?",
+      "target_id": "rec-69d227ac3a17",
+      "target_source": "project/ekin-pazari-zeytin-tadimi.md"
+    },
+    {
+      "id": "q-765bfc8e0098",
+      "category": "dolayli",
+      "description": "Sumak sipariş paneli / Beklenen bilgi: zil simgesini",
+      "query": "Sumak müşterileri telefon açacaklarını düşününce hangi ikondan vazgeçtik?",
+      "target_id": "rec-17f2e66dc436",
+      "target_source": "decision/sumak-teslimat-uyarisi.md"
+    },
+    {
+      "id": "q-81500b8ec3ce",
+      "category": "sorumluluk",
+      "description": "Telve sesli dergisi / Beklenen bilgi: Çağla",
+      "query": "Mor masa Telve deşifresindeki özel adları kime verdi?",
+      "target_id": "rec-5d2c9d7a1c41",
+      "target_source": "project/telve-dokum-isi.md"
+    },
+    {
+      "id": "q-bbb6e033888c",
+      "category": "karisik_dil",
+      "description": "Çatı apartmanı / Beklenen bilgi: all-day event",
+      "query": "Çatı rezervasyonunda hangi calendar setting kapalı kalacaktı?",
+      "target_id": "rec-f2e1addfba22",
+      "target_source": "runbook/cati-ortak-alan-takvimi.md"
+    },
+    {
+      "id": "q-6034fa9d50ff",
+      "category": "tarih",
+      "description": "Sumak sipariş paneli / Beklenen bilgi: 13 mükerrer kayıt",
+      "query": "6 Ekim’de Sumak kurye seçiminden kaç tekrar çıkmıştı?",
+      "target_id": "rec-c8b4ae0e6785",
+      "target_source": "daily/sumak-teslimat-incelemesi.md"
+    },
+    {
+      "id": "q-982454b00b19",
+      "category": "karisik_dil",
+      "description": "Pelikan kano kulübü / Beklenen bilgi: misafir",
+      "query": "Pelikan volunteer check-in default değeri ne?",
+      "target_id": "rec-18b7ee88d613",
+      "target_source": "runbook/pelikan-gonullu-cizelgesi.md"
+    },
+    {
+      "id": "q-78e96deb07a8",
+      "category": "sorumluluk",
+      "description": "Ekin üretici pazarı / Beklenen bilgi: Nehir",
+      "query": "Lale ekibinde Ekin tartılarını kim kalibre edecek?",
+      "target_id": "rec-262469fb32d4",
+      "target_source": "project/ekin-tarti-nobeti.md"
+    },
+    {
+      "id": "q-47de60347d69",
+      "category": "kisa",
+      "description": "Sumak sipariş paneli / Beklenen bilgi: 280 karakter",
+      "query": "Sumak iade açıklama limiti?",
+      "target_id": "rec-1a3207254a53",
+      "target_source": "runbook/sumak-iade-ekrani.md"
+    },
+    {
+      "id": "q-8ba2d139335d",
+      "category": "dolayli",
+      "description": "Ekin üretici pazarı / Beklenen bilgi: beş liralık alışveriş fişi",
+      "query": "Ekin’de cam ambalajını geri getiren müşteri ne kazanıyor?",
+      "target_id": "rec-41b0b0e23c0e",
+      "target_source": "decision/ekin-sise-toplama.md"
+    },
+    {
+      "id": "q-9645581b3e48",
+      "category": "kisa",
+      "description": "Pelikan kano kulübü / Beklenen bilgi: Küçük İskele",
+      "query": "Pelikan acemiler nerede?",
+      "target_id": "rec-bf04aa2e975f",
+      "target_source": "project/pelikan-baslangic-grubu.md"
+    },
+    {
+      "id": "q-94127c0669d2",
+      "category": "sorumluluk",
+      "description": "Çatı apartmanı / Beklenen bilgi: Berrin",
+      "query": "Çatı’da yıllık asansör bakımını kim ayarlıyor?",
+      "target_id": "rec-f924c10f947a",
+      "target_source": "project/cati-asansor-bakimi.md"
+    }
+  ]
+}
