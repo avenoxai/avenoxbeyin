@@ -1576,7 +1576,7 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     return 'UserPromptSubmit', False
 
 
-def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache):
+def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache, deadline=None):
     vault, state = store.vault_root, store.state_dir
     topic_session = payload.get('session_id', 'unknown')
     if query and project is None:
@@ -1636,9 +1636,15 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
             except (ImportError, ValueError, OSError):
                 pass  # The normal retrieval path owns fallback and diagnostics.
         if not skip_search:
+            from beyin_v3 import ContextDeadlineExceeded
             try:
-                context = store.context_for(harness, query, project=project,
-                                            budget_chars=limit, strict=True, write_passages=cache)
+                context = store.context_for(harness, query, project=project, budget_chars=limit, strict=True,
+                                            write_passages=cache, deadline=deadline)
+            except ContextDeadlineExceeded as exc:
+                # Partial pools are never delivered. Only the lifecycle hook keeps the diagnostic:
+                # the standalone job (cache=False) writes nothing to the state folder.
+                if cache:
+                    record_error(state, exc)
             except (ValueError, OSError):
                 pass
     return notice, context, inherited, search_turn
@@ -1649,7 +1655,7 @@ PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplica
 
 
 def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', session=None,
-                   receipt='', dedupe_enabled=False):
+                   receipt='', dedupe_enabled=False, deadline=None):
     """Local prompt projection. Standalone callers supply a read-only store.
 
     The lifecycle hook supplies its own lookup after cache maintenance and optional
@@ -1664,7 +1670,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
             raise ValueError("standalone context requires a read-only store")
         project = payload.get('project')
         project = project if isinstance(project, str) and project.strip() else None
-        lookup = _prompt_lookup(store, harness, payload, query, project, limit, '', cache=False)
+        lookup = _prompt_lookup(store, harness, payload, query, project, limit, '', cache=False, deadline=deadline)
     notice, context, inherited, _ = lookup
     # Opt-in abstention (#909): matches that hold too few of the prompt's terms are
     # withheld behind one short note instead of reading as an answer. Off by default.
@@ -1771,7 +1777,8 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
             from beyin_v3 import MemoryStore
             from beyin_v3_companion import client_budget, fit_client
             store = MemoryStore(state, vault, read_only=True, busy_timeout=HOOK_BUDGET)
-            turn = prompt_context(store, harness, payload, client_budget(harness, settings['context_chars']))
+            turn = prompt_context(store, harness, payload, client_budget(harness, settings['context_chars']),
+                                  deadline=deadline)
             text = turn.notice
             if turn.delivered.get('records') or turn.abstained:
                 text += turn.text
@@ -2456,7 +2463,8 @@ def main(*, grant_origin=None, gate=None):
             else:
                 from beyin_v3_continuity import remember
                 notice, context, inherited, search_turn = _prompt_lookup(
-                    store, args.harness, payload, query, project, limit, notice, cache=True)
+                    store, args.harness, payload, query, project, limit, notice, cache=True,
+                    deadline=started + HOOK_BUDGET)
                 # Vague continuations use current local references, not remote transcripts.
                 # Without a jev.json the provider module is never even imported.
                 if search_turn and (state / 'jev.json').exists():

@@ -82,6 +82,7 @@ class PromptJobTest(unittest.TestCase):
         print(f'prompt-context cold process: {wall:.1f} ms', file=sys.stderr)
 
     def test_locked_index(self):
+        (self.state / 'hook-error.json').unlink(missing_ok=True)
         db = sqlite3.connect(self.state / 'memory.sqlite3')
         try:
             db.execute('BEGIN EXCLUSIVE')
@@ -89,6 +90,8 @@ class PromptJobTest(unittest.TestCase):
             self.assertEqual(data['context'], '')
             self.assertIs(data['timed_out'], True)
             self.assertLess(wall, 3500)
+            # The context deadline reaches the job too, but only the lifecycle hook records it.
+            self.assertFalse((self.state / 'hook-error.json').exists())
         finally:
             db.close()
 
