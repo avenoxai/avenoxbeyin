@@ -210,7 +210,12 @@ geçerlidir.
   kayıt, görev ve görünüm depoları) ayrı parçalardır; kapatılabilir ya da yeri gösterilebilir
   olmalıdır (hedef).
 - **Kullanıcının kancaları.** Aynı olaya bağlı kullanıcı kancaları korunur; Beyin kendi
-  grubunu sona ekler ve kaldırırken yalnız kendi grubunu çıkarır (bugün). Kendi kanca
+  grubunu sona ekler ve kaldırırken yalnız kendi grubunu çıkarır (bugün). Beyin'in de kancası
+  olan bir olayda başka bir aracın kancası varsa kurucunun `--plan` çıktısı (`diger_hooklar`)
+  ve `doctor` (`katman.diger_hooklar`) bunu dosya, olay ve kısaltılmış ad (betiğin ya da
+  programın dosya adı; argüman ve ortam değişkeni gösterilmez) ile bildirir. Yalnız bilgidir:
+  sağlık durumunu değiştirmez, kurulum o kancalara dokunmaz. Öbür kanca da bir hafıza motoruysa
+  iki motor aynı olaylarda çalışır: bağlam iki kez eklenir, Stop iki kez durur (bugün). Kendi kanca
   dağıtıcısını kullanan kasa `hooks/*` parçasını devralır ve Beyin'in kanca betiğini kendi
   dağıtıcısından çağırır (hedef).
 - **Kural dosyaları.** `agents_block` kapalıyken Beyin `AGENTS.md` ve `CLAUDE.md` dosyalarına
