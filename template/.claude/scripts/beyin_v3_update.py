@@ -752,11 +752,74 @@ def _migration_guard(vault, state, directory, original=None):
         sys.path.remove(str(directory))
 
 
+def hook_ownership(vault):
+    """({part: state} for the hook registrations not left `on`, {part: paths}) from this release's
+    reader next to this module; None when it cannot be loaded (a half-applied older runtime)."""
+    directory = Path(__file__).resolve().parent
+    sys.path.insert(0, str(directory))
+    try:
+        spec = importlib.util.spec_from_file_location('beyin_update_parts', directory / 'beyin_v3_parts.py')
+        parts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parts)
+        return parts.hook_states(parts.read_switches(vault)), parts.HOOK_PARTS
+    except Exception:
+        return None
+    finally:
+        sys.path.remove(str(directory))
+
+
+def _without_moved_hooks(vault, state, journal):
+    """A stopped journal without the hook-file writes its own decision no longer allows.
+
+    The journal records the registration decision it was planned under (`hook_ownership`; a
+    journal without it comes from a release that registered every client). When another machine
+    synced a different decision since, the hook files of that client are not written: one already
+    at its planned bytes stays, one still at its old bytes keeps them, and the install record keeps
+    the entry the record on disk has for it, so record and file agree for the next run. An uninstall
+    still takes its registration out of a client now `on` or `off`: the runner it starts is going."""
+    found = hook_ownership(vault)
+    if found is None:
+        return journal
+    now, paths = found
+    planned = journal.get('hook_ownership') or {}
+    moved = set()
+    for part, names in paths.items():
+        before, after = planned.get(part, 'on'), now.get(part, 'on')
+        if before != after and not (journal['direction'] == 'uninstall' and after in ('on', 'off')):
+            moved.update(names)
+    operations, dropped = [], []
+    for operation in journal['operations']:
+        if operation['scope'] == 'vault' and operation['name'] in moved:
+            path = _destination(vault, state, operation)
+            if (path.read_bytes() if path.exists() else None) != decode(operation['new']):
+                dropped.append(operation['name'])
+                continue
+        operations.append(operation)
+    if not dropped:
+        return journal
+    for index, operation in enumerate(operations):
+        if operation['scope'] == 'state' and operation['name'] == 'v3-install.json' and operation['new'] is not None:
+            record = json.loads(decode(operation['new']))
+            on_disk = json.loads(decode(operation['old'])) if operation['old'] is not None else {}
+            for name in dropped:
+                if name in on_disk.get('files', {}):
+                    record['files'][name] = on_disk['files'][name]
+                    record['commands'] = list(dict.fromkeys(record.get('commands', []) + on_disk.get('commands', [])))
+                else:
+                    record['files'].pop(name, None)
+            operations[index] = dict(operation, new=encode(jbytes(record)))
+    return dict(journal, operations=operations, hook_ownership=now)
+
+
 def _recover_locked(vault, state):
     path = state / 'update-journal.json'
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = json.loads(path.read_text(encoding='utf-8'))
     if journal.get('vault') != str(vault): raise ValueError('journal belongs to another vault')
+    resumed = _without_moved_hooks(vault, state, journal)
+    if resumed is not journal:
+        journal = resumed
+        atomic(path, jbytes(journal))  # a second stop resumes the same reduced journal
     with tempfile.TemporaryDirectory(prefix='beyin-recover-') as temporary:
         directory = Path(temporary)
         for operation in journal['operations']:
@@ -916,6 +979,10 @@ def update(vault, state, package=None, check=False, *, preview=False):
                                         new_mode=plan.get('modes', {}).get(stamp_name, 0o644))
                 operations.append(stamp_op)
                 journal = {'schema': 1, 'vault': str(vault), 'direction': 'update', 'from_version': old, 'to_version': new, 'operations': operations, 'migration_plan': migration[1] if migration else None, 'migration_backup': encode((state/'v2-migration.json').read_bytes() if (state/'v2-migration.json').exists() else None)}
+                if 'hook_ownership' in plan:
+                    # The decision this plan honoured: a resumed journal must not write past a newer one.
+                    journal['hook_ownership'] = {part: entry['state'] for part, entry in plan['hook_ownership'].items()
+                                                 if entry['state'] != 'on'}
                 atomic(state / 'update-journal.json', jbytes(journal))
                 _apply(vault, state, journal, migration)
                 try:
@@ -1039,6 +1106,10 @@ def rollback(vault, state):
             if operations != original['operations']:
                 original = dict(original, operations=operations)
                 atomic(pending, jbytes(original))
+            resumed = _without_moved_hooks(vault, state, original)
+            if resumed is not original:
+                original = resumed
+                atomic(pending, jbytes(original))
             _apply(vault, state, original)
             return _rolled_back(vault, kept, aside)
         # Registration ownership follows the vault, even across an older backup.
@@ -1103,6 +1174,9 @@ def rollback(vault, state):
         operations.sort(key=lambda item: item['name'] == '.beyin-version')
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
                    'source': 'pending' if from_pending and not _same_backup(state, original) else 'last-update'}
+        found = hook_ownership(vault)
+        if found is not None:
+            journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))

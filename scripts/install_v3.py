@@ -1423,7 +1423,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                                "old": encode(manifest_path.read_bytes()), "new": None})
             journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
                        "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
-                                                                for link in aliases.values()})}
+                                                                for link in aliases.values()}),
+                       "hook_ownership": {key: entry["state"] for key, entry in ownership.items() if entry["state"] != "on"}}
             # The user command bound to this vault goes first: a changed command is refused and
             # stops the uninstall before any vault file is touched. A profile whose PATH block was
             # edited is not refused; it is left as it is.
@@ -2040,7 +2041,9 @@ On an empty local context search, use a configured note-language hint to retry w
     marker = state / 'v2-migration.json'
     journal = {'schema':1,'vault':str(vault),'direction':'update',
                'from_version':updater.current_version(vault),'to_version':version,'operations':operations,
-               'migration_plan':migration_plan,'migration_backup':encode(marker.read_bytes() if marker.exists() else None)}
+               'migration_plan':migration_plan,'migration_backup':encode(marker.read_bytes() if marker.exists() else None),
+               # The registration decision this plan honoured; recovery checks it before resuming.
+               'hook_ownership':{key: entry['state'] for key, entry in ownership.items() if entry['state'] != 'on'}}
     with updater.locked(vault,state):
         if (state/'update-journal.json').exists():
             raise ValueError('Pending installation; run installed beyin.py recover or rollback first')

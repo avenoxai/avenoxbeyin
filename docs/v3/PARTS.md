@@ -321,6 +321,10 @@ bu alanı gösteremez. Karar bir sonraki kurulum veya güncellemede uygulanır.
 Doctor kapalı ve devralınmış kayıtları bilgi olarak gösterir. Bu ayarlar çalışan bir betiği
 durdurmaz. Kanca işleri, diğer istemciler ve sistem genelindeki kayıtlar ayrıdır.
 Geri alma kapalı, devralınmış veya bekleyen istemci dosyalarını yedekten geri yazmaz.
+Yarıda kalan bir kurulum, güncelleme, geri alma ya da kaldırma kaldığı yerden sürerken, bu arada
+bir istemcinin kararı değiştiyse (örneğin başka bir makineden `replaced` geldiyse) o istemcinin
+kanca dosyalarına yazmaz; kurulum kaydı dosyanın o anki haline uyar. Kaldırma, `on` ya da `off`
+istemcide Beyin kaydını yine çıkarır.
 Geri dönülen eski sürüm bu ayarları bilmez. Eski kurucuyla tekrar kurarsanız kayıtları
 yeniden ekleyebilir.
 

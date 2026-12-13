@@ -1,13 +1,17 @@
 """Per-client hook ownership through the real installer and update journal."""
 import base64
+import importlib.util
 import json
+import os
 import shlex
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from v3_package_helpers import INSTALLER, build_package, inherited_env, isolated_env, run_python
+from v3_package_helpers import (INSTALLER, build_package, changed_runtime_release, inherited_env, isolated_env,
+                                run_python)
 from v3_parts_file_test import all_files
 
 CLAUDE = '.claude/settings.local.json'
@@ -328,3 +332,105 @@ class OwnershipTest(unittest.TestCase):
         self.cli('--uninstall')
         for name, raw in files.items():
             self.assertEqual((self.vault / name).read_bytes(), raw)
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class InterruptedOwnershipTest(unittest.TestCase):
+    """Finding 3: a stopped install, update or rollback resumes from its journal. The journal was
+    planned under the ownership decision of that moment; when another machine has since synced a
+    different decision into .beyin-parts.json, the resumed operation must not write the hook files
+    the vault now keeps for itself, even though their bytes are still the ones it planned from."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-hook-ownership-resume-')
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.vault, self.state = self.base / 'vault', self.base / 'state'
+        (self.vault / '.claude').mkdir(parents=True)
+        (self.vault / '.codex').mkdir()
+        self.env = inherited_env(**isolated_env(self.base / 'home'))
+        environ = mock.patch.dict(os.environ, {key: self.env[key] for key in
+                                               ('HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')})
+        environ.start()
+        self.addCleanup(environ.stop)
+        self.parts = self.vault / '.beyin-parts.json'
+        self.original = b'{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}\n'
+        for name in (CLAUDE, CODEX):
+            (self.vault / name).write_bytes(self.original)
+
+    def cli(self, *args, installed=False):
+        script = self.vault / 'beyin.py' if installed else INSTALLER
+        flags = ['--json'] if installed else ['--vault', self.vault, '--state', self.state]
+        done = run_python(script, [*flags, *args], self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
+        return json.loads(done.stdout)
+
+    def test_resumed_install_leaves_a_file_now_replaced(self):
+        installer = load(INSTALLER, 'beyin_ownership_resume_installer')
+        real = os.replace
+
+        def replace(source, destination):
+            if Path(destination).name == 'settings.local.json':
+                raise OSError('Synthetic interruption before the first hook file')
+            return real(source, destination)
+
+        with mock.patch('os.replace', side_effect=replace), self.assertRaises(OSError):
+            installer.install(self.vault, self.state, version='3.0.0')
+        self.assertTrue((self.state / 'update-journal.json').exists())
+        self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced'}}).encode())
+        self.assertTrue(self.cli()['install_resumed'])
+        self.assertFalse((self.state / 'update-journal.json').exists())
+        self.assertEqual((self.vault / CLAUDE).read_bytes(), self.original)
+        self.assertTrue(product(self.vault / CODEX), 'the part that kept its decision is still installed')
+        self.assertNotIn(CLAUDE, json.loads((self.state / 'v3-install.json').read_bytes())['files'])
+        self.cli('--uninstall')
+        for name in (CLAUDE, CODEX):
+            self.assertEqual((self.vault / name).read_bytes(), self.original, name)
+
+    def test_resumed_rollback_leaves_a_file_now_replaced(self):
+        self.cli('--version', '3.0.0')
+        path = self.vault / CLAUDE
+        data = json.loads(path.read_bytes())
+        data['hooks']['Notification'] = [{'hooks': [{'type': 'command', 'command': 'notify'}]}]
+        path.write_bytes(json.dumps(data).encode())  # compact: the update rewrites the file
+        package = self.base / 'release.zip'
+        package.write_bytes(changed_runtime_release())
+        updater = load(self.vault / '.claude/scripts/beyin_v3_update.py', 'beyin_ownership_resume_updater')
+        updater.update(self.vault, self.state, package)
+        updated = path.read_bytes()
+        self.assertNotEqual(updated, json.dumps(data).encode())
+
+        def crash(phase, index=None):
+            if phase == 'after_replace' and index == 0:
+                raise OSError('Synthetic interruption after the first restored file')
+
+        with mock.patch.object(updater, 'transaction_hook', side_effect=crash), self.assertRaises(OSError):
+            updater.rollback(self.vault, self.state)
+        self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced'}}).encode())
+        self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual(path.read_bytes(), updated)
+
+    def test_resumed_uninstall_leaves_a_file_now_replaced(self):
+        self.cli('--version', '3.0.0')
+        installed = (self.vault / CLAUDE).read_bytes()
+        installer = load(INSTALLER, 'beyin_ownership_resume_uninstaller')
+        real = os.replace
+
+        def replace(source, destination):
+            if Path(destination).name == 'settings.local.json':
+                raise OSError('Synthetic interruption before the first hook file')
+            return real(source, destination)
+
+        with mock.patch('os.replace', side_effect=replace), self.assertRaises(OSError):
+            installer.install(self.vault, self.state, uninstall=True)
+        self.parts.write_bytes(json.dumps({'parts': {'hooks/claude': 'replaced'}}).encode())
+        self.assertTrue(self.cli('--uninstall')['resumed'])
+        self.assertEqual((self.vault / CLAUDE).read_bytes(), installed)
+        self.assertEqual((self.vault / CODEX).read_bytes(), self.original)
