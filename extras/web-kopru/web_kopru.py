@@ -219,12 +219,25 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
             sys.path.remove(dir_str)
 
 
+# The installer's conventional default-state layouts on every OS, as the core's resolve_state
+# recognizes them. Only such a pin may fall back to this machine's own default state: another
+# device used no custom state, so this machine's default holds the list its hooks use.
+CONVENTIONAL_STATE = re.compile(
+    r"(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|"
+    r"/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}",
+    re.IGNORECASE)
+PIN_UNRESOLVED = "runtime_pin_unresolved"
+
+
 def _pinned_state(vault: Path, core: dict[str, ModuleType]) -> tuple[Path | None, str | None]:
     """This machine's state as beyin.py resolves it from .beyin-runtime.json.
 
-    A synced vault carries the pin of whichever device installed last: the core's
-    resolve_state maps another device's conventional default to this machine's own
-    default and keeps a custom path. (None, None) when the vault has no pin.
+    A synced vault carries the pin of whichever device installed last. The core's
+    resolve_state maps another device's conventional default to this machine's default and
+    keeps a custom path, but it also returns the default when a custom pin cannot be resolved
+    (no permission, a loop, another OS's path). Those fallbacks are told apart here: such a
+    pin returns PIN_UNRESOLVED, never the default, because the custom secret list it names is
+    not readable on this machine. (None, None) when the vault has no pin.
     """
     try:
         raw = _read_regular_bounded(vault / ".beyin-runtime.json", max_bytes=MAX_CONFIG_BYTES)
@@ -241,12 +254,59 @@ def _pinned_state(vault: Path, core: dict[str, ModuleType]) -> tuple[Path | None
         return None, "runtime_pin_invalid"
     beyin_v3 = core["beyin_v3"]
     try:
+        expected = Path(beyin_v3.default_state(vault)).resolve()
+        conventional = CONVENTIONAL_STATE.fullmatch(saved.replace("\\", "/")) is not None
         if not Path(saved).expanduser().is_absolute():
-            # Another OS's path (C:\ on POSIX, /home on Windows): beyin.py uses the local default.
-            return Path(beyin_v3.default_state(vault)).resolve(), None
-        return Path(beyin_v3.resolve_state(vault, Path(saved))).resolve(), None
+            # Another OS's path: only its conventional default maps to this machine's default.
+            return (expected, None) if conventional else (None, PIN_UNRESOLVED)
+        resolved = Path(beyin_v3.resolve_state(vault, Path(saved))).resolve()
     except (OSError, RuntimeError, ValueError, AttributeError, TypeError):
         return None, "runtime_pin_invalid"
+    if resolved != expected:
+        return resolved, None  # A custom state the core keeps.
+    try:
+        native = Path(saved).expanduser().resolve(strict=True) == expected
+    except (OSError, RuntimeError, ValueError):
+        native = False
+    if native or conventional:
+        return expected, None
+    return None, PIN_UNRESOLVED  # The core fell back to the default for a custom pin.
+
+
+def _secret_list_error(core: dict[str, ModuleType], st_dir: Path) -> str | None:
+    """Load and validate the custom secret list once, before anything is read or written.
+
+    A missing secret-patterns.txt in a reachable state folder means the user keeps no custom
+    list (the hooks then use none either). A folder that cannot be searched, or a list that
+    cannot be read or parsed, stops the export: the list exists or may exist but is unusable.
+    """
+    sp = st_dir / "secret-patterns.txt"
+    try:
+        info = os.lstat(sp)
+    except FileNotFoundError:
+        try:
+            # ENOENT says the folder was searched; a missing folder is no list either.
+            os.lstat(st_dir)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return "state_dir_unreadable"
+        return None
+    except NotADirectoryError:
+        return "state_dir_not_found"
+    except OSError:
+        return "secret_patterns_unreadable"
+    if _is_link_or_junction(sp) or stat.S_ISLNK(info.st_mode):
+        return "secret_patterns_symlink"
+    if not stat.S_ISREG(info.st_mode):
+        return "secret_patterns_invalid"
+    try:
+        core["beyin_v3_secrets"]._custom_literals(st_dir)
+    except ValueError:
+        return "secret_patterns_invalid"
+    except OSError:
+        return "secret_patterns_unreadable"
+    return None
 
 
 def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state: str | None = None) -> tuple[Path | None, str | None]:
@@ -254,10 +314,11 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
 
     The custom secret list lives only there, so a guessed directory would silently drop it.
     An installed vault follows its pin; --state may name the state only when the pin does
-    not name an existing directory here (a synced vault installed last on another device).
+    not name an existing directory here (a synced vault installed last on another device, or
+    a custom pin this machine cannot resolve).
     """
     pinned, pin_err = _pinned_state(vault.resolve(), core)
-    if pin_err:
+    if pin_err and pin_err != PIN_UNRESOLVED:
         return None, pin_err
     if explicit_state:
         st_dir = Path(explicit_state)
@@ -267,6 +328,8 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
             return None, "state_dir_not_found"
         if pinned is not None and pinned.is_dir() and st_dir.resolve() != pinned:
             return None, "state_differs_from_runtime_pin"
+    elif pin_err == PIN_UNRESOLVED:
+        return None, "runtime_state_not_found_use_state"
     elif pinned is not None:
         st_dir = pinned
         if not st_dir.is_dir():
@@ -275,9 +338,9 @@ def _resolve_state_dir(vault: Path, core: dict[str, ModuleType], explicit_state:
     else:
         default_fn = getattr(core["beyin_v3"], "default_state", None)
         st_dir = Path(default_fn(vault.resolve())) if callable(default_fn) else vault
-    sp = st_dir / "secret-patterns.txt"
-    if _is_link_or_junction(sp) or (os.path.lexists(sp) and not sp.exists()):
-        return None, "secret_patterns_symlink"
+    list_err = _secret_list_error(core, st_dir)
+    if list_err:
+        return None, list_err
     return st_dir, None
 
 
@@ -560,8 +623,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             txt, _ = _read_vault_note(vault, safe_p, policy, core, state_dir, included, skipped, budget)
             if txt:
                 extra_blocks.append(txt)
-    except ValueError as exc:
-        print(json.dumps({"status": "error", "error": f"secret_filter_error: {exc}"}, ensure_ascii=False))
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"status": "error", "error": f"secret_filter_error: {type(exc).__name__}"}, ensure_ascii=False))
         return 1
 
     now_str = datetime.now().astimezone().isoformat(timespec="minutes")
@@ -822,8 +885,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             )
             redacted_total += red_c
             all_notes.extend(parsed)
-    except ValueError as exc:
-        print(json.dumps({"status": "error", "error": f"secret_filter_error: {exc}"}, ensure_ascii=False))
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"status": "error", "error": f"secret_filter_error: {type(exc).__name__}"}, ensure_ascii=False))
         return 1
 
     result = {

@@ -472,6 +472,82 @@ class WebKopruStateAndGatesTest(unittest.TestCase):
                     code, info, text = self.ozet(*extra)
                     self.assertEqual((code, info["error"], text), (1, "runtime_pin_invalid", None))
 
+    # Second review of #1483: a pin the core resolves to the default only as a fallback, and a
+    # secret list that exists but cannot be used, stop before any output is written.
+
+    def assert_stops(self, error, *args):
+        self.out.write_text("MEVCUT_ICERIK", encoding="utf-8")
+        command = [sys.executable, "-I", "-B", str(PACK / "web_kopru.py"), "ozet", "--vault", str(self.vault),
+                   "--out", str(self.out), "--json", *args]
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=self.env(), timeout=60)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["error"], error)
+        self.assertEqual(self.out.read_text(encoding="utf-8"), "MEVCUT_ICERIK")
+
+    def test_custom_pin_of_another_os_or_a_relative_pin_never_selects_the_default(self):
+        self.put_custom_secret_in_core()
+        # The fallback mattered only because this machine's default state exists.
+        self.local_default_state().mkdir(parents=True)
+        for saved in ("D:/beyin-state", "beyin-state", "./state"):
+            with self.subTest(pin=saved):
+                self.pin(saved)
+                self.assert_stops("runtime_state_not_found_use_state")
+        # Another OS's conventional default still maps to this machine's default.
+        self.pin("C:\\Users\\other\\AppData\\Local\\beyin-v3\\0123456789abcdef")
+        local = self.secret_state(self.local_default_state())
+        code, info, text = self.ozet()
+        self.assertEqual(code, 0, info)
+        self.assertNotIn(CUSTOM_SECRET, text)
+        self.assertTrue(local.is_dir())
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "POSIX permissions, non-root")
+    def test_custom_pin_the_core_cannot_resolve_stops_and_accepts_the_flag(self):
+        self.put_custom_secret_in_core()
+        self.local_default_state().mkdir(parents=True)
+        locked = self.base / "locked"
+        self.secret_state(locked / "state")
+        self.pin(locked / "state")
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o700)
+        self.assert_stops("runtime_state_not_found_use_state")
+        code, info, text = self.ozet("--state", str(self.secret_state(self.base / "this-device-state")))
+        self.assertEqual(code, 0, info)
+        self.assertNotIn(CUSTOM_SECRET, text)
+
+    @unittest.skipUnless(LINKS, "symlinks")
+    def test_a_looping_pin_stops(self):
+        self.put_custom_secret_in_core()
+        self.local_default_state().mkdir(parents=True)
+        loop = self.base / "loop"
+        loop.symlink_to(loop)
+        self.pin(loop)
+        self.assert_stops("runtime_state_not_found_use_state")
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "POSIX permissions, non-root")
+    def test_an_unusable_secret_list_stops_before_output(self):
+        self.put_custom_secret_in_core()
+        state = self.secret_state(self.base / "custom-state").resolve()
+        self.pin(state)
+        patterns = state / "secret-patterns.txt"
+        os.chmod(patterns, 0)
+        self.addCleanup(lambda: patterns.is_file() and os.chmod(patterns, 0o600))
+        self.assert_stops("secret_patterns_unreadable")
+        os.chmod(patterns, 0o600)
+        # Python 3.12+ Path.exists() reads an unsearchable folder as "no file": no custom list.
+        os.chmod(state, 0o600)
+        self.addCleanup(os.chmod, state, 0o700)
+        self.assert_stops("secret_patterns_unreadable")
+        os.chmod(state, 0o700)
+        patterns.write_text("abc\n", encoding="utf-8")  # below the core's 4-character minimum
+        self.assert_stops("secret_patterns_invalid")
+        patterns.unlink()
+        patterns.mkdir()
+        self.assert_stops("secret_patterns_invalid")
+        patterns.rmdir()
+        # No list at all in the pinned state is the user's choice: the export runs.
+        code, info, text = self.ozet()
+        self.assertEqual(code, 0, info)
+
     def test_every_send_gate_holds_on_every_input(self):
         state = self.secret_state(self.base / "custom-state")
         comp = self.vault / "🔮 850-Companion"
