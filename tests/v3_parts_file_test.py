@@ -24,6 +24,7 @@ OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'of
 # The triage example: one extra comma in a file that switched both parts off.
 BROKEN_OFF = '{"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off",}}\n'
 BOTH = ['seed/companion', 'jobs/skill-mirror']
+ALL = ['hooks/claude', 'hooks/codex', *BOTH]
 SKILL = '---\nname: kendi-skill\ndescription: {}\n---\n'
 
 
@@ -94,7 +95,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(parts.stopped(result), {'seed/companion'})
         status = parts.status(self.vault)
         self.assertEqual({p['id']: p['state'] for p in status['parts'] if p['switch'] == 'parts_file'},
-                         {'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
+                         {'hooks/claude': 'on', 'hooks/codex': 'on', 'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
         self.assertIn('seed/companion için bu sürümün bilmediği değer "replaced"', parts.format_human(status))
         self.assertEqual(self.read(json.dumps({'version': 1})), {'off': [], 'held': [], 'ignored': [], 'error': None})
         for value in (False, 'OFF', None, {'state': 'off'}):
@@ -104,7 +105,7 @@ class ReaderTest(unittest.TestCase):
 
     def test_exclusion_core_and_other_parts_are_ignored_and_named(self):
         names = {'skills': 'exclusion', 'launchers': 'exclusion', 'adapters/hermes': 'exclusion',
-                 'core/runtime': 'core', 'core/note-lock': 'core', 'hooks/claude': 'not_switchable',
+                 'core/runtime': 'core', 'core/note-lock': 'core',
                  'seed/person-template': 'not_switchable', 'skills/veri-cek': 'not_switchable'}
         result = self.read(json.dumps({'parts': dict.fromkeys(names, 'off')}))
         self.assertEqual(result['off'], [])
@@ -129,22 +130,22 @@ class ReaderTest(unittest.TestCase):
             with self.subTest(label):
                 result = self.read(content)
                 self.assertEqual(result['off'], [])
-                self.assertEqual(parts.stopped(result), set(BOTH))
-                self.assertEqual(result['held'], [{'name': name, 'reason': 'unreadable_file'} for name in BOTH])
+                self.assertEqual(parts.stopped(result), set(ALL))
+                self.assertEqual(result['held'], [{'name': name, 'reason': 'unreadable_file'} for name in ALL])
                 self.assertTrue(result['error'].startswith(parts.PARTS_FILE + ': '), result['error'])
                 status = parts.status(self.vault)
                 self.assertEqual({p['state'] for p in status['parts'] if p['switch'] == 'parts_file'}, {'unknown'})
                 self.assertIn('parts_file_error', status)
                 human = parts.format_human(status)
                 self.assertIn('okunamadı', human)
-                self.assertIn('(seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
+                self.assertIn('(hooks/claude, hooks/codex, seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
 
     def test_folder_and_symlink_are_not_read(self):
         # A folder can be made on every platform; a symlink only where the OS lets this user.
         self.path.mkdir()
         self.assertEqual(parts.read_switches(self.vault)['off'], [])
         self.assertIn('not a regular file', parts.read_switches(self.vault)['error'])
-        self.assertEqual(parts.stopped(parts.read_switches(self.vault)), set(BOTH))
+        self.assertEqual(parts.stopped(parts.read_switches(self.vault)), set(ALL))
         self.path.rmdir()
         if hasattr(os, 'mkfifo'):  # a pipe is never opened, so the worker cannot wait on it
             os.mkfifo(self.path)
@@ -162,7 +163,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result['off'], [])
         if linked:
             self.assertIn('symbolic link', result['error'])
-            self.assertEqual(parts.stopped(result), set(BOTH))
+            self.assertEqual(parts.stopped(result), set(ALL))
             # The link itself is untouched. os.readlink is not compared: Windows answers with a \\?\ prefix.
             self.assertTrue(self.path.is_symlink())
             self.assertEqual(self.path.resolve(), target.resolve())
@@ -183,7 +184,7 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
             result = json.loads(done.stdout)
             self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'off'}, off)
-            self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'unknown'}, set() if off else set(BOTH))
+            self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'unknown'}, set() if off else set(ALL))
             self.assertEqual('parts_file_error' in result, not off)
             self.assertEqual(all_files(vault), before)
         self.assertFalse((base / 'missing').exists())
@@ -248,7 +249,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertTrue((self.vault / '.kiro/skills/beyin/SKILL.md').is_file())
         result = self.beyin('parts')
         self.assertEqual({p['id']: p['state'] for p in result['parts'] if p['switch'] == 'parts_file'},
-                         {'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
+                         {'hooks/claude': 'on', 'hooks/codex': 'on', 'seed/companion': 'off', 'jobs/skill-mirror': 'off'})
         # A skill-sync the user runs says the part is off and writes nothing.
         before = all_files(self.vault)
         synced = self.beyin('skill-sync')
@@ -343,7 +344,7 @@ class InstalledVaultTest(unittest.TestCase):
         before = all_files(self.vault)
         self.assertFalse((self.state / 'hook-error.json').exists())
         health = json.loads((self.state / 'hook-health.json').read_text(encoding='utf-8'))
-        self.assertEqual(health['sync']['parts_held'], BOTH)
+        self.assertEqual(health['sync']['parts_held'], ALL)
         self.assertEqual(self.beyin('parts')['parts_file_error'][:len(parts.PARTS_FILE)], parts.PARTS_FILE)
         doctor = self.beyin('doctor')
         self.assertEqual(doctor['status'], 'needs_attention')

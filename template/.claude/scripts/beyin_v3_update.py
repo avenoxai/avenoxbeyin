@@ -827,6 +827,8 @@ def update(vault, state, package=None, check=False, *, preview=False):
             if old == new:
                 return dict(report, status='noop')
             plan, trust_review = _installation_plan(stage, vault, state, manifest)
+            if 'hook_ownership' in plan:
+                report['hook_ownership'] = plan['hook_ownership']
             for name, content in sorted(plan['planned'].items()):
                 path = vault / name
                 previous = path.read_bytes() if path.exists() else None
@@ -1005,8 +1007,19 @@ def rollback(vault, state):
                 atomic(pending, jbytes(original))
             _apply(vault, state, original)
             return _rolled_back(vault, kept, aside)
+        # Registration ownership follows the vault, even across an older backup.
+        # Offline callers also load this module directly by file path.
+        directory = str(Path(__file__).resolve().parent)
+        sys.path.insert(0, directory)
+        try:
+            from beyin_v3_parts import unmanaged_hooks
+            skipped = unmanaged_hooks(vault)
+        finally:
+            sys.path.remove(directory)
         operations = []
         for item in original['operations']:
+            if item['scope'] == 'vault' and item['name'] in skipped:
+                continue
             path = _destination(vault, state, item)
             actual = path.read_bytes() if path.exists() else None
             restore = decode(item['old'])
@@ -1026,6 +1039,13 @@ def rollback(vault, state):
                         raise
                     kept.append(item['name'])
                     continue
+            if skipped and restore and item['scope'] == 'state' and item['name'] == 'v3-install.json':
+                # A pre-parts uninstall must not claim the registrations we left to the user.
+                record = json.loads(restore)
+                if skipped.intersection(record['files']):
+                    for name in skipped:
+                        record['files'].pop(name, None)
+                    restore = jbytes(record)
             operations.append(dict(item, old=encode(actual), new=encode(restore), old_mode=item.get('new_mode'), new_mode=item.get('old_mode'),
                                    # A merged settings file holds edits made after the update: keep its new mtime.
                                    new_mtime=item.get('old_mtime') if restore == decode(item['old']) else None))

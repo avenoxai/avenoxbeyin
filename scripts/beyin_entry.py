@@ -1318,6 +1318,9 @@ def human_result(result, command, installed_version=None):
         ]
         lines += damaged_file_lines(result)
         lines += parts_held_lines(result)
+        for name, policy in result.get('hook_ownership', {}).items():
+            label = {'off': 'kapalı', 'replaced': 'devralındı', 'held': 'beklemede'}[policy]
+            lines.append(f'Kanca kaydı {name} ({label})')
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):
@@ -1805,6 +1808,11 @@ def human_result(result, command, installed_version=None):
         for name, action in result['files'].items():
             if action in labels:
                 lines.append(labels[action] + ': ' + name)
+        actions = {'register': 'kancaları kaydet', 'enable': 'kancaları etkinleştir',
+                   'clean_legacy': 'eski kayıtları temizle', 'skip': 'dokunma', 'retire': 'ürün kaydını kaldır'}
+        for part, entry in result.get('hook_ownership', {}).items():
+            for name, action in entry['files'].items():
+                lines.append(f"{part} ({entry['state']}) {name} — {actions.get(action, action)}")
         if result.get('trust_review_files'):
             lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
         return '\n'.join(lines)

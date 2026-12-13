@@ -49,8 +49,8 @@ PARTS = (
     _part('core/runtime', 'core', ('.claude/scripts/beyin_v3*.py', 'beyin.py', '.beyin-runtime.json',
                                    '.beyin-version', '.beyin-exclusions.json'), 'none'),
     _part('core/note-lock', 'core', ('.beyin-note-write/',), 'none'),
-    _part('hooks/claude', 'region', ('.claude/settings.local.json', '.claude/settings.json'), 'none'),
-    _part('hooks/codex', 'region', ('.codex/hooks.json', '.codex/config.toml'), 'none'),
+    _part('hooks/claude', 'region', ('.claude/settings.local.json', '.claude/settings.json'), 'parts_file'),
+    _part('hooks/codex', 'region', ('.codex/hooks.json', '.codex/config.toml'), 'parts_file'),
     _part('harnesses/antigravity', 'region', ('.agents/hooks.json',), 'exclusion'),
     *(_part(name, 'files', COMPONENT_PATHS[name], 'exclusion', 'adapters')
       for name in ('adapters/hermes', 'adapters/kiro', 'adapters/omp', 'adapters/opencode', 'adapters/pi')),
@@ -74,6 +74,19 @@ PARTS = (
 PARTS_FILE = '.beyin-parts.json'
 PARTS_FILE_LIMIT = 64 * 1024
 FILE_SWITCHED = tuple(part['id'] for part in PARTS if part['switch'] == 'parts_file')
+HOOK_PARTS = {part['id']: part['paths'] for part in PARTS if part['id'].startswith('hooks/')}
+
+
+def hook_states(switches):
+    """Non-default ownership only. A held registration must stay exactly as found."""
+    states = {entry['name']: 'held' for entry in switches['held']}
+    states.update(dict.fromkeys(switches['off'], 'off'))
+    states.update(dict.fromkeys(switches.get('replaced', ()), 'replaced'))
+    return {key: states[key] for key in HOOK_PARTS if key in states}
+
+
+def unmanaged_hooks(vault):
+    return {path for name in hook_states(read_switches(vault)) for path in HOOK_PARTS[name]}
 
 
 def _ignored_reason(name):
@@ -108,8 +121,8 @@ def read_switches(vault):
     - reason 'unreadable_file': every part the file switches, when the file is there but cannot be
       read (a symlink, not a regular file, unreadable, too large, not a UTF-8 JSON object, a key
       given twice, "parts" not an object);
-    - reason 'unknown_state': a part whose value is neither "on" nor "off" (a typo, or a state a
-      newer release writes, such as "replaced").
+    - reason 'unknown_state': a value the part does not support. Only hook registrations accept
+      "replaced", reported separately when present.
     A held part does not run, as an off one: running it would write into the vault a part the user
     may have switched off, while holding it only waits until the file is fixed. stopped() is the set
     no caller may run. Unknown part names and top-level keys are ignored."""
@@ -152,6 +165,8 @@ def read_switches(vault):
         if name in FILE_SWITCHED:
             if value == 'off':
                 result['off'].append(name)
+            elif value == 'replaced' and name in HOOK_PARTS:
+                result.setdefault('replaced', []).append(name)
             elif value != 'on':  # "on" is the same as no entry
                 result['held'].append({'name': name, 'reason': 'unknown_state', 'value': _value_text(value)})
         else:
@@ -161,7 +176,7 @@ def read_switches(vault):
 
 def stopped(switches):
     """The parts no installer, worker or command may run: switched off, or held by the file."""
-    return frozenset(switches['off']) | frozenset(entry['name'] for entry in switches['held'])
+    return frozenset(switches['off']) | frozenset(switches.get('replaced', ())) | frozenset(entry['name'] for entry in switches['held'])
 
 
 SHOWN_NAMES, SHOWN_LENGTH = 10, 60
@@ -236,7 +251,8 @@ def status(vault):
             state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
         elif part['switch'] == 'parts_file':
             # Held: the file cannot say, so the part does not run until it is fixed.
-            state = 'off' if part['id'] in switches['off'] else 'unknown' if part['id'] in held else 'on'
+            state = ('unknown' if part['id'] in held else 'off' if part['id'] in switches['off']
+                     else 'replaced' if part['id'] in switches.get('replaced', ()) else 'on')
         else:
             state = 'on'
         result['parts'].append({**part, 'paths': list(part['paths']), 'state': state})
@@ -263,7 +279,7 @@ def held_text(error, held):
     if error:
         return (PARTS_FILE + ' okunamadı (' + _shown(error, 240) + '). Hangi parçayı kapattığınız bilinemediği için '
                 'bu dosyanın açıp kapattığı parçalar (' + names + ') dosya düzelene kadar çalışmaz: companion '
-                'notları ekilmez, skill\'ler kökler arasında eşitlenmez. Dosyayı düzeltin; silerseniz ikisi de '
+                'notları ekilmez, skill\'ler kökler arasında eşitlenmez, kanca kayıtları değiştirilmez. Dosyayı silerseniz hepsi '
                 'açık çalışır.')
     entry = held[0]
     return (PARTS_FILE + ': ' + names + ' için bu sürümün bilmediği değer ' + _shown(entry.get('value', '?')) +
@@ -271,7 +287,7 @@ def held_text(error, held):
 
 
 def format_human(result):
-    names = {'on': 'açık', 'off': 'kapalı', 'unknown': 'bilinmiyor'}
+    names = {'on': 'açık', 'off': 'kapalı', 'replaced': 'devralındı', 'unknown': 'bilinmiyor'}
     parts = result['parts']
     counts = ', '.join(str(sum(p['state'] == key for p in parts)) + ' ' + name
                        for key, name in names.items() if any(p['state'] == key for p in parts))

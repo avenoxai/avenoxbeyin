@@ -685,8 +685,8 @@ DAMAGED_REPAIRS = {
     '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
     '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
     '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
-                          'seed/companion ve jobs/skill-mirror duzelene kadar calismaz: companion notlari ekilmez, '
-                          "skill'ler kokler arasinda esitlenmez. Dosyayi silerseniz ikisi de yeniden acik calisir."),
+                          'hooks/claude, hooks/codex, seed/companion ve jobs/skill-mirror duzelene kadar calismaz: companion notlari ekilmez, '
+                          "skill'ler kokler arasinda esitlenmez. Kanca kayitlari korunur. Dosyayi silerseniz hepsi yeniden acilir."),
     'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
@@ -1008,7 +1008,11 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
         here = vault.resolve()
     except OSError:
         here = vault
+    from beyin_v3_parts import unmanaged_hooks
+    skipped = unmanaged_hooks(vault)
     for name in HOOK_FILES:
+        if name in skipped:
+            continue
         path = vault / name
         if not path.is_file():
             continue
@@ -1235,8 +1239,12 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if not kiro_script.is_file():
             raise RuntimeError(f"Kiro hook adapter not found at {kiro_script}. Reinstall or repair the vault first.")
 
+    _ensure_scripts_path()
+    from beyin_v3_parts import unmanaged_hooks
+    skipped = unmanaged_hooks(vault)
     for name in HOOK_FILES:
-        _local_hook_file(vault, vault / name)
+        if name not in skipped:
+            _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
     paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
@@ -1436,6 +1444,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         return file_reconciled, changes
 
     for name in HOOK_FILES:
+        if name in skipped:
+            continue
         path = vault / name
         if not path.is_file():
             continue
@@ -3052,9 +3062,12 @@ def main(argv=None, return_result=False, outside_check=True):
             try:
                 import beyin_v3_parts as parts_module
                 switches = parts_module.read_switches(vault)
+                ownership = parts_module.hook_states(switches)
             except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
                 result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
             else:
+                if ownership:
+                    result['hook_ownership'] = ownership
                 if switches['error']:
                     damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
                         switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))

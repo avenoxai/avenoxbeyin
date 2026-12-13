@@ -12,11 +12,10 @@ desteklenen bir yol haline getirmek:
 
 Hiçbir ayar yapmayan kullanıcı için bir şey değişmez: ayarsız kurulum bugünkü tam kurulumdur.
 
-**Durum.** Bu sürümde sözleşmenin ilk iki dilimi var: parça kaydı (`beyin_v3_parts.py`), salt
-okunur `beyin.py parts` komutu, kaydı gerçek kurulumla karşılaştıran sözleşme testleri ve iki
-parçayı kapatan [`.beyin-parts.json`](#beyin-partsjson) dosyası (`seed/companion`,
-`jobs/skill-mirror`). Bu dosya olmayan kasada kurulum, güncelleme, rollback ve kanca davranışı
-değişmez. Aşağıda "hedef" diye işaretlenen maddeler sonraki dilimlerde gelir; sırası
+**Durum.** Parça kaydı (`beyin_v3_parts.py`), salt okunur `beyin.py parts` ve sözleşme
+testleri var. [`.beyin-parts.json`](#beyin-partsjson) ile companion başlangıç notlarını,
+skill eşitlemeyi ve iki istemcinin [kanca kayıtlarını](#kanca-kayıtları) yönetebilirsiniz.
+Aşağıda "hedef" diye işaretlenen maddeler sonraki dilimlerde gelir; sırası
 [Yol haritası](#yol-haritası) bölümünde.
 
 ## Kavramlar
@@ -54,7 +53,7 @@ bildirim) ve dışarıdan içe aktarılan parçalar (bkz. [Dış parçalar](#dı
 | --- | --- | --- |
 | açık (`on`) | Parçayı kurar ve günceller. | Eksik ya da bozuksa uyarır (kişi şablonu hariç: silinen şablon için uyarmaz). |
 | kapalı (`off`) | Yazmaz. Önceden kurduğu ve değişmemiş dosyayı kaldırır; kullanıcının değiştirdiği dosyayı yerinde bırakır. `seed` parçasında mevcut dosyaya dokunmaz. | Hata saymaz. Hariç tutulan adları listeler; kişi şablonu ayarı için satır yazmaz. |
-| devralındı (`replaced`, hedef) | Yazmaz, kaldırmaz, karşılaştırmaz. O yol ya da iş kullanıcınındır. | Hata saymaz; kullanıcının uygulamasını denetlemez. |
+| devralındı (`replaced`, Claude ve Codex kanca kayıtları) | Yazmaz, kaldırmaz, karşılaştırmaz. O yol ya da iş kullanıcınındır. | Hata saymaz; kullanıcının uygulamasını denetlemez. |
 
 "Devralındı" yeni bir davranış değil, bugün dağınık duran sonuçların parça düzeyindeki adıdır:
 kapalı bir parçanın kullanıcı tarafından değiştirilmiş dosyası yerinde kalır, kurucunun gömdüğü
@@ -75,7 +74,7 @@ ayrı bir iştir: kurulu kopyaların kaldırılması kendi planını ve rollback
 - `.beyin-exclusions.json` içindeki on iki ad (`beyin.py preferences --exclude-component`,
   `--include-component`; [PREFERENCES.md](PREFERENCES.md)).
 - Kendi ayar dosyası olan parçalar (örnek: `beyin.py preferences --person-template off`).
-- `.beyin-parts.json` içindeki yeni parça adları: bugün `seed/companion` ve `jobs/skill-mirror`
+- `.beyin-parts.json` içindeki yeni parça adları: `seed/companion`, `jobs/skill-mirror`, `hooks/claude` ve `hooks/codex`
   ([aşağıda](#beyin-partsjson)).
 - Anahtarı olmayan parçalar. Bunlar bugün kapatılamaz; kayıtta `switch: none` olarak görünür
   ve hangi dilimde anahtar alacakları yol haritasında yazar.
@@ -139,8 +138,8 @@ kurulum ya da güncellemede uygulanır, o zamana kadar bekleyen farkı `beyin.py
 | --- | --- | --- | --- |
 | `core/runtime` | core | `.claude/scripts/beyin_v3*.py`, `beyin.py`, `.beyin-runtime.json`, `.beyin-version`, `.beyin-exclusions.json` | yok (çekirdek) |
 | `core/note-lock` | core | `.beyin-note-write/` | yok (çekirdek) |
-| `hooks/claude` | region | `.claude/settings.local.json`, `.claude/settings.json` (yalnız varsa) | henüz yok |
-| `hooks/codex` | region | `.codex/hooks.json`, `.codex/config.toml` | henüz yok |
+| `hooks/claude` | region | `.claude/settings.local.json`, `.claude/settings.json` (yalnız varsa) | .beyin-parts.json |
+| `hooks/codex` | region | `.codex/hooks.json`, `.codex/config.toml` | .beyin-parts.json |
 | `harnesses/antigravity` | region | `.agents/hooks.json` | hariç tutma: harnesses/antigravity |
 | `adapters/hermes` | files | `.claude/hermes-plugin/`, `.claude/hermes-compat/`, `.claude/scripts/beyin_v3_hermes_compat.py` | hariç tutma: adapters/hermes (ya da adapters) |
 | `adapters/kiro` | files | `.kiro/hooks/beyin-v3.json` | hariç tutma: adapters/kiro (ya da adapters) |
@@ -187,15 +186,14 @@ tanınan başka bir companion klasörü varsa notlar oraya yazılır; kayıt bug
 yeri bilir.
 
 Kendi düzenini kullanan bir kasada en çok sürtünme çıkaran dört iş companion başlangıç notları,
-skill eşitleme, Claude Code ve Codex kanca girdileridir. İlk ikisi `.beyin-parts.json` ile
-kapanır; "henüz yok" yazan kanca girdileri bugün her kurulumda koşulsuz gelir.
+skill eşitleme, Claude Code ve Codex kanca girdileridir. Dördü de `.beyin-parts.json` ile kapanır.
 
 ## Ayarın yeri
 
 | Dosya | Ne tutar | Kim okur |
 | --- | --- | --- |
 | `.beyin-exclusions.json` (kasa) | Bugünkü on iki ad. Biçimi ve ad listesi değişmez. | Hariç tutma dosyasını tanıyan her kurulu sürüm |
-| `.beyin-parts.json` (kasa) | Yeni parça adlarının durumu (bugün `off`; `replaced` hedef). Bilinmeyen parça adı ve anahtar yok sayılır; bilinen parçada bilinmeyen değer o parçayı bekletir. Dosyaya dokunulmaz. | Bu dosyayı tanıyan sürümler; eski sürüm dosyayı hiç okumaz |
+| `.beyin-parts.json` (kasa) | Yeni parça adlarının durumu (`on`, `off`, kanca kayıtlarında ayrıca `replaced`). Bilinmeyen parça adı ve anahtar yok sayılır; bilinen parçada bilinmeyen değer o parçayı bekletir. Dosyaya dokunulmaz. | Bu dosyayı tanıyan sürümler; eski sürüm dosyayı hiç okumaz |
 
 Yeni dosyanın kasada durmasının nedeni: parça kararı kasanın özelliğidir. Aynı kasayı açan
 ikinci bir bilgisayarda kurucu, o bilgisayarın durum klasörü henüz yokken çalışır; karar durum
@@ -215,7 +213,7 @@ onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
 {"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off"}}
 ```
 
-- Bugün anlamlı değerler `off` ve `on`. Dosyada olmayan parça açıktır; `on` yazmak da aynıdır.
+- Bu dosyanın yönettiği dört parçada `off` ve `on` geçerlidir. Kanca kayıtlarında `replaced` de geçerlidir. Dosyada olmayan parça açıktır; `on` yazmak da aynıdır.
 - `seed/companion` kapalıyken kurucu ve kanca işçisi companion klasörünü ve başlangıç notlarını
   oluşturmaz. `jobs/skill-mirror` kapalıyken kanca işçisi skill'leri kökler arasında kopyalamaz,
   bağ kurmaz ve `.skill-backups/` açmaz; `beyin.py skill-sync` hiçbir şey yazmadan kapalı
@@ -235,22 +233,60 @@ onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
   - Bozuk dosya (boş, geçersiz JSON ya da UTF-8, nesne olmayan içerik ya da `parts`, iki kez
     yazılmış anahtar, sembolik bağ, klasör, okunamayan ya da 64 KB'tan büyük dosya, git çakışma
     işaretli dosya) bu dosyanın açıp kapattığı her parçayı bekletir.
-  - Bilinen bir parçada `on` ya da `off` dışındaki değer (yazım hatası, `false`, sonraki bir
-    sürümün yazacağı `replaced`) o parçayı bekletir. Böylece daha yeni sürümlü ikinci bir
+  - Bilinen bir parçanın desteklemediği değer (yazım hatası, `false`, `seed/companion` için
+    `replaced`) o parçayı bekletir. Böylece daha yeni sürümlü ikinci bir
     makinenin ya da rollback'in bıraktığı karar "açık" diye okunmaz.
 
-  Bekleyen parça çalışmaz: kurulum ve kanca işçisi onu kapalı gibi atlar, `skill-sync` ve
-  `skill-import` hiçbir şey yazmadan hata verir. Kancalar ve eşitleme çökmeden sürer. `beyin.py
+  Bekleyen parçaya dokunulmaz. Mevcut kanca kayıtları korunur. Skill eşitleme beklemedeyse
+  `skill-sync` ve `skill-import` yazmadan hata verir. Kancalar ve eşitleme çökmeden sürer. `beyin.py
   parts` parçayı `bilinmiyor` gösterir ve nedenini yazar; `doctor` bozuk dosyayı "Bozuk dosya"
   satırında, bilinmeyen değeri ayrı bir satırda bildirir ve sağlık durumu `needs_attention` olur;
   kurulum çıktısında `companion` `held` görünür. Dosya düzelince bir sonraki kurulum ya da işçi
-  turu parçayı yeniden çalıştırır. Dosyayı silmek iki parçayı da açar.
+  turu parçayı yeniden çalıştırır. Dosyayı silmek dört parçayı da açar.
 
   Neden açık değil de beklemede: açık kalmak kullanıcının kapattığı parçayı sessizce geri getirir;
   companion notları ve skill kopyaları kasaya yazılır, kullanıcının aynı yerdeki dosyalarıyla
-  çakışabilir ve geri alınması elle iş ister. Beklemek yalnız iki isteğe bağlı işi dosya
+  çakışabilir ve geri alınması elle iş ister. Beklemek bu isteğe bağlı işleri dosya
   düzelene kadar erteler; hiçbir şey silinmez. Aynı ilke Jev'in uzak istek kuralında da geçerli
   ([JEV.md](JEV.md)): bozuk dosya izin vermez.
+
+### Kanca kayıtları
+
+Örneğin Claude için kendi dağıtıcınızı kullanıp Codex kaydını kapatabilirsiniz.
+
+```json
+{"version": 1, "parts": {"hooks/claude": "replaced", "hooks/codex": "off"}}
+```
+
+Önce yeni kurucuyla `python3 scripts/install_v3.py --vault KASA --state DURUM --plan` çalıştırın.
+`hook_ownership` her istemcinin durumunu ve dosya başına yapılacak işi gösterir.
+Bu sürümden itibaren `beyin.py update --plan` da aynı bölümü gösterir. Eski güncelleyici
+bu alanı gösteremez. Karar bir sonraki kurulum veya güncellemede uygulanır.
+
+- **Devralındı** (`replaced`). Claude'un iki ayar dosyasını veya Codex'in hem kanca dosyasını
+  hem `config.toml` dosyasını kullanıcı yönetir. Beyin bu dosyaları karşılaştırmaz, düzeltmez,
+  kaldırmaz. Önceden eklenmiş bir kayıt varsa o da olduğu gibi kalır. Çift çağrıyı önlemek için
+  eski kaydı kendi dağıtıcınızla değiştirin veya önce `off` uygulayın.
+- **Kapalı** (`off`). Yeni kayıt eklenmez. Kurucu önceki kurulumdan doğrulayabildiği kaydı
+  kaldırır (`retire`). Kullanıcı dosyası kurulumdan önceki haline dönebiliyorsa özgün baytları
+  geri gelir. Sonradan eklenmiş kullanıcı alanları varsa kaldırmadaki JSON birleştirme kuralı
+  geçerlidir, biçim değişebilir. Sahipliği doğrulanamayan değişmiş dosya olduğu gibi kalır
+  (`preserved_excluded`). Yalnız `skip` görünen dosyalara yazılmaz.
+- **Açık** (`on`). İlk kayıtta altı olaya birer grup eklenir (`register`). Claude'un varsa
+  ortak ayarından eski kayıtlar temizlenir (`clean_legacy`), Codex'te kancalar etkinleştirilir
+  (`enable`). Güncelleme kayıtlı komutun grup ve grup içindeki yerini, pozitif tam sayı
+  zaman aşımını korur. Komutu sarmak, silmek veya eşleştiriciyi değiştirmek sahipliği belirsiz
+  kılar. Açıkken çakışmada yazmadan durulur. Kendi komutunuz için `replaced` seçin.
+
+Doctor kapalı ve devralınmış kayıtları bilgi olarak gösterir. Bu ayarlar çalışan bir betiği
+durdurmaz. Kanca işleri, diğer istemciler ve sistem genelindeki kayıtlar ayrıdır.
+Geri alma kapalı, devralınmış veya bekleyen istemci dosyalarını yedekten geri yazmaz.
+Geri dönülen eski sürüm bu ayarları bilmez. Eski kurucuyla tekrar kurarsanız kayıtları
+yeniden ekleyebilir.
+
+Antigravity için `harnesses/antigravity`, Kiro için `adapters/kiro`, OMP için `adapters/omp`,
+OpenCode için `adapters/opencode` eski hariç tutma adlarıdır. Pi yalnız `adapters` grubuyla
+kapanır. Codex yapılandırması `hooks/codex` ile birlikte yönetilir, ayrı anahtarı yoktur.
 
 ## Birlikte yaşama kuralları
 
@@ -265,10 +301,7 @@ geçerlidir.
   dışarıda bırakılır (bugün). Beyin'in kendi klasör açan parçaları ayrı parçalardır: `seed/*`
   bugün kapatılabilir; sonraki dilimlerde kayıt, görev ve görünüm depoları da kapatılabilir ya
   da yeri gösterilebilir olmalıdır (hedef).
-- **Kullanıcının kancaları.** Aynı olaya bağlı kullanıcı kancaları korunur; Beyin kendi
-  grubunu sona ekler ve kaldırırken yalnız kendi grubunu çıkarır (bugün). Kendi kanca
-  dağıtıcısını kullanan kasa `hooks/*` parçasını devralır ve Beyin'in kanca betiğini kendi
-  dağıtıcısından çağırır (hedef).
+- **Kullanıcının kancaları.** İstemci başına [kanca kayıtları](#kanca-kayıtları) ayarı geçerlidir.
 - **Kural dosyaları.** `agents_block` kapalıyken Beyin `AGENTS.md` ve `CLAUDE.md` dosyalarına
   yazmaz (bugün). Kapalıyken oturum bağlamı da bu bloğa atıf yapmamalıdır (hedef).
 - **Skill'ler.** Kurucunun gömdüğü skill'lerle (`beyin-kontrol`, `veri-cek`) aynı adlı
@@ -310,9 +343,9 @@ durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmez
 Her dilim ayrı ve küçük bir PR'dır; sıra bağımlılığa göredir.
 
 1. Parça kaydı, `beyin.py parts`, sözleşme testleri.
-2. `.beyin-parts.json` ve ilk yeni anahtarlar: `seed/companion`, `jobs/skill-mirror` (bu dilim).
+2. `.beyin-parts.json` ve ilk yeni anahtarlar: `seed/companion`, `jobs/skill-mirror`.
 3. Aynı sürümde uygulama: parça durumu değişince bir sonraki sürümü beklemeden uygulanması.
-4. `hooks/claude` ve `hooks/codex` için kapalı ve devralındı durumları.
+4. `hooks/claude` ve `hooks/codex` için kapalı ve devralındı durumları (bu dilim).
 5. Kasaya yazmayan kanca işlerinin kaydı ve iş başına anahtar.
 6. Doctor'da parça bölümü: kapalı ve devralınmış parçalar bilgi olarak.
 7. Kayıt, görev ve görünüm depoları için parça ve yer ayarı.

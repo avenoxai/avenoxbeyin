@@ -62,9 +62,8 @@ class RegistryTest(unittest.TestCase):
                 self.assertIn(part['switch'], parts.SWITCHES)
                 self.assertTrue(part['paths'])
                 self.assertIn(part['group'], (None, *parts.GROUPS))
-                self.assertEqual(part['switch'] == 'none', part['kind'] == 'core' or part['id'] in (
-                    'hooks/claude', 'hooks/codex', 'legacy/v2-runners'))
-        self.assertEqual(parts.FILE_SWITCHED, ('seed/companion', 'jobs/skill-mirror'))
+                self.assertEqual(part['switch'] == 'none', part['kind'] == 'core' or part['id'] == 'legacy/v2-runners')
+        self.assertEqual(parts.FILE_SWITCHED, ('hooks/claude', 'hooks/codex', 'seed/companion', 'jobs/skill-mirror'))
         entries = [entry for part in parts.PARTS for entry in part['paths']]
         self.assertEqual(len(entries), len(set(entries)), 'two parts declare the same path')
 
