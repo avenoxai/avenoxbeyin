@@ -360,6 +360,18 @@ ikinci bir Stop engeli ve yanlış eksik kayıt uyarıları üretmeyiz. Kendi ka
 kasada bu sürede otomatik kontrol yoktur. Doctor bu nedenle ayar sorununu
 `needs_attention` olarak bildirir. Dosyayı düzeltene kadar gerekirse elle kayıt gönderin.
 
+Normal oturum açılışında okunamayan `.beyin-parts.json` için bekleyen kararların
+adları gösterilir. Yalnız bir değer tanınmıyorsa uyarıda sadece o parça yer alır.
+Örneğin `hooks/codex` beklerken mevcut kanca kaydı korunur. Bilinçli `off` ve
+`replaced` seçimleri uyarı üretmez. Dosyanın JSON sözdizimini ve parça değerlerini
+düzeltip `beyin.py doctor` çalıştırın.
+
+Uyarı açılış bağlamında, Claude ve Codex için ayrıca `systemMessage` alanında yer alır.
+İstem bağlamı süre sınırını aşarsa ayrı bir uyarı gelir. İstemci geçerli bir oturum
+kimliği gönderdiğinde ve durum dizini yazılabildiğinde her uyarı oturum teslim
+kaydında bir kez işaretlenir. Kayıt silinirse veya süresi dolarsa uyarı tekrar gelebilir.
+Kancayı devralan sistemlerde ürünün açılışı çalışmayabilir.
+
 Kanca maliyeti için macOS üzerinde Python 3.15 ile geçici kasada, yedi kez biner çağrının
 ortancası ölçüldü. `receipt_gate_enabled` dosya yokken tek `lstat` ile yaklaşık 7 µs,
 kapalı ayarda 54 µs, bozuk JSON'da 76 µs sürdü. Modül yüklemesiyle ilk kapalı okuma

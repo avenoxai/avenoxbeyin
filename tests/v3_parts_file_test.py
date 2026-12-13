@@ -256,6 +256,30 @@ class InstalledVaultTest(unittest.TestCase):
                 marker.unlink()
         self.assertEqual(*responses)
 
+    def test_opening_reports_only_held_parts_once(self):
+        self.install()
+        self.write(parts.PARTS_FILE, BROKEN_OFF)
+
+        def start(session='gate'):
+            return json.loads(self.gate_hook('SessionStart', session, source='startup'))
+
+        result = start()
+        message = result.get('systemMessage', '')
+        self.assertIn('.beyin-parts.json okunamadı', message)
+        for name in ALL_SWITCHES:
+            self.assertIn(name, message)
+        self.assertIn('doctor', message)
+        self.assertIn(message, result['hookSpecificOutput']['additionalContext'])
+        self.assertNotIn('systemMessage', start())
+        self.assertNotIn(b'.beyin-parts.json', self.gate_hook('UserPromptSubmit', prompt='devam'))
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off","hooks/codex":"PRIVATE"}}')
+        message = start('partial')['systemMessage']
+        self.assertIn('hooks/codex', message)
+        self.assertNotIn('PRIVATE', message)
+        self.assertNotIn('receipt', message)
+        self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
+        self.assertNotIn('systemMessage', start('off'))
+
     def test_receipt_gate_off_and_held(self):
         self.write(parts.PARTS_FILE, '{"parts":{"jobs/receipt-gate":"off"}}')
         self.install()
@@ -661,7 +685,11 @@ class HookPathTest(unittest.TestCase):
         text = (ROOT / 'template/.claude/scripts/beyin_v3_hook.py').read_text(encoding='utf-8')
         start = text.index('\ndef drain_queue(')
         end = text.index('\ndef ', start + 1)
-        self.assertEqual(text.count('read_switches'), text[start:end].count('read_switches'))
+        opening = text.index('\ndef _opening_parts(')
+        opening_end = text.index('\ndef ', opening + 1)
+        self.assertEqual(text[opening:opening_end].count('read_switches(vault)'), 1)
+        self.assertEqual(text.count('read_switches'), text[start:end].count('read_switches')
+                         + text[opening:opening_end].count('read_switches'))
         self.assertEqual(text[start:end].count('read_switches(vault)'), 1)
 
 

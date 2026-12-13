@@ -175,6 +175,52 @@ Both clients call `shared_context(store, harness, query, **kwargs)` or `store.co
 
 `optional_provider()` returns None by default without imports or calls. An enabled provider requires an explicitly supplied factory; integrations must call this intentionally. The local store never depends on the provider's existence or state.
 
+### Pasaj önbelleği ve süre sınırı
+
+İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
+[oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).
+`beyin.py doctor` son `hook-error.json` kaydını gösterir. Başarılı bir işçi
+çalışması bu kaydı kaldırabilir. Bağımsız `hook run prompt-context` durum
+yazmadan `timed_out` döndürür.
+
+**Sentetik ölçüm** (macOS, Python 3.11, `e07e2c13`). Her sorgu ayrı süreçte
+salt okunur `MemoryStore.context_for` ile çalıştı. Soğuk sorguda yalnız pasaj
+önbelleği yoktu. Tam inşa maliyetini görmek için bu sütunda adım süresi
+1.000 saniyeye çıkarıldı ve kanca kesmesi kullanılmadı. RSS tüm sürecin
+tepe belleğidir. Son sütun iki eşzamanlı sıcak sorgunun yavaş olanıdır.
+Tek koşu değerleri makine yüküne bağlıdır.
+
+| Disk (MiB) | Soğuk (sn) | Sıcak (sn) | RSS soğuk / sıcak (MiB) | İki sorgu (sn) |
+| ---: | ---: | ---: | ---: | ---: |
+| 29,50 | 1,89 | 0,30 | 340 / 309 | 1,15 |
+| 63,39 | 4,21 | 0,63 | 700 / 636 | 2,39 |
+| 99,28 | 6,37 | 1,25 | 1072 / 996 | 1,49 |
+| 127,18 | 8,05 | 1,43 | 1367 / 1251 | 1,84 |
+
+Tekrar için `scripts/evaluate_v3_passages.py` içindeki `synthetic_corpus(83)`
+çıktısına sırasıyla 1935, 4190, 6578 ve 8435 adet `notes/{i:05}.md` ekleyin.
+Her dosyada şu metni kullanıp `_ingest_notes` ile yükleyin.
+
+```python
+text = ("## Ölçüm 🌍\n" + " ".join("çığlık%04d" % i for i in range(360)) + "\n\n") * 3
+```
+
+İlk kısa soru, Claude, strict, 5000 karakter ile dört havuzda da önbellek
+tamamlandı. Aynı bütçeyle `run` içinde ilk dört sorunun kısa biçiminde 4/4,
+uzun biçiminde 3/4 kaynak ve cevap bulundu. İlk iki ajan kontrolünde 1/2
+gereksiz eşleşme çıktı. Bu küçük örneklemin sonucu tam değerlendirmeden ayrıdır.
+
+Önceki 64 MiB sınırı ve UTF-8 yazıcısıyla ilk iki dosya 28,94 ve 62,19 MiB,
+sıcak RSS 510 ve 1067 MiB oldu. Büyük iki havuz diske sığmadı. ASCII kaçışları
+bu örnekte dosyayı yaklaşık %2 büyüttü. Bellek kazancı ve büyük havuzların
+tamamlanabilmesi için 128 MiB sınırı ve kodlama korundu.
+
+Kısmi inşada `IndexPending` istisnası işlenirken bütün notlarda aramaya geçmek,
+istisnanın çağrı yığını üzerinden çözülmüş önbelleği bellekte tutuyordu.
+127 MiB örneğinin ilk 6900 kaydından başlayan iki turda, aramayı istisna
+işleyicisinden sonraya almak tepe RSS değerlerini 1834 ve 1862 MiB'tan
+1441 ve 1400 MiB'a indirdi. Bir saniyelik adımda işlenen kayıt sayısı değişebilir.
+
 ## Validation boundary
 
 The frozen semantic contract and an independent test lane own acceptance. The implementation does not read holdout scenarios or hardcode fixture IDs. Small synthetic lexical gates cannot establish broad language understanding. Real lifecycle delivery, user-facing approval, installer migration, compiler execution and multi-machine reconciliation remain outside this foundation. Existing compiler staging, output allowlists, source hashes and restricted model execution must remain intact if a later migration integrates this store.

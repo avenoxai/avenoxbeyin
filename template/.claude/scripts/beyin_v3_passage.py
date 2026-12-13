@@ -1000,6 +1000,9 @@ def context_for(store, harness, query, project=None, audience="internal", status
     except IndexPending:
         if not fallback_pending:
             raise
+        index = None
+    # Leave the handler first: its traceback holds the entire decoded cache during note ranking.
+    if index is None:
         # Reuse this call's verified snapshot only. Note ranking still applies
         # its own strict exclusions and status filters to the full eligible set.
         return store._retrieve(query, project, audience, statuses, limit, budget_chars,
