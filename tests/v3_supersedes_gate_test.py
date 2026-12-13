@@ -107,6 +107,55 @@ class SupersedesReportTest(Vault):
         self.assertEqual(runtime.resolve_supersedes(self.store._records())[0], {'old'})
 
 
+class ResolutionOrderTest(unittest.TestCase):
+    """The order MARKDOWN.md documents, checked on the resolver itself."""
+
+    @staticmethod
+    def resolve(value, source, *targets):
+        records = [{'id': ident, 'source': path, 'text': 'x'} for ident, path in targets]
+        records.append({'id': 'new', 'source': source, 'text': 'x', 'supersedes': [value]})
+        retired, dead = runtime.resolve_supersedes(records)
+        return retired, [issue['reason'] for issue in dead]
+
+    def test_relative_references_resolve_from_the_citing_note_by_exact_path(self):
+        plan, twin = ('t', 'a/Plan.md'), ('c', 'c/Plan.md')
+        for value, source in (('./Plan', 'a/new.md'), ('[[./Plan#Kapsam]]', 'a/new.md'),
+                              ('../a/Plan.md', 'a/new.md'), ('../a/Plan.md', 'b/new.md'),
+                              (r'.\Plan.md', 'a/new.md'), ('./a/Plan', 'new.md')):
+            with self.subTest(value=value, source=source):
+                # Exact from the note's folder: another Plan.md elsewhere is not ambiguity.
+                self.assertEqual(self.resolve(value, source, plan, twin), ({'t'}, []))
+        for value, source in (('./Plan', 'b/new.md'), ('../../Plan', 'a/new.md'), ('../Plan', 'new.md'),
+                              ('./', 'a/new.md'), ('..', 'a/new.md')):
+            with self.subTest(value=value, source=source):
+                # No name fallback and nothing above the vault: reported, nothing retired.
+                self.assertEqual(self.resolve(value, source, plan), (set(), ['unresolved supersedes reference']))
+
+    def test_turkish_dotted_and_dotless_i_in_a_folder_are_reported_not_folded(self):
+        for value, stored in (('iş/Plan', 'a/İş/Plan.md'), ('ısı/Plan', 'a/ISI/Plan.md'),
+                              ('İş/Plan', 'a/iş/Plan.md')):
+            with self.subTest(value=value):
+                self.assertEqual(self.resolve(value, 'b/new.md', ('t', stored)),
+                                 (set(), ['unresolved supersedes reference']))
+        # Typed as stored, the same folder resolves.
+        self.assertEqual(self.resolve('İş/Plan', 'b/new.md', ('t', 'a/İş/Plan.md')), ({'t'}, []))
+
+    def test_mixed_case_trailing_folders_match_only_notes_ending_that_way(self):
+        kept, other = ('t', 'knowledge/kavramlar/Plan.md'), ('o', 'south/Plan.md')
+        for value in ('/KAVRAMLAR/plan.MD', 'KAVRAMLAR/plan.MD', '[[Kavramlar/PLAN]]'):
+            with self.subTest(value=value):
+                self.assertEqual(self.resolve(value, 'b/new.md', kept, other), ({'t'}, []))
+                # Two notes ending in kavramlar/plan: retire nothing rather than lint's shortest path.
+                self.assertEqual(self.resolve(value, 'b/new.md', kept, other, ('k2', 'arsiv/Kavramlar/plan.md')),
+                                 (set(), ['ambiguous supersedes reference']))
+
+    def test_bare_name_prefers_the_canonically_equal_root_path(self):
+        root, other = ('root', 'Ö.md'), ('o', 'other/Ö.md')
+        self.assertEqual(self.resolve('Ö', 'b/new.md', root, other), ({'root'}, []))
+        self.assertEqual(self.resolve('Ö', 'b/new.md', other, ('o2', 'more/Ö.md')),
+                         (set(), ['ambiguous supersedes reference']))
+
+
 class InstalledVaultTest(unittest.TestCase):
     """The per-turn hook, sync and doctor of a real install, with real Markdown sources."""
 

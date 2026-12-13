@@ -690,16 +690,26 @@ def _cyclic_supersedes(edges):
             if components[source] == components[target]}
 
 
-def _supersedes_matches(value, by_id, by_path, by_name):
+def _supersedes_matches(value, by_id, by_path, by_name, origin=""):
     """A moved or mistyped path must not silently select a namesake in another folder.
 
-    A value with a folder matches the whole vault path, else (like the lint resolver and
-    Obsidian) notes whose path ends with it: "kavramlar/plan" finds "knowledge/kavramlar/plan.md"
-    but never "south/plan.md". Only a bare file name falls back to the name alone.
+    Order: explicit id; a ./ or ../ value from the citing note's folder (origin), by exact
+    path only, as the lint resolver does; the whole vault path; for a value with a folder,
+    notes whose path ends with it ("kavramlar/plan" finds "knowledge/kavramlar/plan.md" but
+    never "south/plan.md"); only a bare file name falls back to the name alone. Several
+    matches are ambiguous: unlike lint, which shows the shortest path, a retirement is never
+    guessed. Names fold by NFC and casefold only, so Turkish dotted/dotless I in a folder
+    name must be typed as stored; such a value is reported unresolved.
     """
     key = _supersedes_key(value)
     if key in by_id:
         return [by_id[key]]
+    if key in (".", "..") or key.startswith(("./", "../")):
+        folder = posixpath.dirname(str(origin).replace("\\", "/").strip("/"))
+        path = posixpath.normpath(posixpath.join(folder, key))
+        if path in (".", "..") or path.startswith("../"):
+            return []  # outside the vault
+        return by_path.get(_link_fold(path), [])
     folded = _link_fold(key)
     if not folded:
         return []
@@ -708,8 +718,6 @@ def _supersedes_matches(value, by_id, by_path, by_name):
     name = folded.rsplit("/", 1)[-1]
     if "/" not in folded:
         return by_name.get(name, [])
-    if folded.startswith(("./", "../")):
-        return []
     suffix = "/" + folded
     return [record for record in by_name.get(name, [])
             if ("/" + _link_fold(str(record.get("source", "")).replace("\\", "/").strip("/"))).endswith(suffix)]
@@ -719,8 +727,9 @@ def resolve_supersedes(records):
     """Resolve trusted supersedes references to record ids and report links that do nothing.
 
     A value is an explicit id, else a vault path (with or without .md) or [[link]] by its whole
-    value, else a path's trailing folders when exactly one note ends that way. Only a bare file
-    name can fall back to a unique name in another folder.
+    value (./ and ../ from the citing note's folder), else a path's trailing folders when exactly
+    one note ends that way. Only a bare file name can fall back to a unique name in another
+    folder. See _supersedes_matches for the full order.
     A reference that resolves to the note itself retires nothing and is reported (#206).
     Untrusted notes neither retire nor are counted as targets. An edge on a supersedes cycle
     (A->B->...->A) retires nothing either: applying it would silently retire every member, so
@@ -746,7 +755,7 @@ def resolve_supersedes(records):
         if not isinstance(values, list):
             continue
         for raw in values:
-            matches = _supersedes_matches(raw, by_id, by_path, by_name)
+            matches = _supersedes_matches(raw, by_id, by_path, by_name, record.get("source", ""))
             target = matches[0] if len(matches) == 1 else None
             if target is None:
                 reason = "ambiguous supersedes reference" if matches else "unresolved supersedes reference"
@@ -848,7 +857,7 @@ def rejected_dependents(records):
         replaces = [replaces] if isinstance(replaces, str) else replaces if isinstance(replaces, list) else []
         replaced = set()
         for value in replaces:
-            found = _supersedes_matches(value, by_id, by_path, by_name)
+            found = _supersedes_matches(value, by_id, by_path, by_name, record.get("source", ""))
             if len(found) == 1:
                 replaced.add(id(found[0]))
         for raw, key in _link_keys(record):
