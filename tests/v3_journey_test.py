@@ -151,8 +151,8 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         payload = json.loads(res.stdout.decode('utf-8'))
         self.assertEqual([(row['month'], row['notes']) for row in payload['months']], [('2026-08', 1)])
 
-    def test_excludes_rules_history_mtime_fallback_undated_and_disallows_write(self):
-        """Rule history, filesystem mtime, invalid/template dates, and --write are excluded/rejected."""
+    def test_excludes_rules_history_mtime_fallback_undated(self):
+        """Rule history, filesystem mtime and invalid/template dates are excluded."""
         _, vault, state, env = self._make_vault()
         (vault / 'notes').mkdir(parents=True, exist_ok=True)
         (vault / 'notes/undated.md').write_text('# Tarihsiz Not\n\nTarih yok.\n', encoding='utf-8')
@@ -191,11 +191,85 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
         self.assertEqual(payload['omitted']['undated']['receipts'], 1)
         self.assertEqual(payload['omitted']['undated']['total'], 6)
 
-        # --write must not exist
-        cli = ROOT / 'scripts/beyin_v3.py'
-        write_attempt = run_python(cli, ['--vault', vault, '--state', state, 'journey', '--write'], vault, env)
-        self.assertNotEqual(write_attempt.returncode, 0)
         self.assertFalse((vault / 'knowledge/v3/journey.md').exists())
+
+    def test_optional_publication_and_live_details(self):
+        _, vault, state, env = self._make_vault()
+        folder = vault / 'knowledge/concepts'
+        folder.mkdir(parents=True, exist_ok=True)
+        concept = folder / 'learning.md'
+        concept.write_text('---\ncreated: 2026-04-01\nproject: workshop\ntags: [hydraulics]\n---\n# PumpTitleCanary\n')
+        (folder / 'secret.md').write_text('---\ncreated: 2020-01-01\nvisibility: private\nproject: workshop\n'
+                                          'tags: [secret-tag]\n---\n# SecretTitleCanary\n')
+
+        def run(*args):
+            result = self._run_entry(vault, args, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        comp = vault / '🔮 850-Companion'
+        (comp / 'Threads.md').write_text('# Threads\n## Active Threads\n### Verified\nOpened: 2026-03-03\n'
+                                          '### Planned\nFollow-up: 2026-03-22\n', encoding='utf-8')
+        _write_receipt(vault, 'first-client', 'Checked the pump.', ['knowledge/concepts/learning.md'],
+                       '2026-04-03T12:00:00Z')
+        shared_moc = vault / 'knowledge/MOC.md'
+        shared_moc.write_bytes(b'# Shared map\n')
+        before = snapshot(vault)
+        result = run('journey', '--details')
+        self.assertEqual(result['opened_threads'], {'2026-03': 1})
+        self.assertEqual(snapshot(vault), before)
+        details = result['details']
+        self.assertEqual([row['title'] for row in details['concepts']], ['PumpTitleCanary'])
+        self.assertEqual(sorted((row['name'], row['date']) for row in details['first_observed']),
+                         [('codex', '2026-04-03'), ('hydraulics', '2026-04-01'), ('workshop', '2026-04-01')])
+        self.assertNotIn('SecretTitleCanary', str(details))
+        self.assertNotIn('secret-tag', str(details))
+
+        page, moc = vault / 'knowledge/v3/journey.md', vault / 'knowledge/v3/MOC.md'
+        written = run('journey', '--details', '--write')
+        self.assertEqual(written['publication']['files'],
+                         {'knowledge/v3/journey.md': 'created', 'knowledge/v3/MOC.md': 'created'})
+        for path in (page, moc):
+            data = path.read_text(encoding='utf-8')
+            self.assertIn('visibility: private', data)
+            self.assertNotIn('Canary', data)
+            self.assertNotIn('workshop', data)
+        self.assertEqual(shared_moc.read_bytes(), b'# Shared map\n')
+        self.assertIn('[[knowledge/v3/journey|', moc.read_text(encoding='utf-8'))
+        self.assertIn('2026-04', page.read_text(encoding='utf-8'))
+        self.assertEqual(set(run('journey', '--write')['publication']['files'].values()), {'unchanged'})
+        for query in ('Aylık kayıt sayıları', 'Yolculuk'):
+            self.assertTrue(all(r['source'] not in ('knowledge/v3/journey.md', 'knowledge/v3/MOC.md')
+                                for r in run('context', query)['records']))
+        concept.write_text(concept.read_text().replace('created:', 'visibility: private\ncreated:'))
+        refreshed = run('journey', '--details', '--write')
+        self.assertEqual(refreshed['details']['concepts'], [])
+        self.assertEqual(refreshed['details']['first_observed'], [])
+        self.assertNotIn('2026-04', page.read_text(encoding='utf-8'))
+        for path in (page, moc):
+            original = path.read_bytes()
+            path.write_bytes(original + b'User annotations\n')
+            checkpoint = snapshot(vault)
+            self.assertEqual(run('journey', '--write')['publication']['status'], 'skipped_user_edit')
+            self.assertEqual(snapshot(vault), checkpoint)
+            path.write_bytes(original)
+
+    def test_write_refuses_redirected_page(self):
+        root, vault, _, env = self._make_vault()
+        folder = vault / 'knowledge/v3'
+        folder.mkdir(parents=True, exist_ok=True)
+        outside = root / 'outside.md'
+        outside.write_bytes(b'untouched')
+        try:
+            (folder / 'journey.md').symlink_to(outside)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        result = self._run_entry(vault, ['journey', '--write'], env)
+        self.assertNotEqual(result.returncode, 0)
+        # The refusal must come from the publication guard, not from an unknown --write option.
+        self.assertIn('symlink or junction path rejected', result.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(outside.read_bytes(), b'untouched')
+        self.assertFalse((folder / 'MOC.md').exists())
 
     def test_completed_tasks_journal_and_thread_variants(self):
         """Completed tasks, dated Journal.md headings, bullet/active-status closed threads are counted accurately."""

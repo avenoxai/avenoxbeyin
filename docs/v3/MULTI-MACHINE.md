@@ -94,7 +94,11 @@ Beyni Guncelle.cmd
 !/Beyni Güncelle.sh/
 /Beyni Güncelle.desktop
 !/Beyni Güncelle.desktop/
-.claude/settings.local.json
+# Yerel ayarlar ve yedekleri anahtar taşıyabilir: hook-reconcile ile köprü yedekleri,
+# eski sürümlerin numaralı kopyaları (.bak.1) dahil
+.claude/settings.local.json*
+*.bak
+*.bak.[0-9]*
 .claude/scripts/
 .claude/hermes-plugin/
 .claude/hermes-compat/
@@ -127,6 +131,10 @@ Beyni Guncelle.cmd
 **/.beyin-compact.lock
 # Aynı makinedeki not yazarlarının yerel kilidi, istekleri ve tam bayt yedekleri
 .beyin-note-write/
+# Python önbelleği: her makine kendisininkini üretir; başka cihazdan gelirse devices --sync-once durur
+__pycache__/
+*.pyc
+*.pyo
 # Yerel veritabanından üretilen görünümler: her makine kendisininkini üretir
 daily/v3/
 knowledge/v3/
@@ -197,7 +205,7 @@ state kullandıysan `--state` ile onu ver), sonra dosyayı `.gitignore`'a ekle.
 
 Aynı veya farklı işletim sisteminden (Windows, Linux, macOS) ya da başka bir kullanıcı hesabından
 gelen varsayılan state yolları (`AppData/Local/beyin-v3/<vault-hash>`, `.local/state/beyin-v3/<vault-hash>`
-veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI ve lifecycle hook bu
+veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI, lifecycle hook ve Yakala'nın kısayol penceresi ile dinleyicisi bu
 makinenin ve kullanıcının yerel varsayılan state dizinine geri döner. Özel `--state` dizinleri bu
 sezgisel eşlemeden etkilenmez; taşınan vault'ta `doctor` ile pin ve etkin state'i ayrıca doğrula.
 
@@ -588,6 +596,10 @@ Replay kuralları:
   değişmez ve özel olarak oluşturulan benzersiz bir `.sync-conflict-*.md` kopyası açılır
   (`sync` bunu uyarı olarak gösterir, indekslemez). Verilmeyen metadata korunur
   (`visibility`, `project` dahil). Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
+  Kopya, notun gizlilik alanlarını (`visibility: private`, `trust: untrusted`,
+  `remote_allowed: false`, kısıtlayıcı `sensitivity`) taşır: kuyruk kaydı bunları kuyruğa
+  alındığı anda saklar, not sonradan taşınsa ya da silinse de en kısıtlayıcı değer geçerlidir.
+  Notun gizliliği hiç bilinmiyorsa kopya `visibility: private` ve `remote_allowed: false` açılır.
 - `note_create` ve `task_create` aynı içerik zaten diskteyse yeniden yazmaz, uygulanmış sayar.
   Karşılaştırmada CRLF ve LF satır sonları eşdeğerdir. Diskteki satır sonları korunur.
   `receipt` aynı `event_id` için motorun kendi idempotens kuralına uyar.

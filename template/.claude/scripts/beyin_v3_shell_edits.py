@@ -12,14 +12,16 @@ that window. A variable path, a script that computes its paths, a background wri
 or a deletion stays unseen, as before.
 
 Bounded: at most TAIL_BYTES of the transcript, MAX_COMMANDS commands, MAX_STATS file stats,
-MAX_LISTED directory entries per glob; no vault walk. Nothing from the transcript is kept or
-logged; the caller stores only a timestamp. Any unexpected input answers None (fail open).
+MAX_LISTED directory entries per glob, PROBE_SECONDS of scanning; no vault walk, and each command
+is read in time linear in its length. Nothing from the transcript is kept or logged; the caller
+stores only a timestamp. Any unexpected input answers None (fail open).
 """
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import time
 import unicodedata
 from datetime import datetime
 
@@ -29,6 +31,8 @@ MAX_COMMAND_CHARS = 64 * 1024
 MAX_TOKENS = 64
 MAX_STATS = 256
 MAX_LISTED = 512
+# Wall time for the per-command scan of one Stop; past it the probe answers with what it has.
+PROBE_SECONDS = 2.0
 # A command's writes fall between its call record and its result record; file systems with
 # whole or two-second timestamps (HFS+, FAT) and coarse kernel clocks can date them slightly off.
 SLACK = 2.0
@@ -36,14 +40,19 @@ SHELL_TOOLS = ('Bash', 'PowerShell')
 _USER = re.compile(rb'"type"\s*:\s*"user"')
 _SHELL = re.compile(rb'"name"\s*:\s*"(?:Bash|PowerShell)"')
 _RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"\\]{1,200})"')
-_QUOTED = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'([^\'\n]*)\'')
+# A quoted word. Only the scan in _quoted() runs these, so a long unclosed run is read once.
+_QUOTE = re.compile(r'["\']')
+_DOUBLE_BODY = re.compile(r'(?:[^"\\\n]|\\.)*+')
+_SINGLE = re.compile(r"'([^'\n]*)'")
 _POSIX_TOKEN = re.compile(r'(?:\\.|[^\s\'"`;|&<>(),=\\])+')
 _POWERSHELL_TOKEN = re.compile(r'[^\s\'"`;|&<>(),=]+')
 _ESCAPE = re.compile(r'\\(.)')
 _GLOB = re.compile(r'[*?\[]')
 _FLAT_DAILY = re.compile(r'daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md')
 # A directory change inside the same command: its relative names are tried from there as well.
-_CHANGE_DIR = re.compile(r'(?:^|[;&|(\n])\s*(?:cd|pushd|Set-Location|sl)\s+("[^"\n]+"|\'[^\'\n]+\'|[^\s;&|()<>]+)', re.I)
+# Blanks after the separator stop at a newline, which starts its own candidate: a run of blank
+# lines is read once rather than once per line.
+_CHANGE_DIR = re.compile(r'(?:^|[;&|(\n])[^\S\n]*(?:cd|pushd|Set-Location|sl)\s+("[^"\n]+"|\'[^\'\n]+\'|[^\s;&|()<>]+)', re.I)
 MAX_DIRS = 4
 # Git Bash and Cygwin name C:\x as /c/x or /cygdrive/c/x; Python's Windows paths do not.
 _MSYS_DRIVE = re.compile(r'^/(?:cygdrive/)?([A-Za-z])(?:/|$)')
@@ -293,6 +302,39 @@ def antigravity_turn_commands(lines, *, powershell=None):
     return calls
 
 
+def _quoted(command):
+    """(start, end, inner text, double) of each quoted word, left to right, in linear time.
+
+    A double-quoted word runs to the next unescaped double quote on its line; a single-quoted
+    word to the next single quote on its line. An unclosed double quote is read once: every
+    double quote inside the stretch it covered was escaped there, so it cannot close a word
+    either, and the scan goes on after that stretch.
+    """
+    position, dead = 0, 0
+    while True:
+        found = _QUOTE.search(command, position)
+        if found is None:
+            return
+        start = found.start()
+        if command[start] == "'":
+            single = _SINGLE.match(command, start)
+            if single is None:
+                position = start + 1
+                continue
+            yield start, single.end(), single.group(1), False
+            position = single.end()
+            continue
+        if start < dead:
+            position = start + 1
+            continue
+        stop = _DOUBLE_BODY.match(command, start + 1).end()
+        if command.startswith('"', stop):
+            yield start, stop + 1, command[start + 1:stop], True
+            position = stop + 1
+        else:
+            dead, position = stop, start + 1
+
+
 def markdown_tokens(command, powershell=False):
     """Path-like `.md` words of a command: quoted strings first, then the unquoted words.
 
@@ -307,12 +349,12 @@ def markdown_tokens(command, powershell=False):
             if text not in found and len(found) < MAX_TOKENS:
                 found.append(text)
 
-    for match in _QUOTED.finditer(command):
-        if match.group(1) is not None:
-            add(match.group(1) if powershell else _ESCAPE.sub(r'\1', match.group(1)))
-        else:
-            add(match.group(2))
-    rest = _QUOTED.sub(' ', command)
+    pieces, last = [], 0
+    for start, end, text, double in _quoted(command):
+        add(text if powershell or not double else _ESCAPE.sub(r'\1', text))
+        pieces.append(command[last:start])
+        last = end
+    rest = ' '.join(pieces + [command[last:]])
     for match in (_POWERSHELL_TOKEN if powershell else _POSIX_TOKEN).finditer(rest):
         add(match.group(0) if powershell else _ESCAPE.sub(r'\1', match.group(0)))
     return found
@@ -506,7 +548,10 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
         workspaces = payload.get('workspacePaths') if harness == 'antigravity' else None
         workspace_bases = list(workspaces[:16]) if isinstance(workspaces, (list, tuple)) else []
         first, knowledge = None, False
+        deadline = time.monotonic() + PROBE_SECONDS
         for moment, done, command, record_cwd, powershell in commands:
+            if time.monotonic() > deadline:
+                break
             bases = []
             for base in (record_cwd, cwd, *workspace_bases, str(probe.root)):
                 if not isinstance(base, str) or not base.strip() or '\0' in base:

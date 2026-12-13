@@ -1,0 +1,183 @@
+"""One vault under two spellings of its path.
+
+On a case-insensitive or normalization-insensitive volume (APFS, NTFS) one folder answers to
+`Kasa` and `kasa`, or to the NFC and NFD forms of a Turkish name. Path.resolve() keeps the
+spelling it was given, so the installer pinned the typed spelling into the hook commands while
+`beyin.py` run inside the vault used the stored one. memory.sqlite3 and the bound logs compared
+the vault as text: whichever side opened the index first won, and the other one failed every
+time ("runtime belongs to another vault"), and the update refused to run without --rebind-state.
+
+The index now follows the folder: a binding that differs only in letter case or Unicode form
+and names this same directory is this vault. A different folder, or the same folder reached
+through a link under another name, is still refused.
+"""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unicodedata
+import unittest
+
+from v3_package_helpers import ROOT, inherited_env, isolated_env
+
+INSTALLER = ROOT / 'scripts/install_v3.py'
+CLI = ROOT / 'scripts/beyin_v3.py'
+NOTE = '---\nid: zebra-note\nkind: fact\nstatus: active\n---\nZebra protokolu toplantisi persembe.\n'
+
+
+def binding(state):
+    with closing(sqlite3.connect(Path(state) / 'memory.sqlite3')) as db:
+        return db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()[0]
+
+
+def aliases(path, other):
+    try:
+        return other != path and os.path.samefile(path, other)
+    except OSError:
+        return False
+
+
+class VaultSpellingTest(unittest.TestCase):
+    real_name = 'Kasa'
+    typed_name = 'kasa'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-vault-spelling-')
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.real = self.base / self.real_name
+        self.typed = self.base / self.typed_name
+        (self.real / 'notes').mkdir(parents=True)
+        (self.real / 'notes/zebra.md').write_text(NOTE, encoding='utf-8')
+        if not aliases(self.real, self.typed):
+            self.skipTest('this file system keeps the two spellings apart')
+        self.state = self.base / 'state'
+        env = inherited_env(**isolated_env(self.base / 'home'), BEYIN_UPDATES_OFF='1')
+        for name in ('BEYIN_V3_SKIP', 'BEYIN_V3_INTERNAL'):
+            env.pop(name, None)
+        self.env = env
+        self.ok(INSTALLER, '--vault', self.typed, '--state', self.state)
+
+    def run_python(self, script, *args, stdin=''):
+        return subprocess.run([sys.executable, str(script), *map(str, args)], capture_output=True, text=True,
+                              encoding='utf-8', env=self.env, cwd=self.base, input=stdin, timeout=300)
+
+    def ok(self, script, *args, stdin=''):
+        result = self.run_python(script, *args, stdin=stdin)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout) if result.stdout.strip() else {}
+
+    def hook(self, event, *extra):
+        # The installed hook command, as the harness runs it: pinned to the typed spelling.
+        payload = json.dumps({'hook_event_name': event, 'session_id': 's1', 'cwd': str(self.typed),
+                              'prompt': 'Zebra protokolu ne durumda?'}) if event else ''
+        return self.run_python(self.real / '.claude/scripts/beyin_v3_hook.py', '--vault', self.typed,
+                               '--state', self.state, '--harness', 'claude', *extra, stdin=payload)
+
+    def drain(self):
+        result = self.hook(None, '--drain-queue')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual((report['failed'], report['pending']), (0, 0), report)
+        return report
+
+    def cli(self, vault, *args):
+        return self.ok(CLI, '--vault', vault, '--state', self.state, *args)
+
+    def test_hook_first_then_cli_and_update(self):
+        self.assertIn(str(self.typed), (self.real / '.claude/settings.local.json').read_text(encoding='utf-8'))
+        started = self.hook('SessionStart')
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.drain()
+        bound = binding(self.state)
+        self.assertEqual(bound, str(self.typed))
+        self.assertEqual(self.cli(self.real, 'sync')['status'], 'succeeded')
+        self.assertIn('zebra', json.dumps(self.cli(self.real, 'context', 'Zebra protokolu'), ensure_ascii=False))
+        self.cli(self.real, 'doctor')
+        # The bound session goals log opens under either spelling (write log binding).
+        self.cli(self.typed, 'preferences', '--session-goal', 'on')
+        goal = ('goal', '--session', 's1', '--harness', 'claude')
+        self.assertEqual(self.cli(self.typed, *goal, '--set', 'ilk hedef')['goals'], ['ilk hedef'])
+        self.assertEqual(self.cli(self.real, *goal)['goals'], ['ilk hedef'])
+        # The plan `beyin.py update` asks for, and the install itself, need no --rebind-state.
+        plan = self.ok(INSTALLER, '--vault', self.real, '--state', self.state, '--plan')
+        self.assertNotIn('rebind', plan)
+        installed = self.ok(INSTALLER, '--vault', self.real, '--state', self.state)
+        self.assertNotIn('rebound', installed)
+        self.assertEqual(binding(self.state), bound)
+        self.assertEqual(self.cli(self.real, *goal)['goals'], ['ilk hedef'])
+
+    def test_receipt_preview_reads_an_index_bound_under_the_other_spelling(self):
+        started = self.hook('SessionStart')
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.drain()
+        self.assertEqual(binding(self.state), str(self.typed))
+        preview = self.cli(self.real, 'receipt-forget-preview', '--hash', '0' * 64)
+        self.assertEqual(preview['indexed_rows'], 0)
+
+    def test_cli_first_then_hooks_keep_syncing(self):
+        self.assertEqual(self.cli(self.real, 'sync')['status'], 'succeeded')
+        self.assertEqual(binding(self.state), str(self.real))
+        prompt = self.hook('UserPromptSubmit')
+        self.assertEqual(prompt.returncode, 0, prompt.stderr)
+        self.assertNotIn('sync failed', prompt.stdout)
+        self.assertGreaterEqual(self.drain()['processed'], 1)
+        self.assertEqual(list((self.state / 'hook-queue').glob('*.json')), [])
+        self.assertEqual(binding(self.state), str(self.real))
+        self.assertEqual(self.cli(self.typed, 'sync')['status'], 'succeeded')
+
+    def test_an_interrupted_restore_saved_under_the_other_spelling_still_blocks_here(self):
+        # session-undo journals record the vault as the plan saw it (str(store.vault_root)). One saved
+        # under the other spelling is this index's own plan: it blocks a newer plan over the same note
+        # and can be rerun here. The same index reached through a link under another name is foreign.
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3
+        import beyin_v3_writelog as writelog
+        self.cli(self.real, 'sync')
+        store = beyin_v3.MemoryStore(self.state, self.typed)
+        link = self.base / 'Baglanti'
+        try:
+            os.symlink(self.real, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            link = None
+        undo = self.real / '.beyin-note-write/session-undo'
+        for name, vault in (('a' * 24, self.real), ('b' * 24, link)):
+            if vault is None:
+                continue
+            (undo / name).mkdir(parents=True)
+            selection = {'entries': [{'source': 'notes/zebra.md'}], 'vault': str(vault), 'index': store.index_id}
+            (undo / name / 'transaction.json').write_text(json.dumps({'status': 'pending', 'selection': selection}),
+                                                          encoding='utf-8')
+        blocking, foreign = writelog.restore_journals(self.typed, {'notes/zebra.md'}, store=store)
+        self.assertEqual([name for name, _ in blocking], ['a' * 24])
+        self.assertEqual([name for name, _ in foreign], [] if link is None else ['b' * 24])
+
+    def test_a_link_under_another_name_is_still_another_vault(self):
+        self.cli(self.real, 'sync')
+        moved = self.base / 'Tasinan'
+        os.rename(self.real, moved)
+        try:
+            os.symlink(moved, self.real, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks are not available here')
+        result = self.run_python(CLI, '--vault', moved, '--state', self.state, 'doctor')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(json.loads(result.stderr)['message'], 'runtime belongs to another vault')
+        refused = self.run_python(INSTALLER, '--vault', moved, '--state', self.state)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('--rebind-state', json.loads(refused.stderr)['message'])
+
+
+class VaultUnicodeFormTest(VaultSpellingTest):
+    # Stored decomposed (as some apps create it), typed composed.
+    real_name = unicodedata.normalize('NFD', 'Kişisel Kasa')
+    typed_name = unicodedata.normalize('NFC', 'Kişisel Kasa')
+
+
+if __name__ == '__main__':
+    unittest.main()

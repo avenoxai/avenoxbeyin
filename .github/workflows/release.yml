@@ -81,7 +81,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Allow the complete test suite and downstream checks on slower native runners.
     # The 15-minute Linux budget timed out during the suite in run 43239032499.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 30 }}
+    # The 60-minute Windows budget timed out in run 48634911852 (3.25.0): the suite alone took 59 minutes.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:

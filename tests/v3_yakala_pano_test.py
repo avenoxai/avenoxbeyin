@@ -380,7 +380,9 @@ class FakeWin32:
         return 1
 
     def _RegisterClipboardFormatW(self, name):
-        return {'PNG': 0xC001, 'image/png': 0xC002}[name]
+        # The monitor opt-out markers are registered too; none of them is on these clipboards.
+        return {'PNG': 0xC001, 'image/png': 0xC002, 'ExcludeClipboardContentFromMonitorProcessing': 0xC010,
+                'Clipboard Viewer Ignore': 0xC011, 'CanIncludeInClipboardHistory': 0xC012}[name]
 
     def _IsClipboardFormatAvailable(self, code):
         assert self.is_open

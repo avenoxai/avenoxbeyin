@@ -8,6 +8,7 @@ metnini saklamaz. Saf Python standart kütüphanesi kullanır.
 """
 import argparse
 from contextlib import contextmanager
+import hashlib
 import hmac
 import html
 import http.client
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import socketserver
 import sys
 import tempfile
@@ -42,8 +44,16 @@ PORTS = tuple(range(7474, 7495))
 IDLE_SECONDS = 30 * 60
 MAX_BODY = 64 * 1024
 MAX_SESSIONS = 16
+MAX_CONNECTIONS = 32
+SOCKET_TIMEOUT = 10
 INGEST_EVERY = 60
 RUNNING = 'running.json'
+LAUNCH_FILES = 'ac-*.html'
+LINUX = sys.platform.startswith('linux')
+PROOF_LABEL = b'kullanim-paneli-kimlik\0'
+LAUNCH_HOP = ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+              '<meta http-equiv="refresh" content="0;url={app}"><title>Kullanım Paneli</title></head>'
+              '<body><p><a href="{app}">Kullanım paneline geç</a></p></body></html>\n')
 STATIC_DIR = HERE / 'static'
 
 SECURITY_HEADERS = (
@@ -160,11 +170,8 @@ def load_cli(vault=None):
     candidates = []
     if vault is not None:
         candidates.append(Path(vault) / '.claude' / 'scripts' / 'beyin_v3_cli.py')
-    for parent in HERE.parents:
-        candidate = parent / 'scripts' / 'beyin_v3.py'
-        if candidate.is_file():
-            candidates.append(candidate)
-            break
+    # Yalnız panelin kendi deposu (extras/kullanim-paneli -> depo kökü); üst klasörler taranmaz.
+    candidates.append(HERE.parent.parent / 'scripts' / 'beyin_v3.py')
     for path in candidates:
         if path.is_file():
             with _without_bytecode():
@@ -175,6 +182,33 @@ def load_cli(vault=None):
                 spec.loader.exec_module(module)
                 return module
     return None
+
+
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py in the repo).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
+    """
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
+    try:
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
 
 
 def _default_state_root():
@@ -189,7 +223,7 @@ def resolve_state(vault=None, state=None, cli=None):
     elif resolved_vault is not None:
         raw = None
         try:
-            raw = json.loads((resolved_vault / '.beyin-runtime.json').read_text(encoding='utf-8')).get('state')
+            raw = _runtime_pin(resolved_vault).get('state')
         except (OSError, ValueError, AttributeError):
             raw = None
         if isinstance(raw, str) and raw and Path(raw).expanduser().is_absolute():
@@ -251,16 +285,39 @@ class PanelCore:
 class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 64
 
     def __init__(self, port, core):
         self.core = core
         self.token = secrets.token_urlsafe(32)
         self.launch_token = secrets.token_urlsafe(24)
         self.sessions = {}
+        # Çerezler porta göre ayrılmaz: tarayıcı Path=/ bir çerezi 127.0.0.1 üzerindeki her porta
+        # gönderir. Oturum çerezi yalnız bu tahmin edilemez uygulama yolunda geçerlidir, böylece
+        # başka bir yerel porttaki sayfa onu hiçbir istekte almaz.
+        self.app_path = '/s/' + secrets.token_urlsafe(18) + '/'
         self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.last_activity = time.monotonic()
         super().__init__((HOST, port), PanelHandler)
         self.port = self.server_address[1]
+
+    def process_request(self, request, client_address):
+        # Bağlantı başına bir iş parçacığı açılır; sınır dolunca fazlası beklemeden kapatılır.
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def server_bind(self):
         # Match core web: a numeric loopback listener needs no reverse DNS to start.
@@ -295,6 +352,13 @@ class PanelServer(socketserver.ThreadingMixIn, HTTPServer):
 
 class PanelHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    timeout = SOCKET_TIMEOUT  # boşta ya da yarım gönderilmiş bağlantı bir iş parçacığını sonsuza dek tutmaz
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionError, TimeoutError, socket.timeout):
+            pass
 
     def log_message(self, format, *args):  # noqa: A002
         return
@@ -318,7 +382,19 @@ class PanelHandler(BaseHTTPRequestHandler):
     def _fail(self, status, message):
         self._json(status, {'durum': 'hata', 'mesaj': message})
 
-    def _guard(self):
+    def _launch_navigation(self, url):
+        """Tek kullanımlık giriş bağlantısının üst düzey sayfa yüklemesi. CLI tarayıcıya bu
+        bağlantıya yönlendiren özel bir dosya verir; file:// sayfası site dışı gezinir. Oturumu
+        yalnız belirteç açtığı için bu tek gezinme her siteden gelebilir."""
+        return (url.path == '/' and 'token' in urllib.parse.parse_qs(url.query)
+                and (self.headers.get('Sec-Fetch-Mode') or '').strip().lower() == 'navigate'
+                and (self.headers.get('Sec-Fetch-Dest') or '').strip().lower() == 'document')
+
+    def _cross_site(self):
+        site = self.headers.get('Sec-Fetch-Site')
+        return site is not None and site.strip().lower() not in ('same-origin', 'none')
+
+    def _guard(self, launch=False):
         hosts = self.headers.get_all('Host') or []
         if len(hosts) != 1 or hosts[0].strip().lower() not in self._authorities():
             self._fail(403, 'Bu sunucu yalnız kendi yerel adresinden kullanılabilir')
@@ -327,13 +403,15 @@ class PanelHandler(BaseHTTPRequestHandler):
         if origin is not None and origin.strip().lower() not in {'http://' + a for a in self._authorities()}:
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
-        site = self.headers.get('Sec-Fetch-Site')
-        if site is not None and site.strip().lower() not in ('same-origin', 'none'):
+        if self._cross_site() and not launch:
             self._fail(403, 'Başka bir siteden gelen istek reddedildi')
             return False
         return True
 
     def _session(self):
+        # Tarayıcı çerezi yalnız uygulama yolunda gönderir; başka bir yolda gelen çerez kopyalanmıştır.
+        if not urllib.parse.urlsplit(self.path).path.startswith(self.server.app_path):
+            return None
         name = f'kullanim_paneli_{self.server.port}'
         for header in self.headers.get_all('Cookie') or []:
             for part in header.split(';'):
@@ -366,9 +444,9 @@ class PanelHandler(BaseHTTPRequestHandler):
         return body
 
     def do_GET(self):
-        if not self._guard():
-            return
         url = urllib.parse.urlsplit(self.path)
+        if not self._guard(self._launch_navigation(url)):
+            return
         if url.path == '/panel.css':
             ctype, text = _static('panel.css', 'text/css; charset=utf-8')
             self._send(200, text.encode('utf-8'), ctype)
@@ -380,10 +458,24 @@ class PanelHandler(BaseHTTPRequestHandler):
         if url.path == '/':
             self._page(urllib.parse.parse_qs(url.query).get('token', [''])[0])
             return
-        if not url.path.startswith('/api/'):
-            self._fail(404, 'Bulunamadı')
+        if re.fullmatch(r'/s/[^/]+/', url.path):  # uygulama sayfası; eski bir sunucunun yolu kilit ekranına düşer
+            self._page('')
             return
         session = self._session()
+        if url.path.startswith('/s/') and not session:
+            self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
+            return
+        path = '/' + url.path[len(self.server.app_path):] if session else url.path
+        if not path.startswith('/api/'):
+            self._fail(404, 'Bulunamadı')
+            return
+        if path == '/api/kimlik':  # herhangi bir kimlik bilgisinden önce: sunucu kendini kanıtlar
+            nonce = urllib.parse.parse_qs(url.query).get('n', [''])[0]
+            if not 16 <= len(nonce) <= 128:
+                self._fail(400, 'Geçersiz kimlik sorusu')
+                return
+            self._json(200, {'kanit': server_proof(self.server.token, nonce)})
+            return
         if not (session or self._bearer()):
             self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
             return
@@ -398,7 +490,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             '/api/jev': lambda: core.jev_summary(query),
             '/api/oturum': lambda: core.session_detail(query.get('id', [''])[0]),
         }
-        self._route(routes.get(url.path))
+        self._route(routes.get(path))
 
     def _page(self, token):
         if token:
@@ -407,11 +499,17 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send(401, unlock_page(True).encode('utf-8'), 'text/html; charset=utf-8')
                 return
             self.server.launch_token = None
+            clear_launch_files(self.server.core.state)  # içlerindeki her belirteç artık geçersiz
             cookie = self.server.new_session()
             self.server.touch()
-            self._send(303, b'', 'text/plain; charset=utf-8', (
-                ('Set-Cookie', f'kullanim_paneli_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path=/'),
-                ('Location', '/')))
+            app = self.server.app_path
+            set_cookie = ('Set-Cookie', f'kullanim_paneli_{self.server.port}={cookie}; HttpOnly; SameSite=Strict; Path={app}')
+            if self._cross_site():
+                # Yönlendirme site dışı başlangıcı korur ve Strict çerez gitmez; sonraki yükleme bu
+                # sayfadan başladığı için aynı kökenlidir.
+                self._send(200, LAUNCH_HOP.format(app=app).encode('utf-8'), 'text/html; charset=utf-8', (set_cookie,))
+                return
+            self._send(303, b'', 'text/plain; charset=utf-8', (set_cookie, ('Location', app)))
             return
         session = self._session()
         if not session:
@@ -448,6 +546,7 @@ class PanelHandler(BaseHTTPRequestHandler):
         if not session:
             self._fail(401, 'Oturum yok; panel.py ac ile yeniden aç')
             return
+        path = '/' + path[len(self.server.app_path):]
         if self.headers.get('Origin') is None:
             self._fail(403, 'İstek kaynak (Origin) başlığı taşımalı')
             return
@@ -518,10 +617,49 @@ def clear_running(state, token=None):
         pass
 
 
-def _request(running, method, path, timeout=2.0):
+def server_proof(token, nonce):
+    """Kaydın belirtecini yalnız tutan sunucunun taze bir soruya verebileceği yanıt."""
+    return hmac.new(token.encode('utf-8'), PROOF_LABEL + nonce.encode('utf-8'), hashlib.sha256).hexdigest()
+
+
+def _launch_page(url):
+    target = html.escape(url, quote=True)
+    return ('<!DOCTYPE html>\n<html lang="tr"><head><meta charset="utf-8">'
+            '<meta name="referrer" content="no-referrer">'
+            f'<meta http-equiv="refresh" content="0;url={target}"><title>Kullanım Paneli</title></head>'
+            f'<body><p>Kullanım paneli açılıyor. Açılmazsa <a href="{target}" rel="noreferrer">bu bağlantıyı</a> '
+            'kullanın.</p></body></html>\n')
+
+
+def clear_launch_files(state):
+    for path in (Path(state) / 'kullanim-paneli').glob(LAUNCH_FILES):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def write_launch_file(state, url):
+    """Tek kullanımlık bağlantı komut satırına değil, yalnız bu kullanıcının okuyabildiği bir
+    dosyaya yazılır: Linux'ta tarayıcı başlatıcısının argümanlarını her yerel kullanıcı görür.
+    Açılacak file:// adresini döndürür; yeni bağlantı eskileri geçersiz kıldığı için eski
+    dosyalar silinir."""
+    folder = Path(state) / 'kullanim-paneli'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    clear_launch_files(state)
+    path = folder / f'ac-{secrets.token_hex(8)}.html'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+    with os.fdopen(os.open(path, flags, 0o600), 'wb') as stream:
+        stream.write(_launch_page(url).encode('utf-8'))
+    return path.resolve().as_uri()
+
+
+def _request(running, method, path, timeout=2.0, bearer=True):
     connection = http.client.HTTPConnection(HOST, running['port'], timeout=timeout)
     try:
-        headers = {'Host': f"127.0.0.1:{running['port']}", 'Authorization': 'Bearer ' + running['token']}
+        headers = {'Host': f"127.0.0.1:{running['port']}"}
+        if bearer:  # yalnız belirteci tuttuğunu kanıtlamış bir dinleyiciye (alive)
+            headers['Authorization'] = 'Bearer ' + running['token']
         if method == 'POST':
             headers.update({'Content-Type': 'application/json', 'Content-Length': '2'})
         connection.request(method, path, body=b'{}' if method == 'POST' else None, headers=headers)
@@ -532,11 +670,16 @@ def _request(running, method, path, timeout=2.0):
 
 
 def alive(running):
+    """Dinleyici kaydın belirtecini tuttuğunu kanıtlarsa True; belirtecin kendisi gönderilmez,
+    böylece kirli bir çıkıştan sonra aynı portu tutan başka bir program ne belirteci alır ne de
+    panel yerine geçer."""
+    nonce = secrets.token_urlsafe(24)
     try:
-        status_code, _ = _request(running, 'GET', '/api/durum')
-        return status_code == 200
-    except (OSError, http.client.HTTPException):
+        status_code, body = _request(running, 'GET', '/api/kimlik?n=' + nonce, bearer=False)
+        proof = json.loads(body).get('kanit') if status_code == 200 else None
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
         return False
+    return isinstance(proof, str) and hmac.compare_digest(proof.encode(), server_proof(running['token'], nonce).encode())
 
 
 def launch_url(running):
@@ -577,32 +720,44 @@ def _manual_launch_help():
             'JSON adres alanı tek kullanımlık giriş bağlantısı içerir; paylaşmayın veya kaydetmeyin.')
 
 
+def _launch_file_help():
+    """Linux'ta state klasörü ~/.local altındadır ve snap paketli tarayıcı (Ubuntu'nun varsayılanı)
+    $HOME altındaki gizli klasörleri okuyamaz; WSL içinden Windows tarayıcısı file:///home adresini açamaz."""
+    if not LINUX:
+        return ''
+    return ('\nTarayıcı açılış dosyasına erişemezse (snap paketli tarayıcı ya da WSL içinden Windows tarayıcısı): '
+            + _manual_launch_help())
+
+
 def serve(core, port=None, open_browser=True, as_json=False):
     running = read_running(core.state)
     if running and alive(running):
         url = launch_url(running)
         display_url = f'http://127.0.0.1:{running["port"]}/'
         _say(as_json, {'durum': 'zaten_calisiyor', 'adres': url},
-             'Kullanım paneli zaten çalışıyor: ' + display_url + ('' if open_browser else '\n' + _manual_launch_help()))
+             'Kullanım paneli zaten çalışıyor: ' + display_url
+             + (_launch_file_help() if open_browser else '\n' + _manual_launch_help()))
         if open_browser:
-            webbrowser.open(url)
+            webbrowser.open(write_launch_file(core.state, url))
         return 0
     server = bind(core, port)
     try:
         write_running(core.state, server)
         url = f'http://127.0.0.1:{server.port}/?token={server.launch_token}'
+        launch = write_launch_file(core.state, url) if open_browser else None
         display_url = f'http://127.0.0.1:{server.port}/'
         _say(as_json, {'durum': 'basladi', 'adres': url},
              '\n'.join(('Kullanım paneli açıldı (yalnız bu bilgisayar, ham mesaj metni saklanmaz).',
                         ('Tarayıcıda açılıyor: ' + display_url + ' (tek kullanımlık bağlantı, terminallerde gösterilmiyor)'
-                         if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
+                         + _launch_file_help() if open_browser else 'Tarayıcı açılmadı: ' + display_url + '\n' + _manual_launch_help()),
                         f'{IDLE_SECONDS // 60} dakika kullanılmazsa kapanır. Kapatmak için Ctrl+C ya da panel.py durdur.')))
     except BaseException:
         server.server_close()
         clear_running(core.state, server.token)
+        clear_launch_files(core.state)
         raise
-    if open_browser:
-        webbrowser.open(url)
+    if launch:
+        webbrowser.open(launch)
 
     def watchdog():
         while not stopped.wait(15):
@@ -619,6 +774,7 @@ def serve(core, port=None, open_browser=True, as_json=False):
         stopped.set()
         server.server_close()
         clear_running(core.state, server.token)
+        clear_launch_files(core.state)
     if not as_json:
         _say(False, None, 'Kullanım paneli kapandı.')
     return 0
@@ -681,7 +837,16 @@ def _human_ozet(usage_data, jev_data):
 
 
 def _detect_cwd_vault():
-    cwd = Path.cwd()
+    """Çalışma dizini yalnız panel o kasanın içine kurulmuşsa (<kasa>/scripts/kullanim-paneli ya da
+    <kasa>/extras/kullanim-paneli) kasa sayılır. Başka bir klasör, deponun ya da kasanın üstündeki
+    klasörler dahil, kasaya benzese de Python modülleri yüklenmez ve .beyin-runtime.json dosyası
+    ambarın yerini seçemez; o kasa için --vault açıkça verilmeli."""
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        return None
+    if HERE.parent.name not in ('scripts', 'extras') or cwd != HERE.parent.parent:
+        return None
     if (cwd / '.beyin-runtime.json').is_file() or (cwd / 'beyin.py').is_file():
         return cwd
     return None
@@ -731,6 +896,7 @@ def _main(argv=None):
             result = status(resolved_state) if cmd == 'durum' else stop(resolved_state)
             _say(args.json, result, _human(result))
             return 0 if result['durum'] != 'durdurulamadi' else 1
+        usage.prepare_state(resolved_state, owned=resolved_state == _default_state_root())
         if cmd == 'guncelle':
             result = usage.ingest(resolved_state, projects_dir=args.projects_dir)
             _say(args.json, result, f"Tarandı: {result.get('taranan', 0)} · güncellendi: {result.get('guncellenen', 0)}")

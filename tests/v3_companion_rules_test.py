@@ -96,6 +96,26 @@ class CompanionRulesTest(unittest.TestCase):
         self.assertEqual(norm(section), norm(rules))
         self.assertNotIn('omitted', section)
 
+    def test_bom_first_rule_obeys_project_scope_in_opening(self):
+        from beyin_v3_sync import SyncEngine
+
+        sync = SyncEngine(self.vault, self.store.state_dir)
+        path = self.vault / COMPANION / 'Kurallar.md'
+        first = '- [scope: alpha] FIRST_RULE\n  FIRST_CONTINUATION\n'
+        second = '- SECOND_RULE\n'
+        for prefix in ('', '\ufeff'):
+            with self.subTest(bom=bool(prefix)):
+                original = (prefix + first + second).encode('utf-8')
+                path.write_bytes(original)
+                sync.sync()
+                matching = companion.context(sync.store, 12000, 'synthetic-rules', 'codex',
+                                             rules_project='alpha')
+                other = companion.context(sync.store, 12000, 'synthetic-rules', 'codex',
+                                          rules_project='beta')
+                self.assertEqual(norm(self.rules_section(other)), norm(second))
+                self.assertEqual(norm(self.rules_section(matching)), norm(first + second))
+                self.assertEqual(path.read_bytes(), original)
+
     def test_reason_forms(self):
         cases = [
             ('- **kural:** A. **neden:** x\n  devamı.\n- **kural:** B.\n', '- **kural:** A.\n- **kural:** B.\n'),

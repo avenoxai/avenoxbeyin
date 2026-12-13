@@ -40,6 +40,7 @@
     $('bildirim').append(item);
     setTimeout(function () { item.remove(); }, hata ? 7000 : 3500);
   }
+  // Yollar görelidir: oturum çerezi yalnız sayfanın kendi uygulama yolunda (/s/<rastgele>/) geçerli.
   async function api(yol, body) {
     const opts = { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } };
     if (body !== undefined) {
@@ -140,7 +141,7 @@
     const kap = $('usage-icerik');
     if (!USAGE) { bosalt(kap).append(el('p', { class: 'bos', text: 'Transkript metrikleri okunuyor…' })); }
     try {
-      USAGE = await api('/api/usage?gun=' + encodeURIComponent(ayar.gun) + '&proje=' + encodeURIComponent(ayar.proje) + suzSorgu(suz) + (yenile ? '&yenile=1' : ''));
+      USAGE = await api('api/usage?gun=' + encodeURIComponent(ayar.gun) + '&proje=' + encodeURIComponent(ayar.proje) + suzSorgu(suz) + (yenile ? '&yenile=1' : ''));
       usageCiz();
     } catch (e) { hataGoster(kap, e); }
   }
@@ -395,7 +396,7 @@
     const govde = ac('Oturum ' + String(r.session || '').slice(0, 12), [['Oturum', r.session], ['Proje', r.project]]);
     govde.append(el('p', { class: 'bos', text: 'Yükleniyor…' }));
     try {
-      const d = await api('/api/oturum?id=' + encodeURIComponent(r.session));
+      const d = await api('api/oturum?id=' + encodeURIComponent(r.session));
       bosalt(govde);
       const ist = d.istekler;
       if (ist.length > 1) {
@@ -440,7 +441,7 @@
   async function jevYukle() {
     const kap = $('jev-icerik');
     if (!JEV) { bosalt(kap).append(el('p', { class: 'bos', text: 'Yükleniyor…' })); }
-    try { JEV = await api('/api/jev?x=1' + suzSorgu(jevSuz)); jevCiz(); } catch (e) { hataGoster(kap, e); }
+    try { JEV = await api('api/jev?x=1' + suzSorgu(jevSuz)); jevCiz(); } catch (e) { hataGoster(kap, e); }
   }
   function yuzde(x) { return x === null || x === undefined ? '?' : (100 * x).toFixed(1).replace('.', ',') + '%'; }
   function ms(x) { return x === null || x === undefined ? '?' : Math.round(x).toLocaleString('tr-TR') + ' ms'; }
@@ -561,7 +562,7 @@
 
   async function kapat() {
     if (!window.confirm('Kullanım paneli sunucusu kapatılsın mı?')) { return; }
-    try { await api('/api/kapat', {}); } catch (error) { bildir(error.message, true); return; }
+    try { await api('api/kapat', {}); } catch (error) { bildir(error.message, true); return; }
     document.body.append(el('div', { class: 'kapandi', text: 'Sunucu kapandı.' }));
   }
   let sonEtkinlik = 0;
@@ -569,14 +570,14 @@
     const simdi = Date.now();
     if (simdi - sonEtkinlik < 60000) { return; }
     sonEtkinlik = simdi;
-    api('/api/etkinlik', {}).catch(function () {});
+    api('api/etkinlik', {}).catch(function () {});
   }
 
   document.addEventListener('DOMContentLoaded', function () {
     $('kapat').addEventListener('click', kapat);
     ['keydown', 'pointerdown', 'wheel'].forEach(function (name) { window.addEventListener(name, etkinlik, { passive: true }); });
     window.addEventListener('hashchange', goster);
-    api('/api/durum').then(function (d) {
+    api('api/durum').then(function (d) {
       $('state-adi').textContent = d.kasa || d.state || '';
       $('bosta-notu').textContent = d.bosta_kapanma_dk + ' dakika kullanılmazsa kapanır.';
     }).catch(function () {});

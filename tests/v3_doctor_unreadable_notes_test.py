@@ -502,7 +502,10 @@ class SyncWarningsRowTest(unittest.TestCase):
         with mock.patch.object(beyin_v3_sync.os, 'walk', walk):
             result = beyin_v3_sync.SyncEngine(vault, state).sync()
         self.assertEqual(result['status'], 'degraded')
-        self.assertIn('notes/' + clash, [w.get('source') for w in result['warnings']])
+        # Shown with the original byte escaped: the raw surrogate cannot be written as UTF-8.
+        shown = 'notes/\\xff (conflicted copy).md'
+        self.assertIn(shown, [w.get('source') for w in result['warnings']])
+        json.dumps(result, ensure_ascii=False).encode('utf-8')
         db = sqlite3.connect(str(state / 'memory.sqlite3'))
         try:
             row = db.execute("SELECT value FROM metadata WHERE key='last_sync_warnings'").fetchone()
@@ -510,7 +513,7 @@ class SyncWarningsRowTest(unittest.TestCase):
             db.close()
         stored = json.loads(row[0])
         self.assertEqual(stored['count'], 1)
-        self.assertEqual(stored['warnings'][0]['source'], 'notes/' + clash)
+        self.assertEqual(stored['warnings'][0]['source'], shown)
 
 
 class CompanionEdgeCasesTest(unittest.TestCase):
