@@ -327,6 +327,78 @@ def _current_identity(root, record):
     return hashlib.sha256(raw).hexdigest() == record.get('source_sha256')
 
 
+# A sync can certify that records and the existing Markdown directory describe
+# exactly the same id/path pairs. No note, path or visibility decision is copied.
+_MAP_KEY = 'learning_markdown_map_v1'
+_MAP_TRIGGERS = {}
+for _table in ('records', 'markdown_sources'):
+    for _action in ('INSERT', 'UPDATE', 'DELETE'):
+        _name = f'invalidate_learning_{_table}_{_action.lower()}'
+        _MAP_TRIGGERS[_name] = (f'CREATE TRIGGER {_name} AFTER {_action} ON {_table} BEGIN '
+                                f"DELETE FROM metadata WHERE key='{_MAP_KEY}'; "
+                                "DELETE FROM learning_map_epoch; END")
+
+
+def _map_guards(db):
+    return dict(db.execute("SELECT lower(name),sql FROM sqlite_master WHERE type='trigger' "
+                           "AND lower(name) GLOB 'invalidate_learning_*'"))
+
+
+def _current_map(db):
+    # The generation is invalidated on either table, including by old writers.
+    # Restoring a stale metadata row (even the whole metadata table) cannot
+    # restore a claim of equality after a private alias has changed.
+    if not next(iter(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_map_epoch'")), None):
+        return False
+    # A dropped trigger can be recreated verbatim after a write it missed.
+    schema = next(iter(db.execute('PRAGMA schema_version')))[0]
+    proof = db.execute(
+        "SELECT 1 FROM metadata AS m, learning_map_epoch AS e "
+        "WHERE m.key=? AND m.value=(hex(e.nonce)||':'||?) AND length(e.nonce)=16 "
+        "AND e.entries=(SELECT count(*) FROM records) "
+        "AND e.entries=(SELECT count(*) FROM markdown_sources)", (_MAP_KEY, schema))
+    return next(iter(proof), None) is not None
+
+
+def remember_source_map(db, records, indexed):
+    """Called under sync's writer lock after it has reconciled both tables."""
+    guards = _map_guards(db)
+    if any(guards.get(k) != sql for k, sql in _MAP_TRIGGERS.items()):
+        db.execute("DELETE FROM metadata WHERE key=?", (_MAP_KEY,))
+        db.execute("DELETE FROM learning_map_epoch")
+        for name, sql in _MAP_TRIGGERS.items():
+            if name not in guards:
+                db.execute(sql)
+            elif guards[name] != sql:
+                return
+    elif _current_map(db):
+        return
+    # Non-None rows were just read. Any deferred or conflicting write leaves
+    # the shortcut off. None rows are signature hits with verified ownership
+    # and a matching payload hash. An independent ingest must also opt out.
+    if any(row is not None and (key not in indexed or row.get('id') != key) for key, row in records.items()):
+        return
+    counts = db.execute("SELECT (SELECT count(*) FROM records), (SELECT count(*) FROM markdown_sources)").fetchone()
+    if counts == (len(records), len(records)):
+        nonce = os.urandom(16)
+        db.execute("INSERT OR REPLACE INTO learning_map_epoch VALUES (1,?,?)", (nonce, len(records)))
+        schema = db.execute('PRAGMA schema_version').fetchone()[0]
+        db.execute("INSERT OR REPLACE INTO metadata VALUES (?,hex(?)||':'||?)", (_MAP_KEY, nonce, schema))
+
+
+def _source_rows(db, targets):
+    """Use one snapshot for the proof, the directory and the selected payloads."""
+    if not db.in_transaction:
+        db.execute('BEGIN')
+    guards = _map_guards(db)
+    if all(guards.get(k) == sql for k, sql in _MAP_TRIGGERS.items()) and _current_map(db):
+        for key, source in db.execute('SELECT id,source FROM markdown_sources'):
+            if _source_key(key) in targets or _source_key(source) in targets:
+                yield from db.execute("SELECT payload FROM records WHERE id=?", (key,))
+        return
+    yield from db.execute('SELECT payload FROM records')
+
+
 def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[str]:
     """One index walk for one or many sources, then live checks against a caller-bound vault.
 
@@ -374,7 +446,7 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
                                       "AND length(CAST(payload AS BLOB)) <= ?",
                                       (json.dumps(sorted(sources)), _OPENING_SOURCE_BYTES))
                 else:
-                    rows = db.execute("SELECT payload FROM records")
+                    rows = _source_rows(db, targets)
 
                 def check(payload):
                     # Drop each decoded record before SQLite loads the next potentially large note.
@@ -397,8 +469,9 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
                             else:
                                 hidden.add(ident)
 
-                for (payload,) in rows:
-                    check(payload)
+                with closing(rows):
+                    for (payload,) in rows:
+                        check(payload)
         except ValueError:
             raise
         except Exception as exc:
