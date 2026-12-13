@@ -3022,7 +3022,11 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_managed as managed
             result['katman'] = {'degisen_yonetilen': managed.changed_files(
                 vault, manifest_data.get('files', {}), configured_excluded),
-                'skill_ekleri': managed.skill_additions(vault)}
+                'skill_ekleri': managed.skill_additions(vault),
+                # Information only, never part of the status: other tools' handlers on Beyin's events.
+                'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
+            if result['katman']['diger_hooklar']:
+                result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
             import beyin_v3_preferences as preferences
             try:
                 prefs = preferences.read(vault)

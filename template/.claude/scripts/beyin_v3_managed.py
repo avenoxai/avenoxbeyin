@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 # The installer writes each marker on a line of its own, so only a start marker that begins a line
@@ -268,3 +269,145 @@ def skill_additions(vault):
         skills = (vault / root / "skills" / path.stem / "SKILL.md" for root in SKILL_ROOTS)
         entries.append({"skill": path.stem, "yetim": not any(skill.is_file() for skill in skills)})
     return entries
+
+
+# Hook files whose handlers run beside Beyin's on the same events, with the client that reads them.
+# Claude Code merges the checked-in settings.json with settings.local.json, where Beyin writes.
+OTHER_HOOK_FILES = {".claude/settings.local.json": "claude", ".claude/settings.json": "claude",
+                    ".codex/hooks.json": "codex", ".agents/hooks.json": "antigravity"}
+# Antigravity keys whose handlers are Beyin's: the current one and the one install retires.
+BEYIN_HOOK_KEYS = ("beyin-v3", "avenox-beyin")
+_V3_RUNNERS = (".claude/scripts/beyin_v3_hook.py", ".claude/scripts/beyin_v3_kiro.py")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_SCRIPT = re.compile(r"\.(?:py|pyw|sh|bash|zsh|fish|js|mjs|cjs|ts|ps1|psm1|rb|pl|php|lua|cmd|bat)$", re.I)
+_NOT_PROGRAM = {"env", "exec", "command", "nohup", "nice", "time", "test", "&&", "||", ";", "|", "&"}
+_LABEL = re.compile(r"[\w.+@-]{1,64}")
+OTHER_HOOKS_NOTE = (
+    "Bu olaylarda Beyin'in kancası başka bir aracın kancasıyla birlikte çalışır; Beyin o kancalara dokunmaz. "
+    "Öbür kanca da bir hafıza motoruysa her istemde bağlam iki kez eklenir ve Stop iki kez durup iki ayrı "
+    "kayıt (receipt) ister. Bugünkü seçenekler: ikisini birlikte çalıştırmak; öbür motorun bu olaylardaki "
+    "girdilerini kendiniz kaldırmak; Antigravity'de Beyin'in kancasını harnesses/antigravity bileşenini "
+    "hariç tutarak kapatmak. Claude Code ve Codex'te Beyin'in kancalarını kapatan bir ayar henüz yok.")
+
+
+def _command_words(text):
+    """Words of a hook command, slashes normalized; a Windows -EncodedCommand is decoded first
+    and a quoted shell snippet (sh -c "...") adds its own words."""
+    text = str(text)
+    match = re.search(r"-EncodedCommand\s+([A-Za-z0-9+/=]+)", text, re.I)
+    if match:
+        try:
+            script = base64.b64decode(match.group(1), validate=True).decode("utf-16le")
+        except (ValueError, UnicodeError):
+            return []
+        quoted = re.findall(r"'((?:[^']|'')*)'", script)
+        return [word.replace("''", "'").replace("\\", "/") for word in quoted] or script.replace("\\", "/").split()
+    text = text.replace("\\", "/")
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        words = text.split()
+    for word in list(words):
+        if any(character.isspace() for character in word):
+            try:
+                words.extend(shlex.split(word))
+            except ValueError:
+                words.extend(word.split())
+    return words
+
+
+def _handler_texts(handler):
+    texts = [handler[field] for field in ("command", "commandWindows") if isinstance(handler.get(field), str)]
+    args = handler.get("args")
+    if texts and isinstance(args, list):
+        texts[0] = texts[0] + " " + " ".join(shlex.quote(str(arg)) for arg in args)
+    return texts
+
+
+def _beyin_handler(handler, commands, kept):
+    """A handler Beyin wrote (its recorded command, or its V3 runner wherever it lives) or a
+    legacy runner the user chose to keep next to V3 (kept_legacy)."""
+    texts = _handler_texts(handler)
+    if any(text in commands for text in texts):
+        return True
+    runners = _V3_RUNNERS + tuple(kept)
+    return any(word == runner or word.endswith("/" + runner)
+               for text in texts for word in _command_words(text) for runner in runners)
+
+
+def hook_label(handler):
+    """A short name for a hook handler that never carries its arguments or environment: the
+    basename of the script it starts, else of the program; "komut" when that name looks unsafe."""
+    kind = handler.get("type", "command")
+    if kind != "command":
+        return kind if isinstance(kind, str) and re.fullmatch(r"[A-Za-z][\w-]{0,19}", kind) else "hook"
+    texts = _handler_texts(handler)
+    program = None
+    for word in _command_words(texts[0]) if texts else ():
+        # A quoted snippet is skipped here; _command_words added its words after it.
+        if (_ASSIGNMENT.match(word) or word in _NOT_PROGRAM or word.startswith("-")
+                or any(character.isspace() for character in word)):
+            continue
+        base = word.rstrip("/").rsplit("/", 1)[-1]
+        if _SCRIPT.search(base):
+            program = base
+            break
+        if program is None:
+            program = base
+    return program if program and _LABEL.fullmatch(program) else "komut"
+
+
+def _hook_entries(name, data):
+    """(beyin_key, event, handler) for every handler of a parsed hook file."""
+    if name == ".agents/hooks.json":
+        sets = [(key, value) for key, value in data.items() if isinstance(value, dict)]
+    else:
+        sets = [(None, data.get("hooks"))] if isinstance(data.get("hooks"), dict) else []
+    for key, events in sets:
+        for event, groups in events.items():
+            for group in groups if isinstance(groups, list) else ():
+                if not isinstance(group, dict):
+                    continue
+                for handler in group["hooks"] if isinstance(group.get("hooks"), list) else [group]:
+                    if isinstance(handler, dict):
+                        yield key in BEYIN_HOOK_KEYS, event, handler
+
+
+def other_hooks(files, commands=(), kept=()):
+    """Handlers of other tools registered on an event where Beyin's own handler runs too, in the
+    same client. files maps a hook file name (OTHER_HOOK_FILES) to its parsed JSON. Each row names
+    the file, the event and a shortened handler name (hook_label); never the command line, which
+    can carry tokens in its arguments or environment. Information only: nothing is changed."""
+    commands = [command for command in commands if isinstance(command, str)]
+    kept = [path for path in kept if isinstance(path, str)]
+    beyin_events, found = {}, []
+    for name, data in files.items():
+        client = OTHER_HOOK_FILES.get(name)
+        if client is None or not isinstance(data, dict):
+            continue
+        for beyin_key, event, handler in _hook_entries(name, data):
+            if beyin_key or _beyin_handler(handler, commands, kept):
+                beyin_events.setdefault(client, set()).add(event)
+            else:
+                found.append((client, name, event, handler))
+    rows = []
+    for client, name, event, handler in found:
+        row = {"file": name, "event": event, "handler": hook_label(handler)}
+        if event in beyin_events.get(client, ()) and row not in rows:
+            rows.append(row)
+    return rows
+
+
+def other_hooks_in(vault, record):
+    """other_hooks for an installed vault: reads its hook files and this machine's install record."""
+    files = {}
+    for name in OTHER_HOOK_FILES:
+        path = vault / name
+        try:
+            if path.is_file():
+                files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, UnicodeError):
+            continue  # an unreadable hook file is hook_paths' finding
+    commands = record.get("commands") if isinstance(record.get("commands"), list) else []
+    kept = record.get("kept_legacy") if isinstance(record.get("kept_legacy"), list) else []
+    return other_hooks(files, commands, kept)

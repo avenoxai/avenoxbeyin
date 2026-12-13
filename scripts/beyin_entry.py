@@ -1458,6 +1458,11 @@ def human_result(result, command, installed_version=None):
         if additions:
             lines.append('Yerel beceri ekleri (.agents/skills-local/): ' + ', '.join(
                 plain_text(row['skill']) + (' (beceri bulunamadı)' if row['yetim'] else '') for row in additions))
+        other_hooks = result.get('katman', {}).get('diger_hooklar', [])
+        if other_hooks:
+            lines.append('Başka kancalar (bilgi): ' + ', '.join(
+                plain_text(row['file']) + ' ' + plain_text(row['event']) + ' (' + plain_text(row['handler']) + ')'
+                for row in other_hooks) + '. ' + plain_text(result['katman'].get('diger_hooklar_notu', '')))
         if result.get('skill_conflicts'):
             lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
                          '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
