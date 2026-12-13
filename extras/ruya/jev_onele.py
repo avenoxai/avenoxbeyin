@@ -10,15 +10,21 @@ Gönderim iki adımdır ve kullanıcı arada gidecek metni görür. İkisi de oz
 siler ve önizleme özetle tam olarak aynı kapsamı (aynı proje, aynı başlangıç) okur.
 
 1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini (kullanıcı mesajı en çok
-   1500 karakter, ozet.py'nin gizli değer maskesinden geçmiş; önceki asistan cevabının son 300
-   karakteri) `jev-onizleme.jsonl` dosyasına yazar ve yolunu yazdırır. Kullanıcı bu dosyayı okur,
-   istemediği satırı silebilir.
-2. `--gonder`: yalnız önizleme dosyasındaki satırları, olduğu gibi gönderir; sonucu
-   `jev-sonuc.jsonl` dosyasına yazar. Dökümü yeniden okumaz. Sonuç dosyası varsa durur;
-   ağ hatasından sonra yeniden denemek için `--yeniden` verilir.
+   1500 karakter, kasanın çekirdek sır filtresinden ve ozet.py'nin ek maskesinden geçmiş; önceki
+   asistan cevabının son 300 karakteri) `jev-onizleme.jsonl` dosyasına yazar ve yolunu yazdırır.
+   Karar kesilmemiş metne göre verilir: sır filtresine takılan mesaj gitmez, takılan cevap önceki
+   cevap olarak boş gider. Kullanıcı bu dosyayı okur, istemediği satırı silebilir. Paketin eski bir
+   sürümüyle alınmış anlık görüntü kabul edilmez.
+2. `--gonder`: yalnız önizleme dosyasındaki satırları gönderir; sonucu `jev-sonuc.jsonl` dosyasına
+   yazar. Dökümü yeniden okumaz. Sır filtresine takılan satır (önizleme elle düzenlenmiş olabilir)
+   gönderilmez, sayısı `gizli_atlanan` olarak yazdırılır. Sonuç dosyası varsa durur; ağ hatasından
+   sonra yeniden denemek için `--yeniden` verilir.
 
 Anahtar: `TYPESAFE_API_KEY` ortam değişkeni (docs/v3/JEV.md ile aynı kural). Adres:
-`TYPESAFE_BASE_URL`, yoksa https://api.typesafe.ai.
+`TYPESAFE_BASE_URL`, yoksa https://api.typesafe.ai. Gönderim çekirdek Jev istemcisinin kurallarına
+uyar: `BEYIN_JEV_DISABLE=1` ya da state klasöründeki `jev.disabled` gönderimi durdurur; adres https
+ya da yalnız bu makinedeki http olabilir; yönlendirme izlenmez. Kasanın çekirdek motoru
+(`.claude/scripts`) bulunamazsa gönderim yapılmaz.
 
 Kullanım:
   python3 -I jev_onele.py --onizle <özet yolu>
@@ -59,25 +65,56 @@ SORU = {
 
 
 def ayarlar():
+    """(anahtar, adres, açıcı). Çekirdek Jev istemcisinin kurallarıyla: acil kapatma, adres, yönlendirme."""
+    m = ozet.motor()
+    try:
+        if not m:
+            raise ImportError
+        import beyin_v3_jev_client as istemci
+        kaynak_adi, adres_kurali, acici = istemci.kill_source, istemci._endpoint, istemci._opener
+    except Exception:
+        sys.exit("Kasanın çekirdek motoru (.claude/scripts) bulunamadı; sır taraması ve adres kuralı "
+                 "olmadan gönderim yapılmaz.")
+    if m["kasa"] and not m["durum"]:
+        sys.exit("Kasanın state klasörü bulunamadı (.beyin-runtime.json okunamadı ya da state yolu çözülemedi); "
+                 "Jev acil kapatması okunamadığı için gönderim yapılmadı. Ayrıntı için: beyin.py doctor")
+    kaynak = (kaynak_adi(m["durum"]) if m["durum"]
+              else "env" if os.environ.get("BEYIN_JEV_DISABLE") == "1" else None)
+    if kaynak == "file":
+        sys.exit("Jev acil kapatması açık (state klasöründe jev.disabled); gönderim yapılmadı.")
+    if kaynak:
+        sys.exit("Jev acil kapatması açık (BEYIN_JEV_DISABLE=1); gönderim yapılmadı.")
     key = os.environ.get("TYPESAFE_API_KEY")
     if not key:
         sys.exit("TYPESAFE_API_KEY ortam değişkeni yok; ön eleme atlandı.")
-    taban = os.environ.get("TYPESAFE_BASE_URL", "https://api.typesafe.ai").rstrip("/")
-    return key, taban + "/v1/systemone"
+    try:
+        adres = adres_kurali(os.environ.get("TYPESAFE_BASE_URL", "https://api.typesafe.ai"))
+    except ValueError:
+        sys.exit("TYPESAFE_BASE_URL kabul edilmedi: yalnız https ya da bu makinedeki (localhost, 127.0.0.1, [::1]) "
+                 "http adresi olabilir; kullanıcı adı, sorgu ve parça içeremez. Gönderim yapılmadı.")
+    return key, adres, acici(adres)  # açıcı yönlendirmeyi reddeder; anahtar başka adrese gitmez
 
 
-def sor(key, adres, kayit):
+def sor(key, adres, kayit, acici):
     body = {"model": MODEL, "questions": SORU,
             "state": {"previous_assistant_reply": kayit["onceki"], "user_message": kayit["metin"]}}
     req = urllib.request.Request(adres, data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with acici.open(req, timeout=30) as r:
             cevap = json.load(r)
         return {**kayit, "noul": cevap["answers"]["kalici"]["noul"],
                 "token": cevap.get("usage", {}).get("input_tokens")}
     except Exception as e:  # tek mesajın hatası koşuyu durdurmaz, kayda düşer
         return {**kayit, "noul": None, "hata": type(e).__name__}
+
+
+def eski_suzgec(isaret):
+    """Anlık görüntü bu süzgeç sürümünden önce ya da çekirdek süzgeç olmadan alındıysa durur;
+    satırlar sonradan güvenle taranamaz."""
+    if isaret.get("jev_suzgec") != ozet.JEV_SUZGEC:
+        sys.exit("Bu koşunun mesaj anlık görüntüsü eski bir sürümle ya da kasanın çekirdek sır filtresi "
+                 "olmadan alınmış; gönderim yapılmadı. Önizleme için motor yerindeyken yeni bir özet oluştur.")
 
 
 def onizle(a):
@@ -86,6 +123,11 @@ def onizle(a):
     kayitlar = isaret.get("jev_kayitlari")
     if not isinstance(kayitlar, list):
         sys.exit("Bu eski koşuda mesaj anlık görüntüsü yok. Önizleme için yeni bir özet oluştur.")
+    eski_suzgec(isaret)
+    # Anlık görüntü zaten süzülmüştür; satırlar gönderimdeki süzgeçten bir kez daha geçer.
+    satirlar = [ozet.jev_satiri(k["oturum"], k["ts"], k["metin"], k["onceki"]) for k in kayitlar]
+    gizli_atlanan = isaret.get("jev_gizli_atlanan", 0) + satirlar.count(None)
+    kayitlar = [k for k in satirlar if k]
     hedef = klasor / ozet.JEV_ONIZLEME
     try:
         fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -96,32 +138,38 @@ def onizle(a):
             out.write(json.dumps(k, ensure_ascii=False) + "\n")
     print(json.dumps({"onizleme": str(hedef), "istek": len(kayitlar),
                       "karakter": sum(len(k["metin"]) + len(k["onceki"]) for k in kayitlar),
-                      "atlanan_baglanti": isaret["atlanan_baglanti"], "gonderilen": 0}, ensure_ascii=False))
+                      "gizli_atlanan": gizli_atlanan, "atlanan_baglanti": isaret["atlanan_baglanti"],
+                      "gonderilen": 0}, ensure_ascii=False))
 
 
 def gonder(a):
     """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
-    klasor, _ = ozet.kosu_klasoru(a.gonder)
+    klasor, isaret = ozet.kosu_klasoru(a.gonder)
+    eski_suzgec(isaret)
     with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8") as akis:
         kayitlar = [json.loads(l) for l in akis if l.strip()]
     for k in kayitlar:
-        if set(k) != {"oturum", "ts", "metin", "onceki"}:
+        if (not isinstance(k, dict) or set(k) != {"oturum", "ts", "metin", "onceki"}
+                or not all(isinstance(v, str) for v in k.values())):
             sys.exit("Önizleme satırı beklenen biçimde değil; gönderim yapılmadı.")
     hedef = klasor / ozet.JEV_SONUC
     if (hedef.exists() or hedef.is_symlink()) and not a.yeniden:
         sys.exit(f"Sonuç zaten var: {hedef}. Yeniden göndermek için --yeniden ver.")
     if hedef.is_symlink():
         sys.exit(f"Sonuç yolu bir bağlantı, yazılmadı: {hedef}")
-    key, adres = ayarlar()
+    key, adres, acici = ayarlar()
+    # Önizleme elle düzenlenebilir: sır filtresine takılan satır gönderilmez (çekirdek Jev kuralı).
+    gidecek = [k for k in kayitlar if not (ozet.gizli_var(k["metin"]) or ozet.gizli_var(k["onceki"]))]
     with ThreadPoolExecutor(max_workers=6) as ex:
-        sonuc = list(ex.map(lambda k: sor(key, adres, k), kayitlar))
+        sonuc = list(ex.map(lambda k: sor(key, adres, k, acici), gidecek))
     fd = os.open(hedef, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         for s in sonuc:
             s.pop("onceki", None)
             out.write(json.dumps(s, ensure_ascii=False) + "\n")
     tamam = [s for s in sonuc if s["noul"] is not None]
-    print(json.dumps({"sonuc": str(hedef), "mesaj": len(sonuc), "hata": len(sonuc) - len(tamam),
+    print(json.dumps({"sonuc": str(hedef), "mesaj": len(sonuc), "gizli_atlanan": len(kayitlar) - len(gidecek),
+                      "hata": len(sonuc) - len(tamam),
                       "isaretli": sum(s["noul"] >= a.esik for s in tamam), "esik": a.esik,
                       "token": sum(s.get("token") or 0 for s in tamam)}))
 

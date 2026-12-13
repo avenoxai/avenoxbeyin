@@ -47,10 +47,10 @@ def decode(y, root, picture, scale, gdi):
     """Run the preview decoder once; `gdi=False` makes GDI+ fail so the Tk fallback runs."""
     real, calls = y._win_resize_png, []
 
-    def spy(data, dst, width, height):
-        ok = real(data, dst, width, height) if gdi else False
-        calls.append({'target': [width, height], 'ok': ok})
-        return ok
+    def spy(data, width, height):
+        out = real(data, width, height) if gdi else None
+        calls.append({'target': [width, height], 'ok': out is not None})
+        return out
     y._win_resize_png = spy
     try:
         start = time.perf_counter()

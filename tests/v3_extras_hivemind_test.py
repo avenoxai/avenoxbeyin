@@ -512,14 +512,14 @@ class HivemindPackTest(unittest.TestCase):
         self.assertFalse(any("mallory" in line for line in outside))  # a line cannot speak as the tool
         self.assertIn("Defter: sen 1/30, bora 1/30", self.hive(self.a, "durum").stdout)
         self.assertNotIn("Atlanan girdi", self.hive(self.a, "oku").stdout)  # the ledger is not a stray entry
-        # The draft shows the whole ledger as it will be published, not only the new line.
+        # The draft shows the whole ledger as it will be published, not only the new line. A line someone
+        # else wrote into this member's file is not part of it: the draft builds on what this machine published.
         self.by_hand("defter/ayse.md", fact + "\nElle eklenmiş satır.\n")
         drafted = self.hive(self.a, "defter", "--ekle", "İkinci olgu.").stdout
-        self.assertEqual(self.body_lines(drafted), ["1. " + fact, "2. Elle eklenmiş satır.", "3. İkinci olgu."])
-        self.by_hand("defter/ayse.md", fact + "\n")
-        self.assertEqual(self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1),
-                                   ok=False).returncode, 1)  # not the ledger that was approved
-        self.ledger(self.a, "--ekle", "İkinci olgu.")
+        self.assertEqual(self.body_lines(drafted), ["1. " + fact, "2. İkinci olgu."])
+        self.assertIn("bu makineden yazılmamış", drafted)
+        self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1))
+        self.assertEqual(self.raw("defter/ayse.md").decode("utf-8"), fact + "\nİkinci olgu.\n")
         self.ledger(self.a, "--sil", "1")
         self.assertEqual(self.raw("defter/ayse.md").decode("utf-8"), "İkinci olgu.\n")
         self.ledger(self.a, "--sil", "1")
@@ -589,13 +589,22 @@ class HivemindPackTest(unittest.TestCase):
         self.ledger(self.a, "--ekle", "Onaylı olgu.")
         self.by_hand("defter/ayse.md", "Araya sokulan satır.\n")  # someone with push access and no key
         drafted = self.hive(self.a, "defter", "--ekle", "Yeni olgu.").stdout
-        self.assertIn("şifresiz", drafted)
-        self.assertEqual(self.body_lines(drafted), ["1. Yeni olgu."])
+        self.assertIn("bu makineden yazılmamış", drafted)
+        # The base is the ledger this machine published, so the owner's approved line stays.
+        self.assertEqual(self.body_lines(drafted), ["1. Onaylı olgu.", "2. Yeni olgu."])
         self.hive(self.a, "gonder", "--taslak", re.search(r"Taslak kimliği: ([0-9a-f]{8})", drafted).group(1))
         shown = self.hive(self.b, "defter").stdout
-        self.assertEqual(self.body_lines(shown), ["1. Yeni olgu."])
+        self.assertEqual(self.body_lines(shown), ["1. Onaylı olgu.", "2. Yeni olgu."])
         self.assertIn("sifre=DOĞRULANDI", shown)
         self.assertNotIn("Araya sokulan", shown)
+        # A machine that never published this ledger still refuses to carry the plaintext lines over.
+        third = self.base / "c"
+        self.hive(third, "kur", "--ad", "ayse", "--adres", str(self.remote))
+        self.key(third)
+        self.by_hand("defter/ayse.md", "Araya sokulan satır.\n")
+        drafted = self.hive(third, "defter", "--ekle", "Yeni olgu.").stdout
+        self.assertIn("şifresiz", drafted)
+        self.assertEqual(self.body_lines(drafted), ["1. Yeni olgu."])
 
     def test_a_ledger_change_is_published_once(self):
         drafted = self.hive(self.a, "defter", "--ekle", "bir kez yazılır").stdout
