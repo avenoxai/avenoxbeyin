@@ -411,3 +411,36 @@ def other_hooks_in(vault, record):
     commands = record.get("commands") if isinstance(record.get("commands"), list) else []
     kept = record.get("kept_legacy") if isinstance(record.get("kept_legacy"), list) else []
     return other_hooks(files, commands, kept)
+
+
+def beyin_registrations(files, commands=()):
+    """Beyin's own handlers still registered in parsed Claude Code and Codex hook files
+    ({name: data}): [{"file", "events"}]. A recorded command or the V3 runner wherever it lives
+    counts; a legacy runner the user kept is theirs. Used where Beyin leaves a hook file to the
+    user (`replaced`, held, or an `off` it could not verify): a registration there still runs."""
+    commands = [command for command in commands if isinstance(command, str)]
+    rows = []
+    for name, data in files.items():
+        if OTHER_HOOK_FILES.get(name) not in ("claude", "codex") or not isinstance(data, dict):
+            continue
+        events = []
+        for _key, event, handler in _hook_entries(name, data):
+            if event not in events and _beyin_handler(handler, commands, ()):
+                events.append(event)
+        if events:
+            rows.append({"file": name, "events": events})
+    return rows
+
+
+def beyin_registrations_in(vault, names, record):
+    """beyin_registrations for the named hook files of a vault, with this machine's record."""
+    files = {}
+    for name in names:
+        path = Path(vault) / name
+        try:
+            if path.is_file():
+                files[name] = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, UnicodeError):
+            continue  # an unreadable hook file is hook_paths' finding
+    commands = record.get("commands") if isinstance(record, dict) and isinstance(record.get("commands"), list) else []
+    return beyin_registrations(files, commands)

@@ -57,6 +57,7 @@ is_component_excluded = managed.is_component_excluded
 AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
 unpaired_marker_line = managed.unpaired_marker_line
 other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
+beyin_registrations, beyin_registrations_in = managed.beyin_registrations, managed.beyin_registrations_in
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
 ANTIGRAVITY_EDIT_MATCHER = "^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$"
 LEGACY_HOOK_FILES = tuple(name + suffix for name in ("session-start", "session-end", "pre-compact", "prompt-counter") for suffix in (".sh", ".ps1"))
@@ -1364,7 +1365,11 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
             restore, kept_user_text, currents = {}, [], {}
             aliases = skill_mirror_links(vault, manifest["files"])
-            for name, item in manifest["files"].items():
+            records = dict(manifest["files"])
+            for name, item in (manifest.get("retained_hooks") or {}).items():
+                if inactive.get(name) == "off":
+                    records.setdefault(name, item)  # kept while the file was replaced: still retirable
+            for name, item in records.items():
                 if name in inactive and inactive[name] != "off":
                     continue
                 if name in aliases:
@@ -1388,13 +1393,28 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                         raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                                          " (" + conflict_case(current) + ")")
                 # Decided for every file before the first write, so a conflict still changes nothing.
-                restore[name] = uninstalled_content(name, item, current, previous, user_owned, vault)
+                # A client switched off gets no registration back from the recorded original either.
+                restore[name] = (switched_off_content if name in inactive else uninstalled_content)(
+                    name, item, current, previous, user_owned, vault)
                 original = item.get("original")
                 if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
                     kept_user_text.append(name)
             result = {"status": "uninstalled", "restored": len(restore) + len(aliases)}
             if kept_user_text:
                 result["kept_user_text"] = sorted(kept_user_text)
+            # The runner goes with the install. A hook file left to the user that still starts it
+            # (replaced, held, unverifiable) would fail on every event: name it instead of guessing.
+            after = {}
+            for name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json"):
+                path = vault / name
+                raw = restore[name] if name in restore else (path.read_bytes() if path.is_file() else None)
+                try:
+                    after[name] = json.loads(raw.decode("utf-8-sig")) if raw is not None else None
+                except (ValueError, UnicodeError):
+                    pass
+            left = beyin_registrations(after, previous)
+            if left:
+                result["hook_registrations_left"] = left
             # A journal like install's: a file that cannot be replaced or deleted stops the uninstall,
             # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
             operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
@@ -1849,11 +1869,22 @@ On an empty local context search, use a configured note-language hint to retry w
     # or back to the user's original when it replaced one: the existing encode(None) path,
     # which installed 3.3/3.4 updaters already apply. An edited file stays and is the user's.
     next_manifest = deepcopy(manifest)
+    # A hook file the vault keeps for itself (`replaced`, or an `off` Beyin could not verify) is never
+    # compared or written, but a registration an earlier install left in it still runs. Its record
+    # stays here, passively, so a later `off` (or uninstall from `off`) can still retire it. A client
+    # switched back `on` registers afresh and drops it.
+    retained = {name: item for name, item in (next_manifest.pop("retained_hooks", None) or {}).items()
+                if name in inactive}
+    still_registered = lambda name: bool(beyin_registrations_in(vault, [name], manifest))
     for name, state_name in inactive.items():
         if state_name == "held":
             continue  # Keep the evidence for when the file is readable again.
-        item = next_manifest["files"].pop(name, None)
-        if state_name != "off" or not item:
+        item = next_manifest["files"].pop(name, None) or retained.pop(name, None)
+        if not item:
+            continue
+        if state_name == "replaced":
+            if still_registered(name):
+                retained[name] = item
             continue
         path = vault / name
         if path.resolve() != path:
@@ -1862,6 +1893,8 @@ On an empty local context search, use a configured note-language hint to retry w
         if not can_retire_hook(name, item, current, manifest.get("commands", []), user_owned, vault):
             if current is not None:
                 preserved_excluded.append(name)
+            if still_registered(name):
+                retained[name] = item
             continue
         content = switched_off_content(name, item, current, manifest.get("commands", []), user_owned, vault)
         if content != current:
@@ -1911,9 +1944,12 @@ On an empty local context search, use a configured note-language hint to retry w
         if target and name in next_manifest["files"]:
             next_manifest["files"][name].update(installed_hash=target["installed_hash"], installed_content=target["installed_content"])
     next_manifest["commands"] = next_manifest.pop("new_commands", [])
-    if "held" in inactive.values():
+    if retained:
+        next_manifest["retained_hooks"] = retained
+    if "held" in inactive.values() or retained:
         # When the switch becomes readable again we still need to recognize the old commands,
-        # including Windows launchers, to preserve their position and user timeout.
+        # including Windows launchers, to preserve their position and user timeout. A retained
+        # record names them too: an encoded Windows command shows no runner path.
         next_manifest["commands"] = list(dict.fromkeys(next_manifest["commands"] + manifest.get("commands", [])))
     next_manifest["version"] = version
     if kept:
@@ -1951,6 +1987,11 @@ On an empty local context search, use a configured note-language hint to retry w
                 if name in planned:
                     entry["files"][name] = ("retire" if name in removed else "enable" if name.endswith(".toml")
                                             else "clean_legacy" if name == ".claude/settings.json" else "register")
+            if entry["state"] != "on":
+                # A file this run leaves alone that still starts Beyin: both engines keep running there.
+                left = beyin_registrations_in(vault, [name for name in entry["files"] if name not in planned], manifest)
+                if left:
+                    entry["registered"] = {row["file"]: row["events"] for row in left}
         plan["hook_ownership"] = ownership
         prior_release = updater.previous_release(vault, state, updater.current_version(vault), version)
         if prior_release is not None:

@@ -3084,6 +3084,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
             if result['katman']['diger_hooklar']:
                 result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
+            if result.get('hook_ownership'):
+                # Information only: a client the vault keeps for itself whose file still starts Beyin.
+                import beyin_v3_parts as parts_module
+                left = [dict(row, part=part) for part in result['hook_ownership']
+                        for row in managed.beyin_registrations_in(vault, parts_module.HOOK_PARTS[part], manifest_data)]
+                if left:
+                    result['hook_registrations_left'] = left
             import beyin_v3_preferences as preferences
             try:
                 prefs = preferences.read(vault)

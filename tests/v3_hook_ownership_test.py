@@ -23,6 +23,8 @@ def encoded(script):
 
 
 def handlers(path):
+    if not Path(path).exists():
+        return []
     data = json.loads(Path(path).read_bytes())
     return [h for groups in data.get('hooks', {}).values() for group in groups for h in group['hooks']]
 
@@ -275,6 +277,38 @@ class OwnershipTest(unittest.TestCase):
                     self.assertEqual(product(self.vault / name), [], name)
                     self.assertIn(mine, handlers(self.vault / name), name)
                 self.cli('--uninstall')
+
+    def test_replaced_keeps_the_evidence_a_later_off_needs(self):
+        # Finding 5: `replaced` leaves an existing registration where it is (documented), but the
+        # record must survive so that switching to `off` later still retires it.
+        self.cli()
+        installed = product(self.vault / CODEX)
+        self.assertTrue(installed)
+        self.switches('on', 'replaced')
+        plan = self.cli('--plan')
+        left = plan['hook_ownership']['hooks/codex'].get('registered', {})
+        self.assertEqual(sorted(left), [CODEX])
+        self.assertEqual(sorted(left[CODEX]), sorted(EVENTS))
+        self.cli()
+        self.assertEqual(product(self.vault / CODEX), installed)
+        doctor = self.cli('doctor', installed=True)
+        self.assertNotEqual(doctor['status'], 'needs_attention')
+        self.assertEqual([row['file'] for row in doctor['hook_registrations_left']], [CODEX])
+        self.switches('on', 'off')
+        result = self.cli()
+        self.assertIn(CODEX, result['removed'])
+        self.assertEqual(product(self.vault / CODEX), [])
+        self.assertNotIn('hook_registrations_left', self.cli('doctor', installed=True))
+
+    def test_uninstall_from_replaced_names_the_registration_it_leaves(self):
+        # Replaced files are the user's, so uninstall does not edit them, but the runner they start
+        # is deleted: the result must say which files still name it.
+        self.cli()
+        self.switches('on', 'replaced')
+        self.cli()
+        result = self.cli('--uninstall')
+        self.assertTrue(product(self.vault / CODEX))
+        self.assertEqual([row['file'] for row in result['hook_registrations_left']], [CODEX])
 
     def test_replaced_wraps_recorded_commands_and_skips_path_repair(self):
         self.cli()
