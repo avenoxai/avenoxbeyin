@@ -152,6 +152,50 @@ class OpeningPriorityTest(unittest.TestCase):
         self.assertIn('Status: ready\nNext: verify', result)
         self.assertNotIn('old status', result)
 
+    def test_history_list_item_does_not_extend_the_current_status_or_next_step(self):
+        for history in ('- Geçmiş:', '* History:', '+ GEÇMİŞ:'):
+            with self.subTest(history=history):
+                source = ('## Active Threads\n### Topic\n- Status: READY\n  Wrapped state.\n'
+                          f'{history} OLD_STATE\n- Sonraki adım: CHECK\n  Wrapped action.\n'
+                          '  - History: nested argument\n- Geçmiş zaman: keep this too\n'
+                          f'{history} OLD_STEP\n  Old detail.\n')
+                for brief in (False, True):
+                    view = companion.thread_overview(source, brief=brief)
+                    self.assertIn('READY\n  Wrapped state.', view)
+                    self.assertIn('CHECK\n  Wrapped action.\n  - History: nested argument', view)
+                    self.assertIn('Geçmiş zaman: keep this too', view)
+                    self.assertNotIn('OLD_', view)
+                    self.assertNotIn('Old detail.', view)
+                    self.assertEqual(companion.thread_view(source, len(source), brief=brief), source)
+
+    def test_history_does_not_crowd_identity_out_of_a_full_opening(self):
+        rules = ''.join(f'- RULE_{i:02d} ' + 'check ' * 14 + 'end.\n' for i in range(36))
+        latest = '## 2026-10-01\n' + 'handoff ' * 90 + 'CARD_END\n'
+        topics = [f'### Topic {i}\n- Durum: READY_{i}.\n- Sonraki adım: CHECK_{i} and verify.'
+                  for i in range(28)]
+        files = {
+            'Core.md': '# Identity\n' + 'Synthetic detail. ' * 30 + 'IDENTITY_END\n',
+            'Kurallar.md': rules,
+            'Last-Session.md': latest + '\n## 2026-09-30\n' + 'old ' * 400,
+            'Threads.md': '## Aktif\n' + '\n\n'.join(
+                topic + '\n- Geçmiş: ' + 'older event ' * 10 for topic in topics),
+            'Journal.md': 'entry\n',
+        }
+        for name, body in files.items():
+            self.write(f'{DIRECTORY}/{name}', body)
+        for client in ('claude', 'codex'):
+            with self.subTest(client=client):
+                text = companion.context(self.store, 9500, '0' * 24, client)
+                self.assertIn('IDENTITY_END', text)
+                self.assertIn(rules, text)
+                self.assertIn(latest, text)
+                for topic in topics:
+                    self.assertIn(topic, text)
+                self.assertLessEqual(len(text), 9500)
+                self.assertLessEqual(companion.client_size(client, text), 10000)
+        _, opening = companion.opening_report(self.store, 9500)
+        self.assertFalse(opening['files']['Core.md']['clipped'])
+
     def test_fenced_example_fields_never_replace_current_thread_fields(self):
         status = '**Status:** REAL_STATE\n  Wrapped current status.'
         step = '**Next step:** REAL_NEXT\n  Wrapped current step.'

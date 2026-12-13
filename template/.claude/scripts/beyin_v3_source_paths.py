@@ -4,7 +4,12 @@ from datetime import date
 import re
 
 
-EXCLUDED_FILES = {'agents.md', 'claude.md', 'gemini.md', 'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
+# Files a supported client loads by name as trusted project instructions (casefolded basenames):
+# Claude Code reads CLAUDE.local.md beside CLAUDE.md, Codex reads AGENTS.override.md in place of
+# AGENTS.md. A note writer must never create one and sync never indexes one as a note; the
+# companion's INSTRUCTION_FILES basenames are a subset of this set (tested).
+CLIENT_INSTRUCTION_FILES = frozenset({'agents.md', 'agents.override.md', 'claude.md', 'claude.local.md', 'gemini.md'})
+EXCLUDED_FILES = set(CLIENT_INSTRUCTION_FILES) | {'skill.md', 'hooks.md', 'config.md', 'settings.md', 'instructions.md', 'codex.md', 'setup.md', 'install.md'}
 EXCLUDED_DIRS = {'node_modules', 'receipts', '__pycache__'}
 # User-chosen directory names (<state>/index.json) are pruned on top of these; see beyin_v3_index.
 # Nothing else is skipped by name: "vendor" or "external" is also an ordinary notes folder.

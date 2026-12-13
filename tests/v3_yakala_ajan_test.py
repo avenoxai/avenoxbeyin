@@ -3016,6 +3016,9 @@ class AgentBridgeNetworkTest(unittest.TestCase):
             def connect(self, endpoint):
                 self.endpoint = endpoint
 
+            def do_handshake(self):
+                pass
+
             def close(self):
                 self.closed = True
 
@@ -3034,7 +3037,7 @@ class AgentBridgeNetworkTest(unittest.TestCase):
                 if self.sock:
                     self.sock.close()
 
-        def tls_wrap(channel, server_hostname):
+        def tls_wrap(channel, server_hostname, do_handshake_on_connect=True):
             tls_hosts.append(server_hostname)
             return channel
 
