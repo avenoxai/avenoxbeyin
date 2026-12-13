@@ -1066,16 +1066,15 @@ def switched_off_content(name, item, current, previous, kept, vault=None):
     lost, has the old registration in the bytes install saved as original; restoring them would
     register a runner again under `off`. Then the file is the current one without Beyin's handlers,
     the user's later edits included (the formatting may change, as uninstall's JSON merge does)."""
-    content = uninstalled_content(name, item, current, previous, kept, vault)
     if name not in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json") \
             or item.get("original") is None:
-        return content
+        return uninstalled_content(name, item, current, previous, kept, vault)
     original = base64.b64decode(item["original"])
     installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
     retired = retired_handlers(original, installed)
     if not any(managed_handler(h, previous, kept, vault, resolve=False) or json.dumps(h, sort_keys=True) in retired
                for h in _hook_handlers(original) if isinstance(h, dict)):
-        return content
+        return uninstalled_content(name, item, current, previous, kept, vault)
     try:
         return jbytes(unmanaged_json(name, json.loads(current), previous, kept, vault, retired))
     except (ValueError, UnicodeError, TypeError, AttributeError):

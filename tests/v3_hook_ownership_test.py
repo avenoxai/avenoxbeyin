@@ -1,6 +1,7 @@
 """Per-client hook ownership through the real installer and update journal."""
 import base64
 import importlib.util
+import itertools
 import json
 import os
 import shlex
@@ -267,19 +268,30 @@ class OwnershipTest(unittest.TestCase):
     def test_off_does_not_bring_back_a_registration_install_retired(self):
         # Finding 4: install recorded the synced file as the original. `off` must not restore
         # those bytes, or the other machine's (or a lost install's) runner is registered again.
-        for label, other, state in (('other machine', self.base / 'other' / 'vault', self.base / 'other-state'),
-                                    ('lost state', self.vault, self.base / 'lost-state'),
-                                    ('same command', self.vault, self.state)):
-            with self.subTest(origin=label):
+        origins = (('other machine', self.base / 'other' / 'vault', self.base / 'other-state'),
+                   ('lost state', self.vault, self.base / 'lost-state'),
+                   ('same command', self.vault, self.state))
+        added = {'type': 'command', 'command': 'added-later'}
+        for (label, other, state), edited in itertools.product(origins, (False, True)):
+            with self.subTest(origin=label, edited=edited):
                 if self.parts.exists():
                     self.parts.unlink()
                 mine, command = self.synced_registration(other, state)
                 self.cli()
+                if edited:
+                    # A user edit after install: uninstall's three-way merge with the original
+                    # refuses this file, so `off` must not depend on that merge.
+                    for name in (CLAUDE, CODEX):
+                        data = json.loads((self.vault / name).read_bytes())
+                        data['hooks']['Stop'][0]['hooks'].append(added)
+                        (self.vault / name).write_bytes(json.dumps(data).encode())
                 self.switches('off', 'off')
                 self.cli()
                 for name in (CLAUDE, CODEX):
                     self.assertEqual(product(self.vault / name), [], name)
                     self.assertIn(mine, handlers(self.vault / name), name)
+                    if edited:
+                        self.assertIn(added, handlers(self.vault / name), name)
                 self.cli('--uninstall')
 
     def test_replaced_keeps_the_evidence_a_later_off_needs(self):
