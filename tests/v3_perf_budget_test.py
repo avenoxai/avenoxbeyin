@@ -147,7 +147,7 @@ class PerfBudgetTest(unittest.TestCase):
                 raise AssertionError(f'fixture sync budget setup: notes={count}, result={result}')
             cls.fixtures.append((count, vault, state, env))
 
-    def invoke(self, fixture, hook, event, session, prompt=''):
+    def invoke(self, fixture, hook, event, session, prompt='', expected_error=None):
         count, vault, state, _ = fixture
         payload = json.dumps(dict(hook_event_name=event, session_id=session,
                                   event_id=f'{session}-{event}-{prompt}', prompt=prompt,
@@ -163,8 +163,14 @@ class PerfBudgetTest(unittest.TestCase):
         finally:
             os.umask(old_umask)
         response = json.loads(output.getvalue())
-        self.assertFalse((state / 'hook-error.json').exists(),
-                         f'{event} foreground budget: notes={count}, response={response}')
+        diagnostic = state / 'hook-error.json'
+        if expected_error:
+            self.addCleanup(diagnostic.unlink, missing_ok=True)
+            error = json.loads(diagnostic.read_text(encoding='utf-8'))
+            self.assertEqual(error, {'at': error['at'], 'error': expected_error})
+        else:
+            self.assertFalse(diagnostic.exists(),
+                             f'{event} foreground budget: notes={count}, response={response}')
         return response.get('hookSpecificOutput', {}).get('additionalContext', '')
 
     def assert_no_scan(self, label, count, stats):
@@ -201,6 +207,60 @@ class PerfBudgetTest(unittest.TestCase):
         self.assertLessEqual(decodes[1] - decodes[0], SCALING_SLACK,
                              f'SessionStart JSON scaling budget: N={N}, loads(N,2N)={decodes}, '
                              f'slack={SCALING_SLACK}')
+
+    def test_pending_index_does_not_read_every_source_twice(self):
+        fixture = self.fixtures[0]
+        count, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime, _, _, continuity, passage = modules
+            store = runtime.MemoryStore(state, vault, read_only=True)
+            with patch.object(passage, '_read_cache', return_value=None), \
+                    patch.object(passage, '_write_cache'), patch.object(passage, 'BUILD_SECONDS', -1), \
+                    operations(vault, runtime, continuity, passage) as stats:
+                result = store.context_for('claude', CONCRETE, strict=True, project='nebula')
+            self.assertTrue(result['records'])
+            self.assertLessEqual(stats['reads']['total'], count + CONSTANT_SLACK)
+
+    def test_hook_spent_budget_records_timeout_before_lookup(self):
+        fixture = self.fixtures[0]
+        _, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime, _, hook, _, passage = modules
+            with patch.object(hook, 'HOOK_BUDGET', 0), \
+                    patch.object(passage, 'build', wraps=passage.build) as build:
+                text = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
+                                   expected_error='ContextDeadlineExceeded')
+            self.assertNotIn('notes/note-0000.md', text)
+            build.assert_not_called()
+
+    def test_deadline_stops_eligibility_and_note_fallback(self):
+        _, vault, state, env = self.fixtures[0]
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime, _, _, _, passage = modules
+            store = runtime.MemoryStore(state, vault, read_only=True)
+            for phase, target, name in [('sources', store, '_source'), ('ranking', runtime._CountCache, 'counts')]:
+                clock = [0]
+                original = getattr(target, name)
+                calls = []
+                def expire(*args):
+                    calls.append(1)
+                    clock[0] = 2
+                    return original(*args)
+                with self.subTest(phase=phase), patch('time.monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(target, name, expire), patch.object(passage, 'build', side_effect=RuntimeError):
+                    with self.assertRaises(runtime.ContextDeadlineExceeded):
+                        store.context_for('claude', CONCRETE, strict=True, deadline=1)
+                    self.assertEqual(len(calls), 1)
+            self.assertTrue(store.context_for('claude', CONCRETE, strict=True)['records'])
+
+    def test_mixed_unicode_keeps_exact_fold(self):
+        import unicodedata
+        _, vault, _, env = self.fixtures[0]
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            for text in ('ASCII', 'İğne ı 🧭 列車 Café ᄒ ᅡ ᆫ', ''.join(map(chr, range(768, 880)))):
+                normalized = unicodedata.normalize('NFKD', (text * 100).casefold())
+                expected = ''.join(c for c in normalized if not unicodedata.combining(c)).replace('ı', 'i')
+                self.assertEqual(modules[0]._fold(text * 100), expected)
 
     def test_concrete_followup_reads_each_source_once_without_continuity(self):
         reads = []

@@ -2247,9 +2247,13 @@ def main(*, grant_origin=None):
                         except (ImportError, ValueError, OSError):
                             pass  # The normal retrieval path owns fallback and diagnostics.
                     if not skip_search:
+                        from beyin_v3 import ContextDeadlineExceeded
                         try:
                             context = store.context_for(args.harness, query, project=project,
-                                                        budget_chars=limit, strict=True)
+                                                        budget_chars=limit, strict=True,
+                                                        deadline=started + HOOK_BUDGET)
+                        except ContextDeadlineExceeded as exc:
+                            record_error(state, exc)
                         except (ValueError, OSError):
                             pass
                 # Vague continuations use current local references, not remote transcripts.

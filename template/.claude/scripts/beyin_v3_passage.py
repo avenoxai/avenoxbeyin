@@ -37,6 +37,14 @@ from beyin_v3 import (
 )
 
 try:
+    from beyin_v3 import _check_deadline, _context_deadline
+except ImportError:  # Older cores have no hook deadline.
+    _context_deadline = None
+
+    def _check_deadline():
+        pass
+
+try:
     from beyin_v3 import _detail_terms, _link_topic, _link_weight, _specific_names
 except ImportError:  # Interrupted update with a 3.25.2 core. Only ranking refinements are optional.
     def _detail_terms(terms):
@@ -67,7 +75,9 @@ DEFAULT_EXCLUDE = ("daily/", "receipts/")
 CONFIG_NAME = "retrieval.json"
 CACHE_NAME = "passages.json"
 CACHE_VERSION = 2  # 2: each passage also stores its head-only tokens
-CACHE_MAX_BYTES = 64 * 1024 * 1024
+# A mixed 8.6k-note pool can exceed 100 MiB. Rejecting its last atomic
+# write leaves every future turn rebuilding the same tail.
+CACHE_MAX_BYTES = 128 * 1024 * 1024
 MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet. At least one record
 # is always processed, so progress is guaranteed on any machine.
@@ -615,7 +625,14 @@ def _write_cache(path, blob):
     temporary = None
     try:
         # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
-        data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        # One emoji can widen the entire decoded JSON string to four bytes
+        # per character. Escape large pools, but keep compact UTF-8 if the
+        # escapes would push an otherwise cacheable pool over the byte cap.
+        escape = len(blob["records"]) >= 1024
+        data = json.dumps(blob, ensure_ascii=escape, separators=(",", ":")).encode("utf-8")
+        if escape and len(data) > CACHE_MAX_BYTES:
+            del data
+            data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > CACHE_MAX_BYTES or path.is_symlink():
             return
         with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
@@ -652,24 +669,33 @@ def build(state_dir, pool, write=True, deadline=None):
     path = Path(state_dir) / CACHE_NAME
     blob = _read_cache(path) or {"records": {}}
     cached = blob["records"]
-    keys, fresh, changed, complete, built = [], {}, False, True, 0
+    keys, fresh, added, complete = [], {}, {}, True
     for record in pool:
+        _check_deadline()
         key = _key(record)
         keys.append(key)
         entry = cached.get(key)
         if not _valid(entry, record["text"]):
-            if built and deadline is not None and time.monotonic() > deadline:
+            if added and deadline is not None and time.monotonic() > deadline:
                 complete = False
                 continue
-            entry, changed = _passages(record), True
-            built += 1
+            entry = added[key] = _passages(record)
         fresh[key] = entry
-    fingerprint = hashlib.sha256("\n".join(keys).encode()).hexdigest()
-    reuse = (complete and blob.get("pool") == fingerprint and isinstance(blob.get("block_df"), dict)
-             and isinstance(blob.get("source_df"), dict))
-    block_df, source_df = (blob["block_df"], blob["source_df"]) if reuse else ({}, {})
-    if complete and not reuse:
-        for entry in fresh.values():
+    # A hook must not leave all frequency counting for the very last turn.
+    # Persist a valid index for exactly the built subset. Only extend it when
+    # its ordered keys still match; changed/removed records force a recount.
+    checkpoint = write and bool(added) and _context_deadline is not None and _context_deadline.get() is not None
+    changed = bool(added)
+    if complete or checkpoint:
+        fingerprint = hashlib.sha256("\n".join(fresh).encode()).hexdigest()
+        previous = (hashlib.sha256("\n".join(k for k in fresh if k not in added).encode()).hexdigest()
+                    if added else fingerprint)
+        reuse = (blob.get("pool") == previous and isinstance(blob.get("block_df"), dict)
+                 and isinstance(blob.get("source_df"), dict))
+        block_df, source_df = (blob["block_df"], blob["source_df"]) if reuse else ({}, {})
+        changed = changed or not reuse
+        for entry in (added if reuse else fresh).values():
+            _check_deadline()
             seen = set()
             for _head, _start, _end, tokens, _head_only in entry:
                 split = tokens.split()
@@ -678,13 +704,12 @@ def build(state_dir, pool, write=True, deadline=None):
                     block_df[token] = block_df.get(token, 0) + 1
             for token in seen:
                 source_df[token] = source_df.get(token, 0) + 1
-        changed = True
     if write and changed:
         # Keep other pools' entries (another audience or project) within a bound.
         records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
-        if complete:
+        if complete or checkpoint:
             state.update(pool=fingerprint, block_df=block_df, source_df=source_df)
         _write_cache(path, state)
     if not complete:
@@ -742,6 +767,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     owner.update({stem: term for term, stem in (compounds or {}).items() if term in terms and stem not in terms})
     best, matches, dotted_meta = {}, {}, {}
     for passage in index.passages:
+        _check_deadline()
         if passage_filter is not None and not passage_filter(passage):
             continue
         tokens = passage[4]
@@ -946,7 +972,7 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
 
 
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
-                budget_chars=8000, strict=True, today=None):
+                budget_chars=8000, strict=True, today=None, fallback_pending=False):
     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
     if harness not in HARNESSES:
         raise ValueError("unsupported harness")
@@ -961,13 +987,23 @@ def context_for(store, harness, query, project=None, audience="internal", status
     config = settings(store.state_dir)
     records = store._records()
     eligible, stale_count = store._eligible(audience, project, records=records)
-    candidates = pool(store, eligible, statuses, config["exclude"], superseded=store._superseded_ids(records), strict_keep=config.get("strict_keep", ()))
+    superseded = store._superseded_ids(records)
+    candidates = pool(store, eligible, statuses, config["exclude"], superseded=superseded,
+                      strict_keep=config.get("strict_keep", ()))
     store._passage_index = None  # an earlier pass's index must not outlive a failed build
     # passages.json is derived data, written atomically and ignored when stale or unwritable. A read-only
     # store (the hook while a sync is pending or deferred) protects the database, not this cache: without
     # its progress every such turn would rebuild the index from nothing and fall back to whole notes.
-    index = build(store.state_dir, candidates, write=True,
-                  deadline=time.monotonic() + BUILD_SECONDS)
+    try:
+        index = build(store.state_dir, candidates, write=True,
+                      deadline=time.monotonic() + BUILD_SECONDS)
+    except IndexPending:
+        if not fallback_pending:
+            raise
+        # Reuse this call's verified snapshot only. Note ranking still applies
+        # its own strict exclusions and status filters to the full eligible set.
+        return store._retrieve(query, project, audience, statuses, limit, budget_chars,
+                               strict=True, today=today, _verified=(eligible, stale_count, superseded))
     if candidates and not index.passages:
         raise RuntimeError("passage index is empty")  # a failure, not an answer: caller falls back
     from beyin_v3 import is_due_task, _is_closed_task
