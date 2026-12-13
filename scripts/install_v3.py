@@ -1059,6 +1059,28 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
                          " (content differs)") from None
 
 
+def switched_off_content(name, item, current, previous, kept, vault=None):
+    """What `off` leaves at a hook file: uninstall's answer, unless the recorded original itself
+    holds Beyin handlers. A vault synced from another machine, or reinstalled after its record was
+    lost, has the old registration in the bytes install saved as original; restoring them would
+    register a runner again under `off`. Then the file is the current one without Beyin's handlers,
+    the user's later edits included (the formatting may change, as uninstall's JSON merge does)."""
+    content = uninstalled_content(name, item, current, previous, kept, vault)
+    if name not in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json") \
+            or item.get("original") is None:
+        return content
+    original = base64.b64decode(item["original"])
+    installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
+    retired = retired_handlers(original, installed)
+    if not any(managed_handler(h, previous, kept, vault, resolve=False) or json.dumps(h, sort_keys=True) in retired
+               for h in _hook_handlers(original) if isinstance(h, dict)):
+        return content
+    try:
+        return jbytes(unmanaged_json(name, json.loads(current), previous, kept, vault, retired))
+    except (ValueError, UnicodeError, TypeError, AttributeError):
+        raise ValueError("Hook file changed; preserve and reconcile " + name + " (content differs)") from None
+
+
 def recorded_vault(state):
     """The vault root this state's index is bound to (#593); None without an index or binding.
 
@@ -1841,7 +1863,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if current is not None:
                 preserved_excluded.append(name)
             continue
-        content = uninstalled_content(name, item, current, manifest.get("commands", []), user_owned, vault)
+        content = switched_off_content(name, item, current, manifest.get("commands", []), user_owned, vault)
         if content != current:
             planned[name] = content
             preimage_hashes[name] = digest(current)

@@ -1,6 +1,8 @@
 """Per-client hook ownership through the real installer and update journal."""
 import base64
 import json
+import shlex
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -243,6 +245,36 @@ class OwnershipTest(unittest.TestCase):
         for name in (CLAUDE, CODEX):
             with self.subTest(file=name):
                 self.assertEqual(handlers(self.vault / name), [dispatcher])
+
+    def synced_registration(self, other, state):
+        """A hook file synced from a machine whose install registered Beyin there; no record here."""
+        command = shlex.join([sys.executable, str(other / RUNNER), '--vault', str(other),
+                              '--state', str(state), '--harness', 'claude'])
+        mine = {'type': 'command', 'command': 'mine'}
+        raw = json.dumps({'hooks': {'Stop': [{'hooks': [mine, {'type': 'command', 'command': command}]}]}},
+                         indent=4).encode()
+        for name in (CLAUDE, CODEX):
+            (self.vault / name).parent.mkdir(exist_ok=True)
+            (self.vault / name).write_bytes(raw)
+        return mine, command
+
+    def test_off_does_not_bring_back_a_registration_install_retired(self):
+        # Finding 4: install recorded the synced file as the original. `off` must not restore
+        # those bytes, or the other machine's (or a lost install's) runner is registered again.
+        for label, other, state in (('other machine', self.base / 'other' / 'vault', self.base / 'other-state'),
+                                    ('lost state', self.vault, self.base / 'lost-state'),
+                                    ('same command', self.vault, self.state)):
+            with self.subTest(origin=label):
+                if self.parts.exists():
+                    self.parts.unlink()
+                mine, command = self.synced_registration(other, state)
+                self.cli()
+                self.switches('off', 'off')
+                self.cli()
+                for name in (CLAUDE, CODEX):
+                    self.assertEqual(product(self.vault / name), [], name)
+                    self.assertIn(mine, handlers(self.vault / name), name)
+                self.cli('--uninstall')
 
     def test_replaced_wraps_recorded_commands_and_skips_path_repair(self):
         self.cli()

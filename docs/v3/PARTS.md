@@ -300,7 +300,9 @@ bu alanı gösteremez. Karar bir sonraki kurulum veya güncellemede uygulanır.
   eski kaydı kendi dağıtıcınızla değiştirin veya önce `off` uygulayın.
 - **Kapalı** (`off`). Yeni kayıt eklenmez. Kurucu önceki kurulumdan doğrulayabildiği kaydı
   kaldırır (`retire`). Kullanıcı dosyası kurulumdan önceki haline dönebiliyorsa özgün baytları
-  geri gelir. Sonradan eklenmiş kullanıcı alanları varsa kaldırmadaki JSON birleştirme kuralı
+  geri gelir. Özgün dosyada Beyin'in eski bir kaydı varsa (başka bir makineden eşitlenmiş ya da
+  kaydı kaybolmuş bir kurulumun) özgün baytlar geri gelmez: dosya Beyin kayıtları çıkarılmış
+  haliyle kalır, yoksa `off` o çalıştırıcıyı yeniden kaydederdi. Sonradan eklenmiş kullanıcı alanları varsa kaldırmadaki JSON birleştirme kuralı
   geçerlidir, biçim değişebilir. Sahipliği doğrulanamayan değişmiş dosya olduğu gibi kalır
   (`preserved_excluded`). Yalnız doğrulanan kayıt kaldırılır: kurulumun kaydetmediği bir
   `-EncodedCommand` dağıtıcısı Beyin'in çalıştırıcısını çağırsa da kullanıcınındır ve kalır
