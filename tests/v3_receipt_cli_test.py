@@ -146,8 +146,31 @@ class ReceiptCliTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
                 saved = self.saved(event_id)
-                self.assertEqual(saved['harness'], 'codex')
-                self.assertNotIn('session', saved)
+                if mode == 'default':
+                    # A bare receipt in a Claude-only shell is that session's receipt (#212, #368).
+                    self.assertEqual((saved['harness'], saved['session']),
+                                     ('claude', hashlib.sha256(b'outer-claude-session').hexdigest()[:24]))
+                else:
+                    self.assertEqual(saved['harness'], 'codex')
+                    self.assertNotIn('session', saved)
+
+    def test_implicit_receipt_uses_sole_claude_session_but_explicit_codex_never_borrows_it(self):
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'synthetic-claude'
+        payload = {'summary': 'Öğrenilen: yok', 'refs': ['notes/ilk.md']}
+        self.submit('--file', '-', payload=dict(payload, event_id='implicit'))
+        saved = self.saved('implicit')
+        self.assertEqual(saved['harness'], 'claude')
+        self.assertEqual(saved['session'], hashlib.sha256(b'synthetic-claude').hexdigest()[:24])
+
+        self.submit('--harness', 'codex', '--file', '-', payload=dict(payload, event_id='cli-codex'))
+        self.submit('--file', '-', payload=dict(payload, harness='codex', event_id='json-codex'))
+        for event in ('cli-codex', 'json-codex'):
+            self.assertEqual(self.saved(event)['harness'], 'codex')
+            self.assertNotIn('session', self.saved(event))
+
+        self.submit('--file', '-', payload=dict(payload, event_id='explicit-session', session='manual'))
+        saved = self.saved('explicit-session')
+        self.assertEqual((saved['harness'], saved['session']), ('codex', 'manual'))
 
     def test_missing_event_id_exits_two(self):
         self.assert_parse_error(['--summary', 'Summary', '--ref', 'notes/ilk.md'],

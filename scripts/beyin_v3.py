@@ -4005,6 +4005,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 # An explicit harness needs no preflight read for client selection.
                 payload = request_json(args.file if args.file is not None else "-")
             _ensure_scripts_path()
+            # A bare receipt in Claude Code must still resolve this session's learning candidates.
+            # Keep client and write-log attribution together. Never lend Claude's ID to named Codex.
+            if args.harness is None and 'harness' not in payload and 'session' not in payload:
+                client = write_log_client()
+                if client and client[0] == 'claude':
+                    harness = 'claude'
             explicit = payload.get('session')
             log_key = write_log_session(vault, harness, explicit, state)
             if 'session' not in payload and env_session(harness):

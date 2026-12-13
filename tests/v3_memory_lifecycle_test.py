@@ -162,13 +162,12 @@ class MemoryLifecycleDoDTest(unittest.TestCase):
 
         (self.vault / 'notes' / 'env-ref.md').write_text('# Env test\n', encoding='utf-8')
 
-        # This is a Claude receipt; omitting --harness selects Codex.
+        # Run receipt CLI with CLAUDE_CODE_SESSION_ID in environment
         env_with_sess = dict(self.env, CLAUDE_CODE_SESSION_ID=env_sess)
         res_cli = subprocess.run([
             sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
             '--vault', str(self.vault), '--state', str(self.state),
-            'receipt', '--harness', 'claude', '--event-id', 'rcpt-env-auto',
-            '--summary', 'Auto resolved via env sess.\nÖğrenilen: Env session candidate',
+            'receipt', '--event-id', 'rcpt-env-auto', '--summary', 'Auto resolved via env sess.\nÖğrenilen: Env session candidate',
             '--ref', 'notes/env-ref.md'
         ], capture_output=True, text=True, check=True, env=env_with_sess, timeout=30)
         res_json = json.loads(res_cli.stdout)
