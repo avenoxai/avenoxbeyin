@@ -316,6 +316,19 @@ class OwnershipTest(unittest.TestCase):
         self.assertEqual(product(self.vault / CODEX), [])
         self.assertNotIn('hook_registrations_left', self.cli('doctor', installed=True))
 
+    def test_rollback_keeps_the_evidence_a_later_off_needs(self):
+        # Rollback restores the older record without the files left to the user, so an older
+        # release's uninstall cannot claim them; the evidence moves aside instead of being lost.
+        self.cli()
+        self.switches('on', 'replaced')
+        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+        self.cli('update', '--package', package, installed=True)
+        self.assertEqual(self.cli('rollback', installed=True)['status'], 'rolled_back')
+        self.assertTrue(product(self.vault / CODEX))
+        self.switches('on', 'off')
+        self.assertIn(CODEX, self.cli()['removed'])
+        self.assertEqual(product(self.vault / CODEX), [])
+
     def test_uninstall_from_replaced_names_the_registration_it_leaves(self):
         # Replaced files are the user's, so uninstall does not edit them, but the runner they start
         # is deleted: the result must say which files still name it.

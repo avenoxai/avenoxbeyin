@@ -1879,7 +1879,9 @@ On an empty local context search, use a configured note-language hint to retry w
     for name, state_name in inactive.items():
         if state_name == "held":
             continue  # Keep the evidence for when the file is readable again.
-        item = next_manifest["files"].pop(name, None) or retained.pop(name, None)
+        # A newer record (an older release reinstalled meanwhile) wins over the one set aside.
+        item, aside = next_manifest["files"].pop(name, None), retained.pop(name, None)
+        item = item or aside
         if not item:
             continue
         if state_name == "replaced":

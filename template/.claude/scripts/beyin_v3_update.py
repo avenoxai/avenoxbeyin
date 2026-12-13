@@ -1145,11 +1145,20 @@ def rollback(vault, state):
                     kept.append(item['name'])
                     continue
             if skipped and restore and item['scope'] == 'state' and item['name'] == 'v3-install.json':
-                # A pre-parts uninstall must not claim the registrations we left to the user.
-                record = json.loads(restore)
-                if skipped.intersection(record['files']):
-                    for name in skipped:
-                        record['files'].pop(name, None)
+                # A pre-parts uninstall must not claim the registrations we left to the user. The
+                # evidence a later `off` needs moves aside (retained_hooks, which an older release
+                # ignores), taken from the record that describes the file as rollback leaves it.
+                record, now = json.loads(restore), json.loads(actual) if actual else {}
+                changed = bool(skipped.intersection(record['files']))
+                for name in sorted(skipped):
+                    record['files'].pop(name, None)
+                    evidence = now.get('files', {}).get(name) or (now.get('retained_hooks') or {}).get(name)
+                    if evidence is not None and (record.get('retained_hooks') or {}).get(name) != evidence:
+                        record.setdefault('retained_hooks', {})[name] = evidence
+                        changed = True
+                if changed:
+                    if record.get('retained_hooks'):
+                        record['commands'] = list(dict.fromkeys(record.get('commands', []) + now.get('commands', [])))
                     restore = jbytes(record)
             operations.append(dict(item, old=encode(actual), new=encode(restore), old_mode=item.get('new_mode'), new_mode=item.get('old_mode'),
                                    # A merged settings file holds edits made after the update: keep its new mtime.
