@@ -1652,10 +1652,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
     data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
-    data.pop("avenox-beyin", None)
+    legacy = data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
-        data.pop("beyin-v3", None)
-        if path.exists():
+        product = data.pop("beyin-v3", None)
+        # Rewrite only to take a Beyin group out, or a file an install already records. A user's
+        # file with nothing of ours keeps its bytes (formatting included) and stays unrecorded.
+        if path.exists() and (product is not None or legacy is not None
+                              or ".agents/hooks.json" in manifest.get("files", {})):
             add(".agents/hooks.json", jbytes(data))
     else:
         managed = {}
