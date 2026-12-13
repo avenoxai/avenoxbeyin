@@ -157,6 +157,7 @@ class ShortSubjectTest(v3_passage_test.Vault):
     def test_name_boundaries_reject_each_literal_independently(self):
         forms = (r'folder\{}', r'{}\cfg', '{}‐2', '{}‑2', '{}́', '{}．com',
                  '{}?client=yes', '{}!text', "{}'other", "{}'yiz", "{}’yıx", '{};version', '{},ext',
+                 "{}'nin-değeri", "{}'niş", "{}'yi:konu", '{}?!client', '{}...txt',
                  'part.{}', '@{}', '{}-next', 'https://{}/api', 'a_{}', '{}#', '{}+')
         for n, form in enumerate(forms):
             code = 'NET' + str(n)
@@ -165,7 +166,9 @@ class ShortSubjectTest(v3_passage_test.Vault):
                 self.assertEqual(self.sources(f"{code} için bilgi verir misin?"), [])
 
     def test_real_sentence_boundaries_and_inflected_names_remain_visible(self):
-        for n, surface in enumerate(('{}?', '{}!', '{}…', '“{}”', "'{}'", "{}'yi", '{}’de.', '{}: rapor')):
+        examples = ('{}?', '{}!', '{}…', '“{}”', "'{}'", "{}'yi", '{}’de.', '{}: rapor',
+                    "{}'nin", '{}’nin', '“{}?”', '({}?)', '{}?!', '“{}’nun?!”')
+        for n, surface in enumerate(examples):
             code = 'BUS' + str(n)
             self.seed(str(n), surface.format(code))
             with self.subTest(surface=surface):

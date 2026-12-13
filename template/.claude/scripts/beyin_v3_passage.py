@@ -849,7 +849,7 @@ _REQUEST_WORDS = frozenset("""
     hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
-_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün'.split())
+_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
 
 
 def _requested_name(query):
@@ -900,7 +900,7 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     literal = ''.join(map(spelling, name))
     suffix = '|'.join(sorted(_CASE_SUFFIX))
     left = r"""(?<![^\s(“"'‘\[`])"""
-    right = r"""(?:$|[\s)\]”"`]|[.,:;!?…](?!\S))"""
+    right = r"""[.,:;!?…]{0,4}(?:$|[\s)\]”"`])"""
     pattern = re.compile(left + literal + r"(?=(?:['’](?:" + suffix + r")?)?" + right + ")")
     owner = None
     for record in candidates:
@@ -924,7 +924,7 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
         if record['id'] != owner:
             return None
         stop = min(end, start + 4096)
-        found = pattern.search(record['text'], start, stop + 8)  # include suffix and punctuation lookahead
+        found = pattern.search(record['text'], start, stop + 12)  # include suffix and punctuation lookahead
         return found if found and found.end() <= stop else None
 
     for rank, match in search(index, reduced, 1, floor, ignored=ignored, compounds=compounds,
