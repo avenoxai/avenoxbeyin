@@ -404,8 +404,9 @@ geçerlidir.
   Ayar yoksa aynı olaya bağlı kullanıcı kancaları korunur; Beyin kendi grubunu sona ekler ve
   kaldırırken yalnız kendi grubunu çıkarır. Beyin'in de kancası olan bir olayda başka bir aracın
   kancası varsa kurucunun `--plan` çıktısı (`diger_hooklar`) ve `doctor` (`katman.diger_hooklar`)
-  bunu dosya, olay ve kısaltılmış ad (betiğin ya da programın dosya adı; argüman ve ortam
-  değişkeni gösterilmez) ile bildirir. Yalnız bilgidir: sağlık durumunu değiştirmez, kurulum o
+  bunu dosya, olay ve kısaltılmış ad (programın ya da yorumlayıcının çalıştırdığı betiğin dosya
+  adı; yalnız bu konumlardan okunur, betiğe benzeyen bir argüman bile ad sayılmaz, argüman ve
+  ortam değişkeni gösterilmez) ile bildirir. Yalnız bilgidir: sağlık durumunu değiştirmez, kurulum o
   kancalara dokunmaz. Öbür kanca da bir hafıza motoruysa ve kayıt açıksa iki motor aynı olaylarda
   çalışır: bağlam iki kez eklenir, Stop iki kez durur. Bunu önlemek için kaydı `replaced` ya da
   `off` yapın.

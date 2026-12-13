@@ -2855,8 +2855,11 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['index_exclusions'] = {'excluded_dirs': excluded_names}
                 if index_error is not None:
                     result['index_exclusions']['error'] = index_error
-                    result['index_exclusions_notice'] = ('index.json gecersiz; klasor haric tutma listesi uygulanmiyor, '
-                                                         'her sey indeksleniyor.')
+                    kept = sorted(index_settings.last_applied(state) - {index_settings.dir_key(name) for name in excluded_names})
+                    if kept:
+                        result['index_exclusions']['kept'] = kept
+                    result['index_exclusions_notice'] = ('index.json gecersiz; listede okunabilen adlar ve son taramanin '
+                                                         'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
             import beyin_v3_parallel as parallel
             if args.parallel_sessions is not None:

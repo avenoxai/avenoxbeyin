@@ -348,9 +348,39 @@ def index_exclusion_lines(report, pruned=False):
                      ', '.join(plain_text(name) for name in report['excluded_dirs']) +
                      (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if pruned else '') + '.')
     if report.get('error'):
+        kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
         lines.append('index.json geçersiz (' + plain_text(report['error']) +
-                     '); klasör hariç tutma listesi uygulanmıyor, her şey indeksleniyor.')
+                     '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu klasörler (' +
+                                                     ', '.join(kept) + ')' if kept else '') +
+                     ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
     return lines
+
+
+def index_exclude_arguments(names, windows=None):
+    """`--index-exclude-dir=NAME` arguments that pass every name exactly as it is when pasted.
+
+    One quoted word per name, value attached with "=" so a leading dash is never an option:
+    POSIX shells get shlex quoting (no $, backtick, quote or glob expansion), PowerShell (Windows,
+    where doctor suggests `py -3`) single quotes with every kind of single quote doubled. A name
+    index.json cannot hold (a control character, a slash, `.`/`..`, surrounding spaces) is left
+    out: no command can list it."""
+    import re
+    import shlex
+    windows = sys.platform == 'win32' if windows is None else windows
+    words = []
+    for name in names:
+        if (not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 255
+                or '/' in name or '\\' in name or name in ('.', '..')
+                or any(unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS for ch in name)):
+            continue
+        word = '--index-exclude-dir=' + name
+        if not windows:
+            words.append(shlex.quote(word))
+        elif re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word):
+            words.append(word)
+        else:
+            words.append("'" + re.sub('[\'\u2018\u2019\u201a\u201b]', lambda match: match.group(0) * 2, word) + "'")
+    return ' '.join(words)
 
 
 def sensitive_review_lines(report, py_cmd):
@@ -361,13 +391,13 @@ def sensitive_review_lines(report, py_cmd):
         return []
     shown = ', '.join(plain_text(entry['dir']) + (' (' + str(entry['notes']) + ' not)' if entry.get('notes') else '')
                       for entry in dirs[:5])
-    arguments = ' '.join('--index-exclude-dir ' + (plain_text(entry['dir']) if all(
-        ch.isascii() and (ch.isalnum() or ch in '._-') for ch in entry['dir']) else '"' + plain_text(entry['dir']) + '"')
-        for entry in dirs)
-    return ['Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ' + shown +
-            (' ve başka klasörler' if len(dirs) > 5 or review.get('truncated') else '') +
-            '. Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ' + py_cmd +
-            ' beyin.py preferences ' + arguments + ', ardından ' + py_cmd + ' beyin.py sync']
+    arguments = index_exclude_arguments([entry['dir'] for entry in dirs])
+    line = ('Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ' + shown +
+            (' ve başka klasörler' if len(dirs) > 5 or review.get('truncated') else '') + '.')
+    if arguments:
+        line += (' Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ' + py_cmd +
+                 ' beyin.py preferences ' + arguments + ', ardından ' + py_cmd + ' beyin.py sync')
+    return [line]
 
 
 def env_override_lines(overrides):
@@ -1733,13 +1763,11 @@ def human_result(result, command, installed_version=None):
                                                        for entry in (hint.get('dirs') or [])[:3]) +
                          (' ve başka klasörler' if more > 0 or hint.get('truncated') else '') +
                          '). Sizin notunuz değilse indeks dışında tutun: ' + py_cmd +
-                         ' beyin.py preferences ' + ' '.join('--index-exclude-dir ' + plain_text(name)
-                                                            for name in hint.get('names') or []))
+                         ' beyin.py preferences ' + index_exclude_arguments(hint.get('names') or []))
         arch_hint = index_scope.get('archive_hint') or {}
         if arch_hint.get('notes'):
             more = len(arch_hint.get('dirs') or []) - 3
-            exclude_args = ' '.join('--index-exclude-dir ' + (('"' + plain_text(name) + '"') if ' ' in name else plain_text(name))
-                                    for name in arch_hint.get('names') or [])
+            exclude_args = index_exclude_arguments(arch_hint.get('names') or [])
             lines.append('Arşiv kapsamı (bilgi): arşiv klasörlerinde emekli edilmemiş (canlı sayılan) ' + str(arch_hint['notes']) +
                          ' not indeksli (' + ', '.join(plain_text(entry['dir']) + ': ' + str(entry['notes'])
                                                        for entry in (arch_hint.get('dirs') or [])[:3]) +
