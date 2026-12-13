@@ -2214,7 +2214,29 @@ def main(*, grant_origin=None):
                                                  budget_chars=limit, project=project)
                 except (ValueError, OSError):
                     pass  # Optional local continuity cannot break basic retrieval.
-                if query and not inherited:
+                # A known directory change can veto a scoped continuation.
+                # It never filters an ordinary search or a shared note.
+                if inherited and project is None and context.get('records'):
+                    try:
+                        from beyin_v3 import read_project_scopes, record_scope
+                        active = resolve_active_project(vault, working_directory(payload, args.harness))
+                        if active is not None:
+                            scopes = read_project_scopes(vault)
+                            if any((record_scope(r, scopes) if scopes else r.get('project')) not in (None, active)
+                                   for r in context['records']):
+                                context, inherited = {'records': []}, False
+                    except (ImportError, OSError, ValueError):
+                        context, inherited = {'records': []}, False
+                search_turn = bool(query and not inherited)
+                if search_turn:
+                    # With no verified object, a pronoun alone cannot justify
+                    # a new topic or an advisor call, even with a Jev config.
+                    try:
+                        from beyin_v3_continuity import reference_only
+                        search_turn = not reference_only(query)
+                    except ImportError:
+                        pass  # An older continuity module still supports ordinary lookup.
+                if search_turn:
                     # An empty turn emits no search metadata. The CLI still computes stale_count,
                     # and an enabled advisor still gets its usual passage index and loose pool.
                     skip_search = False
@@ -2232,7 +2254,7 @@ def main(*, grant_origin=None):
                             pass
                 # Vague continuations use current local references, not remote transcripts.
                 # Without a jev.json the provider module is never even imported.
-                if query and not inherited and (state / 'jev.json').exists():
+                if search_turn and (state / 'jev.json').exists():
                     remaining = HOOK_BUDGET - (time.monotonic() - started)
                     if remaining >= 0.8:
                         try:
