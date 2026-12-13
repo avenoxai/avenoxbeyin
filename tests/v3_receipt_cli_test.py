@@ -133,6 +133,22 @@ class ReceiptCliTest(unittest.TestCase):
         self.assertNotIn('session', saved)
         self.assertEqual(saved['harness'], 'codex')
 
+    def test_codex_receipt_does_not_borrow_claude_environment_session(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID='outer-claude-session')
+        for mode, harness_args in (('default', ()), ('explicit', ('--harness', 'codex'))):
+            with self.subTest(mode=mode):
+                event_id = 'codex-in-claude-' + mode
+                result = run_python(
+                    self.vault / 'beyin.py',
+                    ['receipt', *harness_args, '--event-id', event_id,
+                     '--summary', 'Test result', '--ref', 'notes/ilk.md'],
+                    self.vault, env,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
+                saved = self.saved(event_id)
+                self.assertEqual(saved['harness'], 'codex')
+                self.assertNotIn('session', saved)
+
     def test_missing_event_id_exits_two(self):
         self.assert_parse_error(['--summary', 'Summary', '--ref', 'notes/ilk.md'],
                                 '--event-id is required in flag mode')
