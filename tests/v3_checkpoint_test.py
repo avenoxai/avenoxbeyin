@@ -655,6 +655,21 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn("KORUNAN_İÇERİK", json.dumps(result, ensure_ascii=False))
                 self.assertFalse((self.state / "learning-state.jsonl").exists())
 
+    def test_checkpoint_uses_the_same_live_gate_for_indirect_and_hidden_learning_sources(self):
+        (self.vault / 'private-note.md').write_text('---\nvisibility: private\n---\n# Hidden', encoding='utf-8')
+        receipt = self.sync.receipt('restricted', 'Synthetic', ['private-note.md'], 'claude')
+        (self.vault / '.hidden').mkdir()
+        (self.vault / '.hidden/topic.md').write_text('# Hidden', encoding='utf-8')
+        (self.vault / 'private-note.txt').write_text('---\nvisibility: private\n---\n# Hidden', encoding='utf-8')
+        for source in (receipt['source'], '.hidden/topic.md', 'private-note.txt'):
+            with self.subTest(source=source):
+                result = run_checkpoint(self.sync, self.vault, self.state, {
+                    'learn': [{'candidate': 'SENTINEL', 'source': source}],
+                }, harness='claude', session='check')
+                self.assertEqual(result['steps']['learn']['status'], 'error')
+                self.assertNotIn('SENTINEL', json.dumps(result))
+                self.assertFalse((self.state / 'learning-state.jsonl').exists())
+
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"
         section = quickstart.read_text(encoding="utf-8").split("### Oturum kontrol noktası", 1)[1]

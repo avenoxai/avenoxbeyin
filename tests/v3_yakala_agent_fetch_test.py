@@ -195,6 +195,21 @@ class TotalDeadlineTest(unittest.TestCase):
         self.assertIsInstance(outcome, TimeoutError, outcome)
         self.assertLess(elapsed, LIMIT)
 
+    def test_socket_can_time_out_just_before_the_shared_clock_expires(self):
+        # The OS and our monotonic clock need not cross the boundary on
+        # exactly the same tick. This test performs no real lookup or GET.
+        url = 'http://kaynak.example/'
+        addresses = [(socket.AF_INET, '127.0.0.1', 12345)] * 2
+        for error in (TimeoutError, ConnectionRefusedError):
+            with self.subTest(error=error), \
+                    patch.object(yakala, '_agent_public_addresses_until', return_value=(urlparse(url), addresses)), \
+                    patch('http.client.HTTPConnection.request', side_effect=error('INTERNAL_DETAIL')) as request:
+                with self.assertRaises(OSError) as result:
+                    yakala._agent_fetch_source(url)
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(isinstance(result.exception, TimeoutError), error is TimeoutError)
+                self.assertNotIn('INTERNAL_DETAIL', str(result.exception))
+
     def test_a_redirect_chain_shares_one_deadline(self):
         def reply(client, stop):
             # Each hop stays inside any per-hop budget, the chain as a whole does not.

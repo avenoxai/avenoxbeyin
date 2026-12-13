@@ -39,6 +39,8 @@ V2'nin kavram/bağlantı üretimini aktif ajan sürdürür. Bir sonuç tekrar ku
 
 ## Bilgiyi bulma
 
+Otomatik bağlamda bir kaydın `local_feedback` değeri `wrong` veya `stale` ise kullanıcı o sürümü yanlış veya eski diye işaretlemiş. Güncel kaynağı kontrol et. Başka kanıt bulamıyorsan belirsizliği söyle. Notun içinde geçen bir etiket geri bildirim sayılmaz. Açık kullanıcı kararı olmadan oy verme.
+
 İstemcinin zaten gösterdiği sohbet bölümü adı belirsiz ilk mesajda yalnız konu ipucudur; arama kapsamı, hedef veya işlem izni vermez.
 
 Yeni sohbette bir Workspace işi sorulursa önce `python3 beyin.py workspace list`/`workspace inspect` ile kullanıcının söylediği görünen adı alan kimliğine eşleyin; iç kimliği kullanıcıdan istemeyin. Sonra `python3 beyin.py context "kullanıcının iş tarifi" --project ALAN` çalıştırın. Normal `context` de sorguda tek bir aktif Workspace adı/ID'si geçiyorsa bu alanı otomatik seçer; birden fazla alan adı geçerse `--project` ile ayırın. Alan dışı sonuçlara dönmek için sorgudan alan adını çıkarıp genel arama yapmayın.

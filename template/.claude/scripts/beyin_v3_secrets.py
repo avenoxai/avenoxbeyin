@@ -301,8 +301,11 @@ _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK
               + r"(?=(?:" + _SPACE + r"|(?-i:\\{1,8}t))*" + _NEXT_WORD + r"*\d)"
               + "(?:(?:" + _SPACE + r"|(?-i:\\{1,8}t))+|(?=" + _NEXT_WORD + "+" + _SPACE + "*(?:"
               + _LINE_BREAK + r"|\Z))))?(?!(?-i:\\{1,8}n|\\{1,8}r\\{1,8}n))")
+# Every label starts with a Unicode word character, including Turkish
+# letters and an environment prefix's underscore. After a failed escaped
+# quote, reject punctuation before trying all label alternatives again.
 _ASSIGNMENT = re.compile(
-    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?""" + _SECRET_NAME +
+    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)""" + _SECRET_NAME +
     r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|[:=])""" + _VALUE_GAP
     + _SECRET_VALUE)
 

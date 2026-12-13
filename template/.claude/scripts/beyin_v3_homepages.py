@@ -594,11 +594,22 @@ def _edit(engine, snapshot, old, new):
 
 def reconcile(engine, *, on_write=None):
     """Re-read live files for every cell; report only divergent fields for choice."""
+    def live_note(source):
+        snapshot = engine.note_read(source)
+        if snapshot['content'] is None:
+            raise NoteConflict('homepage or selected note disappeared during sync')
+        return snapshot
+
     scopes = read_project_scopes(engine.root)
     with engine.store._connect() as db:
-        indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
-        records = (json.loads(row[0]) for row in db.execute('SELECT payload FROM records'))
+        # The writer emits literal ASCII field names. Keep all possible
+        # escaped spellings and non-text rows on the ordinary JSON decoder.
+        rows = db.execute('SELECT payload FROM records')
+        records = (json.loads(payload) for payload, in rows if not isinstance(payload, str)
+                   or '"workspace_homepage"' in payload or r'\u00' in payload)
         pages = [record['source'] for record in records if record.get('workspace_homepage') is True]
+        if pages:
+            indexed = {row[0] for row in db.execute('SELECT source FROM markdown_sources')}
     result = dict(updated=0, conflicts=[], warnings=[])
     # Also when the last homepage is gone, so nothing is left at its path to inherit.
     try:
@@ -615,7 +626,7 @@ def reconcile(engine, *, on_write=None):
         selected = selections.get(page, {})
         unselected = False
         try:
-            snapshot = engine.note_read(page)
+            snapshot = live_note(page)
             home, _ = parse(snapshot['content'])
             if home.get('workspace_homepage') is not True or not _writable(home):
                 continue
@@ -633,7 +644,7 @@ def reconcile(engine, *, on_write=None):
                 source = binding['source']
                 if source not in indexed or source == page:
                     raise ValueError('selected source must be a separate indexed human note')
-                current = engine.note_read(source)
+                current = live_note(source)
                 metadata, body = parse(current['content'])
                 if (_source_id(source, metadata) != binding['record_id'] or binding['record_id'] in superseded or
                         not _eligible(home, dict(metadata, text=body), page, source, scopes)):
@@ -675,7 +686,7 @@ def reconcile(engine, *, on_write=None):
                     value = proposed
                 updated = _cell(dict(binding, base=value), value)
                 if updated != original[0]:
-                    latest = engine.note_read(page)
+                    latest = live_note(page)
                     latest_home, _ = parse(latest['content'])
                     if latest_home != home:
                         raise NoteConflict('homepage configuration changed; rerun sync')

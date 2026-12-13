@@ -90,7 +90,13 @@ eşleşmiyorsa komut hata verir. Geri bildirim notu düzenlemez, yerel sayacı a
 
 Kimliği kullanım veritabanında kayıtlı bir boş turun tekrarı, daha yeni bir turun
 geri bildirim hedefini silmez. Güncelleme, önceki sürümün kaydetmediği boş tur
-kimliklerini geriye dönük eklemez.
+kimliklerini geriye dönük eklemez. Bağlam kapalıysa geri bildirim ipucu gösterilmez.
+İpucu en fazla on eski yolu güncel görünürlük ve dizin dışlamalarına göre yeniden denetler.
+Aynı soruda yeni metin gelirse gösterim sayılır. İpucuyla verilen oy, önceki turda okunan
+sürüme gider.
+Kilit veya zaman sınırı nedeniyle son tur kaydedilemezse, yerel durum dizini yazılabildiği
+sürece o oturum için boş bir işaret dosyası bırakılır. Yeni bir tur kaydedilene kadar
+önceki kayda geri bildirim verilmez. Dosya adı oturum kimliğinin özetini kullanır.
 
 SessionStart, `wrong` ve `stale` sayısının toplamı `ok` sayısından büyük olan notları
 sayar ve tek satır ekler: `Notes marked wrong or stale more often than ok: N. List them with beyin.py feedback --list.`
@@ -104,8 +110,20 @@ indeks kaydı ile canlı dosya için ayrı ayrı en çok 512 KiB. Dosya okuması
 büyüyen bir dosya bütçeden fazla okunmaz. Bütçe aşılırsa, ya da işaretli notlardan biri
 bütün indeksi okuyan bir çalışma alanı ana sayfasıysa, satır hiç gösterilmez; eksik bir sayı verilmez.
 Elle çağrılan `feedback --list` bütçesizdir ve tam listeyi verir.
-Sayaçlar geri bildirimin zamanını ve notun o anki sürümünü tutmaz: sonraki bir düzeltme veya
-`ok` öncekinden ayırt edilemez, yalnız sayıların dengesi kullanılır. Not, sıralama ve arşiv değişmez.
+Bu sayılar geçmişi gösterir. Bir notu düzelttiğinizde eski oylar silinmez.
+
+Otomatik aramada bir notun **aynı sürümü** yeniden sunulduğunda, son açık olumsuz geri bildirim
+o kaydın yanında `local_feedback` alanında görünür. `wrong` yanlış, `stale` eski bilgi demektir.
+Ajan bu bilgiyi kullanmadan önce kaynağı kontrol etmelidir. Aynı sürüme verilen `ok` uyarıyı kaldırır.
+Not düzenlendiğinde, taşındığında veya aynı kimlikle yeniden yazıldığında eski işaret yeni sürüme
+taşınmaz. Sürüm bilgisi olmayan eski turlardan uyarı üretilmez. Tekrar sunulmak bir oy sayılmaz.
+
+Bu denetim, sıralama ve görünürlük denetimlerinden sonra, metin istemcinin bütçesine sığdırılırken
+çalışır. Notun kendisini ve açıkça çağrılan `context` sonuçlarını değiştirmez. Makineye özel
+`note-usage.sqlite3` içinde sunulan notun kimliği, yolu, revizyonu ve dosya özetinden bir parmak izi
+üretilir. En fazla 2.000 oturumun son teslimi ve 2.000 uyarı saklanır. Yeni kayıtlar istemi veya not
+metnini içermez. Dosya kilitliyse uyarı atlanır. Eski sürümle yazılan yeni bir tur önceki sürüm bağını
+geçersiz kılar. Geri alınmış istemciler uyarı göstermez ve yalnız geçmiş sayaçlarını günceller.
 
 Codex reports edits when its PostToolUse event names an editor matched by the installed hook. In code-mode hosts that report only the outer `exec` call, an inner `apply_patch` can change Markdown without opening the edit window. Receipt coverage can then undercount edits. Record a receipt explicitly after meaningful work. SessionStart context and the Stop event have separate triggers.
 
@@ -133,6 +151,17 @@ Açık yerel aramada `context "Xorblat" --near-name` en az beş harfli bilinmeye
 Each wording ranks independently. Results alternate by rank, with the primary first at each rank. A repeated record ID keeps its first position. One final pack applies the requested limit and character budget. The wording that first contributes a record determines its excerpt. With `--share balanced`, the dominant-score comparison applies only to scores from the same wording. Compact `--list` retains its usual row limit and short snippets independently of the full-text budget. Its scores belong to the contributing wording. `unmatched_terms` describes the primary and `also_unmatched_terms` the alternate, both against the final delivered records. An empty delivery abstains. A partial lexical match can still be unrelated, so check the cited text. The extra wording adds up to one local ranking pass. There is no language detection, translation or automatic hook retry.
 
 Reported-by: @zPfizer ([#973](https://github.com/avenoxai/avenoxbeyin/issues/973)). @Srcanesen supplied the reverse-language examples in the same issue.
+
+Per-turn retrieval first checks whether the previous topic still answers a short continuation.
+A verified continuation reads the saved sources (at most three) without also searching every passage.
+The check still consults the index for hidden replacements, verifies project, visibility, exclusions,
+revision and live source hashes, and uses only the text ranges actually delivered. It does not extend
+the topic lifetime. If verification fails or new terms point elsewhere, ordinary strict retrieval runs.
+Without a local advisor configuration, a short acknowledgement with no topic skips passage construction
+after the same term filter used by strict retrieval. Explicit searches and their stale counts are unchanged.
+Run `python3 bench/turn_context.py --notes 10000 --repeat 7` to count reads and time new hook processes
+on an installed synthetic vault. Use `--repo` for another checkout. The comparison digest masks only the
+receipt header clock. Background synchronization is excluded.
 
 Automatic per-turn context (`UserPromptSubmit`) carries the same diagnostic since #909, so an agent sees that a loosely related record does not contain the prompt's main term. The hook envelope gains `unmatched_terms` only when a delivered record exists and at least one prompt term is missing; a fully covered prompt, an empty match and SessionStart are unchanged. The hook list differs from the command's in four ways: it keeps prompt order instead of sorting; it lists at most eight words; besides stopwords it skips question wrappers, pronouns and auxiliaries (`should`, `we`, `gibi`, `daha`), single letters, one- or two-digit numbers and words longer than 64 characters (a pasted hash run, hex calldata or base64 blob is not a topic word), and it counts a hyphenated name (`claude-mem`, `e-posta`) as one term, held by its joined spelling or by every part, the way retrieval matches it (#430); a Turkish possessive is also held by its short root (`boyum` by a record saying `Boy`), with the same whole-word and pronoun exceptions as `_query_roots`, and two words on one root count once; and records held back as already delivered this session (context dedupe) count as covering. A continuation answered from the previous topic (continuity) carries no field, because its vague words are not the topic. The field never costs a record: the hook renders the turn exactly as without the feature (including the client rebudget), computes the list from what that render delivered, and only then inserts the field before the envelope's closing brace, when the result still fits the context budget and the client cap (10,000 UTF-16 characters for Claude Code). The records, their clipping, the receipt suffix and the client fit therefore stay byte for byte as without the field; when the records leave too little room, the field is left out. Each coverage check tokenizes the delivered records (at most five) once: one check for the threshold when it is on, and one for the field.
 
@@ -346,15 +375,39 @@ POSIX'te özgün görünüm değiştirilmeden önce arşiv dosyası, arşiv dizi
 veya uzak dosya sistemi için mutlak kalıcılık garantisi değildir. Windows'ta dizin
 `fsync` desteği bulunmadığından aynı kalıcılık iddiası yapılmaz.
 
+### Öğrenim incelemesi
+
+`learn --review` son eşitlemenin dizinini salt okunur açar. Son 7 UTC takvim gününde en yeni 100 kaydı incelemek için `recap` ile aynı görünürlük denetimini kullanır. `doctor` bu incelemeyi zaten okuduğu haftalık görünüm üzerinden yapar. `SessionStart` yalnızca açılış için seçilmiş son kayda bakar ve en fazla 8 kaynak denetler.
+
+- Özel, güvenilmeyen, eksik veya başka bir kayıt üzerinden dolaylı aktarılan kaynaklar, gizlenmiş özetler, elle girilmiş kayıtlar ve kasa dışı iş beyanları listeye girmez. Kayıt dosyası 16.384 karakteri geçerse veya güncel dosya ile dizindeki beyan uyuşmazsa inceleme o kaydı atlar. Dosyalar değiştiğinde önce `sync` çalıştırın.
+- `missing_label` etiketsiz kayıtları, `empty_label` içi boş etiketleri, `declared` en az bir açık öğrenim beyanı olan kayıtları sayar. Gerekçeli veya gerekçesiz `Öğrenilen: yok` olumlu beyan sayılmaz.
+- `with_concept_ref` bir kavram notuna atıf sayar. Bu sayı notun güncellendiğini veya dersin doğru olduğunu kanıtlamaz. Üretilmiş görünümler ve `knowledge/index.md` kavram notu sayılmaz. İnceleme, komut önerisi ve açılış hatırlatması `generated: true` alanını notun önbilgisi içinde arar. Başka bir alanda aynı ifadenin geçmesi notu üretilmiş yapmaz. Açılışta ayrıca her Markdown kaynağının güncel içeriği dizindeki parmak iziyle doğrulanır. Otomatik üretilen notlar dizine girmediği için bunlara atıf yapan kayıt açılışta gösterilmez. Bu kayıt görünürse `learn --review` komutuyla ayrıca incelenebilir.
+- Aynı beyan satırları ve aynı kaynak yolları tek inceleme maddesi olur. Kaynak yollarından biri farklıysa benzer ifadeler birleştirilmez. Proje adı metinden tahmin edilmez. Aynı kaynaklarla ve aynı beyanla yazılan daha yeni bir kayıtta ayrıca bir kavram notu gösterilirse önceki madde listeden düşer.
+- `pending` ayrı inceleme maddelerinin sayısıdır. `items` en çok 10 maddeyi, önce en çok farklı istemci ve oturum çiftinde görülenleri, eşitlikte en yenileri verir. Her maddede son kayıt yolu, tarih, tekrar sayısı ve bilinen oturum sayısı bulunur. `missing_sources` en yeni 10 etiketsiz kaydın yolunu verir. `truncated` inceleme veya liste sınırına takılan kayıt olduğunda doğrudur. Özetler, alıntılar, kullanıcı iletileri ve oturum kimlikleri bu çıktıya kopyalanmaz.
+
+İnceleme model çağırmaz, aday defterini değiştirmez ve kalıcı not yazmaz. Kullanıcı hakkında bir gözlemi onaylamaz. [Doğrulama ve kavram notuna aktarma](PREFERENCES.md#yeni-oturuma-kalan-öğrenimleri-gözden-geçirme).
+
+### Aday kaynağını doğrulama
+
+`learn --candidate` ve `learn --list` komutları, bir kaynak belirtilmişse güncel dosyanın görünürlüğünü ve güven düzeyini son eşitlemedeki kayda ek olarak denetler. Kaynağın kasaya göre yolunu veya dizindeki yalın not kimliğini kullanabilirsiniz. Kimlik kullanırsanız dosyanın özeti de dizinle eşleşmelidir. Düzenlemeden sonra `sync` çalıştırın veya güncel dosyanın yolunu verin. Aynı kimliğe denk gelen yazımlardan biri özel ya da güvenilmezse kaynak kabul edilmez. Eşitleme yapılmamış olsa da artık özel olan, dışlanan, taşınan veya iç içe bir Git deposuna girmiş dosyaya dayanarak yeni aday eklenmez. Mevcut aday, defterdeki satırı silinmeden listeden gizlenir. Aynı denetim hem iş kaydıyla otomatik sonuçlandırmada hem `learn --resolve` işleminde uygulanır. Gizli aday açık kalır ve başka bir görünür kaynağın sonuçlandırılmasını engellemez. Açık adayların listesi, ilgili bütün kimlikleri tek dizin taramasında denetler. Kaynak belirtilmemişse dosya denetimi uygulanmaz. `checkpoint` de kaynak belirtilen adayları aynı denetimden geçirir.
+
+Bir eşitlemede bütün dizin kayıtları Markdown dosyalarıyla birebir eşleşiyorsa Beyin bu durumu yerel veritabanında işaretler. `learn --candidate`, `learn --list` ve sonuçlandırma sırasında kimliklerle yolları tarar. Yalnızca eşleşen kayıtların içeriğini çözer. Aynı kimliğin veya yolun farklı yazımlarını da denetler. İzin kararı her seferinde canlı kaynaktan tekrar alınır.
+
+İki tablodan birine yazmak, eski bir istemciyle yazmak dahil, bu işareti geçersiz kılar. İşaretin bağımsız nesil kaydıyla eşleşmediği, veri tablosunda değişiklik olduğu veya şemanın değiştiği durumda bütün kayıtlar yeniden incelenir. Bir sonraki başarılı eşitleme, eşleşme koşulları sağlanıyorsa hızlandırmayı yeniden açar. Açılıştaki sınırlı denetim ayrı çalışır.
+
+Yerel ölçümü depo kökünde `python3 bench/learning_sources.py --notes 4096 --entries 20000 --repeat 16` ile tekrarlayabilirsin. Önceki güvenilir bir sürümü ölçmek için `--repo` ile o sürümün kaynak klasörünü ver. Betik geçici bir kasa kurar, sentetik Markdown dosyalarını eşitler ve yalnız son satırı eşleşen bir aday defteri oluşturur. Süreler işlemci süresidir. Kaynak denetiminin tepe Python bellek ölçümü SQLite belleğini ve sürecin toplam belleğini içermez.
+
+Açılışta 512 KiB sınırındaki aday defterinde yalnız kaynaksız adaylar varsa sayı ve en eski tarih verilir. Kaynaklı adaylar varsa görünmeyen satırların sayısı veya tarihi açıklanmaz. Ajan en fazla sekiz ayrı yol veya kimlik için, dosya ve dizin kaydı başına 64 KiB sınırıyla, yalnızca listeyi incelemeyi önerebilir. Açılış bütün not dizinini taramaz. Kesin listeyi almak için `python3 beyin.py learn --list --all` çalıştırın.
+
 ### Öğrenim adaylarını sonuçlandırma hataları
 
-Açık bir `learn --resolve distilled|discarded` isteğinde aday defterinin varlığını denetleme veya mevcut defteri okuma, kilitleme ya da yazma işlemi bir G/Ç hatasıyla başarısız olursa komut çıkış 1 verir. JSON hatası, özel dosya yolu veya defter içeriği yerine sabit `learning candidate resolution failed` mesajını taşır. Başarılı sonuçlandırma, hatasız tamamlanan eşleşmesiz istek ve defterin bulunmaması mevcut sonuçlarını ve çıkış 0 davranışını korur. Eşleşme bulunmasa da mevcut yeniden yazma adımı çalışır; bu adımın G/Ç hatası da çıkış 1 verir. Receipt'in otomatik aday takibi isteğe bağlı kalır; sonuçlandırma hatası kalıcı receipt'i geri almaz veya başarısız saymaz. Defter biçimi ve yazma/tekrar davranışı değişmez.
+Açık bir `learn --resolve distilled|discarded` isteğinde aday defterinin varlığını denetleme veya mevcut defteri okuma, kilitleme ya da yazma işlemi bir G/Ç hatasıyla başarısız olursa komut çıkış 1 verir. JSON hatası, özel dosya yolu veya defter içeriği yerine sabit `learning candidate resolution failed` mesajını taşır. Başarılı sonuçlandırma, hatasız tamamlanan eşleşmesiz istek ve defterin bulunmaması mevcut sonuçlarını ve çıkış 0 davranışını korur. Eşleşme bulunmasa da mevcut yeniden yazma adımı çalışır; bu adımın G/Ç hatası da çıkış 1 verir. İş kaydı sırasında otomatik aday takibi aynı oturum ve kaynakla eşleşen açık aday bulamazsa defteri yeniden yazmaz. Sonuçlandırma hatası kaydedilmiş işin durumunu değiştirmez. Defter biçimi korunur. Bir iş kaydı aynı oturumdaki bir kaynağa birden fazla kapsamda aday bulursa o kaynak için karar vermez. Aynı kayıtla anılan diğer kaynakların tek kapsamlı adaylarını sonuçlandırabilir.
 
 Açık `learn --list` isteği de mevcut aday defterinin denetimi veya okunması G/Ç hatasıyla başarısız olduğunda çıkış 1 ve özel yol/içerik içermeyen sabit `learning candidate listing failed` mesajı verir. Bulunmayan veya normal dosya olmayan defter boş liste olarak kalır. Bozuk satırlar atlanır; hook aday kontrolleri en iyi çaba olarak kalır.
 
 Defter geçersiz UTF-8 içeriyorsa `learn --list` ve `learn --resolve` aynı sabit hata mesajlarıyla çıkış 1 verir. Hook ve receipt işlemleri bu okuma hatasına rağmen devam eder ve defterin baytları korunur.
 
-`learn --list --session SESSION`, `learn --resolve … --session SESSION` ile aynı oturum eşleşmesini kullanır: başka oturumların veya oturumsuz CLI adaylarının satırları bu listeye girmez. Oturumsuz adayları ayrı görmek için `learn --list --session cli`, tüm oturumları görmek için oturum filtresiz `learn --list` ya da `learn --list --all` kullanın. `--scope` listeyi ayrıca daraltabilir. Oturum filtresi belirtilmeyen `--resolve` varsayılan oturumu kullanmaya devam eder; bütün oturumlarda sonuçlandırmak için açıkça `--all` gerekir. Bu listeleme değişikliği receipt'in otomatik sonuçlandırma ve Stop hatırlatma kurallarını değiştirmez.
+`learn --list --session SESSION`, `learn --resolve … --session SESSION` ile aynı oturum eşleşmesini kullanır: başka oturumların veya oturumsuz CLI adaylarının satırları bu listeye girmez. Oturumsuz adayları ayrı görmek için `learn --list --session cli`, tüm oturumları görmek için oturum filtresiz `learn --list` ya da `learn --list --all` kullanın. `learn --list --scope PROJE` o proje ve global adayları birlikte gösterir. `learn --resolve distilled --scope PROJE --session SESSION` yalnızca o projeyi sonuçlandırır. Global adaylar için `--scope global` kullanın. Kapsam vermeden sonuçlandırma, seçilmiş oturumların tüm kapsamlarına uygulanır. Oturum filtresi belirtilmeyen `--resolve` varsayılan oturumu kullanmaya devam eder; bütün oturumlarda sonuçlandırmak için açıkça `--all` gerekir.
 
 ## Memory audit read errors
 

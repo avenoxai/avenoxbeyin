@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.25.2** güvenlik ve sağlamlık turunun ikinci ve daha büyük partisini getirir: sır süzgecinde Türkçe etiketler ve cüzdan kurtarma kelimeleri, yarıda kalan güncellemeden kurtarma, eşitlemede ve ana sayfalarda kasaya dışarıdan gelen dosyalara karşı korumalar, Yakala ve eklerde 80'i aşkın düzeltme. [Sürüm notu](docs/v3/releases/3.25.2.md) · [Önceki sürüm](docs/v3/releases/3.25.1.md).
+> **V3.26.0** kısa onaylarda gereksiz taramayı atlar, aramada ilgili notu öne çıkarır ve tekrar eden dersleri `python3 beyin.py learn --review` ile incelemene açar. Özel notların eski oturum özetlerini korumak için aynı kasayı okuyan bütün cihazları güncelle. [Sürüm notu](docs/v3/releases/3.26.0.md) · [Önceki sürüm](docs/v3/releases/3.25.2.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum

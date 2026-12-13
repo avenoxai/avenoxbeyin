@@ -75,7 +75,9 @@ def seed_store(runtime, temp_dir: Path, fixture: Dict[str, Any]) -> Tuple[Any, f
             "facts": rec.get("facts", {}),
             "source": rec["source"],
             "source_sha256": actual_sha,
-            "updated_at": rec.get("updated_at", "2026-09-01T00:00:00Z")
+            "updated_at": rec.get("updated_at", "2026-09-01T00:00:00Z"),
+            **{key: rec[key] for key in ("project", "status", "due_at", "aliases", "next_action",
+                                         "completion_criterion") if key in rec},
         })
     cold_index_ms = round((time.perf_counter() - t0) * 1000, 2)
     return store, cold_index_ms
@@ -151,24 +153,29 @@ def evaluate_mode(store, cases: List[Dict[str, Any]], mode: str, limit: int = 10
         target_id = case["target_id"]
         category = case.get("category", "unclassified")
 
+        options = {key: case[key] for key in ("project", "today") if key in case}
         t0 = time.perf_counter()
-        if mode == "non_strict":
-            res = store._retrieve(query, limit=limit, strict=False)
+        if mode == "explicit":
+            # The local context command enables both task fields and the term dictionary.
+            res = store.context_for("claude", query, explicit=True, term_dictionary=True, limit=limit, **options)
+            records = res.get("records", [])
+        elif mode == "non_strict":
+            res = store._retrieve(query, limit=limit, strict=False, **options)
             records = res.get("records", [])
         elif mode == "strict":
-            res = store._retrieve(query, limit=limit, strict=True)
+            res = store._retrieve(query, limit=limit, strict=True, **options)
             records = res.get("records", [])
         elif mode == "non_strict_no_daily":
             # Control for the reranker: the same candidate pool minus the sources the hook's
             # strict path already drops (MemoryStore.STRICT_EXCLUDE, i.e. daily/), no reweighting.
-            candidates = store.candidates(query, limit=32, strict=False)
+            candidates = store.candidates(query, limit=32, strict=False, **options)
             records = [r for r in candidates
                        if not str(r.get("source", "")).startswith(store.STRICT_EXCLUDE)][:limit]
         elif mode == "reranked":
-            candidates = store.candidates(query, limit=32, strict=False)
+            candidates = store.candidates(query, limit=32, strict=False, **options)
             records = rerank_candidates(query, candidates, runtime)[:limit]
         elif mode == "context":
-            ctx = store.context_for("claude", query, strict=True, budget_chars=8000)
+            ctx = store.context_for("claude", query, strict=True, limit=limit, budget_chars=8000, **options)
             records = ctx.get("records", [])
         else:
             raise ValueError(f"Unknown mode: {mode}")
@@ -289,6 +296,7 @@ def format_markdown(report: Dict[str, Any]) -> str:
     lines.append("|---|:---:|:---:|:---:|:---:|:---:|:---:|")
 
     mode_labels = {
+        "explicit": "Explicit local context",
         "non_strict": "Standard Search (`strict=False`)",
         "non_strict_no_daily": "Standard Search minus `daily/` (control)",
         "strict": "Strict Retrieval (`strict=True`)",
@@ -303,7 +311,7 @@ def format_markdown(report: Dict[str, Any]) -> str:
 
     # Category breakdown for non-strict, strict, and reranked
     section_idx = 2
-    for mode in ["non_strict", "strict", "reranked"]:
+    for mode in ["explicit", "non_strict", "strict", "reranked", "context"]:
         if mode not in report["modes"]:
             continue
         data = report["modes"][mode]
