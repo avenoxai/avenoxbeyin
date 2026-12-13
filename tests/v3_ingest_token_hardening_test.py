@@ -159,14 +159,15 @@ class CommandLineTokenTest(Base):
         self.assertEqual(out.count('Uyari: ' + warning), 1, out)
 
     def test_token_from_a_file_or_the_environment_gets_no_command_line_warning(self):
-        token = secrets.token_urlsafe(32)
+        # URL-safe values can start with a dash. Exercise that case on every run.
+        token = "-" + secrets.token_urlsafe(32)
         path = self.token_file(token)
         args = cli.parser(embedded=True).parse_args(
             ['--vault', str(self.vault), 'ingest-server', '--token-file', str(path)])
         self.assertEqual(ingest_server.token_warnings(args.token, loopback=False), [])
         self.assertEqual(ingest_server.token_warnings(token, loopback=True), [])
         argv = cli.parser(embedded=True).parse_args(
-            ['--vault', str(self.vault), 'ingest-server', '--token', token])
+            ['--vault', str(self.vault), 'ingest-server', '--token=' + token])
         self.assertEqual(argv.token, token)
         self.assertEqual(ingest_server.token_warnings(argv.token, loopback=True),
                          [ingest_server.COMMAND_LINE_TOKEN_WARNING])

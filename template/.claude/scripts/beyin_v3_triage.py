@@ -298,7 +298,8 @@ def _scan_front_values(path, keys):
     """
     from beyin_v3_sync import parse
     limit = 1024 * 1024
-    with path.open(encoding='utf-8', errors='replace') as handle:
+    # Keep small header probes independent of the platform's default file buffer.
+    with path.open(encoding='utf-8', errors='replace', buffering=8192) as handle:
         lines, size = [], 0
         while size <= limit:
             chunk = handle.readline(limit - size + 1)

@@ -30,7 +30,27 @@ import tempfile
 import time
 import unicodedata
 
-from beyin_v3 import HARNESSES, STOPWORDS, _allowed_statuses, _fold, _json, _name_match_score, _query_compounds, _query_roots, _status_allowed, _strict_terms, _tokens, pack_context, pack_widened
+from beyin_v3 import (
+    HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
+    _name_match_score, _query_compounds, _query_roots, _status_allowed,
+    _strict_terms, _tokens, pack_context, pack_widened,
+)
+
+try:
+    from beyin_v3 import _detail_terms, _link_topic, _link_weight, _specific_names
+except ImportError:  # Interrupted update with a 3.25.2 core. Only ranking refinements are optional.
+    def _detail_terms(terms):
+        return frozenset()
+
+    def _specific_names(names, matches, wanted):
+        return names
+
+    def _link_topic(query, terms):
+        return query, frozenset()
+
+    def _link_weight(shared, link_terms):
+        return 1.0
+
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
@@ -121,6 +141,85 @@ def _passage_tokens(text):
     return _tokens(text) | _identifier_tokens(text)
 
 
+_SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
+_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
+_DOTTED_RUN = re.compile(r"[\w.-]+")
+
+
+def _dotted_text(text):
+    """The same Unicode spelling and word boundaries on both sides of a match."""
+    return unicodedata.normalize("NFC", text).casefold().replace("i\u0307", "i")
+
+
+def _query_dotted_names(query):
+    """Dotted host/file identifiers from the raw query (before URL cleaning), bounded and deduped."""
+    text = str(query or "")
+    if "." not in text:
+        return ()
+    if "://" in text and "@" in text:
+        text = _URL_USERINFO.sub(r"\1", text)
+    out = []
+    for match in _DOTTED_RUN.finditer(_dotted_text(text)):
+        raw = match.group().strip(".")
+        if "." not in raw or ".." in raw or len(raw) > 128 or not any(ch.isalpha() for ch in raw):
+            continue
+        if re.fullmatch(r"v[0-9]+(?:\.[0-9]+)+", raw):
+            continue
+        labels = raw.split(".")
+        if labels[0] == "www" and len(labels) >= 3:
+            labels, raw = labels[1:], ".".join(labels[1:])
+        if all(any(ch.isalnum() for ch in lb) for lb in labels) and raw not in out:
+            out.append(raw)
+            if len(out) >= 8:
+                break
+    return tuple(out)
+
+
+def _dotted_subparts(name):
+    """Meaningful 2+ label dotted sub-names of `name` (skipping bare second-level TLDs like co.uk)."""
+    labels = name.split(".")
+    if len(labels) < 3:
+        return ()
+    cc_second = len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_TLDS
+    slices = [labels[i:] for i in range(1, len(labels) - 1)
+              if not (len(labels) - i == 2 and labels[i] in _SECOND_LEVEL_TLDS and len(labels[-1]) == 2)]
+    slices += [labels[:i] for i in range(len(labels) - 1, 1, -1) if not (cc_second and i == len(labels) - 1)]
+    return tuple(dict.fromkeys(".".join(s) for s in slices if any(ch.isalpha() for ch in "".join(s))))
+
+
+def _compile_dotted_patterns(dotted_names):
+    return [(re.compile(r"(?<![\w.-])(?:www\.)?" + re.escape(n) + r"(?![\w-]|\.[\w-])"),
+             re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(p) for p in (*_dotted_subparts(n), n)) + r")(?![\w-])"))
+            for n in (dotted_names or ())[:8] if isinstance(n, str) and "." in n and len(n) <= 128]
+
+
+def _dotted_match_score(passage, patterns, meta_cache):
+    """Ranking bonus (+2.0 exact, +1.0 sub-part) on already-admitted passages only."""
+    record, head, start, end, _ = passage
+    meta = meta_cache.get(record["id"])
+    if meta is None:
+        aliases = record.get("aliases")
+        aka = " ".join(a[:160] for a in aliases[:32] if isinstance(a, str)) if isinstance(aliases, list) else ""
+        source = str(record.get("source", ""))[:META_CHARS]
+        title = str(record.get("title", ""))[:META_CHARS]
+        # Bound metadata work to one scan per source even when many passages qualify.
+        fields = _dotted_text(f"{source}\n{title}\n{aka}")
+        meta = meta_cache[record["id"]] = tuple(2 if exact.search(fields) else 1 if partial.search(fields) else 0
+                                               for exact, partial in patterns)
+    hay = _dotted_text(f"{head}\n{record['text'][start:end]}")
+    return sum(2 if score == 2 or exact.search(hay) else 1 if score or partial.search(hay) else 0
+               for score, (exact, partial) in zip(meta, patterns))
+
+
+def dotted_record_scores(query, ranked):
+    """The same signal for admitted explicit matches, with bounded text work per source."""
+    patterns = _compile_dotted_patterns(_query_dotted_names(query))
+    if not patterns:
+        return {}
+    return {record["id"]: _dotted_match_score((record, "", 0, META_CHARS, ""), patterns, {})
+            for _, record in ranked}
+
+
 def _clean_query_urls(query):
     """Clean scheme hosts and bare www, generic-TLD or second-level ccTLD hosts.
     Other dotted words and URL paths remain unchanged."""
@@ -167,6 +266,12 @@ def _query_terms(query, ignored):
             compounds[identifier] = joined
             owner[joined] = identifier
     return terms, compounds
+
+
+def topicless(query, project=None):
+    """Can the strict passage gate already abstain before any source reads?"""
+    terms, _ = _query_terms(query, STOPWORDS | _tokens(project or ""))
+    return terms <= ACK_WORDS
 
 
 # Long pasted text (a hand-off, a report, a brief) names every common word of the vault, so some passage always shares MIN_SHARED
@@ -597,12 +702,16 @@ def _weight(shared, frequency, total, size):
 
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
-           rank_adjustments=None, with_runner_up=False, compounds=None):
+           rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
+           link_terms=frozenset(), passage_filter=None):
     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
 
     ignored: stems a query root may not become (the caller's stopwords and project words).
     with_runner_up: [(rank weight, passage, second passage or None), ...] instead.
     compounds: {term: joined stem} from _query_compounds, used like a root.
+    dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
+    due_ids: overdue tasks break relevance ties before recency, never change the score.
+    passage_filter: narrow the search without changing corpus frequencies or the floor.
     """
     terms = _strict_terms(terms)
     if not terms:
@@ -624,8 +733,17 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     # A hyphenated name's joined stem stands in for its part like a root, never beside one.
     joined = [(" " + term + " ", " " + root_of.get(term, term) + " ", stem, " " + stem + " ")
               for term, stem in sorted((compounds or {}).items()) if term in terms]
-    best, names = {}, {}
+    dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
+    name_terms = terms - link_terms if link_terms else terms
+    details = _detail_terms(name_terms)
+    # Use the actual matched spelling for idf, but give coverage credit
+    # to its original query term exactly once (#430).
+    owner = {root: term for term, root in root_of.items()}
+    owner.update({stem: term for term, stem in (compounds or {}).items() if term in terms and stem not in terms})
+    best, matches, dotted_meta = {}, {}, {}
     for passage in index.passages:
+        if passage_filter is not None and not passage_filter(passage):
+            continue
         tokens = passage[4]
         shared = [term for term, probe in probes if probe in tokens]
         shared += [root for term_probe, root, probe in roots if term_probe not in tokens and probe in tokens]
@@ -642,27 +760,34 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if floor > 0 and not named.intersection(shared) and _weight(shared, index.block_df, passages_total, size) * coverage < floor:
             continue
         rank = _weight(shared, index.source_df, sources_total, size) * coverage
+        if link_terms:
+            rank *= _link_weight(shared, link_terms)
+        if dotted_patterns:
+            rank += _dotted_match_score(passage, dotted_patterns, dotted_meta)
         record = passage[0]
-        # The name score depends on the record and the query only: once per record, not per passage.
-        name_score = names.get(record["id"])
-        if name_score is None:
-            name_score = names[record["id"]] = _name_match_score(record, terms)
-        if name_score > 0:
-            rank += 10.0 * name_score
         if rank_adjustments:
             rank += rank_adjustments.get(record["id"], 0.0)
         current = best.get(record["id"])
         if current is None or rank > current[0]:
             best[record["id"]] = (rank, passage)
-    ranked = list(best.values())
-    ranked.sort(key=lambda item: (item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
-    ranked.sort(key=lambda item: -item[0])
+            if len(details) >= 3 and rank >= 0:
+                covered = {owner.get(word, word) for word in shared} if owner else shared
+                matches[record["id"]] = len(details.intersection(covered))
+    # Name priority is constant across the passages of one source. Apply it
+    # once, after the admission floor and the best passage have been chosen.
+    names = {key: _name_match_score(passage[0], name_terms) for key, (_, passage) in best.items()}
+    names = _specific_names(names, matches, len(details))
+    ranked = [(rank + 10.0 * names.get(key, 0), passage) for key, (rank, passage) in best.items()]
+    ranked.sort(key=lambda item: (item[0], item[1][0]["id"] in due_ids,
+                                  item[1][0].get("updated_at", ""), item[1][0]["id"]), reverse=True)
     ranked = ranked[:limit]
     if not with_runner_up:
         return ranked
     chosen = {passage[0]["id"]: passage for _rank, passage in ranked}
     siblings = {}
     for passage, head_only in zip(index.passages, index.head_only):
+        if passage_filter is not None and not passage_filter(passage):
+            continue
         if passage[0]["id"] in chosen and passage is not chosen[passage[0]["id"]]:
             siblings.setdefault(passage[0]["id"], []).append((passage, head_only))
     return [(rank, passage, _runner_up(siblings.get(passage[0]["id"], ()), probes, index.block_df,
@@ -713,6 +838,113 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     return result
 
 
+# A request can contain several words but only one literal name. This is a
+# closed set of *whole* surfaces for a second attempt after normal abstention.
+# No new global stopwords, stemming or changes to the indexed vocabulary.
+_REQUEST_WORDS = frozenset("""
+    tamam peki ya olur evet lütfen teşekkürler şimdi sonra yine tekrar bir biraz daha
+    de da şu bu için ile ne mi mı mu mü misin mısın neler var aynı şekilde
+    aç açar açabilir bak bakar kontrol et göster gösterir anlat anlatır açıkla açıklar
+    anlatabilir açıklayabilir kısaca özetle özetler bilgi ver verir detay detayı
+    hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
+    geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
+""".split())
+_CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
+
+
+def _requested_name(query):
+    if len(query) > 160:
+        return None
+    words = unicodedata.normalize('NFC', query).strip().rstrip('.?!…').split()
+    if not 2 <= len(words) <= 10:
+        return None
+    name = None
+    for word in words:
+        word = word.removesuffix(',')
+        lower = word.replace('İ', 'i').lower()
+        if lower in _REQUEST_WORDS and (word.islower() or word.istitle()):
+            continue
+        base, mark, suffix = word.replace('’', "'").partition("'")
+        if name is not None or not 2 <= len(base) <= 64 or (mark and suffix not in _CASE_SUFFIX):
+            return None
+        # Acronyms, mixed-case names, letter/digit codes and inflected
+        # proper nouns. A bare sentence-initial capital is insufficient.
+        if base.isalnum() and any(c.isalpha() for c in base):
+            if not (any(c.isupper() or c.isdigit() for c in base[1:]) or
+                    (mark and base.istitle())):
+                return None
+        elif not re.fullmatch(r'\.[\w-]+|[\w.-]+\.(?:md|txt|py|js|ts|json|toml|yaml|yml|ini)', base):
+            return None
+        name = base
+    return name
+
+
+def _named_request(index, candidates, query, terms, ignored, floor, adjustments):
+    name = _requested_name(query)
+    if not name:
+        return []
+    reduced, compounds = _query_terms(name, ignored)
+    if not reduced < terms or reduced <= ACK_WORDS:
+        return []
+    # Match an entire literal, including in decomposed Markdown. Use
+    # separators, not \b: a dot, a path separator or a combining mark
+    # must not turn one part of a different identifier into this name.
+    def spelling(char):
+        nfd = unicodedata.normalize('NFD', char)
+        if nfd == char:
+            return re.escape(char)
+        return '(?:' + re.escape(char) + '|' + re.escape(nfd) + ')'
+
+    # A single word may mix precomposed and decomposed characters. Match
+    # on the original text so all offsets still address the actual source.
+    literal = ''.join(map(spelling, name))
+    suffix = '|'.join(sorted(_CASE_SUFFIX))
+    left = r"""(?<![^\s(“"'‘\[`])"""
+    right = r"""[.,:;!?…]{0,4}(?:$|[\s)\]”"`])"""
+    pattern = re.compile(left + literal + r"(?=(?:['’](?:" + suffix + r")?)?" + right + ")")
+    owner = None
+    for record in candidates:
+        title = record.get('title')
+        if not isinstance(title, str):
+            continue
+        if len(title) > META_CHARS:
+            return []  # Cannot establish uniqueness within the metadata budget.
+        title = unicodedata.normalize('NFC', title)
+        if name in title and pattern.search(title):
+            if owner is not None:
+                return []
+            owner = record['id']
+    if owner is None or owner in adjustments:
+        return []
+    # Use the same single-subject gate as a bare lookup, with its usual
+    # frequency floor. No second vault or file read. The literal must be
+    # in that very passage, not only the title or a sibling section.
+    def occurrence(passage):
+        record, _head, start, end, _tokens = passage
+        if record['id'] != owner:
+            return None
+        stop = min(end, start + 4096)
+        found = pattern.search(record['text'], start, stop + 12)  # include suffix and punctuation lookahead
+        return found if found and found.end() <= stop else None
+
+    for rank, match in search(index, reduced, 1, floor, ignored=ignored, compounds=compounds,
+                              passage_filter=occurrence):
+        record, head, start, end, tokens = match
+        found = occurrence(match)
+        text = record['text']
+        # A later envelope re-pack may cut to the minimum excerpt. Keep
+        # the name inside that prefix, preserving real source offsets.
+        if found.end() - start + (len(head) + 2 if head else 0) > MIN_CONTEXT_TEXT:
+            if found.end() - start > MIN_CONTEXT_TEXT:
+                space = text.find(' ', found.end() - MIN_CONTEXT_TEXT, found.start())
+                if space == -1:
+                    return []
+                start = space + 1
+            match = (record, '', start, end, tokens)
+        return [(rank, match, None)]
+    return []
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
                 budget_chars=8000, strict=True, today=None):
     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
@@ -739,11 +971,11 @@ def context_for(store, harness, query, project=None, audience="internal", status
     if candidates and not index.passages:
         raise RuntimeError("passage index is empty")  # a failure, not an answer: caller falls back
     from beyin_v3 import is_due_task, _is_closed_task
-    adjustments = {r["id"]: (store.DUE_STRICT_BONUS if is_due_task(r, today) else
-                   -store.CLOSED_TASK_PENALTY if statuses is None and _is_closed_task(r) else 0.0)
-                   for r in candidates}
+    due_ids = {r["id"] for r in candidates if is_due_task(r, today)}
+    adjustments = {r["id"]: -store.CLOSED_TASK_PENALTY for r in candidates
+                   if statuses is None and _is_closed_task(r)}
     # The advisor's loose pool (loose_ranking) reuses this index within the same process.
-    store._passage_index = ((audience, project, statuses), index, adjustments)
+    store._passage_index = ((audience, project, statuses), index, adjustments, due_ids)
     ignored = STOPWORDS | _tokens(project or "")
     terms, compounds = _query_terms(query, ignored)
     if not terms or terms <= ACK_WORDS:
@@ -756,9 +988,14 @@ def context_for(store, harness, query, project=None, audience="internal", status
             return pack_context([], limit, budget_chars, stale_count)
     from beyin_v3_evidence import reference, strict_extensions
     records, wider, evidence, extensions = [], {}, {}, {}
-    for _rank, first, second in search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
-                                     rank_adjustments=adjustments, with_runner_up=True,
-                                     compounds=compounds):
+    topic, link_terms = _link_topic(query, terms)
+    ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
+                    rank_adjustments=adjustments, with_runner_up=True,
+                    compounds=compounds, dotted_names=_query_dotted_names(topic),
+                    due_ids=due_ids, link_terms=link_terms)
+    if not ranked and limit and len(terms) > 1:
+        ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+    for _rank, first, second in ranked:
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.
         records.append(dict(record, text=_excerpt(record, [first]), text_truncated=_partial(record, [first])))
@@ -793,14 +1030,16 @@ def loose_ranking(store, query, project=None, limit=32):
     memo = getattr(store, "_passage_index", None)
     if not memo or memo[0] != ("internal", project, None):
         return []
-    _scope, index, adjustments = memo
+    _scope, index, adjustments, due_ids = memo
     ignored = STOPWORDS | _tokens(project or "")
     # The strict pass's query terms (#430): a hyphenated name's joined stem only stands in for
     # a missing part, so one hyphenated word never weighs as two terms in this order either.
     terms, compounds = _query_terms(query, ignored)
+    topic, link_terms = _link_topic(query, terms)
     return [passage[0]["id"] for _rank, passage in
             search(index, terms, limit, floor=0.0, min_shared=1, ignored=ignored, rank_adjustments=adjustments,
-                   compounds=compounds)]
+                   compounds=compounds, dotted_names=_query_dotted_names(topic),
+                   due_ids=due_ids, link_terms=link_terms)]
 
 
 def _excerpt(record, passages):

@@ -926,8 +926,12 @@ class WebLifecycleTest(unittest.TestCase):
             serving.start()
             self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
             deadline = time.monotonic() + 30
-            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
+            # The running record appears before the server prints its first JSON line.
+            # Keep stdout here until that line is complete, or self.call can capture both replies.
+            while (serving.is_alive() and time.monotonic() < deadline
+                   and (web.read_running(self.state) is None or not output.getvalue().endswith('\n'))):
                 time.sleep(0.05)
+            self.assertTrue(output.getvalue().endswith('\n'), 'server did not finish its startup message')
         running = web.read_running(self.state)
         self.assertFalse(running['read_only'])
         with patch.object(web.webbrowser, 'open') as opened:
