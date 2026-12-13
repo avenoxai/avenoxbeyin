@@ -1889,6 +1889,8 @@ On an empty local context search, use a configured note-language hint to retry w
         next_manifest["excluded_components"] = sorted(user_excluded)
     else:
         next_manifest.pop("excluded_components", None)
+    spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
+    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     if plan_only:
         # Information only, read from the merged files: handlers of other tools that will run on
         # the same events as Beyin's. The install keeps them as they are.
@@ -1915,6 +1917,9 @@ On an empty local context search, use a configured note-language hint to retry w
                     entry["files"][name] = ("retire" if name in removed else "enable" if name.endswith(".toml")
                                             else "clean_legacy" if name == ".claude/settings.json" else "register")
         plan["hook_ownership"] = ownership
+        prior_release = updater.previous_release(vault, state, updater.current_version(vault), version)
+        if prior_release is not None:
+            plan["preserved_rollback_version"] = prior_release["from_version"]
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
         return plan
@@ -1937,8 +1942,6 @@ On an empty local context search, use a configured note-language hint to retry w
             folder.rmdir()
         except OSError:
             pass  # still holds other files: left as it is
-    spec = importlib.util.spec_from_file_location('beyin_install_transaction', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
-    updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
     # A linked stamp is keyed by its resolved target in the plan. Journal it only
     # once, last, so _apply verifies the runtime before publishing the version.
     stamp_name = stamp_target.relative_to(vault).as_posix()
@@ -2249,6 +2252,8 @@ def plan_report(plan):
             # Other tools' hook handlers on Beyin's events: kept, and run next to Beyin's.
             "diger_hooklar": plan.get("other_hooks", []),
             **({"diger_hooklar_notu": OTHER_HOOKS_NOTE} if plan.get("other_hooks") else {}),
+            **({"preserved_rollback_version": plan["preserved_rollback_version"]}
+               if "preserved_rollback_version" in plan else {}),
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 
