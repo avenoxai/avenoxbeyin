@@ -4007,14 +4007,18 @@ def main(argv=None, return_result=False, outside_check=True):
             _ensure_scripts_path()
             # A bare receipt in Claude Code must still resolve this session's learning candidates.
             # Keep client and write-log attribution together. Never lend Claude's ID to named Codex.
+            ambiguous = False
             if args.harness is None and 'harness' not in payload and 'session' not in payload:
                 client = write_log_client()
                 if client and client[0] == 'claude':
                     harness = 'claude'
-            explicit = payload.get('session')
-            log_key = write_log_session(vault, harness, explicit, state)
-            if 'session' not in payload and env_session(harness):
-                payload['session'] = env_session(harness)
+                # Defaulting to Codex in a nested shell could attest to an outer session's older write.
+                ambiguous = client is None and bool(os.environ.get('CODEX_THREAD_ID'))
+            log_key = None
+            if not ambiguous:
+                log_key = write_log_session(vault, harness, payload.get('session'), state)
+                if 'session' not in payload and (session := env_session(harness)):
+                    payload['session'] = session
             result = sync.receipt(payload["event_id"], payload["summary"],
                                   payload.get('refs'), harness, session=payload.get('session'),
                                   links=payload.get('links'), write_session=log_key,

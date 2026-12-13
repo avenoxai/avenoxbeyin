@@ -209,6 +209,22 @@ class InstalledWriteLogTest(unittest.TestCase):
                                 request={'event_id': event, 'summary': 'synthetic', 'refs': [source], **session})
             self.assertEqual(receipt['evidence']['status'], 'verified')
 
+    def test_implicit_nested_receipt_does_not_claim_a_prior_codex_write(self):
+        source = 'notes/earlier.md'
+        env = {'CODEX_THREAD_ID': 'outer-codex'}
+        self.create(source, 'synthetic', env=env)
+        env['CLAUDE_CODE_SESSION_ID'] = 'inner-claude'
+        payload = {'summary': 'synthetic', 'refs': [source]}
+        implicit = self.json('receipt', '--file', '-', env=env,
+                             request=dict(payload, event_id='implicit'))
+        self.assertEqual(implicit['evidence']['status'], 'unknown')
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            saved, = db.execute('SELECT payload FROM receipts WHERE id=?', ('implicit',)).fetchone()
+        self.assertNotIn('session', json.loads(saved))
+        named = self.json('receipt', '--harness', 'codex', '--file', '-', env=env,
+                          request=dict(payload, event_id='named'))
+        self.assertEqual(named['evidence']['status'], 'verified')
+
     def test_nested_codex_does_not_attribute_writes_to_either_client(self):
         for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID'):
             with self.subTest(name=name):
