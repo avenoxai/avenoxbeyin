@@ -172,7 +172,7 @@ class PreviousReleaseTest(unittest.TestCase):
         text = new(dict(preview, hook_ownership=replaced), 'update')
         self.assertNotIn('hooks/claude', text)
         self.assertIn('hooks/codex (replaced) ' + CODEX, text)
-        self.assertIn('Beyin kaydı hâlâ çalışıyor (Stop)', text)
+        self.assertIn('Beyin kaydı hala çalışıyor (Stop)', text)
 
 
 if __name__ == '__main__':

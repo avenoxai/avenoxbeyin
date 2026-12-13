@@ -309,7 +309,7 @@ bu alanı gösteremez. Karar bir sonraki kurulum veya güncellemede uygulanır.
   eski kaydı kendi dağıtıcınızla değiştirin veya `off` uygulayın. Kayıt dosyada durdukça kurulum
   kaydı kanıt olarak saklanır (`retained_hooks`), böylece sonradan seçilen `off` onu yine
   kaldırabilir. `--plan` (`hook_ownership.<parça>.registered`), `doctor`
-  (`hook_registrations_left`, yalnız bilgi) ve `--uninstall` sonucu hâlâ Beyin'i çağıran dosyayı
+  (`hook_registrations_left`, yalnız bilgi) ve `--uninstall` sonucu hala Beyin'i çağıran dosyayı
   ve olayları gösterir. Kaldırma bu dosyaya dokunmaz; çalıştırıcı silindiği için girdiyi siz
   kaldırın.
 - **Kapalı** (`off`). Yeni kayıt eklenmez. Kurucu önceki kurulumdan doğrulayabildiği kaydı

@@ -1341,7 +1341,7 @@ def human_result(result, command, installed_version=None):
             label = {'off': 'kapalı', 'replaced': 'devralındı', 'held': 'beklemede'}[policy]
             lines.append(f'Kanca kaydı {name} ({label})')
         for row in result.get('hook_registrations_left', []):
-            lines.append(f"Bilgi: {row['file']} hâlâ Beyin kancasını çağırıyor ({', '.join(row['events'])}); "
+            lines.append(f"Bilgi: {row['file']} hala Beyin kancasını çağırıyor ({', '.join(row['events'])}); "
                          'kendi dağıtıcınız da çalışıyorsa iki motor birlikte çalışır. Girdiyi kaldırın '
                          'ya da kaydı off yapıp güncelleyin.')
         if 'jobs/receipt-gate' in result.get('parts_off', ()):
@@ -1847,7 +1847,7 @@ def human_result(result, command, installed_version=None):
             for name, action in entry['files'].items():
                 lines.append(f"{part} ({entry['state']}) {name} — {actions.get(action, action)}")
             for name, events in entry.get('registered', {}).items():
-                lines.append(f"{part} ({entry['state']}) {name} — Beyin kaydı hâlâ çalışıyor ({', '.join(events)})")
+                lines.append(f"{part} ({entry['state']}) {name} — Beyin kaydı hala çalışıyor ({', '.join(events)})")
         if result.get('trust_review_files'):
             lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
         return '\n'.join(lines)
