@@ -596,7 +596,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     if cand:
                         if src:
                             src = _learning_source(sync, src)
-                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True)
+                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True,
+                                              vault=vault)
                         if not res.get("idempotent"):
                             recorded += 1
                 steps["learn"] = {"status": "recorded" if recorded else "unchanged", "count": recorded}

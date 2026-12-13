@@ -2343,8 +2343,9 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     learn.add_argument("--scope", default=None, help="Scope of the learning: global or project name")
     learn.add_argument("--session", default="", help="Session ID associated with candidate")
     learn.add_argument("--list", action="store_true", help="List active candidates; --session limits the list to that session")
+    learn.add_argument("--review", action="store_true", help="Read recent, source-checked receipt learning gaps without changing the vault or ledger")
     learn.add_argument("--resolve", choices=("distilled", "discarded"), default=None,
-                       help="Resolve candidates for session as distilled or discarded")
+                       help="Resolve session candidates as distilled or discarded, optionally restricted to the exact --scope")
     learn.add_argument("--all", action="store_true", help="When resolving or listing, apply across all sessions")
     ws = sub.add_parser("workspace", help="Unified workspace registry management (RFC #368 P0-C)")
     ws.add_argument("action", choices=["list", "create", "inspect", "connect", "disconnect", "archive", "unarchive", "plan", "provision"],
@@ -2441,6 +2442,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("--reason requires --evidence none")
             elif not args.ref:
                 argument_parser.error("--ref is required in flag mode (at least one)")
+        if (args.command == "learn" and args.review and
+                (args.candidate is not None or args.list or args.resolve or args.all or args.session
+                 or args.scope is not None or args.source)):
+            argument_parser.error("learn --review cannot be combined with other learn options")
         if args.command == "observation":
             adding = args.action == "add"
             if ((args.id is None) != (args.action in ("add", "list"))
@@ -2483,9 +2488,10 @@ def main(argv=None, return_result=False, outside_check=True):
         if context_selftest and args.add_question:
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
+        read_only_review = args.command == "learn" and args.review
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
         skill_plan = args.command == "skill-import" and args.plan
-        if skill_plan or context_selftest or read_only_context or read_only_doctor or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
+        if skill_plan or context_selftest or read_only_context or read_only_doctor or read_only_review or args.command in ("parts", "triage", "feedback", "session-writes", "session-undo", "receipt-forget-preview", "receipt-forget") or dry_checkpoint:
             # The source CLI can run without the installed entry point, which
             # already disables bytecode. Merely importing runtime code must not write.
             sys.dont_write_bytecode = True
@@ -2534,7 +2540,7 @@ def main(argv=None, return_result=False, outside_check=True):
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
                 try:
-                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor)
+                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor or read_only_review)
                 except ValueError as exc:
                     # A database file that exists but was never initialized is reported like a
                     # missing index; doctor must not create the schema to answer.
@@ -2951,14 +2957,20 @@ def main(argv=None, return_result=False, outside_check=True):
                 from beyin_v3_writelog import snapshot_status
                 try:
                     with store._connect() as db:
-                        shown = recent_receipts(db, days=7, limit=100, vault=vault,
+                        shown = recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
                                                 source_allowed=source_filter(vault, state),
                                                 evidence_status=lambda event: snapshot_status(store, event))
                     counts = evidence_counts(shown)
                     if counts:
                         result['weekly_write_evidence'] = {'counts': counts, 'truncated': shown['truncated'],
                                                            'message': evidence_sentence(counts)}
-                except (ValueError, OSError, sqlite3.Error):
+                    # Use the same gated weekly view. Doctor reports counts only, never pointers or text.
+                    from beyin_v3_learning import learning_review
+                    review = learning_review(vault, shown)
+                    result['learning_review'] = {key: review[key] for key in (
+                        'status', 'reviewed', 'declared', 'with_concept_ref', 'missing_label', 'empty_label',
+                        'pending', 'truncated')}
+                except (ImportError, ValueError, OSError, sqlite3.Error):
                     pass
                 try:
                     result['repeated_rules'] = repeated_rules(store, vault, state)
@@ -4003,6 +4015,14 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_writelog as write_log
             # Read-time evidence for the accepted receipt (#967); it never changes the receipt status.
             result["evidence"] = write_log.receipt_evidence_for(sync, vault, result.get("source"))
+            if harness != "manual" and payload.get("refs"):
+                try:
+                    from beyin_v3_learning import receipt_advice
+                    advice = receipt_advice(sync, result)
+                    if advice:
+                        result["learning"] = advice
+                except Exception:
+                    pass  # A learning hint must never fail a committed receipt, including on a mixed install.
         elif args.command == "history":
             # History is source-verified, so refresh first like context: an edit
             # made just before this command must not hide the audit trail.
@@ -4031,6 +4051,18 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = {"observations": observations.list_items(vault, state, include_decided=args.all)}
             else:
                 result = observations.decide(sync, args.id, args.action, reason=args.reason, confirm=args.confirm)
+        elif read_only_review:
+            from beyin_v3_learning import learning_review
+            from beyin_v3_projections import recent_receipts
+            from beyin_v3_recap import source_filter
+            with store._connect() as db:
+                shown = recent_receipts(db, days=7, limit=100, vault=vault, include_session=True,
+                                        source_allowed=source_filter(vault, state))
+            result = learning_review(vault, shown)
+            if result['pending'] or result['missing_label']:
+                result['next_step'] = ('Beyanları kaynaklarından doğrulayın. Kalıcıysa aynı kapsamdaki kavram '
+                                       'notunu güncelleyin veya oluşturun. Eski iş kaydını değiştirmeyin. '
+                                       'Kullanıcı hakkındaki çıkarımlar ayrıca onay gerektirir.')
         elif args.command == "learn":
             _ensure_scripts_path()
             from beyin_v3_learning import stage_candidate, list_candidates, resolve_candidates
@@ -4040,14 +4072,16 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 target_sess = sess
             if args.resolve:
-                count = resolve_candidates(state, session=target_sess, target_status=args.resolve, strict=True)
+                count = resolve_candidates(state, session=target_sess, target_status=args.resolve, strict=True,
+                                           scope=args.scope, vault=vault)
                 result = {"status": "succeeded", "resolved_count": count, "session": target_sess, "target_status": args.resolve}
             elif args.candidate:
-                result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global")
+                result = stage_candidate(state, sess, args.candidate, source=args.source, scope=args.scope or "global",
+                                         vault=vault)
             elif args.list:
                 list_sess = None if getattr(args, "all", False) else (args.session or None)
                 result = {"candidates": list_candidates(state, session=list_sess, scope=args.scope, strict=True,
-                                                         include_cli_fallback=False)}
+                                                         include_cli_fallback=False, vault=vault)}
             else:
                 raise ValueError("one of --candidate, --list, or --resolve is required")
         elif args.command == "workspace":
