@@ -344,23 +344,38 @@ def _map_guards(db):
                            "AND lower(name) GLOB 'invalidate_learning_*'"))
 
 
+# Unprefixed 16-byte generations certify only the directory. A tagged
+# generation certifies aligned ids and no supersedes edges as well. Older
+# readers require exactly 16 bytes and safely fall back to the full scan.
+_FLAT_MAP = b'flat-v1:'
+
+
 def _current_map(db):
+    """Return the certified kind, or None if the generation is no longer current."""
     # The generation is invalidated on either table, including by old writers.
     # Restoring a stale metadata row (even the whole metadata table) cannot
     # restore a claim of equality after a private alias has changed.
     if not next(iter(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_map_epoch'")), None):
-        return False
+        return None
     # A dropped trigger can be recreated verbatim after a write it missed.
     schema = next(iter(db.execute('PRAGMA schema_version')))[0]
     proof = db.execute(
-        "SELECT 1 FROM metadata AS m, learning_map_epoch AS e "
-        "WHERE m.key=? AND m.value=(hex(e.nonce)||':'||?) AND length(e.nonce)=16 "
+        "SELECT e.nonce FROM metadata AS m, learning_map_epoch AS e "
+        "WHERE m.key=? AND typeof(e.nonce)='blob' AND length(e.nonce) IN (16,?) "
+        "AND m.value=(hex(e.nonce)||':'||?) "
         "AND e.entries=(SELECT count(*) FROM records) "
-        "AND e.entries=(SELECT count(*) FROM markdown_sources)", (_MAP_KEY, schema))
-    return next(iter(proof), None) is not None
+        "AND e.entries=(SELECT count(*) FROM markdown_sources)", (_MAP_KEY, len(_FLAT_MAP) + 16, schema))
+    row = next(iter(proof), None)
+    if row is not None:
+        nonce = row[0]
+        if len(nonce) == 16:
+            return 'directory'
+        if nonce.startswith(_FLAT_MAP):
+            return 'independent'
+    return None
 
 
-def remember_source_map(db, records, indexed):
+def remember_verified_map(db, records, indexed, *, independent):
     """Called under sync's writer lock after it has reconciled both tables."""
     guards = _map_guards(db)
     if any(guards.get(k) != sql for k, sql in _MAP_TRIGGERS.items()):
@@ -371,7 +386,7 @@ def remember_source_map(db, records, indexed):
                 db.execute(sql)
             elif guards[name] != sql:
                 return
-    elif _current_map(db):
+    elif _current_map(db) == ('independent' if independent else 'directory'):
         return
     # Non-None rows were just read. Any deferred or conflicting write leaves
     # the shortcut off. None rows are signature hits with verified ownership
@@ -380,18 +395,34 @@ def remember_source_map(db, records, indexed):
         return
     counts = db.execute("SELECT (SELECT count(*) FROM records), (SELECT count(*) FROM markdown_sources)").fetchone()
     if counts == (len(records), len(records)):
-        nonce = os.urandom(16)
+        nonce = (_FLAT_MAP if independent else b'') + os.urandom(16)
         db.execute("INSERT OR REPLACE INTO learning_map_epoch VALUES (1,?,?)", (nonce, len(records)))
         schema = db.execute('PRAGMA schema_version').fetchone()[0]
         db.execute("INSERT OR REPLACE INTO metadata VALUES (?,hex(?)||':'||?)", (_MAP_KEY, nonce, schema))
+
+
+def topic_records(store, ids):
+    """Read one snapshot or return None to require global supersession resolution."""
+    with store._connect() as db:
+        db.execute('BEGIN')
+        if _verified_map(db) != 'independent':
+            return None
+        return [json.loads(payload) for key in sorted(ids)
+                for payload, in db.execute('SELECT payload FROM records WHERE id=?', (key,))]
+
+
+def _verified_map(db):
+    guards = _map_guards(db)
+    if all(guards.get(k) == sql for k, sql in _MAP_TRIGGERS.items()):
+        return _current_map(db)
+    return None
 
 
 def _source_rows(db, targets):
     """Use one snapshot for the proof, the directory and the selected payloads."""
     if not db.in_transaction:
         db.execute('BEGIN')
-    guards = _map_guards(db)
-    if all(guards.get(k) == sql for k, sql in _MAP_TRIGGERS.items()) and _current_map(db):
+    if _verified_map(db):
         for key, source in db.execute('SELECT id,source FROM markdown_sources'):
             if _source_key(key) in targets or _source_key(source) in targets:
                 yield from db.execute("SELECT payload FROM records WHERE id=?", (key,))
