@@ -452,28 +452,41 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
-def _get_session_receipt(database, harness, session, since):
-    """Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps."""
+def _get_session_receipts(database, harness, session, since):
+    """Every receipt of the edit window, oldest first.
+
+    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps. The
+    learning check reads all of them: a later receipt can cite the note an earlier one
+    lacked, or declare a learning after an earlier 'Öğrenilen: yok' (#1517).
+    """
     from datetime import datetime
     import sqlite3
     if database.is_symlink():
         raise ValueError("database must not be a symlink")
     if not database.is_file():
-        return None
+        return []
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
         rows = db.execute("SELECT payload FROM receipts WHERE instr(payload, ?) > 0", (session,)).fetchall()
     finally:
         db.close()
+    found = []
     for (raw,) in rows:
         try:
             receipt = json.loads(raw)
-            if (receipt.get("harness") == harness and receipt.get("session") == session and
-                    datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp() >= since):
-                return receipt
+            created = datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp()
+            if receipt.get("harness") == harness and receipt.get("session") == session and created >= since:
+                found.append((created, receipt))
         except Exception:
             continue
-    return None
+    found.sort(key=lambda item: item[0])  # stable: equal times keep insertion order
+    return [receipt for _, receipt in found]
+
+
+def _get_session_receipt(database, harness, session, since):
+    """The oldest receipt of the edit window, or None."""
+    receipts = _get_session_receipts(database, harness, session, since)
+    return receipts[0] if receipts else None
 
 
 def _has_declared_learning(summary):
@@ -783,8 +796,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
-        receipt = _get_session_receipt(db_path, harness, session, since)
-        if not receipt:
+        receipts = _get_session_receipts(db_path, harness, session, since)
+        if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
                 return None
@@ -809,17 +822,18 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         if next_prompt and not pending_knowledge.is_file():
             return None
 
-        # Receipt exists! Check if receipt declared learning or explicitly claimed no learning.
+        # Receipt exists! Check if any receipt of the window declared learning or explicitly
+        # claimed no learning; a declared learning outranks a bare 'yok' (#1517).
         # The knowledge tree walk and the ledger read run only when a reminder is still due.
         if not _reminded(kdone, since):
             from beyin_v3_learning import receipt_learning
-            kind, _ = receipt_learning(receipt.get("summary", ""))
-            reason = (KNOWLEDGE_REMINDER if kind == 'declared'
+            kinds = {receipt_learning(receipt.get("summary", ""))[0] for receipt in receipts}
+            reason = (KNOWLEDGE_REMINDER if 'declared' in kinds
                       else NO_LEARNING_CHALLENGE_REMINDER.format(session=session)
-                      if kind == 'bare_none' else None)
+                      if 'bare_none' in kinds else None)
             if (reason and marker.get("knowledge") is not True and
                     not _has_staged_candidates(state, session, since) and
-                    not _has_knowledge_update(vault, receipt, since)):
+                    not any(_has_knowledge_update(vault, receipt, since) for receipt in receipts)):
                 if continued:
                     return None
                 if bridge_cli is not None:
@@ -2450,6 +2464,7 @@ def main(*, grant_origin=None, gate=None):
                     notice += own_notice
                 except Exception:
                     own_notice, own_card = '', ''
+            identity_block = ''
             if event == 'SessionStart' or relevant(query):
                 # Claude Code and Antigravity send a working directory, not a project (#288, #403).
                 # A project found from it selects the project rules only: as a retrieval scope it
@@ -2472,14 +2487,20 @@ def main(*, grant_origin=None, gate=None):
                 # The opening may carry its own machine-local budget (#140); never a vault preference.
                 opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars']))
                 limit = opening_limit
+                identity_bytes = 0
+                if args.harness == 'codex' and event == 'SessionStart':
+                    from beyin_v3_companion import codex_identity_bytes
+                    identity_bytes = codex_identity_bytes(vault, state)
+
                 def render_opening(budget):
                     report = {}
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
-                                                 rules_project=rules_project, ambient_snapshot=not native_start)
-                    return rendered, report.get('related_records', [])
+                                                 rules_project=rules_project, ambient_snapshot=not native_start,
+                                                 identity_bytes=identity_bytes)
+                    return rendered, report.get('related_records', []), report.get('identity_block', '')
 
-                text, usage_records = render_opening(limit)
+                text, usage_records, identity_block = render_opening(limit)
                 if own_notice and own_card in text:
                     # The opening already shows the whole card: draw it again without the copy's
                     # reserved room, so the copy never costs the opening (#1409). Keep the first
@@ -2488,15 +2509,15 @@ def main(*, grant_origin=None, gate=None):
                     # and without the copy the session would lose its open step.
                     kept = notice
                     notice = notice.replace(own_notice, '', 1)
-                    roomy, roomy_records = render_opening(limit)
+                    roomy, roomy_records, roomy_block = render_opening(limit)
                     if own_card in roomy and client_rebudget(args.harness, limit, notice + roomy) is None:
-                        text, usage_records = roomy, roomy_records
+                        text, usage_records, identity_block = roomy, roomy_records, roomy_block
                     else:
                         notice = kept
                 smaller = client_rebudget(args.harness, limit, notice + text)
                 if smaller is not None and smaller < limit:
                     limit = smaller
-                    text, usage_records = render_opening(limit)
+                    text, usage_records, identity_block = render_opening(limit)
                     if client_rebudget(args.harness, limit, notice + text) is not None:
                         # Protected sections can change the Unicode ratio after a
                         # render. Bound further work by bisecting integer budgets:
@@ -2507,13 +2528,15 @@ def main(*, grant_origin=None, gate=None):
                         low, high, fitting, fitting_records = 0, limit, '', []
                         while high - low > 1 and time.monotonic() - started < HOOK_BUDGET / 2:
                             trial = (low + high) // 2
-                            candidate, candidate_records = render_opening(trial)
+                            candidate, candidate_records, candidate_block = render_opening(trial)
                             if client_rebudget(args.harness, trial, notice + candidate) is None:
                                 low, fitting, fitting_records = trial, candidate, candidate_records
+                                fitting_block = candidate_block
                             else:
                                 high = trial
                         if low:
                             limit, text, usage_records = low, fitting, fitting_records
+                            identity_block = fitting_block
                         else:
                             # No fitting render before the deadline (or a notice alone
                             # over the cap). Clip only vetted rendered text, without
@@ -2575,7 +2598,8 @@ def main(*, grant_origin=None, gate=None):
             shown = fit_client(args.harness, (notice + text)[:limit])
             record_usage(usage_records if shown == notice + text else [])
             remember_notice(shown)
-            output = response(shown)
+            # The base render still passes the original byte guard independently.
+            output = response(shown + identity_block)
             print(json.dumps(output))
         else:
             print(json.dumps(reminder) if reminder else (json.dumps(response(notice)) if notice else quiet(args.harness, event)))

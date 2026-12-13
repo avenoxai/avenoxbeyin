@@ -6,6 +6,7 @@
 python3 scripts/evaluate_v3_usage.py --vault /vault/yolu            # JSON, son 14 gün
 python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --human    # okunur tablo
 python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0   # tüm geçmiş
+python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --hermes-db ~/.hermes/state.db  # isteğe bağlı Hermes v0.23.5 okuyucusu
 ```
 
 ## Ne okur, ne yazmaz
@@ -33,4 +34,4 @@ python3 scripts/evaluate_v3_usage.py --vault /vault/yolu --days 0   # tüm geçm
 
 ## Yorumlama sınırı
 
-"Açılmadı", "işe yaramadı" demek değildir: önizleme yetmiş olabilir. Rapor arama kalitesine ve gürültüye işaret eder, başarı oranı değildir. Yalnız Claude Code transkriptleri okunur; Codex, Antigravity, OpenCode, Hermes ve OMP oturumları sayılmaz.
+"Açılmadı", "işe yaramadı" demek değildir: önizleme yetmiş olabilir. Rapor arama kalitesine ve gürültüye işaret eder, başarı oranı değildir. Varsayılan olarak yalnız Claude Code transkriptleri okunur; Codex, Antigravity, OpenCode ve OMP oturumları sayılmaz. İsteğe bağlı `--hermes-db` verildiğinde Hermes Agent `v0.23.5` (`schema_version = 33`) `state.db` dosyasının (ve varsa `-wal` dosyasının) geçici bir kopyası okunur; asıl veritabanı SQLite ile hiç açılmaz, yanına `-wal`/`-shm` dosyası oluşmaz ve kopya rapor bitince silinir. Kopya alınırken Hermes yazarsa (iki dosyanın kimliği, boyutu, değişim zamanı ya da başlığı değişirse) veya kopya SQLite `quick_check` denetiminden geçmezse kopya atılır ve yeniden alınır; üç denemede tutarlı kopya alınamazsa Hermes bölümü `"unavailable"` (`unstable_snapshot`) döner. İki dosya birlikte 1 GiB'ı aşarsa kopyalanmaz, bölüm `"skipped"` (`too_large`) döner. Yalnız bu kasanın oturumları sayılır. Bir oturum için ilk uyan kural karar verir: (1) kayıtlı çalışma klasörü varsa, bu makinede var olan mutlak bir klasör olmalı ve gerçek yolu kasanın kendisi ya da altında olmalı (dosya kimliğiyle karşılaştırılır; büyük/küçük harf iki ayrı klasörü birleştirmez, kasadan dışarı giden symlink dışarıda sayılır, göreli ya da çözülemeyen klasör dışarıdadır); (2) çalışma klasörü yoksa ve bu kasanın Beyin eklentisi oturuma hizmet ettiyse (`hermes-turns.json`, son 7 gün, en çok 200 oturum; Telegram gibi kanal oturumları çalışma klasörsüz kaydedilir) içeride; (3) ikisi de yoksa üst oturumun sonucu; (4) yoksa dışarıda. Oturumun kendi klasörü en güçlü kanıttır: başka bir kasanın klasöründe başlatılan alt ajan orada çalışır. Dışarıdaki oturumlar ne sayımlara ne `--names` listesine girer; yalnız `sessions_outside_vault` sayısında görünür. Kaynak adı tanınan Hermes platformu değilse `other` yazılır. Sonuç Claude sayımlarına karıştırılmadan ayrı `hermes` bölümünde raporlanır ve bilinmeyen/eksik şemada oran üretmeden `"unsupported"` (`desteklenmiyor`) döner.

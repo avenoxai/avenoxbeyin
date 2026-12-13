@@ -508,6 +508,14 @@ def _check_task_dates(fields):
             raise ValueError(field + ' must be an ISO date or timestamp') from exc
 
 
+def _check_stored_receipt_refs(refs):
+    # receipt() checks existence before journaling. Both recovery and a fresh scan
+    # must accept historical paths after a move, without following them.
+    if not isinstance(refs, list) or not refs or any(
+            not isinstance(ref, str) or not ref or Path(ref).is_absolute() or '..' in Path(ref).parts for ref in refs):
+        raise ValueError('missing or invalid refs')
+
+
 def _has_conflict_markers(text):
     """True when a merge left <<<<<<< / ======= / >>>>>>> in order (#205).
 
@@ -1212,9 +1220,16 @@ class SyncEngine:
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
                 if intent.get('kind') == 'receipt':
-                    if receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                    event = intent['event']
+                    if receipt_forgotten(self.root, _hash(event['event_id'])):
                         completed.append(entry)
                         continue
+                    # The journal carries both the index row and the exact bytes to publish.
+                    # Check their refs before replay, even when the old note has since moved.
+                    _check_stored_receipt_refs(event['refs'])
+                    metadata, _ = parse(intent['content'])
+                    if metadata.get('refs') != event['refs']:
+                        raise ReceiptConflict('receipt journal refs differ from source')
                 # Failed note-create operations can leave an intent behind. Its
                 # replay is a note writer too. Never wait here while holding a DB
                 # transaction: another writer may hold the note lock and need it.
@@ -1253,9 +1268,6 @@ class SyncEngine:
                         # Reserve replayed notes until commit AND journal cleanup.
                         note_locks.enter_context(guard.pop_all())
                 if intent['kind'] == 'receipt':
-                    event = intent['event']
-                    for ref in event['refs']:
-                        self.store._source(ref)
                     row = db.execute('SELECT payload FROM receipts WHERE id=?', (event['event_id'],)).fetchone()
                     if row:
                         previous = json.loads(row[0])
@@ -1294,10 +1306,7 @@ class SyncEngine:
             raise ValueError('invalid receipt client')
         if harness == 'manual' and client in RECEIPT_CLIENTS:
             harness = client  # the backward-readable form _receipt_harness writes (#385)
-        # Refs were validated when the receipt was written; a later rename must not block recovery.
-        if not isinstance(refs, list) or not refs or any(
-                not isinstance(ref, str) or not ref or Path(ref).is_absolute() or '..' in Path(ref).parts for ref in refs):
-            raise ValueError('missing or invalid refs')
+        _check_stored_receipt_refs(refs)
         # The released reading, byte for byte: drop only the writer's final LF.
         # A CRLF checkout (core.autocrlf) keeps a trailing CR here, exactly as
         # V3.12 and older index it, so a row indexed by this engine still matches

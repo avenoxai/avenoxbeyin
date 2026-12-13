@@ -3,6 +3,7 @@ import bisect
 import copy
 from datetime import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,8 @@ MIN_USABLE_EXCERPT = 50
 IDENTITY_WARN_SHARE = 400
 # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
 IDENTITY_SHARE = .25
+# Pinned identity items (#1239) take at most this share of the opening budget.
+IDENTITY_PIN_SHARE = .10
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
 # not appended to (#96). Rules, identity and the Journal accumulate by design and are only
 # measured. 0 turns a limit off; beyin.py preferences changes them.
@@ -240,7 +243,8 @@ def opening_budget(state, context_chars):
 # - Codex: over 2,500 approximate tokens, ceil(UTF-8 bytes / 4), so 10,000 bytes, it shows a
 #   head and tail preview with the middle cut out (codex-rs/hooks/src/output_spill.rs). Its own
 #   per-hook additionalContextLimit lives in .codex/hooks.json, and editing that file drops the
-#   user's hook trust, so the hook keeps its text under the default instead.
+#   user's hook trust. The base render always respects the default. An explicitly enlarged
+#   SessionStart handler may carry one extra verified identity block after that render.
 # Clients without a known cap here keep their budget.
 CLIENT_TEXT_LIMITS = {'claude': (10000, 'utf-16'), 'codex': (10000, 'utf-8')}
 CLIENT_HEADROOM = 500
@@ -1157,6 +1161,14 @@ def thread_section(text):
     return active, closed
 
 
+def _excerpt_headings(text, pattern):
+    """Match only unfenced H2 lines. Keep ^ so splitlines-only breaks do not create entries."""
+    header = re.compile(pattern, re.MULTILINE)
+    for start in headings(text, 2, lf_only=True):
+        if match := header.match(text, start):
+            yield match
+
+
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
         active, closed = thread_section(text)
@@ -1164,7 +1176,7 @@ def excerpt(name, text, project=None):
             return text[active:closed]
     if name == 'Journal.md':
         text = text.removeprefix('\ufeff')
-        entries = list(re.finditer(r'(?m)^## ([^\n]+)', text))
+        entries = list(_excerpt_headings(text, r'^## ([^\n]+)'))
         dated = [(moment, i) for i, item in enumerate(entries) if (moment := stamp(item[1]))]
         if entries:
             # Equal timestamps follow the file's own direction: a newest-first journal keeps
@@ -1188,12 +1200,13 @@ def excerpt(name, text, project=None):
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
         text = text.removeprefix('\ufeff')
-        previous = re.search(r'(?im)^## (?:Previous|Önceki)', text)
+        previous = next(_excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)'), None)
         if previous:
             head = text[:previous.start()]
             tail = text[previous.start():]
             pointers = []
-            for line in tail.splitlines():
+            for line in thread_prose(tail, lf_only=True).split('\n'):
+                line = line.removesuffix('\r')
                 s = line.strip()
                 if re.match(r'(?im)^## (?:Previous|Önceki)', s):
                     pointers.append(line)
@@ -1477,6 +1490,52 @@ def _is_pinned(item):
     return _pin_match(item) is not None
 
 
+def identity_pins(body, room):
+    """Pinned top-level items of the identity that opens (#1239), in source order, as many as
+    fit in room. Returns (pinned text, chosen item spans, every pinned item span). An item is its
+    first line and the indented or blank lines that continue it; a marker in code does not pin."""
+    lines = body.split('\n')
+    offsets, offset = [], 0
+    for line in lines:
+        offsets.append(offset)
+        offset += len(line) + 1
+    starts = set(rule_starts(body))
+    spans = []
+    for index, line in enumerate(lines):
+        if offsets[index] not in starts:
+            continue
+        end = index + 1
+        while end < len(lines) and (lines[end][:1] in (' ', '\t') or (
+                not lines[end].strip() and end + 1 < len(lines) and lines[end + 1][:1] in (' ', '\t'))):
+            end += 1
+        spans.append((offsets[index], offsets[index] + sum(len(l) + 1 for l in lines[index:end])))
+    pinned = [(a, min(b, len(body))) for a, b in spans if _is_pinned(body[a:b])]
+    chosen, used = [], 0
+    for a, b in pinned:
+        item = body[a:b] if body[a:b].endswith('\n') else body[a:b] + '\n'
+        if used + len(item) <= max(0, room):
+            chosen.append((a, b))
+            used += len(item)
+    text = ''.join(body[a:b] if body[a:b].endswith('\n') else body[a:b] + '\n' for a, b in chosen)
+    return text, chosen, pinned
+
+
+def pinned_view(body, pin, budget):
+    """The identity's pinned items, then as much of the rest from its head as budget allows,
+    then the marker (#1239). Pins never repeat in the head part."""
+    text, spans, _ = pin
+    if budget <= len(text) + len(CLIP_MARKER):
+        return clip(text, budget)
+    rest, last = [], 0
+    for a, b in spans:
+        rest.append(body[last:a])
+        last = b
+    rest.append(body[last:])
+    rest = ''.join(rest)
+    keep = budget - len(text) - len(CLIP_MARKER)
+    return text + rest[:keep] + CLIP_MARKER
+
+
 def _pinned(items, room, repeated=None):
     """Pinned items (#890) in source order, as many as fit in half the rule room.
 
@@ -1752,13 +1811,15 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
     return marker + text[-keep:] if tail else text[:keep] + marker
 
 
-def headings(text, level):
+def headings(text, level, *, lf_only=False):
     """Real Markdown headings, excluding examples inside fenced code blocks.
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
     found, fence, offset = [], None, 0
-    for line in text.splitlines(keepends=True):
+    # Excerpts use multiline anchors, so only LF starts a fence there.
+    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
+    for line in lines_in:
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
         match = FENCE.match(line)
@@ -1910,10 +1971,12 @@ def thread_view(text, budget, brief=False):
     return prefix + '\n\n'.join(chosen) + ('\n' if whole else THREAD_OVERVIEW_MARKER)
 
 
-def thread_prose(text):
+def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
     lines, fence = [], None
-    for line in text.splitlines(keepends=True):
+    # Excerpts use multiline anchors, so only LF starts a fence there.
+    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
+    for line in lines_in:
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
@@ -2200,8 +2263,69 @@ def project_rule_record(store, rules_project, budget=200000):
     return None
 
 
+CODEX_HOOKS_MAX_BYTES = 1024 * 1024
+
+
+def _codex_hooks_bytes(path):
+    """A regular .codex/hooks.json of bounded size; a pipe or device never blocks SessionStart."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > CODEX_HOOKS_MAX_BYTES:
+        return None
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0)
+             | getattr(os, 'O_NOFOLLOW', 0))
+    with open(os.open(path, flags), 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            return None
+        data = stream.read(CODEX_HOOKS_MAX_BYTES + 1)
+    return data if len(data) <= CODEX_HOOKS_MAX_BYTES else None
+
+
+def codex_identity_bytes(vault, state):
+    """Only the installed local SessionStart command may opt into extra room."""
+    from beyin_v3_bridge import hook_arguments
+    path = vault / '.codex/hooks.json'
+    try:
+        raw = _codex_hooks_bytes(path)
+        if raw is None:
+            return 0
+        groups = json.loads(raw.decode('utf-8-sig'))['hooks']['SessionStart']
+        # The hook resolves its arguments (macOS /var is /private/var, Windows short names),
+        # the installed command keeps them as written: compare the resolved paths.
+        same = lambda raw_path, expected: (Path(raw_path).is_absolute()
+                                           and Path(raw_path).resolve() == Path(expected).resolve())
+        limits = []
+        for group in groups:
+            for handler in group['hooks']:
+                command = handler.get('command', '')
+                if os.name == 'nt':
+                    command = handler.get('commandWindows', command)
+                args = hook_arguments(command)
+                if (len(args) == 8 and same(args[1], vault / '.claude/scripts/beyin_v3_hook.py')
+                        and args[2::2] == ['--vault', '--state', '--harness']
+                        and same(args[3], vault) and same(args[5], state) and args[7] == 'codex'):
+                    limits.append(handler.get('additionalContextLimit'))
+        if len(limits) == 1 and type(limits[0]) is int and 2500 < limits[0] <= 4500:
+            return min(6000, (limits[0] - 2500) * 4)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, RuntimeError):
+        pass
+    return 0
+
+
+def separate_identity(records, room, report):
+    """Use only the verified snapshot. If it cannot fit whole, keep normal allocation."""
+    name = 'Core.md' if any(Path(r['source']).name == 'Core.md' for r in records) else 'Soul.md'
+    for record in records:
+        if Path(record['source']).name == name:
+            block = f"\n[{record['source']}]\n{record['text']}"
+            if record['text'].strip() and len(block.encode('utf-8')) <= room:
+                report['identity_block'] = block
+                return [r for r in records if r is not record]
+    return records
+
+
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2233,6 +2357,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                          source_directory=target.relative_to(store.vault_root).as_posix(),
                                          text_transform=lambda name, text: excerpt(name, text, project=rules_project))
     records = snapshot['records']
+    if harness == 'codex' and identity_bytes and report is not None:
+        records = separate_identity(records, identity_bytes, report)
     notice = ''
     missing = snapshot['missing_sources']
     kept = {name for name in IDENTITY if target is not None and _is_file(target / name)}
@@ -2294,10 +2420,27 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         return clip(header + notice + 'Read companion files: ' + ', '.join(r['source'] for r in records), budget)
     floors = dict(FLOORS)
     opened = {name for _, _, name in sections}
+    # A Codex identity moved to its own block still opens: Soul.md beside a separated Core.md
+    # stays the unfloored style note (#316), never Core.md's floor and reservation.
+    opened |= {Path(r['source']).name for r in snapshot['records'] if not any(r is k for k in records)}
     if 'Soul.md' in opened and 'Core.md' not in opened:
         # The identity floor belongs to the identity that opens (#591): a V2 vault that keeps
         # only Soul.md gives it Core.md's floor. Beside Core.md it stays a style note (#316).
         floors['Soul.md'] = floors.pop('Core.md')
+    # Pinned identity items (#1239) join the protected core after the rules: only the
+    # identity that opens pins (#591, #316), within IDENTITY_PIN_SHARE of the budget.
+    pin_identity = 'Core.md' if 'Core.md' in opened else 'Soul.md' if 'Soul.md' in opened else None
+    pins = {}
+    # Every pinned item of the opening identity, also when none fits the cap: the report
+    # still counts them (a single item longer than the cap otherwise vanished silently).
+    pinned_items = {}
+    for _, body, name in sections:
+        if name == pin_identity and name not in pins:
+            pin_text, pin_spans, pin_total = identity_pins(body, int(budget * IDENTITY_PIN_SHARE))
+            if pin_total:
+                pinned_items[name] = pin_total
+            if pin_text:
+                pins[name] = (pin_text, pin_spans, pin_total)
 
     # Priority (#528): the complete rules (reasons dropped first), every open topic's
     # overview and the newest dated handoff card are the protected core. need() is the
@@ -2312,6 +2455,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if name == 'Last-Session.md' and (card := handoff_card(body)) is not None:
             # A head clip ends with CLIP_MARKER: the card arrives whole with room for it.
             return min(len(body), len(card) + len(CLIP_MARKER))
+        if name in pins:
+            return min(len(body), len(pins[name][0]) + len(CLIP_MARKER))
         return min(80, len(body))
 
     brief = fixed + sum(core_need(body, name, False) for _, body, name in sections) > budget
@@ -2377,10 +2522,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 base = share(available, parts)
                 minimum = [len(body) if name == 'Kurallar.md' else
                            min(len(body), max(needs[i], lengths[i])) if name == 'Last-Session.md' else
-                           0 if name == 'Threads.md' else min(40, needs[i])
+                           0 if name == 'Threads.md' else
+                           min(40, len(body)) if name in pins else min(40, needs[i])
                            for i, (_, body, name) in enumerate(parts)]
                 topics = [i for i, item in enumerate(parts) if item[2] == 'Threads.md']
                 if available - sum(minimum) >= sum(min(base[i], needs[i]) for i in topics):
+                    # Pinned identity items come before the topic overview (#1239); the
+                    # decision above is the one an unpinned identity gets, so rules keep it.
+                    for i, (_, _, name) in enumerate(parts):
+                        if name in pins:
+                            minimum[i] += max(0, min(needs[i] - minimum[i], available - sum(minimum)))
                     for i in topics:
                         minimum[i] = min(needs[i], available - sum(minimum))
                 else:
@@ -2390,9 +2541,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     # them shows less than that split did where it mattered. The room left
                     # goes to the remaining rules, then the newest handoff card, then the
                     # topic overview.
+                    # A pinned identity starts from the head an unpinned one keeps here; its
+                    # pins come only from the room left after the rules (#1239).
                     minimum = [base[i] if name in ('Kurallar.md', 'Last-Session.md') else
-                               min(base[i], max(needs[i], lengths[i])) for i, (_, _, name) in enumerate(parts)]
-                    for wanted in ('Kurallar.md', 'Last-Session.md', 'Threads.md'):
+                               min(base[i], max(min(80, len(body)) if name in pins else needs[i], lengths[i]))
+                               for i, (_, body, name) in enumerate(parts)]
+                    for wanted in ('Kurallar.md', *pins, 'Last-Session.md', 'Threads.md'):
                         for i, (_, body, name) in enumerate(parts):
                             if name == wanted:
                                 goal = len(body) if name == 'Kurallar.md' else needs[i]
@@ -2487,11 +2641,15 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     rules_report = entry
             if omitted:
                 displayed = omitted_stubs[i]
+            elif name in pins and lengths[i] < len(body):
+                displayed = pinned_view(body, pins[name], lengths[i])
             else:
+                # A selected Journal entry starts at its heading. A later example cannot
+                # switch a headingless journal from its newest end to its oldest.
                 displayed = (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
                              clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
                                   repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
-                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
+                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not body.startswith('## '))))
             if i < len(records):
                 # share is the allocation; the rendered section can be shorter or include
                 # a synthetic marker. Only identity uses a plain prefix + marker here.
@@ -2505,6 +2663,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 if name in IDENTITY:
                     entry['source_chars'] = (0 if omitted else len(body) if len(body) <= lengths[i]
                                              else max(0, lengths[i] - len(CLIP_MARKER)))
+                if name in pinned_items and not len(body) <= lengths[i]:
+                    # Pinned items that did not reach the opening, past the cap or cut (#1239).
+                    missing = sum(1 for a, b in pinned_items[name]
+                                  if omitted or body[a:b].rstrip('\n') not in displayed)
+                    if missing:
+                        entry['pinned_omitted'] = missing
                 opening_files[name] = entry
             rendered += label + displayed
         return rendered, rules, project_rules, opening_files
@@ -2564,7 +2728,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 ranked = {'records': []}
     else:
         ranked = {'records': []}
-    used = {r['source'] for r in records}
+    used = {r['source'] for r in snapshot['records']}
     used |= shown_map
     for label, _, _ in sections:
         clean = label.strip()
@@ -2690,6 +2854,15 @@ def opening_report(store, budget, receipt=''):
         'identity_warn_share': IDENTITY_WARN_SHARE,
         'files': files,
     }
+    room = codex_identity_bytes(store.vault_root, store.state_dir)
+    if room:
+        extra = {}
+        context(store, budget, '0' * 24, 'codex', report=extra, identity_bytes=room)
+        opening['codex_identity'] = {
+            'budget_bytes': room,
+            'separate_block_bytes': len(extra.get('identity_block', '').encode('utf-8')),
+            'measurement': 'reference_opening',
+        }
     return rules, opening
 
 
