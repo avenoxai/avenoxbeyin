@@ -108,6 +108,25 @@ class IdentityPinTest(unittest.TestCase):
         self.assertGreater(entry.get('pinned_omitted', 0), 0)
         self.assertLessEqual(entry['share'], 5000 * companion.IDENTITY_PIN_SHARE + len(companion.CLIP_MARKER) + 200)
 
+    def test_a_single_pin_longer_than_the_cap_is_still_counted_and_shown_by_doctor(self):
+        # Review of #1464: at 5,000 characters one 1,532-character pinned item has no room under
+        # the 10% cap. It vanished from the opening and doctor said nothing.
+        long_pin = '- PIN_LONG: ' + ('uzun sabit kimlik maddesi metni ' * 48)[:1500] + PIN + '\n'
+        store = self.store({'Core.md': identity(False) + long_pin})
+        self.assertGreater(len(long_pin), 5000 * companion.IDENTITY_PIN_SHARE)
+        for budget in (5000, 9500):
+            with self.subTest(budget=budget):
+                self.assertNotIn('PIN_LONG', companion.context(store, budget, '0' * 24, 'claude'))
+                _, opening = companion.opening_report(store, budget)
+                self.assertEqual(opening['files']['Core.md'].get('pinned_omitted'), 1)
+        import runpy
+        entry = runpy.run_path(str(ROOT / 'scripts/beyin_entry.py'))
+        _, opening = companion.opening_report(store, 5000)
+        lines = entry['companion_opening_lines'](opening)
+        self.assertTrue(any('1 kimlik maddesi açılışa sığmıyor' in line and 'Core.md' in line for line in lines),
+                        lines)
+        self.assertEqual(entry['companion_opening_lines']({'files': {'Core.md': {'pinned_omitted': True}}}), [])
+
     def test_marker_in_code_does_not_pin(self):
         quoted = identity(False) + '- PIN_QUOTED: işaret örneği `<!-- beyin:pin -->` burada.\n'
         store = self.store({'Core.md': quoted})

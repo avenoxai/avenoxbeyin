@@ -2320,9 +2320,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # identity that opens pins (#591, #316), within IDENTITY_PIN_SHARE of the budget.
     pin_identity = 'Core.md' if 'Core.md' in opened else 'Soul.md' if 'Soul.md' in opened else None
     pins = {}
+    # Every pinned item of the opening identity, also when none fits the cap: the report
+    # still counts them (a single item longer than the cap otherwise vanished silently).
+    pinned_items = {}
     for _, body, name in sections:
         if name == pin_identity and name not in pins:
             pin_text, pin_spans, pin_total = identity_pins(body, int(budget * IDENTITY_PIN_SHARE))
+            if pin_total:
+                pinned_items[name] = pin_total
             if pin_text:
                 pins[name] = (pin_text, pin_spans, pin_total)
 
@@ -2545,9 +2550,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                 if name in IDENTITY:
                     entry['source_chars'] = (0 if omitted else len(body) if len(body) <= lengths[i]
                                              else max(0, lengths[i] - len(CLIP_MARKER)))
-                if name in pins and not len(body) <= lengths[i]:
+                if name in pinned_items and not len(body) <= lengths[i]:
                     # Pinned items that did not reach the opening, past the cap or cut (#1239).
-                    missing = sum(1 for a, b in pins[name][2]
+                    missing = sum(1 for a, b in pinned_items[name]
                                   if omitted or body[a:b].rstrip('\n') not in displayed)
                     if missing:
                         entry['pinned_omitted'] = missing
