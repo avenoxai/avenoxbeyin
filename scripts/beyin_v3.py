@@ -684,6 +684,9 @@ DAMAGED_REPAIRS = {
     '.beyin-workspaces.json': 'Dosyayi duzeltin; duzelene kadar beyin.py context calismaz.',
     '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
     '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
+    '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
+                          'seed/companion ve jobs/skill-mirror duzelene kadar calismaz: companion notlari ekilmez, '
+                          "skill'ler kokler arasinda esitlenmez. Dosyayi silerseniz ikisi de yeniden acik calisir."),
     'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
@@ -1835,6 +1838,24 @@ def _body_text(payload, command):
     if not isinstance(body, str) or not body.strip():
         raise ValueError(f"{command} requires 'text' (or 'content') string")
     return body
+
+
+def skill_mirror_stopped(vault):
+    """'off' when .beyin-parts.json switches jobs/skill-mirror off; raises when the file holds it.
+
+    A held part is not run by a command either: the file is there but this release cannot tell what
+    it says about the mirror, so nothing is written and the user is told how to fix it."""
+    _ensure_scripts_path()
+    from beyin_v3_parts import PARTS_FILE, read_switches
+    switches = read_switches(vault)
+    if 'jobs/skill-mirror' in switches['off']:
+        return 'off'
+    held = next((entry for entry in switches['held'] if entry['name'] == 'jobs/skill-mirror'), None)
+    if held is not None:
+        raise ValueError('jobs/skill-mirror beklemede: ' + (switches['error'] or PARTS_FILE + ' bu sürümün bilmediği '
+                         'bir değer taşıyor') + '. Hiçbir şey yazılmadı; dosyayı düzeltin (beyin.py parts '
+                         'ayrıntıyı gösterir).')
+    return None
 
 
 def load_skills():
@@ -3026,6 +3047,19 @@ def main(argv=None, return_result=False, outside_check=True):
                     check(vault)
                 except (ValueError, OSError, RecursionError) as exc:  # a parser gives up on deep nesting
                     damaged.append(damaged_entry(name, 'vault', exc, vault / name))
+            # .beyin-parts.json: a file that cannot be read, or an entry this release cannot apply,
+            # holds the parts it switches (they do not run). Both keys are absent without the file.
+            try:
+                import beyin_v3_parts as parts_module
+                switches = parts_module.read_switches(vault)
+            except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
+                result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            else:
+                if switches['error']:
+                    damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
+                        switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
+                elif switches['held']:
+                    result['parts_held'] = switches['held']
             result['env_overrides'] = read_env_overrides()
             # First-use setup summary: context budget, secret filter, remote transmission (#691.3)
             if prefs is not None:
@@ -3351,6 +3385,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if damaged:  # absent on a healthy install, so its JSON stays as before
                 result['damaged_files'] = damaged
                 result['status'] = 'needs_attention'
+            if result.get('parts_held'):
+                result['status'] = 'needs_attention'
             # Information only: a leftover global OMP hook copy predates the vault-owned plan
             # (OMP.md says the installer never updates or removes it). After an engine update the
             # copy can be older than the installed vault hook, so a session outside the vault can
@@ -3388,11 +3424,9 @@ def main(argv=None, return_result=False, outside_check=True):
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return code
         elif args.command == "skill-sync":
-            _ensure_scripts_path()
-            from beyin_v3_parts import PARTS_FILE, read_switches
-            if 'jobs/skill-mirror' in read_switches(vault)['off']:
+            if skill_mirror_stopped(vault) == 'off':
                 result = {'status': 'off', 'part': 'jobs/skill-mirror', 'synced': [], 'conflicts': [],
-                          'note': 'jobs/skill-mirror ' + PARTS_FILE + ' ile kapalı; skill kökleri eşitlenmedi.'}
+                          'note': 'jobs/skill-mirror .beyin-parts.json ile kapalı; skill kökleri eşitlenmedi.'}
             else:
                 result = load_skills().sync_skills(vault, state)
         elif skill_plan:
@@ -3400,6 +3434,11 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_imports as imports
             result = imports.review(args.source, name=args.name, vault=vault)
         elif args.command == "skill-import":
+            # The import mirrors every skill across the roots, the user's own too: not while that part is off.
+            if skill_mirror_stopped(vault) == 'off':
+                raise ValueError('jobs/skill-mirror .beyin-parts.json ile kapalı; skill-import bütün skill '
+                                 'köklerini eşitlediği için hiçbir şey yazılmadı. Skill klasörünü kendiniz '
+                                 'kopyalayın ya da parçayı açın.')
             result = load_skills().import_skill(vault, state, args.source, name=args.name)
         elif args.command == "project-scope":
             _ensure_scripts_path()

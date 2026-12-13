@@ -1811,10 +1811,7 @@ On an empty local context search, use a configured note-language hint to retry w
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
         if sorted(user_excluded) != stored_excluded:
             exclusions.save_exclusions(vault, user_excluded)
-    from beyin_v3_companion import initialize
-    from beyin_v3_parts import read_switches
-    # A part switched off in .beyin-parts.json is not seeded; notes seeded earlier stay as they are.
-    companion = {'status': 'off'} if 'seed/companion' in read_switches(vault)['off'] else initialize(vault, state)
+    companion = _seed_companion(vault, state)
     result = {'status':'installed','files':len(planned),'trust_review_required':True,'kept_legacy':kept,
               'excluded_components': sorted(user_excluded),
               'removed': removed, 'preserved_excluded': preserved_excluded,
@@ -1901,6 +1898,22 @@ def skill_mirror_links(vault, files):
     return found
 
 
+def _seed_companion(vault, state):
+    """The companion starter notes, unless .beyin-parts.json switches seed/companion off or holds it.
+
+    Notes seeded earlier stay as they are. A file that is there but cannot be read holds the part:
+    the install never seeds what the user may have switched off, and says why."""
+    from beyin_v3_companion import initialize
+    from beyin_v3_parts import read_switches
+    switches = read_switches(vault)
+    if 'seed/companion' in switches['off']:
+        return {'status': 'off'}
+    held = next((entry for entry in switches['held'] if entry['name'] == 'seed/companion'), None)
+    if held is not None:
+        return {'status': 'held', 'reason': switches['error'] or held['reason']}
+    return initialize(vault, state)
+
+
 def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
                             accept_customized, keep_customized, rebind_state):
     """The steps an install takes after its journal, for a journal that recover() finished instead.
@@ -1932,8 +1945,7 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
         found['exclusions_error'] = str(exc)
     sys.path.insert(0, str(directory))
     try:
-        from beyin_v3_companion import initialize
-        found['companion'] = initialize(vault, state)
+        found['companion'] = _seed_companion(vault, state)
     finally:
         sys.path.remove(str(directory))
     skipped = [flag for flag, given in (('--accept-customized-legacy', accept_customized),

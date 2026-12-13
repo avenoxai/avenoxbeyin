@@ -7,8 +7,10 @@ A part's paths are the area it writes, not a claim that every file there is Beyi
 to delete or overwrite from owners(); that stays with the install manifest's file digests.
 """
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import unicodedata
 
 from beyin_v3_exclusions import EXCLUDABLE_COMPONENTS, read_exclusions
@@ -83,53 +85,92 @@ def _ignored_reason(name):
     return 'core' if part['kind'] == 'core' else 'not_switchable'
 
 
-def read_switches(vault):
-    """{'off': [...], 'ignored': [{'name', 'reason'}], 'error': None or str} from .beyin-parts.json.
+def _no_duplicates(pairs):
+    """A JSON object whose keys are all different: a name given twice (a careless merge) has no one answer."""
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError('a key is given more than once')
+    return dict(pairs)
 
-    Never raises and never writes. A missing file switches nothing off. An unknown part, state or
-    top-level key is ignored; only "off" for a part in FILE_SWITCHED switches it off. A damaged
-    file (a symlink, not a regular file, unreadable, too large, not a UTF-8 JSON object, "parts"
-    not an object) switches nothing off: every part runs as it does without the file."""
-    result = {'off': [], 'ignored': [], 'error': None}
+
+def _value_text(value):
+    try:
+        return _shown(json.dumps(value, ensure_ascii=False))
+    except (ValueError, RecursionError):
+        return '?'
+
+
+def read_switches(vault):
+    """{'off', 'held', 'ignored', 'error'} from .beyin-parts.json. Never raises and never writes.
+
+    A missing file switches nothing off and holds nothing. 'off' lists the parts the user switched
+    off. 'held' ({'name', 'reason'}) lists parts this release cannot tell the user wants:
+    - reason 'unreadable_file': every part the file switches, when the file is there but cannot be
+      read (a symlink, not a regular file, unreadable, too large, not a UTF-8 JSON object, a key
+      given twice, "parts" not an object);
+    - reason 'unknown_state': a part whose value is neither "on" nor "off" (a typo, or a state a
+      newer release writes, such as "replaced").
+    A held part does not run, as an off one: running it would write into the vault a part the user
+    may have switched off, while holding it only waits until the file is fixed. stopped() is the set
+    no caller may run. Unknown part names and top-level keys are ignored."""
+    result = {'off': [], 'held': [], 'ignored': [], 'error': None}
     path = Path(vault) / PARTS_FILE
     try:
-        if path.is_symlink():
-            raise ValueError('a symbolic link is not read; use a regular file')
-        if not path.exists():
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
             return result
-        if not path.is_file():
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError('a symbolic link is not read; use a regular file')
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError('not a regular file')
-        with path.open('rb') as stream:
+        # No link followed and no pipe waited on, even if the file is swapped after the check above.
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+        try:
+            descriptor = os.open(path, flags)
+        except FileNotFoundError:  # removed between the two calls: as missing
+            return result
+        with os.fdopen(descriptor, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError('not a regular file')
             raw = stream.read(PARTS_FILE_LIMIT + 1)
         if len(raw) > PARTS_FILE_LIMIT:
             raise ValueError('larger than ' + str(PARTS_FILE_LIMIT // 1024) + ' KB')
-        data = json.loads(raw.decode('utf-8').removeprefix('\ufeff'))
+        data = json.loads(raw.decode('utf-8').removeprefix('\ufeff'), object_pairs_hook=_no_duplicates)
         if not isinstance(data, dict):
             raise ValueError('expected a JSON object')
         parts = data.get('parts', {})
         if not isinstance(parts, dict):
             raise ValueError('"parts" must be an object')
     except (OSError, ValueError, RecursionError) as exc:
-        result['error'] = PARTS_FILE + ': ' + str(exc)
+        # The reader's message only: a parse position or an OS reason, never the file's content or path.
+        reason = (exc.strerror or type(exc).__name__) if isinstance(exc, OSError) else str(exc)
+        result['error'] = PARTS_FILE + ': ' + reason
+        result['held'] = [{'name': name, 'reason': 'unreadable_file'} for name in FILE_SWITCHED]
         return result
     for name, value in parts.items():
         if name in FILE_SWITCHED:
             if value == 'off':
                 result['off'].append(name)
             elif value != 'on':  # "on" is the same as no entry
-                result['ignored'].append({'name': name, 'reason': 'unknown_state'})
+                result['held'].append({'name': name, 'reason': 'unknown_state', 'value': _value_text(value)})
         else:
             result['ignored'].append({'name': name, 'reason': _ignored_reason(name)})
     return result
 
 
+def stopped(switches):
+    """The parts no installer, worker or command may run: switched off, or held by the file."""
+    return frozenset(switches['off']) | frozenset(entry['name'] for entry in switches['held'])
+
+
 SHOWN_NAMES, SHOWN_LENGTH = 10, 60
 
 
-def _shown(name):
+def _shown(name, limit=SHOWN_LENGTH):
     """A name read from the user's file as one short token a terminal prints as is."""
     text = ''.join(ch if ch.isprintable() else '?' for ch in str(name))
-    return text if len(text) <= SHOWN_LENGTH else text[:SHOWN_LENGTH - 3] + '...'
+    return text if len(text) <= limit else text[:limit - 3] + '...'
 
 
 def _relative(path):
@@ -182,8 +223,11 @@ def status(vault):
     switches = read_switches(vault)
     if switches['error']:
         result['parts_file_error'] = switches['error']
+    if switches['held']:
+        result['parts_file_held'] = switches['held']
     if switches['ignored']:
         result['parts_file_ignored'] = switches['ignored']
+    held = {entry['name'] for entry in switches['held']}
     for part in PARTS:
         if part['switch'] == 'exclusion':
             state = ('unknown' if excluded is None else
@@ -191,7 +235,8 @@ def status(vault):
         elif part['switch'] == 'person_template':
             state = 'unknown' if person_template is None else 'off' if person_template == 'off' else 'on'
         elif part['switch'] == 'parts_file':
-            state = 'off' if part['id'] in switches['off'] else 'on'  # a damaged file leaves them on
+            # Held: the file cannot say, so the part does not run until it is fixed.
+            state = 'off' if part['id'] in switches['off'] else 'unknown' if part['id'] in held else 'on'
         else:
             state = 'on'
         result['parts'].append({**part, 'paths': list(part['paths']), 'state': state})
@@ -212,6 +257,19 @@ def switch_text(part):
     return 'yok (V2 göçü)' if part['id'].startswith('legacy/') else 'henüz yok'
 
 
+def held_text(error, held):
+    """One line for parts the file holds: which decision is not honoured and the way out."""
+    names = ', '.join(_shown(entry.get('name')) for entry in held if isinstance(entry, dict))
+    if error:
+        return (PARTS_FILE + ' okunamadı (' + _shown(error, 240) + '). Hangi parçayı kapattığınız bilinemediği için '
+                'bu dosyanın açıp kapattığı parçalar (' + names + ') dosya düzelene kadar çalışmaz: companion '
+                'notları ekilmez, skill\'ler kökler arasında eşitlenmez. Dosyayı düzeltin; silerseniz ikisi de '
+                'açık çalışır.')
+    entry = held[0]
+    return (PARTS_FILE + ': ' + names + ' için bu sürümün bilmediği değer ' + _shown(entry.get('value', '?')) +
+            '; parça değer "on" ya da "off" olana kadar çalışmaz.')
+
+
 def format_human(result):
     names = {'on': 'açık', 'off': 'kapalı', 'unknown': 'bilinmiyor'}
     parts = result['parts']
@@ -226,12 +284,14 @@ def format_human(result):
     if result.get('person_template_error'):
         lines.append('.beyin-person-template.json geçersiz; kişi şablonunun durumu bilinmiyor: '
                      + result['person_template_error'])
+    held = result.get('parts_file_held') or []
     if result.get('parts_file_error'):
-        lines.append(PARTS_FILE + ' okunamadı; bu dosyayla kapatılan parçalar açık çalışır: '
-                     + result['parts_file_error'])
+        lines.append(held_text(result['parts_file_error'], held))
+    else:
+        lines += [held_text(None, [entry]) for entry in held]
     reasons = {'exclusion': 'eski hariç tutma adı, .beyin-exclusions.json ile kapatılır',
                'core': 'çekirdek, kapatılamaz', 'not_switchable': 'bu dosyayla kapatılamaz',
-               'unknown_part': 'bu sürüm tanımıyor', 'unknown_state': 'bu sürüm yalnız "off" değerini bilir'}
+               'unknown_part': 'bu sürüm tanımıyor'}
     ignored = result.get('parts_file_ignored') or []
     if ignored:
         more = len(ignored) - SHOWN_NAMES

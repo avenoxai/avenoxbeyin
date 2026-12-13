@@ -448,6 +448,17 @@ def damaged_file_lines(result):
     return lines
 
 
+def parts_held_lines(result):
+    """One doctor line per part .beyin-parts.json holds with a value this release cannot apply."""
+    lines = []
+    for entry in result.get('parts_held') or []:
+        if isinstance(entry, dict) and isinstance(entry.get('name'), str):
+            lines.append('Parca ayari: .beyin-parts.json icinde ' + plain_text(entry['name'])[:60] +
+                         ' icin bu surumun bilmedigi deger (' + plain_text(str(entry.get('value', '?')))[:60] +
+                         '); parca deger "on" ya da "off" olana kadar calismaz.')
+    return lines
+
+
 def doctor_attention_count(result):
     """Count distinct actionable items needing user attention in a doctor report.
 
@@ -496,6 +507,7 @@ def doctor_attention_count(result):
     if result.get('exclusions_error'):
         count += 1
     count += len(damaged_file_lines(result))
+    count += len(parts_held_lines(result))
     hygiene = result.get('companion_hygiene') if isinstance(result.get('companion_hygiene'), dict) else {}
     over_limit = _companion_hygiene_entries(hygiene)  # one printed line each
     if over_limit:
@@ -1305,6 +1317,7 @@ def human_result(result, command, installed_version=None):
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
         lines += damaged_file_lines(result)
+        lines += parts_held_lines(result)
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):

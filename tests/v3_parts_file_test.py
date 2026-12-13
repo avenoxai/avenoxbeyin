@@ -1,15 +1,19 @@
 """.beyin-parts.json: switching off seed/companion and jobs/skill-mirror (docs/v3/PARTS.md).
 
-The file is the user's: Beyin never writes it, ignores what it does not know and treats a damaged
-file as absent. Switching a part off stops it writing; it never deletes what it wrote earlier.
+The file is the user's: Beyin never writes it and ignores part names it does not know. A file that
+is there but cannot be read, or a value this release cannot apply to a part it knows, holds the
+part: it does not run until the file is fixed, and parts, doctor and install say so. Switching a
+part off stops it writing; it never deletes what it wrote earlier.
 """
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 
+from v3_install_resume_epilogue_test import INTERRUPT
 from v3_package_helpers import INSTALLER, ROOT, build_package, inherited_env, isolated_env, run_python
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -17,6 +21,9 @@ import beyin_v3_parts as parts  # noqa: E402
 
 COMPANION = parts.COMPANION_DIRECTORY
 OFF = {'version': 1, 'parts': {'seed/companion': 'off', 'jobs/skill-mirror': 'off'}}
+# The triage example: one extra comma in a file that switched both parts off.
+BROKEN_OFF = '{"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off",}}\n'
+BOTH = ['seed/companion', 'jobs/skill-mirror']
 SKILL = '---\nname: kendi-skill\ndescription: {}\n---\n'
 
 
@@ -64,7 +71,7 @@ class ReaderTest(unittest.TestCase):
         return result
 
     def test_missing_file_switches_nothing_off_and_creates_nothing(self):
-        self.assertEqual(parts.read_switches(self.vault), {'off': [], 'ignored': [], 'error': None})
+        self.assertEqual(parts.read_switches(self.vault), {'off': [], 'held': [], 'ignored': [], 'error': None})
         self.assertEqual(list(self.vault.iterdir()), [])
 
     def test_off_and_what_this_release_does_not_know(self):
@@ -77,12 +84,23 @@ class ReaderTest(unittest.TestCase):
         # A byte order mark, as some Windows editors write, is still the same file.
         self.assertEqual(self.read('﻿' + json.dumps(OFF))['off'], ['seed/companion', 'jobs/skill-mirror'])
 
-    def test_unknown_state_leaves_the_part_on(self):
+    def test_unknown_state_holds_the_part(self):
+        # "replaced" is the state a later slice writes; a rollback or an older second machine must not
+        # read it as "on" and write over the user's own implementation. A typo or false is held too.
         result = self.read(json.dumps({'parts': {'seed/companion': 'replaced', 'jobs/skill-mirror': 'on'}}))
         self.assertEqual(result['off'], [])
-        self.assertEqual(result['ignored'], [{'name': 'seed/companion', 'reason': 'unknown_state'}])
-        self.assertEqual(self.read(json.dumps({'version': 1}))['off'], [])
-        self.assertEqual(self.read(json.dumps({'parts': {'seed/companion': False}}))['off'], [])
+        self.assertEqual(result['held'], [{'name': 'seed/companion', 'reason': 'unknown_state', 'value': '"replaced"'}])
+        self.assertEqual(result['ignored'], [])
+        self.assertEqual(parts.stopped(result), {'seed/companion'})
+        status = parts.status(self.vault)
+        self.assertEqual({p['id']: p['state'] for p in status['parts'] if p['switch'] == 'parts_file'},
+                         {'seed/companion': 'unknown', 'jobs/skill-mirror': 'on'})
+        self.assertIn('seed/companion için bu sürümün bilmediği değer "replaced"', parts.format_human(status))
+        self.assertEqual(self.read(json.dumps({'version': 1})), {'off': [], 'held': [], 'ignored': [], 'error': None})
+        for value in (False, 'OFF', None, {'state': 'off'}):
+            with self.subTest(value=value):
+                result = self.read(json.dumps({'parts': {'jobs/skill-mirror': value}}))
+                self.assertEqual(parts.stopped(result), {'jobs/skill-mirror'})
 
     def test_exclusion_core_and_other_parts_are_ignored_and_named(self):
         names = {'skills': 'exclusion', 'launchers': 'exclusion', 'adapters/hermes': 'exclusion',
@@ -96,30 +114,42 @@ class ReaderTest(unittest.TestCase):
         self.assertIn('skills (eski hariç tutma adı', human)
         self.assertIn('core/runtime (çekirdek, kapatılamaz)', human)
 
-    def test_damaged_file_switches_nothing_off(self):
+    def test_damaged_file_holds_every_part_it_switches(self):
         cases = {'invalid JSON': '{"parts": {"seed/companion": "off"',
                  'list instead of object': json.dumps(['seed/companion', 'jobs/skill-mirror']),
                  'parts is a list': json.dumps({'parts': ['seed/companion']}),
                  'parts is text': json.dumps({'parts': 'off'}),
                  'not UTF-8': b'{"parts": {"seed/companion": "off\xff"}}',
                  'too large': json.dumps(dict(OFF, pad='x' * parts.PARTS_FILE_LIMIT)),
-                 'deeply nested': '[' * 60000}
+                 'deeply nested': '[' * 60000,
+                'one extra comma': BROKEN_OFF,
+                'a part given twice': '{"parts": {"jobs/skill-mirror": "off", "jobs/skill-mirror": "on"}}',
+                'empty': ''}
         for label, content in cases.items():
             with self.subTest(label):
                 result = self.read(content)
                 self.assertEqual(result['off'], [])
+                self.assertEqual(parts.stopped(result), set(BOTH))
+                self.assertEqual(result['held'], [{'name': name, 'reason': 'unreadable_file'} for name in BOTH])
                 self.assertTrue(result['error'].startswith(parts.PARTS_FILE + ': '), result['error'])
                 status = parts.status(self.vault)
-                self.assertEqual({p['state'] for p in status['parts'] if p['switch'] == 'parts_file'}, {'on'})
+                self.assertEqual({p['state'] for p in status['parts'] if p['switch'] == 'parts_file'}, {'unknown'})
                 self.assertIn('parts_file_error', status)
-                self.assertIn('okunamadı', parts.format_human(status))
+                human = parts.format_human(status)
+                self.assertIn('okunamadı', human)
+                self.assertIn('(seed/companion, jobs/skill-mirror) dosya düzelene kadar çalışmaz', human)
 
     def test_folder_and_symlink_are_not_read(self):
         # A folder can be made on every platform; a symlink only where the OS lets this user.
         self.path.mkdir()
         self.assertEqual(parts.read_switches(self.vault)['off'], [])
         self.assertIn('not a regular file', parts.read_switches(self.vault)['error'])
+        self.assertEqual(parts.stopped(parts.read_switches(self.vault)), set(BOTH))
         self.path.rmdir()
+        if hasattr(os, 'mkfifo'):  # a pipe is never opened, so the worker cannot wait on it
+            os.mkfifo(self.path)
+            self.assertIn('not a regular file', parts.read_switches(self.vault)['error'])
+            self.path.unlink()
         target = self.vault / 'gercek.json'
         target.write_text(json.dumps(OFF), encoding='utf-8', newline='\n')
         try:
@@ -132,6 +162,7 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(result['off'], [])
         if linked:
             self.assertIn('symbolic link', result['error'])
+            self.assertEqual(parts.stopped(result), set(BOTH))
             # The link itself is untouched. os.readlink is not compared: Windows answers with a \\?\ prefix.
             self.assertTrue(self.path.is_symlink())
             self.assertEqual(self.path.resolve(), target.resolve())
@@ -152,6 +183,7 @@ class ReaderTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
             result = json.loads(done.stdout)
             self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'off'}, off)
+            self.assertEqual({p['id'] for p in result['parts'] if p['state'] == 'unknown'}, set() if off else set(BOTH))
             self.assertEqual('parts_file_error' in result, not off)
             self.assertEqual(all_files(vault), before)
         self.assertFalse((base / 'missing').exists())
@@ -230,10 +262,15 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(doctor['skill_conflicts'], [])
 
     def test_worker_syncs_when_the_parts_module_cannot_load(self):
-        # A release caught half way: the worker must still drain, with both parts on as without the file.
-        self.install()
+        # A release caught half way: the worker must still drain. With a .beyin-parts.json it could not
+        # read, it holds both parts; without one, they run as they always did.
         self.switch_off()
+        self.install()
         self.write('.claude/scripts/beyin_v3_parts.py', "raise RuntimeError('yarim guncelleme')\n")
+        self.hook_turn()
+        self.assertFalse((self.state / 'hook-error.json').exists())
+        self.assertEqual(self.mirror_area(), {})
+        (self.vault / parts.PARTS_FILE).unlink()
         self.hook_turn()
         self.assertFalse((self.state / 'hook-error.json').exists())
         self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
@@ -288,6 +325,99 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertEqual(doctor['skill_conflicts'], [])
         self.hook_turn()
         self.assertEqual((self.vault / parts.PARTS_FILE).read_bytes(), written)
+
+
+    def test_unreadable_file_never_brings_back_what_the_user_switched_off(self):
+        # The parts were off; then one extra comma. Install, hooks and worker must keep them off, and
+        # parts, doctor and the install say which decision is not being honoured.
+        self.switch_off()
+        self.install()
+        self.hook_turn()
+        self.assertEqual(self.mirror_area(), {})
+        self.write(parts.PARTS_FILE, BROKEN_OFF)
+        installed = self.install()
+        self.assertEqual(installed['companion']['status'], 'held')
+        self.assertIn(parts.PARTS_FILE, installed['companion']['reason'])
+        self.hook_turn()
+        self.assertEqual(self.mirror_area(), {})
+        before = all_files(self.vault)
+        self.assertFalse((self.state / 'hook-error.json').exists())
+        health = json.loads((self.state / 'hook-health.json').read_text(encoding='utf-8'))
+        self.assertEqual(health['sync']['parts_held'], BOTH)
+        self.assertEqual(self.beyin('parts')['parts_file_error'][:len(parts.PARTS_FILE)], parts.PARTS_FILE)
+        doctor = self.beyin('doctor')
+        self.assertEqual(doctor['status'], 'needs_attention')
+        damaged = [item for item in doctor['damaged_files'] if item['file'] == parts.PARTS_FILE]
+        self.assertEqual(len(damaged), 1, doctor.get('damaged_files'))
+        self.assertIn('seed/companion ve jobs/skill-mirror', damaged[0]['repair'])
+        done = run_python(self.vault / 'beyin.py', ['--human', 'doctor'], self.vault, self.env)
+        text = done.stdout.decode('utf-8')
+        self.assertIn('Bozuk dosya: ' + parts.PARTS_FILE, text)
+        done = run_python(self.vault / 'beyin.py', ['--human', 'parts'], self.vault, self.env)
+        self.assertIn('dosya düzelene kadar çalışmaz', done.stdout.decode('utf-8'))
+        # A command the user runs writes nothing and fails with the reason.
+        for command in (['skill-sync'], ['skill-import', '--source', str(self.source_skill())]):
+            with self.subTest(command[0]):
+                done = run_python(self.vault / 'beyin.py', ['--json', *command], self.vault, self.env)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn('beklemede', done.stderr.decode('utf-8'))
+        self.assertEqual(all_files(self.vault), before)
+        # The hold lasts only until the file is fixed: an empty object switches both parts back on.
+        self.write(parts.PARTS_FILE, '{}')
+        self.hook_turn()
+        self.assertIn('.agents/skills/kendi-skill/SKILL.md', self.mirror_area())
+        self.assertTrue((self.vault / COMPANION / 'Core.md').is_file())
+
+    def test_value_from_a_newer_release_holds_the_part(self):
+        # A second machine on a newer release (or a rollback) wrote a state this one does not know.
+        self.write(parts.PARTS_FILE, json.dumps({'version': 1, 'parts': {'seed/companion': 'replaced',
+                                                                          'jobs/skill-mirror': 'replaced'}}))
+        self.assertEqual(self.install()['companion'], {'status': 'held', 'reason': 'unknown_state'})
+        self.hook_turn()
+        self.assertEqual(self.mirror_area(), {})
+        doctor = self.beyin('doctor')
+        self.assertEqual(doctor['status'], 'needs_attention')
+        self.assertEqual([entry['name'] for entry in doctor['parts_held']], BOTH)
+        self.assertNotIn('damaged_files', doctor)
+        done = run_python(self.vault / 'beyin.py', ['--human', 'doctor'], self.vault, self.env)
+        self.assertIn('Parca ayari: .beyin-parts.json icinde jobs/skill-mirror', done.stdout.decode('utf-8'))
+
+    def source_skill(self):
+        source = self.base / 'kaynak' / 'yeni-skill'
+        source.mkdir(parents=True, exist_ok=True)
+        (source / 'SKILL.md').write_text(SKILL.replace('kendi-skill', 'yeni-skill').format('Yeni.'),
+                                         encoding='utf-8', newline='\n')
+        return source
+
+    def test_skill_import_writes_nothing_while_the_mirror_is_off(self):
+        # skill-import mirrors every skill across the roots; with the part off it must not run at all.
+        self.switch_off()
+        self.install()
+        before = all_files(self.vault)
+        done = run_python(self.vault / 'beyin.py', ['--json', 'skill-import', '--source', str(self.source_skill())],
+                          self.vault, self.env)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('jobs/skill-mirror', done.stderr.decode('utf-8'))
+        self.assertEqual(all_files(self.vault), before)
+        # Switched back on, the same import works and mirrors as it always did.
+        self.write(parts.PARTS_FILE, json.dumps({'parts': {'jobs/skill-mirror': 'on'}}))
+        done = run_python(self.vault / 'beyin.py', ['--json', 'skill-import', '--source', str(self.source_skill())],
+                          self.vault, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        self.assertTrue((self.vault / '.kiro/skills/yeni-skill/SKILL.md').is_file())
+
+    def test_resumed_install_does_not_seed_a_switched_off_companion(self):
+        # An install stopped inside its journal is finished by the next run; that run seeds too.
+        self.switch_off()
+        command = [str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)]
+        stopped = subprocess.run([sys.executable, '-c', INTERRUPT, str(self.state), str(self.vault), *command],
+                                 cwd=ROOT, env=self.env, capture_output=True, timeout=600)
+        self.assertEqual(stopped.returncode, 137, stopped.stderr.decode('utf-8', errors='replace'))
+        self.assertTrue((self.state / 'update-journal.json').exists())
+        resumed = self.install()
+        self.assertTrue(resumed.get('install_resumed'), resumed)
+        self.assertEqual(resumed['companion'], {'status': 'off'})
+        self.assertFalse((self.vault / COMPANION).exists())
 
 
 class HookPathTest(unittest.TestCase):

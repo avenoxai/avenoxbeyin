@@ -974,13 +974,18 @@ def drain_queue(vault, state, maintenance=False):
     from beyin_v3_sync import SyncEngine
     pending = list((state / "hook-queue").glob("*.json"))
     try:
-        # Read in the worker, once per run. A release caught half way (this module missing or broken)
-        # must still sync: the two optional parts then run as they do without the file.
+        # Read in the worker, once per run. A part held by a file that cannot be read does not run,
+        # as an off one: it never writes into a vault whose user may have switched it off. A release
+        # caught half way (this module missing or broken) must still sync; the two parts then run
+        # only when there is no .beyin-parts.json for the reader to have honoured.
         try:
-            from beyin_v3_parts import read_switches
-            off = read_switches(vault)['off']
+            from beyin_v3_parts import read_switches, stopped
+            switches = read_switches(vault)
+            off, held = stopped(switches), [entry['name'] for entry in switches['held']]
         except Exception:
-            off = ()
+            held = []
+            off = (('seed/companion', 'jobs/skill-mirror')
+                   if os.path.lexists(Path(vault) / '.beyin-parts.json') else ())
         if (state / 'v3-install.json').exists() and 'seed/companion' not in off:
             from beyin_v3_companion import initialize
             initialize(vault, state)
@@ -1007,6 +1012,8 @@ def drain_queue(vault, state, maintenance=False):
         record_editor_writes(engine, [dict(entry, delivery=path.stem) for path, entry in events.items()])
         if quarantined:
             result['quarantined_hook_events'] = quarantined
+        if held:
+            result['parts_held'] = held
         from beyin_v3_secret_health import health as secret_filter_health
         result['secrets_redacted'] = secret_filter_health(state)['total']
         gap_path = state/'receipt-gaps.json'
@@ -1023,7 +1030,7 @@ def drain_queue(vault, state, maintenance=False):
         # one) is reported the same way instead of failing the whole drain.
         try:
             if 'jobs/skill-mirror' in off:
-                # Switched off: no copy, link or backup folder; copies made earlier stay as they are.
+                # Switched off or held: no copy, link or backup folder; copies made earlier stay as they are.
                 skills = {}
             else:
                 from beyin_v3_skills import sync_skills
