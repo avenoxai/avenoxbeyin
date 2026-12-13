@@ -3,6 +3,7 @@ import bisect
 import copy
 from datetime import datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -1136,6 +1137,14 @@ def thread_section(text):
     return active, closed
 
 
+def _excerpt_headings(text, pattern):
+    """Match only unfenced H2 lines. Keep ^ so splitlines-only breaks do not create entries."""
+    header = re.compile(pattern, re.MULTILINE)
+    for start in headings(text, 2, lf_only=True):
+        if match := header.match(text, start):
+            yield match
+
+
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
         active, closed = thread_section(text)
@@ -1143,7 +1152,7 @@ def excerpt(name, text, project=None):
             return text[active:closed]
     if name == 'Journal.md':
         text = text.removeprefix('\ufeff')
-        entries = list(re.finditer(r'(?m)^## ([^\n]+)', text))
+        entries = list(_excerpt_headings(text, r'^## ([^\n]+)'))
         dated = [(moment, i) for i, item in enumerate(entries) if (moment := stamp(item[1]))]
         if entries:
             # Equal timestamps follow the file's own direction: a newest-first journal keeps
@@ -1167,12 +1176,13 @@ def excerpt(name, text, project=None):
             return text[entries[index].start():entries[index + 1].start() if index + 1 < len(entries) else len(text)]
     if name == 'Last-Session.md':
         text = text.removeprefix('\ufeff')
-        previous = re.search(r'(?im)^## (?:Previous|Önceki)', text)
+        previous = next(_excerpt_headings(text, r'(?i)^## (?:Previous|Önceki)'), None)
         if previous:
             head = text[:previous.start()]
             tail = text[previous.start():]
             pointers = []
-            for line in tail.splitlines():
+            for line in thread_prose(tail, lf_only=True).split('\n'):
+                line = line.removesuffix('\r')
                 s = line.strip()
                 if re.match(r'(?im)^## (?:Previous|Önceki)', s):
                     pointers.append(line)
@@ -1777,13 +1787,15 @@ def clip(text, budget, tail=False, both=False, *, rules_report=None, repeated=No
     return marker + text[-keep:] if tail else text[:keep] + marker
 
 
-def headings(text, level):
+def headings(text, level, *, lf_only=False):
     """Real Markdown headings, excluding examples inside fenced code blocks.
 
     A BOM at the start of the file is not part of the first line: its heading offset
     points just after the BOM (#1412)."""
     found, fence, offset = [], None, 0
-    for line in text.splitlines(keepends=True):
+    # Excerpts use multiline anchors, so only LF starts a fence there.
+    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
+    for line in lines_in:
         if not offset and line.startswith('\ufeff'):
             line, offset = line[1:], 1
         match = FENCE.match(line)
@@ -1935,10 +1947,12 @@ def thread_view(text, budget, brief=False):
     return prefix + '\n\n'.join(chosen) + ('\n' if whole else THREAD_OVERVIEW_MARKER)
 
 
-def thread_prose(text):
+def thread_prose(text, *, lf_only=False):
     """Overview input without fenced examples; full topic cards keep their source text."""
     lines, fence = [], None
-    for line in text.splitlines(keepends=True):
+    # Excerpts use multiline anchors, so only LF starts a fence there.
+    lines_in = io.StringIO(text) if lf_only else text.splitlines(keepends=True)
+    for line in lines_in:
         match = FENCE.match(line)
         if fence:
             if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
@@ -2600,10 +2614,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             elif name in pins and lengths[i] < len(body):
                 displayed = pinned_view(body, pins[name], lengths[i])
             else:
+                # A selected Journal entry starts at its heading. A later example cannot
+                # switch a headingless journal from its newest end to its oldest.
                 displayed = (thread_view(body, lengths[i], brief) if name == 'Threads.md' else
                              clip(body, lengths[i], both=name == 'Kurallar.md', rules_report=rules_report,
                                   repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
-                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not re.search(r'(?m)^## ', body))))
+                                  tail=name == 'Kurallar.md' or (name == 'Journal.md' and not body.startswith('## '))))
             if i < len(records):
                 # share is the allocation; the rendered section can be shorter or include
                 # a synthetic marker. Only identity uses a plain prefix + marker here.
