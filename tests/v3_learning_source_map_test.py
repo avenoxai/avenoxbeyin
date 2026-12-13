@@ -174,3 +174,134 @@ class LearningSourceMapTest(unittest.TestCase):
 
         with patch.object(learning, '_current_map', observe):
             self.assertEqual(self.check('notes/main.md'), {'notes/main.md'})
+
+    def continuation(self, *keys):
+        import beyin_v3_continuity as continuity
+        refs = [json.loads(self.db.execute("SELECT payload FROM records WHERE id=?", (key,)).fetchone()[0])
+                for key in keys]
+        saved = {'refs': refs, 'project': refs[0].get('project')}
+        seen = []
+        parse = json.loads
+
+        def track(raw, *args, **kwargs):
+            row = parse(raw, *args, **kwargs)
+            if isinstance(row, dict) and 'source_sha256' in row:
+                seen.append(row['id'])
+            return row
+
+        with patch.object(json, 'loads', track):
+            rows = continuity._current(self.engine.store, saved)
+        return [row['id'] for row in rows], sorted(seen)
+
+    def test_continuation_decodes_only_saved_ids_and_rechecks_live_policy(self):
+        initial = self.db.execute('PRAGMA data_version').fetchone()
+        self.assertEqual(self.continuation('sample', 'item2', 'item1'),
+                         (['sample', 'item2', 'item1'], ['item1', 'item2', 'sample']))
+        self.assertEqual(self.continuation('hidden', 'sample'), ([], ['hidden', 'sample']))
+        self.path.write_text(self.original.replace('Example', 'Changed'), encoding='utf-8')
+        self.assertEqual(self.continuation('sample'), ([], ['sample']))
+        self.assertEqual(initial, self.db.execute('PRAGMA data_version').fetchone())
+
+    def test_any_edge_uses_full_graph_until_next_edge_free_sync(self):
+        for target, expected in (('item1', ['sample']), ('sample', [])):
+            self.blocked.write_text('---\nid: hidden\nvisibility: private\n'
+                                    f'supersedes: ["{target}"]\n---\n# Retired.\n', encoding='utf-8')
+            self.assertEqual(self.engine.sync()['status'], 'succeeded')
+            ids, seen = self.continuation('sample')
+            self.assertEqual((ids, len(seen)), (expected, 21))
+        self.blocked.write_text('---\nid: hidden\nvisibility: private\n---\nChanged.\n', encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(self.continuation('sample'), (['sample'], ['sample']))
+
+    def test_continuation_restoring_metadata_cannot_hide_an_old_writers_edge(self):
+        rows = list(self.db.execute('SELECT key,value FROM metadata'))
+        item = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
+        item['supersedes'] = ['sample']
+        with self.db:
+            self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(item),))
+            self.db.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)", rows)
+        self.assertEqual(self.continuation('sample')[0], [])
+
+    def test_continuation_checks_schema_even_if_trigger_looks_unchanged(self):
+        name = 'invalidate_learning_records_update'
+        sql = learning._map_guards(self.db)[name]
+        item = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
+        item['supersedes'] = ['sample']
+        with self.db:
+            self.db.execute('DROP TRIGGER ' + name)
+            self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(item),))
+            self.db.execute(sql)
+        self.assertEqual(self.continuation('sample')[0], [])
+
+    def test_continuation_uses_one_snapshot_and_then_checks_the_file(self):
+        current = learning._current_map
+        observed = []
+
+        def check(db):
+            self.assertTrue(db.in_transaction)
+            valid = current(db)
+            self.assertTrue(valid)
+            observed.append(True)
+            self.path.write_text('---\nid: sample\nvisibility: private\n---\n# Changed\n', encoding='utf-8')
+            return valid
+
+        with patch.object(learning, '_current_map', check):
+            self.assertEqual(self.continuation('sample'), ([], ['sample']))
+        self.assertEqual(observed, [True])
+
+    def test_old_topic_marker_does_not_cover_a_new_generation_with_an_edge(self):
+        value = self.db.execute('SELECT value FROM metadata WHERE key=?', (learning._MAP_KEY,)).fetchone()[0]
+        self.blocked.write_text('---\nid: hidden\nvisibility: private\nsupersedes: ["sample"]\n---\n# New\n',
+                                encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(learning._current_map(self.db), 'directory')
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (learning._MAP_KEY, value))
+        self.assertIsNone(learning._current_map(self.db))
+        self.assertEqual(self.continuation('sample')[0], [])
+
+    def test_replacing_a_row_between_proof_and_lookup_cannot_mix_snapshots(self):
+        self.assertEqual(self.db.execute('PRAGMA journal_mode=WAL').fetchone()[0], 'wal')
+        previous = json.loads(self.db.execute("SELECT payload FROM records WHERE id='sample'").fetchone()[0])
+        current = learning._current_map
+
+        def update(db):
+            result = current(db)
+            with self.db:
+                new = dict(previous, title='Changed in another transaction')
+                self.db.execute("UPDATE records SET payload=? WHERE id='sample'", (json.dumps(new),))
+            return result
+
+        with patch.object(learning, '_current_map', update):
+            self.assertEqual(learning.topic_records(self.engine.store, {'sample'}), [previous])
+        self.assertIsNone(learning.topic_records(self.engine.store, {'sample'}))
+
+    def test_continuation_legacy_directory_without_topic_marker_checks_every_payload(self):
+        schema = self.db.execute('PRAGMA schema_version').fetchone()[0]
+        with self.db:
+            self.db.execute('UPDATE learning_map_epoch SET nonce=randomblob(16)')
+            self.db.execute("UPDATE metadata SET value=(SELECT hex(nonce) FROM learning_map_epoch)||':'||? "
+                            "WHERE key=?", (schema, learning._MAP_KEY))
+        self.assertEqual(learning._current_map(self.db), 'directory')
+        ids, seen = self.continuation('sample')
+        self.assertEqual((ids, len(seen)), (['sample'], 21))
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(self.continuation('sample'), (['sample'], ['sample']))
+
+    def test_only_a_recognized_generation_certifies_an_independent_lookup(self):
+        schema = self.db.execute('PRAGMA schema_version').fetchone()[0]
+        for nonce in (b'flat-v1:' + b'.' * 8, b'wrong-v1:' + b'.' * 15, b'flat-v1:' + b'.' * 15):
+            with self.subTest(nonce=nonce):
+                with self.db:
+                    self.db.execute('UPDATE learning_map_epoch SET nonce=?', (nonce,))
+                    self.db.execute("UPDATE metadata SET value=hex(?)||':'||? WHERE key=?",
+                                    (nonce, schema, learning._MAP_KEY))
+                self.assertIsNone(learning.topic_records(self.engine.store, {'sample'}))
+
+    def test_diagnostic_scan_cannot_certify_a_mismatched_json_id(self):
+        self.assertEqual(self.engine._supersedes_issues(self.db), ([], True))
+        row = json.loads(self.db.execute("SELECT payload FROM records WHERE id='hidden'").fetchone()[0])
+        with self.db:
+            self.db.execute("UPDATE records SET payload=? WHERE id='hidden'", (json.dumps(dict(row, id='sample')),))
+        self.assertEqual(self.engine._supersedes_issues(self.db), ([], False))
+        self.assertIsNone(learning.topic_records(self.engine.store, {'sample'}))

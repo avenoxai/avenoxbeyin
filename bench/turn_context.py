@@ -7,6 +7,7 @@ python3 bench/turn_context.py --notes 10000 --repeat 7
 Use only trusted source checkouts. Each run installs into a fresh temporary vault.
 Timing includes a new interpreter but excludes setup, sync and the detached worker.
 Operation counts are measured in a separate untimed invocation of the installed code.
+The reference check runs in-process. Its traced Python peak excludes SQLite and RSS.
 """
 import argparse
 import hashlib
@@ -16,12 +17,60 @@ import statistics
 import subprocess
 import sys
 import time
+import tracemalloc
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 import v3_perf_budget_test as fixture
 from v3_package_helpers import inherited_env, run_python, without_hook_clock
+
+
+def reference_check(modules, vault, state, repeat):
+    """Measure the verification of an actual delivered reference, separately from hook startup."""
+    _, sync, _, continuity, _ = modules
+    store = sync.SyncEngine(vault, state).store
+    try:
+        path = continuity._path(store, 'claude', 'continue')
+        saved = continuity._read(path, time.time())
+        assert saved and len(saved['refs']) == 1
+        expected = continuity._current(store, saved)
+        assert [row['id'] for row in expected] == ['perf-note-0']
+        with store._connect() as db:
+            indexed = db.execute('SELECT count(*) FROM records').fetchone()[0]
+        parse, decoded, fixture_notes = json.loads, 0, 0
+
+        def observe(*args, **kwargs):
+            nonlocal decoded, fixture_notes
+            row = parse(*args, **kwargs)
+            if isinstance(row, dict) and 'source_sha256' in row:
+                decoded += 1
+                if str(row.get('id', '')).startswith('perf-note-'):
+                    fixture_notes += 1
+            return row
+
+        with patch.object(json, 'loads', observe):
+            assert continuity._current(store, saved) == expected
+        timings = []
+        for _ in range(repeat):
+            start = time.perf_counter_ns()
+            actual = continuity._current(store, saved)
+            timings.append(round((time.perf_counter_ns() - start) / 1e6, 4))
+            assert actual == expected
+        peaks = []
+        for _ in range(3):
+            tracemalloc.start()
+            try:
+                actual = continuity._current(store, saved)
+                peaks.append(tracemalloc.get_traced_memory()[1])
+                assert actual == expected
+            finally:
+                tracemalloc.stop()
+        return dict(ms=timings, median_ms=statistics.median(timings), indexed=indexed,
+                    payload_decodes=decoded, fixture_payload_decodes=fixture_notes,
+                    peak_python_bytes=statistics.median(peaks), peak_samples=peaks)
+    finally:
+        store.close()
 
 
 def measure(repo, notes, repeat):
@@ -67,6 +116,7 @@ def measure(repo, notes, repeat):
                                                reads=stats['reads'], json_decodes=stats['json'],
                                                stable_sha256=hashlib.sha256(without_hook_clock(text).encode()).hexdigest(),
                                                utf16_units=len(text.encode('utf-16-le')) // 2)
+            result['reference_check'] = reference_check(modules, vault, state, repeat)
         return result
     finally:
         Case.doClassCleanups()

@@ -1476,12 +1476,17 @@ class SyncEngine:
 
     @staticmethod
     def _supersedes_issues(db):
+        """Return diagnostics and whether exact ids suffice for topic lookup."""
         # Preserve full decoding and diagnostic order. An empty string is
         # itself a broken reference in legacy data, unlike an empty list.
-        rows = [json.loads(payload) for payload, in db.execute('SELECT payload FROM records ORDER BY id')]
+        rows, aligned = [], True
+        for key, payload in db.execute('SELECT id,payload FROM records ORDER BY id'):
+            row = json.loads(payload)
+            rows.append(row)
+            aligned = aligned and isinstance(row, dict) and row.get('id') == key
         if not any(isinstance(row, dict) and 'supersedes' in row and row['supersedes'] != [] for row in rows):
-            return []
-        return resolve_supersedes(rows)[1]
+            return [], aligned
+        return resolve_supersedes(rows)[1], False
 
     def _sync(self, full, recover_views, note_locks, index_only=False):
         # Serialize recovery, source scan and projection across local processes.
@@ -1706,7 +1711,7 @@ class SyncEngine:
                     conflicts.append(issue)
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
-            dead_supersedes = self._supersedes_issues(db)
+            dead_supersedes, independent = self._supersedes_issues(db)
             if conflicts or view_issues:
                 # A receipt hidden by a directory mtime that did not move surfaces as a view
                 # conflict; the next sync then rescans receipts/ in full.
@@ -1739,11 +1744,11 @@ class SyncEngine:
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                        (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
             try:
-                from beyin_v3_learning import remember_source_map
+                from beyin_v3_learning import remember_verified_map
             except ImportError:
                 pass  # Mixed versions use the full scan.
             else:
-                remember_source_map(db, records, indexed)
+                remember_verified_map(db, records, indexed, independent=independent)
         for entry in completed:
             entry.unlink(missing_ok=True)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
