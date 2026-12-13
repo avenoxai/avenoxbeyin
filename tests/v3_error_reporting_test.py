@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from v3_hook_reconcile_test import decoded_command
 from v3_package_helpers import inherited_env, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -273,6 +274,53 @@ class RuntimeReaderErrorTest(unittest.TestCase):
                     hermes.register(object(), vault=str(self.vault))
                 self.assertIn('(' + kind.__name__ + ')', logged.output[0])
 
+    def test_bridge_and_hermes_read_a_runtime_pin_saved_with_a_bom(self):
+        # beyin.py accepts a pin saved by Notepad or PowerShell 5 (s64); these two readers refused it.
+        import beyin_v3_bridge as bridge
+        spec = importlib.util.spec_from_file_location('error_reporting_hermes_bom',
+                                                      ROOT / 'template/.claude/scripts/beyin_v3_hermes.py')
+        hermes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hermes)
+        state = (self.vault.parent / 'state').resolve()
+        (self.vault / '.beyin-runtime.json').write_bytes(
+            b'\xef\xbb\xbf' + json.dumps({'state': str(state)}).encode('utf-8'))
+        self.assertEqual(hermes._runtime(self.vault), state)
+        args = ['--vault', str(self.vault), '--harness', 'codex', '--project-root', str(self.project)]
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'stdin', io.StringIO()), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(bridge.main(args + ['--print-config']), 0, err.getvalue())
+        # Every hook command names the state from the pin. On Windows a command is
+        # powershell.exe -EncodedCommand <base64 of UTF-16LE>, so it is decoded first.
+        config = json.loads(out.getvalue())
+        commands = [decoded_command(hook['command']) for groups in config['hooks'].values()
+                    for group in groups for hook in group['hooks']]
+        self.assertTrue(commands, out.getvalue())
+        for command in commands:
+            self.assertIn(str(state), command)
+        seen = {}
+        with patch.object(bridge, 'uninstall_bridge', lambda harness, **kw: seen.update(kw) or {}), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(bridge.main(['--vault', str(self.vault), '--harness', 'codex', '--uninstall']), 0)
+        self.assertEqual(Path(seen['state']), state)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes are POSIX only')
+    def test_a_pipe_at_the_runtime_pin_never_blocks_the_bridge_or_hermes(self):
+        os.mkfifo(self.vault / '.beyin-runtime.json')
+        probe = ('import sys; sys.path.insert(0, sys.argv[1]); import importlib.util as u\n'
+                 's = u.spec_from_file_location("h", sys.argv[1] + "/beyin_v3_hermes.py"); h = u.module_from_spec(s)\n'
+                 's.loader.exec_module(h)\n'
+                 'try:\n    h._runtime(sys.argv[2])\nexcept OSError:\n    print("hermes refused")\n'
+                 'import beyin_v3_bridge as b\n'
+                 'sys.exit(b.main(["--vault", sys.argv[2], "--harness", "codex", "--project-root", sys.argv[3]]))\n')
+        try:
+            done = subprocess.run([sys.executable, '-c', probe, str(ROOT / 'template/.claude/scripts'),
+                                   str(self.vault), str(self.project)], input=b'{}', capture_output=True,
+                                  timeout=30, env=inherited_env())
+        except subprocess.TimeoutExpired:
+            self.fail('a pipe at .beyin-runtime.json blocked the reader')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.decode('utf-8').split(), ['hermes', 'refused', '{}'])
+
 
 class InstalledEntryErrorTest(unittest.TestCase):
     @classmethod
@@ -310,14 +358,20 @@ class InstalledEntryErrorTest(unittest.TestCase):
 
     def test_broken_preferences_file_is_named_by_the_installed_cli(self):
         self.broken('.beyin-preferences.json', b'{"auto_sync": }')
-        for command in ('doctor', 'preferences'):
-            with self.subTest(command=command):
-                done = self.run_entry('--json', command)
-                self.assertEqual(done.returncode, 1, done.stderr)
-                self.assertEqual(done.stdout, b'')
-                error = json.loads(done.stderr.decode('utf-8'))
-                self.assertEqual(error['error'], 'JSONDecodeError')
-                self.assertTrue(error['message'].startswith('.beyin-preferences.json is not valid JSON: '), error)
+        done = self.run_entry('--json', 'preferences')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout, b'')
+        error = json.loads(done.stderr.decode('utf-8'))
+        self.assertEqual(error['error'], 'JSONDecodeError')
+        self.assertTrue(error['message'].startswith('.beyin-preferences.json is not valid JSON: '), error)
+        self.assertIn('--profile', error['hint'])
+        # Doctor names the same file and its reason as one item and keeps reporting the rest.
+        done = self.run_entry('--json', 'doctor')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout.decode('utf-8'))
+        [item] = [item for item in report['damaged_files'] if item['file'] == '.beyin-preferences.json']
+        self.assertTrue(item['reason'].startswith('JSONDecodeError: .beyin-preferences.json is not valid JSON: '), item)
+        self.assertEqual(report['status'], 'needs_attention')
         self.assertEqual((self.vault / '.beyin-preferences.json').read_bytes(), b'{"auto_sync": }')
 
     def test_entry_point_errors_keep_real_characters_under_a_legacy_code_page(self):

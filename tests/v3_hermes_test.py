@@ -83,7 +83,7 @@ class HermesHarnessTest(unittest.TestCase):
                               capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
 
     def test_hook_timeout_reads_bounded_environment_at_call_time(self):
-        completed = type('Completed', (), {'returncode': 1, 'stdout': ''})()
+        completed = type('Completed', (), {'returncode': 1, 'stdout': b''})()
         with patch.dict(os.environ, {'BEYIN_HERMES_HOOK_TIMEOUT': '12'}):
             with patch.object(self.module.subprocess, 'run', return_value=completed) as run:
                 self.module.run_hook(self.vault, self.state, {})
@@ -91,7 +91,7 @@ class HermesHarnessTest(unittest.TestCase):
 
         # Unset keeps main's behaviour exactly; both documented bounds are accepted silently.
         self.module._INVALID_HOOK_TIMEOUT_WARNED = False
-        succeeded = type('Completed', (), {'returncode': 0, 'stdout': '{}'})()
+        succeeded = type('Completed', (), {'returncode': 0, 'stdout': b'{}'})()
         for value, expected in ((None, self.module.HOOK_TIMEOUT), ('1', 1.0), ('25', 25.0), ('7.5', 7.5)):
             with self.subTest(value=value), patch.dict(os.environ):
                 os.environ.pop('BEYIN_HERMES_HOOK_TIMEOUT', None)
@@ -199,6 +199,19 @@ class HermesHarnessTest(unittest.TestCase):
         self.assertIsNone(hooks['on_session_finalize'](session_id=''))
         self.assertEqual(self.module.run_hook(self.vault, self.state, {'hook_event_name': 'SessionStart', 'session_id': 'x'},
                                               python='/nonexistent/python'), '', 'A missing interpreter degrades to no context')
+
+    def test_installed_plugin_registers_with_a_bom_runtime_pin(self):
+        runtime = self.vault / '.beyin-runtime.json'
+        plain = FakeHermesContext()
+        self.module.register(plain, vault=self.vault)
+        self.assertIn('pre_llm_call', plain.hooks)
+
+        bom_pin = b'\xef\xbb\xbf' + runtime.read_bytes()
+        runtime.write_bytes(bom_pin)
+        bom = FakeHermesContext()
+        self.module.register(bom, vault=self.vault)
+        self.assertEqual(set(bom.hooks), set(plain.hooks))
+        self.assertEqual(runtime.read_bytes(), bom_pin)
 
     def test_broken_runtime_file_registers_nothing_and_logs(self):
         runtime = self.vault / '.beyin-runtime.json'

@@ -54,9 +54,9 @@ Otomatik kurulum (`--install`):
 - **Antigravity `GEMINI.md` işaretçisi**: `--harness antigravity --install` çalıştırıldığında, hook kaydına ek olarak kullanıcı ana dizinindeki `~/.gemini/config/GEMINI.md` dosyasına temel yönergeleri taşıyan idempotent bir blok (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) eklenir veya güncellenir. Mevcut dosya varsa önce `GEMINI.md.bak` olarak yedeklenir. Antigravity bu dosyayı her çalışma alanında yükler; bu yüzden blokta vault konumu ve proje kökleri yazmaz. Blok modele yalnız vault yolunu bu genel metinden çıkarmamasını ve aramamasını söyler; yerel yönergeler (vault içinde açılan oturumda vault'un kendi hook'ları), kullanıcının açık komutları ve köprünün sonraki mesajları geçerli kalır. Mutlak Beyin CLI yolu köprünün kendi mesajlarındadır: seçilen proje köklerinde konuşma başındaki başlangıç notu ve düzenlemeden sonraki receipt hatırlatması. `--context-chars 0`, tam talimata yetmeyen küçük bir bütçe ya da kapalı `context_mode` ile başlangıç notu gelmez; receipt hatırlatması yine CLI yolunu verir, ondan önce yapılacak bir hafıza araması için yolu kullanıcı verir. Önceki sürümlerin bloğu vault konumunu ve proje köklerini içeriyordu. Güncelleme genel dosyalara dokunmaz; eski blok `--install` yeniden çalıştırılana kadar kalır ve `doctor` bunu söyler. Hook kaydı artık yoksa `bridge --harness antigravity --uninstall` sahipsiz bloğu kaldırır. Dosyada eşi olmayan bir köprü işareti ya da blok dışında eski bir `Vault konumu (veri):` satırı kaldıysa (eski kurulumun yarım kalmış bir kopyası), `--install`, `--uninstall` ve `doctor` dosyaya dokunmaz ve elle temizlenmesi gerektiğini söyler.
 
 Bozuk JSON veya beklenmeyen hook listesi biçimi korunur; kurulum hata vererek durur.
-Claude Code, Codex ve Antigravity hook JSON dosyalarında kurulum ve kaldırma
-sembolik bağlantıyı koruyarak hedefi günceller. Tek bağlantılı dosyalar,
-izinleri korunarak geçici dosya üzerinden değiştirilir. Windows'ta erişim
+Claude Code, Codex ve Antigravity hook JSON dosyalarında ve genel `GEMINI.md`
+dosyasında kurulum ve kaldırma sembolik bağlantıyı koruyarak hedefi günceller.
+Tek bağlantılı dosyalar, izinleri korunarak geçici dosya üzerinden değiştirilir. Windows'ta erişim
 bilgileri farklıysa veya dosyada alternatif veri akışı varsa işlem durur.
 Birden çok sabit bağlantısı (hardlink) olan dosyalar yerinde güncellenir.
 Yerinde yazma kesilirse önceki içeriği geri yüklemek için `.bak` yedeği kullanılabilir.
@@ -347,8 +347,9 @@ kurulmuş köprüye kendiliğinden eklenmez: güncellemeden sonra aynı `bridge 
 komutunu yeniden çalıştırın. Komut satırı değişmediği için bu handler'ı içeren ayarla
 eski bir sürüme dönülürse eski köprü `PostToolUse` olayına `{}` cevabı verir; eski
 `--uninstall` da tüm olaylardaki köprü handler'larını kaldırır. Köprüyü içermeyen eski sürüme rollback veya
-uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). Olmayan scripti global
-hook'ta bırakmak istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
+uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). 3.25.1'den sonraki bir
+sürümle kurulan ya da yenilenen handler, vault betiği yoksa hiçbir şey çalıştırmadan 0 ile çıkar;
+daha eski bir kurulumdan kalan handler olmayan scripti çalıştırır ve istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
 üretin ve gerekli güven incelemesini tamamlayın.
 
 ## Codex açılış maliyetini yerelde karşılaştırma

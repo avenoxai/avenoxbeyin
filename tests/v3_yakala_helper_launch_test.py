@@ -77,7 +77,10 @@ class Launches:
     def record(self, command, cwd):
         entries = sorted(str(Path(top, name).relative_to(cwd)) for top, folders, files in os.walk(cwd)
                          for name in folders + files) if cwd else None
-        self.calls.append({'argv': [str(part) for part in command], 'cwd': cwd, 'entries': entries})
+        argv = [str(part) for part in command]
+        config = Path(argv[argv.index('--config-locations') + 1]).read_text(encoding='utf-8') \
+            if '--config-locations' in argv else None  # it lives only as long as the helper run
+        self.calls.append({'argv': argv, 'cwd': cwd, 'entries': entries, 'config': config})
         return self.answer([str(part) for part in command])
 
     def patch(self):
@@ -137,8 +140,12 @@ class HelperLaunchTest(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assertIn('--ignore-config', argv)
                 self.assertIn('--no-exec', argv)
-                self.assertIn('--proxy', argv)
-                self.assertRegex(argv[argv.index('--proxy') + 1], r'^http://127\.0\.0\.1:\d+$')
+                # The guard is yt-dlp's --proxy through its private config file: its URL carries the
+                # run's login, which must stay off the command line (s29).
+                self.assertNotIn('--proxy', argv)
+                self.assertRegex(call['config'], r'^--proxy http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+\n$')
+                self.assertFalse(any(call['config'].split(':')[2].split('@')[0] in part for part in argv))
+                self.assertLess(argv.index('--ignore-config'), argv.index('--config-locations'))
                 self.assertLess(argv.index('--ignore-config'), argv.index('--') if '--' in argv else len(argv))
                 self.assert_private_folder(call)
         self.assertEqual(steps, dict.fromkeys(steps, True), [call['argv'] for call in ytdlp])

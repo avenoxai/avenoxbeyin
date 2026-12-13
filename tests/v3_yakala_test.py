@@ -306,9 +306,12 @@ class YakalaUnitTest(unittest.TestCase):
     def test_clipboard_runs_wl_paste_only_on_wayland(self):
         with patch.dict('os.environ'), patch.object(yakala.subprocess, 'run') as run:
             os.environ.pop('WAYLAND_DISPLAY', None)
-            with patch.object(yakala, '_which', return_value='/usr/bin/wl-paste') as which:
+            installed = {'wl-paste': '/usr/bin/wl-paste'}  # present, but this is not a Wayland session
+            with patch.object(yakala, '_which', side_effect=installed.get) as which:
                 self.assertEqual(yakala._clipboard(self._Tk()), 'tk panosu: Şifre')
-            which.assert_not_called()  # macOS, Windows and X11 never look for the tool
+            # macOS, Windows and X11 never look for wl-paste. Linux X11 may look for xclip, to see a
+            # password manager's marker; without it Tk lists the targets and no tool is run.
+            self.assertLessEqual({found.args[0] for found in which.call_args_list}, {'xclip'})
             os.environ['WAYLAND_DISPLAY'] = 'wayland-1'
             with patch.object(yakala, '_which', return_value=None):  # wl-clipboard is not installed
                 self.assertIsNone(yakala._wl_paste())
@@ -334,11 +337,15 @@ class YakalaUnitTest(unittest.TestCase):
             self.assertEqual(capped, 'ş' * (yakala.CLIP_LIMIT // 2) + yakala.CLIP_CUT)
             out['bytes'] = b'a' * yakala.CLIP_LIMIT  # exactly at the cap: untouched
             self.assertEqual(yakala._wl_paste(), 'a' * yakala.CLIP_LIMIT)
-        command, kwargs = seen[0]
-        self.assertEqual(command, ['/usr/bin/wl-paste', '--no-newline', '--type', 'text'])
-        self.assertEqual(kwargs.get('timeout'), yakala.CLIP_TIMEOUT)
-        self.assertFalse(kwargs.get('shell'))
-        self.assertFalse(kwargs.get('text') or kwargs.get('encoding') or kwargs.get('universal_newlines'))
+        # Linux first asks which types are offered, to see a password manager's marker; the text is
+        # always read with the same command, and every call is bounded and takes bytes.
+        listing = ['/usr/bin/wl-paste', '--list-types']
+        self.assertEqual([command for command, _ in seen if command != listing],
+                         [['/usr/bin/wl-paste', '--no-newline', '--type', 'text']] * 4)
+        for command, kwargs in seen:
+            self.assertEqual(kwargs.get('timeout'), yakala.CLIP_TIMEOUT)
+            self.assertFalse(kwargs.get('shell'))
+            self.assertFalse(kwargs.get('text') or kwargs.get('encoding') or kwargs.get('universal_newlines'))
 
     @unittest.skipUnless(os.name == 'posix', 'the stand-in wl-paste is a shell script')
     def test_clipboard_with_a_real_wl_paste_process(self):
@@ -587,7 +594,8 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('kaynak_guveni: guvenilmeyen', raw)
         card = yakala.find_card(self.vault, broken)
         self.assertEqual(card['meta']['baslik'], 'title�')
-        self.assertEqual(card['meta']['yazar'], 'author�')
+        self.assertNotIn('yazar', card['meta'])  # page metadata lives in the private raw record
+        self.assertIn('yazar: "author�"', raw)
         self.assertIn('existing warning', card['meta']['uyari'])
         self.assertIn('Unicode', card['meta']['uyari'])
         self.assertIn('Unicode', first['not'])
@@ -1059,7 +1067,9 @@ class YakalaUnitTest(unittest.TestCase):
                 patch.object(yakala, '_try', return_value=(0, 'tek satir neden\n')) as ask:
             result = yakala._popup_fallback(self.vault, {'metin': 'kopyalanan paragraf'})
         self.assertEqual(ask.call_args[0][0][0], '/usr/bin/kdialog')
-        self.assertIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        # argv is readable by every local account: the dialog names the kind and length, not the text.
+        self.assertNotIn('kopyalanan paragraf', ask.call_args[0][0][4])
+        self.assertIn('Panodaki metin (19 karakter)', ask.call_args[0][0][4])
         self.assertEqual(result['status'], 'yakalandi')
         card = yakala.cards(self.vault)[0]
         self.assertIn('kopyalanan paragraf', card['body'])
@@ -1167,7 +1177,8 @@ class YakalaUnitTest(unittest.TestCase):
 
     def test_linux_dialog_never_takes_clipboard_text_as_an_option(self):
         hostile = '--password\x00 <b>kalin</b> a_b C:\\new\\tab\n--geticon ' + 'x' * 300
-        shown = ('--password  <b>kalin</b> a_b C:\\new\\tab --geticon ' + 'x' * 300)[:120].replace('\\', '\\\\')
+        # The clipboard never reaches argv (other accounts read it): only its kind and length are shown.
+        shown = 'Panodaki metin (%d karakter)' % len(hostile)
         _, kdialog = self._linux_fallback({'metin': hostile})
         self.assertEqual(kdialog, ['/usr/bin/kdialog', '--title', 'Beyne at', '--inputbox', 'Neden kaydediyorsun?\n' + shown, ''])
         _, zenity = self._linux_fallback({'metin': hostile}, tools=('zenity',))

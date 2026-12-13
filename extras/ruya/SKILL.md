@@ -53,10 +53,12 @@ Bir projenin `durum/` altında dosyası yoksa o proje için ilk koşudur: kapsam
    Tarih: <bugün>." Desteklemiyorsa aynı görevi ana oturumda yap. Beklerken kullanıcının işine devam et.
 4. **İsteğe bağlı Jev ön elemesi:** Yalnız kullanıcı açtıysa ve `TYPESAFE_API_KEY` tanımlıysa. Kapalıysa atla.
    a. `python3 -I <paket>/jev_onele.py --onizle <özet yolu>`. Ağa çıkmaz; özetle aynı proje ve aynı
-      başlangıcı okur, önizlemeyi aynı geçici klasöre yazar. Kullanıcıya dosya yolunu, istek ve karakter
-      sayısını söyle; dosyayı açıp okumasını iste. İstemediği satırı silebilir.
+      başlangıcı okur, önizlemeyi aynı geçici klasöre yazar. Sır filtresine takılan mesajlar önizlemeye
+      girmez; sayısı `gizli_atlanan` alanındadır. Kullanıcıya dosya yolunu, istek, karakter ve (sıfır
+      değilse) atlanan gizli mesaj sayısını söyle; dosyayı açıp okumasını iste. İstemediği satırı silebilir.
    b. Kullanıcı açıkça onaylarsa: `python3 -I <paket>/jev_onele.py --gonder <özet yolu>`. Yalnız
-      önizlemedeki satırlar gider. Onay yoksa gönderme. Rüyayı değiştirmez, yalnız ölçer.
+      önizlemedeki satırlar gider. Onay yoksa gönderme. Rüyayı değiştirmez, yalnız ölçer. Jev acil
+      kapatması açıksa ya da adres kabul edilmezse komut gönderim yapmadan durur; nedenini kullanıcıya söyle.
 5. **Sunuş:** Ajan bitince inceleme notunun yolunu ve öneri sayısını türlere göre söyle; ilk birkaç
    öneriyi kısa göster. Kullanıcı her öneri için kabul, ret ya da düzeltme der; toplu da olabilir
    ("1-5 kabul, 6 ret").
