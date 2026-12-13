@@ -2018,6 +2018,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
                            help="Opt-in OS notification when the result changes; issue kinds and counts only")
+    hook = sub.add_parser("hook", help="Run an individual read-only hook job")
+    hook.add_argument("action", choices=("run",))
+    hook.add_argument("job", choices=("prompt-context",))
+    hook.add_argument("--harness", required=True, choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"))
+    hook.add_argument("--budget-ms", type=int, default=None, help="Remaining time in milliseconds")
     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale")
     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
@@ -2415,6 +2420,7 @@ def print_error(error, stream, embedded=False):
 
 
 def main(argv=None, return_result=False, outside_check=True):
+    started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -2481,6 +2487,15 @@ def main(argv=None, return_result=False, outside_check=True):
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
         if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
+        if args.command == "hook":
+            sys.dont_write_bytecode = True
+            _ensure_scripts_path()
+            from beyin_v3_hook import run_prompt_context
+            result = run_prompt_context(vault, state, args.harness, args.budget_ms, started)
+            if return_result:
+                return result, 0
+            print(json.dumps(result))
+            return 0
         read_only_context = args.command == "context" and args.no_sync
         context_selftest = args.command == "selftest" and args.mode == "context"
         if args.command == "selftest" and args.budget is not None and (not context_selftest or args.budget < 0):

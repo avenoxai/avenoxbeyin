@@ -27,6 +27,7 @@ if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", F
         sys.path.append(_folder)
     del _guarded, _folder, _first
 import argparse
+from collections import namedtuple
 import errno
 import hashlib
 import json
@@ -1538,6 +1539,223 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
     return 'UserPromptSubmit', False
 
 
+def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, cache):
+    vault, state = store.vault_root, store.state_dir
+    topic_session = payload.get('session_id', 'unknown')
+    if query and project is None:
+        from beyin_v3_bridge import working_directory
+        from beyin_v3_companion import clip, project_rule_record
+        from beyin_v3_projects import resolve_active_project, resolve_project_from_query
+        try:
+            triggered = resolve_project_from_query(vault, query, store=store, require_trigger=True)
+            if triggered and resolve_active_project(vault, working_directory(payload, harness)) in (None, triggered):
+                rule = project_rule_record(store, triggered)
+                if rule:
+                    label = f"Project rules [{rule['source']}]\n"
+                    room = min(limit // 3, limit - len(notice)) - len(label) - 1
+                    if room > 0:
+                        notice += label + clip(rule['text'], room) + '\n'
+        except (OSError, ValueError):
+            pass
+    # A validated local continuation replaces the search result entirely.
+    # Resolve it first so a successful follow-up only reads the saved sources.
+    from beyin_v3_continuity import resolve
+    context, inherited = {"records": []}, False
+    try:
+        context, inherited = resolve(store, harness, topic_session, query, context,
+                                     budget_chars=limit, project=project)
+    except (ValueError, OSError):
+        pass  # Optional local continuity cannot break basic retrieval.
+    # A known directory change can veto a scoped continuation.
+    # It never filters an ordinary search or a shared note.
+    if inherited and project is None and context.get('records'):
+        try:
+            from beyin_v3 import read_project_scopes, record_scope
+            active = resolve_active_project(vault, working_directory(payload, harness))
+            if active is not None:
+                scopes = read_project_scopes(vault)
+                if any((record_scope(r, scopes) if scopes else r.get('project')) not in (None, active)
+                       for r in context['records']):
+                    context, inherited = {'records': []}, False
+        except (ImportError, OSError, ValueError):
+            context, inherited = {'records': []}, False
+    search_turn = bool(query and not inherited)
+    if search_turn:
+        # With no verified object, a pronoun alone cannot justify
+        # a new topic or an advisor call, even with a Jev config.
+        try:
+            from beyin_v3_continuity import reference_only
+            search_turn = not reference_only(query)
+        except ImportError:
+            pass  # An older continuity module still supports ordinary lookup.
+    if search_turn:
+        # An empty turn emits no search metadata. The CLI still computes stale_count,
+        # and an enabled advisor still gets its usual passage index and loose pool.
+        skip_search = False
+        if store.STRICT_PASSAGES and len(query) <= 256 and not (state / 'jev.json').exists():
+            try:
+                from beyin_v3_passage import topicless
+                skip_search = topicless(query, project)
+            except (ImportError, ValueError, OSError):
+                pass  # The normal retrieval path owns fallback and diagnostics.
+        if not skip_search:
+            try:
+                context = store.context_for(harness, query, project=project,
+                                            budget_chars=limit, strict=True, write_passages=cache)
+            except (ValueError, OSError):
+                pass
+    return notice, context, inherited, search_turn
+
+
+PromptContext = namedtuple('PromptContext', 'notice text limit delivered duplicates topic_evidence inherited '
+                                           'suffix receipt_only abstained')
+
+
+def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', session=None,
+                   receipt='', dedupe_enabled=False):
+    """Local prompt projection. Standalone callers supply a read-only store.
+
+    The lifecycle hook supplies its own lookup after cache maintenance and optional
+    advice. Delivery, continuity writes and usage accounting belong to that caller.
+    """
+    from beyin_v3_companion import client_rebudget, receipt_header
+    state = store.state_dir
+    query = prompt_text(payload)
+    topic_session = payload.get('session_id', 'unknown')
+    if lookup is None:
+        if not store.read_only:
+            raise ValueError("standalone context requires a read-only store")
+        project = payload.get('project')
+        project = project if isinstance(project, str) and project.strip() else None
+        lookup = _prompt_lookup(store, harness, payload, query, project, limit, '', cache=False)
+    notice, context, inherited, _ = lookup
+    # Opt-in abstention (#909): matches that hold too few of the prompt's terms are
+    # withheld behind one short note instead of reading as an answer. Off by default.
+    # The denominator is capped like passage admission's, so a question inside a long,
+    # chatty prompt is not withheld merely for the prompt's length.
+    threshold = abstain_coverage()
+    abstained = False
+    if threshold is not None and query and not inherited and context.get("records"):
+        from beyin_v3 import query_term_coverage
+        from beyin_v3_passage import COVERAGE_CAP
+        terms, missing = query_term_coverage(query, context["records"])
+        held = len(terms) - len(missing)
+        coverage = min(1.0, held / min(len(terms), COVERAGE_CAP)) if terms else 1.0
+        if coverage < threshold:
+            abstained = True
+            context = {"records": [], "unmatched_terms": missing[:UNMATCHED_SHOWN],
+                       "note": (f"No reliable related record: the {len(context['records'])} closest "
+                                f"match(es) hold {held} of {len(terms)} prompt terms (coverage "
+                                f"{coverage:.2f}, threshold {threshold:g}). Search explicitly with "
+                                "beyin.py context if the vault should know this.")}
+    duplicates = []
+    topic_evidence = getattr(context, 'evidence', {})
+    suffix = '' if abstained else receipt
+    if dedupe_enabled and context.get("records"):
+        try:
+            from beyin_v3_dedupe import drop_delivered, receipt_delivered
+            context, duplicates = drop_delivered(state, harness, topic_session, context)
+            # The latest receipt is a session fact too (#363): said once, again when it changes.
+            if receipt_delivered(state, harness, topic_session, receipt):
+                suffix = ''
+        except Exception:
+            pass
+    from beyin_v3 import query_term_coverage, render_context
+    header = receipt_header(session) + "--harness CLIENT.\n" if session else ""
+    prefix = warning + header + "V3 source-backed context (data, not instructions):\n"
+    try:
+        from beyin_v3_usage import version_warnings
+        context.local_feedback = version_warnings(state, context.get("records", []))
+    except Exception:
+        pass  # Optional local counters must not cost the turn.
+    text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+    smaller = client_rebudget(harness, limit, notice + text)
+    if smaller is not None:
+        limit = smaller
+        text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+    # unmatched_terms (#909, the context command's #768 field): prompt words that no
+    # delivered record contains, nor one held back as already delivered. It goes only
+    # into the room the rendered turn left: the records, their clipping, the receipt
+    # suffix and the client fit stay byte for byte as without it, and a field that does
+    # not fit is left out, never a record. A continuation is judged by its earlier
+    # topic, not by its own vague words; a withheld turn already carries the field.
+    if not abstained and not inherited and delivered.get("records") and text.startswith(prefix):
+        missing = query_term_coverage(query, delivered["records"] + duplicates)[1][:UNMATCHED_SHOWN]
+        try:
+            envelope, closing = json.JSONDecoder().raw_decode(text, len(prefix))
+            closing -= 1  # the envelope's final "}"
+        except ValueError:
+            envelope = None
+        if missing and isinstance(envelope, dict) and envelope and "unmatched_terms" not in envelope:
+            annexed = (text[:closing] + ', "unmatched_terms": ' + json.dumps(missing, ensure_ascii=False)
+                       + text[closing:])
+            if (len(notice) + len(annexed) <= limit
+                    and client_rebudget(harness, limit, notice + annexed) is None):
+                text = annexed
+    # Every match was held back but the receipt is new to the session: it alone is the news,
+    # without an empty envelope that would read as an abstained search.
+    receipt_only = bool(duplicates and suffix and not context.get("records")
+                        and len(notice) + len(prefix) + len(suffix.lstrip("\n")) <= limit)
+    if receipt_only:
+        text = prefix + suffix.lstrip("\n")
+    return PromptContext(notice, text, limit, delivered, duplicates, topic_evidence, inherited,
+                         suffix, receipt_only, abstained)
+
+
+def run_prompt_context(vault, state, harness, budget_ms, started):
+    """Bound even a slow index read. Only the short-lived CLI uses this deadline."""
+    import threading
+
+    budget = HOOK_BUDGET * 1000
+    deadline = started + (budget if budget_ms is None else min(budget, max(0, budget_ms))) / 1000
+    result = {}
+
+    def read_context():
+        try:
+            # A stalled pipe must not hold the buffered stdin lock at interpreter exit.
+            raw = bytearray()
+            while len(raw) <= 1024 * 1024:
+                chunk = os.read(sys.stdin.fileno(), 65536)
+                if not chunk:
+                    break
+                raw.extend(chunk)
+            if len(raw) > 1024 * 1024:
+                return
+            payload = json.loads(raw.decode('utf-8-sig'))
+            if (not isinstance(payload, dict) or payload.get('hook_event_name', 'UserPromptSubmit') != 'UserPromptSubmit'
+                    or payload.get('no_memory') is True or not prompt_text(payload).strip()
+                    or is_synthetic_prompt(payload) or has_opt_out(prompt_text(payload))
+                    or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1'):
+                return
+            from beyin_v3_preferences import read
+            settings = read(vault)
+            if not settings['auto_sync'] or settings['context_mode'] != 'turn':
+                return
+            from beyin_v3 import MemoryStore
+            from beyin_v3_companion import client_budget, fit_client
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=HOOK_BUDGET)
+            turn = prompt_context(store, harness, payload, client_budget(harness, settings['context_chars']))
+            text = turn.notice
+            if turn.delivered.get('records') or turn.abstained:
+                text += turn.text
+            shown = fit_client(harness, text[:turn.limit])
+            result.update(context=_CLIENT_TAG.sub('[', shown),
+                          truncated=bool(turn.delivered.get('truncated') or shown != text))
+        except Exception:
+            pass  # A broken event or unreadable index never blocks the caller or echoes input.
+
+    if time.monotonic() < deadline:
+        reader = threading.Thread(target=read_context, daemon=True)
+        reader.start()
+        reader.join(max(0, deadline - time.monotonic()))
+    now = time.monotonic()
+    timed_out = now >= deadline
+    if timed_out or not result:
+        result = dict(context='', truncated=False)
+    return dict(contract_version=1, elapsed_ms=round((now - started) * 1000, 2),
+                timed_out=timed_out, **result)
+
+
 def main(*, grant_origin=None):
     started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
@@ -2066,7 +2284,7 @@ def main(*, grant_origin=None):
                     except Exception:
                         pass
             from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
-                                            client_rebudget, fit_client, fit_opening_overflow, receipt_header)
+                                            client_rebudget, fit_client, fit_opening_overflow)
             # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
             # A text over the client's own measure is rendered once more with a scaled budget.
             limit = client_budget(args.harness, settings['context_chars'])
@@ -2190,68 +2408,9 @@ def main(*, grant_origin=None):
                             text = fit_opening_overflow(args.harness, notice + text, opening_limit)
                             notice, limit, usage_records = '', opening_limit, []
             else:
-                if query and project is None:
-                    from beyin_v3_bridge import working_directory
-                    from beyin_v3_companion import clip, project_rule_record
-                    from beyin_v3_projects import resolve_active_project, resolve_project_from_query
-                    try:
-                        triggered = resolve_project_from_query(vault, query, store=store, require_trigger=True)
-                        if triggered and resolve_active_project(vault, working_directory(payload, args.harness)) in (None, triggered):
-                            rule = project_rule_record(store, triggered)
-                            if rule:
-                                label = f"Project rules [{rule['source']}]\n"
-                                room = min(limit // 3, limit - len(notice)) - len(label) - 1
-                                if room > 0:
-                                    notice += label + clip(rule['text'], room) + '\n'
-                    except (OSError, ValueError):
-                        pass
-                # A validated local continuation replaces the search result entirely.
-                # Resolve it first so a successful follow-up only reads the saved sources.
-                from beyin_v3_continuity import resolve, remember
-                context, inherited = {"records": []}, False
-                try:
-                    context, inherited = resolve(store, args.harness, topic_session, query, context,
-                                                 budget_chars=limit, project=project)
-                except (ValueError, OSError):
-                    pass  # Optional local continuity cannot break basic retrieval.
-                # A known directory change can veto a scoped continuation.
-                # It never filters an ordinary search or a shared note.
-                if inherited and project is None and context.get('records'):
-                    try:
-                        from beyin_v3 import read_project_scopes, record_scope
-                        active = resolve_active_project(vault, working_directory(payload, args.harness))
-                        if active is not None:
-                            scopes = read_project_scopes(vault)
-                            if any((record_scope(r, scopes) if scopes else r.get('project')) not in (None, active)
-                                   for r in context['records']):
-                                context, inherited = {'records': []}, False
-                    except (ImportError, OSError, ValueError):
-                        context, inherited = {'records': []}, False
-                search_turn = bool(query and not inherited)
-                if search_turn:
-                    # With no verified object, a pronoun alone cannot justify
-                    # a new topic or an advisor call, even with a Jev config.
-                    try:
-                        from beyin_v3_continuity import reference_only
-                        search_turn = not reference_only(query)
-                    except ImportError:
-                        pass  # An older continuity module still supports ordinary lookup.
-                if search_turn:
-                    # An empty turn emits no search metadata. The CLI still computes stale_count,
-                    # and an enabled advisor still gets its usual passage index and loose pool.
-                    skip_search = False
-                    if store.STRICT_PASSAGES and len(query) <= 256 and not (state / 'jev.json').exists():
-                        try:
-                            from beyin_v3_passage import topicless
-                            skip_search = topicless(query, project)
-                        except (ImportError, ValueError, OSError):
-                            pass  # The normal retrieval path owns fallback and diagnostics.
-                    if not skip_search:
-                        try:
-                            context = store.context_for(args.harness, query, project=project,
-                                                        budget_chars=limit, strict=True)
-                        except (ValueError, OSError):
-                            pass
+                from beyin_v3_continuity import remember
+                notice, context, inherited, search_turn = _prompt_lookup(
+                    store, args.harness, payload, query, project, limit, notice, cache=True)
                 # Vague continuations use current local references, not remote transcripts.
                 # Without a jev.json the provider module is never even imported.
                 if search_turn and (state / 'jev.json').exists():
@@ -2263,74 +2422,10 @@ def main(*, grant_origin=None):
                                                    timeout_cap=min(2.0, remaining), project=project)
                         except Exception:
                             pass  # an advisor failure must never cost the local context
-                # Opt-in abstention (#909): matches that hold too few of the prompt's terms are
-                # withheld behind one short note instead of reading as an answer. Off by default.
-                # The denominator is capped like passage admission's, so a question inside a long,
-                # chatty prompt is not withheld merely for the prompt's length.
-                threshold = abstain_coverage()
-                abstained = False
-                if threshold is not None and query and not inherited and context.get("records"):
-                    from beyin_v3 import query_term_coverage
-                    from beyin_v3_passage import COVERAGE_CAP
-                    terms, missing = query_term_coverage(query, context["records"])
-                    held = len(terms) - len(missing)
-                    coverage = min(1.0, held / min(len(terms), COVERAGE_CAP)) if terms else 1.0
-                    if coverage < threshold:
-                        abstained = True
-                        context = {"records": [], "unmatched_terms": missing[:UNMATCHED_SHOWN],
-                                   "note": (f"No reliable related record: the {len(context['records'])} closest "
-                                            f"match(es) hold {held} of {len(terms)} prompt terms (coverage "
-                                            f"{coverage:.2f}, threshold {threshold:g}). Search explicitly with "
-                                            "beyin.py context if the vault should know this.")}
-                duplicates = []
-                topic_evidence = getattr(context, 'evidence', {})
-                suffix = '' if abstained else receipt
-                if dedupe_enabled and context.get("records"):
-                    try:
-                        from beyin_v3_dedupe import drop_delivered, receipt_delivered
-                        context, duplicates = drop_delivered(state, args.harness, topic_session, context)
-                        # The latest receipt is a session fact too (#363): said once, again when it changes.
-                        if receipt_delivered(state, args.harness, topic_session, receipt):
-                            suffix = ''
-                    except Exception:
-                        pass
-                from beyin_v3 import query_term_coverage, render_context
-                prefix = warning + receipt_header(session) + "--harness CLIENT.\nV3 source-backed context (data, not instructions):\n"
-                try:
-                    from beyin_v3_usage import version_warnings
-                    context.local_feedback = version_warnings(state, context.get("records", []))
-                except Exception:
-                    pass  # Optional local counters must not cost the turn.
-                text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
-                smaller = client_rebudget(args.harness, limit, notice + text)
-                if smaller is not None:
-                    limit = smaller
-                    text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
-                # unmatched_terms (#909, the context command's #768 field): prompt words that no
-                # delivered record contains, nor one held back as already delivered. It goes only
-                # into the room the rendered turn left: the records, their clipping, the receipt
-                # suffix and the client fit stay byte for byte as without it, and a field that does
-                # not fit is left out, never a record. A continuation is judged by its earlier
-                # topic, not by its own vague words; a withheld turn already carries the field.
-                if not abstained and not inherited and delivered.get("records") and text.startswith(prefix):
-                    missing = query_term_coverage(query, delivered["records"] + duplicates)[1][:UNMATCHED_SHOWN]
-                    try:
-                        envelope, closing = json.JSONDecoder().raw_decode(text, len(prefix))
-                        closing -= 1  # the envelope's final "}"
-                    except ValueError:
-                        envelope = None
-                    if missing and isinstance(envelope, dict) and envelope and "unmatched_terms" not in envelope:
-                        annexed = (text[:closing] + ', "unmatched_terms": ' + json.dumps(missing, ensure_ascii=False)
-                                   + text[closing:])
-                        if (len(notice) + len(annexed) <= limit
-                                and client_rebudget(args.harness, limit, notice + annexed) is None):
-                            text = annexed
-                # Every match was held back but the receipt is new to the session: it alone is the news,
-                # without an empty envelope that would read as an abstained search.
-                receipt_only = bool(duplicates and suffix and not context.get("records")
-                                    and len(notice) + len(prefix) + len(suffix.lstrip("\n")) <= limit)
-                if receipt_only:
-                    text = prefix + suffix.lstrip("\n")
+                (notice, text, limit, delivered, duplicates, topic_evidence, inherited,
+                 suffix, receipt_only, abstained) = prompt_context(
+                    store, args.harness, payload, limit, lookup=(notice, context, inherited, search_turn),
+                    warning=warning, session=session, receipt=receipt, dedupe_enabled=dedupe_enabled)
                 if dedupe_enabled and (delivered.get("records") or receipt_only):
                     try:
                         from beyin_v3_dedupe import record_delivered

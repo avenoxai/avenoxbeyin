@@ -2071,13 +2071,13 @@ class MemoryStore:
     def close(self):
         """Connections are scoped to each operation; provided for callers."""
 
-    def context_for(self, harness, query, **kwargs):
+    def context_for(self, harness, query, *, write_passages=True, **kwargs):
         if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
             try:
                 if _MODULE_DIR not in sys.path:
                     sys.path.insert(0, _MODULE_DIR)
                 from beyin_v3_passage import context_for as passage_context
-                return passage_context(self, harness, query, **kwargs)
+                return passage_context(self, harness, query, write=write_passages, **kwargs)
             except Exception:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
