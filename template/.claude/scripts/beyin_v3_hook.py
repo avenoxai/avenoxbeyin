@@ -2207,20 +2207,31 @@ def main(*, grant_origin=None):
                                     notice += label + clip(rule['text'], room) + '\n'
                     except (OSError, ValueError):
                         pass
-                # Per-turn automatic context is strict: only meaningful lexical matches are
-                # injected, and an empty match injects nothing at all instead of a receipt
-                # header plus the newest unrelated notes. Superseded and retired-status notes are
-                try:
-                    context = store.context_for(args.harness, query, project=project, budget_chars=limit, strict=True) if query else {"records": []}
-                except (ValueError, OSError):
-                    context = {"records": []}
-                inherited = False
+                # A validated local continuation replaces the search result entirely.
+                # Resolve it first so a successful follow-up only reads the saved sources.
                 from beyin_v3_continuity import resolve, remember
+                context, inherited = {"records": []}, False
                 try:
                     context, inherited = resolve(store, args.harness, topic_session, query, context,
                                                  budget_chars=limit, project=project)
                 except (ValueError, OSError):
                     pass  # Optional local continuity cannot break basic retrieval.
+                if query and not inherited:
+                    # An empty turn emits no search metadata. The CLI still computes stale_count,
+                    # and an enabled advisor still gets its usual passage index and loose pool.
+                    skip_search = False
+                    if store.STRICT_PASSAGES and len(query) <= 256 and not (state / 'jev.json').exists():
+                        try:
+                            from beyin_v3_passage import topicless
+                            skip_search = topicless(query, project)
+                        except (ImportError, ValueError, OSError):
+                            pass  # The normal retrieval path owns fallback and diagnostics.
+                    if not skip_search:
+                        try:
+                            context = store.context_for(args.harness, query, project=project,
+                                                        budget_chars=limit, strict=True)
+                        except (ValueError, OSError):
+                            pass
                 # Vague continuations use current local references, not remote transcripts.
                 # Without a jev.json the provider module is never even imported.
                 if query and not inherited and (state / 'jev.json').exists():

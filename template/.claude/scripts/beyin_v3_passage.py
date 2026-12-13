@@ -169,6 +169,12 @@ def _query_terms(query, ignored):
     return terms, compounds
 
 
+def topicless(query, project=None):
+    """Can the strict passage gate already abstain before any source reads?"""
+    terms, _ = _query_terms(query, STOPWORDS | _tokens(project or ""))
+    return terms <= ACK_WORDS
+
+
 # Long pasted text (a hand-off, a report, a brief) names every common word of the vault, so some passage always shares MIN_SHARED
 # terms with it and a whole prompt's worth of unrelated notes is injected. A prompt above LONG_CHARS characters or LONG_TERMS strict
 # terms is reduced before matching: terms that more than LONG_SHARE of the sources contain are dropped (they say nothing), only the
