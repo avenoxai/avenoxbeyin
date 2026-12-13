@@ -311,5 +311,104 @@ class NarrowOpeningTest(unittest.TestCase):
                         self.assertLessEqual(companion.client_size('codex', text), 10000)
 
 
+class CodexIdentityGuardTest(unittest.TestCase):
+    """#1486 follow-up: the opt-in reader matches the installed command through the paths the
+    hook resolves, never blocks on a non-regular hooks.json, and a separated Core.md leaves
+    Soul.md the unfloored style note it is beside Core.md (#316)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='codex-identity-guard-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        (self.vault / '.codex').mkdir(parents=True)
+
+    def write_hooks(self, vault, state, limit=4500):
+        import shlex
+        command = shlex.join(['python', str(vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(vault),
+                              '--state', str(state), '--harness', 'codex'])
+        handler = {'type': 'command', 'command': command, 'commandWindows': command,
+                   'additionalContextLimit': limit}
+        (self.vault / '.codex/hooks.json').write_text(
+            json.dumps({'hooks': {'SessionStart': [{'hooks': [handler]}]}}), encoding='utf-8')
+
+    def test_installed_alias_path_matches_the_resolved_vault(self):
+        # macOS hands the hook /private/var/... for a vault installed as /var/...: one directory,
+        # two spellings. A symlinked alias of the temp root reproduces it on any POSIX runner.
+        alias = Path(tempfile.mkdtemp(prefix='codex-identity-alias-'))
+        self.addCleanup(os.rmdir, alias)
+        link = alias / 'root'
+        try:
+            link.symlink_to(self.root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('symlinks unavailable')
+        self.addCleanup(link.unlink)
+        self.write_hooks(link / 'vault', link / 'state')
+        self.assertEqual(companion.codex_identity_bytes(self.vault.resolve(), self.state.resolve()), 6000)
+        self.assertEqual(companion.codex_identity_bytes(link / 'vault', link / 'state'), 6000)
+        self.assertEqual(companion.codex_identity_bytes(self.vault.resolve(), self.root / 'other'), 0)
+
+    def test_relative_installed_paths_never_match(self):
+        import shlex
+        command = shlex.join(['python', 'vault/.claude/scripts/beyin_v3_hook.py', '--vault', 'vault',
+                              '--state', 'state', '--harness', 'codex'])
+        (self.vault / '.codex/hooks.json').write_text(json.dumps({'hooks': {'SessionStart': [
+            {'hooks': [{'type': 'command', 'command': command, 'additionalContextLimit': 4500}]}]}}),
+            encoding='utf-8')
+        self.assertEqual(companion.codex_identity_bytes(self.vault, self.state), 0)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'POSIX named pipes')
+    def test_a_named_pipe_hooks_json_returns_at_once(self):
+        import threading
+        os.mkfifo(self.vault / '.codex/hooks.json')
+        result = []
+        worker = threading.Thread(target=lambda: result.append(
+            companion.codex_identity_bytes(self.vault, self.state)), daemon=True)
+        worker.start()
+        worker.join(5)
+        if worker.is_alive():
+            # Unblock the reader so the test process can exit, then fail.
+            with open(self.vault / '.codex/hooks.json', 'wb'):
+                pass
+            worker.join(5)
+            self.fail('codex_identity_bytes blocked on a named pipe')
+        self.assertEqual(result, [0])
+
+    def test_a_directory_or_oversized_hooks_json_is_ignored(self):
+        (self.vault / '.codex/hooks.json').mkdir()
+        self.assertEqual(companion.codex_identity_bytes(self.vault, self.state), 0)
+        (self.vault / '.codex/hooks.json').rmdir()
+        self.write_hooks(self.vault, self.state)
+        with patch.object(companion, 'CODEX_HOOKS_MAX_BYTES', 64):
+            self.assertEqual(companion.codex_identity_bytes(self.vault, self.state), 0)
+        self.assertEqual(companion.codex_identity_bytes(self.vault, self.state), 6000)
+
+    def test_soul_beside_a_separated_core_stays_unfloored(self):
+        directory = self.vault / 'Companion'
+        directory.mkdir()
+        store = runtime.MemoryStore(self.state, self.vault)
+        identity = '# Kimlik\n' + 'IDENTITY_CANARY: düşünme ortağı ilkesi. ' * 60
+        files = dict(bodies(0, 150), **{'Core.md': identity, 'Soul.md': '# Soul\n' + 'SOUL_CANARY ton notu. ' * 200})
+        for name, body in files.items():
+            source = f'Companion/{name}'
+            (self.vault / source).write_text(body, encoding='utf-8')
+            store.ingest(dict(id=source, source=source, text=body, kind='note', status='active', updated_at=STAMP))
+
+        def soul(budget, identity_bytes):
+            report = {}
+            text = companion.context(store, budget, '0' * 24, 'codex', report=report, identity_bytes=identity_bytes)
+            parts = re.split(r'\n\[Companion/([^\]\n]+)\]\n', text)
+            return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}.get('Soul.md', ''), report
+
+        for budget in (5000, 8000):
+            with self.subTest(budget=budget):
+                before, _ = soul(budget, 0)
+                after, report = soul(budget, 6000)
+                self.assertIn('IDENTITY_CANARY', report['identity_block'])
+                # Codex review on #1486: Soul.md took Core.md's floor (80 -> 600 characters at
+                # 8,000). The room Core.md leaves goes to the other sections instead.
+                self.assertEqual(len(after), len(before))
+
+
 if __name__ == '__main__':
     unittest.main()

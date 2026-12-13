@@ -2177,14 +2177,37 @@ def project_rule_record(store, rules_project, budget=200000):
     return None
 
 
+CODEX_HOOKS_MAX_BYTES = 1024 * 1024
+
+
+def _codex_hooks_bytes(path):
+    """A regular .codex/hooks.json of bounded size; a pipe or device never blocks SessionStart."""
+    info = os.lstat(path)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > CODEX_HOOKS_MAX_BYTES:
+        return None
+    flags = (os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0)
+             | getattr(os, 'O_NOFOLLOW', 0))
+    with open(os.open(path, flags), 'rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            return None
+        data = stream.read(CODEX_HOOKS_MAX_BYTES + 1)
+    return data if len(data) <= CODEX_HOOKS_MAX_BYTES else None
+
+
 def codex_identity_bytes(vault, state):
     """Only the installed local SessionStart command may opt into extra room."""
     from beyin_v3_bridge import hook_arguments
     path = vault / '.codex/hooks.json'
     try:
-        if path.is_symlink() or path.stat().st_size > 1024 * 1024:
+        raw = _codex_hooks_bytes(path)
+        if raw is None:
             return 0
-        groups = json.loads(path.read_text(encoding='utf-8-sig'))['hooks']['SessionStart']
+        groups = json.loads(raw.decode('utf-8-sig'))['hooks']['SessionStart']
+        # The hook resolves its arguments (macOS /var is /private/var, Windows short names),
+        # the installed command keeps them as written: compare the resolved paths.
+        same = lambda raw_path, expected: (Path(raw_path).is_absolute()
+                                           and Path(raw_path).resolve() == Path(expected).resolve())
         limits = []
         for group in groups:
             for handler in group['hooks']:
@@ -2192,13 +2215,13 @@ def codex_identity_bytes(vault, state):
                 if os.name == 'nt':
                     command = handler.get('commandWindows', command)
                 args = hook_arguments(command)
-                if (len(args) == 8 and Path(args[1]) == vault / '.claude/scripts/beyin_v3_hook.py'
+                if (len(args) == 8 and same(args[1], vault / '.claude/scripts/beyin_v3_hook.py')
                         and args[2::2] == ['--vault', '--state', '--harness']
-                        and Path(args[3]) == vault and Path(args[5]) == state and args[7] == 'codex'):
+                        and same(args[3], vault) and same(args[5], state) and args[7] == 'codex'):
                     limits.append(handler.get('additionalContextLimit'))
         if len(limits) == 1 and type(limits[0]) is int and 2500 < limits[0] <= 4500:
             return min(6000, (limits[0] - 2500) * 4)
-    except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError, RuntimeError):
         pass
     return 0
 
@@ -2305,6 +2328,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         return clip(header + notice + 'Read companion files: ' + ', '.join(r['source'] for r in records), budget)
     floors = dict(FLOORS)
     opened = {name for _, _, name in sections}
+    # A Codex identity moved to its own block still opens: Soul.md beside a separated Core.md
+    # stays the unfloored style note (#316), never Core.md's floor and reservation.
+    opened |= {Path(r['source']).name for r in snapshot['records'] if not any(r is k for k in records)}
     if 'Soul.md' in opened and 'Core.md' not in opened:
         # The identity floor belongs to the identity that opens (#591): a V2 vault that keeps
         # only Soul.md gives it Core.md's floor. Beside Core.md it stays a style note (#316).
