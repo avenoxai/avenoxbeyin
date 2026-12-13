@@ -1,4 +1,5 @@
 """Per-client hook ownership through the real installer and update journal."""
+import base64
 import json
 import tempfile
 import unittest
@@ -12,6 +13,21 @@ CODEX = '.codex/hooks.json'
 CONFIG = '.codex/config.toml'
 SHARED = '.claude/settings.json'
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PreCompact', 'SessionEnd')
+RUNNER = '.claude/scripts/beyin_v3_hook.py'
+
+
+def encoded(script):
+    return 'powershell.exe -NoProfile -EncodedCommand ' + base64.b64encode(script.encode('utf-16le')).decode()
+
+
+def handlers(path):
+    data = json.loads(Path(path).read_bytes())
+    return [h for groups in data.get('hooks', {}).values() for group in groups for h in group['hooks']]
+
+
+def product(path):
+    """Commands that start a Beyin runner in plain text (an encoded user dispatcher is not one)."""
+    return [h['command'] for h in handlers(path) if RUNNER in h['command']]
 
 
 class OwnershipTest(unittest.TestCase):
@@ -193,6 +209,40 @@ class OwnershipTest(unittest.TestCase):
             path.write_bytes(json.dumps(data).encode())
         self.cli()
         self.check_files(files)
+
+    def add_dispatcher(self, names=(CLAUDE, CODEX)):
+        """The user's own PowerShell dispatcher on Stop: it starts Beyin's runner and their own script."""
+        script = ("& 'python3' '" + str(self.vault / RUNNER) + "' --harness claude; "
+                  "& 'C:/tools/own-stop.ps1'; exit $LASTEXITCODE")
+        dispatcher = {'type': 'command', 'command': encoded(script)}
+        for name in names:
+            path = self.vault / name
+            data = json.loads(path.read_bytes())
+            data['hooks']['Stop'].append({'hooks': [dispatcher]})
+            path.write_bytes(json.dumps(data).encode())
+        return dispatcher
+
+    def test_off_keeps_a_user_encoded_dispatcher_that_starts_the_runner(self):
+        # Finding 1: the set verified as Beyin's must be the set removed. The dispatcher was never
+        # recorded, so `off` takes out the recorded registration and leaves the dispatcher wired.
+        self.cli()
+        dispatcher = self.add_dispatcher()
+        self.switches('off', 'off')
+        result = self.cli()
+        for name in (CLAUDE, CODEX):
+            with self.subTest(file=name):
+                self.assertIn(name, result['removed'])
+                self.assertIn(dispatcher, handlers(self.vault / name))
+                self.assertEqual(product(self.vault / name), [])
+
+    def test_uninstall_keeps_a_user_encoded_dispatcher_that_starts_the_runner(self):
+        # The same comparison serves uninstall: what it verified is all it may take out.
+        self.cli()
+        dispatcher = self.add_dispatcher()
+        self.cli('--uninstall')
+        for name in (CLAUDE, CODEX):
+            with self.subTest(file=name):
+                self.assertEqual(handlers(self.vault / name), [dispatcher])
 
     def test_replaced_wraps_recorded_commands_and_skips_path_repair(self):
         self.cli()

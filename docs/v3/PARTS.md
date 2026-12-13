@@ -302,7 +302,9 @@ bu alanı gösteremez. Karar bir sonraki kurulum veya güncellemede uygulanır.
   kaldırır (`retire`). Kullanıcı dosyası kurulumdan önceki haline dönebiliyorsa özgün baytları
   geri gelir. Sonradan eklenmiş kullanıcı alanları varsa kaldırmadaki JSON birleştirme kuralı
   geçerlidir, biçim değişebilir. Sahipliği doğrulanamayan değişmiş dosya olduğu gibi kalır
-  (`preserved_excluded`). Yalnız `skip` görünen dosyalara yazılmaz.
+  (`preserved_excluded`). Yalnız doğrulanan kayıt kaldırılır: kurulumun kaydetmediği bir
+  `-EncodedCommand` dağıtıcısı Beyin'in çalıştırıcısını çağırsa da kullanıcınındır ve kalır
+  (kaldırmada da). Yalnız `skip` görünen dosyalara yazılmaz.
 - **Açık** (`on`). İlk kayıtta altı olaya birer grup eklenir (`register`). Claude'un varsa
   ortak ayarından eski kayıtlar temizlenir (`clean_legacy`), Codex'te kancalar etkinleştirilir
   (`enable`). Güncelleme kayıtlı komutun grup ve grup içindeki yerini, pozitif tam sayı

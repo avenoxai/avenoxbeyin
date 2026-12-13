@@ -898,13 +898,14 @@ def without_block(text, name="AGENTS.md"):
     return outside
 
 
-def unmanaged_json(name, data, previous, kept, vault=None, retired=None):
+def unmanaged_json(name, data, previous, kept, vault=None, retired=()):
     """A hook file without the entries install adds or retires; containers left empty are dropped.
 
-    With retired (uninstall), the handlers install recorded as retired count as Beyin's and
-    nothing on disk is read, so both sides of the uninstall comparison classify alike."""
-    resolve = retired is None
-    retired = retired or set()
+    The handlers install recorded as retired count as Beyin's and nothing on disk is read, so both
+    sides of the uninstall comparison classify alike. Only what semantic_unchanged verified is
+    taken out: a recorded command or a visible runner (managed_handler), or a retired one. An
+    -EncodedCommand handler names no file, so one install did not record is the user's own
+    dispatcher, even when it starts Beyin's runner, and stays."""
     data = dict(data)
     if name == ".agents/hooks.json":
         data.pop("beyin-v3", None)
@@ -913,8 +914,7 @@ def unmanaged_json(name, data, previous, kept, vault=None, retired=None):
     hooks = {}
     for event, groups in data.pop("hooks", {}).items():
         rest = [dict(group, hooks=handlers) for group in groups
-                if (handlers := [h for h in group.get("hooks", []) if not managed_handler(h, previous, kept, vault, resolve=resolve)
-                                 and not encoded_beyin_hook(h, vault, resolve=resolve)
+                if (handlers := [h for h in group.get("hooks", []) if not managed_handler(h, previous, kept, vault, resolve=False)
                                  and json.dumps(h, sort_keys=True) not in retired])]
         if rest:
             hooks[event] = rest
