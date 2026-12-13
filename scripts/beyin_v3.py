@@ -4077,7 +4077,9 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "learn":
             _ensure_scripts_path()
             from beyin_v3_learning import stage_candidate, list_candidates, resolve_candidates
-            sess = args.session or env_session() or "cli"
+            # A Codex receipt binds CODEX_THREAD_ID, so a candidate staged in a Codex-only shell must
+            # use it too. Any other client identity in the environment still comes first.
+            sess = args.session or env_session() or env_session("codex") or "cli"
             if getattr(args, "all", False):
                 target_sess = None
             else:
