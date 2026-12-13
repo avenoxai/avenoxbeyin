@@ -741,7 +741,7 @@ class HermesUsageReport(unittest.TestCase):
             cases['through-link'] = (str(self.vault / 'link' / 'alt'), False)
         except (OSError, NotImplementedError):
             pass  # no symlinks on this runner
-        upper = Path(str(self.vault).upper())
+        upper = self.vault.with_name(self.vault.name.upper())  # only the vault's own name: its parents must exist
         case_sensitive = not upper.exists()
         if case_sensitive:
             upper.mkdir()  # a different folder whose name differs only by case
