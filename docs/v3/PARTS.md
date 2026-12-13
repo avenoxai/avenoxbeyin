@@ -103,16 +103,18 @@ karşılaştırma ve o sürüme rollback her dilimde elle koşulur.
 4. **Kapalı parçaya dokunulmaz (hedef: bütün parçalar için).** Kurulum, güncelleme ve rollback
    kapalı parçanın dosyasını yazmaz. Bugün bu kurulum ve güncelleme için `.beyin-exclusions.json`
    adları ve kişi şablonu ayarı için, kurulum ve kanca işçisi için de `.beyin-parts.json`
-   parçaları için doğrudur. Rollback ise önceki sürümün dosyalarını geri getirir; güncellemenin
-   kaldırdığı hariç tutulmuş dosyalar da buna dahildir.
+   parçaları için doğrudur; okunamayan dosya bu parçaları açmaz, bekletir. Rollback ise önceki
+   sürümün dosyalarını geri getirir; güncellemenin kaldırdığı hariç tutulmuş dosyalar da buna
+   dahildir.
 5. **Kapalı ya da devralınmış parça hata değildir (hedef).** Doctor bunları ayrı bir bilgi
    bölümünde gösterir; sağlık durumu bozulmaz.
 6. **Eski sürümün okuduğu dosyaya yeni ad yazılmaz.** `.beyin-exclusions.json` ve
    `.beyin-preferences.json` bilinmeyen adı ve anahtarı reddeder; rollback sonrası eski sürüm
    bu dosyaları okur. Yeni parça adları ayrı bir dosyada tutulur (aşağıda).
 7. **Yeni dosya ileri uyumludur.** Yeni parça dosyasını okuyan kod bilmediği parça adını,
-   durum değerini ve üst düzey anahtarı reddetmez: dosyaya dokunmaz ve yok sayar. Böylece aynı
-   tuzak bir daha kurulmaz.
+   durum değerini ve üst düzey anahtarı reddetmez, dosyaya dokunmaz ve hiçbir komutu durdurmaz.
+   Bilmediği ad ve anahtarı yok sayar; bildiği parçada bilmediği değeri "açık" saymaz, o parçayı
+   bekletir. Böylece aynı tuzak bir daha kurulmaz.
 8. **Bağımlılık açıktır, zincirleme sessiz değildir (hedef).** Başka bir açık parçanın bağlı
    olduğu parça kapatılmak istenirse komut durur ve hangi parçaların da kapatılması gerektiğini
    yazar. Çekirdek kapatılamaz.
@@ -193,7 +195,7 @@ kapanır; "henüz yok" yazan kanca girdileri bugün her kurulumda koşulsuz geli
 | Dosya | Ne tutar | Kim okur |
 | --- | --- | --- |
 | `.beyin-exclusions.json` (kasa) | Bugünkü on iki ad. Biçimi ve ad listesi değişmez. | Hariç tutma dosyasını tanıyan her kurulu sürüm |
-| `.beyin-parts.json` (kasa) | Yeni parça adlarının durumu (bugün `off`; `replaced` hedef). Bilinmeyen ad, değer ve anahtar yok sayılır, dosyaya dokunulmaz. | Bu dosyayı tanıyan sürümler; eski sürüm dosyayı hiç okumaz |
+| `.beyin-parts.json` (kasa) | Yeni parça adlarının durumu (bugün `off`; `replaced` hedef). Bilinmeyen parça adı ve anahtar yok sayılır; bilinen parçada bilinmeyen değer o parçayı bekletir. Dosyaya dokunulmaz. | Bu dosyayı tanıyan sürümler; eski sürüm dosyayı hiç okumaz |
 
 Yeni dosyanın kasada durmasının nedeni: parça kararı kasanın özelliğidir. Aynı kasayı açan
 ikinci bir bilgisayarda kurucu, o bilgisayarın durum klasörü henüz yokken çalışır; karar durum
@@ -213,23 +215,42 @@ onu hiç yazmaz; `beyin.py parts` ve `doctor` yalnız okur.
 {"version": 1, "parts": {"seed/companion": "off", "jobs/skill-mirror": "off"}}
 ```
 
-- Bugün anlamlı tek değer `off`. Dosyada olmayan parça açıktır; `on` yazmak da aynıdır.
+- Bugün anlamlı değerler `off` ve `on`. Dosyada olmayan parça açıktır; `on` yazmak da aynıdır.
 - `seed/companion` kapalıyken kurucu ve kanca işçisi companion klasörünü ve başlangıç notlarını
   oluşturmaz. `jobs/skill-mirror` kapalıyken kanca işçisi skill'leri kökler arasında kopyalamaz,
   bağ kurmaz ve `.skill-backups/` açmaz; `beyin.py skill-sync` hiçbir şey yazmadan kapalı
-  olduğunu söyler. `beyin.py skill-import` bu sürümde değişmez: seçilen skill'i alır ve kökleri
-  eşitler.
+  olduğunu söyler. `beyin.py skill-import` bütün kökleri eşitlediği için parça kapalıyken hiçbir
+  şey yazmadan hata verir; skill klasörünü elle kopyalayın ya da parçayı açın (`--plan` incelemesi
+  bunu henüz göstermez).
 - Kapatmak silmez: daha önce oluşturulmuş notlar ve skill kopyaları yerinde kalır; Beyin yalnız
   onları yazmayı ve yeniden oluşturmayı bırakır. Karar kurulumda ve bir sonraki kanca işçisi
   turunda uygulanır. Dosyayı kanca değil işçi okur; oturum açılışı işçiyi kısa bir süre
   beklediği için okumanın maliyeti ölçüldü: modül yüklemesi yaklaşık 2 ms, okuma 0,1 ms'nin
-  altında. İşçi bu modülü yükleyemezse eşitleme durmaz, iki parça açık çalışır.
-- Bu sürümün tanımadığı parça adı, değer ya da üst düzey anahtar hata değildir: yok sayılır.
-  Hariç tutma adları (`.beyin-exclusions.json` tek yeridir), çekirdek parçalar ve bu dosyayla
+  altında. İşçi bu modülü yükleyemezse (yarım kalmış bir güncelleme) eşitleme durmaz; kasada
+  `.beyin-parts.json` varsa iki parça o turda çalışmaz, yoksa bugünkü gibi çalışır.
+- Bu sürümün tanımadığı parça adı ya da üst düzey anahtar hata değildir: yok sayılır. Hariç
+  tutma adları (`.beyin-exclusions.json` tek yeridir), çekirdek parçalar ve bu dosyayla
   kapatılamayan parçalar da yok sayılır; `beyin.py parts` bunları nedeniyle listeler.
-- Bozuk dosya (geçersiz JSON ya da UTF-8, nesne olmayan içerik ya da `parts`, sembolik bağ,
-  klasör, okunamayan ya da 64 KB'tan büyük dosya) hiçbir parçayı kapatmaz: kurulum ve kancalar
-  dosya yokmuş gibi çalışır, `beyin.py parts` hatayı söyler.
+- **Beklemede.** Kasa kapalı bir parçanın yeniden açılıp kasaya yazmasından korunur:
+  - Bozuk dosya (boş, geçersiz JSON ya da UTF-8, nesne olmayan içerik ya da `parts`, iki kez
+    yazılmış anahtar, sembolik bağ, klasör, okunamayan ya da 64 KB'tan büyük dosya, git çakışma
+    işaretli dosya) bu dosyanın açıp kapattığı her parçayı bekletir.
+  - Bilinen bir parçada `on` ya da `off` dışındaki değer (yazım hatası, `false`, sonraki bir
+    sürümün yazacağı `replaced`) o parçayı bekletir. Böylece daha yeni sürümlü ikinci bir
+    makinenin ya da rollback'in bıraktığı karar "açık" diye okunmaz.
+
+  Bekleyen parça çalışmaz: kurulum ve kanca işçisi onu kapalı gibi atlar, `skill-sync` ve
+  `skill-import` hiçbir şey yazmadan hata verir. Kancalar ve eşitleme çökmeden sürer. `beyin.py
+  parts` parçayı `bilinmiyor` gösterir ve nedenini yazar; `doctor` bozuk dosyayı "Bozuk dosya"
+  satırında, bilinmeyen değeri ayrı bir satırda bildirir ve sağlık durumu `needs_attention` olur;
+  kurulum çıktısında `companion` `held` görünür. Dosya düzelince bir sonraki kurulum ya da işçi
+  turu parçayı yeniden çalıştırır. Dosyayı silmek iki parçayı da açar.
+
+  Neden açık değil de beklemede: açık kalmak kullanıcının kapattığı parçayı sessizce geri getirir;
+  companion notları ve skill kopyaları kasaya yazılır, kullanıcının aynı yerdeki dosyalarıyla
+  çakışabilir ve geri alınması elle iş ister. Beklemek yalnız iki isteğe bağlı işi dosya
+  düzelene kadar erteler; hiçbir şey silinmez. Aynı ilke Jev'in uzak istek kuralında da geçerli
+  ([JEV.md](JEV.md)): bozuk dosya izin vermez.
 
 ## Birlikte yaşama kuralları
 
