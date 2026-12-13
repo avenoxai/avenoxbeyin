@@ -80,6 +80,26 @@ class HookLabelTest(unittest.TestCase):
                 self.assertEqual(label(handler), expected)
                 self.assertNotIn(SECRET, label(handler))
 
+    def test_an_argument_is_never_taken_for_the_handler(self):
+        # Only the program, or the script an interpreter or shell -c is told to run, names a handler.
+        label = self.managed.hook_label
+        cases = (
+            ({'command': 'othermem --token gizli.py'}, 'othermem'),
+            ({'command': '/opt/bin/othermem --config /home/u/notes/Musteri-Borclari.md --hook stop.sh'}, 'othermem'),
+            ({'command': 'node --require ./gizli.js run.mjs'}, 'node'),
+            ({'command': 'python3 -X importtime -W gizli.py hook.py'}, 'python3'),
+            ({'command': 'python3 -u ~/mem/hook.py --secret-file key.py'}, 'hook.py'),
+            ({'command': 'python3 -m othermem.hook --token gizli.py'}, 'othermem.hook'),
+            ({'command': 'sh -c "othermem --token gizli.py"'}, 'othermem'),
+            ({'command': 'nice -n 10 othermem gizli.py'}, 'nice'),
+            ({'command': 'npx', 'args': ['-y', 'memory-hook', 'gizli.py']}, 'npx'),
+            ({'command': 'pwsh -NoProfile -ExecutionPolicy Bypass -File C:\\mem\\hook.ps1 -Key gizli.ps1'}, 'hook.ps1'),
+            ({'command': 'test -f /opt/mem/x && othermem --token gizli.py'}, 'othermem'),
+        )
+        for handler, expected in cases:
+            with self.subTest(handler=handler):
+                self.assertEqual(label(handler), expected)
+
     def test_beyin_handlers_and_kept_runners_are_not_other_hooks(self):
         beyin = {'type': 'command', 'command': "test -f '/v/.claude/scripts/beyin_v3_hook.py' && exec python3 "
                                                "'/v/.claude/scripts/beyin_v3_hook.py' --harness claude ; exit 0"}

@@ -599,7 +599,7 @@ class ArchiveHintTest(unittest.TestCase):
         }
         human = entry.human_result(result, 'doctor')
         self.assertIn('Arşiv kapsamı (bilgi): arşiv klasörlerinde emekli edilmemiş (canlı sayılan) 4 not indeksli (📦 900-Archive: 4).', human)
-        self.assertIn('--index-exclude-dir "📦 900-Archive"', human)
+        self.assertIn("'--index-exclude-dir=📦 900-Archive'", human)
         self.assertIn('status: archived', human)
 
 
@@ -677,7 +677,7 @@ class InstalledCliTest(unittest.TestCase):
         human = self.beyin('doctor', human=True)[1]
         self.assertIn('İndeks kapsamı (bilgi): başka projelerin kod kopyası gibi görünen klasörlerde 3 not indeksli '
                       '(proje/3rdparty: 3).', human)
-        self.assertIn('beyin.py preferences --index-exclude-dir 3rdparty', human)
+        self.assertIn('beyin.py preferences --index-exclude-dir=3rdparty', human)
         self.assertNotIn('Vendor', human, 'a notes folder without upstream documents is not pointed at')
         self.assertFalse((self.state / 'index.json').exists(), 'doctor only reads')
 

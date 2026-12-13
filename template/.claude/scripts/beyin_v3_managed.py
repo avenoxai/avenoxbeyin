@@ -336,25 +336,83 @@ def _beyin_handler(handler, commands, kept):
 
 
 def hook_label(handler):
-    """A short name for a hook handler that never carries its arguments or environment: the
-    basename of the script it starts, else of the program; "komut" when that name looks unsafe."""
+    """A short name for a hook handler that never carries its arguments or environment.
+
+    Read only from positions that name what runs: the program, or the script (or `-m` module)
+    an interpreter is told to run, or the program of a shell's `-c` snippet. An argument is never
+    taken for the handler, even one that looks like a script (`othermem --token gizli.py` is
+    `othermem`): a flag this function does not know may take the next word as its value, so the
+    interpreter's own name is shown instead. "komut" when the name looks unsafe."""
     kind = handler.get("type", "command")
     if kind != "command":
         return kind if isinstance(kind, str) and re.fullmatch(r"[A-Za-z][\w-]{0,19}", kind) else "hook"
     texts = _handler_texts(handler)
-    program = None
-    for word in _command_words(texts[0]) if texts else ():
-        # A quoted snippet is skipped here; _command_words added its words after it.
-        if (_ASSIGNMENT.match(word) or word in _NOT_PROGRAM or word.startswith("-")
-                or any(character.isspace() for character in word)):
-            continue
-        base = word.rstrip("/").rsplit("/", 1)[-1]
-        if _SCRIPT.search(base):
-            program = base
-            break
-        if program is None:
-            program = base
-    return program if program and _LABEL.fullmatch(program) else "komut"
+    shells = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
+    interpreters = shells | {"node", "nodejs", "bun", "deno", "ruby", "perl", "php", "lua", "tsx", "ts-node",
+                             "uv", "pwsh", "powershell"}
+    # Per family, the flags that never take the next word as a value; "--name=value" carries its own.
+    python_flags = {"-u", "-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-q", "-b", "-bb", "-d", "-i", "-v"}
+    shell_flags = {"-e", "-l", "-u", "-x", "-i", "--login", "--norc", "--noprofile"}
+    powershell_flags = {"-noprofile", "-noninteractive", "-nologo"}
+    policies = {"bypass", "remotesigned", "unrestricted", "allsigned", "restricted", "undefined", "default"}
+    wrappers = {"env", "exec", "command", "nohup", "time"}
+    guards = {"test", "[", "true", ":", "cd", "exit", "set"}
+
+    def words_of(text):
+        text = str(text).replace("\\", "/")
+        try:
+            return shlex.split(text)
+        except ValueError:
+            return text.split()
+
+    def base(word):
+        return word.rstrip("/").rsplit("/", 1)[-1]
+
+    def label(words, depth):
+        segment = []
+        for word in [*words, ";"]:
+            if word not in ("&&", "||", ";", "|", "&"):
+                segment.append(word)
+                continue
+            found, segment = segment, []
+            position = 0
+            while position < len(found) and (_ASSIGNMENT.match(found[position]) or found[position] in wrappers):
+                if found[position] in wrappers and position + 1 < len(found) and found[position + 1].startswith("-"):
+                    return found[position]
+                position += 1
+            if position >= len(found) or found[position] in guards:
+                continue
+            program = base(found[position])
+            name = program.casefold().removesuffix(".exe")
+            python = name == "py" or re.fullmatch(r"python(?:w|[23](?:\.\d+)?)?", name) is not None
+            powershell = name in ("pwsh", "powershell")
+            if not (python or name in interpreters):
+                return program
+            rest = found[position + 1:]
+            index = 0
+            if name in ("uv", "deno", "bun") and rest[:1] == ["run"]:
+                index = 1
+            while index < len(rest):
+                word, folded = rest[index], rest[index].casefold()
+                if ((python and word in python_flags) or (name in shells and word in shell_flags)
+                        or (powershell and folded in powershell_flags) or (word.startswith("--") and "=" in word)):
+                    index += 1
+                elif powershell and folded == "-executionpolicy" and rest[index + 1:index + 2] and \
+                        rest[index + 1].casefold() in policies:
+                    index += 2
+                elif name in shells and word == "-c":
+                    return label(words_of(rest[index + 1]), depth + 1) if depth < 2 and index + 1 < len(rest) else program
+                elif ((python and word == "-m") or (powershell and folded == "-file")) and index + 1 < len(rest):
+                    return base(rest[index + 1])
+                elif word.startswith("-"):
+                    return program
+                else:
+                    return base(word)
+            return program
+        return None
+
+    result = label(words_of(texts[0]), 0) if texts else None
+    return result if result and _LABEL.fullmatch(result) else "komut"
 
 
 def _hook_entries(name, data):

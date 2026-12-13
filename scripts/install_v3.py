@@ -2082,11 +2082,16 @@ def index_scope(vault, state, add=()):
         report['review'] = found['review']
         if found.get('truncated'):
             report['truncated'] = True
-        arguments = ' '.join('--index-exclude-dir ' + (name if re.fullmatch(r'[A-Za-z0-9._-]+', name) else '"' + name + '"')
-                             for name in found['review'])
+        # One quoted word per name, value attached with "=" (a leading dash is no option): safe to
+        # paste whatever the name holds. A name index.json cannot hold is left out of it.
+        quote = ((lambda word: word if re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word) else
+                  "'" + re.sub("['\u2018\u2019\u201a\u201b]", lambda match: match.group(0) * 2, word) + "'")
+                 if os.name == 'nt' else shlex.quote)
+        arguments = ' '.join(quote('--index-exclude-dir=' + name) for name in found['review']
+                             if index_settings.listable(name))
         report['notice'] = ('Bu ust klasorlerin adi ozel veya finansal icerik gibi duruyor ve ilk taramada '
                             'indekslenecek. Indeks disinda kalmalarini istiyorsan kullaniciya sor ve kurulum '
-                            'komutuna ekle: ' + arguments + '. Kurulumdan sonra ayni secenek '
+                            'komutuna su argumanlari aynen ekle: ' + arguments + '\nKurulumdan sonra ayni secenek '
                             '"beyin.py preferences" ile verilir, ardindan "beyin.py sync".')
     return report
 

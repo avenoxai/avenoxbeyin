@@ -104,6 +104,61 @@ class SensitiveFoldersTest(unittest.TestCase):
         self.assertNotIn('sensitive_review', self.index.doctor(state, None, sources))
 
 
+# Folder names a shell would expand, split or read as an option if pasted unquoted or in "...".
+HOSTILE_NAMES = ('Tax $(touch pwned)', 'Wallet `id`', 'My "Finance" $HOME', "Taha's Vault", '-Wallet',
+                 'Finance ’25', 'Wallet; rm -rf x', 'Banka & Kart', 'Cüzdan *')
+
+
+def suggested_values(line, marker, end=', ardından'):
+    """The --index-exclude-dir values a POSIX shell passes for the command between marker and end."""
+    import shlex
+    command = line.split(marker, 1)[1].split(end, 1)[0]
+    words = shlex.split(command)
+    values = []
+    for index, word in enumerate(words):
+        if word.startswith('--index-exclude-dir='):
+            values.append(word.split('=', 1)[1])
+        elif word == '--index-exclude-dir':
+            values.append(words[index + 1])
+    return values, words
+
+
+class SuggestedCommandTest(unittest.TestCase):
+    """Every suggested command passes each folder name to beyin.py exactly as it is."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('beyin_entry_scope_subject', ROOT / 'scripts/beyin_entry.py')
+        self.entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.entry)
+
+    def test_doctor_lines_quote_any_folder_name(self):
+        report = {'sensitive_review': {'dirs': [{'dir': name, 'notes': 1} for name in HOSTILE_NAMES]},
+                  'vendored_hint': {'notes': 2, 'dirs': [{'dir': 'a/' + HOSTILE_NAMES[0], 'notes': 2}],
+                                    'names': list(HOSTILE_NAMES[:3])},
+                  'archive_hint': {'notes': 2, 'dirs': [{'dir': HOSTILE_NAMES[1], 'notes': 2}],
+                                   'names': list(HOSTILE_NAMES[1:4])}}
+        line = self.entry.sensitive_review_lines(report, 'python3')[0]
+        values, words = suggested_values(line, 'python3 beyin.py preferences ')
+        self.assertEqual(values, list(HOSTILE_NAMES))
+        self.assertNotIn('--index-exclude-dir', words, 'a name with a leading dash must not read as an option')
+        exclude = self.entry.index_exclude_arguments
+        for names in (HOSTILE_NAMES[:3], HOSTILE_NAMES[1:4]):
+            self.assertEqual(suggested_values('x ' + exclude(names), 'x ')[0], list(names))
+
+    def test_a_name_that_cannot_be_listed_is_left_out_of_the_command(self):
+        line = self.entry.sensitive_review_lines(
+            {'sensitive_review': {'dirs': [{'dir': 'Wallet\nsatir', 'notes': 0}, {'dir': 'Finance', 'notes': 0}]}},
+            'python3')[0]
+        self.assertEqual(suggested_values(line, 'python3 beyin.py preferences ')[0], ['Finance'])
+        self.assertNotIn('\n', line)
+
+    def test_powershell_gets_single_quotes_it_does_not_expand(self):
+        arguments = self.entry.index_exclude_arguments(['Tax $(x) `id`', "Taha's", 'Finance ’25', 'Plain'],
+                                                       windows=True)
+        self.assertEqual(arguments, "'--index-exclude-dir=Tax $(x) `id`' '--index-exclude-dir=Taha''s' "
+                                    "'--index-exclude-dir=Finance ’’25' --index-exclude-dir=Plain")
+
+
 class InstallerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -150,13 +205,23 @@ class InstallerTest(unittest.TestCase):
         scope = plan['index_scope']
         self.assertEqual((scope['skipped'], scope['review']), (['🔐 Kasa'], ['Personal-Finance', '🔐 400-Vault']))
         self.assertNotIn('excluded_dirs', scope)
-        self.assertIn('--index-exclude-dir Personal-Finance --index-exclude-dir "🔐 400-Vault"', scope['notice'])
+        self.assertIn("--index-exclude-dir=Personal-Finance '--index-exclude-dir=🔐 400-Vault'\n", scope['notice'])
 
         code, plan = self.installer(vault, state, '--plan', '--index-exclude-dir', '🔐 400-Vault')
         self.assertEqual(code, 0, plan)
         self.assertEqual((plan['index_scope']['excluded_dirs'], plan['index_scope']['review']),
                          (['🔐 400-Vault'], ['Personal-Finance']))
         self.assertFalse(state.exists(), 'a plan writes nothing')
+
+    def test_the_plan_notice_quotes_any_folder_name(self):
+        names = ('Tax $(touch pwned) Wallet', 'Wallet `id`', "Taha's Vault", '-Wallet')
+        vault, state = self.vault(*names)
+        code, plan = self.installer(vault, state, '--plan')
+        self.assertEqual(code, 0, plan)
+        self.assertEqual(sorted(plan['index_scope']['review']), sorted(names))
+        values = suggested_values(plan['index_scope']['notice'], ': ', '\n')[0]
+        self.assertEqual(sorted(values), sorted(names))
+        self.assertFalse((vault / 'pwned').exists() or (self.base / 'pwned').exists())
 
     def test_plan_without_private_looking_folders_is_unchanged(self):
         vault, state = self.vault('Projects')
@@ -214,7 +279,7 @@ class InstallerTest(unittest.TestCase):
         human = self.beyin(vault, 'doctor', human=True)[1]
         self.assertIn('Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: '
                       'Wallet (1 not).', human)
-        self.assertIn('beyin.py preferences --index-exclude-dir Wallet, ardından ', human)
+        self.assertIn('beyin.py preferences --index-exclude-dir=Wallet, ardından ', human)
 
         # The same option on a later install adds to the list instead of replacing it.
         code, result = self.installer(vault, state, '--index-exclude-dir', 'wallet')

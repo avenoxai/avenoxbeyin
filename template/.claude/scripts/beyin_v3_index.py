@@ -92,6 +92,19 @@ def companion_key(vault, keys):
 READ_BACK = 'this folder is read back through the index and cannot be excluded: '
 
 
+def _spacing_ok(name):
+    return isinstance(name, str) and bool(name.strip()) and name == name.strip() and len(name) <= MAX_NAME_CHARS
+
+
+def _bare(name):
+    return not ('/' in name or '\\' in name or name in ('.', '..') or any(ord(char) < 32 or ord(char) == 127 for char in name))
+
+
+def listable(name):
+    """True when index.json can hold this as a directory name (protected names aside)."""
+    return _spacing_ok(name) and _bare(name)
+
+
 def _parse(value, vault=None):
     """(names, problems): every entry that is a bare directory name, first spelling of each kept,
     and what else is wrong with the file, in the order check() reports it. A value with no name
@@ -108,10 +121,10 @@ def _parse(value, vault=None):
         problems.append(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
     result, seen = [], {}
     for name in names:
-        if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > MAX_NAME_CHARS:
+        if not _spacing_ok(name):
             problems.append('excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
             continue
-        if '/' in name or '\\' in name or name in ('.', '..') or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        if not _bare(name):
             problems.append('excluded_dirs takes bare directory names, matched at any depth, not paths: ' + repr(name)[:80])
             continue
         key = dir_key(name)
