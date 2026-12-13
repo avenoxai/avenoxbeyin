@@ -340,7 +340,7 @@ deposuna elle kayıt gönderebilirsiniz.
 | Ek bildirimler | Receipt bildirimi ve tur sayacı, receipt isteyen bağlam doluluk uyarısı, Hermes'in 15 mesajlık hatırlatması ve açılıştaki bağlantısız öğrenim uyarısı susar. |
 | İşçi ve eşitleme | Receipt kontrol noktası kaydetmez. Kuyrukta kalan kapalı dönem olaylarını yeniden açınca da saymaz. `receipt-gaps.json`, günlük receipt görünümü ve `knowledge/v3/outcomes.md` üretmez, mevcut görünümleri kaldırmaz. |
 | Açılış ve doctor | Eski kanca raporundaki sayıları kullanmaz. Açılışta eksik kayıt uyarısı yoktur. Doctor kapalı parçayı bilgi olarak gösterir. `potential_missing_receipts` ve `receipt_coverage` değeri `null` olur. |
-| Ajan talimatları | Köprü açılışı ürün receipt'i istemez. Normal SessionStart bağlamı gelirse ajana AGENTS.md, CLAUDE.md ve skill'lerdeki ürün receipt talimatlarını atlamasını söyler. Kurucunun statik metinleri ve OpenBot skill metni değişmez. Açılış bağlamı gelmiyorsa bu metinler hala receipt isteyebilir. |
+| Ajan talimatları | Köprü açılışı ürün receipt'i istemez. Normal SessionStart bağlamı gelirse ajana AGENTS.md, CLAUDE.md ve skill'lerdeki ürün receipt talimatlarını atlamasını söyler. Kancası devralınmış kasada bu açılış gelmediği için yönetilen AGENTS.md bloğu da bir sonraki kurulum veya güncellemede receipt istemeyi bırakır ve aynı atlama cümlesini taşır. Skill metinleri ve OpenBot skill metni değişmez; blok yoksa (`agents_block` kapalı) bu metinler hala receipt isteyebilir. |
 
 Olay kuyruğu, bağımsız yazma günlüğü, `[kaydetme]` tercihi, ürünün daha önce aldığı
 receipt'ler ve son kayıt bağlamı korunur. İşaretçiler durum klasöründedir. Kayıtta

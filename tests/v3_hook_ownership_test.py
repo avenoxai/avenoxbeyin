@@ -97,6 +97,23 @@ class OwnershipTest(unittest.TestCase):
         self.assertIn('claude için Beyin kancasını varsayma veya kurma. Oturum kimliği verilmediyse uydurma.', block)
         self.assertNotIn('kart başlığında', block)
 
+    def test_block_asks_for_no_product_receipt_when_gate_is_handed_over(self):
+        # With the hooks replaced, no product SessionStart can say "skip receipt instructions":
+        # the managed block itself must not ask for one.
+        for companion in ('on', 'off'):
+            with self.subTest(companion=companion):
+                self.parts.write_bytes(json.dumps({'parts': {
+                    'hooks/claude': 'replaced', 'jobs/receipt-gate': 'off', 'seed/companion': companion}}).encode())
+                self.cli()
+                block = (self.vault / 'AGENTS.md').read_text(encoding='utf-8')
+                self.assertNotIn('receipt gönder', block)
+                self.assertNotIn('receipt en son', block)
+                self.assertIn("skill'lerdeki Beyin receipt adımlarını atla", block)
+                self.cli('--uninstall')
+        self.parts.unlink()
+        self.cli()
+        self.assertIn('receipt gönder', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
+
     def test_held_and_independent(self):
         self.switches('future', 'on')
         self.cli()

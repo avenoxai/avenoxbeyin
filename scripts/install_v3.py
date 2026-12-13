@@ -1687,6 +1687,16 @@ Anlamlı bir iş parçası bittiğinde (her cevapta değil) beyin skill'indeki i
         memory = """## V3 source-backed memory
 
 Bu kasada oturum devrini ve kimliği kullanıcının kendi düzenine bırak. Skill'lerdeki otomatik kimlik yükleme, devir kartı, açık konu ve arşivleme adımlarını atla. Kalıcı öğrenimi kaynak bağlantılı bilgi notuna kaydet ve anlamlı işin sonunda kaynak bağlantılı receipt gönder."""
+    if 'jobs/receipt-gate' in disabled:
+        # With the gate handed over (or held), the managed block must not ask for product receipts
+        # either: a vault whose own dispatcher owns SessionStart never sees the runtime's
+        # "skip receipt instructions" line, so this block is the only place to say it.
+        for sentence in (" Ardından kaynak bağlantılı receipt gönder.",
+                         " Kaynak bağlantılı receipt en son, kart ve Threads düzenlemelerinden sonra gönderilir."):
+            memory = memory.replace(sentence, "")
+        memory = memory.replace(" ve anlamlı işin sonunda kaynak bağlantılı receipt gönder.", ".")
+        memory += ("\n\nİş kaydı (receipt) ve Stop denetimi bu kasada kullanıcının kendi düzenine aittir: "
+                   "AGENTS.md, CLAUDE.md ve skill'lerdeki Beyin receipt adımlarını atla, kasanın devir düzenini izle.")
     block = f"""{START}
 {memory}
 
