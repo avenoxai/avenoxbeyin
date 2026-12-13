@@ -233,7 +233,8 @@ class UserListTest(EngineFixture):
 
 
 class RefusedConfigTest(EngineFixture):
-    """A file that cannot be applied never breaks the sync: everything is indexed and the reason is shown."""
+    """A file that is not fully valid never breaks the sync and never widens it: every bare name it
+    still lists is applied, and the reason is shown."""
 
     def setUp(self):
         super().setUp()
@@ -241,38 +242,42 @@ class RefusedConfigTest(EngineFixture):
         self.note('proje/3rdparty/SDL2/README.md', 'Nebula calibration vendored readme.\n')
         self.everything = ['notlar/gercek.md', 'proje/3rdparty/SDL2/README.md']
 
-    def refused(self, reason):
+    def refused(self, reason, names=(), indexed=None):
         result = self.engine.sync()
         self.assertEqual(result['status'], 'succeeded', 'a refused file is reported, not a degraded scan')
-        self.assertEqual(self.sources(), self.everything)
+        self.assertEqual(self.sources(), self.everything if indexed is None else indexed)
         report = result['index_exclusions']
-        self.assertEqual((report['excluded_dirs'], report['pruned'], report['pruned_dirs']), ([], 0, []))
+        self.assertEqual(report['excluded_dirs'], list(names))
         self.assertIn(reason, report['error'])
         return report
 
     def test_malformed_json(self):
+        # Nothing readable and no earlier sync kept anything out: the index is what it was.
         self.config(b'{not json')
         self.refused('not valid JSON')
         self.config(b'\xff\xfe\x00broken')
         self.refused('not valid JSON')
 
-    def test_one_bad_entry_refuses_the_whole_list(self):
-        # 3rdparty is a valid entry and a real directory: a half-applied list would prune it.
+    def test_one_bad_entry_leaves_the_others_applied(self):
+        # 3rdparty is a valid entry and a real directory: the bad entry beside it must not put it back.
         for bad in ('../gizli', 'a/b', 'a\\b', '', ' 3rdparty ', '.', '..', 7, None, 'x' * 256, 'satir\nsonu'):
             with self.subTest(entry=bad):
                 self.config({'excluded_dirs': ['3rdparty', bad]})
-                self.refused('excluded_dirs')
+                report = self.refused('excluded_dirs', ['3rdparty'], ['notlar/gercek.md'])
+                self.assertEqual(report['pruned_dirs'], ['proje/3rdparty'])
 
     def test_wrong_shape_and_unknown_keys(self):
-        for value in (['3rdparty'], {'excluded_dirs': '3rdparty'}, {'exclude_dirs': ['3rdparty']},
-                      {'excluded_dirs': ['3rdparty'], 'schema': 2}):
+        for value in (['3rdparty'], {'excluded_dirs': '3rdparty'}, {'exclude_dirs': ['3rdparty']}):
             with self.subTest(value=value):
                 self.config(value)
                 self.refused('excluded_dirs')
+        # A newer schema still names directories: they stay out.
+        self.config({'excluded_dirs': ['3rdparty'], 'schema': 2})
+        self.refused('excluded_dirs', ['3rdparty'], ['notlar/gercek.md'])
 
     def test_entry_count_is_capped(self):
         self.config({'excluded_dirs': ['3rdparty'] + ['d%d' % i for i in range(64)]})
-        self.refused('at most 64')
+        self.refused('at most 64', ['3rdparty'] + ['d%d' % i for i in range(64)], ['notlar/gercek.md'])
         self.config({'excluded_dirs': ['3rdparty'] + ['d%d' % i for i in range(63)]})
         self.assertEqual(self.engine.sync()['index_exclusions']['pruned_dirs'], ['proje/3rdparty'])
 
@@ -299,26 +304,92 @@ class RefusedConfigTest(EngineFixture):
         self.assertEqual(self.sources(), ['notlar/gercek.md'])
 
     def test_folders_read_back_through_the_index_cannot_be_excluded(self):
+        # The CLI refuses them (SettingsFileTest); a hand-written file that lists one is reported
+        # and still applied as written: the folder stays out until the user takes it off the list.
         self.note('🔮 850-Companion/Core.md', 'Nebula calibration companion.\n', metadata=False)
-        self.everything = sorted(self.everything + ['🔮 850-Companion/Core.md'])
-        for name in ('Knowledge', 'TASKS', '🔮 850-Companion', 'notes'):
+        # The companion goes last: while a file is not valid, what an earlier sync kept out stays out.
+        for name, kept in (('Knowledge', 2), ('TASKS', 2), ('notes', 2), ('🔮 850-Companion', 1)):
             with self.subTest(name=name):
                 self.config({'excluded_dirs': ['3rdparty', name]})
-                self.refused('read back through the index')
-        # With notes still listed, the refused file leaves note-create and its read-back intact.
-        created = self.engine.note_create('notes/yeni.md', 'Nebula calibration created note.')
-        self.assertEqual(created['status'], 'succeeded')
+                report = self.refused('read back through the index', ['3rdparty', name],
+                                      ['notlar/gercek.md', '🔮 850-Companion/Core.md'][:kept])
+        with self.assertRaisesRegex(ValueError, 'excluded from the index'):
+            self.engine.note_create('notes/yeni.md', 'Nebula calibration created note.')
+        self.assertFalse((self.vault / 'notes/yeni.md').exists())
 
     def test_a_personalized_companion_folder_is_protected_too(self):
         self.note('Hafıza Echo/Core.md', 'Nebula calibration companion.\n', metadata=False)
-        self.everything = sorted(self.everything + ['Hafıza Echo/Core.md'])
         self.config({'excluded_dirs': ['hafıza echo']})
-        self.refused('read back through the index')
+        self.refused('read back through the index', ['hafıza echo'])
+        with self.assertRaisesRegex(ValueError, 'read back through the index'):
+            index_settings.save(self.state, self.vault, ['vendor'])
         # Another top-level folder beside the companion is the user's to exclude.
         self.note('Vendor/Acme Tedarik.md', 'Nebula calibration supplier.\n')
-        self.config({'excluded_dirs': ['vendor']})
+        self.assertEqual(index_settings.save(self.state, self.vault, ['vendor'], remove=['Hafıza Echo']), ['vendor'])
         report = self.engine.sync()['index_exclusions']
         self.assertEqual((report.get('error'), report['pruned_dirs']), (None, ['Vendor']))
+
+
+class ScopeNeverWidensTest(EngineFixture):
+    """A list that stops being fully valid keeps out what it still names and what the last sync kept out."""
+
+    def setUp(self):
+        super().setUp()
+        self.note('notlar/gercek.md', 'Nebula calibration real note.\n')
+        self.note('Hafıza Echo/Core.md', 'Nebula calibration companion.\n', metadata=False)
+        self.note('Muhasebe/hesap.md', 'Nebula calibration ledger.\n')
+        self.parts = self.vault / '.beyin-parts.json'
+
+    def companion(self, state):
+        self.parts.write_bytes(json.dumps({'version': 1, 'parts': {'seed/companion': state}}).encode())
+
+    def test_switching_the_companion_back_on_keeps_the_other_exclusions(self):
+        self.companion('off')
+        self.config({'excluded_dirs': ['Hafıza Echo', 'Muhasebe']})
+        result = self.engine.sync()
+        self.assertNotIn('error', result['index_exclusions'], 'while the companion is off both names are the user\'s')
+        self.assertEqual(self.sources(), ['notlar/gercek.md'])
+        self.companion('on')
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertIn('read back through the index', result['index_exclusions']['error'])
+        self.assertEqual(self.sources(), ['notlar/gercek.md'], 'neither folder enters the index on its own')
+        # The other readers see the same scope as the walk.
+        keys = index_settings.exclusions(self.state, self.vault)[0]
+        self.assertTrue({index_settings.dir_key('Muhasebe'), index_settings.dir_key('Hafıza Echo')} <= keys)
+
+    def test_a_repaired_parts_file_keeps_the_other_exclusions(self):
+        self.parts.write_bytes(b'{"version": 1, "parts": {"seed/companion": "off",}}\n')  # broken: companion off
+        self.config({'excluded_dirs': ['Hafıza Echo', 'Muhasebe']})
+        self.engine.sync()
+        self.companion('on')
+        self.engine.sync()
+        self.assertEqual(self.sources(), ['notlar/gercek.md'])
+
+    def test_the_companion_name_can_be_taken_off_the_list_again(self):
+        self.companion('off')
+        index_settings.save(self.state, self.vault, ['Hafıza Echo', 'Muhasebe'])
+        self.companion('on')
+        with self.assertRaisesRegex(ValueError, 'read back through the index'):
+            index_settings.save(self.state, self.vault, ['target'])
+        self.assertEqual(index_settings.save(self.state, self.vault, remove=['hafıza echo']), ['Muhasebe'])
+        self.engine.sync()
+        self.assertEqual(self.sources(), ['Hafıza Echo/Core.md', 'notlar/gercek.md'])
+
+    def test_a_damaged_file_keeps_what_the_last_sync_kept_out(self):
+        self.config({'excluded_dirs': ['Muhasebe']})
+        self.engine.sync()
+        for damaged in (b'{not json', b'[]', json.dumps({'excluded_dirs': ['Muhasebe/']}).encode('utf-8'),
+                        json.dumps({'exclude_dirs': ['Muhasebe']}).encode('utf-8')):
+            with self.subTest(damaged=damaged):
+                self.config(damaged)
+                result = self.engine.sync()
+                self.assertEqual(result['status'], 'succeeded')
+                report = result['index_exclusions']
+                self.assertIn('error', report)
+                self.assertEqual(report['kept'], [index_settings.dir_key('Muhasebe')])
+                self.assertEqual(self.sources(), sorted(['notlar/gercek.md', 'Hafıza Echo/Core.md']))
+                self.assertIn(index_settings.dir_key('Muhasebe'), index_settings.exclusions(self.state, self.vault)[0])
 
 
 class SettingsFileTest(unittest.TestCase):
@@ -629,15 +700,20 @@ class InstalledCliTest(unittest.TestCase):
         self.assertEqual((report['status'], report['excluded_dirs'], 'vendored_hint' in report), ('active', ['3rdparty'], False))
         self.assertIn('İndeks dışı klasör adları (sizin listeniz, her derinlikte): 3rdparty.', self.beyin('doctor', human=True)[1])
 
-        # A damaged file is shown by all three commands and refused by the next change.
+        # A damaged file is shown by all three commands and refused by the next change; what the
+        # last sync kept out stays out meanwhile.
         (self.state / 'index.json').write_bytes(b'{not json')
         code, synced = self.beyin('sync')
         self.assertEqual((code, synced['status'], synced['index_exclusions']['error']), (0, 'succeeded', 'not valid JSON'))
-        self.assertEqual(len([source for source in self.indexed() if '3rdparty' in source]), 3)
+        self.assertEqual(synced['index_exclusions']['kept'], ['3rdparty'])
+        self.assertEqual([source for source in self.indexed() if '3rdparty' in source], [])
         code, doctor = self.beyin('doctor')
-        self.assertEqual((doctor['index_exclusions']['status'], doctor['index_exclusions']['error']), ('invalid', 'not valid JSON'))
-        self.assertIn('index.json geçersiz (not valid JSON); klasör hariç tutma listesi uygulanmıyor', self.beyin('doctor', human=True)[1])
+        self.assertEqual((doctor['index_exclusions']['status'], doctor['index_exclusions']['error'],
+                          doctor['index_exclusions']['kept']), ('invalid', 'not valid JSON', ['3rdparty']))
+        self.assertIn('index.json geçersiz (not valid JSON); listede okunabilen adlar ve son taramanın dışarıda tuttuğu '
+                      'klasörler (3rdparty) indeks dışında kalmaya devam ediyor.', self.beyin('doctor', human=True)[1])
         self.assertIn('index.json geçersiz', self.beyin('preferences', human=True)[1])
+        self.assertEqual(self.beyin('preferences')[1]['index_exclusions']['kept'], ['3rdparty'])
         code, refused = self.beyin('preferences', '--index-exclude-dir', 'target')
         self.assertEqual(code, 1)
         self.assertIn('fix or remove it first', refused['message'])

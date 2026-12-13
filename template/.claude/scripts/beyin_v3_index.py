@@ -6,7 +6,8 @@ its own beyond beyin_v3_sync.EXCLUDED_DIRS: "Vendor" or "External" is a vendored
 in one vault and a folder of supplier notes in another, so the user decides and every active
 name is shown by `sync` and `doctor`. This is an index setting, not a privacy boundary: a
 release before this file ignores it and indexes everything again; `visibility: private`
-is what keeps a source out of context.
+is what keeps a source out of context. Within a release that reads it, a file that stops
+being fully valid never widens the index on its own: see exclusions().
 """
 import json
 import os
@@ -88,35 +89,62 @@ def companion_key(vault, keys):
     return key if key in keys else None
 
 
-def check(value, vault=None):
-    """The validated name list, first spelling of each name kept; ValueError says what is wrong.
+READ_BACK = 'this folder is read back through the index and cannot be excluded: '
 
-    All or nothing: one bad entry refuses the file, so a typo is reported instead of half applied.
-    """
-    if not isinstance(value, dict) or set(value) - {'schema', 'excluded_dirs'} or value.get('schema', 1) != 1:
+
+def _parse(value, vault=None):
+    """(names, problems): every entry that is a bare directory name, first spelling of each kept,
+    and what else is wrong with the file, in the order check() reports it. A value with no name
+    list at all raises ValueError."""
+    if not isinstance(value, dict):
         raise ValueError('index settings accept only excluded_dirs')
+    problems = []
+    if set(value) - {'schema', 'excluded_dirs'} or value.get('schema', 1) != 1:
+        problems.append('index settings accept only excluded_dirs')
     names = value.get('excluded_dirs', [])
-    if not isinstance(names, list) or len(names) > MAX_EXCLUDED_DIRS:
+    if not isinstance(names, list):
         raise ValueError(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+    if len(names) > MAX_EXCLUDED_DIRS:
+        problems.append(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
     result, seen = [], {}
     for name in names:
         if not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > MAX_NAME_CHARS:
-            raise ValueError('excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
+            problems.append('excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
+            continue
         if '/' in name or '\\' in name or name in ('.', '..') or any(ord(char) < 32 or ord(char) == 127 for char in name):
-            raise ValueError('excluded_dirs takes bare directory names, matched at any depth, not paths: ' + repr(name)[:80])
+            problems.append('excluded_dirs takes bare directory names, matched at any depth, not paths: ' + repr(name)[:80])
+            continue
         key = dir_key(name)
         if key not in seen:
             seen[key] = name
             result.append(name)
     refused = next((key for key in seen if key in _PROTECTED_KEYS), None) or companion_key(vault, seen)
     if refused is not None:
-        raise ValueError('this folder is read back through the index and cannot be excluded: ' + repr(seen[refused])[:80])
-    return result
+        problems.append(READ_BACK + repr(seen[refused])[:80])
+    return result, problems
+
+
+def check(value, vault=None):
+    """The validated name list, first spelling of each name kept; ValueError says what is wrong.
+
+    All or nothing, for a list about to be written: one bad entry refuses the change, so a typo
+    is reported instead of half applied. Reading an existing file is not all or nothing: see read().
+    """
+    names, problems = _parse(value, vault)
+    if problems:
+        raise ValueError(problems[0])
+    return names
 
 
 def read(state, vault=None):
-    """(names, error, present). No file: no names, no error. A file that cannot be applied:
-    no names and the reason, so the caller indexes everything and can say why."""
+    """(names, error, present). No file: no names, no error.
+
+    A file that is not fully valid still yields every entry that is a bare directory name, with
+    the first problem as the error: one bad entry must not put the others back into the index.
+    A name the engine reads back (a protected name, the companion folder once the companion is
+    on again) stays among them, so the folder stays out until the user takes it off the list.
+    Only a file with no readable name list yields no names; exclusions() then keeps what the
+    last sync kept out."""
     path = Path(state) / CONFIG_NAME
     try:
         status = os.lstat(path)
@@ -136,21 +164,51 @@ def read(state, vault=None):
     except ValueError:  # json.JSONDecodeError and UnicodeDecodeError
         return [], 'not valid JSON', True
     try:
-        return check(value, vault), None, True
+        names, problems = _parse(value, vault)
     except ValueError as exc:
         return [], str(exc), True
+    return names, (problems[0] if problems else None), True
+
+
+def last_applied(state):
+    """Directory keys the last committed sync kept out of the index (the projections row), or none.
+
+    Read-only and best effort: a missing or busy database gives an empty set."""
+    database = Path(state) / 'memory.sqlite3'
+    if not database.is_file() or database.is_symlink():
+        return frozenset()
+    import sqlite3
+    try:
+        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+        try:
+            row = db.execute("SELECT value FROM metadata WHERE key='index_excluded_dirs'").fetchone()
+        finally:
+            db.close()
+        value = json.loads(row[0]) if row else []
+    except (OSError, ValueError, sqlite3.Error):
+        return frozenset()
+    return frozenset(name for name in value if isinstance(name, str)) if isinstance(value, list) else frozenset()
 
 
 def exclusions(state, vault=None):
     """(keys, report) for one sync. The report is None while no index.json exists, so a vault
-    that never set this keeps its exact sync output."""
+    that never set this keeps its exact sync output.
+
+    A privacy scope never widens on its own: while the file is not fully valid, every name it
+    still lists and every directory the last sync kept out stay out (`kept` names the latter),
+    until the user fixes or removes the file."""
     names, error, present = read(state, vault)
     if not present:
         return frozenset(), None
+    keys = frozenset(dir_key(name) for name in names)
     report = {'excluded_dirs': names, 'pruned': 0, 'pruned_dirs': []}
     if error is not None:
         report['error'] = error
-    return frozenset(dir_key(name) for name in names), report
+        kept = last_applied(state) - keys
+        if kept:
+            keys |= kept
+            report['kept'] = sorted(kept)
+    return keys, report
 
 
 def applied_keys(keys, walk_skips=()):
@@ -180,7 +238,9 @@ def prune(root, directory, dirs, keys, report):
 def plan(state, vault, add=(), remove=()):
     """The list after removing and adding names, validated as a whole; writes nothing."""
     names, error, _present = read(state, vault)
-    if error is not None:
+    # A name that became one the engine reads back is the only problem a change may fix: taking it
+    # off the list. Anything else is the user's to repair; a rewrite would drop what it cannot read.
+    if error is not None and not error.startswith(READ_BACK):
         raise ValueError(CONFIG_NAME + ' in the runtime state is invalid (' + error + '); fix or remove it first')
     dropped = {dir_key(name) for name in remove}
     names = [name for name in names if dir_key(name) not in dropped]
@@ -339,9 +399,13 @@ def doctor(state, vault, sources=(), records=None):
     names, error, _present = read(state, vault)
     report = {'file': CONFIG_NAME, 'excluded_dirs': names,
               'status': 'invalid' if error is not None else 'active' if names else 'none'}
+    keys = {dir_key(name) for name in names}
     if error is not None:
         report['error'] = error
-    keys = {dir_key(name) for name in names}
+        kept = last_applied(state) - keys
+        if kept:
+            report['kept'] = sorted(kept)
+            keys |= kept
     active_sources = [source for source in sources
                       if not any(dir_key(part) in keys for part in source.split('/')[:-1])]
     hint = vendored_hint(active_sources)

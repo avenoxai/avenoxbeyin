@@ -348,8 +348,11 @@ def index_exclusion_lines(report, pruned=False):
                      ', '.join(plain_text(name) for name in report['excluded_dirs']) +
                      (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if pruned else '') + '.')
     if report.get('error'):
+        kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
         lines.append('index.json geçersiz (' + plain_text(report['error']) +
-                     '); klasör hariç tutma listesi uygulanmıyor, her şey indeksleniyor.')
+                     '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu klasörler (' +
+                                                     ', '.join(kept) + ')' if kept else '') +
+                     ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
     return lines
 
 
