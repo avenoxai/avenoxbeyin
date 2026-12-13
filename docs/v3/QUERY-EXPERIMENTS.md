@@ -80,3 +80,28 @@ herhangi bir kayıt teslimini ölçer. Kullanıcının mevcut indeksini/ayarlar�
 ölçmek yerine geçici runtime oluşturur; gerçek kasa veya kalıcı state yazılmaz.
 Önceki raporu kendiniz saklayın; aynı sorular/korpus/ayarlar olmadan iki sayıyı
 “sürüm iyileşmesi” olarak yorumlamayın.
+
+## Açık arama ve otomatik bağlamda konu isabeti
+
+```sh
+python3 scripts/evaluate_v3_search.py --fixture tests/fixtures/v3/context_relevance.json --limit 5 --modes explicit context strict non_strict --json
+```
+
+Bu çalışma, soruyla bazı sözcükleri paylaşan gecikmiş görevler varken ilk sırayı hangi kaydın aldığını ölçer. Yeni veri kümesinde 76 sentetik kayıt ve Türkçe veya İngilizce 69 etiketli soru var. Aynı adda farklı projeler, özel notlar, benzer görevler, sohbet dili, noktalı adlar ve bağlantı içeren sorular dahil. Kayıtlar ve etiketler ilk karşılaştırmadan önce `96a70404` üzerinde sabitlendi. Bu commit, 3.25.2 motoruyla aynı ölçüm komutunu çalıştırır. Yeni karşılaştırma için aynı komutu güncel dalda çalıştırın.
+
+`explicit`, yerel `beyin.py context` komutunun kullandığı görev alanlarını ve sözlük seçeneğini açar. `context` otomatik pasaj sıralamasını, `strict` not düzeyi yedek yolu ölçer. `non_strict` genel arama kontrolüdür. Her sorgu için bir hedef vardır. Aşağıdaki isabet sayıları hedefin ilk 1, 3 veya 5 kayıt arasında bulunma sayısıdır. MRR, ilk beşteki hedef sırasının tersinin ortalamasıdır. İlk beşte olmayan hedef sıfır puan alır.
+
+| Yol | Önce ilk 1 / 3 / 5 | Sonra ilk 1 / 3 / 5 | Önce MRR | Sonra MRR |
+|---|---|---|---|---|
+| Açık arama | 38 / 67 / 67 | 69 / 69 / 69 | 0,746 | 1,000 |
+| Otomatik pasaj | 37 / 67 / 67 | 67 / 67 / 67 | 0,754 | 0,971 |
+| Not düzeyi strict | 40 / 67 / 67 | 63 / 67 / 67 | 0,771 | 0,942 |
+| Genel arama | 36 / 65 / 65 | 36 / 65 / 65 | 0,717 | 0,717 |
+
+Her iki ana yolda da projeli soruların ilk sıra isabeti 4/8'den 8/8'e çıktı. Vade sorularında 6/6 korundu. İlk denemede `q26` için “Bütçe sunumu” başlığı, araç rezervasyonu görevinin önüne geçmişti. Tüm konu terimlerini kapsayan bir sonuç varken iki veya daha fazla terimi kaçıran genel başlığın ek puanı kaldırılınca görev yeniden ilk sıraya çıktı. `q32` ve `q33` yalnız görev alanlarından eşleşir, otomatik bağlama alınmaz.
+
+Bu örnekler belirli hata türlerini yoğunlaştırır. Kurallar geliştirilirken sonuçlarına bakıldı. Sayılar gerçek kasa performansına veya tüm sorulara genellenemez. Deney bir model çağırmaz ve istemciye sığdırılan son metni ölçmez.
+
+Ek kontrol için komuttaki dosya adını `context_relevance_control.json` olarak değiştirin. İlk kurallardan sonra hazırlanan bu kümede 57 kayıt, sekiz konunun her biri için üç soru ve dört yeni noktalı ad var. Her konu bir bilgi sorusu, bir görev sorusu ve bir bağlantı eklenmiş bilgi sorusu içeriyor. İki ana yolda da ilk sıra isabeti 8/28'den 28/28'e, MRR 0,595'ten 1'e çıktı. İlk üç ve ilk beş isabetleri her iki sürümde de 28/28. Aynı konuyu tekrar kullanan bu örnekler, zorlayıcı durumları ayrıca denetler.
+
+`context_titles.json` aynı başlığın altında farklı işler aramayı sınar. 12 başlığın her birinde yalnız başlık, başlıkla birlikte doğru ayrıntı, başka bir notta geçen ayrıntı ve tek bir notta birlikte bulunmayan kelimeler için birer soru var. Her konudaki bir ek notun görünürlüğü gizli olarak ayarlandı. İlk denemedeki başlık hatasını araştırmak için hazırlanan bu 48 soruda açık arama ve otomatik pasaj aramasının ilk sıra isabeti 36/48'den 48/48'e çıktı. Önceden var olan `search_benchmark.json` kümesindeki ilk sıra isabetleri değişmedi. Açık aramada 30/32, otomatik pasajda 31/32.
