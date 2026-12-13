@@ -196,6 +196,12 @@ Bu dar kural, hedefi yalnız bir zamirle belirtilen kısa Türkçe komutlar içi
 “Sunu aç”, “ONU kontrol et”, “Bunu.md aç” gibi bir ad veya dosya içeren istekler
 normal aramaya gider. Elle çalıştırılan `context` komutu değişmez.
 
+Örneğin “Sunu aç” bir sunum notu döndürdüyse “Onu da yap” o sunuma
+dönebilir. Adı zamirle karışabilen bu tür kısa isteklerde tek bir kaynak
+gelmeli ve ad, gösterilen metinde ayrı bir sözcük olarak yer almalıdır.
+“Sunu” ile “şunu”, “ONU” ile “onu” aynı kanıt sayılmaz. Birkaç olası
+kaynak geldiyse veya ad yalnız başlıktaysa önceki konuya geri dönülmez.
+
 İstemci bir proje belirttiyse o kapsam geçerlidir. Proje belirtmediyse ve çalışma
 dizininden başka bir proje açıkça belirlenebiliyorsa önceki konu devralınmaz.
 Notun kendi proje alanı ve klasör eşlemesi dikkate alınır. Kapsamı olmayan ortak
