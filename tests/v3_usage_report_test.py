@@ -607,6 +607,79 @@ class HermesUsageReport(unittest.TestCase):
         self.assertIn('Hermes', res_human.stdout.decode('utf-8'))
         self.assertNotIn(SECRET, res_human.stdout.decode('utf-8'))
 
+    # Maintainer review of #1458: a WAL database, sessions of other vaults, raw source values.
+
+    def _wal_db(self):
+        hermes = Path(self.tmp.name) / 'hermes-home'
+        hermes.mkdir(exist_ok=True)
+        self.db_path = hermes / 'state.db'
+        conn = self._create_db()
+        conn.execute('PRAGMA journal_mode=WAL')
+        return hermes, conn
+
+    def _session(self, conn, session_id, source, cwd, parent=None):
+        now = time.time()
+        conn.execute('INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) '
+                     'VALUES (?, ?, ?, ?, ?, ?)', (session_id, source, parent, now - 60, now - 10, cwd))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, api_content) "
+                     "VALUES (?, 'user', 'merhaba', ?, ?)",
+                     (session_id, now - 50, 'merhaba\n\n' + COMPANION_HEADER
+                      + '\n[Related source: knowledge/concepts/acilan.md]\nozet\n'))
+
+    def test_hermes_wal_database_is_read_through_a_copy_and_gains_no_side_file(self):
+        hermes, conn = self._wal_db()
+        self._session(conn, 'cli-1', 'cli', str(self.vault))
+        conn.commit()
+        conn.close()
+        self.assertEqual(sorted(p.name for p in hermes.iterdir()), ['state.db'])
+        before = snapshot(hermes)
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        self.assertEqual(report['hermes']['sessions'], 1)
+        # PR head: mode=ro still created state.db-shm and state.db-wal beside the database.
+        self.assertEqual(snapshot(hermes), before)
+
+        # A running Hermes keeps new rows in the WAL: the copy reads them, nothing is added.
+        live = sqlite3.connect(self.db_path)
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        self._session(live, 'cli-2', 'cli', str(self.vault))
+        live.commit()
+        names = sorted(p.name for p in hermes.iterdir())
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        live.close()
+        self.assertEqual(report['hermes']['sessions'], 2)
+        self.assertEqual(names, ['state.db', 'state.db-shm', 'state.db-wal'])
+
+    def test_hermes_counts_only_this_vaults_sessions_and_known_sources(self):
+        base = Path(self.tmp.name)
+        other = base / 'Baska Kasa'
+        other.mkdir()
+        state = base / 'state'
+        state.mkdir()
+        (self.vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(state.resolve()), 'schema': 1}),
+                                                       encoding='utf-8')
+        served = hashlib.sha256('tg-served'.encode()).hexdigest()
+        (state / 'hermes-turns.json').write_text(json.dumps({'schema': 2, 'sessions': {
+            served: {'turns': 3, 'platform': 'telegram', 'at': time.time() - 30}}}), encoding='utf-8')
+        _, conn = self._wal_db()
+        self._session(conn, 'cli-own', 'cli', str(self.vault / 'knowledge'))
+        self._session(conn, 'cli-other', 'cli', str(other))
+        self._session(conn, 'cli-prefix', 'cli', str(self.vault) + '-kopya')
+        self._session(conn, 'tg-served', 'telegram', None)
+        self._session(conn, 'tg-child', 'telegram', None, parent='tg-served')
+        self._session(conn, 'tg-foreign', 'telegram', None)
+        self._session(conn, 'raw-source', 'telegram:chat=4815162342 ' + str(other), str(self.vault))
+        conn.commit()
+        conn.close()
+        report = usage.build(self.vault, projects_dir=base / 'no-claude', hermes_db=self.db_path)
+        hermes = report['hermes']
+        self.assertEqual(hermes['sessions'], 4, hermes)
+        self.assertEqual(hermes['sessions_outside_vault'], 3)
+        self.assertEqual(hermes['sources'], {'cli': 1, 'other': 1, 'telegram': 2})
+        self.assertEqual((hermes['main']['transcripts'], hermes['subagent']['transcripts']), (3, 1))
+        dumped = json.dumps(report, ensure_ascii=False)
+        for private in ('4815162342', 'Baska Kasa', 'tg-foreign', 'cli-other'):
+            self.assertNotIn(private, dumped)
+
 
 if __name__ == '__main__':
     unittest.main()

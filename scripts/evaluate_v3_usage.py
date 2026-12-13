@@ -4,7 +4,8 @@
 Developer tool, not part of the release package. Reads Claude Code transcripts of ONE vault
 (~/.claude/projects/<folder derived from the vault path>/*.jsonl and */subagents/*.jsonl),
 line by line. Read-only, offline, no model: it writes nothing to the vault, to the V3 state
-directory or anywhere else, and opens no network connection.
+directory or anywhere else (with --hermes-db, only a private temporary copy of that database,
+removed before it returns), and opens no network connection.
 
 Injected context comes only from `attachment.type == "hook_additional_context"` records that
 carry the hook's `V3 source-backed context` marker. Sources are taken from the hook's own
@@ -39,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,7 +48,9 @@ import posixpath
 import re
 import shlex
 import sqlite3
+import stat
 import sys
+import tempfile
 import time
 import unicodedata
 
@@ -652,51 +656,155 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     _finalize_injections(injections, last, last_note_read, scope)
 
 
-def analyse_hermes_db(hermes_db, roots, since, names):
-    """Read a Hermes Agent v0.23.5 state.db strictly read-only (`mode=ro`)."""
-    db_path = Path(hermes_db)
-    if not db_path.is_file():
-        return {'status': 'unsupported', 'schema_version': None, 'reason': 'missing_db'}
-    uri = f'{db_path.resolve().as_uri()}?mode=ro'
-    try:
-        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
-    except sqlite3.Error:
-        return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
-    conn.row_factory = sqlite3.Row
-    try:
+def _hermes_snapshot(db_path, directory):
+    """Copy state.db (and its -wal) into a private folder; never open the original with SQLite.
+
+    Even `mode=ro` makes SQLite create -wal and -shm beside a WAL database, and a reader of
+    the live file shares its locks. The -wal is copied first: a checkpoint between the two
+    copies then leaves a database that already holds the copied frames. A torn copy fails as
+    invalid_sqlite. This runs in its own process: a raw read of the file there never touches
+    the locks Hermes holds.
+    """
+    copied = directory / 'state.db'
+    for suffix in ('-wal', ''):
+        source = Path(str(db_path) + suffix)
         try:
-            version, reason = _verify_hermes_schema(conn)
+            info = os.lstat(source)
+        except FileNotFoundError:
+            if suffix:
+                continue
+            raise
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('not a regular file')
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        with open(os.open(source, flags), 'rb') as stream, open(str(copied) + suffix, 'xb') as target:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise OSError('not a regular file')
+            while chunk := stream.read(1 << 20):
+                target.write(chunk)
+    return copied
+
+
+# Hermes platform names a report may show; any other sessions.source value is counted as 'other'.
+HERMES_REPORTED_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp', 'cron', 'local', 'oneshot', 'tool',
+                                     'telegram', 'discord', 'slack', 'whatsapp', 'signal', 'matrix', 'email',
+                                     'sms', 'mattermost', 'homeassistant', 'dingtalk', 'feishu', 'wecom',
+                                     'bluebubbles', 'qqbot', 'yuanbao', 'relay', 'webhook', 'api_server'})
+
+
+def _hermes_served_keys(vault):
+    """Session keys (sha256 of the Hermes session id) this vault's Beyin plugin served.
+
+    The plugin records them in the vault's state (hermes-turns.json, last 7 days, at most
+    200 sessions). The state is resolved as beyin.py resolves it. Read only.
+    """
+    try:
+        import beyin_v3
+        from beyin_v3_hermes import load_turns
+        state = None
+        pin = Path(vault) / '.beyin-runtime.json'
+        if pin.is_file() and not pin.is_symlink() and pin.stat().st_size <= 64 * 1024:
+            saved = json.loads(pin.read_text(encoding='utf-8-sig')).get('state')
+            if isinstance(saved, str) and saved.strip() and Path(saved).expanduser().is_absolute():
+                state = beyin_v3.resolve_state(Path(vault), Path(saved))
+        state = Path(state or beyin_v3.default_state(Path(vault)))
+        turns = state / 'hermes-turns.json'
+        if not turns.is_file() or turns.is_symlink() or turns.stat().st_size > 1024 * 1024:
+            return set()
+        return set(load_turns(state))
+    except Exception:
+        return set()
+
+
+def _hermes_in_vault(rows, roots, served):
+    """Session ids of this vault: a recorded cwd inside it, or a cwd-less session (a gateway
+    chat, which Hermes v0.23.5 stores without cwd) that this vault's plugin served. A child
+    session belongs where its parent does."""
+    by_id = {row['id']: row for row in rows}
+    decided = {}
+
+    def inside(session_id, depth=0):
+        if session_id in decided:
+            return decided[session_id]
+        row = by_id.get(session_id)
+        result = False
+        if row is not None and depth < 32:
+            cwd = row['cwd']
+            if isinstance(cwd, str) and cwd.strip():
+                result = roots.relative(cwd.rstrip('/\\') + '/x', None) is not None
+            elif isinstance(session_id, str) and hashlib.sha256(
+                    session_id.encode('utf-8', errors='surrogatepass')).hexdigest() in served:
+                result = True
+            elif row['parent_session_id'] is not None:
+                result = inside(row['parent_session_id'], depth + 1)
+        decided[session_id] = result
+        return result
+
+    return {row['id'] for row in rows if inside(row['id'])}
+
+
+def analyse_hermes_db(hermes_db, roots, since, names, vault=None):
+    """Read a private copy of a Hermes Agent v0.23.5 state.db; only this vault's sessions count."""
+    db_path = Path(hermes_db)
+    try:
+        exists = db_path.is_file()
+    except OSError:
+        exists = False
+    if not exists:
+        return {'status': 'unsupported', 'schema_version': None, 'reason': 'missing_db'}
+    with tempfile.TemporaryDirectory(prefix='beyin-hermes-usage-') as private:
+        try:
+            copied = _hermes_snapshot(db_path, Path(private))
+        except OSError:
+            return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
+        try:
+            conn = sqlite3.connect(f'{copied.resolve().as_uri()}?mode=ro', uri=True, timeout=1.0)
         except sqlite3.Error:
-            return {'status': 'unsupported', 'schema_version': None, 'reason': 'invalid_sqlite'}
-        if reason is not None:
-            return {'status': 'unsupported', 'schema_version': version, 'reason': reason}
-        scopes = {'main': Scope(), 'subagent': Scope()}
-        errors = collections.Counter()
-        source_counts = collections.Counter()
-        sessions_total = 0
-        for srow in conn.execute(
-            'SELECT id, source, parent_session_id, started_at, ended_at, cwd FROM sessions ORDER BY started_at, id'
-        ):
-            if since is not None:
-                ts = srow['ended_at'] if srow['ended_at'] is not None else srow['started_at']
-                if ts is None or ts < since:
-                    continue
-            sessions_total += 1
-            source_counts[srow['source'] or 'unknown'] += 1
-            scope_key = 'subagent' if srow['parent_session_id'] is not None else 'main'
-            _analyse_hermes_session(conn, srow, roots, scopes[scope_key], errors)
-        return {
-            'status': 'ok',
-            'schema_version': version,
-            'sessions': sessions_total,
-            'sources': dict(sorted(source_counts.items())),
-            'skipped': {key: errors[key] for key in ('unrecognized_records', 'unrecognized_contexts',
-                                                     'unrecognized_tool_inputs')},
-            'main': scope_report(scopes['main'], names),
-            'subagent': scope_report(scopes['subagent'], names),
-        }
-    finally:
-        conn.close()
+            return {'status': 'unsupported', 'schema_version': None, 'reason': 'unreadable_db'}
+        conn.row_factory = sqlite3.Row
+        try:
+            try:
+                version, reason = _verify_hermes_schema(conn)
+            except sqlite3.Error:
+                return {'status': 'unsupported', 'schema_version': None, 'reason': 'invalid_sqlite'}
+            if reason is not None:
+                return {'status': 'unsupported', 'schema_version': version, 'reason': reason}
+            scopes = {'main': Scope(), 'subagent': Scope()}
+            errors = collections.Counter()
+            source_counts = collections.Counter()
+            sessions_total = outside = 0
+            try:
+                rows = conn.execute('SELECT id, source, parent_session_id, started_at, ended_at, cwd '
+                                    'FROM sessions ORDER BY started_at, id').fetchall()
+                own = _hermes_in_vault(rows, roots, _hermes_served_keys(vault) if vault is not None else set())
+                for srow in rows:
+                    if since is not None:
+                        ts = srow['ended_at'] if srow['ended_at'] is not None else srow['started_at']
+                        if not isinstance(ts, (int, float)) or ts < since:
+                            continue
+                    if srow['id'] not in own:
+                        outside += 1
+                        continue
+                    sessions_total += 1
+                    source = srow['source']
+                    source_counts[source if source in HERMES_REPORTED_SOURCES else 'other'] += 1
+                    scope_key = 'subagent' if srow['parent_session_id'] is not None else 'main'
+                    _analyse_hermes_session(conn, srow, roots, scopes[scope_key], errors)
+            except sqlite3.Error:
+                return {'status': 'unsupported', 'schema_version': version, 'reason': 'invalid_sqlite'}
+            return {
+                'status': 'ok',
+                'schema_version': version,
+                'sessions': sessions_total,
+                'sessions_outside_vault': outside,
+                'sources': dict(sorted(source_counts.items())),
+                'skipped': {key: errors[key] for key in ('unrecognized_records', 'unrecognized_contexts',
+                                                         'unrecognized_tool_inputs')},
+                'main': scope_report(scopes['main'], names),
+                'subagent': scope_report(scopes['subagent'], names),
+            }
+        finally:
+            conn.close()
 
 
 def build(vault, projects_dir=None, days=14, names=False, now=None, hermes_db=None):
@@ -724,7 +832,7 @@ def build(vault, projects_dir=None, days=14, names=False, now=None, hermes_db=No
         'elapsed_seconds': round(time.monotonic() - started, 3),
     }
     if hermes_db is not None:
-        report['hermes'] = analyse_hermes_db(hermes_db, roots, since, names)
+        report['hermes'] = analyse_hermes_db(hermes_db, roots, since, names, vault=vault)
     return report
 
 
