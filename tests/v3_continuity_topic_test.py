@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import unicodedata
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
@@ -139,11 +140,96 @@ class ContinuityTopicTest(unittest.TestCase):
                 actual = send(prompt, 'change-' + turn, turn)
                 self.assertNotIn(self.rollback, actual)
                 self.assertIn(marker, actual)
+                follow = send('Onu da yap.', 'follow-' + turn, turn)
+                self.assertNotIn(self.rollback, follow)
+                self.assertIn(marker, follow)
             target.write_text('Replaced before sync.', encoding='utf-8')
             answer = send('Onu da yap.', 'changed')
             self.assertNotIn(self.rollback, answer)
             self.assertNotIn('PROOF', answer)
             self.assertIn('FIBERPROOF', send('ONU fiber cihaz ayarı', 'topic'))
+
+    def test_ambiguous_or_unverified_change_forgets_the_previous_topic(self):
+        def put(name, body):
+            (self.vault / (name + '.md')).write_text(body, encoding='utf-8')
+            self.store.ingest(dict(id=name, title=name, source=name + '.md', text=body))
+            return next(r for r in self.store._records() if r['id'] == name)
+
+        optic = put('optic', 'ONU kontrol et. Kutusu mavi.')
+        slides = put('slides', 'Sunu aç. Kapak turuncu.')
+        pronoun = put('pronoun', 'Onu kontrol et, şunu aç.')
+        compound = put('compound', 'ONU-12 ve Sunu.md için durum.')
+        for query, records in (('ONU kontrol et', [pronoun]), ('Sunu aç', [pronoun]),
+                               ('ONU kontrol et', [compound]), ('Sunu aç', [compound]),
+                               ('ONU kontrol et', [optic, pronoun]), ('Sunu aç', [slides, pronoun]),
+                               ('kontrol et', [optic]), ('aç', [slides]),
+                               ('yeni iş', [{'id': 'missing-proof', 'text': 'new'}])):
+            with self.subTest(query=query, ids=[r['id'] for r in records]):
+                guide = self.store.context_for('claude', 'quartz rollback switch', strict=True, budget_chars=5000)
+                _, original = runtime.render_context(guide, 5000)
+                continuity.remember(self.store, 'claude', 'session', 'quartz rollback switch', original, now=100)
+                self.assertTrue(self.resolve('Onu da yap.', runtime.pack_context([]))[1])
+                continuity.remember(self.store, 'claude', 'session', query, {'records': records}, now=101)
+                fresh = runtime.pack_context([])
+                result, inherited = self.resolve('Onu da yap.', fresh)
+                self.assertFalse(inherited)
+                self.assertIs(result, fresh)
+
+    def test_shouting_generic_commands_does_not_turn_pronouns_into_names(self):
+        commands = ('BUNU KONTROL ET', 'ŞUNU AÇ', 'BUNU da yap', 'CHECK THIS',
+                    'CHECK THAT', 'APPLY THIS', 'SAME check', 'THEN check')
+        body = ' '.join(commands)
+        (self.vault / 'quotes.md').write_text(body, encoding='utf-8')
+        self.store.ingest(dict(id='quotes', title='Commands', source='quotes.md', text=body))
+        row = next(r for r in self.store._records() if r['id'] == 'quotes')
+        for i, query in enumerate(commands):
+            with self.subTest(query=query):
+                session = 'shout-' + str(i)
+                continuity.remember(self.store, 'claude', session, query, {'records': [row]}, now=100)
+                result = continuity.resolve(self.store, 'claude', session, 'Onu da yap.',
+                                            runtime.pack_context([]), budget_chars=5000, now=101)
+                self.assertFalse(result[1])
+
+    def test_a_failed_topic_replacement_cannot_silently_restore_the_old_note(self):
+        context = self.store.context_for('claude', 'copper deployment restart', strict=True, budget_chars=5000)
+        text, delivered = runtime.render_context(context, 5000)
+        self.assertIn(self.deployment, text)
+        self.assertNotIn(self.rollback, text)
+        with patch.object(continuity.os, 'replace', side_effect=OSError('temporary failure')):
+            continuity.remember(self.store, 'claude', 'session', 'copper deployment restart', delivered, now=101)
+        self.assertFalse(self.resolve('Onu da yap.', runtime.pack_context([]))[1])
+
+    def test_failed_replacement_keeps_a_newer_successful_turn(self):
+        def rendered(query):
+            context = self.store.context_for('claude', query, strict=True, budget_chars=5000)
+            return runtime.render_context(context, 5000)[1]
+
+        early = rendered('quartz rollback switch')
+        latest = rendered('copper deployment restart')
+        replace = os.replace
+
+        def write_newer_then_fail(*args):
+            with patch.object(continuity.os, 'replace', replace):
+                continuity.remember(self.store, 'claude', 'session', 'copper deployment restart', latest, now=101)
+            raise OSError('earlier write failed')
+
+        with patch.object(continuity.os, 'replace', side_effect=write_newer_then_fail):
+            continuity.remember(self.store, 'claude', 'session', 'quartz rollback switch', early, now=100)
+        result, inherited = self.resolve('Onu da yap.', runtime.pack_context([]))
+        self.assertTrue(inherited)
+        text, _ = runtime.render_context(result, 5000)
+        self.assertIn(self.deployment, text)
+        self.assertNotIn(self.rollback, text)
+
+    def test_only_the_delivered_text_can_confirm_a_literal_topic(self):
+        body = 'Onu kontrol et.\n\n' + 'Ara not. ' * 700 + '\n\nONU cihazı.'
+        (self.vault / 'cable.md').write_text(body, encoding='utf-8')
+        self.store.ingest(dict(id='cable', title='ONU', source='cable.md', text=body))
+        cable = next(r for r in self.store._records() if r['id'] == 'cable')
+        partial = dict(cable, text='Onu kontrol et.', text_truncated=True)
+        continuity.remember(self.store, 'claude', 'session', 'ONU kontrol et',
+                            {'records': [partial]}, now=101)
+        self.assertFalse(self.resolve('Şuna da bak.', runtime.pack_context([]))[1])
 
     def test_folder_change_blocks_scoped_inheritance_but_not_shared_notes(self):
         from v3_package_helpers import isolated_env, run_python

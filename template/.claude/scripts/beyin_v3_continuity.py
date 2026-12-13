@@ -200,6 +200,30 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     return context, True
 
 
+def _delivered_literal(query, records):
+    """A folded pronoun may actually name a slide deck (Sunu) or device (ONU)."""
+    if len(records) != 1 or len(query) > 160:
+        return False
+    # Require one name and its exact surface in the delivered excerpt. Do not
+    # infer it from a title, a longer identifier, or an unseen part of a note.
+    names = []
+    for raw in unicodedata.normalize('NFC', query).split():
+        word = raw.rstrip('.,:;!?…')
+        if word.casefold() == 'sunu':
+            names.append('sunu')
+        elif word == 'ONU':
+            names.append(word)  # Other all-caps pronouns may just be emphasis.
+    text = records[0].get('text')
+    if len(names) != 1 or not isinstance(text, str):
+        return False
+    name = names[0]
+    for raw in unicodedata.normalize('NFC', text).split():
+        word = raw.rstrip('.,:;!?…')
+        if (word.casefold() if name == 'sunu' else word) == name:
+            return True
+    return False
+
+
 def remember(store, harness, session, query, delivered, *, inherited=False, now=None):
     """Persist hash-bound delivered ranges, never source text or a raw prompt."""
     path = _path(store, harness, session)
@@ -214,15 +238,18 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             (next(iter(projects)) is not None and not isinstance(next(iter(projects)), str))):
         path.unlink(missing_ok=True)
         return
-    # Only meaningful concrete turns establish anchors; generic commands alone cannot.
-    if not (terms - ACTIONS - DEICTIC - GENERIC):
+    # A fresh result displaced the previous topic. If the new one cannot
+    # establish its own reference, a later pronoun must not resurrect the old one.
+    if not (terms - ACTIONS - DEICTIC - GENERIC) and not _delivered_literal(query, records):
+        path.unlink(missing_ok=True)
         return
     now = time.time() if now is None else now
     from beyin_v3_evidence import delivered_ranges
     refs, indexed = [], None
     for record in records[:MAX_REFS]:
         if not all(k in record for k in ('id', 'revision', 'source_sha256')):
-            continue
+            path.unlink(missing_ok=True)
+            return
         ref = getattr(delivered, 'evidence', {}).get(record['id'])
         ranges = delivered_ranges(ref, record) if ref else []
         if ref is None:
@@ -242,8 +269,10 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             return  # Never silently replace one member of an ambiguous topic.
         refs.append(dict({k: record[k] for k in ('id', 'revision', 'source_sha256')}, ranges=ranges))
     value = dict(version=2, at=now, project=next(iter(projects)), refs=refs)
-    if not value['refs']:
-        return
+    try:
+        previous = path.stat(follow_symlinks=False)
+    except OSError:
+        previous = None
     temporary = None
     try:
         path = _path(store, harness, session, create=True)
@@ -261,7 +290,13 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             json.dump(value, handle)
         os.replace(temporary, path)
     except (OSError, ValueError):
-        pass
+        # Prefer a miss to the earlier topic. If another turn has already
+        # replaced the file, its successful write is not ours to invalidate.
+        try:
+            if previous is not None and os.path.samestat(previous, path.stat(follow_symlinks=False)):
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
     finally:
         if temporary:
             Path(temporary).unlink(missing_ok=True)
