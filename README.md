@@ -119,6 +119,8 @@ Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extr
 
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
+Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
+
 </details>
 
 <a id="istemciler"></a>

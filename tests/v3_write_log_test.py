@@ -184,6 +184,17 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual(captured, ['antigravity'])
         self.assertEqual(scoped, json.dumps([str(project.resolve()), 'ag-raw']))
 
+    def test_scoped_session_infers_codex_when_harness_omitted(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as write_log
+        project = Path(self.temp.name) / 'codex-project'
+        project.mkdir()
+        with patch.dict(os.environ, {'CODEX_THREAD_ID': 'thread'}), \
+                patch('beyin_v3_kapi.read_links', return_value=[]) as links:
+            scoped = write_log.scoped_session('thread', self.vault, cwd=project, state=self.state)
+        links.assert_called_once_with(self.state, self.vault, 'codex')
+        self.assertEqual(scoped, json.dumps([str(project.resolve()), 'thread']))
+
     def test_a_keyed_replay_into_a_fresh_state_claims_nothing(self):
         create = {'source': 'notes/k1.md', 'text': 'keyed body', 'idempotency_key': 'create-key'}
         self.run_cli('note-create', create, session='session-first')
@@ -271,7 +282,7 @@ class WriteLogTest(unittest.TestCase):
         request.write_text(json.dumps({'source': source, 'expected_sha256': None, 'content': 'replacement'}),
                            encoding='utf-8')
         with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': '',
-                                     'ANTIGRAVITY_CONVERSATION_ID': ''}), \
+                                     'ANTIGRAVITY_CONVERSATION_ID': '', 'CODEX_THREAD_ID': ''}), \
                 patch.object(beyin_v3_notes, '_fsync_parent', side_effect=OSError('after replace')):
             result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
                                      'note-edit', '--file', str(request)], return_result=True)

@@ -181,6 +181,15 @@ class CompanionTest(unittest.TestCase):
         self.assertIn('Multiple companion directories', text)
         self.assertNotIn('IDENTITY_CANARY', text)
 
+    def test_fenced_date_does_not_switch_a_headingless_journal_to_head_clipping(self):
+        target = self.seed()
+        body = '# Journal\n~~~md\n## 2099-01-01\nEXAMPLE_ENTRY\n~~~\n' + 'history\n' * 1100 + 'LIVE_ENTRY\n'
+        (target / 'Journal.md').write_text(body, encoding='utf-8')
+        self.sync()
+        text = self.hook()
+        self.assertIn('LIVE_ENTRY', text)
+        self.assertNotIn('EXAMPLE_ENTRY', text)
+
     def test_large_newest_first_journal_is_selected_before_budget_clipping(self):
         target = self.seed()
         (target / 'Journal.md').write_text('# Journal\n## 2026-09-17\nNEWEST_FIRST_CANARY\n## 2020-01-01\n' + 'older ' * 45000)
