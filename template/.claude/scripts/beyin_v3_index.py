@@ -106,19 +106,24 @@ def listable(name):
 
 
 def _parse(value, vault=None):
-    """(names, problems): every entry that is a bare directory name, first spelling of each kept,
-    and what else is wrong with the file, in the order check() reports it. A value with no name
-    list at all raises ValueError."""
+    """(names, root_names, problems): every entry that is a bare directory name, first spelling of
+    each kept, the names that only the vault root carries, and what else is wrong with the file, in
+    the order check() reports it. A value with no name list at all raises ValueError."""
     if not isinstance(value, dict):
-        raise ValueError('index settings accept only excluded_dirs')
+        raise ValueError('index settings accept only excluded_dirs and root_excluded_dirs')
     problems = []
-    if set(value) - {'schema', 'excluded_dirs'} or value.get('schema', 1) != 1:
-        problems.append('index settings accept only excluded_dirs')
+    if set(value) - {'schema', 'excluded_dirs', 'root_excluded_dirs'} or value.get('schema', 1) != 1:
+        problems.append('index settings accept only excluded_dirs and root_excluded_dirs')
     names = value.get('excluded_dirs', [])
     if not isinstance(names, list):
         raise ValueError(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
     if len(names) > MAX_EXCLUDED_DIRS:
         problems.append(f'excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+    root_names = value.get('root_excluded_dirs', [])
+    if not isinstance(root_names, list):
+        raise ValueError(f'root_excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
+    if len(root_names) > MAX_EXCLUDED_DIRS:
+        problems.append(f'root_excluded_dirs must be a list of at most {MAX_EXCLUDED_DIRS} directory names')
     result, seen = [], {}
     for name in names:
         if not _spacing_ok(name):
@@ -131,10 +136,25 @@ def _parse(value, vault=None):
         if key not in seen:
             seen[key] = name
             result.append(name)
+    root_result, root_seen = [], {}
+    for name in root_names:
+        if not _spacing_ok(name):
+            problems.append('root_excluded_dirs entries must be directory names without surrounding spaces: ' + repr(name)[:80])
+            continue
+        if not _bare(name):
+            problems.append('root_excluded_dirs takes bare directory names, matched at the vault root, not paths: ' + repr(name)[:80])
+            continue
+        key = dir_key(name)
+        if key not in root_seen:
+            root_seen[key] = name
+            root_result.append(name)
     refused = next((key for key in seen if key in _PROTECTED_KEYS), None) or companion_key(vault, seen)
     if refused is not None:
         problems.append(READ_BACK + repr(seen[refused])[:80])
-    return result, problems
+    root_refused = next((key for key in root_seen if key in _PROTECTED_KEYS), None) or companion_key(vault, root_seen)
+    if root_refused is not None:
+        problems.append(READ_BACK + repr(root_seen[root_refused])[:80])
+    return result, root_result, problems
 
 
 def check(value, vault=None):
@@ -143,10 +163,41 @@ def check(value, vault=None):
     All or nothing, for a list about to be written: one bad entry refuses the change, so a typo
     is reported instead of half applied. Reading an existing file is not all or nothing: see read().
     """
-    names, problems = _parse(value, vault)
+    names, root_names, problems = _parse(value, vault)
     if problems:
         raise ValueError(problems[0])
     return names
+
+
+def _document(state, vault=None):
+    """(names, root_names, error, present): the two lists in index.json and what is wrong with it.
+
+    The file is read once: a caller that needs both lists never sees two versions of it, and a
+    sync reads the setting once per run.
+    """
+    path = Path(state) / CONFIG_NAME
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return [], [], None, False
+    except OSError as exc:
+        return [], [], 'unreadable: ' + type(exc).__name__, True
+    if not stat.S_ISREG(status.st_mode):
+        return [], [], 'must be a regular file, not a link or a directory', True
+    if status.st_size > MAX_CONFIG_BYTES:
+        return [], [], f'larger than {MAX_CONFIG_BYTES} bytes', True
+    try:
+        # utf-8-sig: Windows PowerShell 5.1 and Notepad write a BOM.
+        value = json.loads(path.read_text(encoding='utf-8-sig'))
+    except OSError as exc:
+        return [], [], 'unreadable: ' + type(exc).__name__, True
+    except ValueError:  # json.JSONDecodeError and UnicodeDecodeError
+        return [], [], 'not valid JSON', True
+    try:
+        names, root_names, problems = _parse(value, vault)
+    except ValueError as exc:
+        return [], [], str(exc), True
+    return names, root_names, (problems[0] if problems else None), True
 
 
 def read(state, vault=None):
@@ -158,29 +209,14 @@ def read(state, vault=None):
     on again) stays among them, so the folder stays out until the user takes it off the list.
     Only a file with no readable name list yields no names; exclusions() then keeps what the
     last sync kept out."""
-    path = Path(state) / CONFIG_NAME
-    try:
-        status = os.lstat(path)
-    except FileNotFoundError:
-        return [], None, False
-    except OSError as exc:
-        return [], 'unreadable: ' + type(exc).__name__, True
-    if not stat.S_ISREG(status.st_mode):
-        return [], 'must be a regular file, not a link or a directory', True
-    if status.st_size > MAX_CONFIG_BYTES:
-        return [], f'larger than {MAX_CONFIG_BYTES} bytes', True
-    try:
-        # utf-8-sig: Windows PowerShell 5.1 and Notepad write a BOM.
-        value = json.loads(path.read_text(encoding='utf-8-sig'))
-    except OSError as exc:
-        return [], 'unreadable: ' + type(exc).__name__, True
-    except ValueError:  # json.JSONDecodeError and UnicodeDecodeError
-        return [], 'not valid JSON', True
-    try:
-        names, problems = _parse(value, vault)
-    except ValueError as exc:
-        return [], str(exc), True
-    return names, (problems[0] if problems else None), True
+    names, _root_names, error, present = _document(state, vault)
+    return names, error, present
+
+
+def read_root(state, vault=None):
+    """(root_names, error, present) for the root-only list. No file: no names, no error."""
+    _names, root_names, error, present = _document(state, vault)
+    return root_names, error, present
 
 
 def last_applied(state):
@@ -210,11 +246,13 @@ def exclusions(state, vault=None):
     A privacy scope never widens on its own: while the file is not fully valid, every name it
     still lists and every directory the last sync kept out stay out (`kept` names the latter),
     until the user fixes or removes the file."""
-    names, error, present = read(state, vault)
+    names, root_names, error, present = _document(state, vault)
     if not present:
         return frozenset(), None
     keys = frozenset(dir_key(name) for name in names)
     report = {'excluded_dirs': names, 'pruned': 0, 'pruned_dirs': []}
+    if root_names:
+        report['root_excluded_dirs'] = root_names
     if error is not None:
         report['error'] = error
         kept = last_applied(state) - keys
@@ -222,6 +260,16 @@ def exclusions(state, vault=None):
             keys |= kept
             report['kept'] = sorted(kept)
     return keys, report
+
+
+def root_keys(report):
+    """The comparison keys of the root-only names a report carries; none when it carries none.
+
+    The root-only list is read from the report, not from the file again: one sync reads
+    index.json once, and a caller that needs both lists never sees two versions of it.
+    """
+    names = (report or {}).get('root_excluded_dirs', ())
+    return frozenset(dir_key(name) for name in names)
 
 
 def applied_keys(keys, walk_skips=()):
@@ -235,11 +283,29 @@ def applied_keys(keys, walk_skips=()):
     return frozenset(key for key in keys if not key.startswith('.') and key not in walk_skips)
 
 
-def prune(root, directory, dirs, keys, report):
-    """Drop the excluded names from one os.walk level and note what was skipped."""
+def root_applied_keys(keys, walk_skips=()):
+    """The listed names that take a top-level directory out of the index.
+
+    Same rules as applied_keys(): a dot directory or a name the walk skips anyway changes
+    nothing here either.
+    """
+    return frozenset(key for key in keys if not key.startswith('.') and key not in walk_skips)
+
+
+def prune(root, directory, dirs, keys, report, root_dir_keys=frozenset()):
+    """Drop the excluded names from one os.walk level and note what was skipped.
+
+    `root_dir_keys` are the names the user listed for the vault root only: they are dropped
+    from the top level and kept everywhere below it.
+    """
     kept = []
     for name in dirs:
-        if dir_key(name) not in keys:
+        key = dir_key(name)
+        if key in keys:
+            pass
+        elif key in root_dir_keys and Path(directory) == Path(root):
+            pass
+        else:
             kept.append(name)
             continue
         report['pruned'] += 1
@@ -248,9 +314,14 @@ def prune(root, directory, dirs, keys, report):
     return kept
 
 
-def plan(state, vault, add=(), remove=()):
-    """The list after removing and adding names, validated as a whole; writes nothing."""
-    names, error, _present = read(state, vault)
+def plan_lists(state, vault, add=(), remove=(), root_add=(), root_remove=()):
+    """(names, root_names): the two lists after removing and adding names, validated as a whole;
+    writes nothing.
+
+    Both lists come from one read of index.json, so a caller that shows what a change would
+    leave in place never sees two versions of the file.
+    """
+    names, root_names, error, _present = _document(state, vault)
     # A name that became one the engine reads back is the only problem a change may fix: taking it
     # off the list. Anything else is the user's to repair; a rewrite would drop what it cannot read.
     if error is not None and not error.startswith(READ_BACK):
@@ -258,17 +329,52 @@ def plan(state, vault, add=(), remove=()):
     dropped = {dir_key(name) for name in remove}
     names = [name for name in names if dir_key(name) not in dropped]
     names += [unicodedata.normalize('NFC', name) for name in add]
-    return check({'excluded_dirs': names}, vault)
+    root_dropped = {dir_key(name) for name in root_remove}
+    root_names = [name for name in root_names if dir_key(name) not in root_dropped]
+    root_names += [unicodedata.normalize('NFC', name) for name in root_add]
+    return _check_both(names, root_names, vault)
 
 
-def save(state, vault, add=(), remove=()):
-    result = plan(state, vault, add, remove)
+def plan(state, vault, add=(), remove=(), root_add=(), root_remove=()):
+    """The list after removing and adding names, validated as a whole; writes nothing."""
+    return plan_lists(state, vault, add, remove, root_add, root_remove)[0]
+
+
+def _check_both(names, root_names, vault=None):
+    """Both lists validated as a whole: one bad entry refuses the change."""
+    parsed_names, parsed_root, problems = _parse(
+        {'excluded_dirs': names, 'root_excluded_dirs': root_names}, vault)
+    if problems:
+        raise ValueError(problems[0])
+    # The parsed lists keep the first spelling of each name.
+    return parsed_names, parsed_root
+
+
+def save(state, vault, add=(), remove=(), root_add=(), root_remove=()):
+    """Write the lists. Returns the depth list; the root-only list is written beside it.
+
+    The root-only list is written only when it holds a name: a vault that never used it
+    keeps the file it had.
+    """
+    names, root_names, error, _present = _document(state, vault)
+    if error is not None and not error.startswith(READ_BACK):
+        raise ValueError(CONFIG_NAME + ' in the runtime state is invalid (' + error + '); fix or remove it first')
+    dropped = {dir_key(name) for name in remove}
+    result = [name for name in names if dir_key(name) not in dropped]
+    result += [unicodedata.normalize('NFC', name) for name in add]
+    root_dropped = {dir_key(name) for name in root_remove}
+    root_result = [name for name in root_names if dir_key(name) not in root_dropped]
+    root_result += [unicodedata.normalize('NFC', name) for name in root_add]
+    result, root_result = _check_both(result, root_result, vault)
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix='.index-', dir=state)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='') as out:
-            json.dump({'schema': 1, 'excluded_dirs': result}, out, ensure_ascii=False, indent=2)
+            document = {'schema': 1, 'excluded_dirs': result}
+            if root_result:
+                document['root_excluded_dirs'] = root_result
+            json.dump(document, out, ensure_ascii=False, indent=2)
             out.write('\n')
             out.flush()
             os.fsync(out.fileno())
@@ -415,10 +521,13 @@ def doctor(state, vault, sources=(), records=None):
 
     `sources` are the indexed source paths. Notes under an already listed name are left out of
     the hints: they leave the index with the next sync."""
-    names, error, _present = read(state, vault)
+    names, root_names, error, _present = _document(state, vault)
     report = {'file': CONFIG_NAME, 'excluded_dirs': names,
-              'status': 'invalid' if error is not None else 'active' if names else 'none'}
+              'status': 'invalid' if error is not None else 'active' if names or root_names else 'none'}
+    if root_names:
+        report['root_excluded_dirs'] = root_names
     keys = {dir_key(name) for name in names}
+    root_dir_keys = {dir_key(name) for name in root_names}
     if error is not None:
         report['error'] = error
         kept = last_applied(state) - keys
@@ -426,7 +535,8 @@ def doctor(state, vault, sources=(), records=None):
             report['kept'] = sorted(kept)
             keys |= kept
     active_sources = [source for source in sources
-                      if not any(dir_key(part) in keys for part in source.split('/')[:-1])]
+                      if not any(dir_key(part) in keys for part in source.split('/')[:-1])
+                      and not (source.count('/') > 0 and dir_key(source.split('/')[0]) in root_dir_keys)]
     hint = vendored_hint(active_sources)
     if hint:
         report['vendored_hint'] = hint

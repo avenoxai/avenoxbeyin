@@ -300,6 +300,32 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(result['index_exclusions'], {'excluded_dirs': ['🔐 400-Vault', 'wallet']})
         self.assertNotIn('sensitive_review', self.beyin(vault, 'doctor')[1]['index_exclusions'])
 
+    def test_install_root_option_keeps_the_top_level_folder_out_of_the_first_scan(self):
+        vault, state = self.vault('tmp', 'Wallet', 'Projects')
+        code, result = self.installer(vault, state, '--index-exclude-root-dir', 'tmp')
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result['status'], result['index_exclusions']),
+                         ('installed', {'excluded_dirs': [], 'root_excluded_dirs': ['tmp']}))
+        self.assertEqual(json.loads((state / 'index.json').read_text(encoding='utf-8')),
+                         {'schema': 1, 'excluded_dirs': [], 'root_excluded_dirs': ['tmp']})
+
+        code, synced = self.beyin(vault, 'sync')
+        self.assertEqual(code, 0, synced)
+        sources = self.indexed(state)
+        self.assertEqual([source for source in sources if source.startswith('tmp/')], [])
+        self.assertIn('Wallet/icerik.md', sources)
+        self.assertEqual(synced['index_exclusions']['root_excluded_dirs'], ['tmp'])
+
+    def test_a_refused_root_name_stops_the_install_before_anything_is_written(self):
+        vault, state = self.vault('notes', 'Projects')
+        before = sorted(path.relative_to(vault).as_posix() for path in vault.rglob('*'))
+        for extra in (('--plan',), ()):
+            code, error = self.installer(vault, state, *extra, '--index-exclude-root-dir', 'notes')
+            self.assertEqual(code, 1)
+            self.assertIn('read back through the index', error['message'])
+        self.assertFalse(state.exists())
+        self.assertEqual(sorted(path.relative_to(vault).as_posix() for path in vault.rglob('*')), before)
+
     def test_install_without_the_option_writes_no_list_and_excludes_nothing(self):
         vault, state = self.vault('🔐 400-Vault')
         code, result = self.installer(vault, state)

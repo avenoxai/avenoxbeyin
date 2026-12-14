@@ -358,6 +358,9 @@ def index_exclusion_lines(report, pruned=False):
         lines.append('İndeks dışı klasör adları (sizin listeniz, her derinlikte): ' +
                      ', '.join(plain_text(name) for name in report['excluded_dirs']) +
                      (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if pruned else '') + '.')
+    if report.get('root_excluded_dirs'):
+        lines.append('İndeks dışı kök klasör adları (yalnız vault kökünde): ' +
+                     ', '.join(plain_text(name) for name in report['root_excluded_dirs']) + '.')
     if report.get('error'):
         kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
         lines.append('index.json geçersiz (' + plain_text(report['error']) +

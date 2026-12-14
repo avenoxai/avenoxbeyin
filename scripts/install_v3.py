@@ -2133,7 +2133,7 @@ def package_defaults():
     return updater.validate_package(archive)[0]
 
 
-def index_scope(vault, state, add=()):
+def index_scope(vault, state, add=(), root_add=()):
     """The index exclusions this install leaves in place and the vault's private-looking top-level folders.
 
     One source of truth: the runtime's own <state>/index.json rules (beyin_v3_index) validate the
@@ -2145,16 +2145,20 @@ def index_scope(vault, state, add=()):
     try:
         import beyin_v3_index as index_settings
         vault, state = Path(vault).resolve(), Path(state).resolve()
-        if add:
-            names, error = index_settings.plan(state, vault, add), None
+        if add or root_add:
+            names, root_names = index_settings.plan_lists(state, vault, add, (), root_add)
+            error = None
         else:
             names, error, _present = index_settings.read(state, vault)
-        found = index_settings.sensitive_folders(vault, names)
+            root_names, _root_error, _root_present = index_settings.read_root(state, vault)
+        found = index_settings.sensitive_folders(vault, names + root_names)
     finally:
         sys.path.remove(directory)
     report = {}
     if names:
         report['excluded_dirs'] = names
+    if root_names:
+        report['root_excluded_dirs'] = root_names
     if error is not None:
         report['error'] = error
     if found['skipped']:
@@ -2177,7 +2181,7 @@ def index_scope(vault, state, add=()):
     return report
 
 
-def index_exclusions(vault, state, add, write=False):
+def index_exclusions(vault, state, add, write=False, root_add=()):
     """The <state>/index.json list with the added names, through the runtime's own validator and writer.
 
     write=False only validates: a refused name stops the install before anything is changed.
@@ -2186,7 +2190,20 @@ def index_exclusions(vault, state, add, write=False):
     sys.path.insert(0, directory)
     try:
         import beyin_v3_index as index_settings
-        return (index_settings.save if write else index_settings.plan)(Path(state).resolve(), Path(vault).resolve(), add)
+        return (index_settings.save if write else index_settings.plan)(
+            Path(state).resolve(), Path(vault).resolve(), add, (), root_add)
+    finally:
+        sys.path.remove(directory)
+
+
+def index_root_exclusions(vault, state):
+    """The root-only names in <state>/index.json; none when the vault never used the list."""
+    directory = str(ROOT / 'template/.claude/scripts')
+    sys.path.insert(0, directory)
+    try:
+        import beyin_v3_index as index_settings
+        root_names, _error, _present = index_settings.read_root(Path(state).resolve(), Path(vault).resolve())
+        return root_names
     finally:
         sys.path.remove(directory)
 
@@ -2383,9 +2400,14 @@ def main():
     parser.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                         help="keep folders of this name out of the index from the first scan on "
                              "(state/index.json, as beyin.py preferences --index-exclude-dir); repeatable")
+    parser.add_argument("--index-exclude-root-dir", action="append", default=[], metavar="NAME",
+                        help="keep a top-level folder of this name out of the index from the first scan on "
+                             "(state/index.json, as beyin.py preferences --index-exclude-root-dir); repeatable")
     args = parser.parse_args()
     if args.index_exclude_dir and (args.uninstall or args.reconcile_hooks):
         parser.error("--index-exclude-dir applies to an install or --plan only")
+    if args.index_exclude_root_dir and (args.uninstall or args.reconcile_hooks):
+        parser.error("--index-exclude-root-dir applies to an install or --plan only")
     if args.launcher_add_path and not args.launcher_default:
         parser.error("--launcher-add-path requires --launcher-default")
     if args.launcher_default and (args.uninstall or args.reconcile_hooks or args.plan):
@@ -2417,14 +2439,15 @@ def main():
         included = tuple(name.replace("\\", "/") for name in args.include_component)
         selected_state = args.state or defaults.default_state(args.vault.resolve())
         saved = None
-        if args.index_exclude_dir and not args.plan:
+        if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
             # Written, durably, before install() creates or keeps a single hook: a hook is what
             # starts the first scan, so no crash or full disk may leave hooks without the list.
             # A refused name raises before anything is written. An install that fails later
             # leaves the list in place: it only narrows the index and the same command adds
             # the same names again.
             try:
-                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True)
+                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True,
+                                         root_add=args.index_exclude_root_dir)
             except OSError as exc:
                 raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
                                  '); nothing was installed') from exc
@@ -2435,6 +2458,9 @@ def main():
                          include_components=included, rebind_state=args.rebind_state)
         if saved is not None:
             result['index_exclusions'] = {'excluded_dirs': saved}
+            root_names = index_root_exclusions(args.vault, selected_state)
+            if root_names:
+                result['index_exclusions']['root_excluded_dirs'] = root_names
         if args.launcher_default:
             options = ['install', '--default', args.launcher_default]
             if args.launcher_add_path:
@@ -2446,7 +2472,7 @@ def main():
         if args.plan:
             result = plan_report(result)
             # Kept apart from plan_report: what the first scan would index, not what is written.
-            scope = index_scope(args.vault, selected_state, args.index_exclude_dir)
+            scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
             if scope:
                 result['index_scope'] = scope
         print(json.dumps(result))

@@ -25,7 +25,8 @@ from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_C
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
-from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
+from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded,
+                             root_applied_keys, root_keys)
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
@@ -1071,6 +1072,8 @@ class SyncEngine:
         # project_receipts in this sync's transaction, so the receipt readers withhold exactly
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
+        root_excluded = self.excluded_root_dir_keys = root_applied_keys(
+            root_keys(self.index_exclusions), EXCLUDED_DIRS)
         # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
         unreadable_dirs = self.unreadable_dirs = []
 
@@ -1092,9 +1095,10 @@ class SyncEngine:
                 dirs.remove(name)
                 warnings.append({'source': _printable_source(Path(directory).relative_to(self.root), name),
                                  'reason': NAME_NOT_UTF8})
-            if excluded:
+            if excluded or root_excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
-                dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
+                dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions,
+                                          root_excluded)
             siblings = {name.casefold(): name for name in files}
             relative_directory = None
             for name in sorted(files):
@@ -1785,9 +1789,12 @@ class SyncEngine:
         then fail its read-back; refuse it before anything is written, naming the setting."""
         if sensitive_source(source):
             raise ValueError('source is under a sensitive directory excluded from the memory index')
-        excluded = index_exclusions(self.state, self.root)[0]
+        excluded, report = index_exclusions(self.state, self.root)
+        root_excluded = root_keys(report)
         if excluded and any(dir_key(part) in excluded for part in Path(source).parts[:-1]):
             raise ValueError('source is under a directory excluded from the index (excluded_dirs in index.json)')
+        if root_excluded and len(Path(source).parts) > 1 and dir_key(Path(source).parts[0]) in root_excluded:
+            raise ValueError('source is under a directory excluded from the index (root_excluded_dirs in index.json)')
 
     def log_writes(self, rows):
         """Add (operation, ordinal, session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log`.

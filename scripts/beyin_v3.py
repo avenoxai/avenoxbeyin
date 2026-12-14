@@ -2150,6 +2150,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
                           help="Remove a name from the index exclusion list (repeatable)")
+    settings.add_argument("--index-exclude-root-dir", action="append", default=[], metavar="NAME",
+                          help="Keep a top-level directory with this bare name out of the index, at the "
+                               "vault root only (repeatable); applied by the next sync")
+    settings.add_argument("--index-include-root-dir", action="append", default=[], metavar="NAME",
+                          help="Remove a name from the root-only index exclusion list (repeatable)")
     settings.add_argument("--session-goal", choices=("on", "off"), help="Remember a short filtered goal in local session state")
     settings.add_argument("--parallel-sessions", choices=("on", "off"),
                           help="Opt-in one-line notice when another session is open on this vault")
@@ -2700,9 +2705,11 @@ def main(argv=None, return_result=False, outside_check=True):
                     raise ValueError('inbox-report.json in the runtime state is invalid; fix or remove it first')
                 hygiene.check_inbox_settings(dict(current_inbox, **inbox_changes))
             import beyin_v3_index as index_settings
-            index_changes = bool(args.index_exclude_dir or args.index_include_dir)
+            index_changes = bool(args.index_exclude_dir or args.index_include_dir or
+                              args.index_exclude_root_dir or args.index_include_root_dir)
             if index_changes:  # validated before anything is saved
-                index_settings.plan(state, vault, args.index_exclude_dir, args.index_include_dir)
+                index_settings.plan(state, vault, args.index_exclude_dir, args.index_include_dir,
+                                    args.index_exclude_root_dir, args.index_include_root_dir)
             if hygiene_changes:  # validated before anything is saved, like the companion limits
                 current_hygiene, hygiene_valid = hygiene.read_settings(state)
                 if not hygiene_valid:
@@ -2851,14 +2858,22 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['inbox_report_notice'] = 'inbox-report.json gecersiz; gelen kutusu raporu kapali sayiliyor.'
             # Machine-local index setting (state/index.json); a release before it ignores the file.
             if index_changes:
-                result['index_exclusions'] = {'excluded_dirs': index_settings.save(
-                    state, vault, args.index_exclude_dir, args.index_include_dir)}
+                saved_names = index_settings.save(
+                    state, vault, args.index_exclude_dir, args.index_include_dir,
+                    args.index_exclude_root_dir, args.index_include_root_dir)
+                saved_root_names, _root_error, _root_present = index_settings.read_root(state, vault)
+                result['index_exclusions'] = {'excluded_dirs': saved_names}
+                if saved_root_names:
+                    result['index_exclusions']['root_excluded_dirs'] = saved_root_names
                 result['index_exclusions_notice'] = 'Klasor haric tutma listesi kaydedildi; bir sonraki sync ile uygulanir.'
                 result['status'] = 'saved'
             else:
                 excluded_names, index_error, index_present = index_settings.read(state, vault)
+                excluded_root_names, _root_error, _root_present = index_settings.read_root(state, vault)
                 if index_present:  # a vault that never set this keeps its exact output
                     result['index_exclusions'] = {'excluded_dirs': excluded_names}
+                    if excluded_root_names:
+                        result['index_exclusions']['root_excluded_dirs'] = excluded_root_names
                 if index_error is not None:
                     result['index_exclusions']['error'] = index_error
                     kept = sorted(index_settings.last_applied(state) - {index_settings.dir_key(name) for name in excluded_names})
