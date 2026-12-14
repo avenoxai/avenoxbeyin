@@ -121,6 +121,86 @@ class _LinuxAttributes:
         os.setxattr(fd, name, value)
 
 
+class _BionicAttributes:
+    """Android's bionic libc has the descriptor-based xattr calls Python lacks.
+
+    Termux runs CPython without os.listxattr/os.getxattr/os.setxattr, but bionic
+    exports flistxattr/fgetxattr/fsetxattr, so the same checks Darwin performs
+    are possible through ctypes.
+    """
+
+    # The SELinux label is managed by the kernel and cannot be set by an
+    # unprivileged writer, so it is never transferred and never compared.
+    system_managed = frozenset({b'security.selinux'})
+
+    def __init__(self):
+        import ctypes
+        # bionic exports the calls from libc.so; the running process also links
+        # libc, so its global scope is the fallback for a build that hides them.
+        self.lib = None
+        for candidate in ('libc.so', None):
+            try:
+                lib = ctypes.CDLL(candidate, use_errno=True)
+            except OSError:
+                continue
+            if all(hasattr(lib, name) for name in ('flistxattr', 'fgetxattr', 'fsetxattr')):
+                self.lib = lib
+                break
+        if self.lib is None:
+            raise OSError('cannot verify note access metadata on this platform')
+        pointer, size = ctypes.c_void_p, ctypes.c_size_t
+        self.lib.flistxattr.argtypes = [ctypes.c_int, pointer, size]
+        self.lib.fgetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, pointer, size]
+        self.lib.fsetxattr.argtypes = [ctypes.c_int, ctypes.c_char_p, pointer, size, ctypes.c_int]
+        self.lib.flistxattr.restype = self.lib.fgetxattr.restype = ctypes.c_ssize_t
+
+    def _size(self, function, args):
+        import ctypes
+        size = function(*args, None, 0)
+        if size < 0:
+            raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
+        if size > 1024 * 1024:
+            raise OSError('note extended attribute exceeds the supported copy size')
+        return size
+
+    def _read(self, function, args):
+        import ctypes
+        size = self._size(function, args)
+        buffer = ctypes.create_string_buffer(size)
+        count = function(*args, buffer, size)
+        if count != size:
+            raise OSError('note extended attributes changed or could not be read')
+        return buffer.raw
+
+    def names(self, fd):
+        names = self._read(self.lib.flistxattr, (fd,))
+        return set(filter(None, names.split(b'\0')))
+
+    def get(self, fd, name):
+        return self._read(self.lib.fgetxattr, (fd, name))
+
+    def set(self, fd, name, value):
+        import ctypes
+        if self.lib.fsetxattr(fd, name, value, len(value), 0) != 0:
+            raise OSError(ctypes.get_errno(), 'cannot preserve note extended attribute')
+
+
+def _metadata_api():
+    """The extended-attribute backend this platform can use, or None when it has none.
+
+    Termux reports 'android' since Python 3.13 and older Termux builds report
+    'linux' without os.listxattr; bionic's libc carries the same descriptor-based
+    calls Darwin uses, so the metadata checks stay possible there (#1297).
+    """
+    if sys.platform == 'darwin':
+        return _DarwinAttributes()
+    if sys.platform.startswith('linux') and hasattr(os, 'listxattr'):
+        return _LinuxAttributes()
+    if sys.platform == 'android' or sys.platform.startswith('linux'):
+        return _BionicAttributes()
+    return None
+
+
 def _check_provider_identity(api, staged):
     if getattr(api, 'provider_identity', frozenset()) & api.names(staged):
         raise OSError('staged note already has its own Google Drive item id; retry the edit')
@@ -186,11 +266,8 @@ def staged_note(path, data, *, expected_exists=None):
         directory = path.parent
         source = None
         if info is not None and os.name != 'nt':
-            if sys.platform == 'darwin':
-                api = _DarwinAttributes()
-            elif sys.platform.startswith('linux') and hasattr(os, 'listxattr'):
-                api = _LinuxAttributes()
-            else:
+            api = _metadata_api()
+            if api is None:
                 raise OSError('cannot verify note access metadata on this platform')
             source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             stack.callback(os.close, source)
