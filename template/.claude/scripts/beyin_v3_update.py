@@ -167,7 +167,7 @@ def _evaluate_condition(condition, vault, state, result):
         return False
     return False
 
-def _filter_after_update_steps(steps, vault, state, result):
+def _filter_after_update_steps(steps, vault, state, result, excluded=()):
     if not isinstance(steps, list):
         return []
     filtered = []
@@ -177,6 +177,12 @@ def _filter_after_update_steps(steps, vault, state, result):
         step_id = step.get('id')
         text = step.get('text') or step.get('summary')
         if not step_id or not isinstance(step_id, str) or not text or not isinstance(text, str):
+            continue
+        # A step about one component is moot when that component or its group is excluded.
+        # A key, not a condition: older updaters ignore it and keep showing the step.
+        component = step.get('component')
+        if isinstance(component, str) and any(component == name or component.startswith(name + '/')
+                                               for name in excluded if isinstance(name, str)):
             continue
         cond = step.get('condition')
         try:
@@ -1005,7 +1011,8 @@ def update(vault, state, package=None, check=False, *, preview=False):
         result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}
         raw_steps = manifest.get('after_update_steps')
         if raw_steps:
-            matching_steps = _filter_after_update_steps(raw_steps, vault, state, result)
+            matching_steps = _filter_after_update_steps(raw_steps, vault, state, result,
+                                                        plan.get('manifest', {}).get('excluded_components') or ())
             if matching_steps:
                 result['after_update_steps'] = matching_steps
         if trust_review:

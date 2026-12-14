@@ -460,10 +460,57 @@ Standart girdiye tek bir UTF-8 JSON nesnesi yazıp akışı kapatın (en çok 1 
   sınırının küçüğü uygulanır. Süre dolarsa `timed_out` doğru olur ve metin boş döner.
   Python açılışı, kurulum ayarını okuma ve süreç kapanışı bu ölçümün dışındadır.
   Kesin duvar saati sınırı için dağıtıcı da süreci zaman aşımıyla çağırmalıdır.
-- İş mevcut yerel indeksi okur. Kasaya veya durum klasörüne yazmaz, eşitleme yapmaz,
-  kuyruk işlemez, işçi başlatmaz, Jev çağırmaz, receipt hatırlatmaz. İndeksin güncelliğini
-  dağıtıcı yönetir. Tam kancanın oturum özeti, teslim kaydı ve istemciye özel yanıt zarfı
-  bu işin kapsamı dışındadır. Komut kanca kaydını değiştirmez.
+- İş mevcut yerel indeksi ve pasaj önbelleğini okur. Kasaya veya durum klasörüne yazmaz,
+  eşitleme yapmaz, kuyruk işlemez, işçi başlatmaz, Jev çağırmaz, receipt hatırlatmaz.
+  İndeksin ve önbelleğin güncelliğini dağıtıcı yönetir (aşağıda). Tam kancanın oturum özeti,
+  teslim kaydı ve istemciye özel yanıt zarfı bu işin kapsamı dışındadır. Komut kanca kaydını
+  değiştirmez.
+
+### Pasaj önbelleğini ve indeksi güncel tutmak
+
+Kancalar ürünün elindeyken istem kancası pasaj önbelleğini (durum klasöründe
+`passages.json`) turdan tura kendisi kurar. Kancalar `replaced` ya da `off` iken bunu
+yapan kimse yoktur ve iş önbelleğe yazmaz. Önbellek eksikken büyük bir kasada iş süreye
+sığmaz ve her çağrıda boş döner; kendiliğinden ısınmaz. Dağıtıcınız bu yüzden istem yolunun
+dışında, arka planda şu komutu çalıştırmalıdır:
+
+```sh
+python3 beyin.py sync --passages
+```
+
+- **Ne zaman.** Kurulumdan sonra bir kez, sonra kasada notlar değiştikçe (örneğin
+  projeksiyon işçiniz her geçişten sonra). Komut önce düz `sync` gibi indeksi günceller,
+  sonra önbelleği tamamlar. Bitince sıradaki `hook run prompt-context` çağrısı önbellekten
+  cevap verir.
+- **Düz `sync` önbelleğe dokunmaz** ve eskisi kadar hızlı kalır. Değişen notların pasajları
+  bir sonraki `--passages` çalışmasına kadar her istemde yeniden hesaplanır. Birkaç not için
+  bu yalnız yavaşlatır; çok sayıda değişiklikte iş yine boş dönebilir.
+- **Maliyet.** `--passages` her kaynağı bir kez daha okur ve önbellek değiştiyse onu yeniden
+  yazar. Önbellek büyük kasada 100 MB'ı geçebilir (sınır 128 MiB). Değişmemiş kasada
+  önbellek yeniden yazılmaz. Gerçek bir kasanın kopyasında ölçülen süreler aşağıda.
+- **Durdurulursa.** Çalışma beş saniyelik adımlarla ilerler ve her adımda ilerlemeyi kaydeder.
+  Kesilen bir ısıtma sonraki çalışmada kaldığı yerden sürer.
+- **Sonuç.** JSON çıktısında `passages.status`: `complete` önbellek hazır demektir.
+  `pending`, önbelleğin yazılamadığını (durum klasörü yazılamıyor ya da 128 MiB sınırı
+  aşıldı) bildirir; aynı komutu tekrarlamak bunu düzeltmez. `error` beklenmeyen bir hatadır;
+  indeks yine güncellenmiştir.
+- **Kapsam.** Önbellek, `project` vermeyen istemlerin havuzu için tamamlanır. `project`
+  veren istemler aynı pasajları kullanır, yalnız kelime sıklıklarını her çağrıda yeniden sayar.
+
+**Ölçüm** (gerçek bir kasanın kopyası, 8.664 not, 8.433 kayıtlık pasaj havuzu; macOS,
+Python 3.11, başka test koşuları süren makinede yük ortalaması 6-12; tek koşu). Her istem ayrı
+süreçte `hook run prompt-context --budget-ms 3800` ile çalıştı.
+
+| Durum | Komut süresi | İstem bağlamı |
+| --- | ---: | --- |
+| Önbellek yok, her istem arasında düz `sync` (0,7-1,5 sn) | | 15/15 zaman aşımı, önbellek oluşmadı |
+| `sync --passages`, soğuk | 9,9 sn (ısıtma 9,2 sn), önbellek 110 MB | sonraki 45 istemin 45'i, ilki dahil; iş p50 1,5 sn, p95 2,5 sn |
+| `sync --passages`, bir not değişmiş | 3,2 sn (ısıtma 2,5 sn) | 10/10 |
+| `sync --passages`, değişmemiş kasa | 1,8 sn (ısıtma 1,1 sn); düz `sync` 0,7 sn | önbellek yeniden yazılmadı |
+
+Önbellek dolu olsa da bu kasada 1.200 ms bütçe yetmedi (45/45 zaman aşımı): sürenin çoğu
+kaynakların tazelik denetimine gidiyor. Kısa bütçe için indeks kapsamını daraltın
+([PREFERENCES.md](PREFERENCES.md), `index.json`).
 
 ## Yalnız bağlan
 

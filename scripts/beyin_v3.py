@@ -2050,6 +2050,9 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                              help="Read every source instead of trusting unchanged file signatures")
     sync_parser.add_argument("--recover-views", action="store_true",
                              help="Archive conflicting receipt views and regenerate from immutable receipts")
+    sync_parser.add_argument("--passages", action="store_true",
+                             help="Then bring the passage cache up to date (for vaults whose own dispatcher "
+                                  "calls hook run prompt-context); slower, meant for the background")
     sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
     sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
     sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
@@ -3583,6 +3586,15 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
+            if getattr(args, "passages", False):
+                # Only on request: on a large vault this reads every source again and may
+                # rewrite a cache of up to 128 MiB. Plain sync stays as fast as before.
+                _ensure_scripts_path()
+                from beyin_v3_passage import warm
+                try:
+                    result["passages"] = warm(store)
+                except Exception as exc:  # derived data: the sync above has already succeeded
+                    result["passages"] = {"status": "error", "error": type(exc).__name__}
         elif args.command == "recap":
             human = args.human and not args.json
             is_daily_human = human and args.since is None and args.until is None
