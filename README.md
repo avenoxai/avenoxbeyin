@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.27.0** kalabalık açılışta `<!-- beyin:pin -->` ile işaretlediğin kimlik maddelerini korur, macOS'ta Google Drive klasöründeki kasada not yazımını açar ve Codex komut satırı yazımlarını makbuzla eşleştirir. Notlarında `supersedes` kullanıyorsan güncellemeden önce sürüm notundaki değişiklikleri oku. [Sürüm notu](docs/v3/releases/3.27.0.md) · [Önceki sürüm](docs/v3/releases/3.26.0.md).
+> **V3.28.0** kendi kancalarını ve kendi düzenini kurmuş kasaların Beyin'e bozulmadan bağlanmasını sağlar: hangi işi Beyin'in yapacağını kasa kökündeki `.beyin-parts.json` ile söylersin, kurulum ve güncellemeler kararını korur. İndeks dışında tuttuğun klasör varsa güncelle; önceki sürümlerde tek sorunlu giriş bütün dışlama listesini geçersiz kılıyordu. [Sürüm notu](docs/v3/releases/3.28.0.md) · [Önceki sürüm](docs/v3/releases/3.27.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
