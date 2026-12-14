@@ -12,6 +12,18 @@ class NoteReplacementRefused(OSError):
     """The final metadata check refused publication before os.replace was called."""
 
 
+def _staging_is_private(directory_mode, note_mode):
+    """True when the staging directory is no more open than the note it holds.
+
+    A filesystem that cannot express POSIX permissions (WSL's drvfs mount without
+    the metadata option, #1124) reports every entry as 0777 and ignores chmod.
+    The staging directory is then as open as the note itself, which is no more
+    exposure than the note already carries. A directory that is more open than the
+    note is still refused.
+    """
+    return not (directory_mode & 0o077 & ~note_mode)
+
+
 def _snapshot(path):
     try:
         info = path.lstat()
@@ -202,7 +214,8 @@ def staged_note(path, data, *, expected_exists=None):
             directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, directory_fd)
             private = os.fstat(directory_fd)
-            if private.st_uid != os.geteuid() or private.st_mode & 0o077:
+            if (private.st_uid != os.geteuid() or
+                    not _staging_is_private(private.st_mode, info.st_mode)):
                 raise OSError('filesystem cannot provide a private staging directory for this note')
             if sys.platform == 'darwin':
                 api.check_acl(source)

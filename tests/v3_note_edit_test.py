@@ -635,6 +635,58 @@ class NoteEditTest(unittest.TestCase):
             self.engine.note_edit(self.request())
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    def test_staging_directory_may_not_be_more_open_than_the_note(self):
+        from beyin_v3_note_metadata import _staging_is_private
+
+        # A private staging directory next to an ordinary note.
+        self.assertTrue(_staging_is_private(0o40700, 0o100644))
+        # A filesystem that reports every entry as 0777: as open as the note itself.
+        self.assertTrue(_staging_is_private(0o40777, 0o100777))
+        # More open than the note: still refused.
+        self.assertFalse(_staging_is_private(0o40755, 0o100644))
+        self.assertFalse(_staging_is_private(0o40777, 0o100600))
+        self.assertFalse(_staging_is_private(0o40777, 0o100644))
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_staging_directory_as_open_as_the_note_is_accepted(self):
+        """WSL drvfs without the metadata option reports every entry as 0777 (#1124)."""
+        import tempfile
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write()
+        path.chmod(0o777)
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp_with_open_mode(*args, **kwargs):
+            directory = real_mkdtemp(*args, **kwargs)
+            os.chmod(directory, 0o777)
+            return directory
+
+        with patch.object(metadata.tempfile, 'mkdtemp', side_effect=mkdtemp_with_open_mode):
+            with metadata.staged_note(path, b'ALPHA\n', expected_exists=True) as publish:
+                publish()
+        self.assertEqual(path.read_bytes(), b'ALPHA\n')
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_staging_directory_more_open_than_the_note_is_refused(self):
+        import tempfile
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write()
+        path.chmod(0o600)
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp_with_open_mode(*args, **kwargs):
+            directory = real_mkdtemp(*args, **kwargs)
+            os.chmod(directory, 0o777)
+            return directory
+
+        with patch.object(metadata.tempfile, 'mkdtemp', side_effect=mkdtemp_with_open_mode):
+            with self.assertRaisesRegex(OSError, 'private staging directory'):
+                with metadata.staged_note(path, b'ALPHA\n', expected_exists=True):
+                    pass
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin file flags')
     def test_note_edit_ignores_only_the_icloud_tracked_flag(self):
         path = self.write()
