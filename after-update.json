@@ -14,6 +14,7 @@
     {
       "id": "restart-hermes-backend",
       "condition": "always",
+      "component": "adapters/hermes",
       "text": "Hermes profilinde Beyin eklentisi etkinse çalışan işleri bitirdikten sonra o profilin gateway servisini yeniden başlat veya elle başlattığın serve/Desktop arka ucunu kapatıp yeniden aç. Beyin bunu otomatik yapmaz."
     }
   ]

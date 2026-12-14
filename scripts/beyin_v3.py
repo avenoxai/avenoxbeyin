@@ -149,6 +149,9 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         return
     try:
         _ensure_scripts_path()
+        from beyin_v3_preferences import receipt_gate_enabled
+        if not receipt_gate_enabled(vault):
+            return
         from beyin_v3_writelog import scoped_session
         harness = "claude" if claude else "antigravity" if antigravity else "pi"
         session = scoped_session(session, vault, state=state, harness=harness)
@@ -687,6 +690,11 @@ DAMAGED_REPAIRS = {
     '.beyin-workspaces.json': 'Dosyayi duzeltin; duzelene kadar beyin.py context calismaz.',
     '.beyin-person-template.json': 'Dosyayi duzeltin ya da silin (silinirse varsayilan seed kullanilir).',
     '.beyin-daily-layout.json': 'Dosyayi duzeltin; duzelene kadar daily oturum ozeti gorunumleri oldugu gibi kalir.',
+    '.beyin-parts.json': ('Dosyayi duzeltin. Hangi parcayi kapattiginiz okunamadigi icin bu dosyanin acip kapattigi '
+                          'hooks/claude, hooks/codex, seed/person-template, seed/companion, jobs/skill-mirror ve '
+                          "jobs/receipt-gate bekler. Kisi sablonu ve companion notlari ekilmez, skill'ler kokler arasinda "
+                          'esitlenmez, kanca kayitlari oldugu gibi korunur, receipt kapisi bekler. Dosyayi silerseniz bu '
+                          'dosyadaki kararlar kalkar.'),
     'hook-health.json': ('Bir sonraki kanca calismasi bu dosyayi yeniden yazar; hemen temizlemek icin state '
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
@@ -1008,7 +1016,11 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
         here = vault.resolve()
     except OSError:
         here = vault
+    from beyin_v3_parts import unmanaged_hooks
+    skipped = unmanaged_hooks(vault)
     for name in HOOK_FILES:
+        if name in skipped:
+            continue
         path = vault / name
         if not path.is_file():
             continue
@@ -1235,8 +1247,12 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         if not kiro_script.is_file():
             raise RuntimeError(f"Kiro hook adapter not found at {kiro_script}. Reinstall or repair the vault first.")
 
+    _ensure_scripts_path()
+    from beyin_v3_parts import unmanaged_hooks
+    skipped = unmanaged_hooks(vault)
     for name in HOOK_FILES:
-        _local_hook_file(vault, vault / name)
+        if name not in skipped:
+            _local_hook_file(vault, vault / name)
     _local_hook_file(state, state / "v3-install.json")
     paths_report = hook_paths(vault, state, limit=None)
     if paths_report.get("status") == "not_installed":
@@ -1436,6 +1452,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         return file_reconciled, changes
 
     for name in HOOK_FILES:
+        if name in skipped:
+            continue
         path = vault / name
         if not path.is_file():
             continue
@@ -1840,6 +1858,24 @@ def _body_text(payload, command):
     return body
 
 
+def skill_mirror_stopped(vault):
+    """'off' when .beyin-parts.json switches jobs/skill-mirror off; raises when the file holds it.
+
+    A held part is not run by a command either: the file is there but this release cannot tell what
+    it says about the mirror, so nothing is written and the user is told how to fix it."""
+    _ensure_scripts_path()
+    from beyin_v3_parts import PARTS_FILE, read_switches
+    switches = read_switches(vault)
+    if 'jobs/skill-mirror' in switches['off']:
+        return 'off'
+    held = next((entry for entry in switches['held'] if entry['name'] == 'jobs/skill-mirror'), None)
+    if held is not None:
+        raise ValueError('jobs/skill-mirror beklemede: ' + (switches['error'] or PARTS_FILE + ' bu sürümün bilmediği '
+                         'bir değer taşıyor') + '. Hiçbir şey yazılmadı; dosyayı düzeltin (beyin.py parts '
+                         'ayrıntıyı gösterir).')
+    return None
+
+
 def load_skills():
     _ensure_scripts_path()
     import beyin_v3_skills
@@ -2014,6 +2050,9 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                              help="Read every source instead of trusting unchanged file signatures")
     sync_parser.add_argument("--recover-views", action="store_true",
                              help="Archive conflicting receipt views and regenerate from immutable receipts")
+    sync_parser.add_argument("--passages", action="store_true",
+                             help="Then bring the passage cache up to date (for vaults whose own dispatcher "
+                                  "calls hook run prompt-context); slower, meant for the background")
     sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
     sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
     sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
@@ -2021,6 +2060,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
                            help="Opt-in OS notification when the result changes; issue kinds and counts only")
+    hook = sub.add_parser("hook", help="Run an individual read-only hook job")
+    hook.add_argument("action", choices=("run",))
+    hook.add_argument("job", choices=("prompt-context",))
+    hook.add_argument("--harness", required=True, choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"))
+    hook.add_argument("--budget-ms", type=int, default=None, help="Remaining time in milliseconds")
     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
     hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale")
     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
@@ -2418,6 +2462,7 @@ def print_error(error, stream, embedded=False):
 
 
 def main(argv=None, return_result=False, outside_check=True):
+    started = time.monotonic()
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -2484,6 +2529,15 @@ def main(argv=None, return_result=False, outside_check=True):
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
         if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
+        if args.command == "hook":
+            sys.dont_write_bytecode = True
+            _ensure_scripts_path()
+            from beyin_v3_hook import run_prompt_context
+            result = run_prompt_context(vault, state, args.harness, args.budget_ms, started)
+            if return_result:
+                return result, 0
+            print(json.dumps(result))
+            return 0
         read_only_context = args.command == "context" and args.no_sync
         context_selftest = args.command == "selftest" and args.mode == "context"
         if args.command == "selftest" and args.budget is not None and (not context_selftest or args.budget < 0):
@@ -2807,8 +2861,11 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['index_exclusions'] = {'excluded_dirs': excluded_names}
                 if index_error is not None:
                     result['index_exclusions']['error'] = index_error
-                    result['index_exclusions_notice'] = ('index.json gecersiz; klasor haric tutma listesi uygulanmiyor, '
-                                                         'her sey indeksleniyor.')
+                    kept = sorted(index_settings.last_applied(state) - {index_settings.dir_key(name) for name in excluded_names})
+                    if kept:
+                        result['index_exclusions']['kept'] = kept
+                    result['index_exclusions_notice'] = ('index.json gecersiz; listede okunabilen adlar ve son taramanin '
+                                                         'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
             import beyin_v3_parallel as parallel
             if args.parallel_sessions is not None:
@@ -2913,11 +2970,38 @@ def main(argv=None, return_result=False, outside_check=True):
             result = {"pending_events": len(list((state / "hook-queue").glob("*.json"))),
                       "quarantined_hook_events": sum(1 for _ in (state / "hook-queue").glob("*.invalid")),
                       **done}
+            # .beyin-parts.json: a file that cannot be read, or an entry this release cannot apply,
+            # holds the parts it switches (they do not run). These keys are absent without the file.
+            try:
+                import beyin_v3_parts as parts_module
+                switches = parts_module.read_switches(vault)
+                ownership = parts_module.hook_states(switches)
+            except Exception as exc:  # a half-applied update: reported, never hiding the rest of doctor
+                from beyin_v3_preferences import receipt_gate_enabled
+                gate = receipt_gate_enabled(vault)
+                result['parts_file'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            else:
+                gate = 'jobs/receipt-gate' not in parts_module.stopped(switches)
+                if ownership:
+                    result['hook_ownership'] = ownership
+                if 'jobs/receipt-gate' in switches['off']:
+                    result['parts_off'] = switches['off']
+                if switches['error']:
+                    damaged.append(damaged_entry(parts_module.PARTS_FILE, 'vault', ValueError(
+                        switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
+                elif switches['held']:
+                    result['parts_held'] = switches['held']
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
+                if not gate and filename == 'receipt-gaps.json':
+                    result[filename] = None
+                    continue
                 result[filename] = doctor_state_json(state / filename, damaged)
             # A note kept private through a non-standard spelling (#963) is named by `sync`, where the
             # user fixes it; doctor output reaches agents, so it carries only the count, not the path.
             last_sync = (result["hook-health.json"] or {}).get("sync") if isinstance(result["hook-health.json"], dict) else None
+            if not gate and isinstance(last_sync, dict):
+                for key in ('potential_missing_receipts', 'recent_missing_receipts', 'recent_no_observed_edit'):
+                    last_sync.pop(key, None)
             if isinstance(last_sync, dict) and isinstance(last_sync.get("warnings"), list):
                 kept, withheld = engine.agent_sync_warnings(last_sync["warnings"])
                 if withheld:
@@ -3004,7 +3088,18 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_managed as managed
             result['katman'] = {'degisen_yonetilen': managed.changed_files(
                 vault, manifest_data.get('files', {}), configured_excluded),
-                'skill_ekleri': managed.skill_additions(vault)}
+                'skill_ekleri': managed.skill_additions(vault),
+                # Information only, never part of the status: other tools' handlers on Beyin's events.
+                'diger_hooklar': managed.other_hooks_in(vault, manifest_data)}
+            if result['katman']['diger_hooklar']:
+                result['katman']['diger_hooklar_notu'] = managed.OTHER_HOOKS_NOTE
+            if result.get('hook_ownership'):
+                # Information only: a client the vault keeps for itself whose file still starts Beyin.
+                import beyin_v3_parts as parts_module
+                left = [dict(row, part=part) for part in result['hook_ownership']
+                        for row in managed.beyin_registrations_in(vault, parts_module.HOOK_PARTS[part], manifest_data)]
+                if left:
+                    result['hook_registrations_left'] = left
             import beyin_v3_preferences as preferences
             try:
                 prefs = preferences.read(vault)
@@ -3068,7 +3163,10 @@ def main(argv=None, return_result=False, outside_check=True):
             try:
                 import beyin_v3_companion as companion
                 prefs = result['preferences']
-                if prefs is None:
+                if not companion.enabled(vault):
+                    result['companion_rules_opening'] = {'status': 'off'}
+                    result['companion_opening'] = {'status': 'off'}
+                elif prefs is None:
                     result['companion_rules_opening'] = {'status': 'preferences_invalid'}
                     result['companion_opening'] = {'status': 'preferences_invalid'}
                 elif prefs['context_mode'] == 'off':
@@ -3119,7 +3217,7 @@ def main(argv=None, return_result=False, outside_check=True):
             gaps_info = result['receipt-gaps.json']
             result['potential_missing_receipts'] = gaps_info.get('potential_missing_receipts') if gaps_info is not None else None
             result['receipt_coverage'] = None
-            if store is not None:
+            if gate and store is not None:
                 from beyin_v3_projections import hermes_without_terminal, receipt_coverage
                 try:
                     with store._connect() as db:
@@ -3300,7 +3398,8 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:
                 result['context_dedupe'] = {'status': 'unavailable', 'error': type(exc).__name__}
             # Information only: the user's index exclusions, an index.json that is not applied, and
-            # indexed trees that look vendored. Reads the index and one small file; no vault walk.
+            # indexed trees that look vendored or top-level folders whose name looks private. Reads the
+            # index, one small file and the vault's top-level listing; no vault walk.
             try:
                 import beyin_v3_index as index_settings
                 # Before the first sync this table may legitimately be absent. Any
@@ -3354,6 +3453,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if damaged:  # absent on a healthy install, so its JSON stays as before
                 result['damaged_files'] = damaged
                 result['status'] = 'needs_attention'
+            if result.get('parts_held'):
+                result['status'] = 'needs_attention'
             # Information only: a leftover global OMP hook copy predates the vault-owned plan
             # (OMP.md says the installer never updates or removes it). After an engine update the
             # copy can be older than the installed vault hook, so a session outside the vault can
@@ -3391,12 +3492,21 @@ def main(argv=None, return_result=False, outside_check=True):
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return code
         elif args.command == "skill-sync":
-            result = load_skills().sync_skills(vault, state)
+            if skill_mirror_stopped(vault) == 'off':
+                result = {'status': 'off', 'part': 'jobs/skill-mirror', 'synced': [], 'conflicts': [],
+                          'note': 'jobs/skill-mirror .beyin-parts.json ile kapalı; skill kökleri eşitlenmedi.'}
+            else:
+                result = load_skills().sync_skills(vault, state)
         elif skill_plan:
             _ensure_scripts_path()
             import beyin_v3_imports as imports
             result = imports.review(args.source, name=args.name, vault=vault)
         elif args.command == "skill-import":
+            # The import mirrors every skill across the roots, the user's own too: not while that part is off.
+            if skill_mirror_stopped(vault) == 'off':
+                raise ValueError('jobs/skill-mirror .beyin-parts.json ile kapalı; skill-import bütün skill '
+                                 'köklerini eşitlediği için hiçbir şey yazılmadı. Skill klasörünü kendiniz '
+                                 'kopyalayın ya da parçayı açın.')
             result = load_skills().import_skill(vault, state, args.source, name=args.name)
         elif args.command == "project-scope":
             _ensure_scripts_path()
@@ -3476,6 +3586,15 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
+            if getattr(args, "passages", False):
+                # Only on request: on a large vault this reads every source again and may
+                # rewrite a cache of up to 128 MiB. Plain sync stays as fast as before.
+                _ensure_scripts_path()
+                from beyin_v3_passage import warm
+                try:
+                    result["passages"] = warm(store)
+                except Exception as exc:  # derived data: the sync above has already succeeded
+                    result["passages"] = {"status": "error", "error": type(exc).__name__}
         elif args.command == "recap":
             human = args.human and not args.json
             is_daily_human = human and args.since is None and args.until is None

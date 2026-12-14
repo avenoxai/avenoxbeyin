@@ -80,6 +80,17 @@ nothing in the vault or the state directory:
 python3 scripts/install_v3.py --vault "/absolute/path/to/vault" --plan
 ```
 
+The plan also lists, as `diger_hooklar`, other tools' handlers that the hook files
+already register on an event where Beyin adds its own (Claude Code, Codex and
+Antigravity files), with a plain-language note in `diger_hooklar_notu`. Each row
+names the file, the event and the basename of the program the handler starts, or
+of the script an interpreter (or a shell's `-c` snippet) is told to run; it is read
+only from those positions, so an argument that looks like a script is never shown,
+and neither are arguments or environment. The install keeps those handlers, so
+if one is another memory engine both run on every listed event: context is added
+twice and Stop gates twice. `doctor` shows the same list as `katman.diger_hooklar`
+after installation, as information only.
+
 A runner you edited yourself stops the install with
 `Customized legacy runner requires review <path>`. Read the file, keep a copy of
 anything you still need, then retire that one file by name:

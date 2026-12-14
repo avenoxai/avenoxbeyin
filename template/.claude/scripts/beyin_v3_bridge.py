@@ -1862,10 +1862,12 @@ def _main(argv=None):
         else:
             command = shlex.join(cli)
         from beyin_v3_hook import main as hook_main, output_context, receipt_reminder
+        from beyin_v3_preferences import receipt_gate_enabled
+        gate = receipt_gate_enabled(vault)
         if event == EDIT_EVENT:
             # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
-            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin)
+            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
             print(quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1873,7 +1875,7 @@ def _main(argv=None):
                         '--harness', args.harness, '--metadata-only']
             sys.stdin = io.StringIO(json.dumps(payload))
             with contextlib.redirect_stdout(io.StringIO()):
-                hook_main(grant_origin=grant_origin)
+                hook_main(grant_origin=grant_origin, gate=gate)
         finally:
             sys.argv, sys.stdin = previous_argv, previous_stdin
         if args.harness == 'claude' and (state / 'context-fill').is_dir() and (
@@ -1883,8 +1885,8 @@ def _main(argv=None):
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
-                                        grant_origin=grant_origin)
-            if not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
+                                        grant_origin=grant_origin, gate=gate)
+            if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
             if reminder:
@@ -1907,18 +1909,19 @@ def _main(argv=None):
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
         text = (head
-                + receipt_header(session) +
+                + (receipt_header(session) if gate else '') +
                 f'harness={args.harness}.\n'
                 + review_notice(vault, state) +
                 f'Beyin CLI: {command}\n'
                 'Prefix commands with that CLI.\n'
                 f'{lookup}'
-                'After meaningful authorized work: 1) note-create with stdin JSON '
+                + ('After meaningful authorized work: 1) note-create with stdin JSON '
                 '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
                 f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
                 'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
                 'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
-                'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
+                if gate else 'Follow the vault owner workflow for handoff. ')
+                + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                 'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
         if link:
             try:

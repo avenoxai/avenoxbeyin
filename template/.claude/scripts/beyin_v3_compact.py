@@ -1243,6 +1243,9 @@ def compact(vault, state, dry_run=False, now=None, protected_owners=None, overri
     if overrides is not None and not dry_run:
         raise ValueError('overrides are only supported in dry_run mode')
     vault = Path(vault).resolve()
+    from beyin_v3_companion import enabled
+    if not enabled(vault):
+        return {'status': 'off', 'part': 'seed/companion', 'files': {}}
     target = directory(vault, strict=True)
     if target is None:
         return {'status': 'needs_attention', 'reason': 'Multiple companion directories; nothing moved.', 'files': {}}

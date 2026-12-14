@@ -205,6 +205,23 @@ def _is_redirected_or_nonregular(info):
             or not stat.S_ISREG(info.st_mode))
 
 
+def receipt_gate_enabled(vault):
+    """Keep the common hook path to one stat. Only a missing file implies defaults on read failure."""
+    if vault is None:
+        return True
+    try:
+        os.lstat(Path(vault) / '.beyin-parts.json')
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    try:
+        from beyin_v3_parts import FILE_SWITCHED, read_switches, stopped
+        return 'jobs/receipt-gate' in FILE_SWITCHED and 'jobs/receipt-gate' not in stopped(read_switches(vault))
+    except Exception:  # A partial update cannot establish ownership.
+        return False
+
+
 def receipt_notice(state, setting=None):
     """An empty local marker opts into the client-visible missing-receipt notice."""
     path = Path(state) / 'receipt-notice.enabled'

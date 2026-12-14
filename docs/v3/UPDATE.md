@@ -38,6 +38,13 @@ Tamamlanmamış bir güncelleme veya geri alma varsa `doctor`, `update --check` 
 
 `update --check` resmi stable release'i inceler ve paketi geçici alanda doğrular. Vault ve mevcut runtime dosyalarını değiştirmez. Paket verilmezse ağ erişimi gerekir. `update` aynı doğrulamadan sonra yeni sürümü uygular. Aynı sürüme ikinci güncelleme no-op'tur; sayısal sürüm sırası kullanılır. Eski bir paketi yükleyerek downgrade yapılmaz; geri dönüş için `rollback` kullanılır.
 
+Açılmış paketten `scripts/install_v3.py` ile aynı sürümü aynı kasa yoluna yeniden
+kurarsan son sürüm yükseltmesinin geri dönüş yedeği korunur. Kurucunun `--plan`
+çıktısında `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
+Bileşen seçimini değiştirsen de `rollback` önceki sürüme döner. Yönetilen
+dosyalardaki kullanıcı değişiklikleri için mevcut çakışma denetimleri geçerlidir.
+Taşınan kasanın eski yoluna bağlı yedek bu kapsama girmez.
+
 `python3 beyin.py update --plan` kurulu dosyalarla hedef paketi karşılaştırır. `--json` çıktısındaki `files` her planlanan kasa yolunu ve işlemini, `trust_review_files` onay gerektiren kancaları, `excluded_components` kurulumdan hariç tutulan bileşenleri gösterir. Paket şeması ve paketin beyan ettiği geçişler de çıktıya eklenir. Aynı sürümde sonuç `noop` olur. Kurucu çakışan dosyaların tümünü tek seferde gösterir ve güncellemeyi durdurur. Önizleme kasa ve state üzerinde yazma veya kilitleme yapmaz. Dosya çakışmaları kurucunun yönetilen dosya denetimine aittir. Gerçek güncelleme ayrıca eski sürümün etkin kilitlerini ve geçiş koşullarını denetler. Çevrimdışı kullanım için `--package` ile resmi ZIP’i ver.
 
 Varsayılan indirme kaynağı `avenoxai/avenoxbeyin` deposunun resmi GitHub stable release'idir. Preview, hareket eden geliştirme dalı veya üçüncü taraf paket kaynağı otomatik seçilmez. Stable release ya da beklenen ZIP yoksa bunu hata olarak bildirir; yayın varmış gibi sonuç vermez.

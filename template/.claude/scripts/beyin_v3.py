@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 from itertools import chain, zip_longest
 import functools
@@ -18,6 +19,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import time
 import unicodedata
 import urllib.parse
 
@@ -1280,6 +1282,16 @@ _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 def _fold(text):
     """The casefolded, accent-free text that _token_counts reads words from."""
     text = unicodedata.normalize("NFKD", str(text).casefold())
+    if text.isascii():
+        return text
+    # A long body usually repeats a handful of combining marks. Remove
+    # those in C, keeping the original linear scan for diverse Unicode.
+    if 256 <= len(text) <= 1_000_000:
+        marks = [c for c in set(text) if unicodedata.combining(c)]
+        if len(marks) <= 16:
+            for mark in marks:
+                text = text.replace(mark, "")
+            return text.replace("ı", "i")
     return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i")
 
 
@@ -1311,7 +1323,7 @@ def _compound_spans(text):
 def _token_counts(text):
     """Stem -> occurrence count; the keys are exactly _tokens(text)."""
     text = _fold(text)
-    counts = Counter(_stem(word) for word in re.findall(r"[a-z0-9]+", text))
+    counts = Counter(map(_stem, re.findall(r"[a-z0-9]+", text)))
     for joined, _parts in _compounds(text):
         counts[_stem(joined)] += 1
     return counts
@@ -1956,6 +1968,47 @@ def _path_redirected(path):
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
 
 
+class ContextDeadlineExceeded(Exception):
+    """The hook ran out of time before it could verify and rank a complete pool."""
+
+
+_context_deadline = ContextVar("context_deadline", default=None)
+
+
+def _check_deadline():
+    deadline = _context_deadline.get()
+    if deadline is not None and time.monotonic() >= deadline:
+        raise ContextDeadlineExceeded
+
+
+@contextmanager
+def _context_budget(deadline):
+    """Bound blocking reads too, without taking over another caller's alarm."""
+    import signal
+    import threading
+
+    def expired(*_):
+        raise ContextDeadlineExceeded
+
+    token = _context_deadline.set(deadline)
+    armed = False
+    try:
+        _check_deadline()
+        if (hasattr(signal, "setitimer") and threading.current_thread() is threading.main_thread()
+                and signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+                and not any(signal.getitimer(signal.ITIMER_REAL))):
+            signal.signal(signal.SIGALRM, expired)
+            armed = True
+            signal.setitimer(signal.ITIMER_REAL, max(0.001, deadline - time.monotonic()))
+        yield
+        _check_deadline()
+    finally:
+        if armed:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        _context_deadline.reset(token)
+
+
 class ReadBudgetExceeded(Exception):
     """A bounded read (MemoryStore._eligible max_read) would pass its budget."""
 
@@ -2078,11 +2131,15 @@ class MemoryStore:
 
     @contextmanager
     def _connect(self):
+        timeout = self.busy_timeout
+        deadline = _context_deadline.get()
+        if deadline is not None:
+            timeout = min(timeout, max(0, deadline - time.monotonic()))
         if self.read_only:
-            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=self.busy_timeout)
+            db = sqlite3.connect(self.database.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout)
             db.execute("PRAGMA query_only=ON")
         else:
-            db = sqlite3.connect(self.database, timeout=self.busy_timeout)
+            db = sqlite3.connect(self.database, timeout=timeout)
         try:
             with db:
                 yield db
@@ -2096,13 +2153,22 @@ class MemoryStore:
     def close(self):
         """Connections are scoped to each operation; provided for callers."""
 
-    def context_for(self, harness, query, **kwargs):
+    def context_for(self, harness, query, *, deadline=None, write_passages=True, **kwargs):
+        # write_passages=False: a standalone job (beyin.py hook run) leaves passages.json as it is.
+        if deadline is None:
+            return self._context_for(harness, query, write_passages=write_passages, **kwargs)
+        with _context_budget(deadline):
+            return self._context_for(harness, query, write_passages=write_passages, **kwargs)
+
+    def _context_for(self, harness, query, *, write_passages=True, **kwargs):
         if kwargs.get("strict") is True and self.STRICT_PASSAGES and not kwargs.get("list_mode"):
             try:
                 if _MODULE_DIR not in sys.path:
                     sys.path.insert(0, _MODULE_DIR)
                 from beyin_v3_passage import context_for as passage_context
-                return passage_context(self, harness, query, **kwargs)
+                return passage_context(self, harness, query, write=write_passages, fallback_pending=True, **kwargs)
+            except ContextDeadlineExceeded:
+                raise
             except Exception:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
@@ -2729,7 +2795,11 @@ class MemoryStore:
 
     def _records(self):
         with self._connect() as db:
-            return [json.loads(row[0]) for row in db.execute("SELECT payload FROM records ORDER BY id")]
+            rows = []
+            for row in db.execute("SELECT payload FROM records ORDER BY id"):
+                _check_deadline()
+                rows.append(json.loads(row[0]))
+            return rows
 
     @staticmethod
     def _homepage_dependent(records):
@@ -2770,6 +2840,7 @@ class MemoryStore:
         stale_count = 0
         remaining = max_read
         for record in records:
+            _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
             if sensitive_source(record.get("source")):
                 continue
@@ -2817,7 +2888,7 @@ class MemoryStore:
             return set()
         return resolve_supersedes(records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2830,9 +2901,13 @@ class MemoryStore:
             raise ValueError("also requires a nonempty alternate for explicit local context")
         if term_dictionary and (type(term_dictionary) is not bool or not explicit or strict or snapshot):
             raise ValueError("term_dictionary requires explicit non-strict local context")
-        records = self._records()
-        eligible, stale_count = self._eligible(audience, project, records=records)
-        superseded = self._superseded_ids(records)
+        _check_deadline()
+        if _verified is None:
+            records = self._records()
+            eligible, stale_count = self._eligible(audience, project, records=records)
+            superseded = self._superseded_ids(records)
+        else:
+            eligible, stale_count, superseded = _verified
         allowed_statuses = _allowed_statuses(statuses)
         if strict:
             try:
@@ -2862,6 +2937,7 @@ class MemoryStore:
                 screen_task_fields = True
         scanned = []
         for record in eligible:
+            _check_deadline()
             if record["id"] in superseded:
                 continue
             if not _status_allowed(record, allowed_statuses):
@@ -2963,6 +3039,7 @@ class MemoryStore:
         if terms and count_cache is None:
             count_cache = _CountCache(self.state_dir)
         for record in scanned:
+            _check_deadline()
             # Aliases are source metadata, never a shortcut around eligibility gates.
             aliases = record.get("aliases", [])
             aliases = aliases if isinstance(aliases, list) else []

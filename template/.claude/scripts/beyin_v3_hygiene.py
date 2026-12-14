@@ -301,6 +301,9 @@ def companion_names(vault, state=None):
     name rule the companion bootstrap uses (a top-level name ending in
     'companion' or 'echo') keep a personalized folder exempt anyway.
     """
+    from beyin_v3_companion import enabled
+    if not enabled(vault):
+        return set()
     names = {DEFAULT_COMPANION}
     try:
         marker = Path(state) / 'companion-bootstrap.json' if state else None
@@ -473,6 +476,9 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     if path.is_symlink() or path.suffix.lower() != '.md':
         return None
     relative = _vault_relative(vault, path)
+    from beyin_v3_companion import enabled
+    if path.name.casefold() in HANDOFF_NAMES and not enabled(vault):
+        return None
     if relative is None or _excluded(relative, companion_names(vault, state)):
         return None
     skipped = _index_excluded(state, vault)
@@ -491,6 +497,8 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
 def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     """Over-cap user notes across the vault. Informational; the doctor runs it only when opted in."""
     vault = Path(vault).resolve()
+    from beyin_v3_companion import enabled
+    skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
     over, checked, visited, truncated = [], 0, 0, False
@@ -513,7 +521,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             if path.is_symlink():
                 continue
             relative = path.relative_to(vault).as_posix()
-            if _excluded(relative, companions):
+            if (skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions):
                 continue
             try:
                 text = path.read_text(encoding='utf-8', errors='replace')
