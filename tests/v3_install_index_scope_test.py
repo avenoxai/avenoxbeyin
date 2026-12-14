@@ -109,11 +109,24 @@ HOSTILE_NAMES = ('Tax $(touch pwned)', 'Wallet `id`', 'My "Finance" $HOME', "Tah
                  'Finance ’25', 'Wallet; rm -rf x', 'Banka & Kart', 'Cüzdan *')
 
 
+_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
+def powershell_words(command):
+    """The words PowerShell passes: bare words, or '...' with every kind of single quote doubled."""
+    import re
+    pattern = "'((?:[^%s]|[%s]{2})*)'|(\\S+)" % (_SINGLE_QUOTES, _SINGLE_QUOTES)
+    return [bare or re.sub('([%s])[%s]' % (_SINGLE_QUOTES, _SINGLE_QUOTES), r'\1', quoted)
+            for quoted, bare in re.findall(pattern, command)]
+
+
 def suggested_values(line, marker, end=', ardından'):
-    """The --index-exclude-dir values a POSIX shell passes for the command between marker and end."""
+    """The --index-exclude-dir values the platform's shell passes for the command between marker and end.
+
+    The product suggests POSIX quoting everywhere but Windows, where the command is pasted into PowerShell."""
     import shlex
     command = line.split(marker, 1)[1].split(end, 1)[0]
-    words = shlex.split(command)
+    words = powershell_words(command) if sys.platform == 'win32' else shlex.split(command)
     values = []
     for index, word in enumerate(words):
         if word.startswith('--index-exclude-dir='):

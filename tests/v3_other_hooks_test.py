@@ -1,4 +1,5 @@
 """Other tools' hook handlers on Beyin's events: named by the install plan and doctor, never changed."""
+import base64
 import importlib.util
 import json
 from pathlib import Path
@@ -51,6 +52,14 @@ def expected_rows():
     rows += [{'file': '.codex/hooks.json', 'event': event, 'handler': 'vault_runtime.py'} for event in CLAUDE_EVENTS]
     rows += [{'file': '.agents/hooks.json', 'event': event, 'handler': 'vault_runtime.py'} for event in ANTIGRAVITY_EVENTS]
     return rows
+
+
+def readable(command):
+    """The command as written, with a PowerShell -EncodedCommand payload decoded next to it."""
+    marker = ' -EncodedCommand '
+    if marker not in command:
+        return command
+    return command + ' ' + base64.b64decode(command.split(marker, 1)[1].split()[0]).decode('utf-16le')
 
 
 def by_key(rows):
@@ -188,7 +197,8 @@ class OtherHooksInstallTest(unittest.TestCase):
             commands = [h['command'] for group in settings['hooks'][event] for h in group['hooks']]
             self.assertEqual(len(commands), 2, event)
             self.assertTrue(any('vault_runtime.py' in command for command in commands))
-            self.assertTrue(any('beyin_v3_hook.py' in command for command in commands))
+            # On Windows the runner is inside powershell.exe -EncodedCommand, never in the command text.
+            self.assertTrue(any('beyin_v3_hook.py' in readable(command) for command in commands))
         before = snapshot(self.vault), snapshot(self.state)
         report = self.doctor()
         self.assertEqual(by_key(report['katman']['diger_hooklar']), by_key(expected_rows()))

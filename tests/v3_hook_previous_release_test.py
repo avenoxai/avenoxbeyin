@@ -11,6 +11,7 @@ where the user moved Beyin's handler or changed its timeout keeps that edit inst
 rebuilt or refused, and the plan gains its new fields while every older field keeps its value. The
 human update preview of a vault that leaves every registration on reads as the previous one did.
 """
+import base64
 import importlib.util
 import io
 import json
@@ -126,7 +127,15 @@ class PreviousReleaseTest(unittest.TestCase):
             self.assertEqual(new['plan'][field], value, field)
 
     def beyin(self, raw):
-        return [[h.get('timeout') for h in group['hooks'] if RUNNER in h['command']]
+        def text(command):
+            # On Windows the registration is powershell.exe -EncodedCommand; read its payload.
+            marker = ' -EncodedCommand '
+            if marker not in command:
+                return command
+            payload = base64.b64decode(command.split(marker, 1)[1].split()[0]).decode('utf-16le')
+            return payload.replace('\\', '/')
+
+        return [[h.get('timeout') for h in group['hooks'] if RUNNER in text(h['command'])]
                 for group in json.loads(raw)['hooks']['Stop']]
 
     def test_an_edited_registration_differs_only_as_documented(self):

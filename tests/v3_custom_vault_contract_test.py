@@ -268,7 +268,7 @@ class CustomVaultContractTest(unittest.TestCase):
             self.assertFalse(path.is_symlink(), name)
             self.assertEqual(path.read_bytes(), content, name)
         for name in ('CLAUDE.md', 'AGENTS.md'):
-            self.assertEqual(os.readlink(self.vault / name), str(Path(RULES)))
+            self.assertEqual(Path(os.readlink(self.vault / name)), Path(RULES))
         off = {p['id'] for p in parts.PARTS if p['id'] in self.excluded or p['group'] in self.excluded}
         states = {p['id']: p['state'] for p in parts.status(self.vault)['parts']}
         self.assertLessEqual(set(states.values()), {'on', 'off', 'replaced'})

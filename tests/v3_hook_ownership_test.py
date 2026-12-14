@@ -34,9 +34,23 @@ def handlers(path):
     return [h for groups in data.get('hooks', {}).values() for group in groups for h in group['hooks']]
 
 
+OWN_SCRIPT = 'own-stop.ps1'
+
+
+def command_text(command):
+    """The command as written; the payload of a PowerShell -EncodedCommand, which is how the
+    installer registers the runner on Windows, is decoded with its path separators normalised."""
+    marker = ' -EncodedCommand '
+    if marker not in command:
+        return command
+    return base64.b64decode(command.split(marker, 1)[1].split()[0]).decode('utf-16le').replace('\\', '/')
+
+
 def product(path):
-    """Commands that start a Beyin runner in plain text (an encoded user dispatcher is not one)."""
-    return [h['command'] for h in handlers(path) if RUNNER in h['command']]
+    """Commands that are a Beyin registration: the runner in plain text, or alone inside an encoded
+    command. The user's encoded dispatcher, which starts the runner next to their own script, is not one."""
+    return [h['command'] for h in handlers(path)
+            if RUNNER in command_text(h['command']) and OWN_SCRIPT not in command_text(h['command'])]
 
 
 class OwnershipTest(unittest.TestCase):
@@ -222,7 +236,7 @@ class OwnershipTest(unittest.TestCase):
     def add_dispatcher(self, names=(CLAUDE, CODEX)):
         """The user's own PowerShell dispatcher on Stop: it starts Beyin's runner and their own script."""
         script = ("& 'python3' '" + str(self.vault / RUNNER) + "' --harness claude; "
-                  "& 'C:/tools/own-stop.ps1'; exit $LASTEXITCODE")
+                  "& 'C:/tools/" + OWN_SCRIPT + "'; exit $LASTEXITCODE")
         dispatcher = {'type': 'command', 'command': encoded(script)}
         for name in names:
             path = self.vault / name
