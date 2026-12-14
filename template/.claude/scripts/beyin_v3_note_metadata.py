@@ -217,7 +217,11 @@ def staged_note(path, data, *, expected_exists=None):
                 if source is not None and sys.platform == 'darwin':
                     api.check_acl(fd)
                 if info is not None and os.name == 'nt':
-                    from beyin_v3_bridge import _check_windows_replacement_metadata
+                    from beyin_v3_bridge import _copy_windows_security_metadata, _check_windows_replacement_metadata
+                    # The staged file carries this session's group and DACL; a note another session
+                    # wrote carries that session's. The staged file adopts the note's own access
+                    # metadata before the comparison (#1518).
+                    _copy_windows_security_metadata(path, name)
                     _check_windows_replacement_metadata(path, name)
                     # Keep encryption, compression and other file attributes inherited on the stage.
                     ignored = stat.FILE_ATTRIBUTE_ARCHIVE | stat.FILE_ATTRIBUTE_NORMAL

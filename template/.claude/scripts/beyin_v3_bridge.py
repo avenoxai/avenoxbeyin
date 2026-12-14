@@ -622,6 +622,12 @@ def _backup_file(path, *, source=None):
         return backup
 
 
+# The auto-inherited flag says how a DACL came to be, not who may use the file. Windows drops it
+# when a descriptor is applied to another file and Set-Acl adds it back, so two descriptors with
+# the same access rules would differ because of it alone (#1518).
+_SE_DACL_AUTO_INHERITED = 0x0400
+
+
 def _windows_security_descriptor(path, parts):
     """Self-relative security descriptor of path restricted to parts (owner 0x1, group 0x2, DACL 0x4)."""
     import ctypes
@@ -635,7 +641,32 @@ def _windows_security_descriptor(path, parts):
     buffer = ctypes.create_string_buffer(size.value)
     if not security(name, parts, buffer, len(buffer), ctypes.byref(size)):
         raise ctypes.WinError(ctypes.get_last_error())
-    return buffer.raw
+    raw = buffer.raw
+    control = int.from_bytes(raw[2:4], 'little')
+    if control & _SE_DACL_AUTO_INHERITED:
+        raw = raw[:2] + (control & ~_SE_DACL_AUTO_INHERITED).to_bytes(2, 'little') + raw[4:]
+    return raw
+
+
+def _copy_windows_security_metadata(source, staged):
+    """Give the staged file the note's own primary group and DACL.
+
+    A note that another session wrote keeps that session's primary group (#1518): Remote Control
+    (S4U) and Remote-SSH hand out different groups on the same machine, so a note written by one
+    path cannot be edited from the other. The primary group does not take part in Windows access
+    control, but the security descriptors would still differ and the replacement would drop the
+    note's group. Copying the note's group and DACL makes the replacement keep the note's own
+    access metadata; the comparison that follows still verifies it.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
+    set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
+    set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
+    set_security.restype = wintypes.BOOL
+    if not set_security(str(staged), 0x06, descriptor):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _check_windows_replacement_metadata(source, staged):
