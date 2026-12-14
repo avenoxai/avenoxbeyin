@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sahne</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1016; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+<!-- three yerel node_modules'tan; build adımı yok. Sayfayı proje kökünden sun (bak.mjs ya da sunucu.py). -->
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+// En küçük sahne: zemin, dönen bir kahraman, tek anahtar ışık ve zayıf gök dolgusu. Bilerek sade.
+// Kendi sahnende bu bloğu değiştir; motor.js'e dokunmadan.
+import * as THREE from 'three';
+import { motorKur, kip } from '/motor.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const sahne = new THREE.Scene();
+const ufuk = new THREE.Color(0x2a3242);
+sahne.background = ufuk;
+sahne.fog = new THREE.FogExp2(ufuk, 0.045);                     // sis rengi = gök rengi, ufukta çizgi kalmaz
+
+const kamera = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.1, 100);
+kamera.setFocalLength(40);
+
+// Tek anahtar ışık: yön, gölge ve parlama hep bu vektörden.
+const anahtar = new THREE.DirectionalLight(0xffe2c0, 3.0);
+anahtar.position.set(-4, 6, 3);
+anahtar.castShadow = true;
+anahtar.shadow.mapSize.set(2048, 2048);
+Object.assign(anahtar.shadow.camera, { left: -1.6, right: 1.6, top: 1.6, bottom: -1.6, near: 1, far: 16 }); // kutu kahramana sıkı
+anahtar.shadow.normalBias = 0.02;
+anahtar.shadow.intensity = 0.75;                                // gölge tam siyah olmasın
+sahne.add(anahtar, new THREE.HemisphereLight(0x8fa3c8, 0x2a241c, 1.1));
+
+const zemin = new THREE.Mesh(new THREE.CircleGeometry(30, 96), new THREE.MeshStandardMaterial({ color: 0x3b3f47, roughness: 0.92 }));
+zemin.rotation.x = -Math.PI / 2;
+zemin.receiveShadow = true;
+sahne.add(zemin);
+
+const kahraman = new THREE.Mesh(new THREE.TorusKnotGeometry(0.42, 0.14, 220, 32),
+  new THREE.MeshStandardMaterial({ color: 0xd9733f, roughness: 0.38, metalness: 0.1 }));
+kahraman.castShadow = true;
+sahne.add(kahraman);
+
+// Her hareket T'nin saf fonksiyonu: ?t=6 her yüklemede aynı kare.
+function guncelle(T) {
+  kahraman.position.y = 0.95 + Math.sin(T * 1.3) * 0.06;
+  kahraman.rotation.set(T * 0.35, T * 0.6, 0);
+  const a = kip.demo ? 0.6 + T * 0.12 : 0.6;                    // ?demo=1: kamera kendi kendine döner
+  kamera.position.set(Math.sin(a) * 6.5, 2.1 + Math.sin(T * 0.4) * 0.05, Math.cos(a) * 6.5);
+  kamera.lookAt(-Math.cos(a) * 1.1, 0.95, Math.sin(a) * 1.1); // kahraman sağ üçte birde, ortada değil
+}
+
+motorKur({ renderer, sahne, kamera, guncelle, kahraman });
+</script>
+</body>
+</html>

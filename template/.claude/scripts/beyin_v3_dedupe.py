@@ -1,7 +1,7 @@
 """Session-scoped context deduplication (#363): prevent re-injecting already delivered records.
 
 Each session tracks delivered records under `<state>/session-delivery/`, named by the hash
-of harness and session id. The file holds only `{version, harness, at, records: {id: {sha, windows}}, receipt, notice}`;
+of harness and session id. The file holds only `{version, harness, at, records: {id: {sha, windows}}, receipt, notice, learning}`;
 the raw session id is not stored. A record is a duplicate only if its id, its source_sha256 and its
 text window match a delivery earlier in the active session. If the source file was edited on disk, its
 sha256 changes and the note is delivered again.
@@ -12,7 +12,8 @@ again only when a new receipt (or an edited one) changes that text, or after the
 The receipt coverage notice (`Prior checkpoints may lack structured receipts ...`) is also tracked
 under `notice`, independently of the `context-dedupe` toggle (#960): the session hears it once and
 not again on later turns even when its count changes, until the ledger is cleared on compaction or
-session end. A release without these keys ignores them, so a rollback reads the ledger as before.
+session end. A separate boolean marks a learning review hint that reached this session, without
+saving the source or claim. Older releases ignore these keys and still read the records.
 
 Turn context is passage based (#83): one long note answers different prompts with different windows
 under the same id and sha. A window is keyed by the hash of its first WINDOW_PREFIX characters, which
@@ -84,7 +85,7 @@ def read_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(data, dict) or set(data) - {'schema', 'enabled'} or data.get('schema', 1) != 1 \
                 or type(data.get('enabled')) is not bool:
             raise ValueError('shape')
@@ -135,41 +136,41 @@ def receipt_key(receipt):
 
 
 def _read_ledger(path, now=None):
-    """Return (records, receipt key or None, notice key or None) of a current ledger; ({}, None, None) for anything else."""
+    """Records, receipt key, coverage key and learning notice flag for this session."""
     try:
         if path is None:
-            return {}, None, None
+            return {}, None, None, False
         info = os.lstat(path)
         if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0)
                 or not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES):
-            return {}, None, None
+            return {}, None, None, False
         now = time.time() if now is None else now
         with open(path, 'rb') as handle:
             opened = os.fstat(handle.fileno())
             if (not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened)
                     or opened.st_size > MAX_FILE_BYTES):
-                return {}, None, None
+                return {}, None, None, False
             raw = handle.read(MAX_FILE_BYTES + 1)
         if len(raw) > MAX_FILE_BYTES:
-            return {}, None, None
-        value = json.loads(raw.decode('utf-8'))
+            return {}, None, None, False
+        value = json.loads(raw.decode('utf-8-sig'))
         if not isinstance(value, dict) or value.get('version') != 1:
-            return {}, None, None
+            return {}, None, None, False
         at = value.get('at')
         if type(at) not in (int, float) or not 0 <= now - at < MAX_AGE_SECONDS:
-            return {}, None, None
+            return {}, None, None, False
         records = value.get('records')
         if not isinstance(records, dict):
-            return {}, None, None
+            return {}, None, None, False
         receipt = value.get('receipt')
         notice = value.get('notice')
         return ({rid: entry for rid, entry in records.items()
                  if isinstance(entry, dict) and isinstance(entry.get('sha'), str)
                  and isinstance(entry.get('windows'), list)},
                 receipt if isinstance(receipt, str) else None,
-                notice if isinstance(notice, str) else None)
+                notice if isinstance(notice, str) else None, value.get('learning') is True)
     except (OSError, ValueError):
-        return {}, None, None
+        return {}, None, None, False
 
 
 def filter_novel(state, harness, session, records, now=None):
@@ -255,7 +256,12 @@ def notice_delivered(state, harness, session, notice, now=None):
     return _read_ledger(path, now=now)[2] == receipt_key(notice)
 
 
-def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None):
+def learning_delivered(state, harness, session, now=None):
+    """Learning and receipt coverage notices must not clear each other."""
+    return _read_ledger(_session_file(state, harness, session), now=now)[3]
+
+
+def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None, *, learning=False):
     """Update the session delivery ledger with newly delivered records and, when the turn
     showed them, the receipt and notice keys.
 
@@ -266,14 +272,15 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         records, receipt = [], None
     receipt = receipt_key(receipt) if isinstance(receipt, str) and receipt else None
     notice = receipt_key(notice) if isinstance(notice, str) and notice else None
-    if not records and receipt is None and notice is None:
+    if not records and receipt is None and notice is None and not learning:
         return
     now = time.time() if now is None else now
     path = _session_file(state, harness, session, create=True)
     if path is None:
         return
-    existing, delivered_receipt, delivered_notice = _read_ledger(path, now=now)
-    changed = (receipt is not None and receipt != delivered_receipt) or (notice is not None and notice != delivered_notice)
+    existing, delivered_receipt, delivered_notice, delivered_learning = _read_ledger(path, now=now)
+    changed = ((receipt is not None and receipt != delivered_receipt)
+               or (notice is not None and notice != delivered_notice) or (learning and not delivered_learning))
     receipt = receipt or delivered_receipt
     notice = notice or delivered_notice
     for r in records:
@@ -299,6 +306,8 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         payload['receipt'] = receipt
     if notice is not None:
         payload['notice'] = notice
+    if learning or delivered_learning:
+        payload['learning'] = True
     temporary = None
     try:
         parent = path.parent

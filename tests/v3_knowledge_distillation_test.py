@@ -174,11 +174,27 @@ class KnowledgeDistillationTest(unittest.TestCase):
                 created = datetime(2026, 9, 25, hour, tzinfo=timezone.utc).isoformat()
                 db.execute('INSERT INTO receipts VALUES (?,?)',
                            (event_id, json.dumps({'event_id': event_id, 'created_at': created})))
-            for value in ('2026-09-25T10:00:00Z', '2026-09-25T15:45:00+05:45', '"2026-09-25T10:00:00.250Z"'):
+            for value in ('2026-09-25T10:00:00Z', '2026-09-25T15:45:00+05:45',
+                          '"2026-09-25T10:00:00.250Z"', '2026-09-25T15:45:00+0545',
+                          '2026-09-25 05:30:00-0430'):
                 note.write_text(f'---\nupdated: {value}\n---\nx\n', encoding='utf-8')
                 freshness = knowledge_freshness(self.vault, db, now=instant + 86400)
                 self.assertEqual((value, freshness['last_distilled_at'] // 1, freshness['receipts_since']),
                                  (value, instant, 1))
+
+    def test_knowledge_freshness_uses_mtime_for_invalid_offsets(self):
+        engine = SyncEngine(self.vault, self.state)
+        note = self.vault / 'knowledge/concepts/wal.md'
+        note.parent.mkdir(parents=True)
+        fallback = datetime(2026, 9, 25, 9, tzinfo=timezone.utc).timestamp()
+        for value in ('2026-09-25T15:00:00+0360', '2026-09-25T15:00:00+03:60',
+                      '2026-09-25 15:00-2400', '2026-09-25 15:00-24:00'):
+            with self.subTest(value=value):
+                note.write_text(f'---\nupdated: {value}\n---\nx\n', encoding='utf-8')
+                os.utime(note, (fallback, fallback))
+                with engine.store._connect() as db:
+                    freshness = knowledge_freshness(self.vault, db, now=fallback + 86400)
+                self.assertEqual(freshness['last_distilled_at'], fallback)
 
     def test_knowledge_freshness_counts_template_knowledge_root(self):
         """The official template keeps notes in 🧠 500-Knowledge/; the Stop hook already counts them (#197)."""

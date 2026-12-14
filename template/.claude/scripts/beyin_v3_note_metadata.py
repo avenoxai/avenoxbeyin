@@ -35,8 +35,21 @@ class _DarwinAttributes:
     """Python does not expose Darwin's descriptor-based extended attribute API."""
 
     # macOS stamps this on a file for the application that created it and does
-    # not let another writer copy the value, so a staged note can differ here.
+    # not let another writer copy, add or remove it, so a staged note can differ
+    # here: another value, or the stamp on one side only (launchd and git write none).
     system_managed = frozenset({b'com.apple.provenance'})
+    # macOS also manages the access label. A staged note may lack the original's
+    # label or carry another value; macOS may reapply it after replacement,
+    # depending on the destination. A staged note may not gain one.
+    # Google Drive for desktop adds its item id a few seconds after a file appears,
+    # along with the last-used date (#1411). Never copy the id to the staged note:
+    # Drive could then see the staged file as the note itself, and once moved such
+    # a note to the trash. Without it, Drive normally keeps the same item for the path.
+    system_restamped = frozenset({b'com.apple.macl', b'com.apple.lastuseddate#PS',
+                                  b'com.google.drivefs.item-id#S'})
+    # A staging file that lived long enough to get its own id would replace the
+    # note's Drive item with a new one.
+    provider_identity = frozenset({b'com.google.drivefs.item-id#S'})
 
     def __init__(self):
         import ctypes
@@ -59,13 +72,18 @@ class _DarwinAttributes:
         if error != errno.ENOENT:  # Darwin reports no ACL on this open inode.
             raise OSError(error, 'cannot inspect note ACL')
 
-    def _read(self, function, args, tail):
+    def _size(self, function, args, tail):
         import ctypes
         size = function(*args, None, 0, *tail)
         if size < 0:
             raise OSError(ctypes.get_errno(), 'cannot read note extended attributes')
         if size > 1024 * 1024:
             raise OSError('note extended attribute exceeds the supported copy size')
+        return size
+
+    def _read(self, function, args, tail):
+        import ctypes
+        size = self._size(function, args, tail)
         buffer = ctypes.create_string_buffer(size)
         count = function(*args, buffer, size, *tail)
         if count != size:
@@ -74,7 +92,11 @@ class _DarwinAttributes:
 
     def names(self, fd):
         names = self._read(self.lib.flistxattr, (fd,), (0,))
-        return set(filter(None, names.split(b'\0')))
+        names = set(filter(None, names.split(b'\0')))
+        # The access-label exception still enforces the size limit.
+        for name in names & self.system_restamped:
+            self._size(self.lib.fgetxattr, (fd, name), (0, 0))
+        return names
 
     def get(self, fd, name):
         return self._read(self.lib.fgetxattr, (fd, name), (0, 0))
@@ -99,26 +121,33 @@ class _LinuxAttributes:
         os.setxattr(fd, name, value)
 
 
+def _check_provider_identity(api, staged):
+    if getattr(api, 'provider_identity', frozenset()) & api.names(staged):
+        raise OSError('staged note already has its own Google Drive item id; retry the edit')
+
+
 def _apply_permissions_and_attributes(api, source, staged, mode):
-    names, inherited = api.names(source), api.names(staged)
+    system_managed = getattr(api, 'system_managed', frozenset())
+    names, inherited = api.names(source) - system_managed, api.names(staged) - system_managed
     if b'system.posix_acl_access' in names | inherited:
         raise OSError('cannot safely replace a note with an extended ACL')
     if inherited - names:
         raise OSError('staged note inherited different extended attributes')
+    _check_provider_identity(api, staged)
     if b'com.apple.decmpfs' in names - inherited:
         # Compression metadata can describe the old contents; never transplant it.
         raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
+    restamped = names & getattr(api, 'system_restamped', frozenset())
     for name in names:
         if name.startswith(b'user.'):
             api.set(staged, name, api.get(source, name))
-        elif name not in inherited:
+        elif name not in inherited and name not in restamped:
             raise OSError('cannot safely transfer a non-user note extended attribute')
     # Some filesystems require write permission to set user xattrs on a read-only note.
     os.fchmod(staged, mode)
-    if api.names(staged) != names:
+    if (api.names(staged) - system_managed) | restamped != names:
         raise OSError('could not verify note extended attributes after applying permissions')
-    system_managed = getattr(api, 'system_managed', frozenset())
-    changed = sorted(n for n in names - system_managed if api.get(source, n) != api.get(staged, n))
+    changed = sorted(n for n in names - restamped if api.get(source, n) != api.get(staged, n))
     if changed:
         listed = ', '.join(os.fsdecode(n) for n in changed)
         raise OSError(f'could not verify note extended attributes after applying permissions: {listed}')
@@ -207,6 +236,13 @@ def staged_note(path, data, *, expected_exists=None):
                     if info is not None and os.name == 'nt':
                         # Windows ctime can be the creation time, even after an ACL change.
                         _check_windows_replacement_metadata(path, name)
+                    if source is not None:
+                        # The caller may journal between staging and this rename.
+                        staged = os.open(name, os.O_RDONLY | os.O_NOFOLLOW)
+                        try:
+                            _check_provider_identity(api, staged)
+                        finally:
+                            os.close(staged)
                 except OSError as exc:
                     raise NoteReplacementRefused(str(exc)) from exc
                 _safe_replace(name, path)

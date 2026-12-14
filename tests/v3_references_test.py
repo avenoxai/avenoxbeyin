@@ -133,6 +133,105 @@ class ReferencesTest(unittest.TestCase):
         report = references.check(self.vault)
         self.assertEqual((report['dead_count'], len(report['dead']), report['truncated']), (25, 20, True))
 
+    def test_escaped_and_mismatched_backticks_do_not_hide_dead_links(self):
+        self.write('.claude/skills/ornek/SKILL.md', '\n'.join([
+            r'\`[[Kacisli 1]]\`',
+            r'\`metin [yok](docs/yok.md) `kod`',
+            r'\\\`[[Kacisli 3]]\\\`',
+            r'\\`[[Gercek Kod]]`',
+            r'a ` b ``kod`` [yok2](docs/yok2.md) ``ek``',
+            r'metin ```kapanmamis [yok3](docs/yok3.md) `kod`',
+            r'`<!--` [[Yorum Disi]] `-->`',
+            r'[r](<draft.md) ve kapanmamis ` [[Tek Kapanmamis]]',
+            '',
+        ]))
+        self.assertEqual(self.dead(), [
+            ('.claude/skills/ornek/SKILL.md', 1, 'Kacisli 1'),
+            ('.claude/skills/ornek/SKILL.md', 2, 'docs/yok.md'),
+            ('.claude/skills/ornek/SKILL.md', 3, 'Kacisli 3'),
+            ('.claude/skills/ornek/SKILL.md', 5, 'docs/yok2.md'),
+            ('.claude/skills/ornek/SKILL.md', 6, 'docs/yok3.md'),
+            ('.claude/skills/ornek/SKILL.md', 7, 'Yorum Disi'),
+            ('.claude/skills/ornek/SKILL.md', 8, 'Tek Kapanmamis'),
+            ('.claude/skills/ornek/SKILL.md', 8, 'draft.md'),
+        ])
+
+    def test_backticks_in_comments_do_not_hide_links_after_comments(self):
+        for text, line, target in (
+            (r'<!-- [[Yorum İçi]] \` ` --> [[Yorum Dışı]] `', 1, 'Yorum Dışı'),
+            ('%% [[Obsidian İçi]]\n' + r'\` ` %% [[Obsidian Dışı]] `', 2, 'Obsidian Dışı'),
+            ('`<!--` <!-- [[Gerçek Yorum]] --> [[Son Bağlantı]]', 1, 'Son Bağlantı'),
+        ):
+            with self.subTest(target=target):
+                self.write('AGENTS.md', text + '\n')
+                self.assertEqual(self.dead(), [('AGENTS.md', line, target)])
+
+    def test_fence_openers_inside_comments_are_literal(self):
+        for opener, closer, fence in (('<!--', '-->', '```'), ('%%', '%%', '~~~')):
+            with self.subTest(opener=opener):
+                self.write('AGENTS.md', '\n'.join([
+                    opener, fence + 'markdown', '[[Yorum İçi]]', closer, '[[Yorum Dışı]]',
+                    fence, '[[Kod İçi]]', fence, '[[Kod Dışı]]', '',
+                ]))
+                self.assertEqual(self.dead(), [('AGENTS.md', 5, 'Yorum Dışı'), ('AGENTS.md', 9, 'Kod Dışı')])
+
+    def test_removing_a_comment_does_not_splice_a_link(self):
+        self.write('AGENTS.md', r'[örnek]<!-- \` ` -->(phantom.md) `' + '\n'
+                   r'[[Ön<!-- \` ` -->Ek]] `' + '\n'
+                   '[etiket <!-- açıklama -->](real.md)\n')
+        self.assertEqual(self.dead(), [('AGENTS.md', 3, 'real.md')])
+
+    def test_percent_encoded_fragment_and_query_characters_in_markdown_links(self):
+        self.write('knowledge/C#.md', '# C#\n')
+        self.write('knowledge/Issue #42.md', '# Issue 42\n')
+        self.write('knowledge/100% #1.md', '# Yüzde\n')
+        self.write('knowledge/#etiket.md', '# Etiket\n')
+        self.write('knowledge/a.md', '# A\n')
+        live_lines = [
+            '[C#](knowledge/C%23.md)',
+            '[C# uzantisiz](knowledge/C%23)',
+            '[C# baslik](knowledge/C%23.md#kurulum)',
+            '[C# sorgu](knowledge/C%23.md?v=1#kurulum)',
+            '[Issue](knowledge/Issue%20%2342.md#ozet)',
+            '[Yuzde](knowledge/100%25%20%231.md)',
+            '[Etiket](knowledge/%23etiket.md)',
+            '[Aci](<knowledge/C%23.md#kurulum>)',
+            '[Normal](knowledge/a.md?v=1#bolum)',
+            '[Capa](#bolum) [Sorgu](?v=1) [SorguCapa](?v=1#bolum) [Dis](https://example.com/a%23b?q=1#f)',
+        ]
+        if os.name != 'nt':
+            self.write('knowledge/neden?.md', '# Neden\n')
+            live_lines.extend([
+                '[Soru](knowledge/neden%3F.md?v=1#bolum)',
+                '[SoruAci](<knowledge/neden%3F.md#bolum>)',
+            ])
+        self.write('AGENTS.md', '\n'.join(live_lines) + '\n')
+        self.assertEqual(self.dead(), [])
+
+        self.write('AGENTS.md', '\n'.join([
+            '[Yok 1](knowledge/C%23%20Yok.md#bolum)',
+            '[Yok 2](knowledge/%23silinmis.md)',
+            '[Yok 3](%23kok-yok.md)',
+            '[Yok 4](knowledge/%3Fsoru.md)',
+            '[Yok 5](%3Fkok-soru.md)',
+            '[Yok 6](knowledge/soru%3Fyok.md?v=1#bolum)',
+            '[Kapanmamis](<knowledge/C%23%20Kapanmamis.md#bolum)',
+            '[Bozuk](knowledge/bozuk%ZZ.md#bolum)',
+            '[EksikYuzde](knowledge/yuzde%.md?v=1#bolum)',
+            '',
+        ]))
+        self.assertEqual(self.dead(), [
+            ('AGENTS.md', 1, 'knowledge/C# Yok.md'),
+            ('AGENTS.md', 2, 'knowledge/#silinmis.md'),
+            ('AGENTS.md', 3, '#kok-yok.md'),
+            ('AGENTS.md', 4, 'knowledge/?soru.md'),
+            ('AGENTS.md', 5, '?kok-soru.md'),
+            ('AGENTS.md', 6, 'knowledge/soru?yok.md'),
+            ('AGENTS.md', 7, 'knowledge/C# Kapanmamis.md'),
+            ('AGENTS.md', 8, 'knowledge/bozuk%ZZ.md'),
+            ('AGENTS.md', 9, 'knowledge/yuzde%.md'),
+        ])
+
 
 class DoctorIntegrationTest(unittest.TestCase):
     def setUp(self):

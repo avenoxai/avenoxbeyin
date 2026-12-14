@@ -33,6 +33,14 @@ Stale temp files are removed only in the state root and the hook folders, only
 when their names match a temp name this runtime itself writes there, and only when
 they are older than TEMP_MAX_AGE_SECONDS.
 
+A vault write stages its bytes beside the target and renames them into place; a process
+killed before the rename leaves that staging copy, a full copy of the note, in the vault.
+Only `state-compact` removes them (the worker never reads the vault), under the vault writer
+lock: only this engine's exact temp names, only in the folders it writes (fixed engine folders,
+folders of indexed sources and receipt views, sources of pending journal entries; never a walk
+of the vault), only regular entries of this user that are not links and are older than
+VAULT_TEMP_MAX_AGE_SECONDS.
+
 Antigravity's once-per-conversation markers (`antigravity-sessions/<sha256>.json`, #903)
 and deferred post-edit notices (`antigravity-notices/<sha256>.json`) are per-session state
 like the dedupe, parallel-session and context-fill files, and go after the same day
@@ -75,7 +83,7 @@ AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
 # (prefix + 8 characters of [a-z0-9_]) of the writers whose targets live there.
 _ROOT_TEMP = re.compile(
     r'hook-(?:error|health)\.json\.[0-9a-f]{32}\.tmp'
-    r'|\.(?:beyin|beyin-update|index|inbox|hygiene|hermes-platforms|hermes-turns|parallel-sessions|scheduled|release)-[a-z0-9_]{8}'
+    r'|\.(?:beyin|beyin-update|index|inbox|hygiene|hermes-platforms|hermes-turns|hermes-local-context|parallel-sessions|scheduled|release|mqueue|context-share)-[a-z0-9_]{8}'
     r'|\.(?:token-counts|passages)-[a-z0-9_]{8}\.tmp')
 _FOLDER_TEMP = {
     'hook-queue': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
@@ -83,7 +91,27 @@ _FOLDER_TEMP = {
     'antigravity-sessions': re.compile(r'(?:[0-9a-f]{64}|key)\.json\.[0-9a-f]{32}\.tmp'),
     'antigravity-notices': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
     'correction-cues': re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)\.[0-9a-f]{32}\.tmp'),
+    # beyin_v3_sync.atomic stages every journal entry here; the replay reads only *.json.
+    'markdown-journal': re.compile(r'\.beyin-[a-z0-9_]{8}'),
 }
+
+# Temp names the engine's own vault writers stage beside their target:
+# beyin_v3_sync.atomic (".beyin-" + 8), a new or Windows note from beyin_v3_note_metadata.staged_note
+# (".beyin-note-" + 8 + ".tmp"), the lint MOC writer, the vault-root settings writers and yakala cards.
+# A replacement on POSIX stages in a private ".beyin-note-" + 8 folder that holds one
+# "[.]beyin-note-" + 8 + ".tmp" file. A process killed before its rename leaves these behind.
+_VAULT_TEMP = re.compile(
+    r'\.beyin-[a-z0-9_]{8}'
+    r'|\.beyin-(?:note|moc)-[a-z0-9_]{8}\.tmp'
+    r'|\.beyin-(?:preferences|daily-layout|person-template|projects|workspaces)-[a-z0-9_]{8}'
+    r'|\.yakala-[a-z0-9_]{8}')
+_VAULT_STAGE_DIR = re.compile(r'\.beyin-note-[a-z0-9_]{8}')
+_VAULT_STAGE_FILE = re.compile(r'\.?beyin-note-[a-z0-9_]{8}\.tmp')
+# Folders the engine writes whatever the index holds; the vault root holds its settings files.
+_VAULT_WRITTEN = ('', 'receipts', 'daily/v3', 'knowledge/v3')
+# A live write renames its stage within moments; only a dead process leaves one this old.
+VAULT_TEMP_MAX_AGE_SECONDS = 15 * 60
+VAULT_SWEEP_LOCK_SECONDS = 5
 # Per-conversation markers and deferred notices the hook and bridge write (#903); never key.json.
 # Each with its maximum age: correction cues stay for their 7-day window (beyin_v3_corrections).
 _SESSION_MARKERS = {
@@ -299,6 +327,174 @@ def sweep_temp_files(state, now=None):
     return removed
 
 
+def _journal_sources(state):
+    """Sources named by pending markdown journal entries; a damaged entry names none."""
+    from beyin_v3 import _path_redirected
+    found, folder = [], Path(state) / 'markdown-journal'
+    try:
+        if _path_redirected(folder):  # also missing; a junction on Python 3.11
+            return found
+        with os.scandir(folder) as listing:
+            entries = [entry for entry in listing if entry.name.endswith('.json')]
+    except OSError:
+        return found
+    for entry in entries:
+        try:
+            info = os.lstat(entry.path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 64 * 1024 * 1024:
+                continue
+            with open(entry.path, encoding='utf-8') as handle:
+                source = json.load(handle).get('source')
+        except (OSError, ValueError, AttributeError, RecursionError):
+            continue
+        if isinstance(source, str):
+            found.append(source)
+    return found
+
+
+def _vault_folders(store):
+    """Folders the engine writes into, each a real directory inside the vault; never walks the vault.
+
+    The fixed engine folders, the folders of indexed markdown sources and receipt views, and the
+    folders of sources a pending journal entry names."""
+    relatives = set(_VAULT_WRITTEN)
+    try:
+        with store._connect() as db:
+            tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            for table, column in (('markdown_sources', 'source'), ('receipt_views', 'path'),
+                                  ('receipt_flat_views', 'path')):
+                if table in tables:
+                    relatives.update(value.rpartition('/')[0] for (value,) in
+                                     db.execute(f'SELECT DISTINCT {column} FROM {table}') if isinstance(value, str))
+    except sqlite3.Error:
+        pass
+    relatives.update(source.rpartition('/')[0] for source in _journal_sources(store.state_dir))
+    vault = Path(store.vault_root)
+    checked, folders = {}, []
+    for relative in sorted(relatives):
+        parts = relative.split('/') if relative else []
+        # A stored path is relative POSIX; anything else is not a folder this sweep may touch.
+        if '\\' in relative or '\x00' in relative or any(part in ('', '.', '..') or ':' in part for part in parts):
+            continue
+        folder = vault
+        for part in parts:
+            folder = folder / part
+            key = os.path.normcase(str(folder))
+            if key not in checked:
+                try:
+                    info = os.lstat(folder)
+                    # lstat: a link is never a directory here; also a junction on Python 3.11
+                    checked[key] = stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+                except OSError:
+                    checked[key] = False
+            if not checked[key]:
+                break
+        else:
+            folders.append(folder)
+    return folders
+
+
+def _dead(info, now):
+    """A regular entry of this user that no live writer can still own."""
+    if getattr(info, 'st_reparse_tag', 0):
+        return False
+    if hasattr(os, 'geteuid') and info.st_uid != os.geteuid():
+        return False
+    return now - info.st_mtime > VAULT_TEMP_MAX_AGE_SECONDS
+
+
+def _dead_stage(path, now):
+    """Names inside a dead private staging folder, or None when anything there is not ours."""
+    try:
+        with os.scandir(path) as listing:
+            children = [entry.name for entry in listing]
+        for name in children:
+            info = os.lstat(os.path.join(path, name))
+            if not (_VAULT_STAGE_FILE.fullmatch(name) and stat.S_ISREG(info.st_mode) and _dead(info, now)):
+                return None
+    except OSError:
+        return None
+    return children
+
+
+def _stale_vault_entries(store, now):
+    found = []
+    for folder in _vault_folders(store):
+        try:
+            with os.scandir(folder) as listing:
+                names = [entry.name for entry in listing
+                         if _VAULT_TEMP.fullmatch(entry.name) or _VAULT_STAGE_DIR.fullmatch(entry.name)]
+        except OSError:
+            continue
+        for name in names:
+            path = folder / name
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if not _dead(info, now):
+                continue
+            if stat.S_ISREG(info.st_mode) and _VAULT_TEMP.fullmatch(name):
+                found.append((path, None))
+            elif stat.S_ISDIR(info.st_mode) and _VAULT_STAGE_DIR.fullmatch(name):
+                children = _dead_stage(path, now)
+                if children is not None:
+                    found.append((path, children))
+    return sorted(found)
+
+
+def stale_vault_temp_files(store, now=None):
+    """Staging copies a killed vault write left beside its target; a staging folder counts once.
+
+    Only this engine's exact temp names, only in the folders it writes, only regular entries of
+    this user that are not links and are older than VAULT_TEMP_MAX_AGE_SECONDS."""
+    now = time.time() if now is None else now
+    return [path for path, _ in _stale_vault_entries(store, now)]
+
+
+def _remove_stage(path, children):
+    if os.unlink in os.supports_dir_fd and hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'O_DIRECTORY'):
+        # Relative to the opened folder: a folder swapped for a link cannot redirect the unlink.
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for name in children:
+                if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    raise OSError('staging entry is no longer a regular file')
+                os.unlink(name, dir_fd=fd)
+        finally:
+            os.close(fd)
+    else:
+        for name in children:
+            info = os.lstat(path)
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_reparse_tag', 0):
+                raise OSError('staging folder is no longer a directory')
+            os.unlink(os.path.join(path, name))
+    os.rmdir(path)
+
+
+def sweep_vault_temp_files(store, now=None, timeout=VAULT_SWEEP_LOCK_SECONDS):
+    """Remove stale_vault_temp_files under the vault writer lock; a busy writer skips this run."""
+    now = time.time() if now is None else now
+    if not _stale_vault_entries(store, now):
+        return 0  # nothing to do: never create the lock folder or wait for a writer
+    from beyin_v3_notes import NoteConflict, vault_locked
+    removed = 0
+    try:
+        with vault_locked(store.vault_root, timeout=timeout):
+            for path, children in _stale_vault_entries(store, now):  # again, now that no writer runs
+                try:
+                    if children is None:
+                        os.unlink(path)
+                    else:
+                        _remove_stage(path, children)
+                    removed += 1
+                except OSError:
+                    pass  # gone already, held open on Windows or changed; the next sweep retries
+    except (NoteConflict, OSError, ValueError):
+        pass  # a writer holds the vault, or its lock folder is a link
+    return removed
+
+
 @contextmanager
 def jev_cache_directory(state):
     """Lock an anchored POSIX cache directory; unsupported platforms fail closed.
@@ -433,7 +629,8 @@ def _sizes(database):
 
 
 def compact(store, dry_run=False, now=None):
-    """Explicit `state-compact`: prune everything due now, sweep temp files, then VACUUM."""
+    """Explicit `state-compact`: prune everything due now, sweep temp files (also the staging copies a
+    killed vault write left in the vault), then VACUUM."""
     now = time.time() if now is None else now
     before = _sizes(store.database)
     if dry_run:
@@ -443,6 +640,7 @@ def compact(store, dry_run=False, now=None):
         return dict(before, status='planned', events_prunable=count, event_bytes_prunable=size,
                     write_log_prunable=write_log_prunable,
                     stale_temp_files=len(stale_temp_files(store.state_dir, now)),
+                    stale_vault_temp_files=len(stale_vault_temp_files(store, now)),
                     expired_jev_cache=len(expired_jev_cache(store.state_dir, now)),
                     stale_session_markers=len(stale_session_markers(store.state_dir, now)))
     result = {'status': 'compacted', 'events_removed': 0, 'write_log_removed': 0,
@@ -468,6 +666,8 @@ def compact(store, dry_run=False, now=None):
             raise
         result.update(status='busy', vacuum='skipped')  # the uncommitted batch rolled back whole
     result['temp_files_removed'] = sweep_temp_files(store.state_dir, now)
+    # After the batches: the vault lock is taken before, never inside, a database transaction.
+    result['vault_temp_files_removed'] = sweep_vault_temp_files(store, now)
     result['jev_cache_removed'] = sweep_jev_cache(store.state_dir, now)
     result['session_markers_removed'] = sweep_session_markers(store.state_dir, now)
     if result['status'] == 'compacted':

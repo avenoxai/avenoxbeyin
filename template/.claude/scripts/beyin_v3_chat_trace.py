@@ -225,6 +225,33 @@ def _marker(folder, harness, session, now):
     return path, value
 
 
+def _reminder_opt_out(state, session):
+    """[kaydetme] the receipt reminder hook marked for this Receipt session, also while chat trace was off.
+
+    Its marker is named by the whole sha256 of the raw session id; the Receipt session is its first 24 digits.
+    """
+    from beyin_v3_hook import reminder_opt_out
+    folder = Path(state) / 'receipt-reminders'
+    try:
+        try:
+            listing = os.scandir(folder)
+        except FileNotFoundError:
+            return False
+        digests = set()
+        with listing:
+            for entry in listing:
+                name = entry.name
+                candidate = name.lower()
+                if candidate.startswith(session) and re.fullmatch(r'[0-9a-f]{64}\..+', candidate):
+                    if name == candidate and name[64:] == '.optout':
+                        return True  # The listing already proves the explicit marker exists.
+                    # Let lstat resolve case variants according to the filesystem.
+                    digests.add(candidate[:64])
+        return any(reminder_opt_out(folder, digest, strict=True) for digest in digests)
+    except OSError:
+        raise ValueError('receipt reminder opt-out markers cannot be read; chat trace write refused') from None
+
+
 def hint(state, harness, payload):
     """Only called on UserPromptSubmit. Fail open; never return a Stop decision."""
     if not settings(state)['enabled']:
@@ -238,8 +265,12 @@ def hint(state, harness, payload):
     raw_session = payload.get('session_id')
     if not isinstance(raw_session, str) or raw_session in ('', 'unknown') or len(raw_session) > 512:
         return ''
-    session = hashlib.sha256(raw_session.encode()).hexdigest()[:24]
+    digest = hashlib.sha256(raw_session.encode()).hexdigest()
+    session = digest[:24]
     try:
+        from beyin_v3_hook import reminder_opt_out
+        # [kaydetme] said while chat trace was off: the receipt reminder hook marked it.
+        suppress = suppress or reminder_opt_out(Path(state) / 'receipt-reminders', digest, strict=True)
         with _lock(state) as folder:
             now = time.time()
             path, value = _marker(folder, harness, session, now)
@@ -302,7 +333,7 @@ def write(vault, state, harness, session, text, *, day=None, record=None, checkp
     from beyin_v3_notes import NoteConflict, locked
     with _lock(state) as folder:
         path, value = _marker(folder, harness, session, time.time())
-        if value['suppressed']:
+        if value['suppressed'] or _reminder_opt_out(state, session):
             raise ValueError('chat trace was suppressed for this session by [kaydetme]')
         checkpoint = None
         if checkpoint_key is not None:

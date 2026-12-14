@@ -187,6 +187,18 @@ class StateRetentionTest(unittest.TestCase):
         self.assertFalse(any(path.exists() for path in removed))
         self.assertTrue(all(path.exists() for path in kept))
 
+    def test_temp_sweep_covers_every_state_root_writer_temp_name(self):
+        # mkstemp names of the writers whose targets live in the state root: Hermes local
+        # context (hermes-local-context.json), the offline mutation queue (mutation-queue.jsonl)
+        # and the context share preference (context-share.json).
+        removed = [self.stale(self.state / name)
+                   for name in ('.hermes-local-context-ab_9xy12', '.mqueue-ab_9xy12', '.context-share-ab_9xy12')]
+        kept = [self.stale(self.state / '.mqueue-short'), self.stale(self.state / '.context-share-cd_9xy12', age=60)]
+        self.assertEqual(retention.stale_temp_files(self.state), sorted(removed))
+        self.assertEqual(retention.sweep_temp_files(self.state), len(removed))
+        self.assertFalse(any(path.exists() for path in removed))
+        self.assertTrue(all(path.exists() for path in kept))
+
     def test_antigravity_session_markers_go_after_a_day_and_the_key_stays(self):
         # #903: one marker per Antigravity conversation; without pruning the folder only grew.
         folder = self.state / 'antigravity-sessions'

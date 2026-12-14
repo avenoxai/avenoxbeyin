@@ -24,7 +24,7 @@ One plugin file serves both plugin APIs. OpenCode 2.x reads the default export `
 
 ## Lifecycle mapping (OpenCode 1.x)
 
-The first `chat.message` of a session is `SessionStart`; later ones are `UserPromptSubmit` with the non-synthetic text parts as `prompt`. `session.idle` is `Stop`, `session.deleted` is `SessionEnd`, `experimental.session.compacting` is `PreCompact`, and `tool.execute.after` for edit, write and patch tools is `PostToolUse`.
+The first `chat.message` of a session is `SessionStart`; later ones are `UserPromptSubmit` with the non-synthetic text parts as `prompt`. A prompt longer than 100,000 characters is sent clipped to its head, so the payload always fits the hook's 1,000,000-character read limit; an opt-out tag after the cut is kept. Only a real hook answer is kept as the session's `SessionStart` context: after a failed call (missing interpreter, timeout, unreadable answer) the next message asks for `SessionStart` again without the prompt and then sends its own `UserPromptSubmit`, for at most three `SessionStart` calls per session. `session.idle` is `Stop`, `session.deleted` is `SessionEnd`, `experimental.session.compacting` is `PreCompact`, and `tool.execute.after` for edit, write and patch tools is `PostToolUse`.
 
 `experimental.chat.system.transform` is the only request-time injection channel. The `SessionStart` context is sent with every request of that session and the latest `UserPromptSubmit` context with its own turn, which matches what Claude keeps in its transcript. The adapter returns the Claude and Codex `hookSpecificOutput.additionalContext` shape for `opencode`; retrieval output is byte-equal to Claude for the same query.
 

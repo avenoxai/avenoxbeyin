@@ -191,6 +191,41 @@ class WarmWindowTest(unittest.TestCase):
         user32.EnumWindows(callback(each), None)
         return found
 
+    def assert_windows_answer(self, child, seconds=20.0):
+        """Every top-level window of `child` answers WM_NULL in one pass, retried until `seconds` pass.
+
+        A single 2 s probe failed on a loaded runner (#1399, shard 1/2); a window that never reads
+        messages, the regression this guards, still fails every pass and the last one is reported.
+        """
+        user32 = ctypes.WinDLL('user32', use_last_error=True)  # own instance: argtypes stay local
+        send = user32.SendMessageTimeoutW
+        send.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_uint,
+                         ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t))
+        send.restype = ctypes.c_ssize_t
+        user32.IsHungAppWindow.argtypes, user32.IsHungAppWindow.restype = (ctypes.c_void_p,), ctypes.c_int
+        started = time.monotonic()
+        passes, last = 0, None
+        while True:
+            passes += 1
+            self.assertIsNone(child.poll(), f'the waiting window exited early with {child.returncode}')
+            windows, failed = self.top_level_windows(child.pid), []
+            for hwnd in windows:
+                answer = ctypes.c_size_t()
+                ctypes.set_last_error(0)
+                # WM_NULL with SMTO_ABORTIFHUNG: a window that stopped reading messages times out here.
+                if not send(hwnd, 0, 0, 0, 0x0002, 2000, ctypes.byref(answer)):
+                    # GetLastError 1460: timed out, 1400: the handle is gone; hung: IsHungAppWindow.
+                    failed.append({'hwnd': hwnd, 'GetLastError': ctypes.get_last_error(),
+                                   'hung': bool(user32.IsHungAppWindow(hwnd))})
+            if windows and not failed:
+                return
+            last = {'windows': len(windows), 'failed': failed}
+            if time.monotonic() - started >= seconds:
+                break
+            time.sleep(0.25)
+        self.fail(f'no pass where every window answered in {time.monotonic() - started:.1f} s '
+                  f'({passes} passes); last pass: {last}')
+
     def test_waiting_window_answers_messages_and_exits_when_the_pipe_closes(self):
         vault = Path(tempfile.mkdtemp(prefix='v3-yakala-hazir-'))
         self.addCleanup(shutil.rmtree, vault, True)
@@ -207,11 +242,7 @@ class WarmWindowTest(unittest.TestCase):
         self.addCleanup(stop_child)
         self.assertTrue(wait_until(lambda: self.top_level_windows(child.pid), 30), 'Tk never created a window')
         time.sleep(0.5)  # well past start-up: from here on it only waits for the key
-        user32 = ctypes.windll.user32
-        for hwnd in self.top_level_windows(child.pid):
-            answer = ctypes.c_size_t()
-            # WM_NULL with SMTO_ABORTIFHUNG: a window that stopped reading messages times out here.
-            self.assertTrue(user32.SendMessageTimeoutW(ctypes.c_void_p(hwnd), 0, 0, 0, 0x0002, 2000, ctypes.byref(answer)))
+        self.assert_windows_answer(child)
         child.stdin.close()
         self.assertEqual(child.wait(15), 0)
 
@@ -424,6 +455,50 @@ class WindowsCaptureModelTest(unittest.TestCase):
         with patch.object(ctypes, 'WinDLL', return_value=user, create=True):
             self.assertEqual(yakala._win_monitor(42), (-1920, 0, 0, 1040))
         user.MonitorFromWindow.assert_called_once_with(42, 2)
+
+    def test_window_thread_lets_windows_scale_the_layout(self):
+        # The popup lays out in fixed pixels while Tk sizes fonts in points. On a per-monitor-aware
+        # thread at 200% the pixels stay raw and the fonts double, so text overflowed every card.
+        # GDI scaling keeps the layout at 96 DPI and has Windows draw text and lines at the real DPI.
+        for returned, expected in ((1, [-5]), (None, [-5, -1])):
+            user = Mock()
+            user.SetThreadDpiAwarenessContext.return_value = returned
+            with self.subTest(returned=returned), patch.object(ctypes, 'WinDLL', return_value=user, create=True):
+                yakala._win_dpi()
+                requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
+                # never -4: before Windows 10 1809 it stays unaware, not raw pixels
+                self.assertEqual(requested, [ctypes.c_void_p(value).value for value in expected])
+
+    @unittest.skipUnless(WINDOWS, 'Windows DPI contexts')
+    def test_window_thread_sees_the_dpi_its_layout_is_written_for(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest('tkinter yok')
+        seen = {}
+
+        def build():  # own thread: the context is per thread and must not leak into the test runner
+            yakala._win_dpi()
+            try:
+                root = tk.Tk()
+            except tk.TclError as exc:
+                seen['skip'] = str(exc)
+                return
+            try:
+                root.withdraw()
+                seen['scaling'] = float(root.tk.call('tk', 'scaling'))
+            finally:
+                root.destroy()
+        worker = threading.Thread(target=build, daemon=True)  # a stuck Tk must not hold the interpreter open
+        worker.start()
+        worker.join(30)
+        self.assertFalse(worker.is_alive(), 'Tk did not open within 30 seconds')
+        if 'skip' in seen:
+            self.skipTest('Tk acilamadi: ' + seen['skip'])
+        # 96 DPI in points: 12 pt is 16 px at every display scale, as the pixel layout assumes.
+        # Tk derives it from the screen width rounded to whole millimetres (1366 px: 1.3349), so allow
+        # that; the smallest real inflation, 125%, is 1.667.
+        self.assertAlmostEqual(seen['scaling'], 96 / 72, delta=0.01)
 
     def test_clipboard_reads_never_share_a_stuck_worker_gate(self):
         with patch.object(yakala, '_windows_read', side_effect=[{'error': 'timeout'}, {'text': 'new', 'sequence': 8}]) as read:

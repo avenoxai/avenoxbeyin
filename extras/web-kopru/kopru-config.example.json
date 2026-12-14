@@ -1,0 +1,10 @@
+{
+  "tasima": "gdrive",
+  "kopru_folder_id": "DRIVE_KOPRU_KLASOR_ID",
+  "gelen_folder_id": "DRIVE_GELEN_KLASOR_ID",
+  "islendi_folder_id": "DRIVE_ISLENDI_KLASOR_ID",
+  "ozet_file_id": "DRIVE_BEYIN_OZET_DOSYA_ID",
+  "ek_notlar": [
+    "knowledge/concepts/ornek-urun-portfoyu.md"
+  ]
+}

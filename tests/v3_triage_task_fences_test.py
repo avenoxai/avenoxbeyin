@@ -63,6 +63,38 @@ class TaskFenceTriageTest(unittest.TestCase):
                 self.assertEqual(titled['stale_tasks'][0]['title'], 'Metadata title')
                 self.assertEqual(titled['stale_tasks'][0]['status'], 'waiting')
 
+    def test_indented_code_does_not_supply_task_status_or_title(self):
+        for indent in ('    ', '\t', '  \t'):
+            with self.subTest(indent=indent):
+                code = indent + '# Example heading\n' + indent + 'status: done\n\n'
+                report = self.scan(code + '   # Real task\n')
+                self.assertEqual(report['open_count'], 1)
+                self.assertEqual(report['stale_tasks'][0]['title'], 'Real task')
+        self.assertEqual(self.scan('   status: done\n')['open_count'], 0)
+
+    def test_indent_rule_also_covers_list_and_paragraph_continuations(self):
+        # Wider than Markdown on purpose: under a list item or right after a paragraph line a
+        # four-space line is not a code block, yet reading it would let an example close a live task.
+        for lead in ('- Example:\n', '1. Example:\n\n', 'Example:\n'):
+            for indent in ('    ', '\t', '      '):
+                for newline in ('\n', '\r\n'):
+                    with self.subTest(lead=lead, indent=indent, newline=newline):
+                        body = (lead + indent + '# Example heading\n' + indent + 'status: done\n\n'
+                                + '# Real task\n')
+                        report = self.scan(body, newline=newline)
+                        self.assertEqual(report['open_count'], 1)
+                        self.assertEqual(report['stale_tasks'][0]['title'], 'Real task')
+        # Up to three spaces stays a live legacy status line, also as a list continuation.
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                body = '# Real task\n- Meta\n  status: done\n'
+                self.assertEqual(self.scan(body, newline=newline)['open_count'], 0)
+
+    def test_frontmatter_comment_is_not_a_fallback_title(self):
+        report = self.scan('# Real task\n', header='status: open\n# yaml comment\nupdated_at: 2026-09-01')
+        self.assertEqual(report['open_count'], 1)
+        self.assertEqual(report['stale_tasks'][0]['title'], 'Real task')
+
     def test_real_frontmatter_and_unfenced_legacy_statuses_are_preserved(self):
         for status in ('done', 'completed', 'cancelled', 'closed', 'tamamlandi', 'iptal', 'kapandi'):
             with self.subTest(status=status):
@@ -78,7 +110,8 @@ class TaskFenceTriageTest(unittest.TestCase):
         self.assertEqual(report['undated_tasks'][0]['status'], 'blocked')
 
     def test_installed_outputs_keep_the_real_task_and_user_note(self):
-        self.scan('```yaml\n# Example heading\nstatus: done\n```\n# Real task\n')
+        self.scan('```yaml\n# Example heading\nstatus: done\n```\n\n'
+                  '    # Example heading\n    status: done\n\n# Real task\n')
         env = isolated_env(self.root / 'home')
         for key, directory in (('XDG_CONFIG_HOME', 'config'), ('XDG_DATA_HOME', 'data'),
                                ('XDG_CACHE_HOME', 'cache'), ('XDG_STATE_HOME', 'xdg-state')):

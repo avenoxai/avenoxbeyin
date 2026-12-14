@@ -319,6 +319,14 @@ class RecapHumanDailySummaryTest(unittest.TestCase):
         self.assertTrue(sec_pending, 'Empty pending section must still have a calm Turkish sentence')
         self.assertTrue(sec_attention, 'Empty attention section must still have a calm Turkish sentence')
 
+    def test_clean_vault_does_not_claim_unchecked_lengths(self):
+        """A clean vault must not print the false unchecked-lengths warning (#1243)."""
+        _, vault, _, env = self._make_vault()
+        done = self._run_entry(vault, ['recap', '--human'], env)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        text = done.stdout.decode('utf-8')
+        self.assertNotIn('Dosya uzunluklarının tamamı kontrol edilemedi.', text)
+
     def test_unavailable_thread_source_does_not_report_empty_pending_work(self):
         _, vault, state, env = self._make_vault()
         (state / 'companion-bootstrap.json').write_text('{broken', encoding='utf-8')

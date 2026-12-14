@@ -19,9 +19,12 @@ several candidates inside one state would hide the later ones. This adapter ther
 Nothing here writes files or reads credentials; the client passes LAYA_API_KEY if set.
 """
 import hashlib
+import http.client
 import json
 import math
+import queue
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -111,8 +114,8 @@ def _root(base_url):
     if not isinstance(base_url, str):
         raise ValueError('endpoint_invalid')
     parsed = urllib.parse.urlsplit(base_url)
-    if (parsed.scheme not in ('http', 'https') or parsed.hostname not in LOOPBACK or parsed.username
-            or parsed.password or parsed.query or parsed.fragment or parsed.path.rstrip('/') not in ('', '/v1')):
+    if (parsed.scheme not in ('http', 'https') or parsed.hostname not in LOOPBACK or parsed.username is not None
+            or parsed.password is not None or parsed.query or parsed.fragment or parsed.path.rstrip('/') not in ('', '/v1')):
         raise ValueError('endpoint_invalid')
     try:
         parsed.port
@@ -289,14 +292,47 @@ def call(url, body, key, timeout, *, requests, model, sent, guard=None, send=Non
     return dict(model='laya:' + model, answers=answers, usage=dict(input_tokens=input_tokens, output_tokens=0))
 
 
+def _read_health(url, timeout):
+    request = urllib.request.Request(url, method='GET')
+    with _opener().open(request, timeout=timeout) as response:
+        return response.read(4097)
+
+
+def _within(timeout, function, *args):
+    """`function(*args)` in a daemon thread; TimeoutError once `timeout` seconds have passed.
+
+    A socket timeout bounds each recv only, so a peer that sends a byte now and then would
+    hold the caller as long as it likes. A timed-out worker may finish its single request in
+    the background; nothing waits for it and nothing retries it.
+    """
+    output = queue.Queue(maxsize=1)
+
+    def run():
+        try:
+            output.put((True, function(*args)))
+        except Exception as exc:
+            output.put((False, exc))
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        success, value = output.get(timeout=timeout)
+    except queue.Empty:
+        raise TimeoutError('deadline_exceeded') from None
+    if not success:
+        raise value
+    return value
+
+
 def health(base_url, timeout=1.0):
-    """One GET /health on the configured loopback server. Returns only bounded fields."""
+    """One GET /health on the configured loopback server. Returns only bounded fields.
+
+    `timeout` is the total deadline for connecting, the headers and the body. A reply nested
+    too deeply to parse, or one that is not valid HTTP, is response_invalid like any other
+    malformed reply.
+    """
     started = time.monotonic()
     result = dict(reachable=False)
     try:
-        request = urllib.request.Request(_root(base_url) + '/health', method='GET')
-        with _opener().open(request, timeout=timeout) as response:
-            raw = response.read(4097)
+        raw = _within(timeout, _read_health, _root(base_url) + '/health', timeout)
         result['reachable'] = True
         data = json.loads(raw) if len(raw) <= 4096 else None
         if not isinstance(data, dict):
@@ -306,7 +342,7 @@ def health(base_url, timeout=1.0):
         result.update(reachable=True, code='http_error',
                       http_status=exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else None)
         return result
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, OSError, ValueError, RecursionError) as exc:
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         if isinstance(exc, ValueError) and str(exc) == 'endpoint_invalid':
             result['code'] = 'endpoint_invalid'
@@ -316,6 +352,11 @@ def health(base_url, timeout=1.0):
             result['code'] = 'deadline_exceeded'
         else:
             result['code'] = 'response_invalid' if result['reachable'] else 'request_failed'
+        return result
+    except http.client.HTTPException:
+        # The peer answered, but not with HTTP: a bad status line, oversized or too many header
+        # lines, a broken chunk. A peer that closed without answering is an OSError above.
+        result.update(reachable=True, code='response_invalid')
         return result
     status, device, loaded = data.get('status'), data.get('device'), data.get('loaded')
     result.update(status=status if isinstance(status, str) and re.fullmatch(r'[a-z_]{1,16}', status) else None,

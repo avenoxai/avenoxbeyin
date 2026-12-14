@@ -23,6 +23,14 @@ import beyin_v3_chat_trace
 _MAX_PREVIEW_BYTES = 8 * 1024 * 1024
 _EMPTY_THREADS_PLACEHOLDER = "Henüz açık bir konu kaydedilmedi."
 
+
+class HiddenThread(ValueError):
+    """A next step would land outside the Threads section the opening shows (#1407)."""
+
+
+def _hidden_thread(error):
+    return {"status": "needs_attention", "message": str(error)}
+
 def goal_setting(state, setting=None):
     path = Path(state) / 'session-goal.enabled'
     if setting == 'on':
@@ -169,6 +177,15 @@ def _read_plain_note(path, vault, max_bytes=_MAX_PREVIEW_BYTES):
     return raw.decode("utf-8")
 
 
+def _line_headings(content, level):
+    """headings() offsets that begin a LF line (or follow a leading BOM), as thread_section reads them.
+
+    An offset after U+2028, a form feed or another splitlines() break is mid-line: writing there
+    would cut that line and turn its tail into a real heading."""
+    return [pos for pos in headings(content, level)
+            if pos == 0 or content[pos - 1] == "\n" or (pos == 1 and content[0] == "\ufeff")]
+
+
 def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
@@ -192,8 +209,9 @@ def _prepare_card(content, card, session, now):
     local_now = now if now.tzinfo is None else now.astimezone()
     card_text = (f"## {local_now:%Y-%m-%d %H:%M}{suffix}" + newline
                  + (body.replace("\n", newline) + newline if body else "") + end + newline)
-    starts = headings(content, 2)
-    pattern = re.compile(rf"^## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
+    # Only match at verified line starts, including the first heading after a BOM.
+    starts = _line_headings(content, 2)
+    pattern = re.compile(rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:([a-f0-9]{{64}}) -->\r?$",
                          re.MULTILINE)
     opening = next((match for start in starts if (match := pattern.match(content, start))), None)
     if opening:
@@ -207,7 +225,7 @@ def _prepare_card(content, card, session, now):
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
     preamble = content[:start]
-    if preamble and not preamble.endswith(newline * 2):
+    if preamble not in ("", "\ufeff") and not preamble.endswith(newline * 2):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"
@@ -215,10 +233,33 @@ def _prepare_card(content, card, session, now):
 
 def _leads_file(content, owner):
     """True when this owner's card is still the first level-2 card: nothing was prepended above it."""
-    starts = headings(content, 2)
+    starts = _line_headings(content, 2)
     return bool(starts) and re.match(
         rf"## [^\r\n]+ <!-- beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?$", content[starts[0]:],
         re.MULTILINE) is not None
+
+
+def _has_archived_card_owner(moves, owner, end):
+    from beyin_v3_compact import LINE, _checkpoint_ranges
+
+    for moved, _ in moves.values():
+        if end not in moved:
+            continue
+        # Older compactions could move the file's BOM with the first card or code fence.
+        lines = LINE.findall(moved.removeprefix("\ufeff"))
+        if any(saved_owner == owner for _, _, saved_owner in _checkpoint_ranges(lines, 0).values()):
+            return True
+    return False
+
+
+def _can_report_previous_card(content):
+    from beyin_v3_sync import parse
+    try:
+        metadata, _ = parse(content)
+    except (ValueError, TypeError):
+        return False
+    return (metadata.get("visibility", "internal") in ("internal", "public")
+            and metadata.get("remote_allowed", True) is True and _trusted_record(metadata))
 
 
 def _update_card(sync, source, card, session, now):
@@ -230,16 +271,21 @@ def _update_card(sync, source, card, session, now):
         # card sits above it, it is still the handoff this call wrote: protect it again so the
         # retry neither archives it nor plans a different archive move than the first run.
         status = _confirm_replayed_note(sync, source, previous)
-        return status, owner if _leads_file(content, owner) else None
+        return status, owner if _leads_file(content, owner) else None, False
+    previous_card_archived = False
     if mode == "prepend":
         # Automatic compaction can move a completed card before its retry.
         note = sync.root / previous["source"]
         if content and (note.parent / ARCHIVE_DIRECTORY).is_dir():
             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
             if any(marker in moved and end in moved for moved, _ in moves.values()):
-                return _confirm_replayed_note(sync, source, previous), None
+                return _confirm_replayed_note(sync, source, previous), None, False
+            # The existing replay lookup verifies move records. Share only one bit
+            # about this owner's prior card, without exposing the private archive.
+            previous_card_archived = bool(
+                session and _has_archived_card_owner(moves, owner, end) and _can_report_previous_card(content))
     status = _update_note(sync, source, previous, updated)
-    return status, owner if status == "written" else None
+    return status, owner if status == "written" else None, status == "written" and previous_card_archived
 
 
 def _prepare_threads(content, threads, session):
@@ -276,15 +322,29 @@ def _prepare_threads(content, threads, session):
             if key in applied:
                 replayed = True
                 continue
-            starts = headings(content, 3)
+            starts = _line_headings(content, 3)
             pattern = re.compile(rf"### {re.escape(heading)}[ \t]*(?:\r?\n|\Z)")
             matches = [match for start in starts if (match := pattern.match(content, start))]
             if len(matches) > 1:
                 raise NoteConflict("Threads heading must occur at most once")
             line = f"- {next_step}"
             if matches:
+                try:
+                    _, body = parse(content)
+                except ValueError:
+                    body = content
+                offset = len(content) - len(body)
+                opening, closed = thread_section(body)
+                at = matches[0].start() - offset
+                # The opening shows body[opening:closed] (excerpt); a step elsewhere, as under
+                # a closed heading, would be reported written yet never seen. The user closed
+                # that thread, so it is not reopened here either.
+                if opening is not None and not (opening <= at and (closed is None or at < closed)):
+                    raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
+                                       "the opening shows (e.g. under Closed Threads); "
+                                       "no Threads step of this request was written")
                 start = matches[0].end()
-                boundaries = starts + headings(content, 2) + headings(content, 1)
+                boundaries = starts + _line_headings(content, 2) + _line_headings(content, 1)
                 end = min((pos for pos in boundaries if pos >= start), default=len(content))
                 body = content[start:end]
                 if line in body.splitlines():
@@ -398,6 +458,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
     preview_overrides = {}
+    previous_card_archived = False
 
     # 1. Last-Session card update
     card_data = request.get("card")
@@ -441,7 +502,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         else:
             try:
                 last_session_rel = (companion_dir / "Last-Session.md").relative_to(vault).as_posix()
-                card_status, written_owner = _update_card(sync, last_session_rel, card_data, session, now_dt)
+                card_status, written_owner, previous_card_archived = _update_card(
+                    sync, last_session_rel, card_data, session, now_dt)
                 steps["card"] = card_status
                 if written_owner:
                     protected_owners.add(written_owner)
@@ -460,12 +522,16 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     updated, _ = _prepare_threads(content, threads_data, session)
                     if updated is not None and updated != content:
                         preview_overrides["Threads.md"] = updated
+                except HiddenThread as exc:
+                    steps["threads"] = _hidden_thread(exc)
                 except (ValueError, TypeError, AttributeError, NoteConflict, OSError, UnicodeError):
                     pass
         else:
             try:
                 threads_rel = (companion_dir / "Threads.md").relative_to(vault).as_posix()
                 steps["threads"] = _update_threads(sync, threads_rel, threads_data, session)
+            except HiddenThread as exc:
+                steps["threads"] = _hidden_thread(exc)
             except Exception as exc:
                 steps["threads"] = {"status": "error", "message": str(exc)}
 
@@ -481,11 +547,14 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         if dry_run:
             if preview["status"] != "dry_run":
                 steps["compact"] = preview["status"]
-            elif any(item["status"] == "needs_rewrite" or item.get("within_limit_after") is False
+            elif any(item["status"] == "needs_rewrite"
+                     or (item.get("within_limit_after") is False and not item.get("protected_cards"))
                      for item in files_preview):
                 steps["compact"] = "needs_rewrite"
             elif any(item["status"] == "planned" for item in files_preview):
                 steps["compact"] = "planned"
+            elif any(item["status"] == "deferred_active_sessions" for item in files_preview):
+                steps["compact"] = "deferred_active_sessions"
             else:
                 steps["compact"] = "skipped_within_limit"
         else:
@@ -499,13 +568,49 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                 ):
                     sync.sync()
             elif preview["status"] == "dry_run":
-                steps["compact"] = "skipped_within_limit"
+                if any(item["status"] == "deferred_active_sessions" for item in files_preview):
+                    steps["compact"] = "deferred_active_sessions"
+                else:
+                    steps["compact"] = "skipped_within_limit"
             else:
                 steps["compact"] = preview["status"]
     except Exception as exc:
         steps["compact"] = {"status": "error", "message": str(exc)}
 
-    # 4. Learn candidates
+    # 4. Receipt submission — runs before staging new learn candidates so this
+    # checkpoint's receipt resolves only previously staged candidates for its
+    # refs instead of immediately marking its own freshly staged ones distilled.
+    receipt_data = request.get("receipt")
+    if receipt_data:
+        if dry_run:
+            steps["receipt"] = "planned"
+        else:
+            try:
+                event_id = receipt_data.get("event_id")
+                summary = receipt_data.get("summary")
+                refs = receipt_data.get("refs")
+                links = receipt_data.get("links")
+                harness_val = harness or "manual"
+                sess_id = session or None
+                if isinstance(sess_id, str) and not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", sess_id):
+                    # A raw ID the receipt cannot store (#1415) takes the card's key, the hook's
+                    # `Receipt session=`. Accepted IDs are passed on unchanged, as before.
+                    sess_id = receipt_session(sess_id)
+
+                receipt_res = sync.receipt(
+                    event_id=event_id,
+                    summary=summary,
+                    refs=refs,
+                    harness=harness_val,
+                    session=sess_id,
+                    links=links, write_session=log_key, evidence=receipt_data.get("evidence"), reason=receipt_data.get("reason")
+                )
+                steps["receipt"] = receipt_res.get("status", "succeeded")
+                evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
+            except Exception as exc:
+                steps["receipt"] = {"status": "error", "message": str(exc)}
+
+    # 5. Learn candidates
     learn_data = request.get("learn")
     if learn_data:
         if dry_run:
@@ -521,40 +626,14 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     if cand:
                         if src:
                             src = _learning_source(sync, src)
-                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True)
+                        res = stage_candidate(state, sess_id, cand, source=src, scope=scp, deduplicate=True,
+                                              vault=vault)
                         if not res.get("idempotent"):
                             recorded += 1
                 steps["learn"] = {"status": "recorded" if recorded else "unchanged", "count": recorded}
             except Exception:
                 steps["learn"] = {"status": "error", "message":
                                   "Learning candidate was not confirmed; check its text and source visibility."}
-
-    # 5. Receipt submission
-    receipt_data = request.get("receipt")
-    if receipt_data:
-        if dry_run:
-            steps["receipt"] = "planned"
-        else:
-            try:
-                event_id = receipt_data.get("event_id")
-                summary = receipt_data.get("summary")
-                refs = receipt_data.get("refs")
-                links = receipt_data.get("links")
-                harness_val = harness or "manual"
-                sess_id = session or None
-
-                receipt_res = sync.receipt(
-                    event_id=event_id,
-                    summary=summary,
-                    refs=refs,
-                    harness=harness_val,
-                    session=sess_id,
-                    links=links, write_session=log_key, evidence=receipt_data.get("evidence"), reason=receipt_data.get("reason")
-                )
-                steps["receipt"] = receipt_res.get("status", "succeeded")
-                evidence = receipt_evidence_for(sync, vault, receipt_res.get("source"))
-            except Exception as exc:
-                steps["receipt"] = {"status": "error", "message": str(exc)}
 
     # 6. Chat trace
     chat_trace_data = request.get("chat_trace")
@@ -585,6 +664,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
         "steps": steps,
         "session": session or "cli"
     }
+    if previous_card_archived:
+        response["previous_card_archived"] = True
     if review is not None:
         response["goal"] = review
     if evidence is not None:

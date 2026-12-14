@@ -305,7 +305,7 @@ def evaluate(vault=None, questions=None, budgets=(2000, 5000), seed=83, floor=No
             report["records"] = len(notes)
         else:
             root = Path(vault).resolve()
-            labelled = json.loads(Path(questions).read_text(encoding="utf-8"))
+            labelled = json.loads(Path(questions).read_text(encoding="utf-8-sig"))
             if isinstance(labelled.get("controls"), list):
                 labelled["controls"] = {"controls": labelled["controls"]}
             store = runtime.MemoryStore(tmp / "runtime", root)

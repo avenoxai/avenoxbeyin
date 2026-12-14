@@ -330,7 +330,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         payload = _read_payload()
         output = pre_invocation(payload) if args.action == "pre-invocation" else stop(payload)
-    except (OSError, ValueError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError, json.JSONDecodeError):
         output = {} if args.action == "pre-invocation" else {"decision": "stop"}
     print(json.dumps(output, ensure_ascii=False))
     return 0

@@ -46,7 +46,9 @@ Windows'ta `python3` yerine `py -3` kullan.
 - `--detect` işletim sistemini, vault'un bir eşitleme klasöründe olup olmadığını, Obsidian ve
   Obsidian Sync izlerini ve vault bir git deposuysa git dizininin nerede olduğunu bildirir
   (uzak depolar okunmaz). `levels` alanı her kademe için eksikleri,
-  `current_fit` ortamın şu an neye benzediğini söyler.
+  `current_fit` ortamın şu an neye benzediğini söyler. Obsidian'ın Sync çekirdek eklentisinin
+  açık olması abonelik kanıtı sayılmaz (`core-plugins.json` vault ile başka makinelere de taşınır);
+  bu yüzden `obsidian-sync` önerilmez, `levels` altında doğrulaman gereken abonelik olarak görünür.
 - `--plan` çıktısında `manual_steps` senin elle yapman gerekenleri (vault'u taşımak, telefonda
   Obsidian'ı açmak gibi), `warnings` bilmen gereken riskleri listeler.
 - `--apply` yalnız seçilen kademeyi runtime state içindeki `devices.json` dosyasına yazar.
@@ -84,6 +86,8 @@ python3 beyin.py devices --sync-once --push   # temizse yereli de uzak depoya g�
 ```
 
 - `--sync-once` arka plan işi kurmaz, kirli çalışma ağacını sessizce commit/stash etmez (`dirty_worktree`, çıkış `2`) ve rebase çakışmasını sessizce ezmez (`conflict`, çıkış `2` + elle çözüm adımları).
+- `--sync-once` rebase'ten önce uzak depodan gelen değişikliğe bakar. Not düzenlemesinin üretmediği şu girdiler varsa hiçbir dosyaya dokunmadan durur (`unsafe_incoming`, çıkış `2`, yollar `unsafe_paths` içinde): sembolik bağ ya da alt modül (`link`, `submodule`); Yakala'nın bu makinede kalan `.ham/` ve `Yakala/dosyalar/` klasörlerindeki yollar (`yakala_local`); vault kökünde yeni bir Python modülü (`*.py`, `*.pyc`, `*.so`, `*.pyd` ya da `__init__` dosyası taşıyan bir paket klasörü), `yt-dlp.conf`, `.npmrc`, `package.json`, herhangi bir yerde yeni bir `node_modules/`, `__pycache__/` ya da `*.pyc` dosyası (`launch_file`); bu makinenin izlemediği ve `.gitignore` kurallarıyla dışarıda tuttuğu bir yol (yeni gelen ya da bu makinenin takipten çıkardığı), örneğin kurulum dosyaları ve `.claude/settings.local.json` (`ignored_here`). Bu durumda `git log --stat HEAD..@{u}` ile gelen commit'lere bak ve yolları gönderen cihazda kaldır. Zaten izlenen dosyalardaki değişiklikler ve silmeler bu kontrole takılmaz. Python önbelleğini (`__pycache__/`, `*.pyc`) Git'e koyma; `MULTI-MACHINE.md`'deki önerilen `.gitignore` onu dışarıda tutar. Kontrol Beyin'in kendi girdilerine bakar; ajan istemcilerinin kendiliğinden okuduğu başka kök dosyaları (örneğin `.mcp.json`, `.envrc`) incelemez.
+- `computers` kademesinde `devices`, `devices --plan --level computers`, `devices --sync-once` ve `doctor`, yerel Git sorgusu bekleyen stash girdileri bulursa sayılarını bildirir. Stash mesajları ve stash içindeki dosya adları gösterilmez.
 - `--apply --level solo` ile her zaman varsayılana dönülebilir (`devices-sync-last.json` dahil makine-yerel özet temizlenir).
 
 ## Git deposu olan vault
@@ -105,7 +109,7 @@ gerektirmez. Git dizinini eşitlenen klasörün dışında tut ya da bu vault'ta
   Bu komutu içermeyen eski bir motor sürümüne geri dönersen dosya yok sayılır.
 - Vault'a hiçbir dosya yazmaz; notları taşımaz, silmez, yeniden adlandırmaz. Vault'u eşitleme
   klasörüne taşımak senin adımındır.
-- `--detect`, `--plan` ve durum çıktısı ağa çıkmaz; git için yalnız yerel `rev-parse` çalışır.
+- `--detect`, `--plan` ve durum çıktısı yalnız yerel Git kontrolleri yapar.
 - `doctor` kademe açıkken bir satırla gösterir; kapalıyken yalnız `{"enabled": false}` yazar.
 
 ## Gerçek cihazda denenenler

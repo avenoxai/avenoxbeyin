@@ -7,11 +7,13 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch as mock_patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -418,6 +420,394 @@ class UsageReport(unittest.TestCase):
 def snapshot(root):
     return {str(p.relative_to(root)): (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
             for p in sorted(root.rglob('*')) if '__pycache__' not in p.parts}
+
+
+HERMES_V0235_DDL = """
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    parent_session_id TEXT,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    cwd TEXT
+);
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    role TEXT NOT NULL,
+    content TEXT,
+    tool_calls TEXT,
+    tool_name TEXT,
+    timestamp REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    compacted INTEGER NOT NULL DEFAULT 0,
+    api_content TEXT
+);
+"""
+
+
+class HermesUsageReport(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hermes-usage-')
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name)
+        (base / 'Kasa Şube 🔮' / 'knowledge/concepts').mkdir(parents=True)
+        self.vault = (base / 'Kasa Şube 🔮').resolve()
+        self.db_path = base / 'hermes_state.db'
+
+    def _create_db(self, ddl=HERMES_V0235_DDL, schema_version=33):
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(ddl)
+        if schema_version is not None:
+            conn.execute('INSERT INTO schema_version(version) VALUES (?)', (schema_version,))
+        conn.commit()
+        return conn
+
+    def test_hermes_telegram_session_counts_opened_unopened_unsuggested_and_skips(self):
+        conn = self._create_db()
+        now = time.time()
+        conn.execute(
+            "INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) VALUES (?, ?, NULL, ?, ?, ?)",
+            ('tg-1', 'telegram', now - 60, now - 10, str(self.vault)),
+        )
+        # Turn 1 (SessionStart companion)
+        opening = (COMPANION_HEADER
+                   + '\n[Related source: knowledge/concepts/acilan.md]\nozet\n'
+                   + '\n[Related source: knowledge/concepts/acilmayan.md]\nozet\n')
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
+            ('tg-1', 'merhaba', now - 55, 'merhaba\n\n' + opening),
+        )
+        # Assistant reads acilan.md and an unsuggested note ilgisiz.md
+        tc_reads = json.dumps([
+            {'id': 'c1', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': str(self.vault / 'knowledge/concepts/acilan.md')})
+            }},
+            {'id': 'c2', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': str(self.vault / 'knowledge/concepts/ilgisiz.md')})
+            }},
+        ])
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
+            ('tg-1', tc_reads, now - 50),
+        )
+        # Turn 2 (UserPromptSubmit JSON)
+        body = json.dumps({'records': [{'id': 'r0', 'source': 'knowledge/concepts/kabuk.md', 'text': 'ozet'}]})
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
+            ('tg-1', 'kabuk sorusu', now - 40, 'kabuk sorusu\n\n' + JSON_PREFIX + body),
+        )
+        tc_term = json.dumps([
+            {'id': 'c3', 'type': 'function', 'function': {
+                'name': 'terminal', 'arguments': json.dumps({'command': 'cat knowledge/concepts/kabuk.md'})
+            }},
+        ])
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
+            ('tg-1', tc_term, now - 35),
+        )
+        # Unrecognized individual records (unknown role, broken tool_calls JSON, broken V3 context)
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'mystery_role', 'x', ?)",
+            ('tg-1', now - 30),
+        )
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, tool_calls, timestamp) VALUES (?, 'assistant', '', ?, ?)",
+            ('tg-1', '{broken-json', now - 25),
+        )
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES (?, 'user', ?, ?, ?)",
+            ('tg-1', 'bozuk', now - 20, JSON_PREFIX + '{"records": ['),
+        )
+        conn.commit()
+        conn.close()
+
+        before = snapshot(Path(self.tmp.name))
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        self.assertEqual(snapshot(Path(self.tmp.name)), before)
+
+        hermes = report['hermes']
+        self.assertEqual(hermes['status'], 'ok')
+        self.assertEqual(hermes['schema_version'], 33)
+        self.assertEqual(hermes['sessions'], 1)
+        self.assertEqual(hermes['sources'], {'telegram': 1})
+        self.assertEqual(hermes['skipped'], {
+            'unrecognized_records': 1,
+            'unrecognized_contexts': 1,
+            'unrecognized_tool_inputs': 1,
+        })
+        main = hermes['main']
+        self.assertEqual(main['ranked']['all']['suggested'], 3)
+        self.assertEqual(main['ranked']['all']['opened_read_grep'], 1)
+        self.assertEqual(main['ranked']['all']['opened_with_shell'], 2)
+        self.assertEqual(main['unsuggested_opened']['read_grep'], {'opens': 1, 'distinct_notes': 1})
+
+    def test_hermes_unsupported_schemas_produce_no_ratios(self):
+        # Missing DB
+        missing = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
+                              hermes_db=Path(self.tmp.name) / 'missing.db')['hermes']
+        self.assertEqual(missing['status'], 'unsupported')
+        self.assertNotIn('main', missing)
+
+        # Wrong schema_version
+        conn = self._create_db(schema_version=32)
+        conn.close()
+        wrong_ver = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
+                                hermes_db=self.db_path)['hermes']
+        self.assertEqual(wrong_ver['status'], 'unsupported')
+        self.assertEqual(wrong_ver['schema_version'], 32)
+        self.assertNotIn('main', wrong_ver)
+
+        # Missing required column (api_content)
+        self.db_path.unlink()
+        bad_ddl = HERMES_V0235_DDL.replace(',\n    api_content TEXT', '')
+        conn = self._create_db(ddl=bad_ddl, schema_version=33)
+        conn.close()
+        bad_col = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude',
+                              hermes_db=self.db_path)['hermes']
+        self.assertEqual(bad_col['status'], 'unsupported')
+        self.assertNotIn('main', bad_col)
+
+    def test_claude_output_unchanged_without_hermes_db_and_cli_hermes_db_flag(self):
+        claude_dir = Path(self.tmp.name) / 'claude-proj'
+        Transcript(self.vault).records('SessionStart', 'knowledge/concepts/a.md').write(claude_dir / 's.jsonl')
+        baseline = usage.build(self.vault, projects_dir=claude_dir)
+        self.assertNotIn('hermes', baseline)
+
+        conn = self._create_db()
+        conn.execute(
+            "INSERT INTO sessions(id, source, started_at, cwd) VALUES ('tg-2', 'telegram', ?, ?)",
+            (time.time() - 10, str(self.vault)),
+        )
+        conn.execute(
+            "INSERT INTO messages(session_id, role, content, timestamp, api_content) VALUES ('tg-2', 'user', 'hi', ?, ?)",
+            (time.time() - 5, 'hi\n\n' + JSON_PREFIX + json.dumps({'records': [{'id': 'r0', 'source': f'knowledge/concepts/{SECRET}.md', 'text': 'x'}]})),
+        )
+        conn.commit()
+        conn.close()
+
+        script = ROOT / 'scripts/evaluate_v3_usage.py'
+        env = inherited_env(PYTHONIOENCODING='utf-8')
+        res_json = subprocess.run(
+            [sys.executable, str(script), '--vault', str(self.vault), '--projects-dir', str(claude_dir), '--hermes-db', str(self.db_path)],
+            cwd=self.tmp.name, env=env, capture_output=True, timeout=60,
+        )
+        self.assertEqual(res_json.returncode, 0, res_json.stderr.decode('utf-8', 'replace'))
+        out_json = res_json.stdout.decode('utf-8')
+        self.assertNotIn(SECRET, out_json)
+        parsed = json.loads(out_json)
+        self.assertEqual(parsed['main'], baseline['main'])
+        self.assertEqual(parsed['hermes']['status'], 'ok')
+
+        res_human = subprocess.run(
+            [sys.executable, str(script), '--vault', str(self.vault), '--projects-dir', str(claude_dir), '--hermes-db', str(self.db_path), '--human'],
+            cwd=self.tmp.name, env=env, capture_output=True, timeout=60,
+        )
+        self.assertEqual(res_human.returncode, 0, res_human.stderr.decode('utf-8', 'replace'))
+        self.assertIn('Hermes', res_human.stdout.decode('utf-8'))
+        self.assertNotIn(SECRET, res_human.stdout.decode('utf-8'))
+
+    # Maintainer review of #1458: a WAL database, sessions of other vaults, raw source values.
+
+    def _wal_db(self):
+        hermes = Path(self.tmp.name) / 'hermes-home'
+        hermes.mkdir(exist_ok=True)
+        self.db_path = hermes / 'state.db'
+        conn = self._create_db()
+        conn.execute('PRAGMA journal_mode=WAL')
+        return hermes, conn
+
+    def _session(self, conn, session_id, source, cwd, parent=None):
+        now = time.time()
+        conn.execute('INSERT INTO sessions(id, source, parent_session_id, started_at, ended_at, cwd) '
+                     'VALUES (?, ?, ?, ?, ?, ?)', (session_id, source, parent, now - 60, now - 10, cwd))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, api_content) "
+                     "VALUES (?, 'user', 'merhaba', ?, ?)",
+                     (session_id, now - 50, 'merhaba\n\n' + COMPANION_HEADER
+                      + '\n[Related source: knowledge/concepts/acilan.md]\nozet\n'))
+
+    def test_hermes_wal_database_is_read_through_a_copy_and_gains_no_side_file(self):
+        hermes, conn = self._wal_db()
+        self._session(conn, 'cli-1', 'cli', str(self.vault))
+        conn.commit()
+        conn.close()
+        self.assertEqual(sorted(p.name for p in hermes.iterdir()), ['state.db'])
+        before = snapshot(hermes)
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        self.assertEqual(report['hermes']['sessions'], 1)
+        # PR head: mode=ro still created state.db-shm and state.db-wal beside the database.
+        self.assertEqual(snapshot(hermes), before)
+
+        # A running Hermes keeps new rows in the WAL: the copy reads them, nothing is added.
+        live = sqlite3.connect(self.db_path)
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        self._session(live, 'cli-2', 'cli', str(self.vault))
+        live.commit()
+        names = sorted(p.name for p in hermes.iterdir())
+        report = usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path)
+        live.close()
+        self.assertEqual(report['hermes']['sessions'], 2)
+        self.assertEqual(names, ['state.db', 'state.db-shm', 'state.db-wal'])
+
+    def test_hermes_counts_only_this_vaults_sessions_and_known_sources(self):
+        base = Path(self.tmp.name)
+        other = base / 'Baska Kasa'
+        other.mkdir()
+        state = base / 'state'
+        state.mkdir()
+        (self.vault / '.beyin-runtime.json').write_text(json.dumps({'state': str(state.resolve()), 'schema': 1}),
+                                                       encoding='utf-8')
+        served = hashlib.sha256('tg-served'.encode()).hexdigest()
+        (state / 'hermes-turns.json').write_text(json.dumps({'schema': 2, 'sessions': {
+            served: {'turns': 3, 'platform': 'telegram', 'at': time.time() - 30}}}), encoding='utf-8')
+        _, conn = self._wal_db()
+        self._session(conn, 'cli-own', 'cli', str(self.vault / 'knowledge'))
+        self._session(conn, 'cli-other', 'cli', str(other))
+        self._session(conn, 'cli-prefix', 'cli', str(self.vault) + '-kopya')
+        self._session(conn, 'tg-served', 'telegram', None)
+        self._session(conn, 'tg-child', 'telegram', None, parent='tg-served')
+        self._session(conn, 'tg-foreign', 'telegram', None)
+        self._session(conn, 'raw-source', 'telegram:chat=4815162342 ' + str(other), str(self.vault))
+        conn.commit()
+        conn.close()
+        report = usage.build(self.vault, projects_dir=base / 'no-claude', hermes_db=self.db_path)
+        hermes = report['hermes']
+        self.assertEqual(hermes['sessions'], 4, hermes)
+        self.assertEqual(hermes['sessions_outside_vault'], 3)
+        self.assertEqual(hermes['sources'], {'cli': 1, 'other': 1, 'telegram': 2})
+        self.assertEqual((hermes['main']['transcripts'], hermes['subagent']['transcripts']), (3, 1))
+        dumped = json.dumps(report, ensure_ascii=False)
+        for private in ('4815162342', 'Baska Kasa', 'tg-foreign', 'cli-other'):
+            self.assertNotIn(private, dumped)
+
+    # Second review of #1458: snapshot consistency, size cap, canonical membership, precedence.
+
+    def _build(self, names=False):
+        return usage.build(self.vault, projects_dir=Path(self.tmp.name) / 'no-claude', hermes_db=self.db_path,
+                           names=names)['hermes']
+
+    def _racing_open(self, live, times, tag):
+        """os.open that commits a new session in the live Hermes database while the report copies it."""
+        real_open, calls = usage.os.open, []
+
+        def racing(path, flags, *args, **kwargs):
+            if str(path) == str(self.db_path) and len(calls) < times:
+                calls.append(path)
+                self._session(live, f'during-copy-{tag}-{len(calls)}', 'cli', str(self.vault))
+                live.commit()
+                live.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            return real_open(path, flags, *args, **kwargs)
+        return mock_patch.object(usage.os, 'open', racing)
+
+    def test_hermes_copy_taken_while_hermes_writes_is_retried_then_reported_unavailable(self):
+        hermes, live = self._wal_db()
+        live.execute('PRAGMA wal_autocheckpoint=0')
+        self._session(live, 'cli-1', 'cli', str(self.vault))
+        live.commit()
+        self.addCleanup(live.close)
+        with self._racing_open(live, 1, 'once'):
+            once = self._build()
+        # PR head took the copy as it was: one write between WAL and main file went unnoticed.
+        self.assertEqual((once['status'], once['sessions']), ('ok', 2), once)
+        with self._racing_open(live, 1000, 'always'):
+            always = self._build()
+        self.assertEqual((always['status'], always['reason']), ('unavailable', 'unstable_snapshot'))
+        self.assertNotIn('main', always)
+        self.assertEqual(sorted(p.name for p in hermes.iterdir()), ['state.db', 'state.db-shm', 'state.db-wal'])
+
+    def test_hermes_database_over_the_copy_cap_is_skipped(self):
+        _, conn = self._wal_db()
+        self._session(conn, 'cli-1', 'cli', str(self.vault))
+        conn.commit()
+        conn.close()
+        size = self.db_path.stat().st_size
+        with mock_patch.object(usage, 'HERMES_COPY_MAX_BYTES', size - 1, create=True):
+            skipped = self._build()
+        self.assertEqual((skipped['status'], skipped['reason']), ('skipped', 'too_large'))
+        self.assertNotIn('main', skipped)
+        self.assertEqual(self._build()['status'], 'ok')
+
+    def test_hermes_membership_is_canonical_containment(self):
+        base = Path(self.tmp.name)
+        outside = base / 'disarisi'
+        (outside / 'alt').mkdir(parents=True)
+        _, conn = self._wal_db()
+        cases = {'vault-root': (str(self.vault), True), 'vault-child': (str(self.vault / 'knowledge'), True),
+                 'relative': ('knowledge', False), 'missing': (str(self.vault / 'yok'), False),
+                 'prefix': (str(self.vault) + '-kopya', False)}
+        try:
+            (self.vault / 'link').symlink_to(outside, target_is_directory=True)
+            cases['through-link'] = (str(self.vault / 'link' / 'alt'), False)
+        except (OSError, NotImplementedError):
+            pass  # no symlinks on this runner
+        upper = self.vault.with_name(self.vault.name.upper())  # only the vault's own name: its parents must exist
+        case_sensitive = not upper.exists()
+        if case_sensitive:
+            upper.mkdir()  # a different folder whose name differs only by case
+        cases['case-variant'] = (str(upper), not case_sensitive)
+        for session_id, (cwd, _) in cases.items():
+            self._session(conn, session_id, 'cli', cwd)
+        conn.commit()
+        conn.close()
+        expected = {sid for sid, (_, inside) in cases.items() if inside}
+        hermes = self._build()
+        # PR head: relative, missing and symlinked cwds counted as inside by spelling.
+        self.assertEqual((hermes['sessions'], hermes['sessions_outside_vault']),
+                         (len(expected), len(cases) - len(expected)), cases)
+        rows = [{'id': sid, 'cwd': cwd, 'parent_session_id': None} for sid, (cwd, _) in cases.items()]
+        self.assertEqual(usage._hermes_in_vault(rows, self.vault, set()), expected)
+
+    def test_hermes_membership_precedence_own_cwd_then_served_then_parent(self):
+        other = Path(self.tmp.name) / 'Baska Kasa'
+        other.mkdir()
+        served = {hashlib.sha256(b'served').hexdigest(), hashlib.sha256(b'served-child-elsewhere').hexdigest()}
+        rows = [
+            {'id': 'served', 'cwd': None, 'parent_session_id': None},
+            {'id': 'foreign', 'cwd': None, 'parent_session_id': None},
+            # 1. own cwd decides, whatever the parent or the served record says
+            {'id': 'child-in-other-vault', 'cwd': str(other), 'parent_session_id': 'served'},
+            {'id': 'served-child-elsewhere', 'cwd': str(other), 'parent_session_id': 'served'},
+            {'id': 'child-in-vault', 'cwd': str(self.vault), 'parent_session_id': 'foreign'},
+            # 3. no own evidence: the parent's membership, through several levels
+            {'id': 'child-of-served', 'cwd': '', 'parent_session_id': 'served'},
+            {'id': 'grandchild', 'cwd': None, 'parent_session_id': 'child-of-served'},
+            {'id': 'child-of-foreign', 'cwd': None, 'parent_session_id': 'foreign'},
+            # 4. no evidence at all, including a parent cycle and a missing parent
+            {'id': 'cycle-a', 'cwd': None, 'parent_session_id': 'cycle-b'},
+            {'id': 'cycle-b', 'cwd': None, 'parent_session_id': 'cycle-a'},
+            {'id': 'orphan', 'cwd': None, 'parent_session_id': 'gone'},
+        ]
+        self.assertEqual(usage._hermes_in_vault(rows, self.vault, served),
+                         {'served', 'child-in-vault', 'child-of-served', 'grandchild'})
+
+    def test_hermes_session_outside_the_vault_adds_no_names_or_counts(self):
+        other = Path(self.tmp.name) / 'Baska Kasa'
+        other.mkdir()
+        _, conn = self._wal_db()
+        self._session(conn, 'own', 'cli', str(self.vault))
+        conn.commit()
+        conn.close()
+        alone = self._build(names=True)
+        conn = sqlite3.connect(self.db_path)
+        now = time.time()
+        conn.execute('INSERT INTO sessions(id, source, started_at, ended_at, cwd) VALUES (?, ?, ?, ?, ?)',
+                     ('foreign', 'cli', now - 60, now - 10, str(other)))
+        conn.execute("INSERT INTO messages(session_id, role, content, timestamp, api_content) "
+                     "VALUES ('foreign', 'user', 'x', ?, ?)",
+                     (now - 50, 'x\n\n' + COMPANION_HEADER + '\n[Related source: knowledge/concepts/DISARI_ONERI.md]\nozet\n'))
+        calls = json.dumps([{'id': 'c1', 'type': 'function', 'function': {'name': 'read_file', 'arguments': json.dumps(
+            {'path': str(self.vault / 'knowledge/concepts/DISARI_OKUMA.md')})}}])
+        conn.execute("INSERT INTO messages(session_id, role, content, tool_calls, timestamp) "
+                     "VALUES ('foreign', 'assistant', '', ?, ?)", (calls, now - 40))
+        conn.commit()
+        conn.close()
+        with_foreign = self._build(names=True)
+        self.assertEqual(with_foreign['sessions_outside_vault'], 1)
+        for scope in ('main', 'subagent'):
+            self.assertEqual(with_foreign[scope], alone[scope])
+        dumped = json.dumps(with_foreign, ensure_ascii=False)
+        self.assertNotIn('DISARI_', dumped)
 
 
 if __name__ == '__main__':

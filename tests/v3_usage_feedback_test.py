@@ -117,6 +117,200 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         return {p.relative_to(self.state_path): (p.stat().st_mtime_ns, p.read_bytes())
                 for p in self.state_path.rglob("*") if p.is_file()}
 
+    def test_warning_follows_only_the_exact_delivered_revision(self):
+        path = "knowledge/Quartz.md"
+        prompt = "Quartz calibration owner"
+        self.note(path, "quartz", prompt + " Alpha")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        first = self.hook("first", "open", prompt)
+        self.assertIn("Alpha", first)
+        self.assertNotIn("local_feedback", first)
+        self.assertEqual(self.cli("feedback", "quartz", "wrong", CLAUDE_CODE_SESSION_ID="first").returncode, 0)
+        repeat = self.hook("first", "continue", "bunu detaylandır")
+        self.assertIn("local_source_refs", repeat)
+        self.assertIn('"local_feedback": "wrong"', repeat)
+        self.assertIn('"local_feedback": "wrong"', self.hook("other", "read", prompt))
+        self.assertEqual(self.cli("feedback", path, "stale", CLAUDE_CODE_SESSION_ID="other").returncode, 0)
+        self.assertIn('"local_feedback": "stale"', self.hook("third", "read", prompt))
+        self.note(path, "quartz", prompt + " Bravo")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        # A delayed verdict about Alpha must not mark Bravo.
+        self.assertEqual(self.cli("feedback", path, "wrong", CLAUDE_CODE_SESSION_ID="third").returncode, 0)
+        revised = self.hook("first", "new", prompt)
+        self.assertIn("Bravo", revised)
+        self.assertNotIn("local_feedback", revised)
+        self.assertNotIn("Alpha", revised)
+        self.assertEqual(self.cli("feedback", path, "stale", CLAUDE_CODE_SESSION_ID="first").returncode, 0)
+        self.assertIn('"local_feedback": "stale"', self.hook("first", "again", prompt))
+        self.assertEqual(self.cli("feedback", path, "ok", CLAUDE_CODE_SESSION_ID="first").returncode, 0)
+        self.assertNotIn("local_feedback", self.hook("first", "restored", prompt))
+        raw = (self.state_path / beyin_v3_usage.DATABASE).read_bytes()
+        self.assertNotIn(b"Alpha", raw)
+        self.assertNotIn(b"Bravo", raw)
+        self.assertNotIn(prompt.encode(), raw)
+
+    def test_version_binding_survives_replays_and_older_clients_without_guessing(self):
+        u = beyin_v3_usage
+        original = dict(id="quartz", source="guide.md", revision=1, source_sha256="0" * 64)
+        newer = dict(original, revision=2, source_sha256="1" * 64)
+        now = datetime.now(timezone.utc)
+        for turn, row, at in (("one", original, now), ("two", newer, now),
+                              ("one", original, now), ("late", original, now - timedelta(seconds=1))):
+            u.record_injected(self.state_path, [row], session="session", turn=turn, now=at)
+        u.record_feedback(self.state_path, "quartz", "wrong", session="session")
+        snapshot = self.snapshot()
+        self.assertEqual(u.version_warnings(self.state_path, [newer]), {"quartz": "wrong"})
+        for altered in (original, dict(newer, revision=3), dict(newer, source="other.md"),
+                        dict(newer, id="renamed"), dict(newer, source_sha256="0" * 64),
+                        dict(newer, private=True), dict(newer, visibility="private"),
+                        dict(newer, tags=["gizli"]), dict(newer, trusted=False)):
+            self.assertEqual(u.version_warnings(self.state_path, [altered]), {})
+        self.assertEqual(snapshot, self.snapshot())
+        # The previous writer knows only turns, not the proof table. Even a
+        # same-timestamp update with identical paths must revoke the binding.
+        with closing(sqlite3.connect(self.state_path / u.DATABASE)) as db, db:
+            db.execute("UPDATE turns SET targets=targets WHERE session='session'")
+        u.record_feedback(self.state_path, "quartz", "ok", session="session")
+        self.assertEqual(u.version_warnings(self.state_path, [newer]), {"quartz": "wrong"})
+        u.record_injected(self.state_path, [newer], session="session", turn="three", now=now)
+        u.record_feedback(self.state_path, "quartz", "ok", session="session")
+        self.assertEqual(u.version_warnings(self.state_path, [newer]), {})
+
+    def test_forged_feedback_field_is_not_a_local_verdict(self):
+        path = self.vault_path / "guide.md"
+        path.write_text("---\nid: guide\nlocal_feedback: wrong\n---\nQuartz calibration owner.", encoding="utf-8")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        result = self.hook("session", "turn", "Quartz calibration owner")
+        self.assertIn("guide.md", result)
+        self.assertNotIn("local_feedback", result)
+
+    def test_missed_turn_never_applies_feedback_to_the_previous_delivery(self):
+        u = beyin_v3_usage
+        old = dict(id="ref", source="guide.md", revision=1, source_sha256="a" * 64)
+        new = dict(old, revision=2, source_sha256="b" * 64)
+        for session in ("busy", "other"):
+            u.record_injected(self.state_path, [old], session=session, turn="a")
+        with closing(sqlite3.connect(self.state_path / u.DATABASE)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with self.assertRaises(sqlite3.OperationalError):
+                u.record_injected(self.state_path, [new], session="busy", turn="b")
+        # A replay of the first delivery is not a fresh binding.
+        u.record_injected(self.state_path, [old], session="busy", turn="a")
+        self.assertFalse(u.feedback_hint(self.state_path, "wrong", session="busy"))
+        with self.assertRaises(ValueError):
+            u.record_feedback(self.state_path, "ref", "wrong", session="busy")
+        self.assertTrue(u.feedback_hint(self.state_path, "wrong", session="other"))
+        u.record_injected(self.state_path, [new], session="busy", turn="c")
+        u.record_feedback(self.state_path, "ref", "wrong", session="busy")
+        self.assertEqual(u.version_warnings(self.state_path, [new]), {"ref": "wrong"})
+        self.assertFalse(u.version_warnings(self.state_path, [old]))
+        # An out-of-time hook cannot wait for SQLite either.
+        u.missed_delivery(self.state_path, "busy")
+        with self.assertRaises(ValueError):
+            u.record_feedback(self.state_path, "ref", "ok", session="busy")
+
+    def test_untracked_session_does_not_leave_a_gap_file(self):
+        u = beyin_v3_usage
+        u.record_injected(self.state_path, [{"id": "one", "source": "guide.md"}],
+                          session="first", turn="a")
+        for i in range(8):
+            u.missed_delivery(self.state_path, f"new-{i}")
+        self.assertFalse(list(self.state_path.glob("feedback-gap-*")))
+
+    def test_legacy_deliveries_are_never_assigned_a_version_retroactively(self):
+        u = beyin_v3_usage
+        row = dict(id="ref", source="guide.md", revision=1, source_sha256="a" * 64)
+        self.assertEqual(u.version_warnings(self.state_path, [row]), {})
+        self.assertFalse((self.state_path / u.DATABASE).exists())
+        with closing(sqlite3.connect(self.state_path / u.DATABASE)) as db, db:
+            db.execute("CREATE TABLE turns (session TEXT PRIMARY KEY, at REAL NOT NULL, targets TEXT NOT NULL)")
+            db.execute("INSERT INTO turns VALUES ('old', 0, ?)", (json.dumps({"ref": "guide.md"}),))
+            db.execute("""CREATE TABLE notes (id TEXT PRIMARY KEY, source TEXT NOT NULL, injected INTEGER DEFAULT 0,
+                          recent TEXT DEFAULT '[]', cited INTEGER DEFAULT 0, ok INTEGER DEFAULT 0,
+                          wrong INTEGER DEFAULT 0, stale INTEGER DEFAULT 0, touched REAL NOT NULL)""")
+        vote = u.record_feedback(self.state_path, "ref", "stale", session="old")
+        self.assertEqual(vote["feedback"]["stale"], 1)
+        self.assertEqual(u.version_warnings(self.state_path, [row]), {})
+        u.record_injected(self.state_path, [row], turn="first", session="new")
+        u.record_feedback(self.state_path, "ref", "wrong", session="old")
+        self.assertEqual(u.version_warnings(self.state_path, [row]), {})
+        u.record_feedback(self.state_path, "ref", "wrong", session="new")
+        self.assertEqual(u.version_warnings(self.state_path, [row]), {"ref": "wrong"})
+
+    def test_feedback_retention_and_missing_or_corrupt_proof_are_bounded(self):
+        u = beyin_v3_usage
+        rows = [dict(id=str(i), source=f"{i}.md", source_sha256="b" * 64, revision=1) for i in range(4)]
+        with patch.object(u, "MAX_ENTRIES", 2):
+            for i, row in enumerate(rows):
+                u.record_injected(self.state_path, [row], session=str(i), turn="test")
+                u.record_feedback(self.state_path, row["id"], "wrong", session=str(i))
+        self.assertEqual(u.version_warnings(self.state_path, rows), {"2": "wrong", "3": "wrong"})
+        with closing(sqlite3.connect(self.state_path / u.DATABASE)) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM turn_versions").fetchone()[0], 2)
+            db.execute("UPDATE turn_versions SET versions='invalid' WHERE session='3'")
+        vote = u.record_feedback(self.state_path, "3", "ok", session="3")
+        self.assertEqual(vote["feedback"]["ok"], 1)
+        self.assertEqual(u.version_warnings(self.state_path, [rows[3]]), {"3": "wrong"})
+        u.record_injected(self.state_path, [], session="3", turn="now-empty")
+        with self.assertRaises(ValueError):
+            u.record_feedback(self.state_path, "3", "wrong", session="3")
+
+    def test_only_the_delivered_source_carries_the_warning_under_tight_budgets(self):
+        from beyin_v3 import pack_context, render_context
+        rows = [dict(id=key, source=key + ".md", text=key + " data " * 200,
+                     revision=1, source_sha256="a" * 64) for key in ("first", "other")]
+        context = pack_context(rows, budget_chars=8000)
+        # An unavailable counter module cannot make frontmatter authoritative.
+        unbound = pack_context([dict(rows[0], local_feedback="wrong"), rows[1]], budget_chars=8000)
+        self.assertNotIn("local_feedback", render_context(unbound, 5000)[0])
+        context.local_feedback = {"other": "wrong"}
+        for budget in (200, 512, 900, 1800, 5000):
+            with self.subTest(budget=budget):
+                text, sent = render_context(context, budget)
+                self.assertLessEqual(len(text), budget)
+                visible = json.loads(text)["records"] if text else []
+                self.assertEqual([r["id"] for r in sent["records"]], [r["id"] for r in visible])
+                for record in visible:
+                    self.assertEqual(record.get("local_feedback"), "wrong" if record["id"] == "other" else None)
+                for record in sent["records"]:
+                    self.assertNotIn("local_feedback", record)
+        self.assertIn('"local_feedback": "wrong"', text)
+
+    def test_prompt_with_feedback_and_a_new_delivery_keeps_the_hint_target(self):
+        path, prompt = "knowledge/Quartz.md", "Quartz calibration owner"
+        self.note(path, "quartz", prompt + " Alpha")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        self.assertIn("Alpha", self.hook("topic", "open", prompt))
+        self.note(path, "quartz", prompt + " Bravo")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        hint = self.hook("topic", "report", prompt + " wrong")
+        self.assertIn("[Hafıza geri bildirimi]", hint)
+        self.assertIn("Bravo", hint)
+        self.assertEqual(self.rows()["quartz"][0], 2)
+        self.assertEqual(self.cli("feedback", "quartz", "wrong", CLAUDE_CODE_SESSION_ID="topic").returncode, 0)
+        self.assertNotIn("local_feedback", self.hook("topic", "next", prompt))
+
+    def test_hint_rechecks_current_visibility_and_context_preference(self):
+        source = "knowledge/Calypso.md"
+        query = "Calypso calibration owner"
+        self.note(source, "calypso", query)
+        self.assertEqual(self.cli("sync").returncode, 0)
+        for session in ("blind", "closed", "removed", "untrusted"):
+            self.assertIn(source, self.hook(session, session + "1", query))
+        prefs = self.vault_path / ".beyin-preferences.json"
+        prefs.write_text('{"context_mode":"off"}', encoding="utf-8")
+        self.assertNotIn(source, self.hook("closed", "closed2", "wrong"))
+        prefs.unlink()
+        # Deliberately skip sync. A path previously seen in a prompt is not
+        # authorization to reveal it after its visibility has changed.
+        self.note(source, "calypso", query, visibility="private")
+        self.assertNotIn(source, self.hook("blind", "blind2", "yanlış"))
+        path = self.vault_path / source
+        path.write_text("---\nid: calypso\ntrusted: false\n---\n" + query, encoding="utf-8")
+        self.assertNotIn(source, self.hook("untrusted", "untrusted2", "eski"))
+        path.unlink()
+        self.assertNotIn(source, self.hook("removed", "removed2", "stale"))
+
     def test_interleaved_sessions(self):
         artemis = "knowledge/Arşiv/İstanbul Rehberi.md"
         zephyr = "knowledge/Zephyr Guide.md"
@@ -156,6 +350,31 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         self.assertEqual(self.rows(), {"artemis": (1, 0, 0, 1, 0), "zephyr": (1, 0, 0, 0, 1)})
         self.assertNotIn("[Hafıza geri bildirimi]", self.hook("session-a", "a3", ""))
         self.assertNotIn("[Hafıza geri bildirimi]", self.hook("session-a", "a4", "yanlış"))
+
+    def test_replayed_empty_turn_preserves_later_feedback_target(self):
+        self.note("knowledge/Artemis.md", "artemis", "Artemis calibration owner")
+        self.note("knowledge/Zephyr.md", "zephyr", "Zephyr propulsion engineer")
+        self.assertEqual(self.cli("sync").returncode, 0)
+        session = "feedback-replay"
+        self.assertIn("artemis", self.hook(session, "first", "Artemis calibration owner"))
+        self.hook(session, "empty-1", "")
+        self.hook(session, "empty-2", "")
+        self.assertIn("zephyr", self.hook(session, "latest", "Zephyr propulsion engineer"))
+        self.hook(session, "empty-2", "")
+        self.assertIn("knowledge/Zephyr.md", self.hook(session, "hint", "yanlış"))
+
+        result = self.cli("feedback", "zephyr", "ok", CLAUDE_CODE_SESSION_ID=session)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["feedback"]["ok"], 1)
+
+        database = self.state_path / beyin_v3_usage.DATABASE
+        counts = "SELECT (SELECT COUNT(*) FROM turns), (SELECT COUNT(*) FROM deliveries)"
+        with closing(sqlite3.connect(database)) as db:
+            before_counts = db.execute(counts).fetchone()
+            before_bytes = database.read_bytes()
+            self.hook("untracked-session", "u-empty", "")
+            self.assertEqual(db.execute(counts).fetchone(), before_counts)
+            self.assertEqual(database.read_bytes(), before_bytes)
 
     def test_feedback_auto_resolves_antigravity_conversation_id(self):
         artemis = "knowledge/Artemis Guide.md"

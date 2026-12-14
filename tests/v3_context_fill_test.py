@@ -464,6 +464,131 @@ class ContextFillTest(unittest.TestCase):
         self.assertEqual(res['decision'], 'continue')
         self.assertIn('160.000', res['reason'])
 
+    def test_inline_transcript_scans_past_empty_assistant_respecting_turn_and_optout(self):
+        same_turn = {
+            'transcript': [
+                {'role': 'user', 'content': 'analyze this'},
+                {'role': 'assistant', 'usage': {'input_tokens': 100000, 'cache_read_input_tokens': 60000}},
+                {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]},
+                {'role': 'assistant', 'usage': {'input_tokens': 999999}, 'isApiErrorMessage': True},
+                {'role': 'assistant', 'content': 'done'},
+            ]
+        }
+        self.assertEqual(cf._extract_context_tokens(same_turn), 160000)
+
+        new_turn = {
+            'transcript': [
+                {'role': 'user', 'content': 'old turn'},
+                {'role': 'assistant', 'usage': {'input_tokens': 160000}},
+                {'role': 'user', 'content': 'new turn'},
+                {'role': 'assistant', 'content': 'no usage yet'},
+            ]
+        }
+        self.assertEqual(cf._extract_context_tokens(new_turn), 0)
+
+        for optout_content in (
+            '[Kaydetme] please',
+            [{'type': 'text', 'text': 'ignore [kaydetme]'}],
+            ['İptal [KaYdEtMe]'],
+        ):
+            with self.subTest(optout=optout_content):
+                optout_payload = {
+                    'transcript': [
+                        {'role': 'user', 'content': optout_content},
+                        {'role': 'assistant', 'usage': {'input_tokens': 250000}},
+                    ],
+                    'usage': {'input_tokens': 300000},
+                }
+                self.assertEqual(cf._extract_context_tokens(optout_payload), 0)
+
+    def test_inline_transcript_turn_or_assistant_blocks_top_level_usage_fallback(self):
+        cf.save_config(self.state, {'enabled': True, 'first_threshold': 150000, 'repeat_threshold': 75000})
+
+        blocked_cases = [
+            ('new_turn_empty_assistant', [
+                {'role': 'user', 'content': 'old'},
+                {'role': 'assistant', 'usage': {'input_tokens': 180000}},
+                {'role': 'user', 'content': 'new'},
+                {'role': 'assistant', 'content': 'no usage'},
+            ]),
+            ('empty_assistant_only', [{'role': 'assistant', 'content': 'no usage'}]),
+            ('user_boundary_only', [{'role': 'user', 'content': 'new'}]),
+        ]
+        for label, transcript in blocked_cases:
+            with self.subTest(case=label):
+                payload = {
+                    'session_id': f'inline-{label}',
+                    'stop_hook_active': False,
+                    'transcript': transcript,
+                    'usage': {'input_tokens': 250000},
+                }
+                self.assertEqual(cf._extract_context_tokens(payload), 0)
+                self.assertIsNone(cf.context_fill_reminder(payload, self.state, 'claude', 'Stop'))
+
+        # Legacy callers with only top-level usage (no inline turn/assistant) keep reminding.
+        for label, extra in (('absent_transcript', {}), ('empty_transcript', {'transcript': []})):
+            with self.subTest(legacy=label):
+                legacy_payload = {'session_id': f'inline-{label}', 'stop_hook_active': False,
+                                  'usage': {'input_tokens': 200000}, **extra}
+                self.assertEqual(cf._extract_context_tokens(legacy_payload), 200000)
+                res = cf.context_fill_reminder(legacy_payload, self.state, 'claude', 'Stop')
+                self.assertIsNotNone(res)
+                self.assertEqual(res['decision'], 'block')
+
+        # Same-turn search uses the last valid assistant usage in the turn rather than top-level usage.
+        same_turn_payload = {
+            'session_id': 'inline-same-turn',
+            'stop_hook_active': False,
+            'transcript': [
+                {'role': 'user', 'content': 'go'},
+                {'role': 'assistant', 'usage': {'input_tokens': 160000}},
+                {'role': 'assistant', 'content': 'trailing'},
+            ],
+            'usage': {'input_tokens': 250000},
+        }
+        self.assertEqual(cf._extract_context_tokens(same_turn_payload), 160000)
+        res_same = cf.context_fill_reminder(same_turn_payload, self.state, 'claude', 'Stop')
+        self.assertIsNotNone(res_same)
+        self.assertEqual(res_same['decision'], 'block')
+        self.assertIn('160.000', res_same['reason'])
+
+    def test_inline_transcript_ignores_user_rows_without_prompt_content(self):
+        cf.save_config(self.state, {'enabled': True, 'first_threshold': 150000, 'repeat_threshold': 75000})
+        user_rows = ({'role': 'user'}, {'role': 'user', 'content': 42})
+        for index, row in enumerate(user_rows):
+            for expected, transcript in (
+                ('175.000', [
+                    {'role': 'user', 'content': 'start'},
+                    {'role': 'assistant', 'usage': {'input_tokens': 175000}},
+                    row,
+                    {'role': 'assistant', 'content': 'done'},
+                ]),
+                ('240.000', [row]),
+            ):
+                with self.subTest(row=row, expected=expected):
+                    payload = {'session_id': f'inline-malformed-{index}-{len(transcript)}',
+                               'transcript': transcript, 'usage': {'input_tokens': 240000}}
+                    result = cf.context_fill_reminder(payload, self.state, 'claude', 'Stop')
+                    self.assertIsNotNone(result)
+                    self.assertEqual(result['decision'], 'block')
+                    self.assertIn(expected, result['reason'])
+
+    def test_inline_transcript_opt_out_ignores_nested_non_text(self):
+        cf.save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        nested = '[kaydetme]'
+        for _ in range(850):
+            nested = [nested]
+        for index, part in enumerate((nested, {'type': 'text', 'text': nested}, ['[kaydetme]'])):
+            with self.subTest(case=index):
+                payload = {'session_id': f'inline-nested-{index}', 'transcript': [
+                    {'role': 'user', 'content': [part, 'devam et']},
+                    {'role': 'assistant', 'usage': {'input_tokens': 175000}},
+                ]}
+                result = cf.context_fill_reminder(payload, self.state, 'claude', 'Stop')
+                self.assertIsNotNone(result)
+                self.assertEqual(result['decision'], 'block')
+                self.assertIn('175.000', result['reason'])
+
 
 if __name__ == '__main__':
     unittest.main()

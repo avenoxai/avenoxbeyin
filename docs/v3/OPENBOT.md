@@ -23,6 +23,8 @@ Plan dosya yollarını ve yapılacak işlemi gösterir. Mevcut talimatlar deği�
 - `.agents/skills/beyin-v3/SKILL.md`
 - `.claude/skills/beyin-v3/SKILL.md`
 
+Kurucu, satır sonları bütünüyle LF veya CRLF olan yönetilen `AGENTS.md` bloğunu ve `SKILL.md` dosyalarını tanır. `--install --replace` mevcut satır sonlarını korur.
+
 Blok ve beceriler mutlak kasa veya çalışma alanı yolu içermez. Ajan, oturumda verilen kasa yolunu kullanır. Sahiplik işareti kasa yolunun özetidir. İkinci bir kasaya devir veya kasa taşındıktan sonra yeniden bağlama için yeni kasadan önce `--print-config --replace`, ardından `--install --replace` çalıştır. Devir yalnız tanınan kurucu şablonlarına uygulanır. Düzenlenmiş beceriler korunur. Önceki deneme sürümünün sahiplik bilgisi içermeyen bloğunu aşağıdaki elle temizleme adımlarıyla incele.
 
 Kurulum, plan ve kaldırma tüm hedefleri önceden denetler. Kasanın içini, kasayı kapsayan dizinleri, geniş kapsamlı kökleri, sembolik bağlantı ve junction içeren yolları reddeder. `AGENTS.md` değişecekse önce mevcut baytlar aynı klasörde `AGENTS.md.bak` veya numaralı bir yedeğe yazılır. Yedekler kişisel ajan talimatları içerebilir. Paylaşıma açmadan önce bunları ve varsa eski deneme sürümünün kaydettiği mutlak yolları gözden geçir.

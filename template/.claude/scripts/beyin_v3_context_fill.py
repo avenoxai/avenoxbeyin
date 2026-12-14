@@ -217,9 +217,38 @@ def _extract_context_tokens(payload, transcript_session=None):
         return tokens
     transcript = payload.get("transcript")
     if isinstance(transcript, list):
+        tokens = 0
+        seen_turn = False
         for row in reversed(transcript):
-            if isinstance(row, dict) and row.get("role") == "assistant" and not row.get("isSidechain"):
-                return _usage_tokens(row.get("usage"))
+            if not isinstance(row, dict) or row.get("isSidechain"):
+                continue
+            if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
+                seen_turn = True
+                break
+            role = row.get("role")
+            if role == "user":
+                if row.get("isMeta") and "origin" not in row:
+                    continue
+                content = row.get("content")
+                if not isinstance(content, (str, list)):
+                    continue
+                if isinstance(content, list) and any(
+                    isinstance(part, dict) and part.get("type") == "tool_result" for part in content
+                ):
+                    continue
+                texts = (content,) if isinstance(content, str) else (
+                    part.get("text") if isinstance(part, dict) else part for part in content
+                )
+                if any(isinstance(text, str) and _has_optout_text(text) for text in texts):
+                    return 0
+                seen_turn = True
+                break
+            if role == "assistant":
+                seen_turn = True
+                if not tokens and not row.get("isApiErrorMessage"):
+                    tokens = _usage_tokens(row.get("usage"))
+        if tokens or seen_turn:
+            return tokens
     return _usage_tokens(payload.get("usage"))
 
 

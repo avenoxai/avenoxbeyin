@@ -52,9 +52,10 @@ class EntrypointRoutingTest(unittest.TestCase):
 
     def test_existing_macos_fast_path_remains_intact(self) -> None:
         self.assertIn(
-            "git clone https://github.com/avenoxai/avenoxbeyin.git /tmp/avenoxbeyin && cd /tmp/avenoxbeyin",
+            '&& git clone https://github.com/avenoxai/avenoxbeyin.git "$BEYIN_REPO" && cd "$BEYIN_REPO"',
             ENTRYPOINT,
         )
+        self.assertNotIn("/tmp/avenoxbeyin && cd", ENTRYPOINT)
         self.assertIn("Then read and follow `SETUP.md` in that repo", ENTRYPOINT)
         self.assertIn("macOS remains the fully tested POSIX path", ENTRYPOINT)
 

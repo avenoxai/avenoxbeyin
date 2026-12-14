@@ -227,6 +227,38 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(self.values()['gorusme'], '15 Kasım')
         self.assert_replay()
 
+    def test_reconcile_preserves_crlf_for_header_only_and_body_sources(self):
+        aksam = self.vault / 'notes/aksam.md'
+        aksam_meta = dict(id='aksam', kind='note', project='kariyer',
+                          facts=dict(gorusme='12 Kasım', adres='Eski adres'))
+        aksam_crlf = '\ufeff' + render(aksam_meta, '').replace('\n', '\r\n')
+        aksam.write_bytes(aksam_crlf.encode('utf-8'))
+
+        gunduz = self.vault / 'notes/gunduz.md'
+        gunduz_meta = dict(id='gunduz', kind='note', project='kariyer',
+                           facts=dict(gorusme='12 Kasım', adres='Diğer adres'))
+        gunduz_crlf = '\ufeff' + render(gunduz_meta, 'Özgün davet.\r\n').replace('\r\n', '\n').replace('\n', '\r\n')
+        gunduz.write_bytes(gunduz_crlf.encode('utf-8'))
+
+        self.cli('sync')
+        self.home_edit('-->12 Kasım<!--', '-->19 Kasım<!--')
+        self.home_edit('-->12 Kasım<!--', '-->22 Kasım<!--')
+        self.cli('sync')
+
+        aksam_raw = aksam.read_bytes()
+        gunduz_raw = gunduz.read_bytes()
+        self.assertEqual(self.values('aksam')['gorusme'], '19 Kasım')
+        self.assertEqual(self.values('gunduz')['gorusme'], '22 Kasım')
+        self.assertTrue(aksam_raw.startswith(b'\xef\xbb\xbf'))
+        self.assertTrue(gunduz_raw.startswith(b'\xef\xbb\xbf'))
+        for label, raw in (('header_only', aksam_raw), ('with_body', gunduz_raw)):
+            with self.subTest(case=label):
+                self.assertIn(b'\r\n', raw)
+                self.assertNotIn(b'\n', raw.replace(b'\r\n', b''))
+                self.assertNotIn(b'\r\r\n', raw)
+        self.assertTrue(gunduz_raw.decode('utf-8').endswith('---\r\nÖzgün davet.\r\n'))
+        self.assert_replay()
+
 
 class InstalledHomepageTest(HomepageTest):
     installed = True

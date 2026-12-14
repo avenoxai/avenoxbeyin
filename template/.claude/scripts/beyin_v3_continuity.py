@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import unicodedata
 
 from beyin_v3 import HARNESSES, STOPWORDS, CONTEXT_MARKER, _tokens, pack_context
 
@@ -29,6 +30,47 @@ GENERIC = _tokens('genel fayda faydaları faydalarını sonuç sonucu detay ayr�
                  'eder misin yapar mısın acaba lütfen general benefits result details please')
 FAREWELL = _tokens('teşekkür teşekkürler sağol görüşürüz teşekkür ederim thanks goodbye bye')
 SHIFT = _tokens('başka farklı konu instead unrelated')
+
+
+# Exact surfaces, not folded stems: Turkish "şunu" can point back, but "Sunu"
+# can name a presentation, and "ONU" can name a device. Never strip an extra
+# topic, quoted term, path, identifier or opaque symbol from a command.
+_OBJECTS = frozenset('bunu onu şunu bunları onları şunları buna ona şuna bunlara onlara şunlara'.split())
+_MODIFIERS = frozenset('da de bir biraz daha tekrar ayrıca şimdi lütfen peki tamam evet'.split())
+_ACTIONS = frozenset({
+    'yap', 'yapalım', 'yapar mısın', 'yapabilir misin', 'uygula', 'uygular mısın',
+    'bak', 'bakar mısın', 'kontrol et', 'test et', 'test eder misin', 'incele', 'dene', 'dener misin',
+    'aç', 'açar mısın', 'açıkla', 'açıklar mısın', 'anlat', 'anlatır mısın',
+    'detaylandır', 'detaylandırır mısın', 'göster', 'gösterir misin', 'devam ettir',
+    'bakabilir misin', 'açabilir misin', 'anlatabilir misin', 'açıklayabilir misin',
+    'detaylandırabilir misin', 'inceleyebilir misin', 'uygulayabilir misin',
+    'deneyebilir misin', 'gösterebilir misin', 'kontrol eder misin', 'kontrol edebilir misin',
+})
+
+
+def _literal_object(query):
+    # The ordinary tokenizer folds both "sunu" and "şunu" to the same
+    # word. Paths, quotes and other symbols can also disappear completely.
+    for word in unicodedata.normalize('NFC', query).strip().rstrip('!?.…').split():
+        plain = word.removesuffix(',')
+        if (plain.casefold() == 'sunu' or (len(plain) > 1 and plain.isupper())
+                or not plain.isalpha() or not _tokens(plain)):
+            return True
+    return False
+
+
+def reference_only(query):
+    """Is the entire instruction a request about an unnamed previous object?"""
+    if not query or len(query) > 160:
+        return False
+    words = unicodedata.normalize('NFC', query).strip().rstrip('!?.…').split()
+    if not 2 <= len(words) <= 12:
+        return False
+    words[0] = words[0][:1].replace('İ', 'i').lower() + words[0][1:]
+    words = [word.removesuffix(',') for word in words]
+    content = [word for word in words if word not in _MODIFIERS]
+    return bool(content and content[0] in _OBJECTS and (
+        ' '.join(content[1:]) in _ACTIONS or (len(content) == 1 and words[-1] in ('da', 'de'))))
 
 
 def _path(store, harness, session, create=False):
@@ -51,7 +93,7 @@ def _read(path, now):
         value = json.loads(path.read_text(encoding='utf-8'))
         if (not isinstance(value, dict) or value.get('version') != 2 or
                 type(value.get('at')) not in (int, float) or not 0 <= now - value['at'] < TTL_SECONDS or
-                (value.get('project') is not None and not isinstance(value['project'], str)) or
+                'project' not in value or (value['project'] is not None and not isinstance(value['project'], str)) or
                 not isinstance(value.get('refs'), list) or not 1 <= len(value['refs']) <= MAX_REFS):
             return None
         return value
@@ -63,14 +105,21 @@ def _current(store, saved):
     if any(not isinstance(ref, dict) or not isinstance(ref.get('id'), str)
            or not ref['id'] for ref in saved['refs']):
         return []
-    indexed = store._records()
+    ids = {ref['id'] for ref in saved['refs']}
+    try:
+        from beyin_v3_learning import topic_records
+    except ImportError:
+        indexed = None  # Older installed component.
+    else:
+        indexed = topic_records(store, ids)
+    if indexed is None:
+        indexed = store._records()
     # Verify only the saved refs, through the same gates _retrieve applies to an empty
     # snapshot query: visibility, trust, rejection, project scope and source freshness
-    # (_eligible), supersession resolved over every indexed record, so a hidden trusted
+    # (_eligible), supersession checked against the entire index, so a hidden trusted
     # superseder still retires its target, and the default retired-status filter. The
     # previous whole-vault snapshot hashed every source to look up at most MAX_REFS ids,
     # and in a vault over its 10M-character packing budget could drop a valid anchor.
-    ids = {ref.get('id') for ref in saved['refs']}
     eligible, _ = store._eligible('internal', saved['project'], records=[r for r in indexed if r['id'] in ids])
     superseded = store._superseded_ids(indexed)
     from beyin_v3_passage import pool, settings
@@ -114,14 +163,17 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     """Return (context, inherited). No provider import, raw prompt persistence or writes."""
     now = time.time() if now is None else now
     terms = _tokens(query) - STOPWORDS
-    if not terms or terms & FAREWELL or terms & SHIFT:
+    # "eder" in "kontrol eder misin" also stems like the farewell
+    # "teşekkür ederim". Only an entire reference command can override it.
+    plain = reference_only(query)
+    if not terms or terms & SHIFT or (terms & FAREWELL and not plain):
         return local, False
     saved = _read(_path(store, harness, session), now)
     if saved is None or (project is not None and saved['project'] != project):
         return local, False
     # This necessary predicate needs no records or source freshness checks.
     continuation = bool(terms & DEICTIC or terms & ACTIONS) and len(terms) <= 16
-    if not continuation:
+    if not plain and (not continuation or (terms & DEICTIC and _literal_object(query))):
         return local, False
     try:
         records = _current(store, saved)
@@ -140,14 +192,43 @@ def resolve(store, harness, session, query, local, *, budget_chars, project=None
     # A source may cover several subjects. Only the delivered ranges establish
     # the active topic; words from an unseen section must not replace a current
     # query's local evidence with the previous passage.
-    vocabulary = set().union(*(_tokens(r.get('title', '') + ' ' + r['text']) for r in selected))
+    vocabulary = set()
+    for record in selected:
+        title = record.get('title')
+        # Empty YAML and JSON null have no title; numeric zero is still a title.
+        title_text = '' if title is None else str(title)
+        vocabulary.update(_tokens(title_text + ' ' + record['text']))
     familiar = vocabulary | ACTIONS | DEICTIC | GENERIC
-    if terms - familiar:
+    if terms - familiar and not plain:
         return local, False
     context = pack_context(selected, MAX_REFS, budget_chars)
     context['continuity'] = 'local_source_refs'
     context.evidence = {r['id']: evidence[r['id']] for r in context['records']}
     return context, True
+
+
+def _delivered_literal(query, records):
+    """A folded pronoun may actually name a slide deck (Sunu) or device (ONU)."""
+    if len(records) != 1 or len(query) > 160:
+        return False
+    # Require one name and its exact surface in the delivered excerpt. Do not
+    # infer it from a title, a longer identifier, or an unseen part of a note.
+    names = []
+    for raw in unicodedata.normalize('NFC', query).split():
+        word = raw.rstrip('.,:;!?…')
+        if word.casefold() == 'sunu':
+            names.append('sunu')
+        elif word == 'ONU':
+            names.append(word)  # Other all-caps pronouns may just be emphasis.
+    text = records[0].get('text')
+    if len(names) != 1 or not isinstance(text, str):
+        return False
+    name = names[0]
+    for raw in unicodedata.normalize('NFC', text).split():
+        word = raw.rstrip('.,:;!?…')
+        if (word.casefold() if name == 'sunu' else word) == name:
+            return True
+    return False
 
 
 def remember(store, harness, session, query, delivered, *, inherited=False, now=None):
@@ -164,15 +245,18 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             (next(iter(projects)) is not None and not isinstance(next(iter(projects)), str))):
         path.unlink(missing_ok=True)
         return
-    # Only meaningful concrete turns establish anchors; generic commands alone cannot.
-    if not (terms - ACTIONS - DEICTIC - GENERIC):
+    # A fresh result displaced the previous topic. If the new one cannot
+    # establish its own reference, a later pronoun must not resurrect the old one.
+    if not (terms - ACTIONS - DEICTIC - GENERIC) and not _delivered_literal(query, records):
+        path.unlink(missing_ok=True)
         return
     now = time.time() if now is None else now
     from beyin_v3_evidence import delivered_ranges
     refs, indexed = [], None
     for record in records[:MAX_REFS]:
         if not all(k in record for k in ('id', 'revision', 'source_sha256')):
-            continue
+            path.unlink(missing_ok=True)
+            return
         ref = getattr(delivered, 'evidence', {}).get(record['id'])
         ranges = delivered_ranges(ref, record) if ref else []
         if ref is None:
@@ -192,8 +276,10 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             return  # Never silently replace one member of an ambiguous topic.
         refs.append(dict({k: record[k] for k in ('id', 'revision', 'source_sha256')}, ranges=ranges))
     value = dict(version=2, at=now, project=next(iter(projects)), refs=refs)
-    if not value['refs']:
-        return
+    try:
+        previous = path.stat(follow_symlinks=False)
+    except OSError:
+        previous = None
     temporary = None
     try:
         path = _path(store, harness, session, create=True)
@@ -211,7 +297,13 @@ def remember(store, harness, session, query, delivered, *, inherited=False, now=
             json.dump(value, handle)
         os.replace(temporary, path)
     except (OSError, ValueError):
-        pass
+        # Prefer a miss to the earlier topic. If another turn has already
+        # replaced the file, its successful write is not ours to invalidate.
+        try:
+            if previous is not None and os.path.samestat(previous, path.stat(follow_symlinks=False)):
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
     finally:
         if temporary:
             Path(temporary).unlink(missing_ok=True)

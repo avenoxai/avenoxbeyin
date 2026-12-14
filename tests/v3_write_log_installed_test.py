@@ -19,11 +19,12 @@ from v3_package_helpers import install, isolated_env  # noqa: E402
 # Loaded only by a child that names this folder in PYTHONPATH: it slows the reads of one note,
 # as a slow or remote disk would, without touching the installed runtime.
 SLOW_READ = '''
-import os, pathlib, time
+import os, pathlib, sys
 _real = pathlib.Path.read_bytes
 def read_bytes(self):
     if self.name == os.environ.get('SLOW_NOTE'):
-        time.sleep(float(os.environ['SLOW_SECONDS']))
+        pathlib.Path(os.environ['READER_READY']).touch()
+        sys.stdin.buffer.read()  # The parent closes the pipe after the write.
     return _real(self)
 pathlib.Path.read_bytes = read_bytes
 '''
@@ -77,12 +78,18 @@ class InstalledWriteLogTest(unittest.TestCase):
         inject = self.root / 'inject'
         inject.mkdir()
         (inject / 'sitecustomize.py').write_text(SLOW_READ, encoding='utf-8')
-        # Longer than the index's own busy timeout: a reader holding its lock this long cost the write.
+        ready = self.root / 'reader-ready'
+        # Keep hashing suspended until the independent write finishes.
         reader = subprocess.Popen([sys.executable, str(self.vault / 'beyin.py'), 'session-writes', '--session', 'reader-s'],
-                                  cwd=str(self.vault), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                  env=dict(self.env, PYTHONPATH=str(inject), SLOW_NOTE='slow.md', SLOW_SECONDS='12'))
+                                  cwd=str(self.vault), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True,
+                                  env=dict(self.env, PYTHONPATH=str(inject), SLOW_NOTE='slow.md',
+                                           READER_READY=str(ready)))
         self.addCleanup(reader.kill)
-        time.sleep(3)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and reader.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready.exists(), 'reader did not reach the slow note')
         self.assertIsNone(reader.poll(), 'the reader should still be hashing the slow note')
         started = time.monotonic()
         self.create('notes/during.md', 'written while the reader hashes')
@@ -187,6 +194,43 @@ class InstalledWriteLogTest(unittest.TestCase):
         rows = self.json('session-writes', '--session', 'fresh-writer', vault=moved)['writes']
         self.assertEqual([r['source'] for r in rows], ['notes/rebuilt.md'])
         self.assertEqual(original_log.read_bytes(), original_bytes)
+
+    def test_codex_thread_matches_hook_key_and_verifies_receipt(self):
+        env = {'CODEX_THREAD_ID': 'synthetic-thread'}
+        key = hashlib.sha256(b'synthetic-thread').hexdigest()[:24]
+        source = 'notes/example.md'
+        self.json('note-edit', '--file', '-', env=env,
+                  request={'source': source, 'expected_sha256': None, 'content': 'first body'})
+        rows = self.json('session-writes', '--session-key', key, '--client', 'codex')['writes']
+        self.assertEqual([(r['source'], r['kind']) for r in rows], [(source, 'cli')])
+        self.assertEqual(self.json('session-writes', '--harness', 'codex', env=env)['writes'], rows)
+        for event, session in [('from-env', {}), ('from-hook', {'session': key})]:
+            receipt = self.json('receipt', '--harness', 'codex', '--file', '-', env=env,
+                                request={'event_id': event, 'summary': 'synthetic', 'refs': [source], **session})
+            self.assertEqual(receipt['evidence']['status'], 'verified')
+
+    def test_implicit_nested_receipt_does_not_claim_a_prior_codex_write(self):
+        source = 'notes/earlier.md'
+        env = {'CODEX_THREAD_ID': 'outer-codex'}
+        self.create(source, 'synthetic', env=env)
+        env['CLAUDE_CODE_SESSION_ID'] = 'inner-claude'
+        payload = {'summary': 'synthetic', 'refs': [source]}
+        implicit = self.json('receipt', '--file', '-', env=env,
+                             request=dict(payload, event_id='implicit'))
+        self.assertEqual(implicit['evidence']['status'], 'unknown')
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            saved, = db.execute('SELECT payload FROM receipts WHERE id=?', ('implicit',)).fetchone()
+        self.assertNotIn('session', json.loads(saved))
+        named = self.json('receipt', '--harness', 'codex', '--file', '-', env=env,
+                          request=dict(payload, event_id='named'))
+        self.assertEqual(named['evidence']['status'], 'verified')
+
+    def test_nested_codex_does_not_attribute_writes_to_either_client(self):
+        for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID'):
+            with self.subTest(name=name):
+                source = 'notes/nested-' + name + '.md'
+                self.create(source, 'synthetic', env={name: 'outer', 'CODEX_THREAD_ID': 'inner'})
+                self.assertEqual(self.json('session-writes', '--source', source)['writes'], [])
 
     def test_nested_antigravity_writes_never_verify_an_outer_clients_receipt(self):
         self.create('notes/seed.md', 'seed', session='seed')

@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.21.0** ile iki bilgisayardaki kasayı Git üzerinden tek komutla eşitleyebilir, Jev için sağlayıcıyı açıkça seçebilir ve taşınan kasanın kancalarını onarabilirsin. [Sürüm notu](docs/v3/releases/3.21.0.md) · [Önceki sürüm](docs/v3/releases/3.20.0.md).
+> **V3.27.0** kalabalık açılışta `<!-- beyin:pin -->` ile işaretlediğin kimlik maddelerini korur, macOS'ta Google Drive klasöründeki kasada not yazımını açar ve Codex komut satırı yazımlarını makbuzla eşleştirir. Notlarında `supersedes` kullanıyorsan güncellemeden önce sürüm notundaki değişiklikleri oku. [Sürüm notu](docs/v3/releases/3.27.0.md) · [Önceki sürüm](docs/v3/releases/3.26.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -56,7 +56,7 @@ kurulum adımlarını sen yap. Sonunda örnek bir bilgiyi kaydedip yeni
 oturumda geri okuyarak birlikte doğrulayalım.
 ```
 
-Ajan resmi kararlı paketi indirir, checksum'u doğrular ve kurulumu kontrol eder. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
+Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da bu paketin kurucusuyla günceller ve kurulumu kontrol eder. Klasörde zaten duran kodu kurulumdan önce çalıştırmaz. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
 
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
@@ -109,7 +109,17 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 **İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
 
+Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
+
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
+
+Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-uretimi/README.md) üç yol verir: OpenAI görsel API'siyle paralel üretim, Codex üyeliğinin kotasıyla üretim ya da Antigravity CLI (`agy`) ile üretim. Stil getirmez; brifi ve referansları sen verirsin.
+
+Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
+
+Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
+
+Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
 
 </details>
 
@@ -171,6 +181,7 @@ Güncellemek için ajanına **“beynimi güncelle”**, sorun varsa **“beyin-
 python3 beyin.py update --check   # Yeni sürümü kontrol et
 python3 beyin.py update          # Güncelle
 python3 beyin.py doctor          # Kurulumu ve bağlantıları kontrol et
+python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 ```
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.

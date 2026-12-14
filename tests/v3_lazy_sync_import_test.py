@@ -29,14 +29,15 @@ sys.stdout.write('REPORT:' + json.dumps({'code': code, 'result': json.loads(buff
 
 HOOK_WRAPPER = '''import contextlib, importlib.util, io, json, sys
 hook, vault, state = sys.argv[1:4]
+payload = (json.loads(sys.argv[4]) if len(sys.argv) > 4 else
+           {'hook_event_name': 'UserPromptSubmit', 'session_id': 'lazy-sync', 'prompt': 'quartzlazyanchor karari neydi'})
 sys.path.insert(0, str(__import__('pathlib').Path(hook).parent))
 spec = importlib.util.spec_from_file_location('hook_under_test', hook)
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 sys.argv = ['hook', '--vault', vault, '--state', state, '--harness', 'claude']
-sys.stdin = io.StringIO(json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'lazy-sync',
-                                    'prompt': 'quartzlazyanchor karari neydi'}))
+sys.stdin = io.StringIO(json.dumps(payload))
 buffer = io.StringIO()
 with contextlib.redirect_stdout(buffer):
     module.main()
@@ -106,6 +107,41 @@ class LazySyncImportTest(unittest.TestCase):
         report = self.wrapper('hook_wrapper.py', HOOK_WRAPPER, [HOOK, self.vault, self.state])
         self.assertIn('lazy-note', report['output'])
         self.assertFalse(report['sync_imported'])
+
+    def test_prompt_with_a_session_receipt_still_skips_the_sync_engine(self):
+        created = self.command('receipt', '--event-id', 'lazy-receipt', '--harness', 'claude',
+                               '--session', 'lazy-author', '--summary', 'Calibration was checked.',
+                               '--ref', 'notes/lazy.md')
+        self.assertEqual(created['code'], 0, created)
+        report = self.wrapper('hook_wrapper.py', HOOK_WRAPPER, [HOOK, self.vault, self.state])
+        self.assertIn('Calibration was checked.', report['output'])
+        self.assertIn('Referenced writes at submission:', report['output'])
+        self.assertFalse(report['sync_imported'])
+
+    def test_session_start_due_review_notice_skips_the_sync_engine(self):
+        (self.vault / 'notes/lazy-review.md').write_text(
+            '---\nid: lazy-review\nkind: idea\nreview_at: 2020-01-02\n---\nRevisit the lazy idea.\n', encoding='utf-8')
+        synced = run_python(CLI, ['--vault', self.vault, '--state', self.state, 'sync'], ROOT, self.env)
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+        payload = json.dumps({'hook_event_name': 'SessionStart', 'session_id': 'lazy-review', 'source': 'startup'})
+        report = self.wrapper('hook_wrapper.py', HOOK_WRAPPER, [HOOK, self.vault, self.state, payload])
+        self.assertIn('Due reviews: 1; oldest 2020-01-02.', report['output'])
+        self.assertFalse(report['sync_imported'])
+
+    def test_sync_engine_loads_the_secret_scanner_only_to_scan(self):
+        probe = self.root / 'secret_probe.py'
+        probe.write_text('''import json, sys
+sys.path.insert(0, sys.argv[1])
+import beyin_v3_sync
+before = 'beyin_v3_secrets' in sys.modules
+text, count = beyin_v3_sync.redact_secrets('token: ' + 'ghp_' + 'A' * 36, sys.argv[2])
+sys.stdout.write('REPORT:' + json.dumps({'before': before, 'after': 'beyin_v3_secrets' in sys.modules,
+                                         'count': count, 'leaked': 'A' * 36 in text}))
+''', encoding='utf-8')
+        result = run_python(probe, [HOOK.parent, self.root / 'probe-state'], ROOT, self.env)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        report = json.loads(result.stdout.decode('utf-8').split('REPORT:', 1)[1])
+        self.assertEqual(report, {'before': False, 'after': True, 'count': 1, 'leaked': False})
 
 
 if __name__ == '__main__':

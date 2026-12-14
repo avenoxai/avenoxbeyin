@@ -50,13 +50,13 @@ Otomatik kurulum (`--install`):
   - Codex: `$CODEX_HOME/hooks.json` (varsayılan `~/.codex/hooks.json`).
   - Antigravity: `~/.gemini/config/hooks.json`.
   - OpenCode: `~/.config/opencode/plugins/beyin-v3-bridge.js` (`XDG_CONFIG_HOME` varsa `$XDG_CONFIG_HOME/opencode/plugins`). OpenCode'un proje eklentisi yalnız vault içinde yüklendiği için köprü, dört yaşam döngüsü olayını `beyin_v3_bridge.py`'ye ileten yönetilen bir global eklenti yazar. Python yolu, köprü komutu ve proje kökleri eklentinin bir üst klasöründeki yönetilen `beyin-v3-bridge.json` dosyasındadır (`~/.config/opencode/beyin-v3-bridge.json`); eklenti bu dosyayı her olayda okur. Çalışan bir OpenCode 2.2.6 servisi, yerinde yeniden yazılan eklenti dosyasına rağmen önceden içe aktardığı modülü kullanmaya devam etti; kökler bu yüzden modülde tutulmaz. Kökleri daraltan yeniden kurulum ve `--uninstall` servisi yeniden başlatmadan bir sonraki olaydan itibaren geçerli olur. Vault ve proje kökleri dışında sessizdir; Companion verisi taşımaz. İki yoldan birinde kullanıcıya ait bir dosya varsa hiçbiri yazılmaz, kurulum hata vererek durur. `--uninstall` yalnız yönetilen iki dosyayı siler. Yolu `opencode debug paths` çıktısındaki `config` satırıyla karşılaştırın (1.19.5 ve 2.2.6'da var); OpenCode servisi başka bir `XDG_CONFIG_HOME` ile çalışıyorsa kurulumu aynı değerle yapın.
-- **Otomatik `.bak` yedeği**: Var olan herhangi bir konfigürasyon dosyası değiştirilmeden önce yanına `.bak` uzantılı yedeği kaydedilir (örn. `hooks.json.bak`, `settings.json.bak`).
+- **Otomatik `.bak` yedeği**: Var olan herhangi bir konfigürasyon dosyası değiştirilmeden önce yanına `.bak` uzantılı yedeği kaydedilir (örn. `hooks.json.bak`, `settings.json.bak`). Yedek yalnız sahibinin okuyabileceği izinle (0600) yazılır; dosya anahtar taşıyorsa diğer hesaplar kopyayı da okuyamaz. Eski yedekler silinmez, sonrakiler numaralanır (`settings.json.1.bak`, `settings.json.2.bak`).
 - **Antigravity `GEMINI.md` işaretçisi**: `--harness antigravity --install` çalıştırıldığında, hook kaydına ek olarak kullanıcı ana dizinindeki `~/.gemini/config/GEMINI.md` dosyasına temel yönergeleri taşıyan idempotent bir blok (`<!-- beyin-v3-bridge:start --> ... <!-- beyin-v3-bridge:end -->`) eklenir veya güncellenir. Mevcut dosya varsa önce `GEMINI.md.bak` olarak yedeklenir. Antigravity bu dosyayı her çalışma alanında yükler; bu yüzden blokta vault konumu ve proje kökleri yazmaz. Blok modele yalnız vault yolunu bu genel metinden çıkarmamasını ve aramamasını söyler; yerel yönergeler (vault içinde açılan oturumda vault'un kendi hook'ları), kullanıcının açık komutları ve köprünün sonraki mesajları geçerli kalır. Mutlak Beyin CLI yolu köprünün kendi mesajlarındadır: seçilen proje köklerinde konuşma başındaki başlangıç notu ve düzenlemeden sonraki receipt hatırlatması. `--context-chars 0`, tam talimata yetmeyen küçük bir bütçe ya da kapalı `context_mode` ile başlangıç notu gelmez; receipt hatırlatması yine CLI yolunu verir, ondan önce yapılacak bir hafıza araması için yolu kullanıcı verir. Önceki sürümlerin bloğu vault konumunu ve proje köklerini içeriyordu. Güncelleme genel dosyalara dokunmaz; eski blok `--install` yeniden çalıştırılana kadar kalır ve `doctor` bunu söyler. Hook kaydı artık yoksa `bridge --harness antigravity --uninstall` sahipsiz bloğu kaldırır. Dosyada eşi olmayan bir köprü işareti ya da blok dışında eski bir `Vault konumu (veri):` satırı kaldıysa (eski kurulumun yarım kalmış bir kopyası), `--install`, `--uninstall` ve `doctor` dosyaya dokunmaz ve elle temizlenmesi gerektiğini söyler.
 
 Bozuk JSON veya beklenmeyen hook listesi biçimi korunur; kurulum hata vererek durur.
-Claude Code, Codex ve Antigravity hook JSON dosyalarında kurulum ve kaldırma
-sembolik bağlantıyı koruyarak hedefi günceller. Tek bağlantılı dosyalar,
-izinleri korunarak geçici dosya üzerinden değiştirilir. Windows'ta erişim
+Claude Code, Codex ve Antigravity hook JSON dosyalarında ve genel `GEMINI.md`
+dosyasında kurulum ve kaldırma sembolik bağlantıyı koruyarak hedefi günceller.
+Tek bağlantılı dosyalar, izinleri korunarak geçici dosya üzerinden değiştirilir. Windows'ta erişim
 bilgileri farklıysa veya dosyada alternatif veri akışı varsa işlem durur.
 Birden çok sabit bağlantısı (hardlink) olan dosyalar yerinde güncellenir.
 Yerinde yazma kesilirse önceki içeriği geri yüklemek için `.bak` yedeği kullanılabilir.
@@ -225,6 +225,7 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   klasörde ne klasör adı ne de proje filtreli örnek gösterilir. Genel teknik soru için
   arama gerekmediği de yazılır. Issue'daki geçici sarmalayıcıdan bu noktada
   bilinçli olarak daha dar bir davranış seçildi.
+  Antigravity dışında, `--project-root` ile seçilen Git deposuna ait alt klasörlerin proje ipucu depo kökünden çözülür.
 - İstisna, isteğe bağlı `preferences --project-context on` ayarıdır: açıkken
   aynı projenin en yeni receipt özeti ve tarihi gelmiş görevleri kısa bir blok
   olarak eklenir, başka projelerden yalnız sayı gelir. Kapılar ve sınırlar
@@ -346,8 +347,9 @@ kurulmuş köprüye kendiliğinden eklenmez: güncellemeden sonra aynı `bridge 
 komutunu yeniden çalıştırın. Komut satırı değişmediği için bu handler'ı içeren ayarla
 eski bir sürüme dönülürse eski köprü `PostToolUse` olayına `{}` cevabı verir; eski
 `--uninstall` da tüm olaylardaki köprü handler'larını kaldırır. Köprüyü içermeyen eski sürüme rollback veya
-uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). Olmayan scripti global
-hook'ta bırakmak istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
+uninstall yapmadan **önce global handler'ları kaldırın** (`--uninstall`). 3.25.1'den sonraki bir
+sürümle kurulan ya da yenilenen handler, vault betiği yoksa hiçbir şey çalıştırmadan 0 ile çıkar;
+daha eski bir kurulumdan kalan handler olmayan scripti çalıştırır ve istemci hatası üretir. Yeniden etkinleştirirken güncel JSON'u
 üretin ve gerekli güven incelemesini tamamlayın.
 
 ## Codex açılış maliyetini yerelde karşılaştırma

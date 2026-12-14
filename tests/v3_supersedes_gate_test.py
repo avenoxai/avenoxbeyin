@@ -43,6 +43,53 @@ class StatusGateTest(Vault):
 
 
 class SupersedesReportTest(Vault):
+    def test_composed_path_retires_decomposed_source_not_another_projects_note(self):
+        self.ingest('old', QUERY, 'north/O\u0308lçüm.md')
+        self.ingest('other', QUERY, 'south/Ölçüm.md')
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['[[north/Ölçüm.md#Plan]]'])
+        self.assertEqual([r['id'] for r in self.store.retrieve(QUERY)['records']], ['other'])
+        self.assertEqual(self.sources(QUERY), ['south/Ölçüm.md'])
+
+    def test_missing_qualified_path_never_retires_a_namesake_in_another_folder(self):
+        self.ingest('other', QUERY, 'south/O\u0308lçüm.md')
+        references = ['[[north/Ölçüm.md#Plan]]', r'north\Ölçüm.md', 'north/O\u0308lçüm']
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=references)
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual(retired, set())
+        self.assertEqual([(item['value'], item['reason']) for item in dead],
+                         [(ref, 'unresolved supersedes reference') for ref in references])
+        self.assertEqual(self.sources(QUERY), ['south/O\u0308lçüm.md'])
+
+    def test_trailing_folders_resolve_like_lint_but_never_by_name_alone(self):
+        self.ingest('old', QUERY, 'knowledge/kavramlar/Ölçüm.md')
+        self.ingest('other', QUERY, 'south/Ölçüm.md')
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['[[kavramlar/Ölçüm#Plan]]'])
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual((retired, dead), ({'old'}, []))
+        self.assertEqual(self.sources(QUERY), ['south/Ölçüm.md'])
+        self.ingest('twin', QUERY, 'arsiv/kavramlar/Ölçüm.md')
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual(retired, set())
+        self.assertEqual([item['reason'] for item in dead], ['ambiguous supersedes reference'])
+
+    def test_missing_supersedes_path_does_not_excuse_a_citation_of_a_rejected_namesake(self):
+        rejected = {'id': 'old', 'source': 'south/O\u0308lçüm.md', 'kind': 'inference', 'validity': 'rejected'}
+        note = {'id': 'new', 'source': 'north/new.md', 'text': '[[south/Ölçüm]]',
+                'supersedes': ['north/Ölçüm.md']}
+        dependents, _ = runtime.rejected_dependents([rejected, note])
+        self.assertEqual([item['rejected_id'] for item in dependents], ['old'])
+        note['supersedes'] = ['south/Ölçüm.md']
+        self.assertEqual(runtime.rejected_dependents([rejected, note]), ([], []))
+
+    def test_canonically_equivalent_basenames_are_ambiguous(self):
+        self.ingest('old', QUERY, 'north/Ölçüm.md')
+        self.ingest('other', QUERY, 'south/O\u0308lçüm.md')
+        self.ingest('new', 'Yeni karar.', 'north/new.md', supersedes=['O\u0308lçüm'])
+        retired, dead = runtime.resolve_supersedes(self.store._records())
+        self.assertEqual(retired, set())
+        self.assertEqual([(item['value'], item['reason']) for item in dead],
+                         [('O\u0308lçüm', 'ambiguous supersedes reference')])
+
     def test_self_reference_and_unknown_link_are_reported_not_applied(self):
         self.ingest('md-self', 'Zirkon kovası tek karar.', 'knowledge/self.md', supersedes=['[[self#Karar]]'])
         self.ingest('md-dead', 'Zirkon kovası ikinci karar.', 'knowledge/dead.md', supersedes=['[[yok-boyle-not]]'])
@@ -58,6 +105,55 @@ class SupersedesReportTest(Vault):
         self.assertEqual(runtime.resolve_supersedes(self.store._records())[0], set())
         self.ingest('new', 'Zirkon kovası v1.3 planı.', 'knowledge/plan v1.3.md', supersedes=['[[plan v1.2]]'])
         self.assertEqual(runtime.resolve_supersedes(self.store._records())[0], {'old'})
+
+
+class ResolutionOrderTest(unittest.TestCase):
+    """The order MARKDOWN.md documents, checked on the resolver itself."""
+
+    @staticmethod
+    def resolve(value, source, *targets):
+        records = [{'id': ident, 'source': path, 'text': 'x'} for ident, path in targets]
+        records.append({'id': 'new', 'source': source, 'text': 'x', 'supersedes': [value]})
+        retired, dead = runtime.resolve_supersedes(records)
+        return retired, [issue['reason'] for issue in dead]
+
+    def test_relative_references_resolve_from_the_citing_note_by_exact_path(self):
+        plan, twin = ('t', 'a/Plan.md'), ('c', 'c/Plan.md')
+        for value, source in (('./Plan', 'a/new.md'), ('[[./Plan#Kapsam]]', 'a/new.md'),
+                              ('../a/Plan.md', 'a/new.md'), ('../a/Plan.md', 'b/new.md'),
+                              (r'.\Plan.md', 'a/new.md'), ('./a/Plan', 'new.md')):
+            with self.subTest(value=value, source=source):
+                # Exact from the note's folder: another Plan.md elsewhere is not ambiguity.
+                self.assertEqual(self.resolve(value, source, plan, twin), ({'t'}, []))
+        for value, source in (('./Plan', 'b/new.md'), ('../../Plan', 'a/new.md'), ('../Plan', 'new.md'),
+                              ('./', 'a/new.md'), ('..', 'a/new.md')):
+            with self.subTest(value=value, source=source):
+                # No name fallback and nothing above the vault: reported, nothing retired.
+                self.assertEqual(self.resolve(value, source, plan), (set(), ['unresolved supersedes reference']))
+
+    def test_turkish_dotted_and_dotless_i_in_a_folder_are_reported_not_folded(self):
+        for value, stored in (('iş/Plan', 'a/İş/Plan.md'), ('ısı/Plan', 'a/ISI/Plan.md'),
+                              ('İş/Plan', 'a/iş/Plan.md')):
+            with self.subTest(value=value):
+                self.assertEqual(self.resolve(value, 'b/new.md', ('t', stored)),
+                                 (set(), ['unresolved supersedes reference']))
+        # Typed as stored, the same folder resolves.
+        self.assertEqual(self.resolve('İş/Plan', 'b/new.md', ('t', 'a/İş/Plan.md')), ({'t'}, []))
+
+    def test_mixed_case_trailing_folders_match_only_notes_ending_that_way(self):
+        kept, other = ('t', 'knowledge/kavramlar/Plan.md'), ('o', 'south/Plan.md')
+        for value in ('/KAVRAMLAR/plan.MD', 'KAVRAMLAR/plan.MD', '[[Kavramlar/PLAN]]'):
+            with self.subTest(value=value):
+                self.assertEqual(self.resolve(value, 'b/new.md', kept, other), ({'t'}, []))
+                # Two notes ending in kavramlar/plan: retire nothing rather than lint's shortest path.
+                self.assertEqual(self.resolve(value, 'b/new.md', kept, other, ('k2', 'arsiv/Kavramlar/plan.md')),
+                                 (set(), ['ambiguous supersedes reference']))
+
+    def test_bare_name_prefers_the_canonically_equal_root_path(self):
+        root, other = ('root', 'Ö.md'), ('o', 'other/Ö.md')
+        self.assertEqual(self.resolve('Ö', 'b/new.md', root, other), ({'root'}, []))
+        self.assertEqual(self.resolve('Ö', 'b/new.md', other, ('o2', 'more/Ö.md')),
+                         (set(), ['ambiguous supersedes reference']))
 
 
 class InstalledVaultTest(unittest.TestCase):

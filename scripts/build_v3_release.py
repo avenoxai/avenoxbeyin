@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Build a minimal checksum-listed portable release from this checkout."""
 import argparse
-import base64
 import hashlib
 import importlib.util
 import json
@@ -26,8 +25,7 @@ def build(output, version='3.0.0'):
     paths += [ROOT / 'template/.agents/skills' / name / 'SKILL.md' for name in ('beyin', 'beyin-doktor', 'beyin-guncelle')]
     files = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths}
     incoming = installer()
-    assets = {name: base64.b64encode(data).decode('ascii')
-              for name, data in incoming.hermes_compat_assets().items()}
+    assets = incoming.hermes_compat_assets()
     marker = b'HERMES_COMPAT_ASSETS = None'
     source = files['scripts/install_v3.py']
     if source.count(marker) != 1:

@@ -526,6 +526,39 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(report['notes_scanned'], 1)
         self.assertEqual(report['findings'], [])
 
+    def test_decorated_archive_and_template_folders_are_pruned_without_status_frontmatter(self):
+        """Official template folders (📦 900-Archive, 📋 Templates) stay out even when notes are active."""
+        self._public_twin()
+        skipped = (
+            '📦 900-Archive/eski.md',
+            '📦 900-Arşiv/eski-tr.md',
+            '📋 Templates/not.md',
+            '📋 Şablonlar/sablon-tr.md',
+            '2024_Arşivler/eski-yil.md',
+        )
+        for rel in skipped:
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('---\nstatus: active\n---\n' + self.SHARED, encoding='utf-8')
+        report = audit_module.audit_memory(self.vault, state=self.state, min_shared=3)
+        self.assertEqual(report['notes_scanned'], 1)
+        self.assertEqual(report['findings'], [])
+
+        # Ordinary folders whose names merely start with archive/template remain auditable.
+        for rel in ('archive-tools/arac.md', 'template-notes/taslak.md'):
+            path = self.vault / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('---\nstatus: active\n---\n' + self.SHARED, encoding='utf-8')
+        paths = sorted(c['path'] for c in audit_module.scan_audit_candidates(self.vault, state=self.state))
+        self.assertEqual(paths, ['archive-tools/arac.md', 'knowledge/kuyruk.md', 'template-notes/taslak.md'])
+
+    def test_decorated_daily_and_raw_folders_remain_auditable(self):
+        expected = ['14-daily/entry.md', 'knowledge/07-raw/observations.md']
+        for rel in expected + ['daily/entry.md', 'knowledge/raw/observations.md']:
+            self._write_card(rel, self.SHARED)
+        paths = sorted(c['path'] for c in audit_module.scan_audit_candidates(self.vault, state=self.state))
+        self.assertEqual(paths, expected)
+
     def test_supersedes_resolves_like_the_core(self):
         """A record id from note-create, an Obsidian list and a [[link]] all retire the old note."""
         (self.knowledge / 'deploy-v1.md').write_text(
@@ -626,6 +659,23 @@ class MemoryAuditorTest(unittest.TestCase):
             self.assertEqual(finding['newer_note'], 'knowledge/b.md')
             self.assertEqual(finding['conflict']['direction'], 'negative_to_positive')
         self.assertEqual(before, {p.name: p.read_bytes() for p in self.knowledge.glob('*.md')})
+
+    def test_compact_offsets_order_notes_like_extended_offsets(self):
+        # `date +%FT%T%z` and Templater's ZZ write the ISO 8601 basic offset (+0300).
+        expected = datetime(2026, 11, 11, 7, 0, tzinfo=timezone.utc).timestamp()
+        for stamp in ('2026-11-11T10:00:00+0300', '2026-11-11 01:30-0530'):
+            with self.subTest(stamp=stamp):
+                self.assertEqual(audit_module.parse_date_to_timestamp(stamp), expected)
+        for stamp in ('2026-11-11T07:00:00+2500', '2026-11-11T07:00:00+0399',
+                      '2026-11-11T07:00:00+0360', '2026-11-11T07:00:00+03:60',
+                      '2026-11-11T07:00:00+03:00:00'):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(audit_module.parse_date_to_timestamp(stamp))
+        self._dated_pair('2026-11-11T10:00:00+0300', '2026-11-11T08:00:00Z')
+        finding = audit_module.audit_memory(self.vault, state=self.state)['findings'][0]
+        self.assertEqual(finding['type'], 'status_contradiction')
+        self.assertEqual(finding['older_note'], 'knowledge/a.md')
+        self.assertEqual(finding['conflict']['direction'], 'negative_to_positive')
 
     def test_equal_instants_with_different_offsets_are_not_status_changes(self):
         for key in ('created', 'updated_at', 'modified'):

@@ -146,7 +146,7 @@ def extract_docx(raw):
                     continue
                 for line in lines:
                     line = unicodedata.normalize('NFC', line)
-                    if line:
+                    if line.strip():
                         size += len(line) + (2 if blocks else 0)
                         if size > MAX_TEXT:
                             raise ValueError('output_text_limit')

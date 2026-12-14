@@ -80,7 +80,7 @@ def evaluate(fixture_path, variants_path, modes=MODES, limit=5):
         raise ValueError("modes must be non_strict and/or context")
     fixture, digest = search.read_fixture(fixture_path)
     data = Path(variants_path).read_bytes()
-    variants = json.loads(data.decode("utf-8"))
+    variants = json.loads(data.decode("utf-8-sig"))
     rewritten = paired_cases(fixture, variants)
     runtime = search.load_runtime()
     report = {

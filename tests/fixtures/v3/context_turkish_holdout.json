@@ -1,0 +1,1672 @@
+{
+  "version": 1,
+  "description": "Tamamen kurgusal Türkçe notlar. Her soru kendi konu bağlamında yanıtlanır. Güncel bilgi o konunun son kararını, tarih belirtilen soru o günkü kararı sorar. Referans tarihi 12 Aralık 2026.",
+  "records": [
+    {
+      "id": "not-0978ceef518b27",
+      "kind": "project",
+      "title": "Göl çevresi için rota taslağı",
+      "source": "projects/gol-cevresi-icin-rota-taslagi.md",
+      "text": "4 Haziran'da Pedal Dostları ile Sapanca turunun başlangıcını Eski Gar Meydanı olarak belirledik. Parkur göl çevresini dolanacak.",
+      "facts": {
+        "topic": "Bisiklet turları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-04T12:00:00Z"
+    },
+    {
+      "id": "not-09d960fb597b2f",
+      "kind": "project",
+      "title": "Ece'nin doğum günü, ilk masa",
+      "source": "projects/ece-nin-dogum-gunu-ilk-masa.md",
+      "text": "Ece'nin doğum günü için Kordon Sofrası'nda 8 kişilik yer ayırttım. İki kuzenin işi netleşince tekrar haber vereceğim.",
+      "facts": {
+        "topic": "Doğum günü hazırlığı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-10-02T12:00:00Z"
+    },
+    {
+      "id": "not-0bbd3d2e62791d",
+      "kind": "runbook",
+      "title": "Çalışma odası, montaj parçaları",
+      "source": "knowledge/runbooks/calisma-odasi-montaj-parcalari.md",
+      "text": "Kitaplığın raf pimlerini dikiş kutusundaki küçük tenekeye koydum. Marangoz gelince kutuyu masaya çıkarırım.",
+      "facts": {
+        "topic": "Evde tamirat"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-14T12:00:00Z"
+    },
+    {
+      "id": "not-0c65dad6c46ffd",
+      "kind": "runbook",
+      "title": "Baskı numunesi için adres",
+      "source": "knowledge/runbooks/baski-numunesi-icin-adres.md",
+      "text": "Ada kooperatifinin reçel etiketlerinden birer örnek basılınca Gözde Matbaa'nın numune masasına bırakılacak. Kurye hepsini oradan alır.",
+      "facts": {
+        "topic": "Kavanoz tasarımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-18T12:00:00Z"
+    },
+    {
+      "id": "not-11ebcd01351038",
+      "kind": "project",
+      "title": "Ada reçelleri etiket ölçüsü",
+      "source": "projects/ada-recelleri-etiket-olcusu.md",
+      "text": "Küçük kavanozda kayısı etiketinin eni 58 mm olmalı. Ölçüyü eğimli yüzeye göre güncelledim.",
+      "facts": {
+        "topic": "Kavanoz tasarımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-17T12:00:00Z"
+    },
+    {
+      "id": "not-1678bdc2794537",
+      "kind": "project",
+      "title": "Çalışma odasına raf bakıyorum",
+      "source": "projects/calisma-odasina-raf-bakiyorum.md",
+      "text": "Çalışma odasındaki kitaplık için ilk ölçümde raf boyunu 105 cm yazdım. Duvarı bir daha ölçeceğim.",
+      "facts": {
+        "topic": "Evde tamirat"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-07T12:00:00Z"
+    },
+    {
+      "id": "not-172ffc190775ef",
+      "kind": "runbook",
+      "title": "Yamaç bakım sözleşmesi, kağıt kopya",
+      "source": "knowledge/runbooks/yamac-bakim-sozlesmesi-kagit-kopya.md",
+      "text": "Yamaç ile imzaladığımız bakım sözleşmesinin aslı toplantı odasındaki lacivert klasörde duruyor. Tarama işlemi yarın.",
+      "facts": {
+        "topic": "Yamaç sözleşmeleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-24T12:00:00Z"
+    },
+    {
+      "id": "not-1ec61a3c36bdbe",
+      "kind": "project",
+      "title": "Kuzey Kütüphanesi'nden ikinci roman",
+      "source": "projects/kuzey-kutuphanesi-nden-ikinci-roman.md",
+      "text": "Sabah Vapuru kitabını 3 Ekim'e kadar teslim edeceğim. Akşam Treni ile aynı gün bırakmak daha kolay.",
+      "facts": {
+        "topic": "Ödünç kitaplar"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-18T12:00:00Z"
+    },
+    {
+      "id": "not-2470d7d9253d9c",
+      "kind": "project",
+      "title": "Kıyı kataloğu, Bursa çekimleri",
+      "source": "projects/kiyi-katalogu-bursa-cekimleri.md",
+      "text": "Tarihi çarşı ve hanlarda çalışacak fotoğrafçı Aydın Yalın. Sergi açılışının fotoğraflarını ayrı ekip çekecek.",
+      "facts": {
+        "topic": "Kıyı sergisi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-01-20T12:00:00Z"
+    },
+    {
+      "id": "not-2bfb744e8ca26a",
+      "kind": "decision",
+      "title": "Pusula kapak kağıdı seçimi",
+      "source": "knowledge/decisions/pusula-kapak-kagidi-secimi.md",
+      "text": "Bahar bülteni eline alınca kaymasın istedik. Kapakta 250 gram mat kuşe kullanma kararını satın almaya ilettim.",
+      "facts": {
+        "topic": "Pusula bülteni"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-12T12:00:00Z"
+    },
+    {
+      "id": "not-2ea2875207d41f",
+      "kind": "project",
+      "title": "Ada zeytinleri için kavanoz",
+      "source": "projects/ada-zeytinleri-icin-kavanoz.md",
+      "text": "Zeytin etiketinin zemini koyu yeşil kalacak. Kapak örneklerini ise doğrudan kooperatif ofisine bırakıyoruz.",
+      "facts": {
+        "topic": "Kavanoz tasarımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-15T12:00:00Z"
+    },
+    {
+      "id": "not-303183e31d7ead",
+      "kind": "project",
+      "title": "Kilden hafta sonu grubu",
+      "source": "projects/kilden-hafta-sonu-grubu.md",
+      "text": "Kilden Atölye'nin çömlek kursuna kayıt oldum. İlk verdikleri çizelgede cumartesi dersi 11.30'da başlıyor.",
+      "facts": {
+        "topic": "Seramik kursu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-02T12:00:00Z"
+    },
+    {
+      "id": "not-33979a4c7531d2",
+      "kind": "project",
+      "title": "Salondaki kitaplığı sabitleme",
+      "source": "projects/salondaki-kitapligi-sabitleme.md",
+      "text": "Duvar bağlantılarını salon çekmecesine kaldırdım. Çalışma odasındaki raf pimleri buraya uymuyor.",
+      "facts": {
+        "topic": "Evde tamirat"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-17T12:00:00Z"
+    },
+    {
+      "id": "not-3736e28f8927e4",
+      "kind": "project",
+      "title": "Kıyı sergisinin İzmir durağı",
+      "source": "projects/kiyi-sergisinin-izmir-duragi.md",
+      "text": "İzmir'de açılış mekanı olarak Körfez Bellek Evi'ni tuttuk. Çerçeveler sergi başlamadan iki gün önce gidecek.",
+      "facts": {
+        "topic": "Kıyı sergisi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-05T12:00:00Z"
+    },
+    {
+      "id": "not-381ba902127c65",
+      "kind": "project",
+      "title": "Kars biletinde değişiklik",
+      "source": "projects/kars-biletinde-degisiklik.md",
+      "text": "Annemin mezuniyet buluşmasıyla çakışınca Kars'a gidişi erteledik. Trenimiz artık 16 Mayıs'ta kalkıyor. Yeni biletleri çevrimdışı kaydettim.",
+      "facts": {
+        "topic": "Aile yolculuğu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-15T12:00:00Z"
+    },
+    {
+      "id": "not-383595ad163f1e",
+      "kind": "project",
+      "title": "Doğum günü hediyesi aramızda kalsın",
+      "source": "projects/dogum-gunu-hediyesi-aramizda-kalsin.md",
+      "text": "Ece'ye hediye olarak bir analog fotoğraf makinesi aldık. Kordon Sofrası'na giderken yanıma alacağım. Pili takılı.",
+      "facts": {
+        "topic": "Doğum günü hazırlığı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-10-12T12:00:00Z"
+    },
+    {
+      "id": "not-3a31fd35aab32d",
+      "kind": "decision",
+      "title": "Mimoza için döküm biçimi",
+      "source": "knowledge/decisions/mimoza-icin-dokum-bicimi.md",
+      "text": "Görüşme dökümlerinde teslim uzantısı olarak .odt seçildi. Sayfa başına konuşmacı adı koyacağız.",
+      "facts": {
+        "topic": "Mimoza arşivi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-18T12:00:00Z"
+    },
+    {
+      "id": "not-422973bf95daad",
+      "kind": "decision",
+      "title": "Kıyı için Bursa ön keşfi",
+      "source": "knowledge/decisions/kiyi-icin-bursa-on-kesfi.md",
+      "text": "Bursa'daki Kıyı sergisinin açılışını 14 Ocak toplantısında Çınar Han avlusuna aldık. Yağmur ihtimaline karşı katlanır tente bakılacak.",
+      "facts": {
+        "topic": "Kıyı sergisi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-01-14T12:00:00Z"
+    },
+    {
+      "id": "not-44c32be1800524",
+      "kind": "project",
+      "title": "Antalya'daki Fener söyleşisi",
+      "source": "projects/antalya-daki-fener-soylesisi.md",
+      "text": "Yönetmenle buluşma gösterimden bir gün sonra saat 19.30'da Kitap Bahçesi'nde başlıyor. İzleyici sorularını Ekin alacak.",
+      "facts": {
+        "topic": "Fener açık hava sineması"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-08-16T12:00:00Z"
+    },
+    {
+      "id": "not-45fe1eff2e7868",
+      "kind": "project",
+      "title": "Yamaç'ın ilk bakım teklifi",
+      "source": "projects/yamac-in-ilk-bakim-teklifi.md",
+      "text": "Yamaç destek ekibinden gelen teklifin ilk halinde bakım süresi 9 aydı. Fuar ekranlarını da eklemelerini istedik.",
+      "facts": {
+        "topic": "Yamaç sözleşmeleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-05T12:00:00Z"
+    },
+    {
+      "id": "not-46bb45eba03367",
+      "kind": "project",
+      "title": "Sapanca'da yemek molası",
+      "source": "projects/sapanca-da-yemek-molasi.md",
+      "text": "Pedal Dostları ile sürüşün ortasında Mavi Bahçe lokantasında yarım saat mola vereceğiz. Bitişte yemek beklemesinler.",
+      "facts": {
+        "topic": "Bisiklet turları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-19T12:00:00Z"
+    },
+    {
+      "id": "not-4756ed752321ed",
+      "kind": "project",
+      "title": "Yazlıkta sulama sırası",
+      "source": "projects/yazlikta-sulama-sirasi.md",
+      "text": "Annem yokken yazlıktaki sebzeleri komşusu Burhan Bey sulayacak. Damla sulamayı şimdilik açmasın.",
+      "facts": {
+        "topic": "Bahçe ve balkon"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-07T12:00:00Z"
+    },
+    {
+      "id": "not-48cf96e5e0479c",
+      "kind": "project",
+      "title": "Ece için evde kahvaltı",
+      "source": "projects/ece-icin-evde-kahvalti.md",
+      "text": "Doğum günü sabahı Ece'yle evde 5 kişilik kahvaltı yapacağız. Akşam yemeğine gideceklerin hepsi erkenden gelemiyor.",
+      "facts": {
+        "topic": "Doğum günü hazırlığı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-10-10T12:00:00Z"
+    },
+    {
+      "id": "not-4c67217921870d",
+      "kind": "project",
+      "title": "Salı korosu, ocak takvimi",
+      "source": "projects/sali-korosu-ocak-takvimi.md",
+      "text": "7 Ocak mesajında Körfez Korosu'nun salı provalarının Rıhtım Sanat Merkezi'nde yapılacağı yazıyordu. İş çıkışı yürüyerek yetişirim.",
+      "facts": {
+        "topic": "Koro provaları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-01-07T12:00:00Z"
+    },
+    {
+      "id": "not-4df4dcef3bd4f6",
+      "kind": "project",
+      "title": "Kilden, ikinci kase denemesi",
+      "source": "projects/kilden-ikinci-kase-denemesi.md",
+      "text": "İkinci kasem için kum beji bir sır seçtim. Bu sefer ayak kısmını biraz daha geniş tutacağım.",
+      "facts": {
+        "topic": "Seramik kursu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-26T12:00:00Z"
+    },
+    {
+      "id": "not-4dfeb009af442a",
+      "kind": "runbook",
+      "title": "Sapanca'da lastik işi",
+      "source": "knowledge/runbooks/sapanca-da-lastik-isi.md",
+      "text": "Pedal Dostları ile giderken herkes iç lastik alsın. Ortak pompayı bu kez Ozan Baş taşıyacak. Çantamda biraz yer açıldı.",
+      "facts": {
+        "topic": "Bisiklet turları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-17T12:00:00Z"
+    },
+    {
+      "id": "not-4f646a9eb63e71",
+      "kind": "decision",
+      "title": "Bahar sayısı için ek dağıtım noktaları",
+      "source": "knowledge/decisions/bahar-sayisi-icin-ek-dagitim-noktalari.md",
+      "text": "İki okul daha katıldı. Basımevine Pusula bülteninin bahar sayısını toplam 1.120 adet basmalarını söyledim. Matbaa yeni siparişi onayladı.",
+      "facts": {
+        "topic": "Pusula bülteni"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-10T12:00:00Z"
+    },
+    {
+      "id": "not-50471cb1f034ce",
+      "kind": "project",
+      "title": "Körfez Korosu, hafta sonu",
+      "source": "projects/korfez-korosu-hafta-sonu.md",
+      "text": "Cumartesi sabahı toplu nefes çalışması sahil parkındaki ahşap sahnede. Salı günkü provaya katılamayanlar gelebilir.",
+      "facts": {
+        "topic": "Koro provaları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-24T12:00:00Z"
+    },
+    {
+      "id": "not-51126406201932",
+      "kind": "project",
+      "title": "Çatı ses atölyesi, Ankara",
+      "source": "projects/cati-ses-atolyesi-ankara.md",
+      "text": "Ankara grubunun eğitmeni Işıl Duru. Şehir dışından gelenlere ilk oturumun kaydını verecek.",
+      "facts": {
+        "topic": "Çatı eğitimleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-14T12:00:00Z"
+    },
+    {
+      "id": "not-56c73a11526de8",
+      "kind": "project",
+      "title": "Yamaç ödeme takvimi",
+      "source": "projects/yamac-odeme-takvimi.md",
+      "text": "Ekran kirasının faturası ay başında, bakımın faturası üç ayda bir kesilecek. Belgeleri muhasebedeki gri klasöre kaldırıyoruz.",
+      "facts": {
+        "topic": "Yamaç sözleşmeleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-29T12:00:00Z"
+    },
+    {
+      "id": "not-58a332f5e64116",
+      "kind": "project",
+      "title": "Annemin yazlıktaki bahçesi",
+      "source": "projects/annemin-yazliktaki-bahcesi.md",
+      "text": "Annem yazlıkta fesleğenleri limon ağacının dibine dikmiş. Benim balkondaki fidelerden daha uzun olmuşlar.",
+      "facts": {
+        "topic": "Bahçe ve balkon"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-28T12:00:00Z"
+    },
+    {
+      "id": "not-59c7f56a2401b1",
+      "kind": "project",
+      "title": "Kars dönüşü belli oldu",
+      "source": "projects/kars-donusu-belli-oldu.md",
+      "text": "Annemle Kars'tan dönüş için 22 Mayıs trenine yer buldum. Dönüşte alt ranzaları seçtim.",
+      "facts": {
+        "topic": "Aile yolculuğu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-17T12:00:00Z"
+    },
+    {
+      "id": "not-5a0305abcc4a31",
+      "kind": "project",
+      "title": "Mimoza fotoğraf dizini",
+      "source": "projects/mimoza-fotograf-dizini.md",
+      "text": "Ekip fotoğraf ve izin belgelerini Gorsel-Onay dizininde tutuyor. Ses dosyalarına bağlantı vermek yeterli.",
+      "facts": {
+        "topic": "Mimoza arşivi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-21T12:00:00Z"
+    },
+    {
+      "id": "not-5a325130733261",
+      "kind": "project",
+      "title": "Doğu Kütüphanesi'ndeki uyarlama",
+      "source": "projects/dogu-kutuphanesi-ndeki-uyarlama.md",
+      "text": "Doğu Kütüphanesi'nden Akşam Treni'nin sesli kitap sürümünü aldım. Erişim 28 Eylül'de kapanacak. Romanı okurken de dinlerim.",
+      "facts": {
+        "topic": "Ödünç kitaplar"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-16T12:00:00Z"
+    },
+    {
+      "id": "not-68f19586d779f3",
+      "kind": "project",
+      "title": "Rafları teslim alacağım yer",
+      "source": "projects/raflari-teslim-alacagim-yer.md",
+      "text": "Çalışma odası için kestirdiğim rafları Dut Sokak'taki Uğur Ahşap'tan kendim alacağım. Hafta içi geç saatte de açık.",
+      "facts": {
+        "topic": "Evde tamirat"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-16T12:00:00Z"
+    },
+    {
+      "id": "not-69d9945f33bb4d",
+      "kind": "runbook",
+      "title": "Mimoza'da düzenlenmiş kayıtlar taşındı",
+      "source": "knowledge/runbooks/mimoza-da-duzenlenmis-kayitlar-tasindi.md",
+      "text": "Deneme bitti. Mimoza görüşmelerinin temizlenmiş sesleri bundan böyle Kurgu-Teslim dizinine konacak. Klasör yapısını bölüm numarasına göre açtım.",
+      "facts": {
+        "topic": "Mimoza arşivi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-11T12:00:00Z"
+    },
+    {
+      "id": "not-6e49b1aaf942ac",
+      "kind": "project",
+      "title": "Kilden pazar telafisi",
+      "source": "projects/kilden-pazar-telafisi.md",
+      "text": "Kaçırdığım çömlek dersi için pazar günü 13.20'de telafiye gideceğim. Normal cumartesi grubum aynı.",
+      "facts": {
+        "topic": "Seramik kursu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-22T12:00:00Z"
+    },
+    {
+      "id": "not-6ef43d8bc1a406",
+      "kind": "project",
+      "title": "Mimoza ses arşivi, deneme dizini",
+      "source": "projects/mimoza-ses-arsivi-deneme-dizini.md",
+      "text": "Deneme aşamasında Mimoza görüşmelerinin temizlenmiş ses dosyalarını Ses-Havuzu klasörüne atıyoruz. Orijinallere dokunmadık.",
+      "facts": {
+        "topic": "Mimoza arşivi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-03T12:00:00Z"
+    },
+    {
+      "id": "not-71e05bf69b73c0",
+      "kind": "runbook",
+      "title": "Kayıt başına sessizlik payı",
+      "source": "knowledge/runbooks/kayit-basina-sessizlik-payi.md",
+      "text": "Mimoza ses ekibi, son kurguda her görüşmenin başında 4 saniye sessizlik bıraksın. Müziği arkasından bindireceğiz.",
+      "facts": {
+        "topic": "Mimoza arşivi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-19T12:00:00Z"
+    },
+    {
+      "id": "not-72c7089b9601f0",
+      "kind": "runbook",
+      "title": "Çömlek kursunun önlük kuralı",
+      "source": "knowledge/runbooks/comlek-kursunun-onluk-kurali.md",
+      "text": "Kilden Atölye'de kendi önlüğümü sağdaki metal askıya asıyorum. Ortak önlükler dolapta duracak.",
+      "facts": {
+        "topic": "Seramik kursu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-23T12:00:00Z"
+    },
+    {
+      "id": "not-7682a4f575129f",
+      "kind": "runbook",
+      "title": "Turna boş kutu iadeleri",
+      "source": "knowledge/runbooks/turna-bos-kutu-iadeleri.md",
+      "text": "Konya'dan dönecek boş kutuların iadesini Ada'nın ekibi alıyor. Dolu gidenlerin sözleşmesinden ayrı tuttuk.",
+      "facts": {
+        "topic": "Turna dağıtımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-27T12:00:00Z"
+    },
+    {
+      "id": "not-76fefcfc2975e8",
+      "kind": "project",
+      "title": "Akşam Treni'ne ek süre aldım",
+      "source": "projects/aksam-treni-ne-ek-sure-aldim.md",
+      "text": "Kuzey Kütüphanesi uzatmayı kabul etti. Akşam Treni romanının yeni son iade tarihi 1 Ekim. Takvime de işledim.",
+      "facts": {
+        "topic": "Ödünç kitaplar"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-15T12:00:00Z"
+    },
+    {
+      "id": "not-77f3c7e0a42cb1",
+      "kind": "project",
+      "title": "Kordon Sofrası'na tekrar telefon ettim",
+      "source": "projects/kordon-sofrasi-na-tekrar-telefon-ettim.md",
+      "text": "Kuzenler de geliyor. Ece'nin doğum günü masası için rezervasyonu 10 kişiye çıkardım. Restoran değişikliği onayladı.",
+      "facts": {
+        "topic": "Doğum günü hazırlığı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-10-09T12:00:00Z"
+    },
+    {
+      "id": "not-7b4957d4592d39",
+      "kind": "project",
+      "title": "Kıyı Korosu'na misafir gideceğim",
+      "source": "projects/kiyi-korosu-na-misafir-gidecegim.md",
+      "text": "Kıyı Korosu salı akşamları Konak Gençlik Evi'nde prova yapıyormuş. Körfez ekibinden iki kişi de geliyor.",
+      "facts": {
+        "topic": "Koro provaları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-18T12:00:00Z"
+    },
+    {
+      "id": "not-7d9f744350097e",
+      "kind": "runbook",
+      "title": "Doğu'daki iade kutusunu kaldırmışlar",
+      "source": "knowledge/runbooks/dogu-daki-iade-kutusunu-kaldirmislar.md",
+      "text": "Doğu Kütüphanesi mesai dışında kitap kabul etmiyor. Girişteki gri kutu sadece bağışlar içinmiş.",
+      "facts": {
+        "topic": "Ödünç kitaplar"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-21T12:00:00Z"
+    },
+    {
+      "id": "not-7f72fd700bc5d8",
+      "kind": "runbook",
+      "title": "Bülten için baskı provası",
+      "source": "knowledge/runbooks/bulten-icin-baski-provasi.md",
+      "text": "Pusula'nın bahar sayısında renk provası onayından İlke Güneş sorumlu. Basımevi örnekleri doğrudan ona bırakacak.",
+      "facts": {
+        "topic": "Pusula bülteni"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-16T12:00:00Z"
+    },
+    {
+      "id": "not-859543695ad003",
+      "kind": "project",
+      "title": "Salondaki kitaplığın kırık rafı",
+      "source": "projects/salondaki-kitapligin-kirik-rafi.md",
+      "text": "Salondaki kitaplığa tek bir yedek raf lazım. Boyu 112 cm. Çalışma odasındakiyle aynı ahşabı seçtim.",
+      "facts": {
+        "topic": "Evde tamirat"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-12T12:00:00Z"
+    },
+    {
+      "id": "not-8d8cfa2fa5c11e",
+      "kind": "project",
+      "title": "Pusula bahar baskısı, ilk sipariş",
+      "source": "projects/pusula-bahar-baskisi-ilk-siparis.md",
+      "text": "3 Mart'ta Pusula bülteni için ilk siparişi 850 adet olarak açtım. Kapak dahil on altı sayfa. Kent kütüphaneleri kendi aralarında dağıtacak.",
+      "facts": {
+        "topic": "Pusula bülteni"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-03T12:00:00Z"
+    },
+    {
+      "id": "not-8e4c0a42a4f54b",
+      "kind": "project",
+      "title": "Pusula ekibinin bahar broşürü",
+      "source": "projects/pusula-ekibinin-bahar-brosuru.md",
+      "text": "Bültenle aynı çantaya girecek tanıtım broşürünün baskı adedi 600. Ajans kendi kağıdını kullanacak.",
+      "facts": {
+        "topic": "Pusula bülteni"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-08T12:00:00Z"
+    },
+    {
+      "id": "not-8ff002fd2f685e",
+      "kind": "runbook",
+      "title": "Bursa'da eser teslimi",
+      "source": "knowledge/runbooks/bursa-da-eser-teslimi.md",
+      "text": "Kıyı sergisi için Bursa'ya gelen tabloları kamyondan indirmeden önce alıcı adına kimin imza atacağını sordular. Yetkili kişi Gaye Ergin. Teslim fişi iki nüsha olsun.",
+      "facts": {
+        "topic": "Kıyı sergisi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-11T12:00:00Z"
+    },
+    {
+      "id": "not-948781ac95582a",
+      "kind": "decision",
+      "title": "Yamaç'tan ekran kiralama",
+      "source": "knowledge/decisions/yamac-tan-ekran-kiralama.md",
+      "text": "Ekran kiralamasını Yamaç ile 6 aylığına yaptık. Bakım sözleşmesi ayrı, kira buna dahil değil.",
+      "facts": {
+        "topic": "Yamaç sözleşmeleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-22T12:00:00Z"
+    },
+    {
+      "id": "not-970ff9bb47e383",
+      "kind": "runbook",
+      "title": "Eskişehir grubunun ekipman dolabı",
+      "source": "knowledge/runbooks/eskisehir-grubunun-ekipman-dolabi.md",
+      "text": "Çatı ses atölyesinden önce dolaptaki kayıt cihazlarını saydım. Eksik parçalar için fuayedeki teknik masadan yedek isteyebiliriz.",
+      "facts": {
+        "topic": "Çatı eğitimleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-21T12:00:00Z"
+    },
+    {
+      "id": "not-975a79ea751602",
+      "kind": "project",
+      "title": "Ece'nin pastası",
+      "source": "projects/ece-nin-pastasi.md",
+      "text": "Ece'nin doğum günü pastasını Mor Fırın'a sipariş ettim. İçi vişneli, üstü sade olacak. Restorana kendim götüreceğim.",
+      "facts": {
+        "topic": "Doğum günü hazırlığı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-10-11T12:00:00Z"
+    },
+    {
+      "id": "not-9a1e5c1f9dea1d",
+      "kind": "decision",
+      "title": "Ada'nın kayısı kavanozuna son onay",
+      "source": "knowledge/decisions/ada-nin-kayisi-kavanozuna-son-onay.md",
+      "text": "Kooperatif yeni tasarımı onayladı. Kayısı reçeli etiketinin zeminini turkuaz yaptım. Matbaaya giden dosya da bu.",
+      "facts": {
+        "topic": "Kavanoz tasarımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-12T12:00:00Z"
+    },
+    {
+      "id": "not-9bc87c3700f665",
+      "kind": "project",
+      "title": "Kıyı söyleşisi için Bursa'ya dönüş",
+      "source": "projects/kiyi-soylesisi-icin-bursa-ya-donus.md",
+      "text": "Serginin kapanış haftasındaki sanatçı söyleşisi için Bursa Kent Evi'nin üst katını ayırttım. Konuşmacı İzmir'den geliyor.",
+      "facts": {
+        "topic": "Kıyı sergisi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-09T12:00:00Z"
+    },
+    {
+      "id": "not-9c1024c6a7bf88",
+      "kind": "project",
+      "title": "Balkondaki fesleğenler",
+      "source": "projects/balkondaki-feslegenler.md",
+      "text": "2 Nisan'da balkon fesleğenlerini mutfak penceresinin önüne dizdim. Saksılar ağır, rüzgarda devrilmiyorlar.",
+      "facts": {
+        "topic": "Bahçe ve balkon"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-02T12:00:00Z"
+    },
+    {
+      "id": "not-9ff1e1b73bc2bc",
+      "kind": "runbook",
+      "title": "Kuzey'de mesai dışı iade",
+      "source": "knowledge/runbooks/kuzey-de-mesai-disi-iade.md",
+      "text": "Kuzey Kütüphanesi kapandıktan sonra ödünç kitapları yan girişteki mavi kutuya atabiliyorum. Fiş ertesi sabah geliyor.",
+      "facts": {
+        "topic": "Ödünç kitaplar"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-19T12:00:00Z"
+    },
+    {
+      "id": "not-a3e3c0772efe74",
+      "kind": "project",
+      "title": "Annemin salı akşamları",
+      "source": "projects/annemin-sali-aksamlari.md",
+      "text": "Annem salı akşamları Rıhtım'daki resim sınıfına devam edecek. Koro sonrası anahtarı ona bırakırım.",
+      "facts": {
+        "topic": "Koro provaları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-26T12:00:00Z"
+    },
+    {
+      "id": "not-a62ea81d03af66",
+      "kind": "project",
+      "title": "Akşam Treni için ilk iade kağıdı",
+      "source": "projects/aksam-treni-icin-ilk-iade-kagidi.md",
+      "text": "2 Eylül'de Kuzey Kütüphanesi'nden Akşam Treni romanını aldım. İlk fişte son iade günü 17 Eylül yazıyordu. Bunu bitirip anneme de anlatacağım.",
+      "facts": {
+        "topic": "Ödünç kitaplar"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-02T12:00:00Z"
+    },
+    {
+      "id": "not-a696ef58f340de",
+      "kind": "project",
+      "title": "Süpürgeliği hesaba katınca",
+      "source": "projects/supurgeligi-hesaba-katinca.md",
+      "text": "Çalışma odasındaki kitaplığın raf boyu son ölçüde 97 cm çıktı. Marangoza bu uzunlukla sipariş geçtim.",
+      "facts": {
+        "topic": "Evde tamirat"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-10T12:00:00Z"
+    },
+    {
+      "id": "not-a714695dc63e97",
+      "kind": "project",
+      "title": "Fesleğenleri öğle güneşinden aldım",
+      "source": "projects/feslegenleri-ogle-gunesinden-aldim.md",
+      "text": "Mutfak tarafında yapraklar yandı. Balkondaki fesleğenlerin yeni yeri hasır paravanın arkası. Sabah ışığı geliyor.",
+      "facts": {
+        "topic": "Bahçe ve balkon"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-26T12:00:00Z"
+    },
+    {
+      "id": "not-a7f76a8830099a",
+      "kind": "decision",
+      "title": "Yamaç bakım sözleşmesi imzalandı",
+      "source": "knowledge/decisions/yamac-bakim-sozlesmesi-imzalandi.md",
+      "text": "Sergi ve fuar ekranlarının bakımı için Yamaç ile 18 aylık sözleşme yaptık. İlk teklifin süresi değişti. İmzalı nüshayı dosyaladım.",
+      "facts": {
+        "topic": "Yamaç sözleşmeleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-20T12:00:00Z"
+    },
+    {
+      "id": "not-a94cb6e26b259d",
+      "kind": "project",
+      "title": "Ada reçelleri, ilk renk örneği",
+      "source": "projects/ada-recelleri-ilk-renk-ornegi.md",
+      "text": "Ada kooperatifine gösterdiğimiz ilk kayısı reçeli etiketinde fon krem rengiydi. Kavanoz rafta belli olmuyor dediler.",
+      "facts": {
+        "topic": "Kavanoz tasarımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-01T12:00:00Z"
+    },
+    {
+      "id": "not-a9d20d446400fb",
+      "kind": "decision",
+      "title": "Turna'nın ilk kargo anlaşması",
+      "source": "knowledge/decisions/turna-nin-ilk-kargo-anlasmasi.md",
+      "text": "2 Haziran toplantısında Turna kutularının Konya sevkiyatı için Ada Taşıma ile anlaştık. İlk yükleme sanayi sitesinden yapılacak.",
+      "facts": {
+        "topic": "Turna dağıtımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-02T12:00:00Z"
+    },
+    {
+      "id": "not-aecf6bf27da371",
+      "kind": "project",
+      "title": "Suna'nın Konya kargosu",
+      "source": "projects/suna-nin-konya-kargosu.md",
+      "text": "Konya'daki dağıtım ekibinden Suna'nın numune çantasını Mert Kurye ile yolladım. Turna sevkiyatına yetişmedi.",
+      "facts": {
+        "topic": "Turna dağıtımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-30T12:00:00Z"
+    },
+    {
+      "id": "not-b0850057299501",
+      "kind": "project",
+      "title": "Göl Pedal ekibinin Sapanca turu",
+      "source": "projects/gol-pedal-ekibinin-sapanca-turu.md",
+      "text": "Göl Pedal da Sapanca'da sürecekmiş. Onların başlangıç noktası Çınarlı Park'ın önü. Bizim gruptan yarım saat geç çıkıyorlar.",
+      "facts": {
+        "topic": "Bisiklet turları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-14T12:00:00Z"
+    },
+    {
+      "id": "not-b0efdc2ba2aef0",
+      "kind": "project",
+      "title": "Ece'yle kuzenin kutlaması",
+      "source": "projects/ece-yle-kuzenin-kutlamasi.md",
+      "text": "Kuzenimiz İdil'in doğum günü için Ece'yle birlikte Toprak Pastanesi'nden kek aldık. Hediye olarak da çömlek kursuna yazdırdık.",
+      "facts": {
+        "topic": "Doğum günü hazırlığı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-10-13T12:00:00Z"
+    },
+    {
+      "id": "not-b102acf96df7a9",
+      "kind": "project",
+      "title": "Fener'in Adana perdesi",
+      "source": "projects/fener-in-adana-perdesi.md",
+      "text": "Adana'daki Fener film gösteriminin başlangıcı 20.45. Girişteki panoya da yazdırdım.",
+      "facts": {
+        "topic": "Fener açık hava sineması"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-08-10T12:00:00Z"
+    },
+    {
+      "id": "not-b45a730b33f55b",
+      "kind": "project",
+      "title": "Pusula bültenini zarflama işi",
+      "source": "projects/pusula-bultenini-zarflama-isi.md",
+      "text": "Bahar sayısıyla broşürü tek zarfa koyacak atölye Mavi Kutu. Baskı dosyaları değil, sadece alıcı sayısını istediler.",
+      "facts": {
+        "topic": "Pusula bülteni"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-17T12:00:00Z"
+    },
+    {
+      "id": "not-b4dbb3db6db90a",
+      "kind": "decision",
+      "title": "Antalya'da hava kararmadan film başlamasın",
+      "source": "knowledge/decisions/antalya-da-hava-kararmadan-film-baslamasin.md",
+      "text": "Fener açık hava gösteriminin Antalya seansını ileri aldık. Film artık 21.10'da başlıyor. Biletler güncellendi.",
+      "facts": {
+        "topic": "Fener açık hava sineması"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-08-08T12:00:00Z"
+    },
+    {
+      "id": "not-b6de15cdffd803",
+      "kind": "project",
+      "title": "Kilden cumartesi dersini öne çekti",
+      "source": "projects/kilden-cumartesi-dersini-one-cekti.md",
+      "text": "Çömlek kursunda artık cumartesileri saat 09.40'ta başlıyoruz. Kilden Atölye'nin güncellenmiş çizelgesi dolabın üstünde.",
+      "facts": {
+        "topic": "Seramik kursu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-21T12:00:00Z"
+    },
+    {
+      "id": "not-b8ef4ad6c72b4d",
+      "kind": "runbook",
+      "title": "Mimoza ham ses yedeği",
+      "source": "knowledge/runbooks/mimoza-ham-ses-yedegi.md",
+      "text": "Görüşmelerin ham kayıtlarını Saha-Asil klasörüne kopyalıyoruz. Düzenlenmiş kayıtlar buraya girmeyecek.",
+      "facts": {
+        "topic": "Mimoza arşivi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-13T12:00:00Z"
+    },
+    {
+      "id": "not-be29cdc1302345",
+      "kind": "project",
+      "title": "Kıyı, Bursa ayağında yer değişikliği",
+      "source": "projects/kiyi-bursa-ayaginda-yer-degisikligi.md",
+      "text": "Han tadilata girdi. Kıyı sergisinin Bursa açılışını kesin olarak Merinos Dokuma Salonu'nda yapacağız. Davetiyenin yeni halini matbaaya verdim.",
+      "facts": {
+        "topic": "Kıyı sergisi"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-02T12:00:00Z"
+    },
+    {
+      "id": "not-c09c99071419d2",
+      "kind": "project",
+      "title": "Konya teslimatında taşıyıcı değişti",
+      "source": "projects/konya-teslimatinda-tasiyici-degisti.md",
+      "text": "Ada'nın hafta sonu çıkışı kalmadı. Turna kutularını bundan sonra Konya'ya Yalçın Nakliyat götürecek. Yeni sözleşme imzalandı.",
+      "facts": {
+        "topic": "Turna dağıtımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-23T12:00:00Z"
+    },
+    {
+      "id": "not-c1ff56df5c38eb",
+      "kind": "decision",
+      "title": "Çatı'da eğitmen takvimi",
+      "source": "knowledge/decisions/cati-da-egitmen-takvimi.md",
+      "text": "4 Nisan planında Eskişehir'deki Çatı ses atölyesini Suna Bilir yürütecek. Başlangıç seviye katılımcılar için iki mikrofon ayırdık.",
+      "facts": {
+        "topic": "Çatı eğitimleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-04T12:00:00Z"
+    },
+    {
+      "id": "not-c81c491bca56b4",
+      "kind": "runbook",
+      "title": "Ev boşken sulama",
+      "source": "knowledge/runbooks/ev-bosken-sulama.md",
+      "text": "Birkaç günlüğüne uzaklaşırsam balkondaki saksılara karşı daireden Nermin Hanım su verecek. Yedek anahtarı yola çıkarken bırakırım.",
+      "facts": {
+        "topic": "Bahçe ve balkon"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-01T12:00:00Z"
+    },
+    {
+      "id": "not-c9e0bbc333270f",
+      "kind": "project",
+      "title": "Kars'a ilk biletler",
+      "source": "projects/kars-a-ilk-biletler.md",
+      "text": "Annemle Kars'a gidiş trenini 12 Mayıs'a aldım. Dönüşü sonra konuşacağız. Pencere kenarı olsun istedi.",
+      "facts": {
+        "topic": "Aile yolculuğu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-01T12:00:00Z"
+    },
+    {
+      "id": "not-cf3e30b14820cf",
+      "kind": "project",
+      "title": "İlk kasem fırından çıktı",
+      "source": "projects/ilk-kasem-firindan-cikti.md",
+      "text": "Kilden'de ilk kaseyi sırlarken deniz köpüğü rengini kullandım. Yeşile çalan bir mavi oldu. Defterime bir parça yapıştırdım.",
+      "facts": {
+        "topic": "Seramik kursu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-05-25T12:00:00Z"
+    },
+    {
+      "id": "not-cfe99c92ffd006",
+      "kind": "project",
+      "title": "Çatı'nın Eskişehir kurgu sınıfı",
+      "source": "projects/cati-nin-eskisehir-kurgu-sinifi.md",
+      "text": "Video kurgusuna giriş dersini Suna mayısta verebilir. Ses ve kurgu sınıflarını ayrı günlere koyduk.",
+      "facts": {
+        "topic": "Çatı eğitimleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-16T12:00:00Z"
+    },
+    {
+      "id": "not-d4c181af3170a0",
+      "kind": "runbook",
+      "title": "Körfez'de nota dosyaları",
+      "source": "knowledge/runbooks/korfez-de-nota-dosyalari.md",
+      "text": "Körfez Korosu'nda basılı notaları evde unutanlar için piyanonun sağ çekmecesinde fazladan bir takım var. Çıkarken yerine koyacağım.",
+      "facts": {
+        "topic": "Koro provaları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-20T12:00:00Z"
+    },
+    {
+      "id": "not-d6e37ce0ded449",
+      "kind": "project",
+      "title": "Dayımın Kars planı",
+      "source": "projects/dayimin-kars-plani.md",
+      "text": "Dayım otobüsle Kars'a 14 Mayıs'ta gidiyor. Onların pansiyonu Kale Yokuşu'nda, bizimkiyle arası yirmi dakika.",
+      "facts": {
+        "topic": "Aile yolculuğu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-27T12:00:00Z"
+    },
+    {
+      "id": "not-d7850b8e104379",
+      "kind": "project",
+      "title": "Eskişehir ses atölyesinde devir",
+      "source": "projects/eskisehir-ses-atolyesinde-devir.md",
+      "text": "Suna'nın turnesi uzadı. Eskişehir'deki Çatı ses atölyesini artık Ekin Soylu verecek. Katılımcı listesini kendisine gönderdim.",
+      "facts": {
+        "topic": "Çatı eğitimleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-18T12:00:00Z"
+    },
+    {
+      "id": "not-d97c5dae1ad185",
+      "kind": "project",
+      "title": "Sapanca buluşması değişti",
+      "source": "projects/sapanca-bulusmasi-degisti.md",
+      "text": "Pedal Dostları grubunda yol çalışması konuşuldu. Sapanca turunda artık sahildeki beyaz iskeleden hareket ediyoruz. Eski planı çöpe attım.",
+      "facts": {
+        "topic": "Bisiklet turları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-12T12:00:00Z"
+    },
+    {
+      "id": "not-dac1233449709a",
+      "kind": "project",
+      "title": "Körfez Korosu taşınıyor",
+      "source": "projects/korfez-korosu-tasiniyor.md",
+      "text": "Salı provaları artık Deniz Kitaplığı'nın alt katında. Eski salonun akustiği iyi değildi, bu kez piyanoya da yer var.",
+      "facts": {
+        "topic": "Koro provaları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-02-17T12:00:00Z"
+    },
+    {
+      "id": "not-e0fa1823a3c2d9",
+      "kind": "project",
+      "title": "Pedal Dostları, İznik Gölü turu",
+      "source": "projects/pedal-dostlari-iznik-golu-turu.md",
+      "text": "İznik turunun buluşma noktası kuzeydeki balıkçı barınağı. Sapanca'dan kalan tamir takımını yanımda götüreceğim.",
+      "facts": {
+        "topic": "Bisiklet turları"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-18T12:00:00Z"
+    },
+    {
+      "id": "not-e16dfe0af4956f",
+      "kind": "runbook",
+      "title": "Konya deposuna araç girişi",
+      "source": "knowledge/runbooks/konya-deposuna-arac-girisi.md",
+      "text": "Turna sevkiyatlarında araçlar konuk girişini kullanamıyor. Şoförlere fabrikanın arkasındaki sarı kapıyı tarif etmem lazım.",
+      "facts": {
+        "topic": "Turna dağıtımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-29T12:00:00Z"
+    },
+    {
+      "id": "not-e7570c5cc16a26",
+      "kind": "project",
+      "title": "Turna kutuları, Kayseri sevkiyatı",
+      "source": "projects/turna-kutulari-kayseri-sevkiyati.md",
+      "text": "Kayseri hattındaki taşıyıcımız Doruk Lojistik. Etiketler sabah depoya bırakılacak.",
+      "facts": {
+        "topic": "Turna dağıtımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-06-25T12:00:00Z"
+    },
+    {
+      "id": "not-ea2a459e81859f",
+      "kind": "project",
+      "title": "Kars'ta kalacak yer",
+      "source": "projects/kars-ta-kalacak-yer.md",
+      "text": "Annemle üç gece Taş Avlu Pansiyon'da konaklayacağız. Kahvaltı dahil, garın karşısında. Kars rezervasyonunun çıktısı sırt çantasında.",
+      "facts": {
+        "topic": "Aile yolculuğu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-21T12:00:00Z"
+    },
+    {
+      "id": "not-ea4f771e74475d",
+      "kind": "runbook",
+      "title": "Antalya gösterimi, yağış planı",
+      "source": "knowledge/runbooks/antalya-gosterimi-yagis-plani.md",
+      "text": "Fener gecesinde yağmur bastırırsa seyircileri bahçeden alıp Belediye Nikah Salonu'na geçireceğiz. Projeksiyon orada hazır bekleyecek.",
+      "facts": {
+        "topic": "Fener açık hava sineması"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-08-13T12:00:00Z"
+    },
+    {
+      "id": "not-ed88d78272e843",
+      "kind": "decision",
+      "title": "Ada kooperatifi, vişne etiketi",
+      "source": "knowledge/decisions/ada-kooperatifi-visne-etiketi.md",
+      "text": "Vişne reçeli için zemini açık pembe seçtiler. Kavanoz boyu kayısıyla aynı kalacak.",
+      "facts": {
+        "topic": "Kavanoz tasarımı"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-09-13T12:00:00Z"
+    },
+    {
+      "id": "not-f2572f7661c26a",
+      "kind": "project",
+      "title": "Fener gösterimi, ilk saat duyurusu",
+      "source": "projects/fener-gosterimi-ilk-saat-duyurusu.md",
+      "text": "1 Ağustos duyurusunda Antalya'daki Fener film gösterimi için başlangıç saati 20.15 olarak yazıldı. Kapılar yarım saat önce açılacak.",
+      "facts": {
+        "topic": "Fener açık hava sineması"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-08-01T12:00:00Z"
+    },
+    {
+      "id": "not-f27e83718426ab",
+      "kind": "project",
+      "title": "Fuar ekranları için bakım irtibatı",
+      "source": "projects/fuar-ekranlari-icin-bakim-irtibati.md",
+      "text": "Yamaç tarafında fuar ekranlarının bakım randevularını Aslı Konuk açıyor. Talebi fuardan bir hafta önce iletmek gerekiyormuş.",
+      "facts": {
+        "topic": "Yamaç sözleşmeleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-07-27T12:00:00Z"
+    },
+    {
+      "id": "not-f34e333c77813d",
+      "kind": "project",
+      "title": "Fener gecesi öncesi ses provası",
+      "source": "projects/fener-gecesi-oncesi-ses-provasi.md",
+      "text": "Antalya ekibi hoparlörleri 18.40'ta deneyecek. Film gösterimi için taşınabilir mikseri Adana'dan istedik.",
+      "facts": {
+        "topic": "Fener açık hava sineması"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-08-12T12:00:00Z"
+    },
+    {
+      "id": "not-f5ac01b48f8910",
+      "kind": "project",
+      "title": "Çatı ses atölyesi için Ankara'dan kargo",
+      "source": "projects/cati-ses-atolyesi-icin-ankara-dan-kargo.md",
+      "text": "Eskişehir'e yollanacak yaka mikrofonlarını Ankara ekibinden Ece Tuna paketliyor. Eğitmen teslim sırasında orada olmayacak.",
+      "facts": {
+        "topic": "Çatı eğitimleri"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-22T12:00:00Z"
+    },
+    {
+      "id": "not-f5bea321235a12",
+      "kind": "project",
+      "title": "Kars yolunda aktarma",
+      "source": "projects/kars-yolunda-aktarma.md",
+      "text": "Annemle Kars trenine binmeden önce Ankara'da çantaları istasyondaki emanet dolaplarına bırakacağız. Şehirde iki saatimiz var.",
+      "facts": {
+        "topic": "Aile yolculuğu"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-03-24T12:00:00Z"
+    },
+    {
+      "id": "not-fc6f392f894ef0",
+      "kind": "project",
+      "title": "Balkondaki yeni naneler",
+      "source": "projects/balkondaki-yeni-naneler.md",
+      "text": "Nane saksılarını mutfak kapısının yanına koydum. Fesleğenlere göre daha sık su istiyorlar.",
+      "facts": {
+        "topic": "Bahçe ve balkon"
+      },
+      "visibility": "internal",
+      "updated_at": "2026-04-29T12:00:00Z"
+    }
+  ],
+  "cases": [
+    {
+      "id": "soru-001",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Mimoza görüşme dökümlerinde teslim uzantısı ne?",
+      "target_id": "not-3a31fd35aab32d",
+      "target_source": "knowledge/decisions/mimoza-icin-dokum-bicimi.md"
+    },
+    {
+      "id": "soru-002",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Mimoza görüşmelerinin ham seslerini yedeklediğimiz klasör hangisiydi?",
+      "target_id": "not-b8ef4ad6c72b4d",
+      "target_source": "knowledge/runbooks/mimoza-ham-ses-yedegi.md"
+    },
+    {
+      "id": "soru-003",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Körfez Korosu'nun salı provası son değişiklikten sonra nerede?",
+      "target_id": "not-dac1233449709a",
+      "target_source": "projects/korfez-korosu-tasiniyor.md"
+    },
+    {
+      "id": "soru-004",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Adana'da Fener gösterimini saat kaça koymuşuz?",
+      "target_id": "not-b102acf96df7a9",
+      "target_source": "projects/fener-in-adana-perdesi.md"
+    },
+    {
+      "id": "soru-005",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Eskişehir'deki Çatı ses atölyesini son karara göre kim verecek?",
+      "target_id": "not-d7850b8e104379",
+      "target_source": "projects/eskisehir-ses-atolyesinde-devir.md"
+    },
+    {
+      "id": "soru-006",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Ya maç ekibinde fuar ekranlarına bakım randevusu açan kimdi?",
+      "target_id": "not-f27e83718426ab",
+      "target_source": "projects/fuar-ekranlari-icin-bakim-irtibati.md"
+    },
+    {
+      "id": "soru-007",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Pusula bahar sayısının renk provası onayı kimde?",
+      "target_id": "not-7f72fd700bc5d8",
+      "target_source": "knowledge/runbooks/bulten-icin-baski-provasi.md"
+    },
+    {
+      "id": "soru-008",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Yamaç'tan kiraladığımız ekranların kira süresi ne kadardı?",
+      "target_id": "not-948781ac95582a",
+      "target_source": "knowledge/decisions/yamac-tan-ekran-kiralama.md"
+    },
+    {
+      "id": "soru-009",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Annem yazlık bahçede fesleğenleri nereye dikmişti?",
+      "target_id": "not-58a332f5e64116",
+      "target_source": "projects/annemin-yazliktaki-bahcesi.md"
+    },
+    {
+      "id": "soru-010",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Pusula ekibinin tanıtım broşüründen kaç tane bastırıyoruz?",
+      "target_id": "not-8e4c0a42a4f54b",
+      "target_source": "projects/pusula-ekibinin-bahar-brosuru.md"
+    },
+    {
+      "id": "soru-011",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Kilden'deki pazar telafi dersim saat kaçta?",
+      "target_id": "not-6e49b1aaf942ac",
+      "target_source": "projects/kilden-pazar-telafisi.md"
+    },
+    {
+      "id": "soru-012",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Pusla bahar bülteninin kapağına hangi kağıdı seçtik?",
+      "target_id": "not-2bfb744e8ca26a",
+      "target_source": "knowledge/decisions/pusula-kapak-kagidi-secimi.md"
+    },
+    {
+      "id": "soru-013",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Annemle Kars'tan dönüş trenimiz hangi gün?",
+      "target_id": "not-59c7f56a2401b1",
+      "target_source": "projects/kars-donusu-belli-oldu.md"
+    },
+    {
+      "id": "soru-014",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Çatı'nın Ankara'daki ses dersini kim veriyordu?",
+      "target_id": "not-51126406201932",
+      "target_source": "projects/cati-ses-atolyesi-ankara.md"
+    },
+    {
+      "id": "soru-015",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Kilden Atölye'de kendi önlüğümü nereye asıyorum?",
+      "target_id": "not-72c7089b9601f0",
+      "target_source": "knowledge/runbooks/comlek-kursunun-onluk-kurali.md"
+    },
+    {
+      "id": "soru-016",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Mimoza'da temizlenmiş görüşme seslerini artık hangi klasöre atıyorduk?",
+      "target_id": "not-69d9945f33bb4d",
+      "target_source": "knowledge/runbooks/mimoza-da-duzenlenmis-kayitlar-tasindi.md"
+    },
+    {
+      "id": "soru-017",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Ada reçel etiketlernin baskı örneklerini nereye bırakıyoruz?",
+      "target_id": "not-0c65dad6c46ffd",
+      "target_source": "knowledge/runbooks/baski-numunesi-icin-adres.md"
+    },
+    {
+      "id": "soru-018",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Ece'nin doğum gününe hediye olarak ne aldk biz?",
+      "target_id": "not-383595ad163f1e",
+      "target_source": "projects/dogum-gunu-hediyesi-aramizda-kalsin.md"
+    },
+    {
+      "id": "soru-019",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Kars'ta annemle kalacağımız pansiyonun adı neydi?",
+      "target_id": "not-ea2a459e81859f",
+      "target_source": "projects/kars-ta-kalacak-yer.md"
+    },
+    {
+      "id": "soru-020",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Çalışma odasındaki kitaplık için en son kaç santimlik raf söyledim?",
+      "target_id": "not-a696ef58f340de",
+      "target_source": "projects/supurgeligi-hesaba-katinca.md"
+    },
+    {
+      "id": "soru-021",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Kilden'deki cumartesi çömlek dersi şimdi kaçta başlıyor?",
+      "target_id": "not-b6de15cdffd803",
+      "target_source": "projects/kilden-cumartesi-dersini-one-cekti.md"
+    },
+    {
+      "id": "soru-022",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Annemle Kars'a giderken trene son durumda hangi tarihte bineceğiz?",
+      "target_id": "not-381ba902127c65",
+      "target_source": "projects/kars-biletinde-degisiklik.md"
+    },
+    {
+      "id": "soru-023",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Yamaç bakım sözleşmesinin aslı hangi klasörde?",
+      "target_id": "not-172ffc190775ef",
+      "target_source": "knowledge/runbooks/yamac-bakim-sozlesmesi-kagit-kopya.md"
+    },
+    {
+      "id": "soru-024",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "4 Nisan planına bakarsan Eskişehir Çatı ses atölyesinin eğitmeni kimdi?",
+      "target_id": "not-c1ff56df5c38eb",
+      "target_source": "knowledge/decisions/cati-da-egitmen-takvimi.md"
+    },
+    {
+      "id": "soru-025",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Salondaki kitaplığın yedek rafının boyu kaç santimdi?",
+      "target_id": "not-859543695ad003",
+      "target_source": "projects/salondaki-kitapligin-kirik-rafi.md"
+    },
+    {
+      "id": "soru-026",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Mimoza gorusmelerinin basinda kac saniye sessizlik birakiyorduk?",
+      "target_id": "not-71e05bf69b73c0",
+      "target_source": "knowledge/runbooks/kayit-basina-sessizlik-payi.md"
+    },
+    {
+      "id": "soru-027",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "4 Haziran'daki taslakta Pedal Dostları Sapanca turuna nereden başlayacaktı?",
+      "target_id": "not-0978ceef518b27",
+      "target_source": "projects/gol-cevresi-icin-rota-taslagi.md"
+    },
+    {
+      "id": "soru-028",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Göl Pedal grubu Sapanca turuna nereden çıkıyor?",
+      "target_id": "not-b0850057299501",
+      "target_source": "projects/gol-pedal-ekibinin-sapanca-turu.md"
+    },
+    {
+      "id": "soru-029",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Ece'nin doğum günü pastasını hangi fırına sipariş ettim?",
+      "target_id": "not-975a79ea751602",
+      "target_source": "projects/ece-nin-pastasi.md"
+    },
+    {
+      "id": "soru-030",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Kıyı'nın İzmir açılışı için neresi kiralanmıştı?",
+      "target_id": "not-3736e28f8927e4",
+      "target_source": "projects/kiyi-sergisinin-izmir-duragi.md"
+    },
+    {
+      "id": "soru-031",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Doğu Kütüphanesi'ndeki sesli Akşam Treni'ni ne zamana kadar dinleyebilirim?",
+      "target_id": "not-5a325130733261",
+      "target_source": "projects/dogu-kutuphanesi-ndeki-uyarlama.md"
+    },
+    {
+      "id": "soru-032",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "2 Eylül'deki ilk fişe göre Akşam Treni'ni hangi tarihe kadar geri vermem gerekiyordu?",
+      "target_id": "not-a62ea81d03af66",
+      "target_source": "projects/aksam-treni-icin-ilk-iade-kagidi.md"
+    },
+    {
+      "id": "soru-033",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Balkon fesleğenlerini en son nereye taşıdım?",
+      "target_id": "not-a714695dc63e97",
+      "target_source": "projects/feslegenleri-ogle-gunesinden-aldim.md"
+    },
+    {
+      "id": "soru-034",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Pedal Dostları'yla Sapanca'da lastiğin havası inerse pompa kimde olacak?",
+      "target_id": "not-4dfeb009af442a",
+      "target_source": "knowledge/runbooks/sapanca-da-lastik-isi.md"
+    },
+    {
+      "id": "soru-035",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "7 Ocak'taki mesaja göre Körfez Korosu salı günleri nerede çalışacaktı?",
+      "target_id": "not-4c67217921870d",
+      "target_source": "projects/sali-korosu-ocak-takvimi.md"
+    },
+    {
+      "id": "soru-036",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Antalya'da Fener'i açık havada izleyemezsek insanları nereye yönlendirelim?",
+      "target_id": "not-ea4f771e74475d",
+      "target_source": "knowledge/runbooks/antalya-gosterimi-yagis-plani.md"
+    },
+    {
+      "id": "soru-037",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Kuzey Kütüphanesi'nden aldığım Akşam Treni'nin süresi uzayınca iade tarihi ne oldu?",
+      "target_id": "not-76fefcfc2975e8",
+      "target_source": "projects/aksam-treni-ne-ek-sure-aldim.md"
+    },
+    {
+      "id": "soru-038",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Kars yolunda Ankarada valizleri nereye birakacaktik?",
+      "target_id": "not-f5bea321235a12",
+      "target_source": "projects/kars-yolunda-aktarma.md"
+    },
+    {
+      "id": "soru-039",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "2 Nisan'da balkondaki fesleğenleri nereye koymuştum?",
+      "target_id": "not-9c1024c6a7bf88",
+      "target_source": "projects/balkondaki-feslegenler.md"
+    },
+    {
+      "id": "soru-040",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Bursa'ya Kıyı'nın tabloları geldiğinde kime imzalatıyorduk kağıdı?",
+      "target_id": "not-8ff002fd2f685e",
+      "target_source": "knowledge/runbooks/bursa-da-eser-teslimi.md"
+    },
+    {
+      "id": "soru-041",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Ece'nin doğum günü sabahı evde kaç kişiye kahvaltı hazırlayacağım?",
+      "target_id": "not-48cf96e5e0479c",
+      "target_source": "projects/ece-icin-evde-kahvalti.md"
+    },
+    {
+      "id": "soru-042",
+      "category": "near_match",
+      "description": "Benzer iki iş veya nesne arasındaki ayrım",
+      "query": "Ada'nın vişne reçeli etiketine ne renk zemin seçildi?",
+      "target_id": "not-ed88d78272e843",
+      "target_source": "knowledge/decisions/ada-kooperatifi-visne-etiketi.md"
+    },
+    {
+      "id": "soru-043",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Konya'da Turna'yı indirmeye gelen kamyonlar hangi kapıdan girsin?",
+      "target_id": "not-e16dfe0af4956f",
+      "target_source": "knowledge/runbooks/konya-deposuna-arac-girisi.md"
+    },
+    {
+      "id": "soru-044",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Pusula'nın bahar sayısında son baskı adedi kaç oldu?",
+      "target_id": "not-4f646a9eb63e71",
+      "target_source": "knowledge/decisions/bahar-sayisi-icin-ek-dagitim-noktalari.md"
+    },
+    {
+      "id": "soru-045",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Turna'nın Kayseri'ye giden kolileri hangi nakliyecide?",
+      "target_id": "not-e7570c5cc16a26",
+      "target_source": "projects/turna-kutulari-kayseri-sevkiyati.md"
+    },
+    {
+      "id": "soru-046",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "2 Haziran toplantısında Turna'nın Konya sevkiyatını hangi firmaya vermiştik?",
+      "target_id": "not-a9d20d446400fb",
+      "target_source": "knowledge/decisions/turna-nin-ilk-kargo-anlasmasi.md"
+    },
+    {
+      "id": "soru-047",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Ada'nın kayısı reçelinde son kararla etiketin fonu hangi renk oldu?",
+      "target_id": "not-9a1e5c1f9dea1d",
+      "target_source": "knowledge/decisions/ada-nin-kayisi-kavanozuna-son-onay.md"
+    },
+    {
+      "id": "soru-048",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Eskişehir'de Çatı için ses kaydedici yetmezse nereden buluruz?",
+      "target_id": "not-970ff9bb47e383",
+      "target_source": "knowledge/runbooks/eskisehir-grubunun-ekipman-dolabi.md"
+    },
+    {
+      "id": "soru-049",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Körfez Korosu'na elim boş gidersem yedek notaları nereden alabilirim?",
+      "target_id": "not-d4c181af3170a0",
+      "target_source": "knowledge/runbooks/korfez-de-nota-dosyalari.md"
+    },
+    {
+      "id": "soru-050",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Yamaç'la bakım işini en son kaç aylığına bağladık?",
+      "target_id": "not-a7f76a8830099a",
+      "target_source": "knowledge/decisions/yamac-bakim-sozlesmesi-imzalandi.md"
+    },
+    {
+      "id": "soru-051",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Ece'nin doğum gününde Kordon Sofrası'nda son haliyle kaç kişiyiz?",
+      "target_id": "not-77f3c7e0a42cb1",
+      "target_source": "projects/kordon-sofrasi-na-tekrar-telefon-ettim.md"
+    },
+    {
+      "id": "soru-052",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Ben şehir dışındayken balkondaki çiçekler kime emanet?",
+      "target_id": "not-c81c491bca56b4",
+      "target_source": "knowledge/runbooks/ev-bosken-sulama.md"
+    },
+    {
+      "id": "soru-053",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Çalışma odası raflarını hangi maragozdan alacaktım?",
+      "target_id": "not-68f19586d779f3",
+      "target_source": "projects/raflari-teslim-alacagim-yer.md"
+    },
+    {
+      "id": "soru-054",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "1 Ağustos duyurusunda Antalya Fener gösterimi saat kaçta başlıyordu?",
+      "target_id": "not-f2572f7661c26a",
+      "target_source": "projects/fener-gosterimi-ilk-saat-duyurusu.md"
+    },
+    {
+      "id": "soru-055",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Turna kutularını şu anda Konya'ya hangi firma götürüyor?",
+      "target_id": "not-c09c99071419d2",
+      "target_source": "projects/konya-teslimatinda-tasiyici-degisti.md"
+    },
+    {
+      "id": "soru-056",
+      "category": "noisy_input",
+      "description": "Küçük yazım, Türkçe karakter veya dikte sorunu",
+      "query": "Kilden'de ilk kase mi hangi renge sırlamıştım?",
+      "target_id": "not-cf3e30b14820cf",
+      "target_source": "projects/ilk-kasem-firindan-cikti.md"
+    },
+    {
+      "id": "soru-057",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Bursa'daki Kıyı sergisinin açılışı son durumda nerede yapılacak?",
+      "target_id": "not-be29cdc1302345",
+      "target_source": "projects/kiyi-bursa-ayaginda-yer-degisikligi.md"
+    },
+    {
+      "id": "soru-058",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Pedal Dostları'nın Sapanca turu için son buluşma noktası neresi?",
+      "target_id": "not-d97c5dae1ad185",
+      "target_source": "projects/sapanca-bulusmasi-degisti.md"
+    },
+    {
+      "id": "soru-059",
+      "category": "paraphrase",
+      "description": "Notun farklı ifadeyle sorulması",
+      "query": "Geç kalırsam Kuzey'den aldığım kitapları nereye bırakayım?",
+      "target_id": "not-9ff1e1b73bc2bc",
+      "target_source": "knowledge/runbooks/kuzey-de-mesai-disi-iade.md"
+    },
+    {
+      "id": "soru-060",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Ada küçük kavanoz kayısı etiketinin eni kaç mm?",
+      "target_id": "not-11ebcd01351038",
+      "target_source": "projects/ada-recelleri-etiket-olcusu.md"
+    },
+    {
+      "id": "soru-061",
+      "category": "entity_resolution",
+      "description": "Benzer yer, kişi veya topluluklar arasındaki ayrım",
+      "query": "Kıyı Korosu'nun salı provası nerede yapılıyor?",
+      "target_id": "not-7b4957d4592d39",
+      "target_source": "projects/kiyi-korosu-na-misafir-gidecegim.md"
+    },
+    {
+      "id": "soru-062",
+      "category": "current_update",
+      "description": "Konudaki en son geçerli bilgi",
+      "query": "Antalya'daki Fener filmi yeni programa göre kaçta başlayacak?",
+      "target_id": "not-b4dbb3db6db90a",
+      "target_source": "knowledge/decisions/antalya-da-hava-kararmadan-film-baslamasin.md"
+    },
+    {
+      "id": "soru-063",
+      "category": "clean_baseline",
+      "description": "Doğrudan sorulan tek bilgi",
+      "query": "Çalışma odası kitaplığının raf pimleri nerede?",
+      "target_id": "not-0bbd3d2e62791d",
+      "target_source": "knowledge/runbooks/calisma-odasi-montaj-parcalari.md"
+    },
+    {
+      "id": "soru-064",
+      "category": "dated_record",
+      "description": "Eski tarihli planın o günkü hali",
+      "query": "14 Ocak'ta Bursa'daki Kıyı sergisinin açılışı için hangi mekanı seçmiştik?",
+      "target_id": "not-422973bf95daad",
+      "target_source": "knowledge/decisions/kiyi-icin-bursa-on-kesfi.md"
+    }
+  ]
+}

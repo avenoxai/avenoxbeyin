@@ -1,4 +1,5 @@
 """OMP harness contract: same adapter, same context, real hook handler shapes."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -71,6 +72,86 @@ for (const ctx of [top, sub]) {
   await handlers.session_stop({}, ctx)
 }
 console.log(JSON.stringify(calls))
+"""
+
+MULTI_SESSION_DRIVER = """
+import { pathToFileURL } from "node:url"
+const handlers = {}
+const pi = { on: (name, fn) => { handlers[name] = fn } }
+const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href)
+mod.default(pi)
+const mk = (id, entries = [{ type: "message" }]) => ({
+  cwd: process.env.OMP_CWD,
+  sessionManager: { getSessionId: () => id, getEntries: () => entries },
+})
+const s1 = mk("omp-s1")
+await handlers.session_start({}, s1)
+const s1First = (await handlers.before_agent_start({ prompt: "merhaba" }, s1))?.message?.content ?? null
+const s1Second = (await handlers.before_agent_start({ prompt: "klima kargo DHL" }, s1))?.message?.content ?? null
+await handlers.session_shutdown({}, s1)
+
+const s2 = mk("omp-s2")
+await handlers.session_start({}, s2)
+const sub = mk("omp-sub", [{ type: "session_init", task: "t" }])
+await handlers.session_start({}, sub)
+const s2First = (await handlers.before_agent_start({ prompt: "merhaba" }, s2))?.message?.content ?? null
+const s2Second = (await handlers.before_agent_start({ prompt: "klima kargo DHL" }, s2))?.message?.content ?? null
+await handlers.session_shutdown({}, s2)
+
+const s3 = mk("omp-s3")
+await handlers.session_start({}, s3)
+await handlers.session_shutdown({}, s3)
+const s3AfterShutdown = (await handlers.before_agent_start({ prompt: "merhaba" }, s3))?.message?.content ?? null
+
+console.log(JSON.stringify({ s1First, s1Second, s2First, s2Second, s3AfterShutdown }))
+"""
+
+SESSION_SWITCH_DRIVER = """
+import { pathToFileURL } from "node:url"
+const handlers = {}
+const pi = { on: (name, fn) => { handlers[name] = fn } }
+const mod = await import(pathToFileURL(process.env.PLUGIN_PATH).href)
+mod.default(pi)
+const mk = (id, cwd = process.env.OMP_CWD, entries = [{ type: "message" }]) => ({
+  cwd,
+  sessionManager: { getSessionId: () => id, getEntries: () => entries },
+})
+
+const s1 = mk("omp-switch-s1")
+await handlers.session_start({}, s1)
+const s1First = (await handlers.before_agent_start({ prompt: "merhaba" }, s1))?.message?.content ?? null
+
+// Cancelled switch: no session_switch is emitted for the candidate session.
+const sCancel = mk("omp-switch-cancel")
+const sCancelFirst = (await handlers.before_agent_start({ prompt: "merhaba" }, sCancel))?.message?.content ?? null
+
+// Completed AgentSession.newSession(): emits session_switch with reason: "new".
+const s2 = mk("omp-switch-s2")
+await handlers.session_switch?.({ reason: "new", previousSessionFile: "s1.jsonl" }, s2)
+const s2First = (await handlers.before_agent_start({ prompt: "merhaba" }, s2))?.message?.content ?? null
+const s2Second = (await handlers.before_agent_start({ prompt: "klima kargo DHL" }, s2))?.message?.content ?? null
+
+// Resume / fork switches do not trigger fresh SessionStart opening.
+const sResume = mk("omp-switch-resume")
+await handlers.session_switch?.({ reason: "resume" }, sResume)
+const sResumeFirst = (await handlers.before_agent_start({ prompt: "merhaba" }, sResume))?.message?.content ?? null
+
+const sFork = mk("omp-switch-fork")
+await handlers.session_switch?.({ reason: "fork" }, sFork)
+const sForkFirst = (await handlers.before_agent_start({ prompt: "merhaba" }, sFork))?.message?.content ?? null
+
+// Outside vault and task sub-agent sessions remain inert on session_switch("new").
+const outside = mk("omp-switch-out", process.env.OMP_OUTSIDE)
+await handlers.session_switch?.({ reason: "new" }, outside)
+const outsideFirst = (await handlers.before_agent_start({ prompt: "merhaba" }, outside))?.message?.content ?? null
+
+const subagent = mk("omp-switch-sub", process.env.OMP_CWD, [{ type: "session_init", task: "t" }])
+await handlers.session_switch?.({ reason: "new" }, subagent)
+const subagentFirst = (await handlers.before_agent_start({ prompt: "merhaba" }, subagent))?.message?.content ?? null
+
+console.log(JSON.stringify({
+  s1First, sCancelFirst, s2First, s2Second, sResumeFirst, sForkFirst, outsideFirst, subagentFirst,
+}))
 """
 
 def load(path, name):
@@ -170,7 +251,7 @@ class OMPHarnessTest(unittest.TestCase):
     def test_omp_hook_maps_lifecycle_to_adapter_events(self):
         result = self.drive()
         self.assertEqual(result['keys'], ['before_agent_start', 'session_before_compact', 'session_shutdown',
-                                          'session_start', 'session_stop', 'tool_result'])
+                                          'session_start', 'session_stop', 'session_switch', 'tool_result'])
         self.assertIn('Receipt session=', result['first'], 'First prompt injects the pinned SessionStart context')
         self.assertIn('OMP köprüsü kuruldu', result['first'])
         self.assertIn('notes/klima.md', result['second'], 'Later prompts inject turn context')
@@ -267,6 +348,50 @@ class OMPHarnessTest(unittest.TestCase):
         self.assertEqual(result.get('workerSuppressed'), '1', 'the real child must retain fixture worker isolation')
         self.assertEqual(result['top'], 2, 'top-level session decided again after its shutdown')
         self.assertEqual(result['sub'], 2, 'sub-agent session decided again after its shutdown')
+
+    @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
+    def test_second_session_in_same_process_receives_opening_context(self):
+        self.driver.write_text(MULTI_SESSION_DRIVER, encoding='utf-8')
+        result = self.drive()
+        s1_key = hashlib.sha256(b'omp-s1').hexdigest()[:24]
+        s2_key = hashlib.sha256(b'omp-s2').hexdigest()[:24]
+        self.assertNotEqual(s1_key, s2_key)
+        self.assertIn('OMP köprüsü kuruldu', result['s1First'] or '')
+        self.assertIn('Receipt session=' + s1_key, result['s1First'] or '')
+        self.assertIn('OMP köprüsü kuruldu', result['s2First'] or '')
+        self.assertIn('Receipt session=' + s2_key, result['s2First'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s1Second'] or '')
+        self.assertIn('notes/klima.md', result['s1Second'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s2Second'] or '')
+        self.assertIn('notes/klima.md', result['s2Second'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s3AfterShutdown'] or '')
+
+    @unittest.skipUnless(BUN, 'bun is required to execute the OMP hook')
+    def test_session_switch_new_receives_opening_context_and_isolates_other_reasons(self):
+        self.driver.write_text(SESSION_SWITCH_DRIVER, encoding='utf-8')
+        result = self.drive()
+        key = lambda raw: hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+        s1_key, s2_key = key('omp-switch-s1'), key('omp-switch-s2')
+        cancel_key, resume_key, fork_key = key('omp-switch-cancel'), key('omp-switch-resume'), key('omp-switch-fork')
+        self.assertIn('OMP köprüsü kuruldu', result['s1First'] or '')
+        self.assertIn('Receipt session=' + s1_key, result['s1First'] or '')
+        self.assertIn('OMP köprüsü kuruldu', result['s2First'] or '')
+        self.assertIn('Receipt session=' + s2_key, result['s2First'] or '')
+        self.assertNotIn('OMP köprüsü kuruldu', result['s2Second'] or '')
+        self.assertIn('notes/klima.md', result['s2Second'] or '')
+        for name in ('sCancelFirst', 'sResumeFirst', 'sForkFirst'):
+            self.assertNotIn('OMP köprüsü kuruldu', result[name] or '', name)
+        self.assertIsNone(result['outsideFirst'])
+        self.assertIsNone(result['subagentFirst'])
+        done = self.done_events()
+        self.assertEqual(
+            sorted(e['session'] for e in done if e['event'] == 'SessionStart'),
+            sorted([s1_key, s2_key]),
+        )
+        self.assertEqual(
+            sorted(e['session'] for e in done if e['event'] == 'UserPromptSubmit'),
+            sorted([s1_key, s2_key, s2_key, cancel_key, resume_key, fork_key]),
+        )
 
 
 if __name__ == '__main__':

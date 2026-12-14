@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +27,12 @@ class AdvisorTest(unittest.TestCase):
         self.env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        # These tests check what is sent and how answers are applied, not latency (the client's
+        # own tests cover the deadline). Each package counts its deadline from its own start, so
+        # on a loaded runner local preparation alone could use it up before the first call.
+        clock = patch.object(advisor.client, 'time', wraps=time)
+        clock.start().monotonic.return_value = 1.0
+        self.addCleanup(clock.stop)
         self.a = self.record('a')
         self.b = self.record('b')
 
@@ -37,7 +44,8 @@ class AdvisorTest(unittest.TestCase):
                                      project=extra.pop('project', 'quartz'), **extra))
 
     def config(self, mode='shadow'):
-        (self.store.state_dir / 'jev.json').write_text(json.dumps({'mode': mode}), encoding='utf-8')
+        # The longest allowed timeout: the hand-off to the transport thread still waits in real time.
+        (self.store.state_dir / 'jev.json').write_text(json.dumps({'mode': mode, 'timeout': 10}), encoding='utf-8')
 
     def transport(self, url, body, key, timeout):
         self.calls.append(body)

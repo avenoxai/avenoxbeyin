@@ -181,6 +181,13 @@ class CorrectionCueTest(unittest.TestCase):
             self.hook('UserPromptSubmit', f'session-q{index}', prompt)
             self.assertTrue(self.cue_file(f'session-q{index}').exists(), prompt)
 
+    def test_a_typographic_apostrophe_is_the_same_cue_as_an_ascii_one(self):
+        # macOS and iOS smart punctuation types U+2019 for the apostrophe in "that's".
+        for index, prompt in enumerate(("That's wrong, use tabs.", 'That’s wrong, use tabs.',
+                                        'Thats wrong, use tabs.')):
+            self.hook('UserPromptSubmit', f'session-t{index}', prompt)
+            self.assertTrue(self.cue_file(f'session-t{index}').exists(), prompt)
+
     def test_the_english_opt_out_alias_ends_the_sessions_cues_like_kaydetme(self):
         # [nosave] is the same opt-out as [kaydetme] in every hook (beyin_v3_hook.has_opt_out), in any case.
         self.hook('UserPromptSubmit', 'session-n', CORRECTION)

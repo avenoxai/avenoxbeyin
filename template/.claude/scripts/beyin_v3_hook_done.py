@@ -7,6 +7,7 @@ would make a delayed duplicate eligible again.
 """
 from contextlib import contextmanager, closing
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -70,8 +71,14 @@ def prune(store, now=None):
         with store._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute("SELECT value FROM metadata WHERE key='hook_done_last_scan'").fetchone()
-            if previous is not None and now - float(previous[0]) < CHECK_INTERVAL_SECONDS:
+            previous_raw = previous[0] if previous is not None else None
+            try:
+                last = float(previous_raw) if previous_raw is not None else None
+            except (TypeError, ValueError):
+                last = None
+            if last is not None and math.isfinite(last) and 0 <= now - last < CHECK_INTERVAL_SECONDS:
                 return 0
+            reset_stale = previous_raw is not None and (last is None or not math.isfinite(last) or last > now)
             db.execute(_CREATE)
             for path in done.glob("*.json"):
                 if len(batch) >= BATCH_SIZE:
@@ -120,9 +127,15 @@ def prune(store, now=None):
     if 0 < handled == len(batch) < BATCH_SIZE:
         try:
             with store._connect() as db:
-                db.execute("INSERT INTO metadata(key,value) VALUES('hook_done_last_scan',?) "
-                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
-                           "WHERE CAST(metadata.value AS REAL) < CAST(excluded.value AS REAL)", (str(now),))
+                if reset_stale:
+                    db.execute("INSERT INTO metadata(key,value) VALUES('hook_done_last_scan',?) "
+                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+                               "WHERE metadata.value=? OR CAST(metadata.value AS REAL) < CAST(excluded.value AS REAL)",
+                               (str(now), previous_raw))
+                else:
+                    db.execute("INSERT INTO metadata(key,value) VALUES('hook_done_last_scan',?) "
+                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value "
+                               "WHERE CAST(metadata.value AS REAL) < CAST(excluded.value AS REAL)", (str(now),))
         except sqlite3.OperationalError as exc:
             if not any(word in str(exc).lower() for word in ('locked', 'busy')):
                 raise

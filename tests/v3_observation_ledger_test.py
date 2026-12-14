@@ -303,6 +303,31 @@ class DecisionTest(EngineCase):
         self.assertEqual((snapshot(self.vault), (self.state / LEDGER).read_bytes()), before)
         self.assertFalse((self.vault / FOLDER).exists())
 
+    def test_approve_checks_confirmation_in_one_pre_lock_snapshot(self):
+        ident = self.add()['id']
+        rows = self.observations._rows(self.state)
+        before = snapshot(self.vault)
+        with mock.patch.object(self.observations, '_rows', side_effect=[rows, {}]):
+            with self.assertRaisesRegex(ValueError, 'approve needs --confirm'):
+                self.observations.decide(self.engine, ident, 'approve', confirm='invalid')
+        self.assertEqual(snapshot(self.vault), before)
+
+    def test_malformed_id_is_refused_without_reading_the_ledger(self):
+        with mock.patch.object(self.observations, '_rows', side_effect=AssertionError('unexpected ledger read')):
+            with self.assertRaisesRegex(ValueError, '^unknown observation id$'):
+                self.observations.decide(self.engine, 'malformed', 'approve')
+
+    def test_observation_missing_at_locked_read_is_refused(self):
+        ident = self.add()['id']
+        rows = self.observations._rows(self.state)
+        confirm = self.observations.confirmation(rows[ident])
+        before = (self.state / LEDGER).read_bytes()
+        with mock.patch.object(self.observations, '_rows', side_effect=[rows, {}]):
+            with self.assertRaisesRegex(ValueError, '^unknown observation id$'):
+                self.observations.decide(self.engine, ident, 'approve', confirm=confirm)
+        self.assertEqual(self.decision_notes(), [])
+        self.assertEqual((self.state / LEDGER).read_bytes(), before)
+
     def test_a_crash_between_the_note_and_the_ledger_row_is_reconciled_from_the_note(self):
         ident = self.add()['id']
         other = self.add(kind='correction', text=OTHER_TEXT, quote=OTHER_QUOTE)['id']
@@ -542,19 +567,6 @@ def windows_sddl(path):
             kernel.LocalFree(ctypes.cast(text, ctypes.c_void_p))
     finally:
         kernel.LocalFree(descriptor)
-
-
-def set_windows_sddl(path, sddl):
-    import ctypes
-    advapi = ctypes.WinDLL('advapi32', use_last_error=True)
-    descriptor = ctypes.c_void_p()
-    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, ctypes.byref(descriptor), None):
-        raise ctypes.WinError(ctypes.get_last_error())
-    try:  # DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
-        if not advapi.SetFileSecurityW(str(path), 0x80000004, descriptor):
-            raise ctypes.WinError(ctypes.get_last_error())
-    finally:
-        ctypes.WinDLL('kernel32').LocalFree(descriptor)
 
 
 def windows_user_sid():

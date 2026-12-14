@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -30,6 +32,46 @@ class EntryPresentationTest(unittest.TestCase):
             self.assertIn('oturum',text.lower())
             self.assertNotIn('"hook-health.json"',text)
             self.assertNotIn(str(state),text)
+
+    def test_version_flag_prints_the_installed_version_without_opening_state(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-version-') as t:
+            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            stamp = (vault / '.beyin-version').read_text(encoding='utf-8').strip()
+            shutil.rmtree(state)  # nothing may be read from or created in the state folder
+            plain = run_python(vault / 'beyin.py', ['--version'], vault, env)
+            self.assertEqual(plain.returncode, 0, plain.stderr)
+            self.assertEqual(plain.stdout.decode('utf-8').strip(), 'Beyin ' + stamp)
+            machine = run_python(vault / 'beyin.py', ['--version', '--json'], vault, env)
+            self.assertEqual(json.loads(machine.stdout), {'version': stamp})
+            self.assertFalse(state.exists())
+            (vault / '.beyin-version').unlink()
+            missing = run_python(vault / 'beyin.py', ['--version'], vault, env)
+            self.assertEqual(missing.returncode, 1)
+            self.assertEqual(missing.stdout, b'')
+            self.assertIn('bilinmiyor', missing.stderr.decode('utf-8'))
+
+    def test_version_flag_reports_a_damaged_stamp_as_unknown(self):
+        with tempfile.TemporaryDirectory(prefix='v3-entry-version-bad-') as t:
+            root = Path(t); vault = root / 'vault'; vault.mkdir(); state = root / 'state'; env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            legacy = dict(env, PYTHONIOENCODING='cp1252')  # a redirected Windows console
+            stamps = {'bom': b'\xef\xbb\xbf3.22.0\n', 'second line': '3.22.0\nişaret\n'.encode('utf-8'),
+                      'escape': b'3.22.0\x1b[31m\n', 'not a version': b'latest\n', 'prerelease': b'3.22.0-rc1\n',
+                      'non-ascii digits': '٣.٢٢.٠\n'.encode('utf-8')}
+            for name, stamp in stamps.items():
+                (vault / '.beyin-version').write_bytes(stamp)
+                for args in (['--version'], ['--version', '--json']):
+                    with self.subTest(stamp=name, args=args):
+                        done = run_python(vault / 'beyin.py', args, vault, legacy)
+                        self.assertEqual(done.returncode, 1, done.stderr)
+                        self.assertEqual(done.stdout, b'')
+                        self.assertNotIn(b'Traceback', done.stderr)
+                        self.assertIn(b'bilinmiyor', done.stderr)
+                        if '--json' in args:
+                            self.assertEqual(json.loads(done.stderr)['error'], 'VersionUnknown')
 
     def test_entry_in_memory_invocation_avoids_io_redirect(self):
         with tempfile.TemporaryDirectory(prefix='v3-entry-mem-') as t:
@@ -230,6 +272,69 @@ class CrossPlatformPinTest(unittest.TestCase):
         self.env = isolated_env(self.root / 'home')
         installed = install(self.vault, self.state, self.env)
         self.assertEqual(installed.returncode, 0, installed.stderr)
+
+    def test_installed_entry_and_doctor_read_a_bom_runtime_pin(self):
+        runtime = self.vault / '.beyin-runtime.json'
+        plain = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        location = json.loads(plain.stdout)['state_location']
+        self.assertEqual(Path(location['effective_state']).resolve(), self.state.resolve())
+        self.assertEqual(location['pin_status'], 'present')
+
+        bom_pin = b'\xef\xbb\xbf' + runtime.read_bytes()
+        runtime.write_bytes(bom_pin)
+        doctor = run_python(self.vault / 'beyin.py', ['doctor'], self.vault, self.env)
+        self.assertEqual(doctor.returncode, 0, doctor.stderr)
+        self.assertEqual(json.loads(doctor.stdout)['state_location'], location)
+        self.assertEqual(runtime.read_bytes(), bom_pin)
+
+    def test_installed_adapters_register_with_a_bom_runtime_pin(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('node is required to execute the installed JavaScript adapters')
+        driver = """
+            import { pathToFileURL } from "node:url"
+            const [path, harness, vault] = process.argv.slice(1)
+            const plugin = await import(pathToFileURL(path).href)
+            let hooks = {}
+            if (harness === "opencode") {
+              hooks = await plugin.BeyinV3({directory: vault})
+            } else {
+              plugin.default({on: (name, fn) => { hooks[name] = fn }, registerFlag: () => {}, getFlag: () => undefined})
+            }
+            console.log(JSON.stringify(Object.keys(hooks).sort()))
+        """
+        # OpenCode loads the plugin as ESM, including on Node without syntax detection.
+        (self.vault / '.opencode/plugins/package.json').write_text('{"type":"module"}\n', encoding='utf-8')
+        pin = self.vault / '.beyin-runtime.json'
+        config = pin.read_bytes()
+        bom = b'\xef\xbb\xbf'
+        paths = {
+            'opencode': '.opencode/plugins/beyin-v3.js',
+            'omp': '.omp/hooks/pre/beyin-v3.ts',
+            'pi': '.pi/extensions/beyin-v3.ts',
+        }
+        for harness, relative in paths.items():
+            with self.subTest(harness=harness):
+                path = self.vault / relative
+                command = [node, '--input-type=module', '-e', driver, str(path), harness, str(self.vault)]
+                expected = None
+                for payload, absolute in (
+                        (config, True),
+                        (bom + config, True),
+                        (bom + b'{"state":"relative/state"}', False)):
+                    pin.write_bytes(payload)
+                    result = subprocess.run(command, cwd=self.vault, env=self.env, capture_output=True, timeout=30)
+                    if path.suffix == '.ts' and b'ERR_UNKNOWN_FILE_EXTENSION' in result.stderr:
+                        self.skipTest('node cannot import the installed TypeScript extension')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    hooks = json.loads(result.stdout)
+                    if expected is None:
+                        self.assertTrue(hooks)
+                        expected = hooks
+                    else:
+                        self.assertEqual(hooks, expected if absolute else [])
+                    self.assertEqual(pin.read_bytes(), payload)
 
     def test_foreign_pin_reads_the_default_state_and_doctor_names_it(self):
         pin(self.vault, FOREIGN_PIN)

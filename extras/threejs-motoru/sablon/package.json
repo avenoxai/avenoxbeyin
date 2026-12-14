@@ -1,0 +1,10 @@
+{
+  "name": "threejs-sahne",
+  "private": true,
+  "type": "module",
+  "description": "three.js sahnesi: build yok, three yerel node_modules'tan import map ile",
+  "dependencies": {
+    "playwright-core": "^1.65.2",
+    "three": "^0.187.0"
+  }
+}

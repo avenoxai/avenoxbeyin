@@ -348,7 +348,9 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
 
     def test_uninstall_plans_under_the_lock_a_concurrent_install_needs(self):
         import importlib.util
-        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        import sqlite3
+        from types import SimpleNamespace
         self.install()
         spec = importlib.util.spec_from_file_location('v3_uninstall_race', ROOT / 'scripts/install_v3.py')
         installer = importlib.util.module_from_spec(spec)
@@ -356,6 +358,12 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         update_spec = importlib.util.spec_from_file_location('v3_uninstall_race_lock', ROOT / 'template/.claude/scripts/beyin_v3_update.py')
         updater = importlib.util.module_from_spec(update_spec)
         update_spec.loader.exec_module(updater)
+
+        # The uninstall waits here for its contender, so the lock cannot become free.
+        def connect_nowait(path, **options):
+            return sqlite3.connect(path, **(options | {'timeout': 0}))
+
+        updater.sqlite3 = SimpleNamespace(connect=connect_nowait, OperationalError=sqlite3.OperationalError)
         record = self.state / 'v3-install.json'
         extra = self.path('extra-managed.md')
         planned = installer.uninstalled_content
@@ -368,15 +376,14 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
                     manifest['files'][extra.name] = {'original': None, 'installed_hash': hashlib.sha256(
                         extra.read_bytes()).hexdigest(), 'installed_content': base64.b64encode(extra.read_bytes()).decode()}
                     record.write_text(json.dumps(manifest, indent=2), encoding='utf-8')
-            except ValueError:
-                pass  # busy: the uninstall holds the lock
+            except ValueError as error:
+                self.assertEqual(error.__cause__.sqlite_errorcode & 0xff, sqlite3.SQLITE_BUSY)
         ran = []
         def planning(*args, **kwargs):
             if not ran:
                 ran.append(True)
-                worker = threading.Thread(target=concurrent_install)
-                worker.start()
-                worker.join()
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(concurrent_install).result()
             return planned(*args, **kwargs)
         installer.uninstalled_content = planning
         installer._install(self.vault, self.state, uninstall=True)

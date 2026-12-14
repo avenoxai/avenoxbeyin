@@ -2,7 +2,7 @@
 name: Hata bildirimi
 about: Tekrarlanabilir bir hata veya regresyon bildirin.
 title: ''
-labels: []
+labels: ['type:bug']
 assignees: ''
 ---
 

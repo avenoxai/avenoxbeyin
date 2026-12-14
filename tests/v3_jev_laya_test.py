@@ -197,6 +197,37 @@ class ConfigTest(LayaCase):
             (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', provider='laya', laya=block)), encoding='utf-8')
             self.assertTrue(client.inspect_config(self.state)['valid'], block)
 
+    def test_empty_userinfo_in_laya_base_url_is_rejected(self):
+        self.state.mkdir(exist_ok=True)
+        bad_urls = (
+            'http://@127.0.0.1:8765',
+            'http://:@127.0.0.1:8765',
+            'https://@127.0.0.1:8765/v1',
+            'http://@[::1]:8765',
+        )
+        for url in bad_urls:
+            with self.subTest(bad_url=url):
+                with self.assertRaisesRegex(ValueError, 'endpoint_invalid'):
+                    laya._root(url)
+                with self.assertRaisesRegex(ValueError, 'config_invalid'):
+                    laya.validate({'base_url': url})
+                self.assertEqual(laya.health(url), {'reachable': False, 'code': 'endpoint_invalid'})
+                (self.state / 'jev.json').write_text(
+                    json.dumps({'mode': 'shadow', 'provider': 'laya', 'laya': {'base_url': url}}),
+                    encoding='utf-8',
+                )
+                self.assertFalse(client.inspect_config(self.state)['valid'])
+
+        for url in ('http://127.0.0.1:8765', 'http://[::1]:8765', 'https://127.0.0.1:8765/v1'):
+            with self.subTest(good_url=url):
+                laya._root(url)
+                laya.validate({'base_url': url})
+                (self.state / 'jev.json').write_text(
+                    json.dumps({'mode': 'shadow', 'provider': 'laya', 'laya': {'base_url': url}}),
+                    encoding='utf-8',
+                )
+                self.assertTrue(client.inspect_config(self.state)['valid'])
+
     def test_cli_options_are_checked_and_need_the_laya_provider(self):
         with self.assertRaisesRegex(ValueError, 'laya_option_invalid'):
             client.set_mode(self.state, 'shadow', provider='laya', laya=dict(base_url='http://example.com'))

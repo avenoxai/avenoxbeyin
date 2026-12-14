@@ -134,3 +134,113 @@ class JevEvidenceTest(EvidenceFixture):
         result = self.judge(query, local, marker)
         self.assertIn('Quartz rollback instructions.', self.calls[0]['state']['notes']['k0']['excerpt'])
         self.assertIn(marker, rt.render_context(result, 5000)[0])
+
+    def test_card_excerpt_preserves_brackets_and_ellipsis_in_headings(self):
+        from beyin_v3_evidence import card_excerpt, reference
+
+        text = (
+            'Alpha.\nGap one.\nBeta.\nGap two.\nGamma.\nGap three.\nDelta.\n'
+            'Gap four.\nEpsilon.\nGap five.\nZeta.'
+        )
+        words = ('Alpha.', 'Beta.', 'Gamma.', 'Delta.', 'Epsilon.', 'Zeta.')
+        locs = [(text.index(w), text.index(w) + len(w)) for w in words]
+        record = {'id': 'synthetic-1', 'source_sha256': '0' * 64, 'revision': 1, 'text': text}
+
+        # Case 1: bracketed headings on both first span and post-gap span.
+        ref_brackets = reference(
+            record,
+            [
+                ('[RFC-12] Mimari [Onaylı]', locs[0][0], locs[0][1]),
+                ('[Faz 1] Durum [Onaylı]', locs[1][0], locs[1][1]),
+            ],
+            'strict',
+        )
+        self.assertEqual(
+            card_excerpt('alpha beta', record, ref=ref_brackets, limit=600),
+            '[RFC-12] Mimari [Onaylı]\n\nAlpha.\n[…]\n[Faz 1] Durum [Onaylı]\n\nBeta.',
+        )
+
+        # Case 2: literal '[…]' heading at span 0 and repeated '[…]' prefix after a gap.
+        ref_literal = reference(
+            record,
+            [
+                ('[…]', locs[0][0], locs[0][1]),
+                ('[…] Ek Not', locs[1][0], locs[1][1]),
+            ],
+            'strict',
+        )
+        self.assertEqual(
+            card_excerpt('alpha beta', record, ref=ref_literal, limit=600),
+            '[…]\n\nAlpha.\n[…]\n[…] Ek Not\n\nBeta.',
+        )
+
+        # Case 3: unclosed/malformed brackets, trailing ellipsis, and empty post-gap heading.
+        ref_mixed = reference(
+            record,
+            [
+                ('[taslak', locs[2][0], locs[2][1]),
+                ('taslak]', locs[3][0], locs[3][1]),
+                ('Özet…', locs[4][0], locs[4][1]),
+                ('', locs[5][0], locs[5][1]),
+            ],
+            'strict',
+        )
+        self.assertEqual(
+            card_excerpt('gamma delta epsilon zeta', record, ref=ref_mixed, limit=600),
+            '[taslak\n\nGamma.\n[…]\ntaslak]\n\nDelta.\n[…]\nÖzet…\n\nEpsilon.\n[…]\nZeta.',
+        )
+
+    def test_card_excerpt_distinguishes_literal_heading_from_gap_marker(self):
+        from beyin_v3_evidence import card_excerpt, reference
+
+        first, second = 'Intake ready.', 'Handoff complete.'
+        for skipped, heading, expected_heading in (
+            ('', '[…]', '[…]\n\n'),
+            ('Skipped paragraph.\n\n', '', ''),
+            ('Skipped paragraph.\n\n', '[…]', '[…]\n\n'),
+        ):
+            with self.subTest(skipped=skipped, heading=heading):
+                text = first + '\n\n' + skipped + second
+                record = dict(id='intake', source_sha256='0' * 64, revision=1, text=text)
+                start = text.index(second)
+                ref = reference(record, [('Intake', 0, len(first)),
+                                         (heading, start, len(text))], 'strict')
+                self.assertEqual(
+                    card_excerpt('intake handoff', record, ref=ref),
+                    'Intake\n\n' + first + '\n[…]\n' + expected_heading + second,
+                )
+
+    def test_card_excerpt_handles_references_without_gap_metadata(self):
+        from beyin_v3_evidence import card_excerpt, reference
+
+        text = 'Intake ready.\n\nSkipped paragraph.\n\nHandoff complete.'
+        record = dict(id='intake', source_sha256='0' * 64, revision=1, text=text)
+        for heading in ('', 'Handoff', '[…]'):
+            with self.subTest(heading=heading):
+                ref = reference(record, [('Intake', 0, len('Intake ready.')),
+                                         (heading, text.index('Handoff'), len(text))], 'strict')
+                ref['variants'][0].pop('gap_starts', None)
+                expected_heading = heading + '\n\n' if heading else ''
+                self.assertEqual(
+                    card_excerpt('intake handoff', record, ref=ref),
+                    'Intake\n\nIntake ready.\n[…]\n' + expected_heading + 'Handoff complete.',
+                )
+
+    def test_jev_card_preserves_bracketed_headings_end_to_end(self):
+        marker = 'Quartz rollback switch is amber.'
+        filler = 'Unrelated filler context. ' * 20
+        self.note(
+            'guide',
+            '# [RFC-12] Plan [Onay]\n\nQuartz rollback instructions.\n\n'
+            + filler
+            + '\n\n## [Faz 1] Switch [Onay]\n\n'
+            + marker,
+        )
+        query = 'quartz rollback instructions switch'
+        local = self.local(query)
+        self.assertTrue(local.wider)
+        result = self.judge(query, local, marker)
+        excerpt = self.calls[0]['state']['notes']['k0']['excerpt']
+        self.assertIn('[RFC-12] Plan [Onay]\n\nQuartz rollback instructions.', excerpt)
+        self.assertIn('[RFC-12] Plan [Onay] > [Faz 1] Switch [Onay]\n\n' + marker, excerpt)
+        self.assertIn(marker, rt.render_context(result, 5000)[0])

@@ -419,6 +419,136 @@ class OpenBotClientContractTest(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    def test_crlf_converted_bridge_files_plan_reinstall_transfer_and_uninstall_cleanly(self):
+        entry = self._install_vault()
+        original_crlf = '# Örnek Ajan\r\nKişisel ajan kuralı korunmalı.\r\n'.encode('utf-8')
+        agents = self.workspace / 'AGENTS.md'
+        agents.write_bytes(original_crlf)
+
+        bridge_files = (
+            agents,
+            self.workspace / '.agents/skills/beyin-v3/SKILL.md',
+            self.workspace / '.claude/skills/beyin-v3/SKILL.md',
+        )
+        inst = run_python(
+            entry,
+            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
+            self.vault,
+            self.env,
+        )
+        self.assertEqual(inst.returncode, 0, inst.stderr.decode('utf-8', errors='replace'))
+
+        # Simulate core.autocrlf converting managed bridge files to CRLF.
+        for path in bridge_files:
+            path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        crlf_snapshots = {path: path.read_bytes() for path in bridge_files}
+
+        printed = run_python(
+            entry,
+            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--print-config'],
+            self.vault,
+            self.env,
+        )
+        self.assertEqual(printed.returncode, 0, printed.stderr.decode('utf-8', errors='replace'))
+        plan = json.loads(printed.stdout)
+        self.assertEqual(plan['backup_files'], [])
+        self.assertEqual({path: state for path, state in plan['files'].items()}, {str(p): 'unchanged' for p in bridge_files})
+
+        reinstalled = run_python(
+            entry,
+            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--install'],
+            self.vault,
+            self.env,
+        )
+        self.assertEqual(reinstalled.returncode, 0, reinstalled.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(json.loads(reinstalled.stdout)['backup_files'], [])
+        self.assertEqual({p: p.read_bytes() for p in bridge_files}, crlf_snapshots)
+
+        # Ownership transfer preserves CRLF endings across all managed bridge files.
+        second_vault = self.root / 'SecondVault'
+        second_vault.mkdir()
+        second_state = self.root / 'second-state'
+        res2 = install(second_vault, second_state, self.env)
+        self.assertEqual(res2.returncode, 0, res2.stderr.decode('utf-8', errors='replace'))
+        with self.assertRaisesRegex(ValueError, 'another vault'):
+            openbot.install_openbot_bridge(second_vault, second_state, [self.workspace])
+        transferred = openbot.install_openbot_bridge(second_vault, second_state, [self.workspace], replace=True)
+        self.assertEqual(transferred['status'], 'installed')
+        for path in bridge_files:
+            data = path.read_bytes()
+            self.assertIn(b'\r\n', data)
+            self.assertNotIn(b'\n', data.replace(b'\r\n', b''))
+            self.assertNotEqual(data, crlf_snapshots[path])
+
+        uninstalled = run_python(
+            second_vault / 'beyin.py',
+            ['bridge', '--harness', 'openbot', '--project-root', str(self.workspace), '--uninstall'],
+            second_vault,
+            self.env,
+        )
+        self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr.decode('utf-8', errors='replace'))
+        un_data = json.loads(uninstalled.stdout)
+        self.assertEqual(un_data['removed_count'], 3)
+        self.assertEqual(agents.read_bytes(), original_crlf)
+        self.assertFalse((self.workspace / '.agents/skills/beyin-v3/SKILL.md').exists())
+        self.assertFalse((self.workspace / '.claude/skills/beyin-v3/SKILL.md').exists())
+
+        # Case B: created-from-scratch AGENTS.md converted to CRLF is deleted cleanly on uninstall.
+        ws_empty = self.root / 'EmptyOpenBot'
+        ws_empty.mkdir()
+        openbot.install_openbot_bridge(self.vault, self.state, [ws_empty])
+        empty_files = (
+            ws_empty / 'AGENTS.md',
+            ws_empty / '.agents/skills/beyin-v3/SKILL.md',
+            ws_empty / '.claude/skills/beyin-v3/SKILL.md',
+        )
+        for path in empty_files:
+            path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        removed = openbot.uninstall_openbot_bridge([ws_empty], vault=self.vault)
+        self.assertEqual(removed['removed_count'], 3)
+        for path in empty_files:
+            self.assertFalse(path.exists())
+
+        # Case C: edited CRLF blocks, mixed LF+CRLF blocks, and edited CRLF skills are never clobbered.
+        ws_neg = self.root / 'NegOpenBot'
+        ws_neg.mkdir()
+        openbot.install_openbot_bridge(self.vault, self.state, [ws_neg])
+        neg_agents = ws_neg / 'AGENTS.md'
+        neg_crlf = neg_agents.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        neg_agents.write_bytes(neg_crlf.replace(b'<!-- agents-file:', b'<!-- edited-file:'))
+        for action in (
+            lambda: openbot.plan_openbot_bridge(self.vault, [ws_neg]),
+            lambda: openbot.install_openbot_bridge(self.vault, self.state, [ws_neg]),
+            lambda: openbot.uninstall_openbot_bridge([ws_neg], vault=self.vault),
+        ):
+            with self.assertRaisesRegex(ValueError, 'Unrecognized or edited OpenBot block'):
+                action()
+
+        neg_agents.write_bytes(neg_crlf.replace(b'\r\n', b'\n', 1))
+        for action in (
+            lambda: openbot.plan_openbot_bridge(self.vault, [ws_neg]),
+            lambda: openbot.install_openbot_bridge(self.vault, self.state, [ws_neg]),
+            lambda: openbot.uninstall_openbot_bridge([ws_neg], vault=self.vault),
+        ):
+            with self.assertRaisesRegex(ValueError, 'Unrecognized or edited OpenBot block'):
+                action()
+
+        neg_agents.write_bytes(neg_crlf)
+        for rel in ('.agents/skills/beyin-v3/SKILL.md', '.claude/skills/beyin-v3/SKILL.md'):
+            p = ws_neg / rel
+            p.write_bytes(p.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n'))
+        edited_skill = ws_neg / '.claude/skills/beyin-v3/SKILL.md'
+        edited_bytes = edited_skill.read_bytes() + b'User customization.\r\n'
+        edited_skill.write_bytes(edited_bytes)
+        with self.assertRaisesRegex(ValueError, 'preserved'):
+            openbot.install_openbot_bridge(self.vault, self.state, [ws_neg])
+        self.assertEqual(edited_skill.read_bytes(), edited_bytes)
+        un_neg = openbot.uninstall_openbot_bridge([ws_neg], vault=self.vault)
+        self.assertEqual(un_neg['removed_count'], 2)
+        self.assertFalse(neg_agents.exists())
+        self.assertFalse((ws_neg / '.agents/skills/beyin-v3/SKILL.md').exists())
+        self.assertEqual(edited_skill.read_bytes(), edited_bytes)
+
 
 if __name__ == '__main__':
     unittest.main()

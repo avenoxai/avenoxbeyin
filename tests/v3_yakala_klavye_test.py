@@ -134,7 +134,6 @@ class KeyEntry(pano.Entry):
             event = types.SimpleNamespace(char=char, keysym=keysym, keysym_num=number, keycode=0, state=0)
             if self.handlers['<KeyPress>'](event) != 'break':
                 self.insert('insert', char)  # bind Entry <Key> {tk::EntryInsert %W %A}
-            self.handlers['<KeyRelease>'](None)
 
 
 # Azerbaijani Latin under cp1254, as the reporter logged it; the last key is the real ?.
@@ -163,7 +162,8 @@ class PopupKeyTest(pano.ScreenshotFiles, unittest.TestCase):
     def test_windows_note_keeps_the_letters_and_the_real_question_mark(self):
         body, root = self.note(windows=True)
         self.assertIn('## Neden\n\nəƏ ğı?', body)
-        self.assertEqual(root.seen[0][0], 'əƏ ğı?')  # the placeholder went away on the first key
+        self.assertEqual(root.seen[0][0], 'əƏ ğı?')
+        self.assertIsNone(root.seen[0][2])
         entry = root.entry
         self.assertEqual(entry.calls, [('::tk::CancelRepeat',), ('::tk::EntryInsert', str(entry), 'ə'),
                                        ('::tk::CancelRepeat',), ('::tk::EntryInsert', str(entry), 'Ə')])

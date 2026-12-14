@@ -2,7 +2,7 @@
 :root {
   --zemin: #0a0e14; --panel: #161b22; --panel-2: #1c2026; --cizgi: #30363d;
   --metin: #dfe2eb; --soluk: #8b949e; --limon: #f9d71c; --limon-koyu: #f5c518;
-  --yesil: #67df70; --kirmizi: #ffb4ab; --mavi: #8ab4f8;
+  --yesil: #67df70; --kirmizi: #ffb4ab;
   --yazma: #8ab4f8; --cikti: #f9d71c; --okuma: #4b5563; --girdi: #67df70;
   --yazi: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -14,7 +14,6 @@ button, input, select { font: inherit; color: inherit; }
 button { background: var(--limon); color: var(--zemin); border: 0; border-radius: 4px; padding: 6px 12px;
   font-weight: 600; cursor: pointer; }
 button:hover { background: var(--limon-koyu); }
-button:disabled { opacity: .5; cursor: not-allowed; }
 button.ikincil { background: transparent; color: var(--metin); border: 1px solid var(--cizgi); }
 button.ikincil:hover { border-color: var(--limon); color: var(--limon); }
 input, select { background: var(--zemin); border: 1px solid var(--cizgi); border-radius: 4px; padding: 6px 8px; }
@@ -42,8 +41,6 @@ h2 { font-size: 15px; margin: 0 0 10px; color: var(--limon); }
 .rozet { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 1px 7px; border-radius: 10px;
   border: 1px solid var(--cizgi); color: var(--soluk); }
 .rozet.iyi { color: var(--yesil); border-color: var(--yesil); }
-.rozet.uyari { color: var(--limon); border-color: var(--limon); }
-.rozet.kotu { color: var(--kirmizi); border-color: var(--kirmizi); }
 .arac-cubugu { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 .arac-cubugu select { max-width: 260px; }
 .bos { color: var(--soluk); font-style: italic; }
