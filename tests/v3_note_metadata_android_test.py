@@ -8,10 +8,34 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+# ctypes is imported before any test patches sys.platform: its own import reads the
+# platform name through sysconfig, and a patched 'android' would send it looking for
+# Android's build data on a host that does not carry it.
+import ctypes  # noqa: F401 - imported for that side effect, see above
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_note_metadata as metadata
 from beyin_v3_note_metadata import _metadata_api
+
+
+def _bionic_calls_available():
+    """True when this host can serve the descriptor-based xattr calls bionic provides.
+
+    glibc exports the same three calls, so a Linux host runs the Android backend
+    through the fallback: the running process's own libc.
+    """
+    for candidate in ('libc.so', None):
+        try:
+            lib = ctypes.CDLL(candidate, use_errno=True)
+        except (OSError, TypeError):
+            continue
+        if all(hasattr(lib, name) for name in ('flistxattr', 'fgetxattr', 'fsetxattr')):
+            return True
+    return False
+
+
+BIONIC_CALLS = _bionic_calls_available()
 
 
 class _OsWithoutListxattr:
@@ -66,7 +90,7 @@ class AndroidNoteMetadataTest(unittest.TestCase):
         with patch.object(metadata.sys, 'platform', 'freebsd'):
             self.assertIsNone(_metadata_api())
 
-    @unittest.skipUnless(sys.platform.startswith('linux'), 'glibc xattr calls')
+    @unittest.skipUnless(BIONIC_CALLS, 'the descriptor-based xattr calls bionic provides')
     def test_note_edit_writes_a_note_on_the_android_platform(self):
         from beyin_v3_sync import SyncEngine
 

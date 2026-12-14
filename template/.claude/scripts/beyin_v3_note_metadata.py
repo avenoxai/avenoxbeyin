@@ -141,7 +141,9 @@ class _BionicAttributes:
         for candidate in ('libc.so', None):
             try:
                 lib = ctypes.CDLL(candidate, use_errno=True)
-            except OSError:
+            except (OSError, TypeError):
+                # The global scope is not a library name on every platform (Windows
+                # rejects it), so a refused candidate only means the next one.
                 continue
             if all(hasattr(lib, name) for name in ('flistxattr', 'fgetxattr', 'fsetxattr')):
                 self.lib = lib
