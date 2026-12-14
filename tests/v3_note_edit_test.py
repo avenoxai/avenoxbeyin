@@ -635,6 +635,49 @@ class NoteEditTest(unittest.TestCase):
             self.engine.note_edit(self.request())
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    def without_links(self, info):
+        """The stat a virtual filesystem reports for a file it serves: no link count."""
+        from types import SimpleNamespace
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+        fields['st_nlink'] = 0
+        return SimpleNamespace(**fields)
+
+    def test_zero_link_count_counts_as_a_single_link_only_on_windows(self):
+        """Google Drive for desktop serves every file without a link count (#1163)."""
+        from beyin_v3_note_metadata import _snapshot
+
+        path = self.write()
+        without_links = self.without_links(path.lstat())
+        with patch.object(os, 'name', 'nt'), patch.object(Path, 'lstat', return_value=without_links):
+            self.assertIsNotNone(_snapshot(path))
+        with patch.object(os, 'name', 'posix'), patch.object(Path, 'lstat', return_value=without_links):
+            with self.assertRaisesRegex(OSError, 'single-link'):
+                _snapshot(path)
+
+    def test_a_second_link_is_refused_on_windows_too(self):
+        from beyin_v3_note_metadata import _snapshot
+
+        path = self.write()
+        alias = self.vault / 'alias.md'
+        os.link(path, alias)
+        with patch.object(os, 'name', 'nt'):
+            with self.assertRaisesRegex(OSError, 'single-link'):
+                _snapshot(path)
+        alias.unlink()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows virtual filesystem without a link count')
+    def test_note_edit_writes_a_note_the_filesystem_reports_without_links(self):
+        path = self.write()
+        real_lstat = Path.lstat
+
+        def lstat_without_links(self_path, *args, **kwargs):
+            info = real_lstat(self_path, *args, **kwargs)
+            return self.without_links(info) if self_path == path else info
+
+        with patch.object(Path, 'lstat', lstat_without_links):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin file flags')
     def test_note_edit_ignores_only_the_icloud_tracked_flag(self):
         path = self.write()
