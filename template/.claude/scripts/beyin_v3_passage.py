@@ -82,6 +82,9 @@ MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet. At least one record
 # is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
+# Tokenising per saved step of warm() (beyin.py sync --passages), which has no hook budget: a
+# stopped warm-up keeps all but its last step, and a large cache is not rewritten every second.
+WARM_STEP_SECONDS = 5.0
 # The deadline is checked between records, so one record's work is bounded on its own: its
 # metadata and heading-path tokens are copied into every passage, and a note with a huge title,
 # facts or headings, tens of thousands of tiny paragraphs or megabytes of text must neither hold
@@ -319,6 +322,10 @@ def _long_prompt_terms(index, terms, compounds):
 
 class IndexPending(RuntimeError):
     """The index is still being built; the caller falls back to the note-level path."""
+
+    def __init__(self, message, cached=0):
+        super().__init__(message)
+        self.cached = cached  # records whose passages this build found in the cache
 
 
 # Only the opening "#" run is a pattern; the title and its optional closing "#" sequence are
@@ -713,11 +720,42 @@ def build(state_dir, pool, write=True, deadline=None):
             state.update(pool=fingerprint, block_df=block_df, source_df=source_df)
         _write_cache(path, state)
     if not complete:
-        raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records")
+        raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records",
+                           cached=len(fresh) - len(added))
     passages = [(record, head, start, end, " " + tokens + " ")
                 for key, record in zip(keys, pool) for head, start, end, tokens, _head_only in fresh[key]]
     head_only = [" " + only + " " for key in keys for _h, _s, _e, _t, only in fresh[key]]
     return Index(passages, block_df, source_df, len(pool), head_only)
+
+
+def warm(store):
+    """Bring passages.json up to date for the per-turn pool, without a hook budget.
+
+    For a vault whose client hooks are replaced: nobody runs the lifecycle hook that builds the
+    cache turn by turn, and the standalone prompt job only reads it. The pool is the one a turn
+    without a project ranks (internal audience, default statuses), so that job reuses the saved
+    frequencies as they are. Each step saves the passages it tokenised, as a stopped hook build
+    does; frequencies are counted once the pool is complete. A step that finds no more of its
+    records saved than the one before (an unwritable or oversized cache) ends the run instead
+    of repeating the same work.
+    """
+    started = time.monotonic()
+    config = settings(store.state_dir)
+    records = store._records()
+    eligible, _stale = store._eligible("internal", None, records=records)
+    candidates = pool(store, eligible, None, config["exclude"], superseded=store._superseded_ids(records),
+                      strict_keep=config.get("strict_keep", ()))
+    saved, status = None, "complete"
+    while True:
+        try:
+            build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS)
+            break
+        except IndexPending as pending:
+            if saved is not None and pending.cached <= saved:
+                status = "pending"
+                break
+            saved = pending.cached
+    return {"status": status, "records": len(candidates), "seconds": round(time.monotonic() - started, 2)}
 
 
 def _weight(shared, frequency, total, size):

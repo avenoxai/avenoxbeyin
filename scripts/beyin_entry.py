@@ -293,6 +293,17 @@ def sync_copy_lines(result):
     return lines
 
 
+def passage_cache_lines(passages):
+    """The sync --passages line: whether prompt-context jobs now find a complete cache."""
+    status = passages.get('status')
+    if status == 'complete':
+        return ['Pasaj önbelleği hazır: ' + str(passages.get('records', 0)) + ' kayıt, ' +
+                str(passages.get('seconds', 0)) + ' sn.']
+    if status == 'pending':
+        return ['Pasaj önbelleği tamamlanamadı: durum klasörüne yazılamıyor ya da önbellek sınırı aşıldı.']
+    return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
+
+
 def privacy_frontmatter_lines(result):
     """Sync lines for non-standard privacy frontmatter warnings (#963)."""
     items = [w for w in result.get('warnings') or []
@@ -2044,7 +2055,9 @@ def human_result(result, command, installed_version=None):
             message = '\n'.join([message] + index_exclusion_lines(result.get('index_exclusions'), pruned=True) +
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
-                                supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+                                supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
+                                (passage_cache_lines(result['passages']) if command == 'sync' and
+                                 isinstance(result.get('passages'), dict) else []))
     if command == 'skill-sync' and status == 'off' and result.get('note'):
         message += '\n' + plain_text(result['note'])
     if isinstance(result.get('evidence'), dict):
