@@ -130,7 +130,10 @@ The `--harness` option takes precedence over the JSON `harness` field, and omitt
 both uses `codex`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
 `--summary` or `--summary-file PATH` (UTF-8), and at least one repeatable `--ref`.
-`--session` is optional. `--link URL` (JSON `links`) names an external result such as
+`--session` (JSON `session`) is optional. Raw IDs longer than 64 characters that use
+only ASCII letters, digits, underscores, and hyphens are stored under the same
+24-character session key as `checkpoint` and the hook.
+`--link URL` (JSON `links`) names an external result such as
 a pull request or a published page; it is repeatable, only http(s), never read and never
 a vault source, so it adds to `--ref` rather than replacing it. A link with credentials or
 a known secret pattern is refused. Summary text and line endings are preserved; literal

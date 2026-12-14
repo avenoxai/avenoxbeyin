@@ -4138,8 +4138,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 log_key = write_log_session(vault, harness, payload.get('session'), state)
                 if 'session' not in payload and (session := env_session(harness)):
                     payload['session'] = session
+            session = payload.get('session')
+            # Hermes Desktop raw IDs exceed the stored receipt limit (#1415).
+            if isinstance(session, str) and re.fullmatch(r'[a-zA-Z0-9_-]{65,}', session):
+                from beyin_v3_parallel import receipt_session
+                session = receipt_session(session)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                  payload.get('refs'), harness, session=payload.get('session'),
+                                  payload.get('refs'), harness, session=session,
                                   links=payload.get('links'), write_session=log_key,
                                   evidence=payload.get('evidence'), reason=payload.get('reason'))
             import beyin_v3_writelog as write_log

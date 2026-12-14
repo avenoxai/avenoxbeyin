@@ -89,6 +89,24 @@ class ReceiptCliTest(unittest.TestCase):
         self.assertEqual(self.saved(payload['event_id']), saved)
         self.assertEqual(source.read_bytes(), original)
 
+    def test_long_raw_session_uses_the_checkpoint_key_in_flags_and_json(self):
+        raw = 'local-' + 'ab' * 32
+        key = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+        payload = {'event_id': 'long-session', 'summary': 'Synthetic result',
+                   'refs': ['notes/ilk.md'], 'session': raw}
+        result = self.submit('--harness', 'hermes', '--session', raw,
+                             '--event-id', payload['event_id'], '--summary', payload['summary'],
+                             '--ref', payload['refs'][0])
+        self.assertEqual(self.saved(payload['event_id'])['session'], key)
+        self.assertEqual(self.submit('--harness', 'hermes', '--file', '-', payload=payload), result)
+        self.assertEqual(self.submit('--harness', 'hermes', '--file', '-', payload=dict(payload, session=key)),
+                         result)
+
+        accepted = 'a_b-' * 16
+        self.submit('--harness', 'hermes', '--file', '-',
+                    payload=dict(payload, event_id='session-at-limit', session=accepted))
+        self.assertEqual(self.saved('session-at-limit')['session'], accepted)
+
     def test_multiline_turkish_summary_is_preserved(self):
         summary = 'İş tamamlandı; çığ ve şüphe kontrol edildi.\nDoğrulama: geçti.\nÖğrenilen: yok'
         result = self.submit('--event-id', 'turkish', '--summary', summary, '--ref', 'notes/ilk.md')
