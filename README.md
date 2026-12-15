@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.28.0** kendi kancalarını ve kendi düzenini kurmuş kasaların Beyin'e bozulmadan bağlanmasını sağlar: hangi işi Beyin'in yapacağını kasa kökündeki `.beyin-parts.json` ile söylersin, kurulum ve güncellemeler kararını korur. İndeks dışında tuttuğun klasör varsa güncelle; önceki sürümlerde tek sorunlu giriş bütün dışlama listesini geçersiz kılıyordu. [Sürüm notu](docs/v3/releases/3.28.0.md) · [Önceki sürüm](docs/v3/releases/3.27.0.md).
+> **V3.28.1** Beyin'in çalışma biçimini değiştirmez: her yeni sürümün duyurusu artık [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında da açılır. 3.28.0, kendi kancalarını ve kendi düzenini kurmuş kasaların Beyin'e bozulmadan bağlanmasını sağlamıştı. [Sürüm notu](docs/v3/releases/3.28.1.md) · [Önceki sürüm](docs/v3/releases/3.28.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -186,6 +186,8 @@ python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.
 
+**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar, yeni sürüm çıkınca oturum açılışında bir kez haber verir. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
+
 **Yakala kullanıyorsan**, güncellemeden sonra `python3 beyin.py yakala kur` komutunu bir kez daha çalıştır; ayrı kopyalanan dinleyici ve skill de yenilensin. İstemcinde yeni oturum aç. Global köprü kullanıyorsan sürümün [yeniden kurulum notlarını](docs/v3/releases/3.13.0.md) da kontrol et.
 
 Kullanıcı notları güncellenen sistem dosyalarından ayrıdır. Yönetilen bir dosyada kendi değişikliğin varsa sessizce ezilmez; çakışma bildirilir. [Çevrimdışı güncelleme, `rollback` ve `recover`](docs/v3/UPDATE.md).
@@ -243,5 +245,6 @@ Vault'u taşımak ve birden çok makinede kullanmak ayrı adımlar gerektirir; �
 | Teknik mimari ve kaynak biçimi | [V3 belgeleri](docs/v3/README.md) · [Runtime](docs/v3/RUNTIME.md) · [Markdown](docs/v3/MARKDOWN.md) |
 | Neler test edildi? | [Platform testleri](docs/v3/PLATFORM-TESTS.md) · [Gerçek istemciler](docs/v3/LIVE-CLIENTS.md) |
 | Bir hata veya katkı | [Issue aç](https://github.com/avenoxai/avenoxbeyin/issues) · [Katkı rehberi](CONTRIBUTING.md) |
+| Soru, fikir ve sürüm duyuruları | [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions) |
 
 Avenox'un günlük ikinci beyin iş akışlarından geliştirildi. Katkı veren herkese teşekkürler. V2 bilgi derleme fikri için [Karpathy'nin bilgi tabanı deseninden](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) yararlanıldı.

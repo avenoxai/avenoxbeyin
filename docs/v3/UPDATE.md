@@ -327,7 +327,7 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.28.0.zip" --version 3.28.0
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.28.1.zip" --version 3.28.1
 ```
 
 Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç skill'i içerir. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
@@ -342,8 +342,10 @@ V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildiri
 
 Online ZIP indirmesinde GitHub asset SHA-256 ve varsa resmi checksum dosyası, herhangi bir paket kodu çalıştırılmadan önce doğrulanır. Cache kurulacak paketin kaynağı değildir; kurulum yeniden resmi metadata okur. Checksum bağımsız yayımlayıcı imzası değildir. `context --no-sync` sürüm kontrolü, worker veya bildirim kaydı oluşturmaz.
 
+GitHub tarafında iki yol daha var; ikisi de GitHub hesabına bağlıdır, Beyin'in kendisi bir şey göndermez. Depo sayfasında **Watch > Custom > Releases** seçersen her yeni sürümde GitHub bildirim gönderir. Her sürüm için [Discussions altındaki Announcements kategorisinde](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) sürüme bağlı bir duyuru açılır; duyuruları da bildirim olarak almak için aynı menüde Discussions'ı işaretle.
+
 ## Bakımcı için yayın
 
 `VERSION` ve `docs/v3/releases/X.Y.Z.md` aynı sürümü tanımlar. `Verified V3 release package` workflow'u ZIP'i bir kez build eder; altı OS/Python kombinasyonu bu aynı ZIP'i temiz kurulum, yayınlanmış gerçek V3.0.2 ve V3.1.0 paketlerinden ve `cad7953` ara kurulumundan geçiş, no-op, rollback ve kesinti/recover ile doğrular. PR çalışmaları yayın yapmaz.
 
-Main üzerinde manuel `workflow_dispatch` ve `publish=true`, testler yeşilse aynı bytes'ı önce draft olarak yükler, sonra stable/latest yayınlar ve yayınlanmış asset'i tekrar indirip doğrular. Var olan release'in üzerine yazılmaz; yeni sürüm numarası gerekir. Opsiyonel global köprü (#41) V3.2.0 ile pakete girdi; kurulum ve güncelleme global ayarları değiştirmez ([GLOBAL-BRIDGE.md](GLOBAL-BRIDGE.md)).
+Main üzerinde manuel `workflow_dispatch` ve `publish=true`, testler yeşilse aynı bytes'ı önce draft olarak yükler, sonra stable/latest yayınlar ve yayınlanmış asset'i tekrar indirip doğrular. Var olan release'in üzerine yazılmaz; yeni sürüm numarası gerekir. Bu doğrulamadan sonra iş akışı, Discussions altındaki Announcements kategorisinde sürüme bağlı bir duyuru açar. Duyuru açılamazsa yayın geri alınmaz: adım uyarı verir, duyuru release sayfasından elle bağlanır. Opsiyonel global köprü (#41) V3.2.0 ile pakete girdi; kurulum ve güncelleme global ayarları değiştirmez ([GLOBAL-BRIDGE.md](GLOBAL-BRIDGE.md)).
