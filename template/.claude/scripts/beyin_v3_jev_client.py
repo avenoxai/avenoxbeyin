@@ -498,7 +498,7 @@ def _opener(endpoint):
 
 def _transport(endpoint, body, key, timeout):
     request=urllib.request.Request(endpoint,data=json.dumps(body).encode(),
-        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
+        headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'beyin-v3-jev/1.0'},method='POST')
     with _opener(endpoint).open(request,timeout=timeout) as response:
         raw=response.read(1000001)
         if len(raw)>1000000: raise ValueError('response_too_large')
