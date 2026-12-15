@@ -45,6 +45,20 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
 _OS_WALK = os.walk
 
 
+def _check_scan_directory(root, rel_prefix):
+    """Recheck from the root down before listing a queued directory."""
+    from beyin_v3_record_meta import is_name_surrogate_stat
+
+    path = root
+    # The trailing slash gives one check per component plus the root.
+    for component in rel_prefix.split('/'):
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or is_name_surrogate_stat(info):
+            raise NotADirectoryError(path)
+        if component:
+            path = os.path.join(path, component)
+
+
 class _WalkEntry:
     __slots__ = ('name', 'path')
 
@@ -911,7 +925,7 @@ class SyncEngine:
         dead = resolve_supersedes(records)[1]
         return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
 
-    def _walk_vault(self, sensitive_excluded, excluded, onerror=None):
+    def _walk_vault(self, sensitive_excluded, excluded, onerror):
         """Iterative os.scandir walk yielding (directory, rel_prefix, file_entries).
 
         Avoids pathlib allocation overhead while preserving nested-.git, cloud-reparse,
@@ -935,8 +949,8 @@ class SyncEngine:
                         continue
                     try:
                         dst = os.lstat(os.path.join(directory, d))
-                    except OSError:
-                        kept_dirs.append(d)
+                    except OSError as exc:
+                        onerror(exc, os.path.join(directory, d))
                         continue
                     if stat.S_ISLNK(dst.st_mode) or is_name_surrogate_stat(dst):
                         continue
@@ -950,8 +964,10 @@ class SyncEngine:
                     full = os.path.join(directory, name)
                     try:
                         est = os.lstat(full)
-                    except OSError:
-                        est = None
+                    except OSError as exc:
+                        if not scan_skips_file(name) or not scan_skips_dir(name, sensitive_excluded):
+                            onerror(exc, full)
+                        continue
                     file_entries.append((name, _WalkEntry(name, full), est))
                 yield directory, rel_prefix, file_entries
             return
@@ -964,13 +980,16 @@ class SyncEngine:
         while stack:
             directory, rel_prefix = stack.pop()
             try:
+                _check_scan_directory(root_str, rel_prefix)
+            except OSError as exc:
+                onerror(exc, directory)
+                continue
+            try:
                 with os.scandir(directory) as listing:
                     entries = list(listing)
             except OSError as exc:
-                if onerror is not None:
-                    if not getattr(exc, 'filename', None):
-                        exc.filename = directory
-                    onerror(exc)
+                exc.filename = directory
+                onerror(exc)
                 continue
             if directory != root_str and any(e.name == '.git' for e in entries):
                 continue
@@ -980,8 +999,10 @@ class SyncEngine:
                 name = entry.name
                 try:
                     est = entry.stat(follow_symlinks=False)
-                except OSError:
-                    file_entries.append((name, entry, None))
+                except OSError as exc:
+                    # An unclassified entry may hide a whole subtree, even without a .md suffix.
+                    if not scan_skips_file(name) or not scan_skips_dir(name, sensitive_excluded):
+                        onerror(exc, entry.path)
                     continue
                 mode = est.st_mode & _s_ifmt
                 if mode == _s_ifdir:
@@ -1048,12 +1069,12 @@ class SyncEngine:
         # os.scandir/os.walk passes over a directory it cannot list; sync decides what that means (#1367).
         unreadable_dirs = self.unreadable_dirs = []
 
-        def unlisted(error):
+        def unlisted(error, entry_path=None):
             try:
-                relative = Path(error.filename).relative_to(self.root).as_posix()
+                relative = Path(entry_path or error.filename).relative_to(self.root).as_posix()
             except (TypeError, ValueError):
                 return
-            unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__))
+            unreadable_dirs.append(('' if relative == '.' else relative, type(error).__name__, entry_path is not None))
 
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
@@ -1091,7 +1112,6 @@ class SyncEngine:
                     # Path proof first: redirected or non-regular entries use _scan_path so rejection reasons stay exact.
                     if (
                         root_redirected
-                        or est is None
                         or (est.st_mode & _s_ifmt) != _s_ifreg
                         or has_any_reparse_attr(est)
                     ):
@@ -1250,6 +1270,7 @@ class SyncEngine:
         while stack:
             directory, rel_prefix = stack.pop()
             try:
+                _check_scan_directory(root_str, rel_prefix)
                 with os.scandir(directory) as listing:
                     entries = list(listing)
             except OSError:
@@ -1281,7 +1302,10 @@ class SyncEngine:
                 rel = rel_prefix + name
                 if view_paths and rel in view_paths:
                     continue
-                st_for_sig = os.stat(entry.path, follow_symlinks=False) if (is_nt and est.st_ino == 0) else est
+                try:
+                    st_for_sig = os.stat(entry.path, follow_symlinks=False) if (is_nt and est.st_ino == 0) else est
+                except OSError:
+                    return None
                 cur_sig = _stat_signature(st_for_sig)
                 sig = get_sig(rel)
                 if sig is not None and sig == cur_sig:
@@ -1726,9 +1750,15 @@ class SyncEngine:
                     # the unreadable list (carried over while the directory stays closed): otherwise a
                     # private note there would stop withholding the receipts that describe it.
                     known = set(old_sources.values()) | _stored_names(db, UNREADABLE_SOURCES_ROW)
-                    for directory, error in self.unreadable_dirs:
-                        lost = {source for source in known if source.startswith(directory + '/' if directory else '')}
-                        if lost:
+                    for directory, error, stat_failed in self.unreadable_dirs:
+                        prefix = directory + '/' if directory else ''
+                        lost = {source for source in known if source.startswith(prefix)}
+                        if stat_failed and not lost:
+                            # No known descendants. The entry may itself be a note, or a new directory.
+                            if not scan_skips_file(directory.rsplit('/', 1)[-1]):
+                                self.unreadable_sources.add(directory)
+                            warnings.append({'source': directory or '.', 'reason': f'entry metadata unavailable ({error})'})
+                        elif lost:
                             self.unreadable_sources.update(lost)
                             warnings.append({'source': directory or '.', 'reason': (
                                 f'directory could not be read ({error}); its indexed notes are out of the '

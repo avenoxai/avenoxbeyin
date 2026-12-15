@@ -7,6 +7,7 @@ that describe it: the stored unreadable list held only files the walk had listed
 real database rows. The directory is closed with its mode bits where the process honours them,
 and through os.walk's own onerror call everywhere else (Windows, root).
 """
+from contextlib import ExitStack, contextmanager
 import errno
 import hashlib
 import json
@@ -16,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -117,6 +119,108 @@ class UnreadableDirectoryTest(unittest.TestCase):
         self.assertEqual(self.rows(f"SELECT source FROM markdown_sources WHERE source='{self.SOURCE}'"), [self.SOURCE])
         self.assertEqual(self.rows("SELECT value FROM metadata WHERE key='index_unreadable_sources'"), [])
         self.assert_withheld('the private record is back and withholds its receipt itself')
+
+    def sync_stat_failure(self, relative, *, walk=False):
+        target = self.vault / relative
+        real_scandir, real_lstat = os.scandir, os.lstat
+        failures = []
+
+        def refuse(*args, **kwargs):
+            failures.append(target)
+            raise PermissionError(errno.EACCES, 'Permission denied')
+
+        def lstat(path, **kwargs):
+            if Path(path) == target:
+                return refuse()
+            return real_lstat(path, **kwargs)
+
+        @contextmanager
+        def scandir(path):
+            with real_scandir(path) as entries:
+                def checked(entry):
+                    if Path(entry.path) != target:
+                        return entry
+                    return SimpleNamespace(name=entry.name, path=entry.path, stat=refuse)
+                yield map(checked, entries)
+
+        module = load_module()
+        engine = module.SyncEngine(self.vault, self.state)
+        try:
+            with ExitStack() as patches:
+                if walk:
+                    patches.enter_context(mock.patch.object(os, 'walk', wraps=os.walk))
+                    patches.enter_context(mock.patch.object(os, 'lstat', lstat))
+                else:
+                    patches.enter_context(mock.patch.object(os, 'scandir', scandir))
+                result = engine.sync()
+            self.assertTrue(failures)
+            return result
+        finally:
+            getattr(engine.store, 'close', lambda: None)()
+
+    def test_queued_directory_is_not_listed_after_lstat_failure(self):
+        module = load_module()
+        engine = module.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        target = self.vault / self.FOLDER
+        real_lstat = os.lstat
+        real_scandir = os.scandir
+        listed = []
+
+        def lstat(path, **kwargs):
+            if Path(path) == target:
+                raise PermissionError(errno.EACCES, 'Permission denied')
+            return real_lstat(path, **kwargs)
+
+        def scandir(path):
+            listed.append(Path(path))
+            return real_scandir(path)
+
+        with mock.patch.object(os, 'lstat', lstat), mock.patch.object(os, 'scandir', scandir):
+            result = engine.sync(full=True)
+        self.assertNotIn(target, listed)
+        self.assertEqual(result['status'], 'degraded')
+        self.assertIn(self.FOLDER, [item['source'] for item in result['warnings']])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX directory symlink test')
+    def test_queued_directory_replaced_by_symlink_is_not_listed(self):
+        module = load_module()
+        engine = module.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        target = self.vault / self.FOLDER
+        outside = self.vault.parent / 'outside'
+        outside.mkdir()
+        (outside / 'external.md').write_text('external', encoding='utf-8')
+        errors = []
+        walk = engine._walk_vault(lambda name: False, set(), lambda exc, path: errors.append(path))
+        next(walk)  # root has queued the original directory
+        target.rename(self.vault.parent / 'original')
+        target.symlink_to(outside, target_is_directory=True)
+        with mock.patch.object(os, 'scandir', wraps=os.scandir) as listing:
+            list(walk)
+        self.assertNotIn(mock.call(str(target)), listing.call_args_list)
+        self.assertEqual(errors, [str(target)])
+
+    def test_unknown_entry_type_keeps_private_descendants_withheld(self):
+        self.check_closed_directory(lambda: self.sync_stat_failure(self.FOLDER))
+        self.check_reopened()
+
+    def test_walk_does_not_descend_after_lstat_failure(self):
+        self.check_closed_directory(lambda: self.sync_stat_failure(self.FOLDER, walk=True))
+        self.check_reopened()
+
+    def test_unclassified_new_entry_and_indexed_file_warn_without_absolute_paths(self):
+        self.beyin('sync')
+        (self.vault / 'new').mkdir()
+        for relative in ('new', self.SOURCE):
+            with self.subTest(relative=relative):
+                result = self.sync_stat_failure(relative)
+                self.assertEqual(result['status'], 'degraded')
+                warning, = [w for w in result['warnings'] if w['source'] == relative]
+                self.assertIn('PermissionError', warning['reason'])
+                self.assertNotIn(str(self.vault), str(warning))
+        self.assertEqual(self.rows("SELECT value FROM metadata WHERE key='index_unreadable_sources'"),
+                         [json.dumps([self.SOURCE])])
 
     def test_a_directory_the_walk_cannot_list_is_reported_and_keeps_its_receipts_withheld(self):
         self.check_closed_directory(lambda: self.sync_in_process(self.FOLDER))
