@@ -33,7 +33,17 @@ def feature_table(disabled=False):
     return '\n'.join(rows) + '\n'
 
 
+def clear_profile_env(test):
+    profiles = patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': ''})
+    profiles.start()
+    test.addCleanup(profiles.stop)
+
+
 class CodexFeatureReviewTest(AgentFiles):
+    def setUp(self):
+        super().setUp()
+        clear_profile_env(self)
+
     def preflight(self, version='codex-cli 0.155.1', plain=None, effective=None,
                   rc=0, mcp_enabled=False, fail_mcp_disable=False):
         self.calls = []
@@ -214,6 +224,7 @@ class CodexPermissionReviewTest(AgentFiles):
 
     def setUp(self):
         super().setUp()
+        clear_profile_env(self)
         self.home = self.codex_home.return_value
         self.home.mkdir()
         self.sources = [(self.home / name, name != 'config.toml')
@@ -258,6 +269,46 @@ class CodexPermissionReviewTest(AgentFiles):
                             self.assertEqual(self.preflight(), ())
                     finally:
                         path.unlink()
+
+    def test_named_profile_passes_only_matching_allowlist_and_managed_default(self):
+        requirements, managed = self.sources[5][0], self.sources[4][0]
+        named = patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': 'sec-ro'})
+        refusals = ((requirements, 'allowed_permission_profiles = [":workspace"]', 'icermiyor'),
+                    (requirements, 'allowed_permission_profiles = "sec-ro"', 'icermiyor'),
+                    (managed, 'default_permissions = ":workspace"', 'farkli'),
+                    (managed, 'sandbox_mode = "read-only"', 'sandbox_mode'),
+                    (requirements, 'remote_sandbox_config = {}', 'remote_sandbox_config'),
+                    (requirements, 'allowed_permission_profiles = [', 'cozumlenemedi'))
+        for path, text, message in refusals:
+            with self.subTest(text=text), named:
+                self.write_config(path, text)
+                try:
+                    with self.assertRaisesRegex(ValueError, message) as caught:
+                        self.preflight()
+                    self.assertTrue(str(caught.exception).isascii())
+                finally:
+                    path.unlink()
+        self.write_config(requirements, 'allowed_permission_profiles = ["sec-ro", ":workspace"]\n'
+                                        'allowed_sandbox_modes = ["read-only"]')
+        self.write_config(managed, 'default_permissions = "sec-ro"')
+        # The opaque cloud cache is refused without a name; with one it is not inspected.
+        (self.home / 'cloud-config-bundle-cache.json').write_text('{"bundle": 1}', encoding='utf-8')
+        with named:
+            self.assertEqual(self.preflight(), ())
+            self.configure('codex')
+            _, job, _ = self.queued()
+            with self.posix(), patch.object(yakala, '_agent_executable', return_value=['codex']):
+                argv = yakala._agent_command(self.vault, self.state, job, job['config'])
+        self.assertIn('default_permissions="sec-ro"', argv)
+        self.assertFalse(any(item.startswith('permissions.') for item in argv))
+        self.assertNotIn('-s', argv)
+        self.assertNotIn('--sandbox', argv)
+        with self.assertRaisesRegex(ValueError, 'izin profili'):
+            self.preflight()
+        for name in ('sec ro', 'sec"ro', 'a=b', ':'):
+            with self.subTest(name=name), patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': name}), \
+                    self.assertRaisesRegex(ValueError, 'BEYIN_CODEX_PROFILE_RO'):
+                self.preflight()
 
     def test_missing_and_unrestricted_configs_preserve_the_existing_command_policy(self):
         self.assertEqual(self.preflight(), ())
@@ -325,6 +376,8 @@ class CodexPermissionReviewTest(AgentFiles):
         with patch.object(yakala, 'os', system):
             self.assertEqual(CodexFeatureReviewTest.preflight(self), ())
             self.assertEqual(yakala._agent_codex_permissions(), ['-s', 'read-only'])
+            with patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': 'sec-ro'}):
+                self.assertEqual(yakala._agent_codex_permissions(), ['-s', 'read-only'])
         self.codex_config_files.assert_not_called()
 
     def test_new_managed_policy_created_by_a_cli_probe_is_rechecked(self):
