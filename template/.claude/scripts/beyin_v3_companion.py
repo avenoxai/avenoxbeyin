@@ -3042,3 +3042,78 @@ def project_rules_opening(store, budget, receipt='', max_projects=50, report=Non
             if snapshot['stale_excluded']:
                 results.append({'project': project_names[0], 'source': source, 'status': 'stale'})
     return results
+
+
+def diagnose_project_rule_query(store, harness, query, context_chars, receipt='', *, context_mode='turn'):
+    """Read-only reference diagnosis of project-rule matching and budget fit for doctor (#1489)."""
+    from beyin_v3_projects import diagnose_project_query
+    match = diagnose_project_query(store.vault_root, query, store=store)
+    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars))
+    turn_limit = client_budget(harness, context_chars)
+
+    opening = dict(match['opening'])
+    if opening['status'] == 'matched':
+        if not enabled(store.vault_root):
+            opening['rule_status'] = 'off'
+        else:
+            record = project_rule_record(store, opening['project'])
+            if record is None:
+                opening['rule_status'] = 'unavailable'
+            else:
+                rep = {}
+                rendered = context(store, opening_limit, '0' * 24, harness,
+                                   receipt=receipt, rules_project=opening['project'], report=rep)
+                smaller = client_rebudget(harness, opening_limit, rendered)
+                if smaller is not None:
+                    rep = {}
+                    context(store, smaller, '0' * 24, harness,
+                            receipt=receipt, rules_project=opening['project'], report=rep)
+                matched = next((item for item in (rep.get('project_rules') or [])
+                                if item.get('source') == record['source']), None)
+                if matched is None:
+                    opening.update(source=record['source'], rule_status='no_room',
+                                   chars=len(record['text']), share=0, clipped=True, reasons_omitted=False)
+                else:
+                    clipped = bool(matched.get('clipped'))
+                    opening.update(source=record['source'],
+                                   rule_status='clipped' if clipped else 'fits',
+                                   chars=matched.get('chars', len(record['text'])),
+                                   share=matched.get('share', 0),
+                                   clipped=clipped,
+                                   reasons_omitted=bool(matched.get('reasons_omitted')))
+                    if matched.get('omitted_rules'):
+                        opening['omitted_rules'] = matched['omitted_rules']
+                    if matched.get('pinned_omitted'):
+                        opening['pinned_omitted'] = matched['pinned_omitted']
+
+    if context_mode == 'session':
+        turn = {'status': 'context_mode_session', 'project': None}
+    else:
+        turn = dict(match['turn'])
+        if turn['status'] == 'matched':
+            record = project_rule_record(store, turn['project'])
+            if record is None:
+                turn['rule_status'] = 'unavailable'
+            else:
+                label = f"Project rules [{record['source']}]\n"
+                room = max(0, min(turn_limit // 3, turn_limit) - len(label) - 1)
+                chars = len(record['text'])
+                if room <= 0:
+                    turn.update(source=record['source'], rule_status='no_room',
+                                chars=chars, share=0, room=0, clipped=True)
+                else:
+                    displayed = clip(record['text'], room)
+                    clipped = chars > room
+                    turn.update(source=record['source'],
+                                rule_status='clipped' if clipped else 'fits',
+                                chars=chars, share=len(displayed), room=room, clipped=clipped)
+
+    return {
+        'status': 'ok',
+        'harness': harness,
+        'measurement': 'reference_only',
+        'opening_budget': opening_limit,
+        'turn_budget': turn_limit,
+        'opening': opening,
+        'turn': turn,
+    }

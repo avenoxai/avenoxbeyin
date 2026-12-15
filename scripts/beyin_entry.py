@@ -495,6 +495,71 @@ def companion_opening_lines(opening):
     return lines
 
 
+def project_rule_diagnosis_lines(diagnosis):
+    """Plain Turkish read-only diagnosis lines for doctor --query (#1489)."""
+    if not isinstance(diagnosis, dict) or not diagnosis:
+        return []
+    harness = plain_text(diagnosis.get('harness') or 'claude')
+    status = diagnosis.get('status')
+    if status == 'preferences_invalid':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): ayarlar geçersiz olduğu için ölçülemedi.']
+    if status == 'context_off':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): bağlam modu kapalı olduğu için ölçülemedi.']
+    if status == 'unavailable':
+        err = plain_text(diagnosis.get('error') or 'bilinmeyen hata')
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): tamamlanamadı ({err}).']
+
+    lines = [
+        f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm; gerçek istemci teslimatı kanıtı değildir):'
+    ]
+    opening = diagnosis.get('opening') or {}
+    o_budget = diagnosis.get('opening_budget', '?')
+    o_status = opening.get('status')
+    if o_status == 'matched':
+        proj = plain_text(opening.get('project'))
+        r_status = opening.get('rule_status')
+        source = plain_text(opening.get('source') or '')
+        if r_status == 'fits':
+            lines.append(f'  - Açılış ({o_budget} kr bütçe): {proj} eşleşti ({source}); tam sığıyor ({opening.get("share", 0)}/{opening.get("chars", 0)} kr).')
+        elif r_status == 'clipped':
+            lines.append(f'  - Açılış ({o_budget} kr bütçe): {proj} eşleşti ({source}); kırpılıyor ({opening.get("share", 0)}/{opening.get("chars", 0)} kr).')
+        elif r_status == 'no_room':
+            lines.append(f'  - Açılış ({o_budget} kr bütçe): {proj} eşleşti ({source}); bütçede yer kalmadığı için sığmıyor (0/{opening.get("chars", 0)} kr).')
+        elif r_status == 'off':
+            lines.append(f'  - Açılış ({o_budget} kr bütçe): {proj} eşleşti, ancak companion açılışı kapalı.')
+        else:
+            lines.append(f'  - Açılış ({o_budget} kr bütçe): {proj} eşleşti, ancak kural dosyası erişilebilir veya güncel değil.')
+    elif o_status == 'ambiguous':
+        lines.append(f'  - Açılış ({o_budget} kr bütçe): {opening.get("conflict_count", 2)} proje eşleşti; çakışma nedeniyle hiçbiri seçilmedi.')
+    else:
+        lines.append(f'  - Açılış ({o_budget} kr bütçe): eşleşen proje yok.')
+
+    turn = diagnosis.get('turn') or {}
+    t_budget = diagnosis.get('turn_budget', '?')
+    t_status = turn.get('status')
+    if t_status == 'matched':
+        proj = plain_text(turn.get('project'))
+        r_status = turn.get('rule_status')
+        source = plain_text(turn.get('source') or '')
+        if r_status == 'fits':
+            lines.append(f'  - Normal tur ({t_budget} kr bütçe): {proj} eşleşti ({source}); tam sığıyor ({turn.get("share", 0)}/{turn.get("chars", 0)} kr).')
+        elif r_status == 'clipped':
+            lines.append(f'  - Normal tur ({t_budget} kr bütçe): {proj} eşleşti ({source}); kural payında kırpılıyor ({turn.get("share", 0)}/{turn.get("chars", 0)} kr).')
+        elif r_status == 'no_room':
+            lines.append(f'  - Normal tur ({t_budget} kr bütçe): {proj} eşleşti ({source}); kural payında yer kalmıyor (0/{turn.get("chars", 0)} kr).')
+        else:
+            lines.append(f'  - Normal tur ({t_budget} kr bütçe): {proj} eşleşti, ancak kural dosyası erişilebilir veya güncel değil.')
+    elif t_status == 'not_triggered':
+        lines.append(f'  - Normal tur ({t_budget} kr bütçe): tetiklenmedi; proje Kurallar.md dosyasında eşleşen "tetikler" alanı olmadığı için normal turda kural otomatik eklenmez.')
+    elif t_status == 'context_mode_session':
+        lines.append(f'  - Normal tur ({t_budget} kr bütçe): bağlam modu "session" olduğu için normal turda proje kuralı otomatik eklenmez.')
+    elif t_status == 'ambiguous':
+        lines.append(f'  - Normal tur ({t_budget} kr bütçe): {turn.get("conflict_count", 2)} proje çakıştı; hiçbiri seçilmedi.')
+    else:
+        lines.append(f'  - Normal tur ({t_budget} kr bütçe): eşleşen proje yok.')
+    return lines
+
+
 def doctor_sync_status(result):
     if 'sync_status' in result:
         return result['sync_status']
@@ -1638,6 +1703,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f'Proje Kurallar.md ölçümü ilk {checked} dosyayla sınırlı (bilgi): {total} dosyanın '
                          f'{total - checked} tanesi ölçülmedi.')
         lines += companion_opening_lines(result.get('companion_opening'))
+        lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
         references = result.get('instruction_references') or {}
         if references.get('status') == 'unavailable':
             lines.append('Talimat ve beceri bağlantı denetimi tamamlanamadı (bilgi): ' +
