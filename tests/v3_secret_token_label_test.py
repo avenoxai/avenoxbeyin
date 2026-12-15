@@ -1,0 +1,95 @@
+"""#1530: a bare "token" label that names a word is not a credential.
+
+The secret filter read the value of a bare token label as a secret, so a note
+that counts its tokens in prose ("dosya yaklaşık 5,2 bin token: özetlemeden
+sonra") or that quotes a Python error message ("is not a single token:
+{token_ids}") could not be edited at all: every note-edit of that note was
+refused. A bare token label with a colon masks its value only when the value
+does not read as a word; an assignment, a prefixed name, another secret name
+and a value that looks like a credential keep the current masking.
+"""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+from beyin_v3_preferences import save
+from beyin_v3_secrets import redact
+from beyin_v3_sync import SyncEngine
+
+
+# The two examples of the issue and their English twin: the value reads as a
+# word or as a placeholder, not as a credential.
+PROSE = (
+    'Not: dosya yaklaşık 5,2 bin token: özetlemeden sonra sonu kesilir.',
+    'Kod: raise ValueError(f"{label!r} is not a single token: {token_ids}")',
+    'Not: the file holds about 5,2k token: summary after trimming.',
+    'Not: dosya yaklaşık 5,2 bin token sonra sonu kesilir.',
+)
+
+# A value that looks like a credential, an explicit assignment, a prefixed
+# name and the Turkish possessive keep the current masking.
+CREDENTIALS = (
+    ('token=abcdefgh,mode=fast', 'abcdefgh'),
+    ('token: Xy7kL9amN2pQ4zR8', 'Xy7kL9amN2pQ4zR8'),
+    ('token: ghp_' + 'a' * 36, 'ghp_' + 'a' * 36),
+    ('GITHUB_TOKEN=Xy7kL9amN2pQ4zR18', 'Xy7kL9amN2pQ4zR18'),
+    ('access_token: Xy7kL9amN2pQ4zR18', 'Xy7kL9amN2pQ4zR18'),
+    ("token'ı: Xy7kL9amN2pQ4zR18", 'Xy7kL9amN2pQ4zR18'),
+    ('{"token": "synthetic_token_val_123"}', 'synthetic_token_val_123'),
+    ('token := Xy7kL9amN2pQ4zR18', 'Xy7kL9amN2pQ4zR18'),
+)
+
+
+class SecretTokenLabelTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-secret-token-')
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        self.state = root / 'state'
+
+    def test_a_bare_token_label_that_names_a_word_stays_text(self):
+        for text in PROSE:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_a_credential_shaped_value_and_an_assignment_keep_masking(self):
+        for text, secret in CREDENTIALS:
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1, filtered)
+                self.assertNotIn(secret, filtered)
+
+    def test_a_note_with_a_word_is_editable_and_a_note_with_a_key_is_not(self):
+        save(self.vault, {'secret_filter': True})
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        prose = 'notes/prose.md'
+        engine.note_create(prose, 'Not: dosya yaklaşık 5,2 bin token: özetlemeden sonra\nilk\n')
+        request = {'source': prose,
+                   'expected_sha256': engine.note_read(prose)['sha256'],
+                   'edits': [{'old': 'ilk', 'new': 'son'}]}
+        result = engine.note_edit(request)
+        self.assertEqual(result['status'], 'written')
+        self.assertIn('son', (self.vault / prose).read_text(encoding='utf-8'))
+
+        keyed = 'notes/keyed.md'
+        key = 'ghp_' + 'a' * 36
+        path = self.vault / keyed
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('Not: token: ' + key + '\nilk\n', encoding='utf-8')
+        before = path.read_bytes()
+        request = {'source': keyed,
+                   'expected_sha256': engine.note_read(keyed)['sha256'],
+                   'edits': [{'old': 'ilk', 'new': 'son'}]}
+        with self.assertRaises(ValueError) as cm:
+            engine.note_edit(request)
+        self.assertIn('secret_filter rejected', str(cm.exception))
+        self.assertEqual((self.vault / keyed).read_bytes(), before)
+
+
+if __name__ == '__main__': unittest.main()
