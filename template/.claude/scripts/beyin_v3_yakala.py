@@ -2049,7 +2049,48 @@ def youtube_tracks(url, found, workdir):
     tracks = []
     for keys, automatic in ((manual, False), (recognised, True), ([key for key in auto if key not in recognised], True)):
         tracks += [(key, automatic) for key in sorted(keys, key=order) if not spoken or _base(key) == _base(spoken)]
-    return {'dil': spoken, 'dublaj': dubbed, 'adaylar': tracks[:3]}
+    result = {'dil': spoken, 'dublaj': dubbed, 'adaylar': tracks[:3]}
+    duration = data.get('duration')
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0:
+        result['sure'] = duration  # seconds; lets bozuk_altyazi compare a transcript with the video's length
+    return result
+
+
+ETIKET = re.compile(r'\[[^\]]{1,30}\]|\([^)]{1,30}\)|♪+')
+DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
+
+
+def bozuk_altyazi(text, duration=None):
+    """Why a transcript looks unusable, or None. Cheap checks only; a false alarm costs a Whisper run.
+
+    Catches what YouTube really serves now and then: captions that are mostly [Music] tags, one
+    phrase looping, a track that stops a few minutes in, or a handful of letters for a long talk.
+    `duration` (seconds, from yt-dlp) enables the last two checks; without it they are skipped.
+    """
+    stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
+    body = DAMGA.sub(' ', text or '')
+    tags = len(ETIKET.findall(body))
+    words = re.findall(r'[^\W\d_]{2,}', ETIKET.sub(' ', body))
+    if not words:
+        return 'altyazida konusma yok'
+    if tags >= 5 and tags > len(words) / 4:
+        return 'altyazinin cogu [Music] gibi etiket'
+    letters = sum(ch.isalpha() for ch in body)
+    if letters < 0.6 * sum(not ch.isspace() for ch in body):
+        return 'altyazi anlamsiz karakterlerle dolu'
+    if len(words) >= 60:
+        lowered = [w.lower() for w in words]
+        grams = list(zip(lowered, lowered[1:], lowered[2:], lowered[3:]))
+        top = max(grams.count(g) for g in set(grams[:400]))
+        if len(set(lowered)) < 0.12 * len(lowered) or top >= 8 and top > 0.1 * len(grams):
+            return 'altyazida ayni sozler tekrar tekrar geciyor'
+    if duration and duration >= 180:
+        # Letters, not words: Chinese or Japanese captions have no spaces, so a word count would be tiny.
+        if letters / (duration / 60) < 40:
+            return 'video %d dk, altyazida yalniz %d harf var' % (duration // 60, letters)
+        if stamps and max(stamps) < 0.4 * duration:
+            return "altyazi videonun yalniz ilk %%%d kismini kapsiyor" % (100 * max(stamps) // duration)
+    return None
 
 
 def via_subtitles(found, workdir, track, automatic):
@@ -2188,7 +2229,13 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
         text = via_defuddle(url, found, info, spoken, state)
         section = re.search(r'^## Transcript', text or '', re.M)
         took = info.get('language', '')[:20] if section else None
-        if section and (not spoken or _base(took) == _base(spoken)):
+        duration = tracks.get('sure') if tracks else None
+        broken = None  # (text, method, reason, language, track): a transcript that looked unusable, kept as a last resort
+        matched = section and (not spoken or _base(took) == _base(spoken))
+        reason = bozuk_altyazi(text[section.end():], duration) if matched else None
+        if reason:
+            broken = (text, 'defuddle', reason, took, None)
+        elif matched:
             info['dil'] = took
             if unsure:
                 info['uyari'] = unsure + 'transkript dili: ' + (took or 'bilinmiyor') + '.'
@@ -2197,20 +2244,32 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
         lead += '\n\n## Transcript\n\n' if lead else ''
         for track, automatic in (tracks['adaylar'] if tracks else ()):
             subtitles = via_subtitles(found, workdir, track, automatic)
+            reason = bozuk_altyazi(subtitles, duration) if subtitles else None
+            if reason:
+                broken = broken or (lead + subtitles, 'yt-dlp-altyazi', reason, track.removesuffix('-orig'),
+                                    track + (' (otomatik)' if automatic else ' (elle)'))
+                continue
             if subtitles:
                 info.update(dil=track.removesuffix('-orig'), altyazi=track + (' (otomatik)' if automatic else ' (elle)'))
                 if unsure:
                     info['uyari'] = unsure + 'kullanilan altyazi izi: ' + info['altyazi'] + '.'
                 return lead + subtitles, 'yt-dlp-altyazi', info['uyari']
         problems = []
-        if allow_audio and not section:
+        if allow_audio and (not section or broken):
             words = via_audio(url, found, workdir, spoken, problems)
             if words:
                 info['dil'] = spoken
                 notes = ([unsure + 'yaziya dokulen ses asil dilde olmayabilir.'] if unsure else []) + problems
+                notes = (['Altyazi bozuk gorunuyordu (' + broken[2] + '); ses Whisper ile yaziya dokuldu.'] if broken else []) + notes
                 info['uyari'] = ' '.join(notes) or None
                 return lead + words, 'ses-whisper', info['uyari']
     whisper_failed = (' ' + problems[0]) if problems else ''
+    if broken:  # Whisper could not run: a doubtful transcript still beats none, the card says why
+        text, method, reason, language, track = broken
+        info.update(dil=language, altyazi=track)
+        info['uyari'] = ('Altyazi bozuk gorunuyor (' + reason + '); Whisper ile yeniden yazilamadi.' + whisper_failed +
+                         ' Sonra `yakala isle <kart>` ile yeniden dene.')
+        return text, method, info['uyari']
     if section:  # only a transcript in another language could be had: keep it and say so on the card
         info['dil'] = took
         info['uyari'] = ('Transkript konusma dilinde olmayabilir: video ' + spoken + ', transkript ' + (took or 'bilinmiyor') +

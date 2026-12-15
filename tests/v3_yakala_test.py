@@ -2183,6 +2183,83 @@ class YakalaVideoLanguageTest(unittest.TestCase):
         self.assertIsNone(yakala.youtube_tracks(VIDEO, {'yt_dlp': None}, self.tmp.name))
 
 
+    # Captions that are there but unusable: until now any transcript counted as found, so the card
+    # kept "[Music]" tags or one looping phrase and Whisper never ran.
+
+    def test_garbled_track_gives_way_to_whisper(self):
+        scenario = {'video': dict(video('en', audio=[('en', -1)], recognised=['en-orig']), duration=600),
+                    'speech': {'auto:en-orig': '[Music] ' * 40}, 'audio': ENGLISH}
+        entry, meta, raw = self.isle(scenario, npx=False, whisper=True)
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'ses-whisper'))
+        self.assertIn(ENGLISH, raw)
+        self.assertNotIn('[Music]', raw)
+        self.assertIn('Altyazi bozuk gorunuyordu (altyazida konusma yok)', meta.get('uyari', ''))
+        self.assertEqual(self.track_requests(), [('en-orig', True)])
+
+    def test_garbled_track_is_kept_with_a_warning_when_whisper_is_missing(self):
+        loop = 'thank you for watching ' * 30
+        scenario = {'video': video('en', audio=[('en', -1)], recognised=['en-orig']), 'speech': {'auto:en-orig': loop}}
+        entry, meta, raw = self.isle(scenario, npx=False)
+        self.assertEqual((entry['durum'], entry['yontem'], meta.get('altyazi')), ('cikarildi', 'yt-dlp-altyazi', 'en-orig (otomatik)'))
+        self.assertIn('thank you for watching', raw)
+        for part in ('Altyazi bozuk gorunuyor (altyazida ayni sozler tekrar tekrar geciyor)', 'yakala isle'):
+            self.assertIn(part, meta.get('uyari', ''))
+        self.assertEqual(entry['not'], meta['uyari'])
+
+    def test_garbled_defuddle_transcript_moves_on_to_a_clean_track(self):
+        scenario = {'video': video('en', audio=[('en', -1)], recognised=['en-orig']),
+                    'defuddle': {'': defuddle('en', '[Music] [Applause] ' * 10)}, 'speech': {'auto:en-orig': ENGLISH}}
+        entry, meta, raw = self.isle(scenario)
+        self.assertEqual((entry['yontem'], meta.get('altyazi')), ('yt-dlp-altyazi', 'en-orig (otomatik)'))
+        self.assertIn(ENGLISH, raw)
+        self.assertNotIn('[Applause]', raw)
+        self.assertNotIn('uyari', meta)
+        # A clean Defuddle transcript is still taken as it is, with no subtitle request.
+        entry, meta, raw = self.isle(dict(scenario, defuddle={'': defuddle('en', ENGLISH)}))
+        self.assertEqual((entry['yontem'], self.track_requests()), ('defuddle', []))
+        self.assertNotIn('uyari', meta)
+
+    def test_video_length_reaches_the_subtitle_check(self):
+        def tracks(data):
+            with tempfile.TemporaryDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
+                return yakala.youtube_tracks(VIDEO, {'yt_dlp': 'yt-dlp'}, work)
+        self.assertEqual(tracks(dict(video('en', recognised=['en-orig']), duration=754.5))['sure'], 754.5)
+        for unusable in (None, 0, -3, 'long', True):
+            self.assertNotIn('sure', tracks(dict(video('en', recognised=['en-orig']), duration=unusable)))
+
+
+class YakalaBrokenSubtitleTest(unittest.TestCase):
+    """bozuk_altyazi: cheap signs that a transcript is unusable. A false alarm costs one Whisper run."""
+
+    @staticmethod
+    def transcript(lines, step=30):
+        return '\n\n'.join('**%d:%02d** %s' % (divmod(index * step, 60) + (line,)) for index, line in enumerate(lines))
+
+    def test_ordinary_transcripts_pass(self):
+        talk = [ENGLISH, 'Then I compared the bills line by line and the cheaper model needed two more retries.',
+                'In the end the difference was smaller than the marketing suggested, about twelve percent.'] * 4
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(talk), 360))
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript([TURKISH] * 8), 240))
+        self.assertIsNone(yakala.bozuk_altyazi(ENGLISH))  # no length known: the length checks are skipped
+        # Japanese has no spaces between words: judged by letters, not by a word count.
+        japanese = '今日は二つのモデルに同じ指示を与えて、四つの異なる構築で費用を比較しました。'
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript([japanese] * 6), 180))
+
+    def test_each_sign_of_a_broken_transcript(self):
+        cases = {
+            'altyazida konusma yok': '[Music]\n\n♪♪',
+            'altyazinin cogu [Music] gibi etiket': 'okay [Music] [Music] [Applause] [Music] [Music] [Music]',
+            'altyazi anlamsiz karakterlerle dolu': 'ab ' + '#%&*@!?+=~ ' * 10,
+            'altyazida ayni sozler tekrar tekrar geciyor': 'thank you for watching ' * 30,
+        }
+        for reason, text in cases.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(yakala.bozuk_altyazi(text), reason)
+        self.assertEqual(yakala.bozuk_altyazi(self.transcript([ENGLISH]), 1200), 'video 20 dk, altyazida yalniz 85 harf var')
+        stops_early = self.transcript([ENGLISH, TURKISH] * 3, step=20)  # 0:00 to 1:40 of a ten-minute video
+        self.assertEqual(yakala.bozuk_altyazi(stops_early, 600), 'altyazi videonun yalniz ilk %16 kismini kapsiyor')
+
+
 class YakalaInstalledTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-')

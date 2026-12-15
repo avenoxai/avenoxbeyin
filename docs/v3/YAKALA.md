@@ -1638,7 +1638,7 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | Kaynak | Yol |
 |---|---|
 | Web Clipper ile gelen sayfa | Yakalanan metin kullanılır, ağa çıkılmaz |
-| YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa ya da dili konuşma diliyle uyuşmazsa `yt-dlp` altyazısı; o da yoksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir |
+| YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa, dili konuşma diliyle uyuşmazsa ya da bozuk görünüyorsa `yt-dlp` altyazısı; o da yoksa ya da bozuksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir. Bozuk sayılan: çoğu `[Music]` gibi etiket olan, aynı sözü döngüyle tekrarlayan, anlamsız karakterle dolu, videonun süresine göre çok kısa kalan ya da videonun yalnız başını kapsayan altyazı. Whisper çalışmazsa bozuk transkript saklanır, kartın `uyari` alanı nedenini söyler |
 | X, Reddit, GitHub, makale | Defuddle; yoksa düz HTTP ile metin |
 | Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
