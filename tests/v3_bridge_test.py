@@ -405,6 +405,24 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(self.invoke(prompt, harness='claude'), {})
         self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude')['decision'], 'block')
 
+    def test_context_mode_defers_bridge_context_fill_reminder_to_the_next_prompt(self):
+        from beyin_v3_context_fill import save_config
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        usage = {'input_tokens': 160000, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0}
+        stop = dict(self.payload, hook_event_name='Stop', transcript=[{'role': 'assistant', 'usage': usage}])
+        self.assertEqual(self.invoke(stop, harness='claude')['decision'], 'block')  # default mode blocks
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        self.payload = dict(self.payload, session_id='deferred-fill-session')
+        stop['session_id'] = 'deferred-fill-session'
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.assertEqual(self.invoke(stop, harness='claude'), {})
+        context = self.invoke(dict(prompt, prompt='Another task'), harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('Reminder from the previous turn', context)
+        self.assertIn('160', context.replace('.', '').replace(',', ''))
+        self.assertEqual(self.invoke(dict(prompt, prompt='Third task'), harness='claude'), {})
+
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),

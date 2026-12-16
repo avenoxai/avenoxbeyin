@@ -60,6 +60,12 @@ ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=
 ANTIGRAVITY_EDIT_MATCHER = '^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$'
 
 
+def _prompt_marker(state, payload, suffix):
+    """The per-session receipt-reminders file the hook names after the namespaced session (#1581)."""
+    digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
+    return Path(state) / 'receipt-reminders' / (digest + suffix)
+
+
 def handled_events(harness, events):
     """Selected lifecycle events, plus edit observation whenever Stop can remind (Claude, Codex, Antigravity)."""
     events = list(events)
@@ -1881,6 +1887,17 @@ def _main(argv=None):
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
                                         grant_origin=grant_origin, gate=gate)
             context = reminder.get('context') if isinstance(reminder, dict) else None
+            from beyin_v3_hook import is_synthetic_prompt
+            pending = _prompt_marker(state, payload, '.pending-context-fill')
+            if pending.is_file() and not is_synthetic_prompt(payload):
+                try:
+                    reason = pending.read_text(encoding='utf-8').strip()
+                    pending.unlink()
+                except (OSError, UnicodeError):
+                    reason = ''
+                if reason:
+                    note = 'Reminder from the previous turn: ' + reason
+                    context = context + '\n' + note if context else note
             print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1902,6 +1919,14 @@ def _main(argv=None):
             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
+                if (reminder and args.harness == 'claude' and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') == 'context'
+                        and _prompt_marker(state, payload, '.prompt').is_file()):
+                    # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
+                    try:
+                        _prompt_marker(state, payload, '.pending-context-fill').write_text(reminder['reason'], encoding='utf-8')
+                        reminder = None
+                    except (OSError, KeyError, TypeError):
+                        pass
             if reminder:
                 print(json.dumps(reminder)); return 0
         # Never inject Companion/history into an unrelated repository. The agent
