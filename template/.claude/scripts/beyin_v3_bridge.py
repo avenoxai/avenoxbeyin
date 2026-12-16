@@ -66,6 +66,11 @@ def _prompt_marker(state, payload, suffix):
     return Path(state) / 'receipt-reminders' / (digest + suffix)
 
 
+def _carry_marker(state, scope):
+    """One file per project scope naming the session whose deferred receipt reminder is undelivered."""
+    return Path(state) / 'receipt-reminders' / ('carry-' + hashlib.sha256(scope.encode('utf-8')).hexdigest())
+
+
 def handled_events(harness, events):
     """Selected lifecycle events, plus edit observation whenever Stop can remind (Claude, Codex, Antigravity)."""
     events = list(events)
@@ -1898,6 +1903,25 @@ def _main(argv=None):
                 if reason:
                     note = 'Reminder from the previous turn: ' + reason
                     context = context + '\n' + note if context else note
+            # A deferred receipt reminder of an earlier session that ended without another prompt
+            # reaches the next session of the same project once, instead of being lost.
+            carry = _carry_marker(state, scope)
+            if carry.is_file() and not is_synthetic_prompt(payload):
+                try:
+                    earlier = carry.read_text(encoding='utf-8').strip()
+                    current = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
+                    left = Path(state) / 'receipt-reminders' / (earlier + '.pending-receipt')
+                    if earlier != current and re.fullmatch(r'[0-9a-f]{64}', earlier) and left.is_file():
+                        left.unlink()
+                        carry.unlink()
+                        note = ('Reminder from the previous session in this project: it edited files and ended '
+                                'before its receipt was written. Write that receipt now from git log and the '
+                                'changed files, with the session value of this session.')
+                        context = context + '\n' + note if context else note
+                    elif not left.is_file():
+                        carry.unlink()
+                except (OSError, UnicodeError):
+                    pass
             print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1916,6 +1940,12 @@ def _main(argv=None):
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
                                         grant_origin=grant_origin, gate=gate)
+            if not reminder and args.harness == 'claude' and _prompt_marker(state, payload, '.pending-receipt').is_file():
+                try:
+                    _carry_marker(state, scope).write_text(
+                        hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest(), encoding='utf-8')
+                except OSError:
+                    pass
             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
@@ -1958,6 +1988,7 @@ def _main(argv=None):
                 f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
                 'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
                 'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
+                'Write the receipt as the work ends; do not wait for a Stop reminder. '
                 if gate else 'Follow the vault owner workflow for handoff. ')
                 + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                 'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')

@@ -423,6 +423,28 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('160', context.replace('.', '').replace(',', ''))
         self.assertEqual(self.invoke(dict(prompt, prompt='Third task'), harness='claude'), {})
 
+    def test_context_mode_carries_an_undelivered_receipt_reminder_to_the_next_session(self):
+        # The session ends after its Stop without another prompt: the next session gets the reminder once.
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.invoke(harness='claude')
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.create_cli_knowledge()
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude'), {})
+        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('carry-*'))), 1)
+        later = dict(prompt, session_id='a-later-session', prompt='New session task')
+        context = self.invoke(later, harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('Reminder from the previous session in this project', context)
+        self.assertNotIn('one-session', context)
+        self.assertEqual(self.invoke(dict(later, prompt='Second task'), harness='claude'), {})
+        self.assertEqual(list((self.state / 'receipt-reminders').glob('carry-*')), [])
+        # The ended session's own reminder is not delivered a second time.
+        self.assertNotIn('Reminder', json.dumps(self.invoke(dict(prompt, prompt='Late'), harness='claude')))
+
+    def test_bridge_start_asks_for_the_receipt_without_waiting_for_a_reminder(self):
+        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('do not wait for a Stop reminder', text)
+
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
