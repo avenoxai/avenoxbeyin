@@ -38,6 +38,8 @@ Tamamlanmamış bir güncelleme veya geri alma varsa `doctor`, `update --check` 
 
 `update --check` resmi stable release'i inceler ve paketi geçici alanda doğrular. Vault ve mevcut runtime dosyalarını değiştirmez. Paket verilmezse ağ erişimi gerekir. `update` aynı doğrulamadan sonra yeni sürümü uygular. Aynı sürüme ikinci güncelleme no-op'tur; sayısal sürüm sırası kullanılır. Eski bir paketi yükleyerek downgrade yapılmaz; geri dönüş için `rollback` kullanılır.
 
+Beyin eklentisi etkin bir Hermes profili kullanıyorsan, başarılı güncellemeden sonra ilgili gateway veya Desktop arka ucunu yeniden başlat. [Hermes için güncelleme sonrası adımlar](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar).
+
 Açılmış paketten `scripts/install_v3.py` ile aynı sürümü aynı kasa yoluna yeniden
 kurarsan son sürüm yükseltmesinin geri dönüş yedeği korunur. Kurucunun `--plan`
 çıktısında `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
