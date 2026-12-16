@@ -736,8 +736,6 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             except (OSError, UnicodeError):
                 pass
         return None
-    deferred = (harness == "claude" and bridge_cli is None
-                and os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
     try:
         session_id = payload.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -750,6 +748,14 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         pending_receipt = folder / (digest + ".pending-receipt")
         pending_knowledge = folder / (digest + ".pending-knowledge")
         next_prompt = event == "UserPromptSubmit"
+        context_mode = harness == "claude" and os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context"
+        # The global bridge defers only for a session whose UserPromptSubmit reached it (#1581): an
+        # older install without that hook keeps the blocking Stop instead of a notice nobody delivers.
+        prompt_seen = folder / (digest + ".prompt")
+        if context_mode and next_prompt and bridge_cli is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            prompt_seen.touch()
+        deferred = context_mode and (bridge_cli is None or prompt_seen.is_file())
         if event == "Stop" and harness in ("claude", "antigravity"):
             _queue_cli_edit(folder / (digest + ".cli"), vault, state, payload, harness=harness, grant_origin=grant_origin)
         if next_prompt:

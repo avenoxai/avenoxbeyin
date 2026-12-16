@@ -47,6 +47,9 @@ EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # installed command line stays the one older bridges parse, and they answer {} for this event.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
+# Delivers a deferred receipt reminder (BEYIN_V3_RECEIPT_REMINDER=context) on the next prompt
+# (#1581). Like EDIT_EVENT it is not an --event choice, so older bridges answer {} for it.
+NEXT_PROMPT_EVENT = 'UserPromptSubmit'
 # Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
 # --native-event keeps the two values every bridge since 3.10 parses. SessionStart and PostToolUse
 # handlers carry no --native-event: the bridge reads hookEventName, and the 3.17.0 bridge (the one
@@ -62,6 +65,8 @@ def handled_events(harness, events):
     events = list(events)
     if harness in ('claude', 'codex', 'antigravity') and 'Stop' in events:
         events.append(EDIT_EVENT)
+    if harness == 'claude' and 'Stop' in events:
+        events.append(NEXT_PROMPT_EVENT)
     return events
 
 
@@ -1801,6 +1806,8 @@ def _main(argv=None):
         event = payload.get('hook_event_name')
         if event not in handled_events(args.harness, events) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
+        if event == NEXT_PROMPT_EVENT and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') != 'context':
+            print(quiet); return 0  # the default blocking Stop needs nothing on the prompt
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
         # session folder the plugin sends may select a project root, never the process directory.
         if args.harness == 'opencode' and not isinstance(payload.get('cwd'), str):
@@ -1869,6 +1876,12 @@ def _main(argv=None):
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
             receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
             print(quiet); return 0
+        if event == NEXT_PROMPT_EVENT:
+            # Only the deferred reminder: no checkpoint, retrieval or context on the prompt.
+            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+                                        grant_origin=grant_origin, gate=gate)
+            context = reminder.get('context') if isinstance(reminder, dict) else None
+            print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
             sys.argv = ['beyin_v3_hook.py', '--vault', str(vault), '--state', str(state),
