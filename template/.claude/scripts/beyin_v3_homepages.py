@@ -91,7 +91,10 @@ def _cell(binding, value):
 def _fact(metadata, field):
     if not isinstance(field, str) or not field.startswith('facts.') or not field[6:]:
         raise ValueError('select an existing facts.<name> field')
-    value = metadata.get('facts', {})[field[6:]]
+    facts = metadata.get('facts', {})
+    if not isinstance(facts, dict) or field[6:] not in facts:
+        raise ValueError('select an existing facts.<name> field')
+    value = facts[field[6:]]
     _display(value)
     return value
 
