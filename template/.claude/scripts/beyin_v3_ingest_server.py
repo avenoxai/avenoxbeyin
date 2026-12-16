@@ -91,8 +91,9 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
         tags = ["mobil", "yakalama"]
         source = "mobile-ingest"
     else:
-        text = str(data.get("text", "")).strip()
-        title = str(data.get("title", "")).strip()
+        # JSON null (an empty Shortcuts field) is no text: str(None) would save the word "None".
+        text = str(data.get("text") if data.get("text") is not None else "").strip()
+        title = str(data.get("title") if data.get("title") is not None else "").strip()
         if not title:
             first_line = text.splitlines()[0][:60] if text else "Mobil Not"
             title = first_line.lstrip("# \t")
