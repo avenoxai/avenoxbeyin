@@ -1281,7 +1281,10 @@ _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 def _fold(text):
     """The casefolded, accent-free text that _token_counts reads words from."""
-    text = unicodedata.normalize("NFKD", str(text).casefold())
+    text = str(text)
+    if text.isascii():
+        return text.lower()
+    text = unicodedata.normalize("NFKD", text.casefold())
     if text.isascii():
         return text
     # A long body usually repeats a handful of combining marks. Remove
