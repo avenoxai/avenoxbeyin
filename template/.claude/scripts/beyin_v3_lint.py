@@ -34,6 +34,9 @@ MOC_END_MARKER = "<!-- beyin-moc:end -->"
 
 # A heading line; [ \t] instead of \s so a lone "#" never joins the next line into a heading.
 HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
+H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
+# An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
+CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
@@ -793,9 +796,10 @@ def _note_title(stem, metadata, body, content):
     if isinstance(title, str) and _link_title(title, ""):
         return title
     for _line_idx, line in _lines_outside_code(body, blank_inline_code=False):
-        stripped = line.strip()
-        if stripped.startswith(("# ", "#\t")):
-            heading = stripped[2:].strip()
+        # Only an ATX H1 with at most three spaces of indent: four make an indented code block.
+        match = H1_PATTERN.fullmatch(line)
+        if match:
+            heading = CLOSING_HASHES_PATTERN.sub("", match.group(1)).strip()
             if _link_title(heading, ""):
                 return heading
     return stem
