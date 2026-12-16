@@ -1,0 +1,118 @@
+from datetime import datetime, date
+from pathlib import Path
+from unittest.mock import patch
+import json, unittest, tempfile, sys
+sys.path.append(str(Path(__file__).resolve().parent))
+import runner as r
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        context=tempfile.TemporaryDirectory()
+        self.addCleanup(context.cleanup)
+        self.dest=Path(context.name).resolve()
+        for k,v in dict(PRIVATE=self.dest,PROJECT=self.dest/"unused",V3=self.dest/"no_trial").items():
+            p=patch.object(r,k,v)
+            p.start()
+            self.addCleanup(p.stop)
+        for field,value in (("FIRST",dict(weekly=date(2026,12,20),monthly=date(2027,1,1))),
+                            ("TRIAL",self.dest/"unused")):
+            p=patch.object(r,field,value)
+            p.start()
+            self.addCleanup(p.stop)
+        opt=patch.object(r.config,"allowed",side_effect=lambda flag:flag in ("weekly","monthly","astra"))
+        opt.start()
+        self.addCleanup(opt.stop)
+        self.now=datetime(2026,12,20,12,tzinfo=r.TZ)
+
+    def test_boundaries(self):
+        self.assertEqual(r.period("monthly",datetime(2027,1,1,12,30,tzinfo=r.TZ))[1],date(2026,12,31))
+        self.assertEqual(r.period("weekly",self.now)[0],date(2026,12,20))
+        self.assertEqual(r.period("weekly",self.now.replace(hour=11))[0],date(2026,12,13))
+        self.assertEqual(r.period("monthly",datetime(2028,3,2,tzinfo=r.TZ))[1],date(2028,2,29))
+        self.assertEqual(r.execute("monthly","run",self.now)["status"],"not_due")
+
+    def test_no_duplicate(self):
+        with patch.object(r,"run_review",return_value={}) as fn:
+            first=r.execute("weekly","run",self.now)
+            self.assertEqual(first,r.execute("weekly","run",self.now))
+            self.assertEqual(first["status"],"ok")
+            self.assertEqual(fn.call_count,1)
+
+    def test_view_retry_does_not_repeat_paid_job(self):
+        with patch.object(r,"run_review",return_value={}) as job, \
+             patch.object(r.config,"allowed",return_value=True), \
+             patch.object(r,"refresh",side_effect=[RuntimeError("private"),dict(written=7)]) as view:
+            self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
+            marker=r.load(self.dest/"center-status.json")
+            self.assertEqual(marker["status"],"failed")
+            self.assertNotIn("private",str(marker))
+            self.assertEqual(r.execute("view","view",self.now)["written"],7)
+            self.assertEqual(r.execute("weekly","run",self.now)["status"],"ok")
+            self.assertEqual((job.call_count,view.call_count),(1,2))
+
+    def test_failed_retry_cap(self):
+        with patch.object(r,"run_review",side_effect=ValueError("Sensitive example")) as fn:
+            for i in range(3):
+                result=r.execute("weekly","run",self.now)
+                self.assertEqual(result["status"],"failed")
+                self.assertNotIn("Sensitive",str(result))
+            self.assertEqual(fn.call_count,2)
+
+    def test_stop(self):
+        (self.dest/"DUR").touch()
+        self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
+
+    def example(self,mode,real=False):
+        monthly=mode=="monthly"
+        note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
+        note2="Bahçenin ilk bölümünde vana denetimi tamamlandı."
+        notes=[dict(id="n1",date="2026-12-03",project="p1",text=note1),
+               dict(id="n2",date="2026-12-10",project="p1",text=note2)]
+        mapping={"n1":{"path":"x.md"},"n2":{"path":"y.md"}}
+        raw=[dict(id="a"*64,session="b"*20,role="user",at="2026-12-19T14:30:00+00:00",
+                  text="İkinci vana için ölçüm tarihi 24 Aralık olarak kesinleşti. Takvime yazılmadı.")]
+        view=dict(batch="c"*64,messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
+        scope=dict(notes_scan=dict(eligible_passages=2,undated_documents=0,source_read_errors=0),
+                   chat_status="ok",messages_seen=1,eligible_messages=1)
+        sample=(notes,mapping,None if monthly else view,[] if monthly else raw,None,scope)
+        def ask(prompt,schema):
+            if monthly:
+                return dict(goals=[dict(id="aa",note="n2",target=note1)],
+                            events=[dict(goal="aa",note="n1",kind="progress",fact=note2,pattern="")],patterns=[])
+            return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
+                        reason="Tarihi kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
+        with patch.object(r,"inputs",return_value=sample),patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.modelio,"Session",wraps=r.modelio.Session) as session:
+            if not real:
+                reader=session.return_value
+                reader.stats=[dict(seconds=3)]
+                reader.ask.side_effect=ask
+            end=date(2026,12,31) if monthly else date(2026,12,20)
+            counts=r.run_review(mode,end,self.now,self.dest)
+            self.assertTrue((self.dest/"REPORT.md").is_file())
+            if not monthly:
+                self.assertNotIn(raw[0]["text"],(self.dest/"packet.json").read_text("utf8"))
+                if counts["proposals"] and not real:
+                    saved=r.load(self.dest/"packet.json")
+                    self.assertEqual(saved["candidates"][0]["source_ids"],["a"*64])
+                    self.assertEqual(saved["automation"]["messages"],["a"*64])
+                    self.assertEqual(counts["packet_sha256"],r.hashlib.sha256((self.dest/"packet.json").read_bytes()).hexdigest())
+            else:
+                self.assertGreaterEqual(counts["goals"],1)
+            return counts
+
+    def test_weekly(self): self.example("weekly")
+    def test_monthly(self): self.example("monthly")
+
+
+if __name__=="__main__":
+    if sys.argv[1:]==["--synthetic-astra"]:
+        for mode in ("weekly","monthly"):
+            case=Flow()
+            case.setUp()
+            try:
+                print(mode,case.example(mode,True),flush=True)
+            finally:
+                case.doCleanups()
+    else:
+        unittest.main()

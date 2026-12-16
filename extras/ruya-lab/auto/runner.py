@@ -1,0 +1,320 @@
+"""Local Rüya automation. Autonomous reading and reports only, never approvals."""
+from __future__ import annotations
+from pathlib import Path
+from datetime import date, datetime, timezone, timedelta, time
+from contextlib import contextmanager
+import hashlib, os, sys, json, uuid, re, argparse
+
+HERE = Path(__file__).resolve().parent
+V3 = HERE.parent / "research"
+sys.path.extend(map(str,(HERE,V3)))
+import ruya_settings as config
+
+VAULT = config.path("vault")
+SKILL = config.path("skill") if config.SETTINGS else HERE.parents[1]/"ruya"
+PRIVATE = config.path("private")
+STATE = config.path("state")
+PROJECT = config.path("project")
+TRIAL = config.path("trial")
+TZ = timezone(timedelta(minutes=config.SETTINGS.get("utc_offset_minutes",180)))
+FIRST = {k:date.fromisoformat(config.SETTINGS.get("first_"+k,"9999-12-31"))
+         for k in ("weekly","monthly")}
+sys.path.append(str(SKILL))
+import ozet, weekly, strategy, review
+import weekly_auto, monthly_auto, notes_auto, modelio, weekly_jev
+
+notes_auto.EXPANDED = config.allowed("expanded_astra")
+notes_auto.HISTORY = TRIAL
+notes_auto.IDENTITIES = TRIAL/"remote-identities.json"
+
+
+def refresh(now):
+    if not config.allowed("center"):
+        return dict(status="disabled")
+    weekly._directory(TRIAL,optional=True)
+    TRIAL.mkdir(mode=0o700,parents=True,exist_ok=True)
+    import center
+    return center.refresh(vault=VAULT, private=PRIVATE, trial=TRIAL, project=PROJECT,
+                          now=now, first=FIRST)
+
+
+def update_view(now):
+    try:
+        result = refresh(now)
+    except Exception as exc:
+        result = dict(status="failed",error=type(exc).__name__)
+    atom(PRIVATE/"center-status.json",dict(updated=now.isoformat(),**result))
+    return result
+
+
+def period(mode, now):
+    local = now.astimezone(TZ)
+    d = local.date()
+    if mode == "weekly":
+        due = d - timedelta(days=(d.weekday()-6)%7)
+        if d == due and local.time() < time(12): due -= timedelta(days=7)
+        return due, due
+    if mode != "monthly": raise ValueError("mode")
+    due = d.replace(day=1)
+    if d == due and local.time() < time(12,30):
+        due = (due-timedelta(days=1)).replace(day=1)
+    return due, due-timedelta(days=1)
+
+
+def atom(p, obj):
+    tmp = p.with_name(uuid.uuid4().hex+".tmp")
+    with tmp.open("x",encoding="utf8") as f:
+        f.write(obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp,p)
+
+
+def load(p):
+    if p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1: raise ValueError("invalid state")
+    return json.loads(p.read_text("utf-8-sig"))
+
+
+@contextmanager
+def lock(folder):
+    path = folder / "runner.lock"
+    if path.is_symlink() or (path.exists() and path.stat().st_nlink!=1): raise ValueError("lock")
+    with path.open("a+b") as f:
+        f.seek(0)
+        if os.name=="nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+
+
+def snapshot():
+    weekly._directory(PROJECT)
+    return tuple(sorted((f.name,f.stat().st_size,f.stat().st_mtime_ns,f.stat().st_ino)
+                        for f in ozet.dokumler(PROJECT)[0]))
+
+
+def safe_line(text):
+    text = " ".join(str(text).split())
+    return re.sub(r"[\x60<>\[\]\\|~*_#]"," ",text)
+
+
+def summary_weekly(check, scope):
+    counts = check["audit"]
+    result = ["# Haftalık Rüya", "",
+              "Yalnız öneri. Otomatik karar verilmedi. Kaynakları uygulamadan önce yeniden denetle.", "",
+              f"Seçilen konuşma iletileri {scope['messages_used']} / {scope['messages_seen']}. "
+              f"Seçilen not parçaları {scope['notes_used']} / {scope['notes_total']}.",
+              f"Denetlenen aday satır {counts['total']}. İzlenen {counts['tracked']}, kapalı {counts['closed']}, "
+              f"bekletilen {counts['parked']}, kayıp {counts['missing']}, belirsiz {counts['uncertain']}.",
+              "Sayılar seçili kanıtları gösterir. Bir satırda birden çok iş olabilir."]
+    if scope.get("chat_status") != "ok":
+        result.append("Sohbet kapsamı eksik. Yalnız izinli notlar değerlendirildi.")
+    for group,name in (("proposals","Öneriler"),("open","Açık işler"),("uncertain","Emin değilim")):
+        result.extend(["","## "+name,""])
+        if not check[group]: result.append("Bu bölümde doğrulanmış yeni öneri yok.")
+        for row in check[group]:
+            result.extend(["### "+safe_line(row["topic"]),safe_line(row["reason"]),"",
+                           "Öneri · "+safe_line(row["action"]),"",
+                           "Dayanak · "+", ".join(k+" ("+scope["evidence_dates"][k]+")" for k in row["source_ids"]),""])
+    return "\n".join(result)
+
+
+def knowledge_check(fact):
+    # Only the local index is checked. An unmatched sentence is not proof of absence.
+    path=VAULT/"knowledge/index.md"
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 5_000_000: return None
+    text=weekly._topic(path.read_text("utf8"))
+    phrase=weekly._topic(fact)
+    if phrase and phrase in text: return True
+    return None
+
+
+def inputs(mode, end, now):
+    view=None
+    stamp=None
+    raw=[]
+    scope={"version":config.VERSION,"expanded_astra":notes_auto.EXPANDED}
+    if mode=="weekly":
+        try:
+            stamp=snapshot()
+            view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
+            if not stamp==snapshot(): raise RuntimeError("project changed")
+            scope.update(chat_status="ok",messages_seen=len(view["messages"]),
+                         skipped_private=view["skipped_private"],sessions=view["sessions"])
+            raw=notes_auto.filter_messages(VAULT,STATE,PRIVATE,view["messages"])
+            if any(not re.fullmatch("[a-f0-9]{64}",r["id"]) for r in raw): raise ValueError("message ID")
+            scope["eligible_messages"]=len(raw)
+            # Only opaque local-to-this-run labels are visible to the model.
+            rows=[]
+            for n,r in enumerate(raw):
+                mid="msg"+str(n+1)
+                rows.append(dict(r,id=mid))
+            view["messages"]=rows
+        except (FileNotFoundError,PermissionError,ValueError) as exc:
+            if view is not None: raise
+            # Do not silently report a full weekly pass, and do not advance a cursor.
+            scope.update(chat_status=type(exc).__name__,messages_seen=0,eligible_messages=0)
+            stamp=None
+            view=dict(project="notes",batch="notes-only",messages=[],accepted=[],pending=[],rejected=[])
+    notes, mapping, stats = notes_auto.collect(VAULT,STATE,PRIVATE,end.isoformat(),mode,messages=raw)
+    if view and any(row["id"] in mapping for row in view["messages"]):
+        raise ValueError("alias collision")
+    scope.update(selected_notes=len(notes),notes_scan=stats)
+    return notes,mapping,view,raw,stamp,scope
+
+
+def run_review(mode,end,now,dest,*,probe=False):
+    notes,mapping,view,raw,stamp,scope=inputs(mode,end,now)
+    elapsed=[]
+    def guard():
+        return ((probe or (config.allowed(mode) and config.allowed("astra")))
+                and not (HERE/"DUR").exists() and not (PRIVATE/"DUR").exists()
+                and (stamp is None or stamp == snapshot())
+                and notes_auto.guard(VAULT,STATE,PRIVATE,notes,mapping,raw))
+    if probe:
+        if view:
+            _,_,_,coverage=weekly_auto._select(view,notes)
+            scope["coverage"]=coverage
+        scope["guard"]=guard()
+        return scope
+    def ask(prompt,schema):
+        if not guard(): raise PermissionError("authorization changed")
+        reader=modelio.Session(mode,None)
+        reader.guard=guard
+        with reader:
+            result=reader.ask(prompt,schema)
+            elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])
+            return result
+    commit_packet=None
+    if mode=="weekly":
+        meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:config.allowed("weekly_jev"))
+        packet, checked=weekly_auto.build(view,notes,ask,jev=meter)
+        scope.update(checked["coverage"])
+        if not elapsed: raise RuntimeError("no weekly sources")
+        text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
+        summary=dict(proposals=len(checked["proposals"]),open=len(checked["open"]),
+                     uncertain=len(checked["uncertain"]),selected_messages=scope["messages_used"],
+                     selected_notes=scope["notes_used"],chat_status=scope["chat_status"])
+        aliases={"msg"+str(i+1):r["id"] for i,r in enumerate(raw)}
+        for item in packet["candidates"]+packet["audit"]:
+            item["source_ids"]=[aliases.get(k,k) for k in item["source_ids"]]
+        # Rebind only to the underlying local evidence. Never copy chat text into the report.
+        if view["project"]!="notes":
+            bound,_,_=review.prepare(dict(view,messages=raw),packet)
+            if bound["excluded"]: raise ValueError("recheck failed")
+            if not guard(): raise PermissionError("source changed")
+            selected = [mid for alias,mid in aliases.items() if alias in scope["evidence_dates"]]
+            packet["automation"] = dict(
+                version=config.VERSION, at=now.isoformat(), messages=selected,
+                notes=[n for n in notes if n["id"] in packet["notes"]],
+                mapping={k:mapping[k] for k in packet["notes"]},
+                settings=review.digest(config.SETTINGS),
+                chat_hash=review.digest([r for r in raw if r["id"] in set(selected)]))
+            commit_packet=packet
+        sources=dict(notes=mapping,messages={"msg"+str(i+1):dict(at=r["at"],session=r["session"]) for i,r in enumerate(raw)})
+    else:
+        info={}
+        data=monthly_auto.build(notes,end.isoformat(),ask,diagnostics=info,knowledge_check=knowledge_check)
+        if not elapsed: raise RuntimeError("no monthly sources")
+        scope.update(info)
+        if PROJECT.is_dir():
+            data["weeks"]=weekly.history(PROJECT,PRIVATE/"history",enabled=True)
+        trial=TRIAL
+        report=strategy.build_report(data,as_of=end.isoformat(),enabled=True,
+                                     trial_home=trial if (trial/"trial.db").is_file() else None)
+        text=strategy.render(report)
+        sources=dict(notes=mapping)
+        summary=dict(goals=len(report["trajectory"]),stalled=len(report["stalled"]),
+                     patterns=len(report["patterns"]),lessons=len(report["lessons"]),
+                     uncertain=len(report["uncertain"]),selected_notes=info["sent"])
+        if info.get("verified_projects",0)<2:
+            text+="\nİki farklı projeden izinli kanıt yok. Projeler arası karşılaştırma yapılamadı.\n"
+        if info["invalid_goals"] or info["invalid_events"]:
+            text+="\nBazı hedef veya olaylar dayanak denetiminde elendi. Sayılar kapsam dosyasındadır.\n"
+    scan=scope["notes_scan"]
+    text+=("\n\n## İncelenen kapsam\n\n"
+           f"Uygun not parçaları {scan['eligible_passages']}. İncelemeye giren {summary['selected_notes']}. "
+           f"İncelemeye girmeyen {scan['eligible_passages']-summary['selected_notes']}. "
+           f"Tarihi olmayan belgeler {scan.get('undated_documents',0)}. Okuma hatası {scan['source_read_errors']}.\n")
+    if mode == "weekly":
+        text+=(f"İlk taramada gizlilik nedeniyle atlanan {scope.get('skipped_private',0)}. "
+               f"Sonraki elemede ayrılan {scope['messages_seen']-scope['eligible_messages']}. "
+               f"Kapsam dışında kalan {scope['eligible_messages']-summary['selected_messages']}.\n")
+    text+="\n\nDönem sonu "+end.isoformat()+". Kaynak anahtarı aynı klasördeki sources.json dosyasında.\n"
+    if not guard(): raise PermissionError("source changed")
+    if commit_packet is not None:
+        atom(dest/"packet.json",commit_packet)
+        summary["packet_sha256"]=hashlib.sha256((dest/"packet.json").read_bytes()).hexdigest()
+    atom(dest/"sources.json",sources)
+    atom(dest/"coverage.json",dict(scope=scope,usage=elapsed))
+    atom(dest/"REPORT.md",text)
+    return summary
+
+
+def execute(mode,action,now):
+    if action=="view":
+        weekly._directory(PRIVATE)
+        with lock(PRIVATE):
+            return update_view(now)
+    due,end=period(mode,now)
+    key=mode+"-"+due.isoformat()
+    dest=PRIVATE/key
+    base=dict(version=config.VERSION,mode=mode,scheduled_for=due.isoformat(),period_end=end.isoformat())
+    weekly._directory(PRIVATE)
+    if action=="probe":
+        # Simulate the selection only. No external call or production job.
+        when=now.date() if mode=="weekly" else now.date().replace(day=1)-timedelta(days=1)
+        with lock(PRIVATE):
+            return dict(probe=True,period_end=when.isoformat(),scope=run_review(mode,when,now,None,probe=True))
+    if due < FIRST[mode]: return dict(mode=mode,status="not_due",first=FIRST[mode].isoformat())
+    weekly._directory(dest,optional=True)
+    status=dest/"status.json"
+    if action=="status":
+        return load(status) if status.exists() else dict(**base,status="missing")
+    if action!="run": raise ValueError
+    with lock(PRIVATE):
+        if status.exists():
+            previous=load(status)
+            if previous["status"]=="ok" or previous["attempt"]>=2:
+                return previous
+            if previous["status"]=="running" and now-datetime.fromisoformat(previous["start"])<timedelta(minutes=40):
+                return previous
+        if (HERE/"DUR").exists() or (PRIVATE/"DUR").exists(): return dict(**base,status="stopped")
+        dest.mkdir(exist_ok=True)
+        base.update(start=now.isoformat(),attempt=(previous["attempt"]+1 if status.exists() else 1))
+        atom(status,dict(**base,status="running"))
+        try:
+            details=run_review(mode,end,now,dest)
+            out=dict(**base,status="ok",counts=details,report=str(dest/"REPORT.md"))
+        except Exception as e:
+            out=dict(**base,status="failed",error=type(e).__name__)
+        atom(status,out)
+        # The paid job is committed. A view failure can only retry the projection.
+        if config.allowed("center"):
+            update_view(now)
+        return out
+
+
+def main():
+    parser=argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("action",choices=["status","probe","run","view"])
+    parser.add_argument("mode",nargs="?",choices=["weekly","monthly"])
+    args=parser.parse_args()
+    try:
+        if config.path("auto_dir") != HERE or not config.SETTINGS or (args.action!="view" and not args.mode):
+            raise ValueError("configuration and mode required")
+        if args.action=="run" and not (config.allowed("astra") and config.allowed(args.mode)):
+            raise PermissionError("review disabled")
+        if args.action not in ("status","view") and not ozet.tam_suzgec(): raise RuntimeError("no filter")
+        result=execute(args.mode,args.action,datetime.now(TZ))
+        if sys.stdout is not None: print(json.dumps(result,ensure_ascii=False,default=str))
+        return 1 if result.get("status")=="failed" else 0
+    except Exception as e:
+        if sys.stdout is not None: print(json.dumps(dict(status="error",error=type(e).__name__)))
+        return 2
+
+if __name__=="__main__":
+    sys.exit(main())

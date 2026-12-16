@@ -1,0 +1,146 @@
+"""Offline synthetic tests. No actual conversations, model or state."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch, Mock
+
+HERE=Path(__file__).resolve().parent
+sys.path.extend([str(HERE),str(HERE.parents[1]/"ruya")])
+import weekly_auto as w
+
+
+def note(key,text):
+    return dict(id=key,project="p777",date="2026-11-03",text=text)
+
+
+def msg(key,text,session="session_fiction"):
+    return dict(id=key,at="2026-11-06T15:00:00+00:00",text=text,session=session,role="user")
+
+
+def candidate(kind="rule",refs=("m1","m2")):
+    return dict(topic="Kule rengi",kind=kind,reason="İki ayrı oturumda istendi.",
+                action="Projede sarı boyayı öner.",confidence="high",source_ids=list(refs))
+
+
+def answer(*items,audit=None):
+    return dict(candidates=list(items),audit=audit or [])
+
+
+class WeeklyAuto(unittest.TestCase):
+    def setUp(self):
+        self.view=dict(project="private_project",batch="private_batch",accepted=[],pending=[],rejected=[],
+                       messages=[msg("m1","Kule sarı olmalı."),msg("m2","Kuleyi sarıya boyayın.","s_two")])
+        p=patch.object(w.weekly.ozet,"motor",return_value=None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_review_no_state_or_metadata_disclosure(self):
+        self.view["rejected"]=[dict(topic="unshared_topic",reason="sensitive_reason")]
+        self.view["messages"][0]["private_field"]="private_value"
+        n=note("n1","Depoda boya var.")
+        n["file"]="internal_path"
+        before=deepcopy(self.view)
+        ask=Mock(return_value=answer(candidate()))
+        with patch.object(w.weekly,"close",side_effect=AssertionError("no close")):
+            packet,out=w.build(self.view,[n],ask)
+        self.assertEqual(out["proposals"],[candidate()])
+        self.assertEqual(self.view,before)
+        self.assertEqual(w.review.prepare(self.view,packet)[0]["review_id"],out["review_id"])
+        self.assertFalse(out["coverage"]["partial"])
+        self.assertEqual(ask.call_count,1)
+        prompt,schema=ask.call_args.args
+        self.assertFalse(schema["additionalProperties"])
+        for blocked in ("private_project","private_batch","unshared_topic","sensitive_reason",
+                        "private_field","private_value","internal_path","session_fiction","s_two"):
+            self.assertNotIn(blocked,prompt)
+
+    def test_capped_retry(self):
+        bad=answer(candidate(refs=["m1","invented"]))
+        ask=Mock(side_effect=[bad,answer(candidate())])
+        _,out=w.build(self.view,[],ask)
+        self.assertEqual(out["coverage"]["attempts"],2)
+        self.assertEqual(out["coverage"]["repair"],"unknown_evidence")
+        self.assertNotIn("invented",ask.call_args.args[0])
+
+    def test_never_approve_unseen_or_malformed(self):
+        for bad in (
+            answer(candidate(refs=["m1","none"])),answer(candidate(refs=["m1"])),
+            answer(dict(candidate(),topic="**sarı**")), answer(dict(candidate(),action="email@invalid.test")),
+            dict(answer(),decision="accept"),answer(dict(candidate(),source_ids=[["x"]])),
+            answer(dict(candidate(),action="C:/Data/Deneme")),
+        ):
+            ask=Mock(return_value=bad)
+            with self.assertRaisesRegex(ValueError,"weekly_review_failed"):
+                w.build(self.view,[],ask)
+            self.assertEqual(ask.call_count,2)
+
+    def test_pending_and_rejected(self):
+        for key in ("accepted","pending","rejected"):
+            view=dict(self.view)
+            view[key]=[candidate()]
+            with self.assertRaisesRegex(ValueError,"weekly_review_failed"):
+                w.build(view,[],Mock(return_value=answer(candidate())))
+
+    def test_no_usable_payload(self):
+        self.view["messages"]=[msg("m1","password=mock_key"),msg("m2","[private] veri")]
+        with patch.object(w.weekly,"close",side_effect=AssertionError("no close")):
+            _,out=w.build(self.view,[note("n","remote_allowed: false")],Mock(side_effect=AssertionError("no call")))
+        self.assertTrue(out["coverage"]["partial"])
+        self.assertEqual(out["coverage"]["attempts"],0)
+        self.assertEqual(out["coverage"]["messages_used"],0)
+
+    def test_input_metadata(self):
+        ask=Mock(return_value=answer())
+        with self.assertRaises(ValueError):
+            w.build(self.view,[note("m1","Deneme")],ask)
+        self.assertFalse(ask.called)
+        notes=[dict(note("n1","deneme"),date="date-unknown")]
+        _,out=w.build(self.view,notes,ask)
+        self.assertEqual(out["coverage"]["skipped"],{"notes_invalid":1})
+
+    def test_clipped_evidence_cannot_be_cited(self):
+        self.view["messages"]=[msg("m0","gizli_kisim "+"örnek "*800),*self.view["messages"]]
+        ask=Mock(return_value=answer(candidate(refs=["m0","m2"])))
+        with self.assertRaisesRegex(ValueError,"unknown_evidence"):
+            w.build(self.view,[],ask)
+        self.assertNotIn("gizli_kisim",ask.call_args.args[0])
+
+    def test_prompt_budget(self):
+        self.view["messages"]=[msg(f"m{i}","örnek "*400+"kurgu") for i in range(70)]
+        ask=Mock(return_value=answer())
+        notes=[note(f"n{i}","Not denemesi "*70+"ok") for i in range(100)]
+        _,out=w.build(self.view,notes,ask)
+        coverage=out["coverage"]
+        self.assertLessEqual(len(ask.call_args.args[0]),w.MAX_PROMPT)
+        self.assertTrue(coverage["partial"])
+        self.assertGreater(coverage["messages_used"],0)
+        self.assertGreater(coverage["notes_used"],0)
+        self.assertIn('"m69"',ask.call_args.args[0])
+
+    def test_open_item_recovery(self):
+        notes=[note("n1","- [ ] Kule boyasını iste.")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1"],disposition="missing",topic="Kule rengi")
+        ask=Mock(side_effect=[answer(),answer(candidate("open",["n1"]),audit=[audit])])
+        _,out=w.build(self.view,notes,ask)
+        self.assertEqual(out["coverage"]["repair"],"incomplete_audit")
+        self.assertEqual(out["audit"]["missing"],1)
+        self.assertEqual(out["open"][0]["source_ids"],["n1"])
+
+    def test_no_silent_closure(self):
+        notes=[note("n1","- [ ] Boya al.")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1"],disposition="closed",topic="")
+        with self.assertRaisesRegex(ValueError,"need_second_closing_source"):
+            w.build(self.view,notes,Mock(return_value=answer(audit=[audit])))
+
+    def test_failed_ask_is_not_retried(self):
+        ask=Mock(side_effect=RuntimeError("offline"))
+        with self.assertRaisesRegex(RuntimeError,"offline"):
+            w.build(self.view,[],ask)
+        self.assertEqual(ask.call_count,1)
+
+
+if __name__=="__main__":
+    unittest.main()

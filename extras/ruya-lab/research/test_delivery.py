@@ -1,0 +1,151 @@
+"""Wholly synthetic. Does not consume a live offer."""
+from pathlib import Path
+from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+import unittest,sqlite3,tempfile,json,time,os
+import queue_store as q
+from delivery import take
+
+class Delivery(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root=Path(tmp.name).resolve()
+        self.v,self.s,self.h=(root/x for x in ('vault','state','home'))
+        for p in (self.v,self.s,self.h):p.mkdir()
+        self.c=c=sqlite3.connect(self.h/'trial.db')
+        self.addCleanup(c.close)
+        c.execute('CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT)')
+        q.init(c)
+        for k,v in dict(mode='live',version='0.3.0',start=time.time()-100,end=time.time()+80000,
+                        bind=[str(self.v),str(self.s)],previous_offer=0,synthetic_fixture=True).items():
+            self.put(k,v)
+        self.dir=self.v/'knowledge'
+        self.dir.mkdir()
+        self.refs={}
+        for k,text in [('s','Deniz feneri denemesi iyi sonuç verdi.'),('t','İkinci ışık kontrolü tamamlandı.')]:
+            path=self.dir/(k+'.md')
+            path.write_text(text,encoding='utf8')
+            self.refs[k]=dict(path='knowledge/'+k+'.md',text=text,start=1,end=1,source_hash=q.digest(path.read_bytes()))
+        self.card=dict(source_ids=['s','t'],target_id='t',counter_ids=[],kind='skill',
+              target='Fener kontrolü',action='Önce test et',reason='İki defa çalıştı',important=True,
+              skill=dict(when='Işık testi',steps=['Kabloyu denetle'],exception='Yağışta dur',test='Yeniden dene'))
+        self.k=self.publish()['ids'][0]
+
+    def put(self,k,v):
+        with self.c:self.c.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',(k,json.dumps(v)))
+    def publish(self):
+        with self.c:return q.publish(self.c,self.v,self.h,'r',[self.card],self.refs)
+    def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
+    def answer(self,*args,**kwargs):
+        with self.c:return q.respond(self.c,self.v,self.h,'answer',self.k[:8],*args,**kwargs)
+    def test_offer(self):
+        self.assertTrue((self.h/'taslak'/self.k/'SKILL.md').is_file())
+        self.assertFalse(list(self.v.rglob('SKILL.md')))
+        self.assertNotIn(self.refs['s']['text'],(self.h/'INCELEME.md').read_text('utf8'))
+        self.assertEqual(self.call(room=65),'')
+        self.put('previous_offer',time.time()-50); self.assertFalse(self.call())
+        self.put('previous_offer',0)
+        with ThreadPoolExecutor(3) as pool:messages=list(pool.map(self.call,['codex','claude','antigravity']))
+        self.assertEqual(sum(map(bool,messages)),1)
+        self.assertIn(self.k[:8],''.join(messages))
+        self.assertFalse(self.call())
+        self.assertEqual(self.publish()['published'],0)
+        with self.c:self.c.execute("UPDATE delivery_log SET at=at-86500")
+        self.assertFalse(self.call())
+        self.assertEqual(self.c.execute('SELECT state FROM cards').fetchone()[0],'offered')
+
+    def test_unrelated_cancel(self):
+        (self.dir/'kitap.md').write_text('Başka işin denemesi iptal edildi.',encoding='utf8')
+        self.assertTrue(self.call())
+    def test_area_rule(self):
+        (self.dir/'Kurallar.md').write_text('Bu dizindeki tüm eski kararlar iptal.',encoding='utf8')
+        self.assertFalse(self.call())
+    def test_scope(self):
+        self.card.update(scope='Yalnız gündüz',target_id='s')
+        self.assertEqual(self.publish()['published'],1)
+        self.assertIn('Yalnız gündüz',(self.h/'INCELEME.md').read_text('utf8'))
+        self.assertTrue(any('Yalnız gündüz' in p.read_text('utf8') for p in (self.h/'taslak').glob('*/SKILL.md')))
+    def test_freshness(self):
+        (self.dir/'takvim.md').write_text('Bugün bulutlu hava.',encoding='utf8')
+        with self.c:self.assertEqual(len(q.display(self.c,self.v,self.h)),1)
+        (self.dir/'istisna.md').write_text('Fener kontrolü artık yasak.',encoding='utf8')
+        self.assertFalse(self.call())
+        with self.assertRaises(ValueError):self.answer('uygula')
+        with self.c:self.assertEqual(q.display(self.c,self.v,self.h),[])
+    def test_outside(self):
+        (self.v/'new.md').write_text('Fener kontrolü yürürlükten kaldırıldı.',encoding='utf8')
+        self.assertFalse(self.call())
+    def test_permissions(self):
+        (self.v/'.beyin-remote.json').write_text('{}')
+        self.assertFalse(self.call())
+    def test_counter(self):
+        self.card.update(kind='link',important=True,counter_ids=['x'])
+        path=self.dir/'counter.md';path.write_text('Counter')
+        self.refs['x']=dict(path='knowledge/counter.md',text='Counter',start=1,end=1,source_hash=q.digest(b'Counter'))
+        self.answer('reddet')
+        self.assertEqual(self.publish()['published'],1)
+        path.write_text('changed')
+        self.assertFalse(self.call())
+    def test_stale(self):
+        (self.dir/'s.md').write_text('revoked')
+        self.assertFalse(self.call())
+    def test_repeat(self):
+        self.answer('beklet',hours=1)
+        self.assertFalse(self.call())
+        with self.c:self.c.execute('UPDATE cards SET due=due-3700')
+        self.assertTrue(self.call())
+        self.answer('uygula')
+        with self.assertRaises(ValueError):
+            q.respond(self.c,self.v,self.h,'outcome',self.k,'faydali')
+        with self.c:
+            result=q.respond(self.c,self.v,self.h,'outcome',self.k,'faydali','Tekrarlanan hata çözüldü')
+            self.assertFalse(result['source_modified'])
+        self.assertEqual(self.publish()['published'],0)
+    def test_stop(self):
+        (self.h/'DUR').touch()
+        self.assertFalse(self.call())
+    def test_expired(self):
+        self.put('end',time.time()-1)
+        self.assertFalse(self.call())
+    def test_personal(self):
+        self.card.update(target='example@invalid.test')
+        self.assertEqual(self.publish()['published'],0)
+    def test_quiet(self):
+        self.put('mode','quiet')
+        self.assertFalse(self.call())
+    def test_wrong_binding(self):
+        self.put('bind',['x','y']);self.assertFalse(self.call())
+
+    def test_before_publish(self):
+        self.answer('reddet')
+        self.card.update(kind='link')
+        with closing(sqlite3.connect(self.h/'corpus.sqlite3')) as db,db:
+            db.execute('CREATE TABLE docs(path TEXT,sha TEXT,record_id TEXT,record_signature TEXT,reason TEXT,source_key TEXT)')
+            with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
+                mem.execute('CREATE TABLE records(id TEXT,payload TEXT)')
+                for ident,r in self.refs.items():
+                    rec=q.enc(dict(source=r['path']))
+                    db.execute("INSERT INTO docs VALUES(?,?,?,?,'','')",(r['path'],r['source_hash'],ident,q.digest(rec)))
+                    mem.execute('INSERT INTO records VALUES(?,?)',(ident,rec))
+        new=self.dir/'added.md'
+        new.write_text('Önceki fener kontrolü iptal edildi.',encoding='utf8')
+        self.assertEqual(self.publish()['published_indexes'],[])
+        new.write_text('Seyahat takvimi',encoding='utf8')
+        self.assertEqual(self.publish()['published_indexes'],[0])
+        with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
+            mem.execute("""UPDATE records SET payload='{"visibility":"private"}'""")
+        self.assertFalse(self.call())
+
+    def test_silence_and_edit(self):
+        self.answer('reddet')
+        self.card.update(kind='finding',important=False)
+        ident=self.publish()['ids'][0]
+        self.assertFalse(self.call())
+        with self.assertRaises(ValueError):
+            q.respond(self.c,self.v,self.h,'answer',ident,'duzenle')
+        with self.c:
+            result=q.respond(self.c,self.v,self.h,'answer',ident,'duzenle','Yalnız ilk deneme')
+        self.assertEqual(result['state'],'edited')
+
+if __name__=='__main__':unittest.main()

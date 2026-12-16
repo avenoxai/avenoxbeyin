@@ -1,0 +1,200 @@
+"""Synthetic read-only source and compare-and-swap tests for the local dashboard."""
+from datetime import date, datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.extend(map(str, (HERE, HERE.parents[1] / "ruya", HERE.parent / "research")))
+import center
+
+
+def save(file, value):
+    file.write_text(json.dumps(value), encoding="utf-8")
+
+
+class CenterTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.private, self.vault, self.trial, self.project = (root / k for k in ("private", "vault", "trial", "project"))
+        for p in (self.vault, self.private, self.trial, self.project):
+            p.mkdir()
+        self.now = datetime(2028, 12, 31, 17, tzinfo=timezone.utc)
+        self.args = dict(vault=self.vault, private=self.private, trial=self.trial,
+                         project=self.project, now=self.now, first={"monthly": date(2029, 2, 1)})
+        self.enterContext(patch.object(center.ozet, "tam_suzgec", return_value=True))
+        self.enterContext(patch.object(center.ozet, "gizli_var", return_value=False))
+
+    def weekly(self):
+        path = self.private / "weekly-2028-12-31"
+        path.mkdir()
+        save(path / "status.json", dict(mode="weekly", scheduled_for="2028-12-31", period_end="2028-12-31",
+             start="2028-12-31T12:00:00+00:00", status="ok", report="https://example.invalid",
+             counts=dict(proposals=1, open=1, uncertain=0, selected_messages=7, selected_notes=4)))
+        save(path / "packet.json", dict(batch="a" * 64, notes={"secret": "PrivateNote"},
+             candidates=[dict(topic="Saksı", reason="PrivateReason", confidence="high", kind="learning"),
+                         dict(topic="password: PrivateValue", confidence="high", kind="open")]))
+        save(path / "sources.json", {"n": "PrivateSource"})
+        save(path / "coverage.json", dict(scope=dict(jev=dict(status="ok", eligible=7, attempted=6, scored=5,
+             failed=1, flagged=2, astra=4, caught=2, missed=1, unmeasured=1, requests=2, usage={})),
+             usage=[dict(input_tokens=17, cached_input_tokens=12, output_tokens=3)]))
+        (path / "REPORT.md").write_text("PrivateReport")
+        return path
+
+    def test_separation_links_rates_and_unknowns(self):
+        path = self.weekly()
+        pages = center.render(**self.args)
+        self.assertEqual(len(pages), 7)
+        merged = "\n".join(pages.values())
+        for forbidden in ("Private", "example.invalid", "packet.json", "sources.json", "password"):
+            self.assertNotIn(forbidden, merged)
+        self.assertIn((path / "REPORT.md").as_uri(), pages["Rüya Merkezi"])
+        self.assertIn("Saksı", pages["Bekleyen Öneriler"])
+        self.assertIn("2029-02-01", pages["Rüya Merkezi"])
+        for number in ("2/3", "2/5", "5/7", "17", "12", "3", "ölçülmedi"):
+            self.assertIn(number, pages["Performans"])
+        self.assertIn("ölçülemedi", center.rate(0, 0))
+
+    def test_failed_attempt_packet_cannot_surface_in_later_success(self):
+        path = self.weekly()
+        status = json.loads((path / "status.json").read_text())
+        status["version"] = "0.5.0"
+        for marker in (None, "0"*64, sha256((path/"packet.json").read_bytes()).hexdigest()):
+            status["counts"]["packet_sha256"] = marker
+            save(path / "status.json", status)
+            pages = center.render(**self.args)
+            self.assertEqual("Saksı" in pages["Bekleyen Öneriler"], bool(marker and marker != "0"*64))
+
+    def test_disabled_jev_and_partial_usage(self):
+        row = dict(status="disabled",eligible=7,scored=0,flagged=0,astra=2,caught=0,missed=0,
+                   unmeasured=2, usage={}, requests=0)
+        self.assertIn("kapalı", center._jev(row))
+        self.assertIn("yakalama ölçülemedi", center._jev(row))
+        row.update(status="partial", requests=2, usage_reports={"input_tokens":1},
+                   usage={"input_tokens":9999})
+        self.assertNotIn("9999", center._jev(row))
+        self.assertIn("kısmi", center._jev(row))
+
+    def test_failed_status_never_reads_report_or_packet(self):
+        path = self.weekly()
+        status = json.loads((path / "status.json").read_text())
+        save(path / "status.json", dict(status, status="failed"))
+        merged = "\n".join(center.render(**self.args).values())
+        self.assertNotIn("Saksı", merged)
+        self.assertNotIn("REPORT.md", merged)
+        self.assertIn("başarısız", merged)
+
+    def test_history_only_and_closed_topics_not_pending(self):
+        self.weekly()
+        (self.private / "history").mkdir()
+        weeks = [dict(closed_at="2028-12-31T13:00:00+00:00", batch="b"*64,
+                      decisions=[dict(topic="Fidan", decision="accept", reason="Kökler hazır"),
+                                 dict(topic="Saksı", decision="reject", reason="Alan dar"),
+                                 dict(topic="Gübre", decision="defer", reason="Bahar")])]
+        with patch.object(center.weekly, "history", return_value=weeks) as h, \
+                patch.object(center.weekly, "preview", side_effect=AssertionError):
+            pages = center.render(**self.args)
+            h.assert_called_once()
+        self.assertNotIn("Saksı", pages["Bekleyen Öneriler"])
+        self.assertIn("Bahar", pages["Bekleyen Öneriler"])
+        self.assertIn("Kökler hazır", pages["Kabul Edilenler"])
+        self.assertIn("Alan dar", pages["Reddedilenler"])
+
+    def test_research_read_only_outcomes_and_freshness(self):
+        db = self.trial / "trial.db"
+        when = self.now.timestamp() - 3600
+        code = "a" * 16
+        c = sqlite3.connect(db)
+        c.executescript("""
+            CREATE TABLE meta(k TEXT,v TEXT);
+            CREATE TABLE runs(id TEXT,started REAL,status TEXT,summary TEXT);
+            CREATE TABLE cards(id TEXT,created REAL,state TEXT,body TEXT,snapshot TEXT,due REAL);
+            CREATE TABLE delivery_log(at REAL,kind TEXT,data TEXT);
+            CREATE TABLE events(at REAL,run TEXT,event TEXT,data TEXT);
+        """)
+        m = dict(mode="live", version="0.3.0", bind=[str(self.vault), str(self.trial)],
+                 start=when, end=when + 604800)
+        c.executemany("INSERT INTO meta VALUES(?,?)", [(k, json.dumps(v)) for k, v in m.items()])
+        c.execute("INSERT INTO runs VALUES(?,?,?,?)", (code, when, "ok", '{"published":1,"jev":4}'))
+        for i, state in enumerate(("accepted", "ready", "small", "stale", "rejected", "edited")):
+            c.execute("INSERT INTO cards VALUES(?,?,?,?,?,?)",
+                      (f"{i:016x}", when, state, json.dumps(dict(title=f"Leaf{i}", kind="link", refs=[{}],
+                       reason="PrivateFinding")), "s", None))
+        for kind, num, choice, note in [("answer", 4, "reddet", "Geçersiz"), ("outcome", 0, "faydali", "Azaldı")]:
+            c.execute("INSERT INTO delivery_log VALUES(?,?,?)", (when, kind,
+                      json.dumps(dict(id=f"{num:016x}", choice=choice, note=note))))
+        c.commit()
+        c.close()
+        before = db.read_bytes()
+
+        def guard(conn, vault, state):
+            self.assertRaises(sqlite3.OperationalError, conn.execute, "UPDATE cards SET state='offered'")
+            return lambda item, snap: item["title"] == "Leaf1"
+
+        with patch.object(center.delivery, "_ruya3_guard", side_effect=guard), \
+                patch.object(center.delivery, "take", side_effect=AssertionError):
+            pages = center.render(**self.args)
+        self.assertEqual(before, db.read_bytes())
+        self.assertIn("Leaf1", pages["Bekleyen Öneriler"])
+        self.assertIn("Leaf0", pages["Kabul Edilenler"])
+        self.assertIn("Geçersiz", pages["Reddedilenler"])
+        self.assertIn("Azaldı", pages["Performans"])
+        for forbidden in ("Leaf2", "Leaf3", "PrivateFinding"):
+            self.assertNotIn(forbidden, "\n".join(pages.values()))
+
+    def test_managed_block_preserves_human_text_and_conflicts(self):
+        notes = {}
+
+        def cli(vault, command, arg):
+            if command == "note-read":
+                body = notes.get(arg)
+                return dict(source=arg, exists=body is not None, content=body,
+                            sha256=sha256(body.encode()).hexdigest() if body else None)
+            self.assertEqual(command, "note-edit")
+            key = arg["source"]
+            old = notes.get(key)
+            self.assertEqual(arg["expected_sha256"], sha256(old.encode()).hexdigest() if old else None)
+            if old is None:
+                notes[key] = arg["content"]
+            else:
+                for change in arg["edits"]:
+                    self.assertEqual(notes[key].count(change["old"]), 1)
+                    notes[key] = notes[key].replace(change["old"], change["new"])
+            return dict(status="written", source=key, sha256=sha256(notes[key].encode()).hexdigest())
+
+        with patch.object(center, "_cli", side_effect=cli):
+            self.assertEqual(center.refresh(**self.args)["written"], 7)
+            self.assertEqual(center.refresh(**self.args)["unchanged"], 7)
+            key = center.ROOT + "/Rüya Merkezi.md"
+            self.assertIn("visibility: private", notes[key])
+            self.assertIn("remote_allowed: false", notes[key])
+            notes[key] = "\ufeff" + notes[key].replace("\n", "\r\n") + "Özel ek\r\n"
+            self.weekly()
+            center.refresh(**self.args)
+            self.assertTrue(notes[key].endswith("Özel ek\r\n"))
+            self.assertIn("REPORT.md", notes[key])
+            original = notes[key]
+            for altered in [original.replace("REPORT.md", "Human"), original.replace("private", "public"),
+                            original + center.START, "# Unmanaged"]:
+                notes[key] = altered
+                with self.assertRaises(ValueError):
+                    center.refresh(**self.args)
+                self.assertEqual(notes[key], altered)
+
+    def test_reject_nested_or_linked_reports(self):
+        with self.assertRaises(ValueError):
+            center.render(**dict(self.args, private=self.vault / "private"))
+        path = self.weekly()
+        (path / "copy").hardlink_to(path / "REPORT.md")
+        self.assertNotIn("REPORT.md", "\n".join(center.render(**self.args).values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

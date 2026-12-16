@@ -1,0 +1,1326 @@
+"""Local source inventory, evidence and incremental lexical index for Rüya."""
+
+import argparse
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+from copy import copy
+from dataclasses import dataclass, replace
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import stat
+import sys
+import time
+import unicodedata
+from urllib.parse import unquote, urlsplit
+
+
+SCHEMA = 1
+INDEX_POLICY = 10
+NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
+LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
+HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
+OPT_OUT = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only)\]|"
+                     r"<!--\s*(?:private\b|beyin:|untrusted\b|local.only\b)")
+PERSONAL = re.compile(
+    r"(?im)(?:\b(?:adresim|telefonum|doğum tarihim|kimlik numarası|açık adres|"
+    r"ikametg[âa]h|emergency contact|home address|date of birth|passport number|iban)"
+    r"\s*[:=]|\bTR[ \t]*\d{2}(?:[ \t]*\d){22}\b|"
+    r"\b(?:\+90|0)(?:[ \t().-]*\d){10}\b|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|"
+    r"(?<!\w)@[\w][\w.-]{2,}\b|\b(?:https?://|ftp://|www\.)\S+|"
+    r"(?<!\w)(?:[A-Za-z]:[/\\](?=\S)|\\\\[\w.-]+\\|"
+    r"/(?:Users|home|tmp|etc|var|mnt|opt|srv|private|data|root)/|file:(?://)?))"
+)
+PERSONAL_TOPIC = re.compile(
+    r"(?i)\b(?:banka hesabı|hesap numarası|maaş bordrosu|kredi kartı|"
+    r"pasaport no|kimlik bilgileri|tc kimlik|t\.c\. kimlik|doğum belgesi|aile dosyası|"
+    r"aile bilgileri|ev adresi|kan tahlili|doktor raporu|sağlık kayıtları|"
+    r"muayene sonucu|ameliyat randevusu|tıbbi öykü|medical history|"
+    r"account number|tax return|medical records|credit card number)\b"
+)
+ACCESS_RISK = re.compile(
+    r"(?i)\b(?:maaş|maas|bakiye|hesabım|kartım|kazanc|kazanç|gelirim|giderim|vergi|"
+    r"banka|borcum|kredi|hesap no|iban|swift|cvc|cvv|api[_ -]?key|anahtar|"
+    r"parola|şifre|sifre|giriş kod|erişim kod|doğrulama kod|pin kod|otp|password|"
+    r"passphrase|recovery code|session cookie|access[_ -]?token|access[_ -]?key|secret|bearer|authorization|salary|balance|bank account)\w*"
+    r"|(?<!\w)(?:TRY|USD|EUR|TL|[₺$€])\s*\d|\d\s*(?:TRY|USD|EUR|TL|lira|[₺$€])"
+)
+REMOTE_BLOCK_TAGS = {"private", "local-only", "local_only", "nosave", "personal", "sensitive",
+                     "gizli", "kisisel", "untrusted", "remote_disabled", "blocked", "yayinlama"}
+REMOTE_BLOCK_KEYS = {"sensitive", "private", "kisisel", "personal", "embargo",
+                     "workspace", "workspace_id", "workspace_readers", "scope",
+                     "valid_from", "valid_until", "review_only", "remote_disabled"}
+REMOTE_BLOCK_TYPES = {"receipt", "person", "identification", "personal", "transcript",
+                      "capture", "mail", "email", "account", "private", "chat_trace"}
+LOCAL_AREAS = {"receipt", "runtime", "hidden"}
+PRIVATE_COMPANION = re.compile(r"(?i)^(?:core|soul|journal|last-session|threads|kurallar)(?:[ ._-]|$)")
+DEPENDENCY_KEYS = ("sources", "source_notes", "source_note", "evidence_refs", "homepage_dependencies")
+MAX_BLOCK = 1050
+PAGE_CHARS = 4200
+
+
+@dataclass(frozen=True)
+class Chunk:
+    id: str
+    doc_id: str
+    path: str
+    title: str
+    section: str
+    start: int
+    end: int
+    text: str
+    source_hash: str
+    kind: str
+    date: str
+    links: tuple[str, ...]
+    tags: tuple[str, ...]
+    evidence: dict
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def encoded(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def list_strings(value):
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, (list, tuple)):
+        return tuple(item for item in value if isinstance(item, str))
+    return ()
+
+
+def is_alias(info):
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def area_for(rel):
+    top = rel.split("/", 1)[0].casefold()
+    if top in ("receipts", "daily", "tasks"):
+        return {"receipts": "receipt", "daily": "daily", "tasks": "task"}[top]
+    if top == "knowledge":
+        return "connections" if rel.startswith("knowledge/connections/") else "knowledge"
+    if top.startswith("."):
+        return "runtime" if top in (".agents", ".local-tools") else "hidden"
+    for prefix, name in (("100-", "command"), ("200-", "goals"), ("300-", "project"),
+                         ("400-", "private_vault"), ("500-", "human_knowledge"),
+                         ("600-", "arsenal"), ("700-", "body"), ("800-", "mind"),
+                         ("850-", "companion"), ("900-", "archive"), ("000-", "inbox")):
+        if prefix in top:
+            return name
+    return "template" if "templates" in top else "other"
+
+
+def physical_lines(raw):
+    return raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
+def public_evidence(evidence):
+    fields = ("doc_id", "version", "derived", "event", "start", "end", "offset", "stop")
+    return {field: evidence[field] for field in fields if field in evidence}
+
+
+def first_body_line(lines):
+    if lines and lines[0].strip() == "---":
+        return next((i + 1 for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), 0)
+    return 0
+
+
+def block_ranges(lines, body_start):
+    """Paragraphs are grouped inside one heading. Long lines retain character coordinates."""
+    section, fence = "", ""
+    start, size = None, 0
+    for number in range(body_start, len(lines)):
+        line = lines[number]
+        heading = HEADING.match(line) if not fence else None
+        if heading:
+            if start is not None:
+                yield section, start, number, 0, None
+            section, start, size = heading[1], number, len(line)
+            continue
+        stripped = line.lstrip()
+        marker = stripped[:3]
+        if marker in ("```", "~~~") and fence in ("", marker):
+            fence = "" if fence else marker
+        if not stripped:
+            if start is not None:
+                yield section, start, number, 0, None
+                start, size = None, 0
+            continue
+        if len(line) > MAX_BLOCK:
+            if start is not None:
+                yield section, start, number, 0, None
+                start, size = None, 0
+            for offset in range(0, len(line), MAX_BLOCK):
+                yield section, number, number + 1, offset, offset + MAX_BLOCK
+            continue
+        if start is not None and size + len(line) > MAX_BLOCK:
+            yield section, start, number, 0, None
+            start, size = None, 0
+        if start is None:
+            start = number
+        size += 1 + len(line)
+    if start is not None:
+        yield section, start, len(lines), 0, None
+
+
+def fragment(lines, start, end, offset, stop):
+    return "\n".join(lines[start:end])[offset:stop]
+
+
+def path_link(target):
+    try:
+        url = urlsplit(target.split("|", 1)[0].strip().strip("<>"))
+        return "" if url.scheme or url.netloc else unquote(url.path)
+    except ValueError:
+        return ""
+
+
+def note_links(text):
+    return tuple(dict.fromkeys(value for match in LINK_RE.finditer(text)
+                               if (value := match[1] or match[2])))
+
+
+def open_v3(state):
+    return sqlite3.connect((state / "memory.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=5)
+
+
+def read_state(db):
+    records = [(record_id, json.loads(payload))
+               for record_id, payload in db.execute("SELECT id, payload FROM records")]
+    receipts = [(record_id, json.loads(payload))
+                for record_id, payload in db.execute("SELECT id, payload FROM receipts")]
+    return records, receipts
+
+
+def lookup_rows(state):
+    with closing(open_v3(state)) as db:
+        with db:
+            db.execute("BEGIN")
+            return read_state(db)
+
+
+
+CENTER_NAME = re.compile(r"(?i)(?:^|[^\w])860-ruya(?:[/\\]|$|\b)|ruya:center:|type:\s*ruya-center\b")
+CENTER_TITLES = ("Rüya Merkezi", "Bekleyen Öneriler", "Kabul Edilenler", "Reddedilenler",
+                 "Haftalık İncelemeler", "Stratejik Rüyalar", "Performans")
+CORE_NAME = re.compile(r"(?i)(?:^|[ ._()\-])core(?:[ ._()\-]|$)")
+
+
+def canonical(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("\u0307", "").split())
+
+
+def source_name(text):
+    name = path_link(text.strip().removeprefix("[[").removesuffix("]]")).replace("\\", "/")
+    return canonical(name).removesuffix(".md").lstrip("/")
+
+
+def words(text):
+    return re.findall(r"[^\W_]+", canonical(text))
+
+
+# Status and outcome counters are shared vocabulary, not identifying evidence.
+# Ignore their legacy fingerprints in-place, preserving actual historical topics.
+CENTER_LABELS = {
+    "tamamlandı", "sürüyor", "engellendi", "başarısız", "durduruldu", "bilinmiyor",
+    "faydalı", "gereksiz", "yanlış", "belirsiz", "uygulandı", "değişti", "karşı örnek",
+    "ayrıntı gizli", "gerekçe kaydı yok", "ertelendi", "düzenleme talebi", "ölçülmedi",
+    "ölçülemedi", "kayıt yok", "plan yok",
+}
+CENTER_LABEL_DIGESTS = {sha(t.encode()) for t in CENTER_LABELS}
+CITATION = re.compile(r"(?i)(?:^\s*[-*]?\s*(?:kaynak(?:lar)?|sources?|derived from|alıntı|"
+                      r"dayanak|özet)\s*[:=]|\b(?:aktarıldı|türetildi|derlendi|kopyalandı)\b)")
+
+
+def remember_center(vault, trial):
+    """Record protected phrase digests before a center update replaces the current view."""
+    if not (Path(vault) / "🌙 860-Ruya").exists():
+        return
+    source = object.__new__(Corpus)
+    source.vault = Path(vault).resolve()
+    source.history = Path(trial)
+    Exclusions(source, save=True, center_only=True)
+
+
+class Exclusions:
+    """Local-only fingerprints and reverse provenance. Never persist restricted text."""
+    def __init__(self, corpus, *, save=False, center_only=False):
+        self.center = set()
+        self.core = set()
+        self.private = set()
+        self.restricted_names = {"core"}
+        self.titles = {canonical(name) for name in CENTER_TITLES}
+        self.anchors = defaultdict(list)
+        self.reverse = defaultdict(set)
+        self.names = defaultdict(set)
+        self.omitted = set()
+        self.historic = defaultdict(set)
+        # These sources are read solely for comparison, never via the search index.
+        for folder in corpus.vault.iterdir():
+            center = bool(CENTER_NAME.search(canonical(folder.name)))
+            if not center and (center_only or area_for(folder.name) != "companion"):
+                continue
+            if is_alias(folder.lstat()) or not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                if path.suffix.casefold() not in NOTE_SUFFIXES:
+                    continue
+                if not center and canonical(path.stem) != "core":
+                    continue
+                lines = physical_lines(corpus.file_bytes(path.relative_to(corpus.vault).as_posix()))
+                target = self.center if center else self.core
+                if center:
+                    self.titles.add(canonical(path.stem))
+                body_start = first_body_line(lines)
+                for i,line in enumerate(lines):
+                    if line.lstrip().startswith("<!--"):
+                        continue
+                    if center and (i < body_start or line.lstrip().startswith(("#","|"))):
+                        continue
+                    if not center and ":" in line and i < body_start:
+                        self.remember(line.split(":",1)[1],target,minimum=12)
+                    if not center and "|" in line:
+                        for cell in line.split("|"):
+                            self.remember(cell,target,minimum=10)
+                    fields = line.split("·")
+                    if center and len(fields) > 1:
+                        # A row contains a date, card ID or report link, then topic and
+                        # decision/reason. Do not quarantine generic counters or dates.
+                        if not re.match(r"^\s*-\s+", line):
+                            continue
+                        if any(part.strip().casefold().startswith(("jev istekleri ", "puanlanan "))
+                               for part in fields) or canonical(path.stem) in {
+                                   "haftalık incelemeler", "stratejik rüyalar", "rüya merkezi"
+                               } and "file:" in line:
+                            continue
+                        fields = fields[1:]
+                    for field in fields:
+                        if center and ("[[" in field or field.strip().startswith("[") or
+                                       re.match(r"(?i)^(?:puanlanan |astra tokenları |jev tokenları |"
+                                                r"jev istekleri |kapsama |işaretleme |yakalama |"
+                                                r"uygun |denenen |başarısız |kaçan |yakalanan |istek |"
+                                                r"ölçülemeyen |astra dayanağı |kart |\d+ (?:öneri|hedef))",
+                                                field.strip())):
+                            continue
+                        self.remember(field,target,minimum=6 if "·" in line else 12)
+                        if not center:
+                            for sentence in re.split(r"[.!?;]\s+", field):
+                                self.remember(sentence,target,minimum=18)
+
+        self.history(corpus,save)
+
+    def history(self, corpus, save):
+        """Private archive of fingerprints, shared by daily and review indices."""
+        location = corpus.history / "center-fingerprints.sqlite3"
+        if not location.exists() and not (save and self.center):
+            return
+        if (location.resolve() != location or location.is_relative_to(corpus.vault)
+                or corpus.vault.is_relative_to(location.parent)):
+            raise ValueError("unsafe history location")
+        if save:
+            location.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = Path(str(location)+suffix)
+            if os.path.lexists(path):
+                info = path.lstat()
+                if is_alias(info) or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+                    raise ValueError("unsafe history file")
+        current = {(sha(t.split()[0].encode()),len(t.split()),sha(t.encode())) for t in self.center}
+        uri = location.as_uri() + ("?mode=rwc" if save else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db, db:
+            if save:
+                db.execute("CREATE TABLE IF NOT EXISTS phrases (prefix TEXT, size INTEGER, digest TEXT PRIMARY KEY)")
+                db.executemany("INSERT OR IGNORE INTO phrases VALUES(?,?,?)",current)
+            for prefix,size,digest in db.execute("SELECT prefix,size,digest FROM phrases"):
+                if digest not in CENTER_LABEL_DIGESTS and (prefix,size,digest) not in current:
+                    self.historic[prefix].add((size,digest))
+
+    def remember(self,text,target,minimum):
+        tokens = words(text)
+        plain = " ".join(tokens)
+        if target is self.center and plain in CENTER_LABELS:
+            return
+        if len(plain) >= minimum and plain not in target and any(c.isalpha() for c in plain):
+            target.add(plain)
+            # Token boundaries avoid matching a similar but distinct title.
+            self.anchors[max(tokens,key=len)].append(plain)
+
+    def hidden_sources(self, corpus, records, gate):
+        if gate is None:
+            return
+        # Never trust a prior allow decision for a newly added or updated source.
+        known = dict(corpus.db.execute(
+            "SELECT path,sha FROM docs WHERE reason NOT IN "
+            "('metadata_scope_or_remote_policy','unusable_frontmatter') AND source_key=''"))
+        for record in records:
+            rel = record.get("source")
+            if not rel or CENTER_NAME.search(rel):
+                continue
+            if gate(record):
+                if rel in known and known[rel] == record.get("source_sha256"):
+                    continue
+                try:
+                    raw = corpus.file_bytes(rel).decode("utf-8-sig")
+                    meta,_,_,invalid = corpus.parse(raw)
+                    if not invalid and gate(dict(meta,source=rel)):
+                        continue
+                    record = dict(record,text=raw)
+                except (ValueError, OSError, RecursionError):
+                    continue
+            self.restricted_names.update((source_name(rel),source_name(Path(rel).stem)))
+            if record.get("title"):
+                self.restricted_names.add(canonical(str(record["title"])))
+            text = record.get("text")
+            if not isinstance(text,str) or not text:
+                try:
+                    text = corpus.file_bytes(rel).decode("utf-8-sig")
+                except (OSError, ValueError):
+                    continue
+            lines = text.splitlines()
+            for line in lines[first_body_line(lines):]:
+                if len(line) >= 18 and not line.startswith(("<!--", "---", "#", "|")):
+                    self.remember(line,self.private,minimum=18)
+
+    def echoes(self, text, restricted):
+        historic = restricted is self.center and self.historic
+        if not restricted and not historic:
+            return False
+        for line in text.splitlines():
+            tokens = words(line)
+            if historic:
+                for i,token in enumerate(tokens):
+                    for size,digest in self.historic.get(sha(token.encode()),()):
+                        if i+size <= len(tokens) and sha(" ".join(tokens[i:i+size]).encode()) == digest:
+                            return True
+            value = " ".join(tokens)
+            if value in restricted:
+                return True
+            for token in set(tokens):
+                for pattern in self.anchors.get(token, ()):
+                    if (len(pattern) <= len(value) and pattern in restricted
+                            and " "+pattern+" " in " "+value+" "):
+                        return True
+        return False
+
+    def protected(self, text):
+        return (CENTER_NAME.search(unquote(text)) or canonical(text) in self.titles or
+                self.echoes(text, self.center) or self.echoes(text, self.core) or
+                self.echoes(text, self.private))
+
+    def restricted_link(self, line):
+        return any(source_name(link) in self.restricted_names for link in note_links(line))
+
+    def track(self, corpus, locator, rel, raw, rec):
+        text = raw.decode("utf-8-sig", "replace")
+        fields = [rec or {}]
+        if text.startswith("---"):
+            try:
+                fields.append(corpus.parse(text)[0])
+            except (ValueError, RecursionError):
+                pass
+        # A catalog or an ordinary backlink is navigation, not proof of derivation.
+        # Propagate only declared provenance, generated receipt references and
+        # explicit source citations. Direct links into the center remain excluded.
+        links = []
+        raw_links = note_links(text)
+        for link in raw_links:
+            target = source_name(link)
+            if CENTER_NAME.search(target) or target in self.titles:
+                self.omitted.add(locator)
+            if area_for(rel) in {"daily", "receipt"} and target.startswith("receipts/"):
+                links.append(link)
+        if raw_links:
+            previous = ""
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                if CITATION.search(line) or (CITATION.search(previous) and not LINK_RE.sub("",line).strip()):
+                    links.extend(note_links(line))
+                previous = line
+        names = self.names[locator]
+        if rel:
+            names.update((source_name(rel), source_name(Path(rel).stem)))
+        for data in fields:
+            if data.get("event_id"):
+                # Join every representation of the same event in both directions.
+                key = "event:" + str(data["event_id"])
+                names.add(key)
+                self.reverse[key].add(locator)
+            if isinstance(data.get("title"), str):
+                names.add(canonical(data["title"]))
+            for field in (*DEPENDENCY_KEYS, "refs", "derived_from", "dependencies"):
+                links.extend(corpus._dependency_values(data.get(field)))
+        if (CENTER_NAME.search(rel) or "ruya:center:" in text.casefold()
+                or re.search(r"(?i)\b860-ruya[/\\]",unquote(text)) or
+                any(data.get("type") == "ruya-center" for data in fields) or
+                (area_for(rel) in {"daily", "receipt", "connections"} and CENTER_NAME.search(unquote(text))) or
+                self.echoes(text, self.center)):
+            self.omitted.add(locator)
+        for link in links:
+            target = source_name(link)
+            if not target:
+                continue
+            if CENTER_NAME.search(target) or target in self.titles:
+                self.omitted.add(locator)
+            self.reverse[target].add(locator)
+            if rel and "/" in target:
+                normalized = os.path.normpath(Path(rel).parent / target).replace("\\", "/")
+                self.reverse[canonical(normalized)].add(locator)
+
+    def resolve(self):
+        queue = list(self.omitted)
+        while queue:
+            for name in self.names[queue.pop()]:
+                for derivative in self.reverse.get(name, ()):
+                    if derivative not in self.omitted:
+                        self.omitted.add(derivative)
+                        queue.append(derivative)
+        return self.omitted
+
+
+class Corpus:
+    @property
+    def expanded(self):
+        # Daily readers share candidate generation with Jev and never expand.
+        return False
+
+    def __init__(self, vault, state, index_path, *, engine_root=None, history=None):
+        self.vault = Path(vault).resolve()
+        self.state = Path(state).resolve()
+        self.index_path = Path(index_path).resolve()
+        self.history = Path(history) if history is not None else self.index_path.parent
+        runtime = Path(engine_root or self.vault / ".claude" / "scripts").resolve()
+        if not (runtime / "beyin_v3_sync.py").is_file():
+            raise ValueError("A current Beyin runtime is required")
+        if str(runtime) not in sys.path:
+            sys.path.insert(0, str(runtime))
+        import beyin_v3 as policy
+        from beyin_v3_jev import remote_gate
+        from beyin_v3_sync import _parse_frontmatter, redact_secrets
+        self.policy = policy
+        self.remote_gate = remote_gate
+        self.parse = _parse_frontmatter
+        self.redact = redact_secrets
+        self.vault_root = self.vault
+        self.index_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(self.index_path, timeout=30)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys=ON")
+        try:
+            values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
+        except sqlite3.OperationalError as err:
+            if "no such table" not in str(err):
+                raise
+            values = {}
+        if not values:
+            self._initialize()
+            values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
+        if values.get("schema") != str(SCHEMA):
+            raise ValueError("Unsupported corpus index schema")
+        self.key = bytes.fromhex(values["key"])
+        self.exclusions = Exclusions(self)
+        marker = self.db.execute("SELECT value FROM settings WHERE name='policy'").fetchone()
+        self.ready = bool(marker and marker[0] == self._policy_key())
+
+    def _policy_key(self):
+        return encoded((INDEX_POLICY, self.expanded, self.__class__.__name__))
+
+    def _initialize(self):
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS docs (
+                id TEXT PRIMARY KEY, locator TEXT UNIQUE, path TEXT, area TEXT, kind TEXT,
+                sha TEXT, policy_sha TEXT, reason TEXT, title TEXT, date TEXT, tags TEXT, links TEXT,
+                event TEXT, derived INTEGER, body_start INTEGER, lines INTEGER, source_key TEXT,
+                record_id TEXT, record_signature TEXT
+            );
+            CREATE TABLE IF NOT EXISTS fragments (
+                id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+                section TEXT, start INTEGER, end INTEGER, offset INTEGER, stop INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS by_document ON fragments (doc_id, start, offset);
+            CREATE INDEX IF NOT EXISTS by_area ON docs (area);
+            CREATE VIRTUAL TABLE IF NOT EXISTS terms USING fts5(id UNINDEXED, title, body);
+            CREATE VIRTUAL TABLE IF NOT EXISTS remote_terms USING fts5(id UNINDEXED, title, body);
+        """)
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO settings VALUES ('key', ?)", (secrets.token_hex(32),))
+            self.db.execute("INSERT OR IGNORE INTO settings VALUES ('schema', ?)", (str(SCHEMA),))
+
+    def close(self):
+        self.db.close()
+
+    @contextmanager
+    def read_only(self):
+        """Use a fresh thread-owned connection for a final pre-dispatch validation."""
+        instance = copy(self)
+        instance.db = sqlite3.connect(self.index_path.as_uri() + "?mode=ro", uri=True, timeout=10)
+        instance.db.row_factory = sqlite3.Row
+        try:
+            instance.db.execute("BEGIN")
+            yield instance
+        finally:
+            instance.db.close()
+
+    def opaque(self, purpose, value):
+        return purpose + hmac.new(self.key, (purpose + "\0" + value).encode("utf-8"),
+                                  "sha256").hexdigest()[:32]
+
+    def file_bytes(self, rel):
+        path = self.vault / rel
+        if path == self.vault or self.vault not in path.parents or ".." in Path(rel).parts:
+            raise ValueError("outside_vault")
+        for parent in (path, *path.parents):
+            if parent == self.vault:
+                break
+            if is_alias(parent.lstat()):
+                raise ValueError("alias")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("noncanonical_file")
+        with path.open("rb") as stream:
+            start_info = os.fstat(stream.fileno())
+            raw = stream.read()
+            end_info = os.fstat(stream.fileno())
+        current = path.lstat()
+        # Windows handle.stat and path.lstat expose different change/creation times.
+        if (not all(os.path.samestat(info, item) for item in (start_info, end_info, current))
+                or len({(item.st_size, item.st_mtime_ns)
+                        for item in (info, start_info, end_info, current)}) != 1
+                or info.st_ctime_ns != current.st_ctime_ns
+                or start_info.st_ctime_ns != end_info.st_ctime_ns):
+            raise ValueError("source_changed_during_read")
+        return raw
+
+    def scan(self, omissions):
+        for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
+            path = Path(root)
+            rel = path.relative_to(self.vault).as_posix()
+            for name in dirs[:]:
+                child = path / name
+                child_rel = child.relative_to(self.vault).as_posix()
+                parts = child_rel.split("/")
+                reason = None
+                try:
+                    if rel == "." and CENTER_NAME.search(canonical(name)):
+                        reason = "ruya_center"
+                    elif is_alias(child.lstat()):
+                        reason = "linked_directory"
+                    elif name == ".git" and rel == ".":
+                        reason = "vault_git_history"
+                    elif name in (".git", "node_modules", "__pycache__"):
+                        reason = "repository_or_dependency"
+                    elif (child / ".git").exists():
+                        reason = "nested_checkout"
+                    elif parts[0].startswith(".") and not child_rel.startswith(
+                            (".agents/skills", ".local-tools", ".claude/skills")) and child_rel not in (
+                            ".agents", ".claude"):
+                        reason = "runtime_cache_backup_or_client_state"
+                except OSError:
+                    reason = "directory_error"
+                if reason:
+                    dirs.remove(name)
+                    omissions[reason] += 1
+            for name in sorted(names):
+                subpath = path / name
+                if subpath.suffix.casefold() in NOTE_SUFFIXES:
+                    yield subpath.relative_to(self.vault).as_posix()
+
+    def policy_context(self):
+        try:
+            return self.remote_gate(self), self.policy.read_project_scopes(self.vault), None
+        except (OSError, ValueError):
+            return None, None, "invalid_remote_or_scope_policy"
+
+    def _identities(self):
+        config = self.index_path.parent / "remote-identities.json"
+        hard, aliases = [Path.home().name, os.environ.get("USERNAME", "")], []
+        if config.exists():
+            info = config.lstat()
+            if is_alias(info) or info.st_size > 16384 or not stat.S_ISREG(info.st_mode):
+                raise ValueError("invalid_identity_policy")
+            contents = json.loads(config.read_text(encoding="utf-8-sig"))
+            if not isinstance(contents, dict) or set(contents) - {"hard", "aliases"}:
+                raise ValueError("invalid_identity_policy")
+            for field, values in (("hard", hard), ("aliases", aliases)):
+                if field in contents and not isinstance(contents[field], list):
+                    raise ValueError("invalid_identity_policy")
+                values.extend(list_strings(contents.get(field)))
+
+        def pattern(values):
+            words = "|".join(re.escape(value) for value in sorted(set(values), key=lambda value: (-len(value), value))
+                             if 2 < len(value) < 120)
+            return re.compile(r"(?i)(?<!\w)(?:" + words + r")(?!\w)") if words else None
+
+        return pattern(hard), pattern(aliases)
+
+    def remote_reason(self, rel, area, metadata, raw_text, raw_hash, record, policy_context, *, links=()):
+        gate, scopes, error = policy_context
+        if error:
+            return error
+        if area in LOCAL_AREAS or (not self.expanded and area in {"body", "mind", "private_vault"}):
+            return "personal_or_structured_area"
+        if not self.expanded and area == "companion" and PRIVATE_COMPANION.search(Path(rel).stem):
+            return "companion_identity_or_session_state"
+        mixed_log = self.expanded and area == "companion"
+        if (CORE_NAME.search(canonical(Path(rel).stem))
+                or self.exclusions.echoes(raw_text, self.exclusions.core)
+                or not mixed_log and (CENTER_NAME.search(unquote(raw_text))
+                    or self.exclusions.echoes(raw_text, self.exclusions.center)
+                    or any(CORE_NAME.search(Path(source_name(link)).stem) for link in note_links(raw_text)))):
+            return "identity_or_center_copy"
+        if rel.split("/")[0].startswith(".") or self.policy.sensitive_excluded(Path(rel).stem):
+            return "sensitive_path"
+        if self.policy.sensitive_source(rel):
+            return "sensitive_path"
+        if not record or record.get("source_sha256") != raw_hash:
+            return "missing_or_stale_v3_evidence"
+        combined = {**record, **metadata, "source": rel}
+        # The live metadata may tighten the index record, never relax it.
+        for facts in (metadata, record, combined):
+            normal_keys = {self.policy.sensitive_fold(key): val for key, val in facts.items()}
+            if (self.policy._untrusted(facts) or not gate(dict(facts, source=rel))
+                    or (not self.expanded and scopes and self.policy.record_scope(dict(facts, source=rel), scopes) is not None)
+                    or (not self.expanded and not scopes and bool(facts.get("project")))
+                    or self.policy._fold_privacy_token(str(facts.get("kind", ""))) in REMOTE_BLOCK_TYPES
+                    or self.policy._fold_privacy_token(str(facts.get("type", ""))) in REMOTE_BLOCK_TYPES
+                    or str(facts.get("tur", "")).lower().startswith("yakala")
+                    or set(normal_keys).intersection(REMOTE_BLOCK_KEYS)
+                    or ("remote_allowed" in normal_keys and normal_keys["remote_allowed"] is not True)
+                    or ("sensitivity" in normal_keys and normal_keys["sensitivity"] not in
+                        ("public", "internal", "normal"))
+                    or ("kaynak_guveni" in normal_keys and normal_keys["kaynak_guveni"] not in
+                        ("guvenilir", "güvenilir", "trusted", "public", "internal"))
+                    or any(self.policy.sensitive_fold(tag.split("/", 1)[0].lstrip("#")) in REMOTE_BLOCK_TAGS
+                           for tag in list_strings(facts.get("tags")))):
+                return "metadata_scope_or_remote_policy"
+        if not metadata and raw_text.startswith("---"):
+            return "ambiguous_metadata"
+        topic = " ".join((rel, str(metadata.get("title", "")), str(metadata.get("tags", ""))))
+        if OPT_OUT.search(raw_text) or PERSONAL.search(rel) or PERSONAL_TOPIC.search(topic):
+            return "inline_opt_out_or_personal_path"
+        return ""
+
+    def _withheld_lines(self, lines, hard):
+        whole = "\n".join(lines)
+        result, count = self.redact(whole, self.state)
+        blocked = {i for i, line in enumerate(lines)
+                   if PERSONAL.search(line) or PERSONAL_TOPIC.search(line) or ACCESS_RISK.search(line) or (hard and hard.search(line))}
+        if count:
+            redacted = result.split("\n")
+            if len(redacted) != len(lines):
+                return set(range(len(lines)))
+            blocked.update(i for i, (raw, masked) in enumerate(zip(lines, redacted)) if raw != masked)
+        for i,line in enumerate(lines):
+            if self.exclusions.echoes(line, self.exclusions.private):
+                blocked.add(i)
+            if self.exclusions.restricted_link(line):
+                blocked.add(i)
+                # A standalone source link also scopes the immediately preceding paragraph.
+                if canonical(LINK_RE.sub("",line)).strip(" \t-*[]:") in ("", "source", "kaynak"):
+                    j = i-1
+                    while j >= 0 and not lines[j].strip():
+                        j -= 1
+                    while j >= 0 and lines[j].strip():
+                        blocked.add(j)
+                        j -= 1
+                    j = i+1
+                    while j < len(lines) and not lines[j].strip():
+                        j += 1
+                    while j < len(lines) and lines[j].strip() and not lines[j].startswith("#"):
+                        blocked.add(j)
+                        j += 1
+        return blocked
+
+    def label(self, doc_id, value, session):
+        hard, _ = session[4]
+        if (self.exclusions.protected(value) or PERSONAL.search(value)
+                or PERSONAL_TOPIC.search(value) or ACCESS_RISK.search(value) or (hard and hard.search(value))
+                or self.redact(value, self.state)[1]):
+            return ""
+        return (self.safe_line(doc_id, value, session) or "")[:180]
+
+    def _analyze(self, locator, rel, raw, raw_hash, record_id, record, policy_context, synthetic, identities):
+        area = "receipt" if synthetic == "receipts" else area_for(rel) if not synthetic else "v3_record"
+        lines = physical_lines(raw)
+        text = "\n".join(lines)
+        body_start = first_body_line(lines)
+        invalid = False
+        try:
+            meta, _, _, invalid = self.parse(text)
+        except (ValueError, RecursionError):
+            meta, invalid = {}, True
+        if synthetic:
+            meta = record
+        combined = dict(record or {}, **meta)
+        links = note_links(text)
+        reason = ("local_record" if synthetic else "unusable_frontmatter" if invalid else
+                  self.remote_reason(rel, area, meta, text, raw_hash, record, policy_context, links=links))
+        if area in {"runtime", "receipt", "daily", "connections"} or rel.startswith("."):
+            derived = True
+        else:
+            derived = bool(combined.get("generated") or combined.get("chat_trace")
+                           or "ruya" in self.policy.sensitive_fold(Path(rel).stem) and
+                           area == "project" or synthetic)
+        title = str(combined.get("title") or combined.get("baslik") or
+                    next((match[1] for line in lines[body_start:] if (match := HEADING.match(line))),
+                         Path(rel).stem))
+        kind = str(combined.get("kind") or combined.get("type") or area)
+        stamp = next((str(combined[key]) for key in ("modified", "updated_at", "created", "created_at", "date")
+                      if combined.get(key)), "")
+        if not stamp and not synthetic:
+            match = re.search(r"\d{4}-\d{2}-\d{2}", rel)
+            stamp = match[0] if match else ""
+        event = combined.get("event_id")
+        row = dict(id=self.opaque("d_", locator), locator=locator, path=rel, kind=kind, area=area,
+                   sha=raw_hash, reason=reason, title=title, date=stamp,
+                   tags=encoded(list_strings(combined.get("tags"))),
+                   links=encoded(links),
+                   event=self.opaque("e_", str(event)) if event else "",
+                   derived=int(derived), body_start=body_start, lines=len(lines), source_key=synthetic,
+                   record_id=record_id, record_signature=sha(encoded(record).encode()))
+        if identities is None and not reason:
+            row["reason"] = reason = "invalid_identity_policy"
+        blocked = set() if reason else self._withheld_lines(lines, identities[0])
+        if not reason and not any(line.strip() for i, line in enumerate(lines[body_start:], body_start)
+                                  if i not in blocked):
+            row["reason"] = "no_clean_body"
+        return row, lines, blocked
+
+    def _remove_doc(self, doc_id):
+        # Avoid a pair of full-text scans for every newly indexed document.
+        if not self.db.execute("SELECT 1 FROM docs WHERE id=?", (doc_id,)).fetchone():
+            return
+        for table in ("terms", "remote_terms"):
+            self.db.execute(f"DELETE FROM {table} WHERE id IN (SELECT id FROM fragments WHERE doc_id=?)",
+                            (doc_id,))
+        self.db.execute("DELETE FROM docs WHERE id=?", (doc_id,))
+
+    def _store(self, row, lines, blocked, identities):
+        doc_id = row["id"]
+        self._remove_doc(doc_id)
+        columns = ", ".join(row)
+        inputs = ", ".join("?" for _ in row)
+        self.db.execute(f"INSERT INTO docs ({columns}) VALUES ({inputs})", tuple(row.values()))
+        duplicates = Counter()
+        for section, start, end, offset, stop in block_ranges(lines, row["body_start"]):
+            text = fragment(lines, start, end, offset, stop)
+            signature = sha((section + "\0" + text).encode())
+            duplicates[signature] += 1
+            identity = self.opaque("p_", f"{doc_id}:{signature}:{duplicates[signature]}")
+            self.db.execute("INSERT INTO fragments VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (identity, doc_id, section, start, end, offset, stop))
+            values = (identity, self.policy.sensitive_fold(row["title"] + " " + section),
+                      self.policy.sensitive_fold(text))
+            self.db.execute("INSERT INTO terms VALUES (?, ?, ?)", values)
+            if not row["reason"]:
+                # Link labels and destinations are never remote lexical signals until resolved.
+                # Unresolved lines are still recoverable through authorized semantic candidates.
+                heading = row["title"] + " " + section
+                hard, aliases = identities
+                safe_title = "" if (LINK_RE.search(heading) or PERSONAL.search(heading)
+                                    or PERSONAL_TOPIC.search(heading) or ACCESS_RISK.search(heading)
+                                    or (hard and hard.search(heading)) or self.redact(
+                                        heading, self.state)[1]) else values[1]
+                safe_body = "\n".join(fragment(lines, i, i + 1, offset, stop) for i in range(start, end)
+                                      if i not in blocked and not LINK_RE.search(lines[i]))
+                if aliases:
+                    safe_title = self.policy.sensitive_fold(aliases.sub("[operator]", safe_title))
+                    safe_body = aliases.sub("[operator]", safe_body)
+                if safe_body.strip():
+                    self.db.execute("INSERT INTO remote_terms VALUES (?, ?, ?)",
+                                    (identity, safe_title, self.policy.sensitive_fold(safe_body)))
+
+    def synthetic_bytes(self, record):
+        return json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
+
+    def refresh(self):
+        start_time = time.perf_counter()
+        self.exclusions = Exclusions(self,save=True)
+        self.ready = False
+        records, receipts = lookup_rows(self.state)
+        by_path = defaultdict(list)
+        for rec_id, rec in records:
+            if rec.get("source"):
+                by_path[rec["source"]].append((rec_id, rec))
+        context = self.policy_context()
+        try:
+            identities = self._identities()
+        except (OSError, ValueError):
+            identities = None
+        # Include current settings, including a malformed file's marker, in incremental invalidation.
+        settings = {}
+        for name in (".beyin-remote.json", ".beyin-projects.json"):
+            try:
+                settings[name] = sha(self.file_bytes(name))
+            except (OSError, ValueError):
+                settings[name] = None
+        try:
+            secret_patterns = self.state / "secret-patterns.txt"
+            settings["secret-patterns"] = (secret_patterns.stat().st_mtime_ns, secret_patterns.stat().st_size)
+        except OSError:
+            settings["secret-patterns"] = None
+        settings["identity-patterns"] = None if identities is None else [
+            pattern.pattern if pattern else "" for pattern in identities]
+        # V3 reads credential policy itself on every outward operation.
+        policy_sha = sha(encoded((self._policy_key(), settings, context[2],
+                                  sorted(self.exclusions.core))).encode())
+        stats = defaultdict(Counter)
+        omissions, operations = Counter(), Counter()
+        hit_paths, seen, receipt_events = set(), set(), set()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            marker = self.db.execute("SELECT value FROM settings WHERE name='policy'").fetchone()
+            if not marker or marker[0] != self._policy_key():
+                # Rebuild both projections in the same transaction. Keep stable IDs
+                # and the previous committed inventory until the new snapshot succeeds.
+                self.db.execute("DELETE FROM terms")
+                self.db.execute("DELETE FROM remote_terms")
+                self.db.execute("DELETE FROM docs")
+            previous = {row["locator"]: row for row in self.db.execute("SELECT * FROM docs")}
+
+            def ingest(locator, rel, raw, rec_id, rec, synthetic=""):
+                group = stats["receipt" if synthetic == "receipts" else
+                              "v3_record" if synthetic else area_for(rel)]
+                group["read"] += 1
+                self.exclusions.track(self, locator, rel, raw, rec)
+                if locator in self.exclusions.omitted:
+                    group["excluded"] += 1
+                    return
+                raw_hash = sha(raw)
+                old = previous.get(locator)
+                record_signature = sha(encoded(rec).encode())
+                if (old and old["sha"] == raw_hash and old["policy_sha"] == policy_sha and
+                        old["record_signature"] == record_signature and old["record_id"] == rec_id):
+                    row = old
+                    operations["unchanged"] += 1
+                else:
+                    try:
+                        row, lines, blocked = self._analyze(locator, rel, raw, raw_hash, rec_id, rec,
+                                                            context, synthetic, identities)
+                    except UnicodeDecodeError:
+                        group["errors"] += 1
+                        group["reason:invalid_utf8"] += 1
+                        return
+                    row["policy_sha"] = policy_sha
+                    self._store(row, lines, blocked, identities)
+                    operations["changed" if old else "added"] += 1
+                seen.add(locator)
+                if row["event"]:
+                    receipt_events.add(row["event"])
+                group["indexed"] += 1
+                if row["reason"]:
+                    group["local_only"] += 1
+                    group["reason:" + row["reason"]] += 1
+                else:
+                    group["remote_document_candidates"] += 1
+
+            for rel in self.scan(omissions):
+                group = stats[area_for(rel)]
+                group["total"] += 1
+                try:
+                    raw = self.file_bytes(rel)
+                except (OSError, ValueError) as err:
+                    group["errors"] += 1
+                    group["reason:" + (str(err) if isinstance(err, ValueError) else "source_read_error")] += 1
+                    continue
+                registered = by_path[rel]
+                if registered:
+                    hit_paths.add(rel)
+                    group["v3_records_mapped"] += len(registered)
+                rec_id, rec = registered[0] if len(registered) == 1 else ("", None)
+                ingest("file:" + rel, rel, raw, rec_id, rec)
+            for rec_id, rec in records:
+                rel = rec.get("source", "")
+                if rel not in hit_paths:
+                    group = stats["v3_record"]
+                    group["total"] += 1
+                    ingest("records:" + rec_id, rel, self.synthetic_bytes(rec), rec_id, rec, "records")
+            for rec_id, rec in receipts:
+                group = stats["receipt"]
+                group["v3_records"] += 1
+                event = rec.get("event_id")
+                if event and self.opaque("e_", str(event)) in receipt_events:
+                    group["v3_records_mapped"] += 1
+                    # Duplicate renderings, and the canonical V3 row, share this evidence identity.
+                    continue
+                group["total"] += 1
+                ingest("receipts:" + rec_id, "", self.synthetic_bytes(rec), rec_id, rec, "receipts")
+            # Remove transitive copies before committing the index transaction.
+            for locator in self.exclusions.resolve() & seen:
+                self._remove_doc(self.opaque("d_", locator))
+                operations["excluded_derivatives"] += 1
+            for locator in previous.keys() - seen:
+                self._remove_doc(previous[locator]["id"])
+                operations["removed"] += 1
+            for row in self.db.execute("""
+                SELECT area, count(DISTINCT docs.id), count(fragments.id)
+                FROM docs LEFT JOIN fragments ON fragments.doc_id = docs.id WHERE fragments.id IS NOT NULL
+                GROUP BY area
+            """):
+                stats[row[0]]["searchable"], stats[row[0]]["chunks"] = row[1:]
+            for group in stats.values():
+                group["unsearchable"] = group["total"] - group["searchable"]
+            result = dict(areas={area: dict(values) for area, values in sorted(stats.items())},
+                          skipped_directories=dict(omissions), operations=dict(operations),
+                          v3_records=len(records), v3_receipts=len(receipts),
+                          seconds=round(time.perf_counter() - start_time, 3))
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('inventory', ?)", (encoded(result),))
+            self.db.execute("INSERT OR REPLACE INTO settings VALUES ('policy', ?)", (self._policy_key(),))
+        self.ready = True
+        return result
+
+    def inventory(self):
+        row = self.db.execute("SELECT value FROM settings WHERE name='inventory'").fetchone()
+        return json.loads(row[0]) if row else {}
+
+    def _source_now(self, doc):
+        """Resolve only an indexed identity and return the exact current source bytes."""
+        try:
+            if not self.ready or CENTER_NAME.search(doc["path"]):
+                return None
+            if doc["source_key"]:
+                with closing(open_v3(self.state)) as db:
+                    table = doc["source_key"]
+                    if table not in {"records", "receipts"}:
+                        return None
+                    current = db.execute(f"SELECT payload FROM {table} WHERE id=?",
+                                         (doc["record_id"],)).fetchone()
+                if not current:
+                    return None
+                raw = self.synthetic_bytes(json.loads(current[0]))
+            else:
+                raw = self.file_bytes(doc["path"])
+            if sha(raw) == doc["sha"]:
+                return physical_lines(raw)
+        except (OSError, ValueError, sqlite3.Error):
+            pass
+        return None
+
+    def remote_session(self):
+        """New call boundary. Policy/record permissions are never stored for reuse across calls."""
+        policy_context = self.policy_context()
+        self.exclusions = Exclusions(self)
+        try:
+            identities = self._identities()
+        except (OSError, ValueError):
+            identities = None
+        catalog = defaultdict(list)
+        try:
+            with closing(open_v3(self.state)) as db:
+                for key, payload in db.execute("SELECT id,payload FROM records"):
+                    record = json.loads(payload)
+                    if record.get("source"):
+                        catalog[record["source"]].append((key, record))
+        except (OSError, ValueError, sqlite3.Error):
+            catalog.clear()
+        self.exclusions.hidden_sources(self, (rec for rows in catalog.values() for _,rec in rows),
+                                       policy_context[0])
+        return policy_context, catalog, {}, {}, identities
+
+    def _live_remote(self, doc, session):
+        context, records, checks, exclusions, identities = session
+        if doc["id"] in checks:
+            return checks[doc["id"]]
+        checks[doc["id"]] = None
+        if not self.ready or doc["reason"] or doc["source_key"] or identities is None:
+            return None
+        current = self._source_now(doc)
+        paired = records[doc["path"]]
+        if (current is None or len(paired) != 1 or paired[0][0] != doc["record_id"]
+                or sha(encoded(paired[0][1]).encode()) != doc["record_signature"]):
+            return None
+        text = "\n".join(current)
+        try:
+            meta, _, _, invalid = self.parse(text)
+            if not invalid and not self.remote_reason(doc["path"], doc["area"], meta, text, doc["sha"],
+                                                      paired[0][1], context):
+                dependencies = [entry for source in (meta, paired[0][1])
+                                for key in (*DEPENDENCY_KEYS, "derived_from", "dependencies", "refs")
+                                for entry in self._dependency_values(source.get(key))]
+                if all(self._known_dependency(doc, entry, session) for entry in dependencies):
+                    exclusions[doc["id"]] = self._withheld_lines(current, identities[0])
+                    checks[doc["id"]] = current
+        except (OSError, ValueError, RecursionError):
+            return None
+        return checks[doc["id"]]
+
+    def _dependency_values(self, value):
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, dict):
+            location = next((value.get(key) for key in ("source", "path", "ref", "note")
+                             if isinstance(value.get(key), str)), None)
+            return [location] if location else [""] if value else []
+        if isinstance(value, list):
+            return [entry for item in value for entry in self._dependency_values(item)]
+        return [""] if value else []
+
+    def _known_dependency(self, doc, entry, session):
+        destinations = self._link_targets(doc, entry.strip().removeprefix("[[").removesuffix("]]"))
+        return len(destinations) == 1 and self._live_remote(destinations[0], session) is not None
+
+    def remote_line_blocked(self, doc_id, number, session):
+        return number - 1 in session[3].get(doc_id, ())
+
+    def _doc(self, identity):
+        return self.db.execute("SELECT * FROM docs WHERE id=?", (identity,)).fetchone()
+
+    def _fragment(self, identity):
+        return self.db.execute("SELECT * FROM fragments WHERE id=?", (identity,)).fetchone()
+
+    def _evidence(self, doc):
+        return dict(doc_id=doc["id"], version=self.opaque("v_", doc["sha"]), source_hash=doc["sha"],
+                    path=doc["path"], area=doc["area"], derived=bool(doc["derived"]), event=doc["event"],
+                    v3_record_id=doc["record_id"], representation=doc["source_key"] or "file")
+
+    def _chunk(self, doc, row, lines):
+        evidence = dict(self._evidence(doc), start=row["start"] + 1, end=row["end"],
+                        offset=row["offset"], stop=row["stop"])
+        return Chunk(
+            row["id"], doc["id"], doc["path"], doc["title"], row["section"],
+            row["start"] + 1, row["end"], fragment(lines, row["start"], row["end"], row["offset"], row["stop"]),
+            doc["sha"], doc["kind"], doc["date"], tuple(json.loads(doc["links"])),
+            tuple(json.loads(doc["tags"])), evidence
+        )
+
+    def _safe_chunk(self, chunk, lines, session):
+        clean = []
+        for number in range(chunk.start, chunk.end + 1):
+            original = lines[number - 1]
+            scanned = self.safe_line(chunk.doc_id, original, session)
+            if scanned is None or self.remote_line_blocked(chunk.doc_id, number, session):
+                clean.append("")
+            elif chunk.evidence["stop"] is None:
+                clean.append(scanned)
+            else:
+                clean.append(scanned[chunk.evidence["offset"]:chunk.evidence["stop"]]
+                             if scanned == original else "")
+        return replace(chunk, path="", source_hash="", links=(), tags=(), kind="",
+                       text="\n".join(clean), title=self.label(chunk.doc_id, chunk.title, session),
+                       section=self.label(chunk.doc_id, chunk.section, session),
+                       date=chunk.date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", chunk.date) else "",
+                       evidence=public_evidence(chunk.evidence))
+
+    def candidate_ids(self):
+        """Coarse lexical/index permission. Only final serialization may confirm access."""
+        if not self.ready:
+            return set()
+        return {row[0] for row in self.db.execute("SELECT id FROM remote_terms")}
+
+    def chunks(self, remote=False):
+        session = self.remote_session() if remote else None
+        for doc in self.db.execute("SELECT * FROM docs ORDER BY locator"):
+            lines = self._live_remote(doc, session) if remote else self._source_now(doc)
+            if lines is None:
+                continue
+            for row in self.db.execute("SELECT * FROM fragments WHERE doc_id=? ORDER BY start,offset",
+                                       (doc["id"],)):
+                chunk = self._chunk(doc, row, lines)
+                yield self._safe_chunk(chunk, lines, session) if remote else chunk
+
+    def get_chunk(self, identity, remote=False, *, session=None):
+        row = self._fragment(identity)
+        if row is None:
+            return None
+        doc = self._doc(row["doc_id"])
+        if doc is None:
+            return None
+        if remote:
+            session = session or self.remote_session()
+            lines = self._live_remote(doc, session)
+        else:
+            lines = self._source_now(doc)
+        if lines is None:
+            return None
+        chunk = self._chunk(doc, row, lines)
+        return self._safe_chunk(chunk, lines, session) if remote else chunk
+
+    def _fts_ids(self, query, limit, remote):
+        tokens = list(dict.fromkeys(re.findall(r"[^\W_]+", self.policy.sensitive_fold(query))))[:24]
+        if not tokens or limit < 1:
+            return []
+        phrase = " OR ".join(f'"{token}"' + ("*" if len(token) >= 5 else "") for token in tokens)
+        table = "remote_terms" if remote else "terms"
+        return [row["id"] for row in self.db.execute(
+            f"SELECT id FROM {table} WHERE {table} MATCH ? ORDER BY bm25({table}, 0, 2, 1), id LIMIT ?",
+            (phrase, limit))]
+
+    def search(self, query, limit=12, remote=False, *, session=None):
+        if limit <= 0:
+            return []
+        session = (session or self.remote_session()) if remote else None
+        hits = []
+        for identity in self._fts_ids(query, limit * 4, remote):
+            chunk = self.get_chunk(identity, remote, session=session)
+            if chunk and chunk.text.strip():
+                hits.append(chunk)
+                if len(hits) >= limit:
+                    break
+        return hits
+
+    def _get_lines(self, doc_id, remote, session):
+        doc = self._doc(doc_id)
+        if doc is None:
+            return None, None
+        lines = self._live_remote(doc, session or self.remote_session()) if remote else self._source_now(doc)
+        return doc, lines
+
+    def read(self, doc_id, start=1, limit=100, remote=False, *, offset=0, session=None):
+        session = (session or self.remote_session()) if remote else None
+        doc, lines = self._get_lines(doc_id, remote, session)
+        if lines is None:
+            return None
+        index = max(start - 1, doc["body_start"] if remote else 0)
+        page, used, next_offset = [], 0, 0
+        while index < len(lines) and len(page) < limit:
+            source_line = lines[index]
+            if remote:
+                clean = self.safe_line(doc_id, source_line, session)
+                if self.remote_line_blocked(doc_id, index + 1, session):
+                    clean = None
+            else:
+                clean = source_line
+            if clean is None:
+                page.append(dict(number=index + 1, withheld=True))
+                index += 1
+                offset = 0
+                continue
+            text = clean[offset:]
+            remaining = PAGE_CHARS - used
+            if not remaining:
+                break
+            page.append(dict(number=index + 1, offset=offset, text=text[:remaining]))
+            if len(text) > remaining:
+                next_offset = offset + remaining
+                break
+            index += 1
+            offset = 0
+            used += len(text) + 1
+            if used >= PAGE_CHARS:
+                break
+        evidence = self._evidence(doc)
+        return dict(doc_id=doc_id, title=self.label(doc_id, doc["title"], session) if remote else doc["title"],
+                    kind="" if remote else doc["kind"],
+                    date=doc["date"] if not remote or re.fullmatch(r"\d{4}-\d{2}-\d{2}", doc["date"]) else "",
+                    lines=page, next_start=index + 1 if index < len(lines) else None,
+                    next_offset=next_offset, total_lines=len(lines),
+                    evidence=public_evidence(evidence) if remote else evidence)
+
+    def _link_targets(self, doc, target):
+        """Exact wiki name or relative path match; ambiguous names stay ambiguous."""
+        link = path_link(target)
+        if not link:
+            return []
+        rel = Path(doc["path"]).parent / link
+        try:
+            normalized = Path(os.path.normpath(rel)).as_posix()
+            if normalized.startswith(("../", "/")) or ":" in normalized:
+                return []
+        except ValueError:
+            return []
+        as_paths = {normalized.casefold(), link.casefold().lstrip("/")}
+        if not Path(link).suffix:
+            as_paths.update(path + ".md" for path in tuple(as_paths))
+        docs = list(self.db.execute("SELECT * FROM docs WHERE lower(path) IN (%s)" %
+                                    ", ".join("?" for _ in as_paths), tuple(as_paths)))
+        if docs or "/" in link or "\\" in link:
+            return docs
+        rows = self.db.execute("SELECT * FROM docs WHERE lower(title)=lower(?) OR lower(path) LIKE ?",
+                               (Path(link).stem, "%/" + Path(link).name.casefold().removesuffix(".md") + ".md"))
+        return list(rows)
+
+    def safe_line(self, doc_id, line, session):
+        """Preserve plain source text and suppress lines with unverifiable linked provenance."""
+        doc = self._doc(doc_id)
+        if doc is None:
+            return None
+        matches = list(LINK_RE.finditer(line))
+        for match in matches:
+            targets = self._link_targets(doc, match[1] or match[2])
+            if len(targets) != 1 or self._live_remote(targets[0], session) is None:
+                return None
+        for match in reversed(matches):
+            original = match[0]
+            if match[1]:
+                label = match[1].split("|", 1)[-1] if "|" in match[1] else ""
+            else:
+                label = original.split("]", 1)[0].removeprefix("[").removeprefix("![")
+            line = line[:match.start()] + (label or "[linked note]") + line[match.end():]
+        if "[[" in line or re.search(r"\]\s*\(", line) or re.search(r"<(?:img|a|iframe)\b", line, re.I):
+            return None
+        hard, aliases = session[4]
+        if PERSONAL.search(line) or PERSONAL_TOPIC.search(line) or ACCESS_RISK.search(line) or (hard and hard.search(line)):
+            return None
+        return aliases.sub("[operator]", line) if aliases else line
+
+    def related(self, doc_id, limit=20, remote=False, *, session=None):
+        session = (session or self.remote_session()) if remote else None
+        doc, lines = self._get_lines(doc_id, remote, session)
+        if lines is None:
+            return None
+        candidates = {}
+        for target in json.loads(doc["links"]):
+            for candidate in self._link_targets(doc, target):
+                candidates[candidate["id"]] = (candidate, "linked")
+        for candidate in self.db.execute("SELECT * FROM docs WHERE links <> '[]' AND id <> ?", (doc_id,)):
+            names = {Path(doc["path"]).stem.casefold(), doc["title"].casefold()}
+            if any(Path(path_link(link)).stem.casefold() in names for link in json.loads(candidate["links"])):
+                for link in json.loads(candidate["links"]):
+                    matches = self._link_targets(candidate, link)
+                    if any(target["id"] == doc_id for target in matches):
+                        candidates.setdefault(candidate["id"], (candidate, "backlink"))
+                        break
+        results = []
+        for candidate, relation in candidates.values():
+            current = self._live_remote(candidate, session) if remote else self._source_now(candidate)
+            if current is not None and candidate["id"] != doc_id:
+                evidence = self._evidence(candidate)
+                title = self.label(candidate["id"], candidate["title"], session) if remote else candidate["title"]
+                results.append(dict(doc_id=candidate["id"], title=title, relation=relation,
+                                    evidence=public_evidence(evidence) if remote else evidence))
+                if len(results) >= limit:
+                    break
+        return results
+
+    def nearby(self, chunk_id, radius=2, remote=False, *, session=None):
+        session = (session or self.remote_session()) if remote else None
+        chunk = self._fragment(chunk_id)
+        if chunk is None:
+            return None
+        doc, lines = self._get_lines(chunk["doc_id"], remote, session)
+        if lines is None:
+            return None
+        rows = list(self.db.execute("SELECT * FROM fragments WHERE doc_id=? ORDER BY start,offset", (doc["id"],)))
+        index = next(i for i, row in enumerate(rows) if row["id"] == chunk_id)
+        chunks = [self._chunk(doc, row, lines) for row in rows[max(0, index - radius):index + radius + 1]]
+        return [self._safe_chunk(chunk, lines, session) for chunk in chunks] if remote else chunks
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vault", required=True, type=Path)
+    parser.add_argument("--state", required=True, type=Path)
+    parser.add_argument("--index", required=True, type=Path)
+    parser.add_argument("action", choices=("refresh", "inventory"))
+    options = parser.parse_args()
+    corpus = Corpus(options.vault, options.state, options.index)
+    try:
+        result = corpus.refresh() if options.action == "refresh" else corpus.inventory()
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    finally:
+        corpus.close()
+
+
+if __name__ == "__main__":
+    main()

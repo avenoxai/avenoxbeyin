@@ -1,0 +1,192 @@
+"""Rüya 0.5.0. No scheduling, model calls or source edits at import or invocation."""
+from __future__ import annotations
+import argparse
+from datetime import date
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+
+if __name__ == "__main__":
+    sys.path.append(str(Path(__file__).resolve().parent))
+
+import ozet
+import review
+import strategy
+import weekly
+
+VERSION = "0.5.0"
+
+
+def parse():
+    parser = argparse.ArgumentParser(allow_abbrev=False,description="Rüya " + VERSION)
+    parser.add_argument("--version", action="version", version=VERSION)
+    subs = parser.add_subparsers(dest="command", required=True)
+    for name in ("projects","inventory","preview","review","close","history","monthly","research"):
+        p = subs.add_parser(name,allow_abbrev=False)
+        p.add_argument("--enable", action="store_true", required=True)
+        if name in ("preview","review","close","history","monthly"):
+            p.add_argument("--project", type=Path, required=name!="monthly")
+            p.add_argument("--state", type=Path, required=name!="monthly")
+        if name in ("preview","review","close"):
+            p.add_argument("--allow-large", action="store_true")
+        if name in ("preview","history"):
+            p.add_argument("--show-local", action="store_true")
+        if name in ("inventory","review","close","monthly"):
+            p.add_argument("--input", type=Path, required=True)
+        if name == "close":
+            p.add_argument("--confirm", action="store_true",required=True)
+            p.add_argument("--answers", type=Path, required=True)
+        if name in ("monthly","research"):
+            p.add_argument("--as-of", default=date.today().isoformat())
+            p.add_argument("--trial-home", type=Path, required=name=="research")
+            if name == "monthly":
+                p.add_argument("--json", action="store_true")
+    return parser.parse_args()
+
+
+def _unique(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("Duplicate key")
+    return obj
+
+
+def load(path, *, expected=None):
+    p = path.absolute()
+    weekly._directory(p.parent)
+    if (p.suffix.lower() != ".json" or p.is_symlink() or p.resolve(strict=True) != p
+            or not p.is_file() or p.stat().st_nlink != 1 or p.stat().st_size > 4_000_000):
+        raise ValueError("Unsafe input")
+    raw = p.read_bytes()
+    if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("Changed review packet")
+    data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
+    if not isinstance(data,dict):
+        raise ValueError("Invalid input")
+    return data
+
+
+def _adapter(cfg):
+    """Resolve trusted local code exclusively from the machine's settings."""
+    from importlib.util import module_from_spec, spec_from_file_location
+    research = weekly._directory(cfg["research_dir"])
+    auto = weekly._directory(cfg["auto_dir"])
+    sys.path.append(str(research))
+    path = auto / "notes_auto.py"
+    if not path.is_file() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+        raise ValueError("Invalid note validator")
+    spec = spec_from_file_location("ruya_note_check", path)
+    validator = module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    validator.EXPANDED = cfg.get("expanded_astra") is True
+    validator.HISTORY = Path(cfg["trial"])
+    validator.IDENTITIES = Path(cfg["trial"]) / "remote-identities.json"
+    return validator
+
+
+def _automatic(a, packet, view):
+    meta = packet["automation"]
+    path = a.input.absolute()
+    config = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
+    if not config.is_absolute() or config.stat().st_size > 32768:
+        raise PermissionError("Missing automation settings")
+    cfg = load(config)
+    private = weekly._directory(cfg["private"])
+    if (cfg.get("version") != VERSION or meta["version"] != VERSION
+            or cfg.get("weekly") is not True or cfg.get("astra") is not True
+            or review.digest(cfg) != meta["settings"]
+            or Path(cfg["skill"]) != Path(__file__).resolve().parent
+            or a.state != private/"history" or a.project != Path(cfg["project"])
+            or (private/"DUR").exists() or (Path(cfg["auto_dir"])/"DUR").exists()
+            or path.name != "packet.json" or path.parent.parent != private):
+        raise PermissionError("Automation permission or scope changed")
+    status = load(path.with_name("status.json"))
+    due = date.fromisoformat(status["scheduled_for"]).isoformat()
+    counts = status["counts"]
+    if (status["status"] != "ok" or status["mode"] != "weekly"
+            or status["version"] != VERSION or path.parent.name != "weekly-" + due
+            or status["start"] != meta["at"] or status["period_end"] != due
+            or counts["selected_messages"] != len(meta["messages"])
+            or counts["selected_notes"] != len(meta["notes"])
+            or not isinstance(counts["packet_sha256"], str)
+            or load(path, expected=counts["packet_sha256"]) != packet):
+        raise ValueError("Uncommitted or changed packet")
+    validator = _adapter(cfg)
+    return review.bind_automatic(view,packet,validator,weekly._directory(cfg["vault"]),
+                                 weekly._directory(cfg["state"]),private)
+
+
+def summary(entry):
+    return {k:v for k,v in entry.items() if k not in
+            ("messages","rejected","accepted","pending","pending_sources","decisions")} | {
+        k:(len(entry[k]) if isinstance(entry[k],list) else entry[k])
+        for k in ("messages","rejected","accepted","pending","decisions") if k in entry}
+
+
+def run(a):
+    if not a.enable:
+        raise PermissionError
+    if ozet._motor_yeri()[1] is not None and not ozet.tam_suzgec():
+        raise PermissionError("Incomplete installed filter")
+    op = a.command
+    if op == "projects":
+        return ozet.listele()
+    if op == "inventory":
+        return review.task_audit.inventory(review.safe_notes(load(a.input)))
+    if op == "research":
+        end = date.fromisoformat(a.as_of)
+        return dict(period_start=end.replace(day=1).isoformat(), period_end=end.isoformat(),
+                    engine="0.3.0", metrics=strategy._trial(a.trial_home,end.replace(day=1),end))
+    if op == "monthly":
+        data = load(a.input)
+        if bool(a.state) != bool(a.project):
+            raise ValueError("Missing project or state")
+        if a.project:
+            if "weeks" in data:
+                raise ValueError("Use one source for history")
+            data["weeks"] = weekly.history(a.project,a.state,enabled=True)
+        report = strategy.build_report(data,as_of=a.as_of,trial_home=a.trial_home,enabled=True)
+        return report if a.json else strategy.render(report)
+    if op == "history":
+        rows = weekly.history(a.project,a.state,enabled=True)
+        return rows if a.show_local else [summary(w) for w in rows]
+    opts = dict(enabled=True,allow_large=a.allow_large)
+    if op == "preview":
+        view = weekly.preview(a.project,a.state,**opts)
+        return view if a.show_local else summary(view)
+    packet = load(a.input)
+    if "automation" in packet:
+        cutoff = weekly._timestamp(packet["automation"]["at"])
+        def validate(snapshot):
+            return _automatic(a,packet,snapshot)
+        view = validate(weekly.preview(a.project,a.state,now=cutoff,**opts))
+        opts.update(reviewed_at=cutoff,validate_selection=validate)
+    else:
+        # Legacy automation did not retain enough data for a safe close.
+        if a.input.name.lower() == "packet.json" and (
+                a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
+            raise ValueError("Review legacy evidence manually")
+        view = weekly.preview(a.project,a.state,**opts)
+    result, rows, notes = review.prepare(view,packet)
+    if op == "review":
+        return result
+    if op != "close" or not a.confirm:
+        raise PermissionError
+    decisions = review.decisions_for(result,rows,load(a.answers))
+    return summary(weekly.close(a.project,a.state,view["batch"],decisions,
+                                confirmed=True,note_ids=notes,**opts))
+
+
+if __name__ == "__main__":
+    try:
+        data = run(parse())
+        print(data if isinstance(data,str) else json.dumps(data,ensure_ascii=False,allow_nan=False,indent=2))
+    except (ImportError,LookupError,ValueError,TypeError,AttributeError,OSError,sqlite3.Error,RecursionError,OverflowError,
+            ozet.Hata) as exc:
+        # Untrusted paths, exception messages, payloads and decision text never land in a traceback.
+        print("İşlem tamamlanamadı. Kapsamı, izinleri, dosya biçimini, kanıtları ve güncel inceleme kimliğini kontrol edin.",
+              type(exc).__name__, file=sys.stderr)
+        sys.exit(1)

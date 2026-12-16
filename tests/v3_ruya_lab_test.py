@@ -1,0 +1,60 @@
+"""Discover isolated, synthetic tests without importing skill or lab modules into V3."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from v3_package_helpers import inherited_env
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RuyaLab(unittest.TestCase):
+    def suite(self, path):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = inherited_env(BEYIN_ENGINE_ROOT=str(ROOT/"template/.claude/scripts"),
+                                RUYA_CONFIG=str(Path(tmp)/"absent.json"))
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", "-m", "unittest", "discover",
+                 "-s", str(ROOT/"extras"/path), "-p", "test_*.py"],
+                env=env, cwd=tmp, capture_output=True, text=True, encoding="utf8", timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertRegex(result.stderr, r"Ran [1-9]\d* tests")
+
+    def test_roundtrip(self):
+        import runpy
+        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        apply = lab["apply"]
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            target = vault/".agents/skills/ruya"
+            target.mkdir(parents=True)
+            (target/"SKILL.md").write_text("fictional", encoding="utf8")
+            with self.assertRaises(ValueError):
+                apply(vault,write=True)
+            lab["BASE"].clear()
+            lab["BASE"].update(lab["files"](target))
+            self.assertEqual(len(apply(vault)),1)
+            apply(vault,write=True)
+            self.assertEqual(lab["files"](target),lab["files"](lab["SOURCE"]))
+            apply(vault,write=True,rollback=True)
+            self.assertEqual(lab["files"](target),lab["BASE"])
+            apply(vault,write=True)
+            apply(vault,write=True,rollback=True)
+            self.assertEqual(lab["files"](target),lab["BASE"])
+
+    def test_research(self):
+        self.suite("ruya-lab/research")
+
+    def test_reviews(self):
+        self.suite("ruya")
+
+    def test_automation(self):
+        self.suite("ruya-lab/auto")
+
+
+if __name__ == "__main__":
+    unittest.main()

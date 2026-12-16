@@ -1,4 +1,66 @@
-# Rüya (isteğe bağlı başlangıç paketi)
+# Rüya 0.5.0 · Yerel kullanım
+
+Kullanıcı açıkça isteyince bir Claude Code projesinin yeni konuşmalarını seçili notlarla karşılaştırma ve ay sonunda kanıtlarla değerlendirme. Araştırma motoru ayrıca kuruluysa onun geçerli kartlarını ve sonuç ölçümlerini de kullanır. Bu paket zamanlayıcı, günlük araştırma motoru, model veya bağımlılık kurmaz. Ağ çağrısı ve otomatik not yazımı yoktur. Python 3.11+ standart kütüphane. Kaynak ve kapsam için [SOURCE](SOURCE.md).
+
+İsteğe bağlı otomasyon için kaynak deposundaki [araştırma ve yönetim rehberine](../ruya-lab/README.md) bakın. Bu dizindeki elle inceleme yolu otomasyondan bağımsız çalışır. Eski özet aracı ve Jev ön elemesi kendi açık izinleriyle kullanılabilir.
+
+## Başlangıç
+
+Beyin'in üç yerel skill kökünde de `ruya` yoksa `python beyin.py skill-import --source PAKET --plan` ile inceleyin. Kurulum aynı komutun `--plan` kaldırılmış biçimidir. Önceden kurulu bir Rüya'yı ezmeyin. Bu sürümün izi ayrıdır, eski haftalık durumu değiştirmez. Yeni oturumda “Rüya haftalık inceleme” veya “stratejik Rüya” diyebilirsiniz. Kapalı bırakmak için çağırmayın. Bırakmak dosya silmez ve ayrıca kurulmuş bir görevi etkilemez.
+
+Aşağıdaki komutlar paketin içinden, açık kullanıcı isteğiyle çalıştırılır. P seçilen tek projenin mutlak klasörü, S yalnız kullanıcının erişebildiği ayrı yerel kayıt klasörüdür. İkisini de kabukta tam yollarla değiştirin. S'yi kasa, git deposu, sohbet arşivi veya eşitlenen alanda tutmayın. Komutlar aynı kullanıcı hesabında çalışır. Özetler varsayılan olarak yalnız sayı ve kimlik içerir. Metin çıktısını uzak istemciye, günlük dosyasına veya model sağlayıcısına iletmeyin.
+
+~~~text
+python -I -B -X utf8 ruya.py projects --enable
+python -I -B -X utf8 ruya.py preview --enable --project P --state S
+python -I -B -X utf8 ruya.py preview --enable --project P --state S --show-local
+python -I -B -X utf8 ruya.py inventory --enable --input packet.json
+python -I -B -X utf8 ruya.py review --enable --project P --state S --input packet.json
+python -I -B -X utf8 ruya.py close --enable --project P --state S --input packet.json --answers answers.json --confirm
+python -I -B -X utf8 ruya.py history --enable --project P --state S
+~~~
+
+`projects` yerel projelerin adını listeler. Seçilen ad tipik olarak kullanıcı evindeki `.claude/projects/` altındadır. İlk önizleme son yedi günü alır. Ardından aynı andaki ve gecikmeli iletileri kaybetmemek için ilk alt sınıra kadar yeniden tarar, işlenen mesaj kimliklerini eler. İlk sınırın gerisinde kalmış mesajlar kapsam dışı. Büyük önizleme için ayrıca izin aldıktan sonra `--allow-large` ekleyin. Kayıtlar tekrarlanabilir kimlikler, konu, gerekçe, karar ve sayılar içerir. Ham sohbet kopyalanmaz. Kullanıcıya özel metin gerekçeye de girmemelidir. Filtreler her kişisel bilgiyi tanıyamaz. Hiçbir gerçek dökümü sırf filtre çalıştı diye dışarı göndermeyin.
+
+## Haftalık dosyalar
+
+Yerel okuyucu veya kullanıcı, SKILL.md'deki göreve göre ayıklanmış kanıtları ve önerileri oluşturur. Komut satırı bunları denetler. `preview --show-local` çıktısından parti kimliği ve ilgili mesajların kimlikleri alınır. Notlara kısa takma kimlik verin. Aynı yerel notta birden fazla konu varsa satırlara ayırın. Örneğin aşağıda yer alan kurgusal notun satır kimliğini önce `inventory` ile alın. Her aday satır için bir denetim şarttır. “Açık” sözcüğü yanlış eşleşebilir. Aday satır sayısı ile görev sayısı farklı olabilir. Envanter, seçilmemiş notların tamlığına ilişkin bir garanti vermez.
+
+~~~json
+{
+  "batch":"ÖNİZLEME_KİMLİĞİ",
+  "notes":{"k1":"- [ ] Sera vanasının teslimini doğrula."},
+  "candidates":[{"topic":"Vana teslimi","kind":"open","reason":"İzleme kaydı bulunamadı.","action":"Teslimi sor.","confidence":"medium","source_ids":["k1"]}],
+  "audit":[{"id":"SATIR_KİMLİĞİ","disposition":"missing","source_ids":["k1"],"topic":"Vana teslimi"}]
+}
+~~~
+
+Kullanılabilen türler ve denetim durumları SKILL.md'de. Not anahtarı en çok 160, ayıklanmış metin en çok 4000 karakter. Aktif 0.3 araştırmasından ayrıca kullanıcıca seçilmiş en çok 100 kısa kartı isteğe bağlı `research` listesiyle verin. Her kart yalnız `target`, `reason`, `action` içerir. Tam veri tabanı veya kart dökümü vermeyin. `possible_overlap` araştırma içi ve araştırma ile haftalık arasında olası eşleşmeleri sıfır tabanlı indislerle verir. Haftalık sıra proposals, open, uncertain. Ortak terimler çelişkiyi de gösterebilir. Otomatik birleştirme yapılmaz, araştırma yanıtları kendi kuyruğundan verilir.
+
+`review` sonucunda hariç kalanları düzeltin veya çıkarın, yeniden inceleyin. Sonuçtaki `review_id` ve `decision_order` sırasını kullanın. Partideki mesaj, öneri ya da sağlanan not değiştiğinde eski onay kullanılamaz. Notların gerçek dosyada güncelliğini uygulamadan önce ayrıca doğrulayın. Kaynak seçimi ve anlamsal doğruluk okuyucunun sorumluluğundadır.
+
+~~~json
+{"review_id":"İNCELEME_KİMLİĞİ","decisions":[{"topic":"Vana teslimi","decision":"defer","reason":"Önce depo yanıtı bekleniyor."}]}
+~~~
+
+`accept`, `reject`, `defer` gerekçe ister. Düşük güveni kabul etmeyin veya ertelemeyin. Yeni kanıtla tekrar inceleyin ya da reddedin. Ertelemeyi çözerken ilk not dayanaklarını aynı şekilde yeniden sağlayın. Kabul ve ret tekrarları aynı proje içinde normalleştirilmiş başlıkla elenir. Başlığı değişmiş eş anlamlılar için insan kontrolü gerekir. Tekrar erteleme eski kararı korur. Kapanış sırasında başka bir yazıcı devreye girdiyse güncel önizlemeyle tekrarlayın. Kapatmadan vazgeçmek izi ilerletmez. Kapanış notları ve görevleri değiştirmez.
+
+## Aylık inceleme
+
+~~~text
+python -I -B -X utf8 ruya.py monthly --enable --input monthly-example.json --as-of 2026-12-16
+python -I -B -X utf8 ruya.py research --enable --trial-home T
+python -I -B -X utf8 ruya.py monthly --enable --input secim.json --project P --state S --trial-home T
+~~~
+
+[Örnek](monthly-example.json) tümüyle kurgudur. Kendi değerlendirmeniz için seçilmiş hedefleri, tarihli olayları ve doğrulanmış kaynakları ayrı bir dosyaya girin. `--project P --state S` kapanış geçmişi, `--trial-home T` 0.3.0 veri dizini içindir. İkisi de aylıkta isteğe bağlıdır. İkincisi kart gövdelerini getirmeden sadece karar, sonuç ve yeni kart ölçülerini okur. Tarih verilmezse yerel takvimde bugüne kadar olan ay değerlendirilir. Hiç karar verilmediyse oran hesaplanmaz. Tekrarlanan erteleme, kabul veya fayda sayılmaz. Alıntıların doğruluğunu ve dersin bilgi tabanında bulunmadığını okuyucu denetler.
+
+Test için üst klasörden `python -I -B -X utf8 -m unittest discover -s ruya` çalıştırın.
+
+
+## Önceki özet aracının kullanımı
+
+### İlk sürüm
 
 Onaylı hafıza bakımı. Ajan, son koşudan bu yana açılan oturumların dökümlerini kasayla
 karşılaştırır ve tek bir inceleme notunda öneriler yazar:

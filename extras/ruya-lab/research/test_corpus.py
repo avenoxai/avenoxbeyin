@@ -1,0 +1,280 @@
+"""Synthetic acceptance of local coverage and outward evidence boundaries."""
+
+import hashlib
+import os
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from corpus import Corpus
+from tools_read import ToolsRead
+from broker import Broker
+from concurrent.futures import ThreadPoolExecutor
+
+
+ENGINE = Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))
+
+
+class TestCorpus(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ruya-corpus-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.vault = self.base / "Vault"
+        self.state = self.base / "State"
+        self.vault.mkdir()
+        self.state.mkdir()
+        self.sqlite = self.state / "memory.sqlite3"
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            for table in ("records", "receipts"):
+                db.execute(f"create table {table}(id text primary key, payload text)")
+        self.corpus = Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
+        self.addCleanup(self.corpus.close)
+
+    def note(self, path, content, **fields):
+        file = self.vault / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content.encode("utf-8"))
+        payload = dict(source=path, kind="note", visibility="internal",
+                       source_sha256=hashlib.sha256(file.read_bytes()).hexdigest(), **fields)
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("insert or replace into records values(?, ?)", (path, json.dumps(payload)))
+        return file
+
+    def key(self, name):
+        return self.corpus.search(name, 4)[0]
+
+    def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
+        from unittest.mock import patch
+        c = self.corpus
+        self.note("knowledge/Orchard.md","Kayısıormanı için sulama kararı onaylandı.")
+        c.refresh()
+        before = c.candidate_ids()
+        self.assertTrue(before)
+        with c.db:
+            c.db.execute("UPDATE settings SET value='old' WHERE name='policy'")
+            c.db.execute("INSERT INTO terms VALUES('obsolete', 'old', 'OldCanary')")
+        with patch.object(c, "_store", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError):
+                c.refresh()
+        self.assertFalse(c.candidate_ids())
+        self.assertEqual(c.db.execute("SELECT count(*) FROM terms WHERE id='obsolete'").fetchone()[0], 1)
+        c.refresh()
+        self.assertEqual(before,c.candidate_ids())
+        self.assertEqual(c.db.execute("SELECT count(*) FROM terms WHERE id='obsolete'").fetchone()[0], 0)
+        self.assertTrue(c.search("Kayısıormanı"))
+
+    def test_full_coverage_packets_and_tools(self):
+        self.note("knowledge/Outside.md", "# Örnek yöntem\n\n" +
+                  "\n\n".join(f"ordinary block {i}" for i in range(150)) +
+                  "\n\n## Eşik\n\nBenzersiz denemeşablonu ve karşı örnek.\n\n## Ek bağlantılar\n\n[[GizliKayıt]]\n\n[[Diğer]]")
+        self.note("knowledge/Diğer.md", "# Followup\n\nikinci öğrenim")
+        self.note("knowledge/GizliKayıt.md", "---\nVisibility: PRIVATE\n---\n# GizliKayıt\n\nkratercanary")
+        self.note("🛠️ 600-Arsenal/Mixed.md", "# Karışık\n\nmerhabacanary\n\naddress@example.invalid")
+        self.note("daily/2026-01-01.md", "---\nremote_allowed: false\n---\n# Günlük\n\ntakvimcanary")
+        self.note("daily/2026-01-02.md", "# Deneme\n\nserbestgünlük")
+        self.note("🔮 850-Companion/Core.md", "# Companion\n\nyöncanary")
+        self.note("tasks/task.md", "# Yerel görev\n\ngörevcanary", project="Fixture independent scope")
+        receipt_file = self.vault / "receipts" / "r.md"
+        receipt_file.parent.mkdir()
+        receipt_file.write_text("---\nevent_id: fixture-event\n---\n# Makbuz\n\nmakbuzcanary",
+                                encoding="utf-8")
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("insert into receipts values('receipt-1', ?)",
+                       (json.dumps(dict(event_id="fixture-event", summary="shadow-duplicate")),))
+        report = self.corpus.refresh()
+        self.assertEqual(report["areas"]["receipt"]["v3_records_mapped"], 1)
+        self.assertEqual(report["areas"]["receipt"]["searchable"], 1)
+        self.assertEqual(len(self.corpus.search("shadow-duplicate")), 0)
+        outside = self.key("denemeşablonu")
+        self.assertGreater(outside.start, 300)
+        self.assertEqual(outside.section, "Eşik")
+        self.assertEqual(outside.evidence["path"], "knowledge/Outside.md")
+        private = self.key("kratercanary")
+        tools = ToolsRead(self.corpus, semantic_search=lambda *a, **kw: [(private.id, .9999), (outside.id, .8)])
+        safe_part = self.key("merhabacanary")
+        packet = tools.packet([private.id, outside.id, safe_part.id])
+        self.assertEqual([item["id"] for item in packet], [outside.id, safe_part.id])
+        sensitive_page = tools.call("read", {"doc_id": safe_part.doc_id})
+        self.assertNotIn("example.invalid", json.dumps(sensitive_page))
+        self.assertTrue(any(row.get("withheld") for row in sensitive_page["lines"]))
+        self.assertNotIn(outside.source_hash, json.dumps(packet))
+        self.assertNotIn("path", packet[0]["evidence"])
+        results = tools.call("search", {"query": "denemeşablonu", "mode": "hybrid"})
+        self.assertEqual(results["hits"][0]["id"], outside.id)
+        self.assertFalse(any(hit["id"] == private.id for hit in results["hits"]))
+        self.assertEqual(tools.call("read", {"doc_id": private.doc_id}), {"error": "unavailable"})
+        self.assertEqual(tools.call("read", {"doc_id": "d_" + "0" * 32}), {"error": "unavailable"})
+        seen_lines = []
+        start = 1
+        while start:
+            page = tools.call("read", {"doc_id": outside.doc_id, "start": start, "limit": 27})
+            seen_lines.extend(page["lines"])
+            start = page["next_start"]
+        self.assertEqual(len(seen_lines), page["total_lines"])
+        self.assertTrue(any(row.get("withheld") for row in seen_lines))
+        self.assertNotIn("GizliKay", json.dumps(seen_lines, ensure_ascii=False))
+        self.assertNotIn("GizliKayıt", json.dumps(seen_lines, ensure_ascii=False))
+        self.assertTrue(any("karşı örnek" in row.get("text", "") for row in seen_lines))
+        related = tools.call("related", {"doc_id": outside.doc_id})
+        self.assertEqual([item["doc_id"] for item in related["hits"]], [self.key("ikinci").doc_id])
+        self.assertTrue(tools.call("nearby", {"chunk_id": outside.id})["hits"])
+        compared = tools.call("compare", {"left_doc_id": outside.doc_id, "right_doc_id": self.key("ikinci").doc_id})
+        self.assertEqual(compared["left"]["evidence"]["version"], packet[0]["evidence"]["version"])
+        for token in ("takvimcanary", "yöncanary", "görevcanary", "makbuzcanary"):
+            self.assertTrue(self.corpus.search(token))
+            self.assertFalse(tools.call("search", {"query": token, "mode": "text"})["hits"])
+        self.assertTrue(tools.call("search", {"query": "serbestgünlük", "mode": "text"})["hits"])
+
+    def test_incremental_live_policy_revocation_move_and_removal(self):
+        rel = "knowledge/Scope.md"
+        source = self.note(rel, "# İş\n\nscopefixture\n\nlongpagepartial " + "a" * 11000)
+        self.corpus.refresh()
+        chunk = self.key("scopefixture")
+        tools = ToolsRead(self.corpus)
+        self.assertTrue(tools.packet([chunk.id]))
+        long_page = tools.call("read", {"doc_id": chunk.doc_id, "start": 5})
+        self.assertGreater(long_page["next_offset"], 0)
+        again = tools.call("read", {"doc_id": chunk.doc_id, "start": long_page["next_start"],
+                                    "offset": long_page["next_offset"]})
+        self.assertEqual(again["lines"][0]["offset"], long_page["next_offset"])
+        self.assertEqual(self.corpus.refresh()["operations"], {"unchanged": 1})
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            record = json.loads(db.execute("select payload from records").fetchone()[0])
+            record["remote_allowed"] = False
+            db.execute("update records set payload=?", (json.dumps(record),))
+        self.assertFalse(tools.packet([chunk.id]))
+        self.assertTrue(self.corpus.get_chunk(chunk.id))
+        self.assertEqual(self.corpus.refresh()["operations"], {"changed": 1})
+        self.note(rel, "# İş\n\nscopefixture")
+        self.assertIsNone(self.corpus.get_chunk(chunk.id))
+        self.assertFalse(tools.packet([chunk.id]))
+        self.assertEqual(self.corpus.refresh()["operations"], {"changed": 1})
+        new_chunk = self.key("scopefixture")
+        self.assertEqual(new_chunk.id, chunk.id)
+        self.assertTrue(tools.packet([chunk.id]))
+        policy = self.vault / ".beyin-remote.json"
+        policy.write_text('{"local_only_folders":["Knowledge"]}', encoding="utf-8")
+        self.assertFalse(tools.packet([chunk.id]))
+        policy.write_text('{invalid}', encoding="utf-8")
+        self.assertFalse(tools.packet([chunk.id]))
+        policy.unlink()
+        self.assertTrue(tools.packet([chunk.id]))
+        self.note("knowledge/Moved.md", source.read_text(encoding="utf-8"))
+        source.unlink()
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("delete from records where id=?", (rel,))
+        self.assertIsNone(self.corpus.get_chunk(chunk.id))
+        self.assertEqual(self.corpus.refresh()["operations"], {"added": 1, "removed": 1})
+        self.assertNotEqual(self.key("scopefixture").doc_id, chunk.doc_id)
+
+    def test_broker_citations_guard_and_thread_handoff(self):
+        first = self.note("knowledge/Methods.md", "# Bilgi\n\nörnekolay\n\nprivate@example.invalid")
+        self.note("knowledge/Counter.md", "# Örnek\n\nkarşıkanıt")
+        self.note("knowledge/Local.md", "---\nremote_allowed: false\n---\nyerelkanıt")
+        self.corpus.refresh()
+        example, counter, local = (self.key(term) for term in ("örnekolay", "karşıkanıt", "yerelkanıt"))
+        service = Broker(self.corpus, ToolsRead(self.corpus))
+        self.assertEqual([item["id"] for item in service.packet([example.id, local.id])], [example.id])
+        packet = service.call("compare", {"doc_id": example.doc_id, "other_id": counter.doc_id})
+        self.assertNotIn("private@example.invalid", json.dumps(packet))
+        for key in ("left", "right"):
+            citation = packet[key]["citations"][0]
+            ref = service.refs[citation["id"]]
+            self.assertEqual((ref["doc_id"], ref["start"], ref["end"], ref["text"]),
+                             tuple(citation[field] for field in ("doc_id", "start", "end", "text")))
+            self.assertNotIn("path", citation)
+        self.assertEqual(service.call("read", {"doc_id": local.doc_id}), {"error": "unavailable"})
+        with ThreadPoolExecutor(1) as executor:
+            self.assertTrue(executor.submit(service.guard).result())
+            self.assertTrue(executor.submit(service.tools.fresh_packet, [example.id]).result())
+            first.write_text("# Still here\n\nEdited", encoding="utf-8")
+            self.assertFalse(executor.submit(service.guard).result())
+
+    def test_identity_paths_urls_and_private_derivatives_are_withheld(self):
+        (self.base / "remote-identities.json").write_text(
+            '{"hard":["Synthetic Accountperson"],"aliases":["FictitiousName"]}', encoding="utf-8")
+        self.note("knowledge/MixedSafe.md",
+                  "# Evidence\n\nFictitiousName developed useful method\n\nSynthetic Accountperson: handle\n\n"
+                  "An unread URL https://example.invalid/private-query\n\nA path F:/unshared/local\n\n"
+                  "A named account @fixtureuser\n\nkan tahlili örnek\n\nreliable other line")
+        self.note("knowledge/PrivateBase.md", "---\nvisibility: private\n---\n# Base\n\nprivatecanary")
+        self.note("knowledge/connections/Derivative.md", "---\nsources: ['[[PrivateBase]]']\n---\n"
+                  "# Derived\n\nprivatecanaryderived")
+        self.corpus.refresh()
+        tools = ToolsRead(self.corpus)
+        shared = self.key("reliable")
+        answer = tools.call("read", {"doc_id": shared.doc_id})
+        safe = json.dumps(answer, ensure_ascii=False)
+        for value in ("Synthetic Accountperson", "FictitiousName", "example.invalid", "unshared",
+                      "@fixtureuser", "kan tahlili"):
+            self.assertNotIn(value, safe)
+        self.assertIn("[operator] developed useful method", safe)
+        derivative = self.key("privatecanaryderived")
+        self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
+
+    def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
+        self.note("tasks/Mixed.md", "# Maaşım 45200 lira oldu.\n\nGüvenilir komşu metni.\n\n"
+                  "Bu ay maaşım 45200 lira oldu.\n\n## Erişim kodum 594823\n\n"
+                  "API anahtarım gizliyumurta.\n\nBakiye 30241 TL.")
+        for _ in range(2):
+            self.corpus.refresh()
+            local = self.key("45200")
+            self.assertTrue(local)
+            self.assertFalse(self.corpus._fts_ids("45200",10,True))
+            self.assertFalse(self.corpus.search("45200",remote=True))
+            self.assertTrue(self.corpus.search("komşu",remote=True))
+            tools = ToolsRead(self.corpus)
+            output = str((tools.call("read",dict(doc_id=local.doc_id)),
+                          tools.packet(self.corpus.candidate_ids())))
+            for value in ("45200","594823","gizliyumurta","30241"):
+                self.assertNotIn(value,output)
+
+    def test_status_counters_and_navigation_edges_are_not_derivatives(self):
+        import corpus
+        perf = "🌙 860-Ruya/Performans.md"
+        center = "🌙 860-Ruya/Bekleyen Öneriler.md"
+        self.note(perf,"- 2026-03-12 10.20 · 0.3.0 · tamamlandı · kart 5 · Jev istekleri 41")
+        self.note(center,"- b9371661463e1adc · Portakalbahçesi yeni çiçek açtı")
+        self.note("tasks/Mirror.md","Portakalbahçesi yeni çiçek açtı")
+        self.note("tasks/Extract.md","Mevsimliközet yazıldı.\n\nKaynak: [[Mirror]]")
+        self.note("knowledge/Index.md","# Katılımcılar\n\n[[Mirror]]\n[[Extract]]\n[[New]]")
+        self.note("knowledge/New.md","Meşruduyuru raporu tamamlandı.\n\n[[Index]]")
+        self.note("tasks/Sibling.md","Kataloggüncellemesi tamamlandı. [[Index]] ile devam.")
+        self.note("daily/2026-01-01.md","Sabahgünlüğü tamamlandı. [[Index]] açık.")
+        self.note("receipts/abcd.md","Raporluörnek tamamlandı.",refs=["tasks/Sibling.md"])
+        self.note("850-Companion/Threads.md","Farklı konular tamamlandı. [[Index]]")
+        self.note("tasks/Meta.md","Gerçektürev alındı.",sources=["tasks/Mirror.md"])
+        self.note("tasks/Chain.md","Zincirtürev alındı.",source_note="tasks/Meta.md")
+        self.corpus.history = self.base/"history"
+        corpus.remember_center(self.vault,self.corpus.history)
+        # Legacy installations before the fix stored the generic status as a fingerprint.
+        signal = corpus.sha("tamamlandı".encode())
+        with closing(sqlite3.connect(self.corpus.history/"center-fingerprints.sqlite3")) as db,db:
+            db.execute("INSERT OR IGNORE INTO phrases VALUES(?,?,?)",(signal,1,signal))
+        for _ in range(2):
+            self.corpus.refresh()
+            for word in ("Portakalbahçesi","Mevsimliközet","Gerçektürev","Zincirtürev"):
+                self.assertFalse(self.corpus.search(word))
+            for word in ("Meşruduyuru","Kataloggüncellemesi","Sabahgünlüğü","Raporluörnek","Katılımcılar","Farklı"):
+                self.assertTrue(self.corpus.search(word))
+            self.assertTrue(self.corpus.search("Meşruduyuru",remote=True))
+
+    def test_existing_reader_opens_during_writer_transaction(self):
+        self.note("knowledge/Current.md", "# Test\n\ntransactionfixture")
+        self.corpus.refresh()
+        self.corpus.db.execute("BEGIN IMMEDIATE")
+        # A second process would similarly get the last committed snapshot.
+        second = Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
+        try:
+            self.assertTrue(second.search("transactionfixture"))
+        finally:
+            second.close()
+            self.corpus.db.rollback()
+
+
+if __name__ == "__main__":
+    unittest.main()
