@@ -90,6 +90,34 @@ class Delivery(unittest.TestCase):
     def test_stale(self):
         (self.dir/'s.md').write_text('revoked')
         self.assertFalse(self.call())
+    def outcome(self,choice):
+        with self.c:
+            return q.respond(self.c,self.v,self.h,'outcome',self.k[:8],choice,'Deneme kaydı')
+
+    def test_outcome_after_edit(self):
+        self.answer('uygula')
+        target=self.dir/'t.md'
+        target.write_text('Kaynak güncellendi.',encoding='utf8')
+        for choice in ('uygulandi','faydali'):
+            result=self.outcome(choice)
+            self.assertEqual(result['state'],'accepted')
+            self.assertFalse(result['source_modified'])
+        self.assertEqual(target.read_text('utf8'),'Kaynak güncellendi.')
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM delivery_log WHERE kind='outcome'").fetchone()[0],2)
+
+    def test_outcome_requires_matching_answer(self):
+        with self.assertRaises(ValueError):self.outcome('faydali')
+        self.answer('beklet',hours=1)
+        with self.assertRaises(ValueError):self.outcome('uygulandi')
+        self.answer('reddet')
+        with self.c:self.c.execute("UPDATE cards SET state='accepted' WHERE id=?",(self.k,))
+        with self.assertRaises(ValueError):self.outcome('faydali')
+        self.assertFalse(self.c.execute("SELECT 1 FROM delivery_log WHERE kind='outcome'").fetchone())
+
+    def test_edit_before_answer_still_blocks(self):
+        (self.dir/'t.md').write_text('Kaynak değişti.',encoding='utf8')
+        with self.assertRaisesRegex(ValueError,'stale'):self.answer('uygula')
+
     def test_repeat(self):
         self.answer('beklet',hours=1)
         self.assertFalse(self.call())

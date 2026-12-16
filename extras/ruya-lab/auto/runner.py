@@ -191,7 +191,7 @@ def run_review(mode,end,now,dest,*,probe=False):
     commit_packet=None
     if mode=="weekly":
         meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:config.allowed("weekly_jev"))
-        packet, checked=weekly_auto.build(view,notes,ask,jev=meter)
+        packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ)
         scope.update(checked["coverage"])
         if not elapsed: raise RuntimeError("no weekly sources")
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])

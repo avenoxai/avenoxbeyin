@@ -7,7 +7,7 @@ on sys.path and provide a bounded, tool-free ask(prompt, schema) callable.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -220,14 +220,14 @@ def _check_dates(messages, articles, tasks, packet, dates):
                 raise ValueError("stale_chronology")
 
 
-def build(view,notes,ask,*,jev=None):
+def build(view,notes,ask,*,jev=None,tz=timezone.utc):
     messages,articles,tasks,coverage=_select(view,notes)
     local=dict(view,messages=messages)
     text_by_id={row["id"]:row["text"] for row in articles}
     dates={a["id"]:a["date"] for a in articles}
     for m in messages:
         stamp=datetime.fromisoformat(m["at"].replace("Z","+00:00"))
-        dates[m["id"]]=stamp.astimezone().date().isoformat()
+        dates[m["id"]]=stamp.astimezone(tz).date().isoformat()
     coverage["evidence_dates"]=dates
     if not messages and not articles:
         coverage["jev"]=weekly_jev.compare([],[],None)

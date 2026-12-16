@@ -1,6 +1,7 @@
 from datetime import datetime, date
 from pathlib import Path
-from unittest.mock import patch
+from contextlib import nullcontext
+from unittest.mock import MagicMock, patch
 import json, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
@@ -82,13 +83,16 @@ class Flow(unittest.TestCase):
                             events=[dict(goal="aa",note="n1",kind="progress",fact=note2,pattern="")],patterns=[])
             return dict(candidates=[dict(kind="learning",topic="Ölçüm günü",action="Takvimde göster.",
                         reason="Tarihi kesinleşti.",source_ids=["msg1"],confidence="high")],audit=[])
-        with patch.object(r,"inputs",return_value=sample),patch.object(r.notes_auto,"guard",return_value=True),patch.object(r.modelio,"Session",wraps=r.modelio.Session) as session:
-            if not real:
-                reader=session.return_value
-                reader.stats=[dict(seconds=3)]
-                reader.ask.side_effect=ask
+        session=nullcontext()
+        if not real:
+            reader=MagicMock(stats=[dict(seconds=3)])
+            reader.ask.side_effect=ask
+            session=patch.object(r.modelio,"Session",return_value=reader)
+        with patch.object(r,"inputs",return_value=sample),patch.object(r.notes_auto,"guard",return_value=True),session:
             end=date(2026,12,31) if monthly else date(2026,12,20)
             counts=r.run_review(mode,end,self.now,self.dest)
+            if not real:
+                reader.ask.assert_called_once()
             self.assertTrue((self.dest/"REPORT.md").is_file())
             if not monthly:
                 self.assertNotIn(raw[0]["text"],(self.dest/"packet.json").read_text("utf8"))
@@ -102,6 +106,15 @@ class Flow(unittest.TestCase):
             return counts
 
     def test_weekly(self): self.example("weekly")
+
+    def test_weekly_report_uses_runner_timezone(self):
+        # The fixture's 14:30 UTC message is already on the next day at UTC+10.
+        for hours,day in ((10,"20"),(-5,"19")):
+            with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
+                self.example("weekly")
+                self.assertIn("msg1 (2026-12-"+day+")",(self.dest/"REPORT.md").read_text("utf8"))
+
+
     def test_monthly(self): self.example("monthly")
 
 

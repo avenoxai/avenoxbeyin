@@ -214,6 +214,18 @@ def display(c,vault,home):
     c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('render_pending','false')")
     return visible
 
+ANSWER_STATES={'uygula':'accepted','düzenle':'edited','duzenle':'edited','reddet':'rejected','beklet':'hold'}
+
+def decided(c,key,status):
+    # An applied change can invalidate the original evidence. Bind feedback to the
+    # last recorded decision for this exact card, never to a new card on its topic.
+    if status not in ('accepted','edited','rejected'):
+        return False
+    row=c.execute("""SELECT json_extract(data,'$.choice') FROM delivery_log
+                     WHERE kind='answer' AND json_extract(data,'$.id')=?
+                     ORDER BY rowid DESC LIMIT 1""",(key,)).fetchone()
+    return bool(row and ANSWER_STATES.get(row[0])==status)
+
 def respond(c,vault,home,command,key,choice,note='',hours=None):
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
@@ -223,17 +235,18 @@ def respond(c,vault,home,command,key,choice,note='',hours=None):
     rows=c.execute('SELECT id,state,body,snapshot FROM cards WHERE id LIKE ?',(key+'%',)).fetchall()
     if len(rows)!=1:raise ValueError('ambiguous id')
     k,status,body,snap=rows[0]
-    if status not in (*OPEN,'accepted','edited','rejected') or not _ruya3_guard(c,vault,state)(json.loads(body),snap):
-        raise ValueError('stale')
     if note:note=clean(note)
     if command=='answer':
         if status not in OPEN:raise ValueError('already answered')
-        status={'uygula':'accepted','düzenle':'edited','duzenle':'edited','reddet':'rejected','beklet':'hold'}[choice]
+        if not _ruya3_guard(c,vault,state)(json.loads(body),snap):raise ValueError('stale')
+        status=ANSWER_STATES[choice]
         if status=='edited' and not note:raise ValueError('scope required')
         if hours is not None and (status!='hold' or not 1<=hours<=168):raise ValueError('hours')
         c.execute('UPDATE cards SET state=?,due=? WHERE id=?',(status,time.time()+hours*3600 if hours else None,k))
     elif command!='outcome' or choice not in ('faydali','gereksiz','yanlis','belirsiz','uygulandi','degisti','karsi_ornek') or (choice!='belirsiz' and not note):
         raise ValueError('outcome evidence required')
+    elif not decided(c,k,status):
+        raise ValueError('matching decision required')
     log(c,command,id=k,choice=choice,note=note)
     display(c,vault,home)
     return dict(id=k,state=status,source_modified=False)

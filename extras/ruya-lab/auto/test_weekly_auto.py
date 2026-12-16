@@ -1,5 +1,6 @@
 """Offline synthetic tests. No actual conversations, model or state."""
 from copy import deepcopy
+from datetime import timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
@@ -127,6 +128,18 @@ class WeeklyAuto(unittest.TestCase):
         self.assertEqual(out["coverage"]["repair"],"incomplete_audit")
         self.assertEqual(out["audit"]["missing"],1)
         self.assertEqual(out["open"][0]["source_ids"],["n1"])
+
+    def test_closure_uses_configured_day(self):
+        notes=[dict(note("n1","- [ ] Boya al."),date="2026-12-20")]
+        self.view["messages"]=[dict(msg("m1","Boyayı aldım."),at="2026-12-19T22:10:00Z")]
+        ident=w.task_audit.inventory({"n1":notes[0]["text"]})[0]["id"]
+        audit=dict(id=ident,source_ids=["n1","m1"],disposition="closed",topic="")
+        ask=Mock(return_value=answer(audit=[audit]))
+        _,out=w.build(self.view,notes,ask,tz=timezone(timedelta(hours=3)))
+        self.assertEqual(out["coverage"]["evidence_dates"]["m1"],"2026-12-20")
+        self.assertEqual(ask.call_count,1)
+        with self.assertRaisesRegex(ValueError,"closure_chronology"):
+            w.build(self.view,notes,ask,tz=timezone.utc)
 
     def test_no_silent_closure(self):
         notes=[note("n1","- [ ] Boya al.")]
