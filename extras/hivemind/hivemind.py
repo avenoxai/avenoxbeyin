@@ -2363,6 +2363,15 @@ def paylas_yaz(kovan, metin):
     return yol
 
 
+def anahtar_giris_ipucu(metin):
+    """Reddedilen giriş için yalnız sabit bir açıklama döndürür."""
+    if not metin.strip():
+        return "Giriş boş. Anahtarın terminale yapıştırıldığını kontrol et."
+    if re.fullmatch(r"[0-9a-fA-F]{5}-[0-9a-fA-F]{5}", metin.strip()):
+        return "Bu giriş parmak izi biçiminde. Parmak izi yalnız karşılaştırma içindir. Ortak anahtarı gir."
+    return "Ortak anahtarı başındaki HM3- veya HM2- dahil, tırnaksız ve tek satır halinde gir."
+
+
 def anahtar_al(a):
     """Girilecek anahtarı okur: panodan, bir dosyadan ya da yankısız sorarak. Hatalı girişte yeniden sorar."""
     if a.pano or a.dosya:
@@ -2379,13 +2388,14 @@ def anahtar_al(a):
             raise Hata("%s geçerli bir anahtar yok; anahtar 'HM3-' ile başlar" % ("panoda" if a.pano else "dosyada"))
         return cozulen
     for kalan in (2, 1, 0):
-        cozulen = anahtar_coz(getpass.getpass("Ortak anahtar (yazarken görünmez): "))
+        metin = getpass.getpass("Ortak anahtar (yazarken görünmez): ")
+        cozulen = anahtar_coz(metin)
         if cozulen:
             return cozulen
+        ipucu = anahtar_giris_ipucu(metin)
         if kalan:
-            print("Anahtar tanınmadı: eksik ya da bir harfi hatalı. Yeniden gir (kalan deneme: %d)." % kalan,
-                  file=sys.stderr)
-    raise Hata("anahtar üç denemede de tanınmadı; hiçbir şey kaydedilmedi. Anahtarı karşı taraftan yeniden iste")
+            print("Anahtar tanınmadı. %s Yeniden gir (kalan deneme: %d)." % (ipucu, kalan), file=sys.stderr)
+    raise Hata("anahtar üç denemede de tanınmadı; hiçbir şey kaydedilmedi. " + ipucu)
 
 
 def komut_anahtar(a):
