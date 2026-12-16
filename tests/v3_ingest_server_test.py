@@ -479,6 +479,15 @@ class IngestServerTest(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertTrue((self.vault / response['file']).read_bytes().endswith(body + b'\n'))
 
+    def test_json_null_title_and_text_are_not_saved_as_the_word_none(self):
+        status, response = self.post_in_memory(b'{"title": null, "text": "merhaba dunya"}', 'application/json')
+        self.assertEqual(status, 201)
+        content = (self.vault / response['file']).read_text(encoding="utf-8")
+        self.assertIn("# merhaba dunya", content)
+        self.assertNotIn("None", content)
+        target, _ = ingest_server.save_capture(self.vault, {"title": "Baslik", "text": None})
+        self.assertNotIn("None", target.read_text(encoding="utf-8"))
+
     def test_ingest_content_type_uses_media_type_only(self):
         for content_type, expected in (
             ('Application/JSON; charset=utf-8', b'capture'),
