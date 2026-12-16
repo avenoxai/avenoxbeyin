@@ -375,6 +375,11 @@ class HostileTreeTest(Base):
             result, codes = self.review(source)
             self.assertEqual((codes, result['importable']), ({'frontmatter'}, True))
 
+    def test_indented_block_description_is_filled(self):
+        source = write(self.base / 'blok', {'SKILL.md': b'---\nname: blok\ndescription:\n  uzun aciklama\n---\n'})
+        result, codes = self.review(source)
+        self.assertEqual(codes, set())
+
     @unittest.skipUnless(POSIX, 'symlinks and named pipes')
     def test_links_are_not_followed(self):
         source = write(self.base / 'baglar', {'SKILL.md': skill_md()})
