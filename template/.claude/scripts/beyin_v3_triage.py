@@ -880,7 +880,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         rules_file = comp_dir / 'Kurallar.md'
         if eligible(rules_file):
             try:
-                text = rules_file.read_text(encoding='utf-8')
+                text = rules_file.read_text(encoding='utf-8-sig')
                 info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
@@ -888,7 +888,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         threads_file = comp_dir / 'Threads.md'
         if eligible(threads_file):
             try:
-                text = threads_file.read_text(encoding='utf-8')
+                text = threads_file.read_text(encoding='utf-8-sig')
                 lines = list(_unfenced_thread_lines(text.splitlines()))
                 text = '\n'.join(lines)
                 in_active = False
@@ -936,7 +936,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         session_file = comp_dir / 'Last-Session.md'
         if eligible(session_file):
             try:
-                text = session_file.read_text(encoding='utf-8')
+                text = session_file.read_text(encoding='utf-8-sig')
                 m = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', text)
                 if m:
                     info['last_session'] = m.group(1)
