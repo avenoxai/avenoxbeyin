@@ -106,6 +106,31 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertFalse(any('log_beyin' in row['path'] or str(self.home) in row['path']
                              for row in result.get('retired_foreign_hooks', [])), result)
 
+    def test_settings_json_keeps_this_vaults_runner_registered_for_another_state(self):
+        # A checked-in registration the user wrote for another environment of the same vault
+        # (a cloud copy with its own state folder) is not this install's to retire.
+        gate = '[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0; cd "$CLAUDE_PROJECT_DIR" || exit 0; '
+        cloud = gate + 'python3 .claude/scripts/beyin_v3_hook.py --vault "$CLAUDE_PROJECT_DIR" ' \
+                       '--state "$HOME/.local/state/beyin-v3/cloud" --harness claude'
+        other = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                         self.vault, '--state', self.base / 'other-state', '--harness', 'claude'])[0]
+        same = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                        self.vault, '--state', self.state, '--harness', 'claude'])[0]
+        hooks = {'SessionStart': [{'hooks': [{'type': 'command', 'command': cloud}]}],
+                 'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': other},
+                                                 {'type': 'command', 'command': same}]}]}
+        path = self.vault / '.claude/settings.json'
+        path.write_text(json.dumps({'hooks': hooks}, indent=2) + '\n', encoding='utf-8')
+        for run in ('install', 'reinstall'):
+            result = self.cli()
+            with self.subTest(run=run):
+                commands = all_commands(path)
+                self.assertIn(cloud, commands)
+                self.assertIn(other, commands)
+                self.assertNotIn(same, commands)
+                self.assertEqual(sorted((row['file'], row['event']) for row in result.get('kept_other_state_hooks', [])),
+                                 [('.claude/settings.json', 'SessionStart'), ('.claude/settings.json', 'UserPromptSubmit')])
+
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
         self.cli('--uninstall')

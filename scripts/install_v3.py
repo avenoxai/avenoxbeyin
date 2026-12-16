@@ -546,6 +546,34 @@ def beyin_runner(text, vault, kept=(), legacy=True, resolve=True):
     return None
 
 
+def other_state_runner(handler, vault, state):
+    """True for a V3 runner of this vault that names a --state other than this install's.
+
+    `.claude/settings.json` is checked in and shared, while install registers Beyin in the
+    machine's own settings.local.json. A V3 handler there that points at this vault but at
+    another state folder is a registration the user wrote for another environment (a cloud
+    copy of the vault, a container): it runs its own Beyin install and is not this one's to
+    retire. A runner of another location (a moved vault) stays Beyin's, as before."""
+    found = beyin_runner(handler_text(handler), vault, legacy=False)
+    if not found or not found[1]:
+        return False
+    words = hook_words(handler_text(handler))
+    for index, word in enumerate(words):
+        if word.startswith("--state="):
+            named = word.split("=", 1)[1]
+        elif word == "--state" and index + 1 < len(words):
+            named = words[index + 1]
+        else:
+            continue
+        if named.startswith(("~", "$", "%")):
+            return True  # resolved by the shell of that environment: not this install's folder
+        try:
+            return os.path.normcase(os.path.realpath(named)) != os.path.normcase(os.path.realpath(state))
+        except (OSError, ValueError):
+            return True
+    return False
+
+
 def handler_text(handler):
     return handler.get("command", "") + " " + " ".join(shlex.quote(str(arg)) for arg in handler.get("args", []))
 
@@ -1615,6 +1643,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     kiro_adapter = vault / ".claude/scripts/beyin_v3_kiro.py"
     # Beyin hook handlers that named another location (a moved or copied vault): retired, and named in the result.
     retired_foreign = []
+    kept_other_state = []
     def foreign(name, event):
         return lambda path: retired_foreign.append({"file": name, "event": event, "path": path})
 
@@ -1701,9 +1730,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and path.exists():
         data = json.loads(read_for_merge(path, "utf-8-sig"))
+        def retire(handler, event):
+            if handler.get("command", "") not in manifest.get("commands", []) and other_state_runner(handler, vault, state):
+                kept_other_state.append({"file": ".claude/settings.json", "event": event})
+                return False
+            return managed_handler(handler, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
-                                     if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
+                                     if (remaining := [h for h in group.get("hooks", []) if not retire(h, event)])]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
@@ -2100,6 +2134,8 @@ On an empty local context search, use a configured note-language hint to retry w
         result['stale_legacy_locks'] = migration_plan['stale_legacy_locks']
     if retired_foreign:
         result['retired_foreign_hooks'] = retired_foreign
+    if kept_other_state:
+        result['kept_other_state_hooks'] = kept_other_state
     return result
 
 
