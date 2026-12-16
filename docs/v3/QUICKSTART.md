@@ -127,7 +127,8 @@ options. `audience` accepts only `internal` and `public`; any other value is
 rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
 `--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`.
 The `--harness` option takes precedence over the JSON `harness` field, and omitting
-both uses `codex`. Reuse an event ID only for the same outcome.
+both uses `codex`, except that a request without `session` from a shell whose only
+client ID is `CLAUDE_CODE_SESSION_ID` uses `claude`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
 `--summary` or `--summary-file PATH` (UTF-8), and at least one repeatable `--ref`.
 `--session` is optional. `--link URL` (JSON `links`) names an external result such as

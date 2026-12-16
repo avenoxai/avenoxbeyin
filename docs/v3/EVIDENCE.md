@@ -17,10 +17,11 @@ için genişletilmez; her paragraf ayrı bir kaynak gibi kalır.
 
 Strict arama seçimini değiştirmez. Jev kartı dar ve varsa geniş seçimin her
 pasajına yer ayırır; uzun parçada sorguya uyan pencereyi kullanır. Gevşek adayın
-ilgili pasajı karttan önce yerelde seçilir. Kurtarıldığında dar görünüm notun
-ilk üç `TOP_CONTEXT_TEXT` penceresidir (en fazla 3.300 karakter). Yerel teslim
+ilgili pasajı karttan önce yerelde seçilir. Kurtarıldığında dar görünüm, ilk üç
+`TOP_CONTEXT_TEXT` penceresinden (3.300 karakter) 500 karakteri birincil eşleşen
+pasaja ayırır: notun ilk en fazla 2.800 karakteri ve o pasajın 500 karakterlik penceresi. Yerel teslim
 önce notun tamamını, sonra açılışla birincil eşleşen pasajı, sonra açılışla
-bu pasajın sorguya göre seçilen en fazla 600 karakterlik penceresini taşıyan
+bu pasajın sorguya göre seçilen en fazla 500 karakterlik penceresini taşıyan
 `wider` alternatiflerini dener. `pack_widened` yalnız bütün dar kayıtlar teslim
 edildikten sonra kalan bütçeye tam sığan ilk alternatifi kullanır. Hiçbiri
 sığmazsa açılış kalır; dar görünüm normal zarf kotasıyla kırpılabilir.
