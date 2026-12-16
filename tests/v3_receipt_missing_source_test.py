@@ -49,6 +49,21 @@ class MissingReceiptSourceViewTest(unittest.TestCase):
         self.assertTrue(all(path.is_file() for path in files) and len(files) > 1)
         return ''.join(path.read_text(encoding='utf-8') for path in files)
 
+    def test_path_placeholder_is_literal_in_both_views_only(self):
+        self.beyin('sync')
+        summary = ('projects/<proje>/ and `projects/<proje>/` plus <br> and [[notlar/genel]]'
+                   ' then `unmatched projects/<other>/')
+        receipt = self.beyin('receipt', '--event-id', 'path-placeholder',
+                             '--summary', summary, '--ref', 'notlar/genel.md')
+        source = self.vault / receipt['source']
+        original = source.read_bytes()
+        self.assertIn(summary, original.decode('utf-8'))
+        for _ in range(2):
+            self.beyin('sync')
+            expected = summary.replace('<proje>', '&lt;proje&gt;', 1).replace('<other>', '&lt;other&gt;')
+            self.assertEqual(self._views_text().count(expected), 2)
+            self.assertEqual(source.read_bytes(), original)
+
     def test_missing_receipt_file_avoids_broken_lint_links_and_recovers_when_restored(self):
         self.beyin('sync')
         r1 = self.beyin('receipt', '--event-id', 'synthetic-open-receipt',
