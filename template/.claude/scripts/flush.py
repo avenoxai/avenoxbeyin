@@ -533,6 +533,19 @@ def _append_daily(
         daily_stat = daily_dir.lstat()
     if _link_like(daily_stat) or not stat.S_ISDIR(daily_stat.st_mode):
         raise OSError("unsafe-daily-directory")
+    # Windows O_APPEND is not atomic and the header check races: serialize all sessions.
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock_handle = (STATE_DIR / "daily-append.lock").open("a+", encoding="utf-8")
+    with lock_handle, _portalock.exclusive(lock_handle):
+        _append_daily_locked(daily_dir, summary, reason, now)
+
+
+def _append_daily_locked(
+    daily_dir: Path,
+    summary: str,
+    reason: str,
+    now: dt.datetime,
+) -> None:
     date_text = now.strftime("%Y-%m-%d")
     daily_path = daily_dir / f"{date_text}.md"
     try:

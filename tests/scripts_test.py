@@ -1005,6 +1005,42 @@ raise SystemExit(int(os.environ.get("BEYIN_TEST_EXIT", "0")))
         self.assertFalse((self.state / "health.json").exists())
 
 
+class FlushDailyAppendConcurrencyTest(unittest.TestCase):
+    def test_parallel_daily_appends_keep_every_summary_and_one_header(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="beyin-daily-race-") as raw:
+            root = Path(raw)
+            scripts = root / ".claude" / "scripts"
+            scripts.mkdir(parents=True)
+            for name in ("flush.py", "_portalock.py"):
+                shutil.copy2(SOURCE_SCRIPTS / name, scripts / name)
+            go = root / "go"
+            code = (
+                "import sys,time,datetime as dt\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import flush\n"
+                "go = Path(sys.argv[3])\n"
+                "while not go.exists(): time.sleep(0.001)\n"
+                "flush._append_daily(Path(sys.argv[2]), 'ozet' + sys.argv[4],"
+                " 'end', dt.datetime(2026, 1, 1, 10, 0))\n"
+            )
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, "-c", code, str(scripts), str(root),
+                     str(go), str(i)]
+                )
+                for i in range(6)
+            ]
+            time.sleep(1.5)
+            go.write_text("go", encoding="utf-8")
+            for proc in procs:
+                self.assertEqual(proc.wait(timeout=60), 0)
+            text = (root / "daily" / "2026-01-01.md").read_text(encoding="utf-8")
+            for i in range(6):
+                self.assertIn(f"ozet{i}", text)
+            self.assertEqual(text.count("# Günlük Log"), 1)
+
+
 class GrafKontrolTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="beyin-graf-tests-")
