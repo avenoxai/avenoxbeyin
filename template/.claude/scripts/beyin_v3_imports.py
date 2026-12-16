@@ -151,9 +151,10 @@ def _frontmatter(head):
                 block = b'\n'.join(lines[1:end]).decode('utf-8')
             except UnicodeDecodeError:
                 return False, False
-            rows = [row.partition(':') for row in block.splitlines() if row[:1].isalpha()]
-            filled = {key.strip() for key, _, value in rows if value.strip()}
-            return {'name', 'description'} <= filled, bool({key.strip() for key, _, _ in rows} & CAPABILITY_KEYS)
+            rows = [row.partition(':') for row in block.splitlines() if row[:1].isalpha() or row[:1] in '"\'']
+            filled = {key.strip().strip('"\'') for key, _, value in rows if value.strip()}  # "name": is a key too
+            return ({'name', 'description'} <= filled,
+                    bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
     return False, False
 
 
