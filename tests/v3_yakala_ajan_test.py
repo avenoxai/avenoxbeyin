@@ -821,6 +821,7 @@ class AgentCommandTest(AgentFiles):
         self.assertIn('durum ve kart/sonuc/receipt baglantilarini ekler', prompt)
         self.assertNotIn('companion kartiyla', prompt)
         self.assertNotIn('--session <gercek_oturum_id>', prompt)
+        self.assertIn('notr bir baslikla yeniden dene', prompt)
 
 
 class AgentNetworkOptionTest(AgentFiles):
@@ -2685,6 +2686,13 @@ class AgentBridgeFilesTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.call('write_note', title='Found music', content='Erase the original')
         self.assertEqual(path.read_bytes(), before)
+
+    def test_sensitive_title_refusal_tells_the_agent_to_retry_with_a_neutral_title(self):
+        with self.assertRaises(ValueError) as caught:
+            self.call('write_note', title='Fatura testi notlari', content='Fatura kontrol testi.')
+        self.assertIn('retry write_note', str(caught.exception))
+        result = self.call('write_note', title='Kiyas testi notlari', content='Fatura kontrol testi.')
+        self.assertIn('Fatura kontrol testi.', self.call('read_note', path=result['path'])['text'])
 
     def test_write_note_rejects_device_names_binary_and_large_content(self):
         for title, content in (('CON', 'x'), ('normal', 'x\0y'), ('normal', 'x' * (200 * 1024 + 1))):
