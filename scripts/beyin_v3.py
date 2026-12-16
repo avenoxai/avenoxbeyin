@@ -3534,8 +3534,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 if '--file' in inputs:
                     return inputs.pop('--file')
                 if args.file == '-':
-                    return sys.stdin.read(4097)
-                with Path(args.file).open(encoding='utf-8') as handle:
+                    return sys.stdin.read(4097).removeprefix('\ufeff')  # Windows shells may prepend a BOM
+                with Path(args.file).open(encoding='utf-8-sig') as handle:
                     return handle.read(4097)
 
             backfill_only = (args.show or args.skip or args.page is not None

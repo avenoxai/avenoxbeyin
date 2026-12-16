@@ -625,6 +625,24 @@ class InstalledTraceTest(unittest.TestCase):
                               cwd=self.vault, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
 
+    def test_write_file_with_utf8_bom_does_not_leak_bom_into_trace(self):
+        # PowerShell 5.1 and Notepad save "UTF-8" files with a BOM; it must not enter the paragraph.
+        (self.state / 'chat-trace.json').write_text('{"schema":1,"enabled":true}', encoding='utf-8')
+        session = hashlib.sha256(b'synthetic-chat').hexdigest()[:24]
+        summary = self.root / 'iz.txt'
+        summary.write_bytes(b'\xef\xbb\xbf' + 'Sentetik BOM özeti.'.encode('utf-8'))
+        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'),
+                               'chat-trace', 'write', '--harness', 'claude', '--session', session,
+                               '--file', str(summary)],
+                              capture_output=True, text=True, encoding='utf-8', env=self.env,
+                              cwd=self.vault, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        notes = list((self.vault / 'knowledge/conversations').glob('*.md'))
+        self.assertEqual(len(notes), 1)
+        text = notes[0].read_text(encoding='utf-8')
+        self.assertIn('Sentetik BOM özeti.', text)
+        self.assertNotIn('\ufeff', text)
+
     def test_kaydetme_said_while_trace_was_off_still_holds_after_it_is_turned_on(self):
         # The receipt reminder hook marks [kaydetme] even while chat trace is off; backfill
         # already honours that marker, so the live hint and write must not bypass it.
