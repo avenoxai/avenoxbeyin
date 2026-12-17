@@ -1,0 +1,7 @@
+/* Optional desktop File explorer styling. Only the root receipts folder.
+   Disable this snippet to restore the row. This is not access control. */
+body:not(.is-mobile) .workspace-split.mod-left-split
+.workspace-leaf-content[data-type="file-explorer"]
+.nav-folder:has(> .nav-folder-title[data-path="receipts"]) {
+  display: none;
+}

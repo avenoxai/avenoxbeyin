@@ -7,6 +7,8 @@ V3'te Markdown kaynak, SQLite yerel indeks, Codex/Claude Code/Antigravity, [Herm
 
 [Yeni kullanıcı başlangıcı](../../README.md) · [Ajanla kurulum](../../SETUP-V3.md) · [Güncelleme/geri alma](UPDATE.md) · [Birden çok makine](MULTI-MACHINE.md) · [Kademeli çoklu cihaz düzeni](DEVICES.md) · [Kasa yedeği](BACKUP.md) · [Kaynak şeması](MARKDOWN.md) · [Runtime](RUNTIME.md)
 
+[Hedeften işe ve isteğe bağlı Obsidian görünümlerine](examples/obsidian/README.md) · Kurgusal örnek, görev ve bilgi listeleri.
+
 [Sorgu değişikliklerini karşılaştırma ve kendi kasanızda ölçüm](QUERY-EXPERIMENTS.md).
 
 Geliştiriciler için: [kaynak ve dağıtım sınırları envanteri](MODULE-BOUNDARIES.md) · [kanıt projeksiyonu](EVIDENCE.md) · [parça sözleşmesi](PARTS.md) · [dış parçalar](DIS-PARCALAR.md).

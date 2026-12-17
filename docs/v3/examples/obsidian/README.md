@@ -59,3 +59,37 @@ Bu örnek için açma.
   varsa bitişte gerçek sonuç ve görev kimliğini taşıyan kaynağı göster.
 - Threads içinde mevcut açık konuyu yerinde güncelle. Listeyi kopyalama.
   Bir işin kapanması hedefin veya diğer işlerin de bittiğini göstermez.
+
+### Obsidian'da iki canlı liste
+
+1. [Çalışma masası](Calisma-masasi.md) içeriğini **yeni ve boş** bir Markdown
+   notuna kopyala. Aynı adda not varsa başka ad seç. Görev ve bilgi klasörlerinin
+   dışında tut. Kendi ana sayfandan bağlantı verebilirsin.
+2. Önce [Bases](https://obsidian.md/help/bases/syntax) çekirdek eklentisi açıkken
+   Okuma görünümünde dene. Kapalıysa sorgular kod olarak kalır. Kurucuda ve
+   mevcut eklenti ayarlarında değişiklik yapılmaz.
+3. Örnek yalnızca `tasks` altındaki `kind: task` Markdown kayıtlarını ve
+   `knowledge/concepts`, `knowledge/connections` notlarını gösterir. Kendi
+   klasörlerin farklıysa kopyadaki [file.inFolder](https://obsidian.md/help/bases/functions)
+   yollarını kasa köküne göre, büyük harf ve Unicode karakterleri koruyarak değiştir.
+   Başka yerdeki görevleri taşıma. Birden çok görev kökü gerekiyorsa bilgi
+   listesindeki gibi `or` kullan. Yalnız görmek istediğin dizinleri seç.
+4. Görev tablosunda kaynağı açan bağlantı ve hesaplanan sütunlar var. Bases
+   kullanıcının yerel dosyalarını okur. Motorun gizlilik, geçersiz kılma ve
+   erişim kurallarını uygulamaz. Tabloları paylaşmadan önce özel verileri kontrol et.
+   Eski durum adları yalnız Tümü'nde görünebilir. Kaynak alanlarını tabloya
+   ekleyip değiştirmek revision ve kanıt denetimini atlar.
+
+### İsteğe bağlı sol panel
+
+Masaüstünde yalnız sol taraftaki Dosya gezgininin kök `receipts` satırını
+gizlemek için [CSS parçasını](sol-panel.css) Görünüm ayarlarındaki
+[CSS parçaları klasörüne](https://obsidian.md/help/snippets) **yeni bir adla**
+kaydet. Listeyi yenile ve yalnız bu parçayı aç. Aramada bir makbuzu bulup
+açabildiğini kontrol et. Dosya gezginini sağda kullanıyorsan veya uygulama
+yapısı değişirse kural etkisiz kalabilir. Gizleme güvenlik sağlamaz.
+Görev, şablon, günlük ve kişisel klasörler yerinde kalır.
+
+**Geri dönüş.** Parçayı kapat ve satırı doğrula. İstersen yalnızca eklediğin
+parçayı, deneme notunu ve verdiğin bağlantıyı kaldır. Mevcut görünüm,
+tema ve çalışma alanı dosyalarının üzerine yazma.
