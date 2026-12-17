@@ -1,4 +1,4 @@
-# Rüya 0.5.0 · Yerel kullanım
+# Rüya 0.5.1 · Yerel kullanım
 
 Kullanıcı açıkça isteyince bir Claude Code projesinin yeni konuşmalarını seçili notlarla karşılaştırma ve ay sonunda kanıtlarla değerlendirme. Araştırma motoru ayrıca kuruluysa onun geçerli kartlarını ve sonuç ölçümlerini de kullanır. Bu paket zamanlayıcı, günlük araştırma motoru, model veya bağımlılık kurmaz. Ağ çağrısı ve otomatik not yazımı yoktur. Python 3.11+ standart kütüphane. Kaynak ve kapsam için [SOURCE](SOURCE.md).
 

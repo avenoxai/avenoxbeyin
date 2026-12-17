@@ -244,7 +244,8 @@ def display(c,vault,home):
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
     check=_ruya3_guard(c,vault,state)
     rows=c.execute("SELECT id,state,body,snapshot,due FROM cards WHERE state IN (?,?,?,?,'stale') ORDER BY state='small',created DESC,id",OPEN).fetchall()
-    page=['# Rüya incelemesi','',time.strftime('%Y-%m-%d %H.%M')+' · 0.3.0','',
+    from ruya_settings import VERSION as release
+    page=['# Rüya incelemesi','',time.strftime('%Y-%m-%d %H.%M')+' · '+release,'',
           'Kart koduyla Uygula, Düzenle, Beklet veya Reddet diyebilirsin. Bu kararlar yalnız deney kaydına yazılır. Not düzenleme ve beceri etkinleştirme ayrı bir karar gerektirir.','']
     visible=[]; blocked=[]
     for k,status,body,snap,due in rows:

@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 import delivery
+from ruya_settings import VERSION as RELEASE
 import ozet
 import weekly
 
@@ -226,6 +227,9 @@ def _research(vault, trial, now, rows):
                 until = " · " + stamp(due) if due else ""
                 rows["defer"].append(f"{label} · {tag}{until} · {reason}")
             elif state in ("ready", "small", "offered"):
+                related = item.get("related","")
+                if re.fullmatch("[a-f0-9]{16}", related):
+                    label += f" · Önceki kararla ilişkili ({related}). Kanıtı ayrıca incele."
                 rows[PENDING].append(label)
         return (rows["runs"][0].split(" · kart")[0] if rows["runs"] else "Kayıt yok"), upcoming
 
@@ -346,7 +350,7 @@ def render(*, vault, private, trial, project, now, first=None):
                     if rows["unverified"] else ""))
     policy = "Karar kaydı kaynak değişikliği anlamına gelmez. Uygulama ve fayda bildirimleri ayrı tutulur."
     pages = {
-        HOME: [" · ".join(map(_link, TITLES[1:4])), " · ".join(map(_link, TITLES[4:])),
+        HOME: ["**Rüya " + RELEASE + "** · Yüklü sürüm", " · ".join(map(_link, TITLES[1:4])), " · ".join(map(_link, TITLES[4:])),
                pending + "\n\n" + verdicts, freshness,
                "## Çalışma takvimi\n\n| Akış | Son başlangıç | Sonraki plan |\n| --- | --- | --- |\n"
                + "\n".join(clock_rows) + "\n\nPlan saatleri yerel saatle gösterilir. Zamanlayıcının çalıştığını doğrulamaz.",

@@ -1,4 +1,4 @@
-"""Rüya 0.5.0. No scheduling, model calls or source edits at import or invocation."""
+"""Rüya 0.5.1. No scheduling, model calls or source edits at import or invocation."""
 from __future__ import annotations
 import argparse
 from datetime import date
@@ -17,7 +17,7 @@ import review
 import strategy
 import weekly
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 
 
 def parse():
