@@ -112,6 +112,51 @@ class Delivery(unittest.TestCase):
         self.assertIn('1 yanıtsız',prompt())
         self.assertFalse(prompt())
 
+    def daily(self):
+        with self.c:
+            return q.publish(self.c,self.v,self.h,'daily',[],self.refs)
+
+    def test_daily_refresh_moves_unchanged_evidence_without_new_decision(self):
+        self.answer('beklet',hours=3)
+        before=self.c.execute("SELECT id,state,due,shown FROM cards").fetchone()
+        path=self.dir/'s.md'
+        path.write_text('\n'+self.refs['s']['text']+'\n\n## Kitaplar\nİki kitap ödünç alındı.',encoding='utf8')
+        with self.assertRaises(ValueError):self.answer('uygula')
+        self.assertEqual(self.daily()['published'],0)
+        self.assertEqual(self.c.execute("SELECT id,state,due,shown FROM cards").fetchone(),before)
+        row=json.loads(self.c.execute("SELECT body FROM cards").fetchone()[0])
+        ref=next(r for r in row['refs'] if r['path']=='knowledge/s.md')
+        self.assertEqual((ref['start'],ref['source_hash']),(2,q.digest(path.read_bytes())))
+        self.assertEqual(self.answer('uygula')['state'],'accepted')
+
+    def test_daily_keeps_changed_heading_revocation_and_duplicate_ambiguous(self):
+        original=self.refs['s']['text']
+        for s in ('# İptal\n'+original,original+'\n'+original,original+' Ancak artık geçersiz.',
+                  original+'\n\n## Sonuç\nFener kontrolü iptal.'):
+            (self.dir/'s.md').write_text(s,encoding='utf8')
+            self.daily()
+            with self.assertRaises(ValueError):self.answer('uygula')
+
+    def test_daily_does_not_erase_conflicting_new_note_or_policy_change(self):
+        (self.dir/'s.md').write_text('\n'+self.refs['s']['text'],encoding='utf8')
+        extra=self.dir/'index.md'
+        extra.write_text('Fener kontrolü artık yasak.',encoding='utf8')
+        self.daily()
+        with self.assertRaises(ValueError):self.answer('uygula')
+        extra.write_text('[[Fener kontrolü]]',encoding='utf8')
+        self.daily()
+        self.assertTrue(self.call())
+        (self.v/'.beyin-remote.json').write_text('{}')
+        self.daily()
+        with self.assertRaises(ValueError):self.answer('uygula')
+
+    def test_daily_never_reopens_closed_or_rejected_cards(self):
+        self.answer('reddet')
+        (self.dir/'t.md').write_text('\n'+self.refs['t']['text'],encoding='utf8')
+        self.daily()
+        self.assertEqual(self.c.execute('select state from cards').fetchone()[0],'rejected')
+        self.assertFalse(self.call())
+
     def test_offer(self):
         self.assertTrue((self.h/'taslak'/self.k/'SKILL.md').is_file())
         self.assertFalse(list(self.v.rglob('SKILL.md')))

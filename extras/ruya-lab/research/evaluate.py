@@ -206,7 +206,7 @@ def _delivery(connection, home, before, after):
         kind = entry["kind"]
         payload = _json(entry["data"])
         ident = _id(payload.get("id"))
-        log[_label(kind, {"offered", "answer", "outcome", "draft", "published", "suppressed", "stale", "quarantined", "feedback", "review_notice"})] += 1
+        log[_label(kind, {"offered", "answer", "outcome", "draft", "published", "suppressed", "stale", "quarantined", "feedback", "review_notice", "revalidated"})] += 1
         if kind == "offered":
             offers += 1
             seen.update(_ids(payload.get("ids")) & cards.keys())

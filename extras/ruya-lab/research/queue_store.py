@@ -97,7 +97,8 @@ def card(p,refs,docs,vault):
         path=ref['path']; sha=ref['source_hash']
         raw=_ruya3_read(vault,path)
         if digest(raw)!=sha:raise ValueError('source changed')
-        lines=raw.decode('utf-8-sig').splitlines()
+        from corpus import physical_lines
+        lines=physical_lines(raw)
         a,b=ref['start'],ref['end']
         if not 1<=a<=b<=len(lines):raise ValueError('range')
         if not ref['text'].strip():raise ValueError('empty reference')
@@ -107,6 +108,9 @@ def card(p,refs,docs,vault):
         if docs:
             if path not in docs or docs[path][3] or not docs[path][1] or docs[path][0]!=sha:raise ValueError('index permission')
             r.update(record=docs[path][1],signature=docs[path][2])
+        from freshness import anchor, _fingerprint
+        r['anchors']=anchor(lines,a,b)
+        r['span']=_fingerprint([line.strip() for line in lines[a-1:b] if line.strip()])
         sources.append(r)
     if len(evidence)<2:raise ValueError('duplicate evidence')
     target_text=clean(p['target'])
@@ -174,9 +178,15 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
     ids=[]; published_indexes=[]
-    if approved:
+    pending=c.execute("SELECT id,body,snapshot FROM cards WHERE state IN (?,?,?,?,'stale')",OPEN).fetchall()
+    review=dict(refreshed=0,blocked=0)
+    if approved or pending:
+        inventory=_ruya3_inventory(vault) if pending else None
         docs,snapshot=capture(c,vault,home)
         check=_ruya3_guard(c,vault,state)
+        if pending:
+            from freshness import review_pending
+            review=review_pending(c,vault,state,docs,snapshot,pending,inventory,log)
     for pos,p in enumerate(approved):
         try:
             item,topic=card(p,refs,docs,vault)
@@ -205,7 +215,7 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
     if defer_display:
         c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('render_pending','true')")
     else:display(c,vault,home)
-    return dict(published=len(ids),ids=ids,published_indexes=published_indexes,page=str(home/'INCELEME.md'))
+    return dict(published=len(ids),review=review,ids=ids,published_indexes=published_indexes,page=str(home/'INCELEME.md'))
 
 def method(item,k,links):
     skill=item['skill']

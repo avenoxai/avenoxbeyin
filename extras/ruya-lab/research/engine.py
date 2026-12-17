@@ -190,7 +190,7 @@ def cycle():
                         fp,card=ready[n]
                         c.execute('INSERT INTO decisions VALUES(?,?,?)',(fp,run,card['kind']))
                     put(c,'sampler',hist)
-                    summary.update(status='ok',published=published['published'],candidates=len(result['candidates']),drafts=len(result['drafts']),
+                    summary.update(status='ok',review=published['review'],published=published['published'],candidates=len(result['candidates']),drafts=len(result['drafts']),
                                    rejected=len(result['rejected']),checks=dict(Counter(r['status'] for r in reviews)),turns=result['usage']['turns']['total'],
                                    tools=result['usage']['tool_calls']['total'],discovered=len(result['scope']['discovered_doc_ids']))
                 with c:
