@@ -96,6 +96,10 @@ Buldugun ayni Python yorumlayicisiyla:
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
+Kurulum sonucunda `ruya_notice` varsa bu kisa oneriyi bir kez kullaniciya ilet.
+Rüya istege baglidir. Kullanici ayrica istemeden kurma, etkinlestirme veya veri gonderme.
+Bu adim kurulumun diger kontrollerini bekletmez.
+
 Eski V1/V2 kurulumunda once ayni komutu sonuna `--plan` ekleyerek calistir; bu hicbir sey
 degistirmez, nelerin yazilacagini ve emekli edilecegini gosterir. Kullanici eski bir
 runner'i elle degistirmisse installer `Customized legacy runner requires review <yol>`

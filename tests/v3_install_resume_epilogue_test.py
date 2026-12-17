@@ -71,6 +71,18 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
     def skill_files(self, name):
         return sorted(p.relative_to(self.vault).as_posix() for p in self.vault.glob('.*/skills/' + name + '/SKILL.md'))
 
+    def test_ruya_is_optional_only_on_initial_install(self):
+        self.assertNotIn('ruya_notice', self.run_installer('--plan'))
+        first = self.run_installer()
+        self.assertEqual(first['status'], 'installed')
+        self.assertIn('kapalı', first['ruya_notice'])
+        self.assertIn('izin', first['ruya_notice'])
+        self.assertIn('kota', first['ruya_notice'])
+        self.assertFalse(self.skill_files('ruya'))
+        self.assertFalse((self.base / 'home' / '.ruya').exists())
+        self.assertNotIn('ruya_notice', self.run_installer())
+        self.assertNotIn('ruya_notice', self.run_installer('--plan'))
+
     def test_resumed_install_keeps_its_exclusions_through_the_next_update(self):
         agents = self.vault / 'AGENTS.md'
         agents.write_text('# Kurallarim\nNotlarimi silme.\n', encoding='utf-8')
@@ -78,6 +90,7 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.interrupted(*flags)
         resumed = self.run_installer(*flags)
         self.assertEqual((resumed['status'], resumed['install_resumed']), ('recovered', True))
+        self.assertIn('kapalı', resumed['ruya_notice'])
         self.assertFalse((self.state / 'update-journal.json').exists())
         self.assertEqual(self.stored(), ['agents_block', 'skills/beyin-doktor'])
         self.assertEqual(resumed['excluded_components'], ['agents_block', 'skills/beyin-doktor'])
