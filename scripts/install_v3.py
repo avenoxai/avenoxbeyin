@@ -2082,6 +2082,7 @@ On an empty local context search, use a configured note-language hint to retry w
               'skills':{'synced':[s for s in ('beyin','beyin-doktor','beyin-guncelle', *(n for n, _ in EMBEDDED_SKILLS))
                                   if s not in kept_user_skills and not is_component_excluded(f'.agents/skills/{s}/', user_excluded)],
                         'conflicts':[], 'mode':'managed'}}
+    _ruya_intro(result, journal)
     if kept_user_skills:
         # The user's own skill under a shipped name: left as it is, never mirrored over.
         result['skills']['kept_user_skills'] = kept_user_skills
@@ -2234,6 +2235,19 @@ def _seed_companion(vault, state):
     return initialize(vault, state)
 
 
+def _ruya_intro(result, journal):
+    """Only a completed first install creates both markers. No extra setting or hook."""
+    previous = {(op.get('scope'), op.get('name')): op.get('old', 'unknown')
+                for op in journal.get('operations', [])}
+    if (journal.get('direction') == 'update'
+            and previous.get(('state', 'v3-install.json'), 'unknown') is None
+            and previous.get(('vault', '.beyin-version'), 'unknown') is None):
+        result['ruya_notice'] = (
+            'Rüya isteğe bağlı ve kapalı. İzin verdiğin notlar ve sohbetlerden bağlantılar bulup '
+            'öneriler sunabilir. Model kullanımı verileri seçtiğin hizmete iletebilir ve kota '
+            'veya ücret gerektirebilir. Ayrı kurulum ve açık izin gerekir. İstersen ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin.')
+
+
 def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
                             accept_customized, keep_customized, rebind_state):
     """The steps an install takes after its journal, for a journal that recover() finished instead.
@@ -2316,6 +2330,8 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         result = updater.recover(vault, state)
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
+            if result.get('status') == 'recovered':
+                _ruya_intro(result, pending)
             if exclusions is not None:
                 result.update(_finish_resumed_install(vault, state, directory, exclusions, exclude_components,
                                                       include_components, accept_customized, keep_customized,
