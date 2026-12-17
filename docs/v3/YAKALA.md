@@ -571,6 +571,29 @@ gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` il
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
 kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır.
 
+### İsteğe bağlı (Windows): Yakala açık kalsın, Hatırla yanında açılsın
+
+Varsayılan kapalıdır: **Ctrl+F** Yakala penceresini kapatıp Hatırla'yı açar. Windows'ta not taslağını
+kapatmadan Hatırla'ya bakmak istiyorsan:
+
+```sh
+py -3 beyin.py yakala hatirla-yaninda acik
+```
+
+- Argümansız `beyin.py yakala hatirla-yaninda` mevcut durumu JSON olarak gösterir; kapatmak için
+  `kapali` yaz. Dinleyiciyi yeniden kurman gerekmez; Yakala ayarı **Ctrl+F** anında okur.
+- Ayar bu makinenin durum klasöründe `yakala-hatirla.json` dosyasında tutulur (`yakala.json` ve
+  `.beyin-preferences.json`'a girmez); `beyin.py yakala kaldir` bu vault'a ait durum klasöründeki
+  bu dosyayı da siler. Windows'ta sahipliği doğrulanmayan paylaşılan `--state` klasöründe ayarlar korunur.
+- Açıkken **Ctrl+F** Yakala penceresini ve yazmakta olduğun taslağı açık bırakır; Hatırla'yı
+  Yakala'nın sağında, sığmazsa solunda, o da sığmazsa varsayılan konumda (çalışma alanına sığacak
+  biçimde) açar. Aynı Yakala oturumunda Hatırla zaten açıksa ya da henüz açılıyorsa ikinci
+  **Ctrl+F** yeni pencere açmaz, var olan Hatırla'yı öne getirip arama kutusuna odak verir.
+  Hatırla'da **Esc** yalnız Hatırla'yı kapatır; onu açan Yakala penceresi hâlâ görünürse odağı not
+  alanına döndürür (önceki Yakala kapatıldıysa yeni bir Yakala oturumuna otomatik bağlanmaz).
+  Yakala'da **Esc** yalnız Yakala'yı kapatır. Pencere davranışı yalnız Windows'ta değişir.
+  macOS ve Linux'ta komut ayarı gösterip kaydedebilir. Bu sistemlerde `etkili` alanı `false` döner.
+
 ## İsteğe bağlı: kaydet ve ajana ver
 
 **Varsayılan kapalıdır.** Açtığında **Enter** yine yalnız kartı kaydeder. **Ctrl+Enter** veya
@@ -1791,6 +1814,7 @@ elde olanla devam edilir.
 ```text
 beyin.py yakala              yakalama penceresi
 beyin.py yakala hatirla      Hatırla penceresi: ara, tek alıntıyı panoya kopyala
+beyin.py yakala hatirla-yaninda [acik|kapali]  Ctrl+F'de Yakala açık kalsın (yalnız Windows)
 beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."]
 beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata]
 beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]
