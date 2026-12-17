@@ -1256,13 +1256,18 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
 
+# A hang guard, not a speed check: the scripts finish in well under a second, but the first Node
+# start on a busy Windows runner has taken longer than 15 seconds.
+NODE_TIMEOUT = 60
+
+
 class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=NODE_TIMEOUT,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
@@ -1271,7 +1276,7 @@ class WebReviewNavigationTest(unittest.TestCase):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=NODE_TIMEOUT,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
