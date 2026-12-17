@@ -91,7 +91,7 @@ def card(p,refs,docs,vault):
     target=p['target_id']
     ids=list(dict.fromkeys([target]+p['source_ids']+p['counter_ids']))
     if len(ids)<2:raise ValueError('insufficient references')
-    sources=[]; evidence=set()
+    sources=[]; evidence=set(); proof=set()
     for ident in ids:
         ref=refs[ident]
         path=ref['path']; sha=ref['source_hash']
@@ -102,7 +102,12 @@ def card(p,refs,docs,vault):
         a,b=ref['start'],ref['end']
         if not 1<=a<=b<=len(lines):raise ValueError('range')
         if not ref['text'].strip():raise ValueError('empty reference')
+        # Unmasked references must cite the right range. Brokered excerpts can
+        # contain locally substituted names, so retain their verified coordinates.
+        if not ref.get('doc_id') and ref['text'].strip() not in '\n'.join(lines[a-1:b]):
+            raise ValueError('wrong evidence range')
         evidence.add(digest(' '.join(ref['text'].casefold().split())))
+        proof.add((ident in p['counter_ids'],digest(' '.join(ref['text'].casefold().split()))))
         r=dict(path=path,start=a,end=b,source_hash=sha,role='Hedef' if ident==target else
                'Karşı örnek' if ident in p['counter_ids'] else 'Dayanak')
         if docs:
@@ -126,7 +131,9 @@ def card(p,refs,docs,vault):
         if not isinstance(skill['steps'],list) or not skill['steps']:raise ValueError('steps')
         item['skill']={k:clean(skill[k]) for k in ('when','exception','test')}
         item['skill']['steps']=[clean(step) for step in skill['steps']]
-    return item,digest(enc([kind,sources[0]['path'],sorted(evidence)]))
+    item['proof']=digest(enc(sorted(proof)))
+    return item,digest(enc([kind,sources[0]['path'],item['proof'],_phrase(item['target']),
+                            _phrase(item['action']),_phrase(item.get('scope',''))]))
 
 # Historical feedback is not permission to apply a change. Keep it independent of
 # evidence validity, trial usage counters and source notes. Never send it to a model.
@@ -150,7 +157,9 @@ def _feedback(c, key, item, choice, note, *, origin, aliases=()):
         terms=sorted(set(_phrase(alias).split()))
         if len(terms)<3 or any(len(w)<3 for w in terms):raise ValueError('narrow alias required')
         groups.append(terms)
+    from repeat_review import profile
     log(c,'feedback',id=key,choice=choice,note=clean(note),origin=origin,
+        profile=profile(item),proof=item.get('proof'),
         signature=digest(enc([target,action])),aliases=groups)
 
 
@@ -193,8 +202,9 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
             if not check(item,snapshot):raise ValueError('changed dependencies')
         except (KeyError,OSError,TypeError,ValueError,sqlite3.Error) as e:
             log(c,'quarantined',run=run,category=type(e).__name__);continue
-        prior=_prior_feedback(c,item)
-        if prior:
+        from repeat_review import relation
+        prior,disposition=relation(c,item,_prior_feedback(c,item))
+        if disposition=='duplicate':
             log(c,'suppressed',id=prior,run=run,reason='feedback')
             continue
         old=c.execute('SELECT id,state,shown,due FROM cards WHERE topic=? ORDER BY created DESC LIMIT 1',(topic,)).fetchone()
@@ -202,6 +212,9 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
             log(c,'suppressed',id=old[0],run=run);continue
         ident=digest(enc([topic,[r['source_hash'] for r in item['refs']],snapshot,str(run)]))[:16]
         status='ready' if item['important'] else 'small'
+        if disposition=='review':
+            item['related']=prior
+            status='small'
         if old:
             if old[0]==ident:continue
             oldbody,oldsnap=c.execute('SELECT body,snapshot FROM cards WHERE id=?',(old[0],)).fetchone()
@@ -255,6 +268,7 @@ def display(c,vault,home):
             links.append(f"- {ref['role']} · [{render(path.stem)} · {ref['start']}–{ref['end']}]({path.as_uri()}#L{ref['start']}) · {ref['source_hash'][:12]}")
         page.extend(['## '+render(item['target'])+' · '+k,'',TYPES[item['kind']]+' · '+STATUS[status]+
                      (' · '+time.strftime('%d.%m %H.%M',time.localtime(due)) if due else ''),'',
+                     *(['Önceki kararla ilişkili · '+item['related']+' · Yeni kanıtı ayrı incele.'] if item.get('related') else []),
                      *(['**Kapsam** · '+render(item['scope']),''] if item.get('scope') else []),
                      render(item['reason']),'','**Öneri** · '+render(item['action']),'',*links,''])
         if item['kind']=='skill':

@@ -113,7 +113,11 @@ def eligible(result,refs,prior=()):
             def fact(i):
                 x=refs[i]
                 return x.get('event') or key(' '.join(x['text'].casefold().split()))
-            fp=key([card['kind'],fact(target),sorted(set(map(fact,ids+[target])))])
+            # Evidence alone cannot identify the proposed action.
+            from repeat_review import phrase
+            fp=key([card['kind'],refs[target]['path'],fact(target),sorted(set(map(fact,ids+[target]))),
+                    phrase(card['target']),phrase(card['action']),phrase(card.get('scope','')),
+                    sorted((i in card['counter_ids'],key(phrase(refs[i]['text']))) for i in ids+[target])])
             if fp in seen:reason='duplicate'
         if not reason:
             seen.add(fp)

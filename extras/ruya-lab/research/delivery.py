@@ -174,8 +174,9 @@ def _ruya3_conflict(item,path,parts,sibling):
     aliases=item['names']
     words=set(item['terms'])
     subject=_ruya3_words(item['target'])
+    action=_ruya3_words(item.get('action',''))-{'önce','kontrol','sonra','denetle','gereken','tekrar'}
     distinct=subject-{'gerçek','eski','güncel','devir','sonuç','sistem','deneme','tekrar'}
-    overrides=r'(?i)(?:yürürlük|geçersiz(?!\s+kılmaz)|iptal|vazgeç|kaldırıl|uygulanma|yasak|hariç|artık\b|kullanma\b|durdur|yapma\b|redded|devre dışı|yerine geç|değişti|supersed|cancel|override|deprecat|do not|no longer|forbidden|revoked|prohibited)'
+    overrides=r'(?i)(?:yürürlük|geçersiz(?!\s+kılmaz)|iptal|vazgeç|kaldırıl|uygulanma|yasak|hariç|bırakıldı|vazgeç|son verildi|durduruldu|yapılmasın|kullanılmasın|kullanılmayacak|artık\b|kullanma\b|durdur|yapma\b|redded|devre dışı|yerine geç|değişti|supersed|cancel|override|deprecat|do not|no longer|forbidden|revoked|prohibited)'
     mention=r'(?i)(?:istisna|except)'
     wide=r'(?i)(?:önceki karar|bu (?:proje|klasör|dizin)|tüm (?:eski|yöntem|karar)|hepsi|all previous|supersed)'
     for heading,line,nearby in parts:
@@ -197,7 +198,9 @@ def _ruya3_conflict(item,path,parts,sibling):
                         and not any(n in scope.casefold() for n in aliases)
                         and not ((distinct or subject) & _ruya3_words(heading+' '+name))):
                     scope=sentence
-                common=words & _ruya3_words(scope)
+                scoped=_ruya3_words(scope)
+                if override and len(action & scoped)>=2:return True
+                common=words & scoped
                 # A mention of an exception plus one word from a secondary filename
                 # elsewhere in the page title is not itself a new instruction.
                 if (common and not override and len(common)==1 and not common & subject

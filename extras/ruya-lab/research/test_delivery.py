@@ -157,6 +157,75 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.c.execute('select state from cards').fetchone()[0],'rejected')
         self.assertFalse(self.call())
 
+    def test_same_evidence_different_action_survives(self):
+        self.answer('reddet')
+        self.card.update(action='Kabloyu sök ve fotoğraf çek')
+        self.assertEqual(self.publish()['published'],1)
+
+    def test_decision_paraphrase_and_changed_proof(self):
+        self.card.update(target='Pompanın güç kablosu',action='Güç kablosunu kontrol et')
+        key=self.publish()['ids'][0]
+        with self.c:q.respond(self.c,self.v,self.h,'answer',key,'reddet','Daha önce denendi')
+        self.card.update(target='Pompa güç kablosu',action='Güç kablosunu denetle')
+        self.assertEqual(self.publish()['published'],0)
+        new=self.dir/'counter.md'
+        new.write_text('Bağımsız bir saha ölçümü.',encoding='utf8')
+        self.refs['x']=dict(path='knowledge/counter.md',text=new.read_text('utf8'),start=1,end=1,
+                            source_hash=q.digest(new.read_bytes()))
+        self.card.update(counter_ids=['x'])
+        related=self.publish()['ids'][0]
+        row=self.c.execute("SELECT state,body FROM cards WHERE id=?",(related,)).fetchone()
+        self.assertEqual(row[0],'small')
+        self.assertEqual(json.loads(row[1])['related'],key)
+        self.assertEqual(self.c.execute("SELECT state FROM cards WHERE id=?",(key,)).fetchone()[0],'rejected')
+        self.assertEqual(self.publish()['published'],0)
+
+    def test_explicit_alias_never_hides_reversal_or_other_object(self):
+        self.card.update(target='Ana panonun kilidi',action='Ana pano kilidini aç')
+        key=self.publish()['ids'][0]
+        with self.c:q.respond(self.c,self.v,self.h,'close',key,'reddet','Gereksiz',
+                              aliases=['ana pano kilit'])
+        for action in ['Ana pano kilidini kapat','Ana pano kilidini açma','Ana pano kablosunu aç']:
+            self.card.update(action=action)
+            self.assertEqual(self.publish()['published'],1,action)
+
+    def test_legacy_oppositions(self):
+        for i,(first,second) in enumerate([('al','alma'),('ertele','iptal et'),('aç','kapat')]):
+            self.card.update(target=f'Kayıt işlemi {i}',action=first)
+            key=self.publish()['ids'][0]
+            with self.c:q.respond(self.c,self.v,self.h,'close',key,'not','Not edildi')
+            self.card.update(action=second)
+            self.assertEqual(self.publish()['published'],1)
+
+    def test_changing_only_calendar_wording_is_not_new_evidence(self):
+        self.card.update(target='Kasım dökümü',action='3 Kasım günü stokları kontrol et')
+        key=self.publish()['ids'][0]
+        with self.c:q.respond(self.c,self.v,self.h,'answer',key,'reddet','Bitti')
+        self.card.update(action='4 Kasım günü stokları denetle')
+        self.assertFalse(self.publish()['ids'])
+        self.card.update(action='4 Kasım günü 50 adet kablo say')
+        self.assertTrue(self.publish()['ids'])
+
+    def test_changed_project_and_wrong_line(self):
+        self.answer('reddet')
+        path=self.dir/'other-project.md'
+        path.write_bytes((self.dir/'t.md').read_bytes())
+        self.refs['t'].update(path='knowledge/other-project.md')
+        self.assertTrue(self.publish()['ids'])
+        path.write_text('Başka satır.\n'+self.refs['t']['text'],encoding='utf8')
+        self.refs['t'].update(source_hash=q.digest(path.read_bytes()))
+        self.card.update(target='Başka konu')
+        self.assertFalse(self.publish()['ids'])
+
+    def test_new_note_contradicts_action_without_target_label(self):
+        self.card.update(target='Sera sabah rutini',action='Düşük basınçlı kuyu suyuyla damlama yap')
+        key=self.publish()['ids'][0]
+        extra=self.dir/'uyari.md'
+        extra.write_text('Düşük basınçlı kuyu suyu yaprakları yaktı. Bu yöntem bırakıldı.',encoding='utf8')
+        self.daily()
+        with self.assertRaises(ValueError),self.c:
+            q.respond(self.c,self.v,self.h,'answer',key,'uygula')
+
     def test_offer(self):
         self.assertTrue((self.h/'taslak'/self.k/'SKILL.md').is_file())
         self.assertFalse(list(self.v.rglob('SKILL.md')))
