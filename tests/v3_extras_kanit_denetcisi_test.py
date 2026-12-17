@@ -1,0 +1,185 @@
+"""Kanıt denetçisi (extras/kanit-denetcisi): Stop kancası niyeti kanıta bağlar.
+
+Sentetik dökümler ve geçici klasörler; gerçek Claude süreci yok. Kanca arızası turu durdurmaz,
+rapor modu hiç engellemez, engelle modu bir kez engeller, kayıtlara istek metni girmez.
+"""
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from v3_package_helpers import inherited_env  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+KANIT = ROOT / 'extras/kanit-denetcisi/kanit.py'
+spec = importlib.util.spec_from_file_location('kanit_denetcisi', KANIT)
+kanit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kanit)
+
+GIZLI_ISTEK = 'gelen mail var mı kontrol et lütfen gizli-kelime-123'
+
+
+def iso(dt):
+    return dt.isoformat().replace('+00:00', 'Z')
+
+
+class KanitDenetcisiTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='kanit-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.durum = self.root / 'durum'
+        self.kurallar = self.root / 'kurallar.json'
+        self.yaz_kurallar('rapor')
+        self.istek_zamani = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+    def yaz_kurallar(self, mod, **ek):
+        kural = {'ad': 'posta', 'niyet': [r'mail.{0,30}(var m[ıi]|kontrol)'], 'haric': ['gönder'],
+                 'kanit': 'posta-kontrol', 'mod': mod}
+        kural.update(ek)
+        self.kurallar.write_text(json.dumps({'kurallar': [kural]}, ensure_ascii=False), encoding='utf-8')
+
+    def dokum(self, istek=GIZLI_ISTEK, yanit='Gmail boş.', ek=()):
+        yol = self.root / 'oturum.jsonl'
+        kayitlar = [
+            {'type': 'user', 'timestamp': iso(self.istek_zamani - timedelta(hours=1)),
+             'message': {'role': 'user', 'content': 'eski istek: mail var mı kontrol et'}},
+            {'type': 'user', 'timestamp': iso(self.istek_zamani), 'message': {'role': 'user', 'content': istek}},
+            {'type': 'user', 'timestamp': iso(self.istek_zamani + timedelta(seconds=5)),
+             'message': {'role': 'user', 'content': [{'type': 'tool_result', 'content': 'x'}]}},
+            {'type': 'user', 'timestamp': iso(self.istek_zamani + timedelta(seconds=6)),
+             'message': {'role': 'user', 'content': '<system-reminder>kanca</system-reminder>'}},
+            {'type': 'assistant', 'timestamp': iso(self.istek_zamani + timedelta(seconds=9)),
+             'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': yanit}]}},
+            *ek,
+        ]
+        yol.write_text('\n'.join(json.dumps(k, ensure_ascii=False) for k in kayitlar) + '\nbozuk satır\n',
+                       encoding='utf-8')
+        return {'session_id': 'oturum-1', 'transcript_path': str(yol), 'stop_hook_active': False}
+
+    def kanit_yaz(self, ne_zaman, parcalar=None):
+        self.durum.mkdir(parents=True, exist_ok=True)
+        with open(self.durum / kanit.KANIT_DOSYASI, 'a', encoding='utf-8') as cikti:
+            cikti.write(json.dumps({'zaman': iso(ne_zaman), 'ad': 'posta-kontrol',
+                                    'parcalar': parcalar or {}}) + '\n')
+
+    def calistir(self, olay):
+        return kanit.stop(olay, self.kurallar, self.durum)
+
+    def olaylar(self):
+        return kanit.satirlar(self.durum / kanit.OLAY_DOSYASI)
+
+    def test_niyet_yoksa_sessiz_ve_kayitsiz(self):
+        self.yaz_kurallar('engelle')
+        self.assertEqual(self.calistir(self.dokum(istek='bugün ne yapıyoruz')), {})
+        self.assertEqual(self.olaylar(), [])
+
+    def test_rapor_modu_engellemez_ama_sayar(self):
+        self.assertEqual(self.calistir(self.dokum()), {})
+        self.assertEqual([o['sonuc'] for o in self.olaylar()], ['eksik'])
+
+    def test_engelle_modu_eksik_kanitta_geri_cevirir(self):
+        self.yaz_kurallar('engelle', mesaj='posta-kontrol çalışmadı')
+        cikti = self.calistir(self.dokum())
+        self.assertEqual(cikti['decision'], 'block')
+        self.assertIn('posta-kontrol çalışmadı', cikti['reason'])
+
+    def test_ikinci_stopta_engellemez(self):
+        self.yaz_kurallar('engelle')
+        olay = dict(self.dokum(), stop_hook_active=True)
+        self.assertEqual(self.calistir(olay), {})
+
+    def test_istekten_sonraki_kanit_gecer(self):
+        self.yaz_kurallar('engelle')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
+        self.assertEqual(self.calistir(self.dokum()), {})
+        self.assertEqual([o['sonuc'] for o in self.olaylar()], ['tamam'])
+
+    def test_istekten_onceki_kanit_sayilmaz(self):
+        self.yaz_kurallar('engelle')
+        self.kanit_yaz(self.istek_zamani - timedelta(minutes=30))
+        self.assertEqual(self.calistir(self.dokum())['decision'], 'block')
+
+    def test_hatali_parca_yanitta_anilmazsa_engeller(self):
+        self.yaz_kurallar('engelle')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7), {'Gmail': 'tamam', 'Outlook': 'hata'})
+        cikti = self.calistir(self.dokum(yanit='Yeni mail yok.'))
+        self.assertEqual(cikti['decision'], 'block')
+        self.assertIn('Outlook', cikti['reason'])
+        self.assertEqual(self.olaylar()[-1]['sonuc'], 'bildirilmedi')
+
+    def test_hatali_parca_yanitta_anilirsa_gecer(self):
+        self.yaz_kurallar('engelle')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7), {'Gmail': 'tamam', 'Outlook': 'hata'})
+        self.assertEqual(self.calistir(self.dokum(yanit="Gmail boş; outlook'a ulaşılamadı.")), {})
+
+    def test_haric_deseni_niyeti_iptal_eder(self):
+        self.yaz_kurallar('engelle')
+        self.assertEqual(self.calistir(self.dokum(istek='şu mail var mı diye bakıp cevabı gönder')), {})
+        self.assertEqual(self.olaylar(), [])
+
+    def test_kayitlara_istek_ve_yanit_metni_girmez(self):
+        self.calistir(self.dokum(yanit='gizli-yanit-456'))
+        ham = (self.durum / kanit.OLAY_DOSYASI).read_text(encoding='utf-8')
+        self.assertNotIn('gizli-kelime-123', ham)
+        self.assertNotIn('gizli-yanit-456', ham)
+
+    def test_rapor_sayimi(self):
+        self.calistir(self.dokum())
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
+        self.calistir(self.dokum())
+        self.assertEqual(kanit.rapor(self.durum)['posta'],
+                         {'istek': 2, 'tamam': 1, 'eksik': 1, 'bildirilmedi': 0})
+
+    def test_kaydet_dogrular_ve_yazar(self):
+        kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam', 'Outlook=hata'])
+        kayit = kanit.satirlar(self.durum / kanit.KANIT_DOSYASI)[-1]
+        self.assertEqual(kayit['parcalar'], {'Gmail': 'tamam', 'Outlook': 'hata'})
+        with self.assertRaises(ValueError):
+            kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=belki'])
+        with self.assertRaises(ValueError):
+            kanit.kaydet(self.durum, '../kacis', [])
+
+    def test_bozuk_kurallar_turu_durdurmaz(self):
+        self.kurallar.write_text('{bozuk', encoding='utf-8')
+        olay = self.dokum()
+        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),
+                                '--kurallar', str(self.kurallar)], input=json.dumps(olay),
+                               capture_output=True, text=True, env=inherited_env(), timeout=30)
+        self.assertEqual(sonuc.returncode, 0)
+        self.assertEqual(json.loads(sonuc.stdout), {})
+        self.assertIn('kanit-denetcisi', sonuc.stderr)
+
+    def test_bozuk_stdin_ve_eksik_dokum_sessiz(self):
+        for girdi in ('', 'bozuk', json.dumps({'transcript_path': str(self.root / 'yok.jsonl')})):
+            sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),
+                                    '--kurallar', str(self.kurallar)], input=girdi,
+                                   capture_output=True, text=True, env=inherited_env(), timeout=30)
+            self.assertEqual(sonuc.returncode, 0, girdi)
+            self.assertEqual(json.loads(sonuc.stdout), {}, girdi)
+
+    def test_ornek_kurallar_gecerli(self):
+        kurallar = kanit.kurallari_oku(ROOT / 'extras/kanit-denetcisi/ornek-kurallar.json')
+        kural = kurallar[0]
+        self.assertTrue(kanit.eslesir(kural, 'gelen mail var mı kontrol et'))
+        self.assertTrue(kanit.eslesir(kural, 'her şeyi kontrol et'))
+        self.assertFalse(kanit.eslesir(kural, 'şu maile cevap yazıp gönder'))
+        self.assertFalse(kanit.eslesir(kural, 'sadece gmaile bak'))
+
+    def test_buyuk_dokumun_sonu_okunur(self):
+        with mock.patch.object(kanit, 'OKUMA_SINIRI', 2048):
+            olay = self.dokum(ek=[{'type': 'assistant', 'message': {'content': 'x' * 100}}] * 50)
+            self.assertEqual(self.calistir(olay), {})
+            # İstek satırı okunan pencerenin dışında kaldı: niyet yok sayılır, kayıt düşmez.
+            self.assertEqual(self.olaylar(), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

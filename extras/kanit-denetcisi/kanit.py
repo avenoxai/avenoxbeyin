@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Kanıt denetçisi: "unutma" türü kurallar için Stop kancası.
+
+Bir kural bir istek türünü (niyet) bir kanıt kaydına bağlar. Bileşik araç işini bitirince
+`kaydet` ile kanıt bırakır; Stop kancası tur biterken son kullanıcı isteği bir niyete uyuyorsa
+o istekten sonra yazılmış kanıtı arar. Varsayılan mod `rapor`: yalnız sayar, turu durdurmaz.
+`engelle` modunda eksik kanıt turu bir kez geri çevirir.
+
+    python3 kanit.py kaydet --durum DIR --ad posta-kontrol [--parca Gmail=tamam --parca Outlook=hata]
+    python3 kanit.py stop --durum DIR --kurallar kurallar.json   (Stop JSON'u stdin'den)
+    python3 kanit.py rapor --durum DIR
+
+Yalnız Python standart kütüphanesi. Kayıtlara istek ya da yanıt metni yazılmaz.
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+KANIT_DOSYASI = 'kanitlar.jsonl'
+OLAY_DOSYASI = 'olaylar.jsonl'
+MODLAR = ('rapor', 'engelle')
+PARCA_DURUMLARI = ('tamam', 'hata')
+AD = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+OKUMA_SINIRI = 8 * 1024 * 1024  # baytlar: daha uzun dökümün yalnız sonu okunur
+
+
+def simdi():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def zaman(deger):
+    """ISO zamanı UTC datetime'a çevirir; okunamıyorsa None."""
+    if not isinstance(deger, str):
+        return None
+    try:
+        sonuc = datetime.fromisoformat(deger.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return sonuc if sonuc.tzinfo else sonuc.replace(tzinfo=timezone.utc)
+
+
+def ekle(dizin, dosya, kayit):
+    dizin.mkdir(parents=True, exist_ok=True)
+    yol = dizin / dosya
+    with open(yol, 'a', encoding='utf-8') as cikti:
+        cikti.write(json.dumps(kayit, ensure_ascii=False) + '\n')
+    if os.name != 'nt':
+        os.chmod(yol, 0o600)
+
+
+def satirlar(yol):
+    try:
+        with open(yol, 'rb') as girdi:
+            girdi.seek(0, os.SEEK_END)
+            boy = girdi.tell()
+            girdi.seek(max(0, boy - OKUMA_SINIRI))
+            veri = girdi.read()
+    except OSError:
+        return []
+    if boy > OKUMA_SINIRI:
+        veri = veri.split(b'\n', 1)[-1]  # yarım kalan ilk satır atılır
+    sonuc = []
+    for satir in veri.decode('utf-8', 'replace').splitlines():
+        try:
+            nesne = json.loads(satir)
+        except ValueError:
+            continue
+        if isinstance(nesne, dict):
+            sonuc.append(nesne)
+    return sonuc
+
+
+def metin(icerik):
+    """Bir mesajın düz metni; araç sonucu ve görsel blokları sayılmaz."""
+    if isinstance(icerik, str):
+        return icerik
+    if isinstance(icerik, list):
+        return ' '.join(b.get('text', '') for b in icerik
+                        if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
+    return ''
+
+
+def son_istek(dokum):
+    """(metin, zaman, sonraki asistan metni): son gerçek kullanıcı isteği.
+
+    Kanca ve sistem bildirimleri (`<` ile başlayan) ve araç sonuçları istek sayılmaz."""
+    indeks = None
+    for i in range(len(dokum) - 1, -1, -1):
+        kayit = dokum[i]
+        if kayit.get('type') != 'user' or kayit.get('isMeta'):
+            continue
+        yazi = metin((kayit.get('message') or {}).get('content')).strip()
+        if yazi and not yazi.startswith('<'):
+            indeks = i
+            break
+    if indeks is None:
+        return None, None, ''
+    kayit = dokum[indeks]
+    yazi = metin((kayit.get('message') or {}).get('content')).strip()
+    yanit = ' '.join(metin((k.get('message') or {}).get('content'))
+                     for k in dokum[indeks + 1:] if k.get('type') == 'assistant')
+    return yazi, zaman(kayit.get('timestamp')), yanit
+
+
+def kurallari_oku(yol):
+    with open(yol, encoding='utf-8') as girdi:
+        veri = json.load(girdi)
+    kurallar = veri.get('kurallar') if isinstance(veri, dict) else None
+    if not isinstance(kurallar, list):
+        raise ValueError('kurallar listesi yok')
+    sonuc = []
+    for kural in kurallar:
+        ad, kanit = kural.get('ad'), kural.get('kanit')
+        mod = kural.get('mod', 'rapor')
+        if not (isinstance(ad, str) and AD.fullmatch(ad) and isinstance(kanit, str) and AD.fullmatch(kanit)):
+            raise ValueError(f'geçersiz kural adı ya da kanıt: {ad!r}')
+        if mod not in MODLAR:
+            raise ValueError(f'{ad}: mod rapor ya da engelle olmalı')
+        niyet = [re.compile(d, re.I) for d in kural.get('niyet', [])]
+        if not niyet:
+            raise ValueError(f'{ad}: en az bir niyet deseni gerekli')
+        haric = [re.compile(d, re.I) for d in kural.get('haric', [])]
+        sonuc.append({'ad': ad, 'kanit': kanit, 'mod': mod, 'niyet': niyet, 'haric': haric,
+                      'mesaj': kural.get('mesaj') if isinstance(kural.get('mesaj'), str) else ''})
+    return sonuc
+
+
+def eslesir(kural, istek):
+    yazi = ' '.join(istek.casefold().split())
+    return any(d.search(yazi) for d in kural['niyet']) and not any(d.search(yazi) for d in kural['haric'])
+
+
+def kanit_bul(durum, ad, baslangic):
+    """Başlangıçtan sonra yazılmış en yeni `ad` kanıtı."""
+    bulunan = None
+    for kayit in satirlar(durum / KANIT_DOSYASI):
+        ne_zaman = zaman(kayit.get('zaman'))
+        if kayit.get('ad') == ad and ne_zaman and baslangic and ne_zaman >= baslangic:
+            bulunan = kayit
+    return bulunan
+
+
+def denetle(kural, istek_zamani, yanit, durum):
+    """'tamam', 'eksik' (kanıt yok) ya da 'bildirilmedi' (hatalı parça yanıtta anılmadı)."""
+    kanit = kanit_bul(durum, kural['kanit'], istek_zamani)
+    if not kanit:
+        return 'eksik', []
+    hatali = [p for p, d in (kanit.get('parcalar') or {}).items() if d != 'tamam']
+    anilmayan = [p for p in hatali if p.casefold() not in yanit.casefold()]
+    return ('bildirilmedi', anilmayan) if anilmayan else ('tamam', [])
+
+
+def stop(olay, kurallar_yolu, durum):
+    if not isinstance(olay, dict):
+        return {}
+    dokum_yolu = olay.get('transcript_path')
+    if not isinstance(dokum_yolu, str) or not dokum_yolu:
+        return {}
+    istek, istek_zamani, yanit = son_istek(satirlar(Path(dokum_yolu)))
+    if not istek or not istek_zamani:
+        return {}
+    kurallar = kurallari_oku(kurallar_yolu)
+    engel = []
+    for kural in kurallar:
+        if not eslesir(kural, istek):
+            continue
+        sonuc, anilmayan = denetle(kural, istek_zamani, yanit, durum)
+        ekle(durum, OLAY_DOSYASI, {'zaman': simdi(), 'oturum': str(olay.get('session_id', ''))[:64],
+                                   'kural': kural['ad'], 'sonuc': sonuc, 'mod': kural['mod']})
+        if sonuc == 'tamam' or kural['mod'] != 'engelle':
+            continue
+        if sonuc == 'eksik':
+            engel.append(kural['mesaj'] or f"{kural['ad']}: bu istek için `{kural['kanit']}` kanıtı yok. "
+                         'Aracı çalıştır ya da neden çalışmadığını kullanıcıya söyle.')
+        else:
+            engel.append(f"{kural['ad']}: şu parçalar sonuç vermedi ama yanıtta anılmadı: "
+                         + ', '.join(anilmayan) + '. Eksikten yokluk çıkarma; kullanıcıya söyle.')
+    # Claude Code, kancanın geri çevirdiği turda stop_hook_active verir: ikinci kez engellenmez.
+    if engel and not olay.get('stop_hook_active'):
+        return {'decision': 'block', 'reason': ' '.join(engel)}
+    return {}
+
+
+def kaydet(durum, ad, parcalar):
+    if not AD.fullmatch(ad):
+        raise ValueError(f'geçersiz kanıt adı: {ad!r}')
+    tablo = {}
+    for parca in parcalar:
+        isim, _, deger = parca.partition('=')
+        if not isim or deger not in PARCA_DURUMLARI:
+            raise ValueError(f'parça AD=tamam ya da AD=hata olmalı: {parca!r}')
+        tablo[isim[:64]] = deger
+    ekle(durum, KANIT_DOSYASI, {'zaman': simdi(), 'ad': ad, 'parcalar': tablo})
+
+
+def rapor(durum):
+    sayim = {}
+    for olay in satirlar(durum / OLAY_DOSYASI):
+        kural, sonuc = olay.get('kural'), olay.get('sonuc')
+        if isinstance(kural, str) and isinstance(sonuc, str):
+            satir = sayim.setdefault(kural, {'istek': 0, 'tamam': 0, 'eksik': 0, 'bildirilmedi': 0})
+            satir['istek'] += 1
+            if sonuc in satir:
+                satir[sonuc] += 1
+    return sayim
+
+
+def main(argv=None):
+    ayr = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    alt = ayr.add_subparsers(dest='komut', required=True)
+    for ad in ('kaydet', 'stop', 'rapor'):
+        p = alt.add_parser(ad)
+        p.add_argument('--durum', type=Path, required=True, help='kanıt ve olay kayıtlarının klasörü')
+        if ad == 'kaydet':
+            p.add_argument('--ad', required=True)
+            p.add_argument('--parca', action='append', default=[])
+        if ad == 'stop':
+            p.add_argument('--kurallar', type=Path, required=True)
+    args = ayr.parse_args(argv)
+    if args.komut == 'kaydet':
+        kaydet(args.durum, args.ad, args.parca)
+        return 0
+    if args.komut == 'rapor':
+        print(json.dumps(rapor(args.durum), ensure_ascii=False, indent=2))
+        return 0
+    # Stop: kancanın kendi arızası turu asla durdurmaz; yalnız stderr'e yazar.
+    try:
+        olay = json.loads(sys.stdin.read() or '{}')
+        cikti = stop(olay, args.kurallar, args.durum)
+    except (OSError, ValueError, re.error) as hata:
+        print(f'kanit-denetcisi: {hata}', file=sys.stderr)
+        cikti = {}
+    print(json.dumps(cikti, ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
