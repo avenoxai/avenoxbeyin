@@ -20,7 +20,7 @@ Bu düzen isteğe bağlı. Kurulum, eklenti veya yeni bir V3 kayıt türü gerek
 
 Örneğin hedef dizinine `[[Bitkileri tanımak]]`, ilgili proje sayfasına da
 `[[Bitkileri tanımak|Bu projeyi neden yapıyoruz?]]` eklenebilir.
-Aynı adlı notlar varsa klasörlü yolu kullan. Yeni hedef notunun örnek gövdesi:
+Aynı adlı notlar varsa klasörlü yolu kullan. Yeni hedef notunun örnek gövdesi aşağıda.
 
 ```markdown
 # Bitkileri tanımak
@@ -46,11 +46,28 @@ Bu örnek için açma.
   Çakışmada yeniden oku. Otomatik üretilen dizine elle satır ekleme.
 - Önce mevcut görevi ara. Yoksa ve iş kararlaştırıldıysa `task-create` kullan.
   Güncellemede aynı görevin güncel kimliğini ve revision değerini kaynaktan oku.
-  Örneğin **yalnız okunan revision gerçekten 4 ise** bekleme değişikliği için
-  `python3 beyin.py task-update --file degisiklik.json` girdisi şöyle olabilir:
+  Aşağıdaki iki örnek yalnızca boş bir deneme kasası içindir. İlk girdi
+  `python3 beyin.py task-create --file is.json` içindir.
 
   ```json
-  {"id":"etiket-kontrol","expected_revision":4,"changes":{"status":"waiting"}}
+  {
+    "source": "tasks/Bahçe/etiket-kontrol.md",
+    "text": "İlk etiketi okunabilirlik açısından kontrol et.",
+    "metadata": {
+      "id": "etiket-kontrol",
+      "kind": "task",
+      "title": "İlk etiketi kontrol et",
+      "status": "active",
+      "owner": "Bahçe ekibi"
+    }
+  }
+  ```
+
+  Örneğin **yalnız okunan revision gerçekten 1 ise** bekleme değişikliği için
+  `python3 beyin.py task-update --file degisiklik.json` girdisi aşağıda.
+
+  ```json
+  {"id":"etiket-kontrol","expected_revision":1,"changes":{"status":"waiting"}}
   ```
 
 - Çakışmada numarayı artırıp deneme. Kaynağı tekrar oku, niyet hâlâ geçerliyse
