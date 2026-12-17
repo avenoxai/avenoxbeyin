@@ -12,7 +12,7 @@ filters:
     - 'file.inFolder("tasks")'
     - 'note.kind == "task"'
 formulas:
-  kayit: 'file.asLink()'
+  kayit: 'file.asLink(file.path)'
   is: 'note.title'
   durum: 'note.status'
   tarih: 'note.due_at'
@@ -75,7 +75,7 @@ filters:
         - 'file.inFolder("knowledge/concepts")'
         - 'file.inFolder("knowledge/connections")'
 formulas:
-  kaynak: 'file.asLink()'
+  kaynak: 'file.asLink(file.path)'
   klasor: 'file.folder'
 properties:
   formula.kaynak:

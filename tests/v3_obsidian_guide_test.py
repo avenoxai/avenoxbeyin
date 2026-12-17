@@ -20,8 +20,15 @@ class ObsidianGuideTest(unittest.TestCase):
             vault = root / 'Bahçe örneği'
             settings = vault / '.obsidian' / 'appearance.json'
             settings.parent.mkdir(parents=True)
-            original = b'{"enabledCssSnippets":["previous"]}'
-            settings.write_bytes(original)
+            previous = {
+                settings: b'{"enabledCssSnippets":["previous"]}',
+                vault / '.obsidian' / 'snippets' / 'custom.css': b'/* existing */',
+                vault / 'Şablonlar' / 'Yeni iş.md': b'---\nstatus: active\n---\n',
+                vault / 'Çalışma' / 'Pano.md': b'# Existing dashboard\n',
+            }
+            for path, data in previous.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
             env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1',
                                 PYTHONIOENCODING='utf-8')
 
@@ -48,7 +55,17 @@ class ObsidianGuideTest(unittest.TestCase):
             stale = dict(update, changes={'status': 'cancelled'})
             self.assertNotEqual(call('task-update', stale).returncode, 0)
             self.assertEqual(task.read_bytes(), before)
-            self.assertEqual(settings.read_bytes(), original)
+            # Apply the optional files under fresh names as the guide describes.
+            board = vault / 'Çalışma' / 'İzleme.md'
+            snippet = settings.parent / 'snippets' / 'demo.css'
+            for target, source in [(board, 'Calisma-masasi.md'), (snippet, 'sol-panel.css')]:
+                with target.open('xb') as stream:
+                    stream.write((EXAMPLE / source).read_bytes())
+            for target in (board, snippet):
+                target.unlink()
+            for path, data in previous.items():
+                self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(task.read_bytes(), before)
 
     def test_view_contract(self):
         # Check the supplied columns and status partition, not Obsidian's renderer.
@@ -56,9 +73,11 @@ class ObsidianGuideTest(unittest.TestCase):
         tasks, knowledge = re.findall(r'```base\n(.*?)```', text, re.S)
         self.assertIn('file.inFolder("tasks")', tasks)
         self.assertIn('note.kind == "task"', tasks)
+        self.assertIn("kayit: 'file.asLink(file.path)'", tasks)
         views = tasks.split('  - type: table')[1:]
         self.assertEqual([re.findall(r'note.status == "([^"]+)"', v) for v in views],
                          [['active', 'inbox'], ['waiting', 'blocked'], ['done', 'cancelled'], []])
+        self.assertNotIn('filters:', views[-1])
         for view in views:
             columns = re.findall(r'^      - (\S+)$', view, re.M)
             self.assertIn('formula.kayit', columns)

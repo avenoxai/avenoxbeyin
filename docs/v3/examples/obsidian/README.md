@@ -97,6 +97,26 @@ Bu örnek için açma.
    Eski durum adları yalnız Tümü'nde görünebilir. Kaynak alanlarını tabloya
    ekleyip değiştirmek revision ve kanıt denetimini atlar.
 
+### Farklı bir kasa düzeni
+
+Örneğin hem `tasks` hem `İşler/Etiket` dizinini kullanıyorsan ilk sorgudaki
+`file.inFolder("tasks")` satırını aşağıdaki grupla değiştir. `file.ext` ve
+`note.kind` koşullarını aynı `and` altında tut. Alanı tüm kasaya genişletmek
+şablonları ve arşivdeki eski kayıtları da listeye getirebilir.
+
+```yaml
+    - or:
+        - 'file.inFolder("tasks")'
+        - 'file.inFolder("İşler/Etiket")'
+```
+
+Deneme kasasında kendi sürümünü kontrol et. Bir görevin başlık ve durumunun
+okunduğunu, kaynak bağlantısının doğru alt dizine gittiğini, kapalı işin
+Sırada görünmediğini ve yalnız listeyi açmanın görev dosyasını değiştirmediğini
+doğrula. Alanlar boşsa V3'ün JSON ön bilgisini elle dönüştürme. Eski kayıtta
+`kind` eksikse veya Obsidian alanları okuyamıyorsa dosyayı doğrudan aç ve V3
+ile kontrol et. Bu görünüm bütün görevlerin bulunduğunu garanti etmez.
+
 ### İsteğe bağlı sol panel
 
 Masaüstünde yalnız sol taraftaki Dosya gezgininin kök `receipts` satırını
