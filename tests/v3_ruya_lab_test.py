@@ -17,7 +17,7 @@ class RuyaLab(unittest.TestCase):
             env = inherited_env(BEYIN_ENGINE_ROOT=str(ROOT/"template/.claude/scripts"),
                                 RUYA_CONFIG=str(Path(tmp)/"absent.json"))
             result = subprocess.run(
-                [sys.executable, "-I", "-B", "-X", "utf8", "-m", "unittest", "discover",
+                [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT/"tests"/"ruya_lab_discover.py"), "discover",
                  "-s", str(ROOT/"extras"/path), "-p", "test_*.py"],
                 env=env, cwd=tmp, capture_output=True, text=True, encoding="utf8", timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

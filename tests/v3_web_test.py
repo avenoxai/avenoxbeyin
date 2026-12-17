@@ -1271,7 +1271,7 @@ class WebReviewNavigationTest(unittest.TestCase):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=60 if os.name == 'nt' else 15,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 

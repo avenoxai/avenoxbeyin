@@ -1189,9 +1189,9 @@ class BridgeTest(unittest.TestCase):
     def agy_config(self):
         return self.invoke(extra=['--print-config'], harness='antigravity')['beyin-v3-bridge']
 
-    def agy_run(self, command, payload):
+    def agy_run(self, command, payload, *, timeout=20):
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=20)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=timeout)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -1284,12 +1284,14 @@ class BridgeTest(unittest.TestCase):
         base = dict(conversationId='agy-bridge-large', workspacePaths=[str(self.project)],
                     hookEventName='PreInvocation', invocationNum=0, lastUserInput='old prompt',
                     initialNumSteps=count, transcriptPath=str(transcript))
-        self.assertEqual(self.agy_run(turn, base), {})
+        # Include cold PowerShell startup on the shared Windows runner for both cases.
+        timeout = 60 if os.name == 'nt' else 20
+        self.assertEqual(self.agy_run(turn, base, timeout=timeout), {})
         self.assertEqual(self.queued(), [])
 
         count_human = write_large(transcript, 'USER_INPUT')
         self.assertIn('injectSteps', self.agy_run(turn, dict(base, conversationId='agy-bridge-large-human',
-                                                             initialNumSteps=count_human, lastUserInput='new prompt')))
+                                                             initialNumSteps=count_human, lastUserInput='new prompt'), timeout=timeout))
 
     def test_antigravity_bridge_fast_path_skips_hook_and_preferences_imports(self):
         probe = (
