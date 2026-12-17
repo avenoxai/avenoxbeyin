@@ -63,6 +63,12 @@ Sadece yeni dizinde init ve start çalıştırın. 168 saatte 14 fırsat vardır
 
 Karar için show yerine kullanıcının açık seçimiyle `answer KART beklet --hours 24`, `answer KART reddet --note GEREKÇE` veya `answer KART uygula` kullanın. Ayrı sonuç örneği `outcome KART faydali --note KANIT`. Kaynak düzenlemesi ve beceri etkinleştirmesi ayrıca onay gerektirir.
 
+### Geri bildirim ve kaynak kontrolü
+
+Güncelliği doğrulanamayan kartın metni ve bağlantıları gizlenir. Kimliği bekleyenler sayfasında kalır. Kaynak tekrar doğrulanmadan uygulama yapılamaz. Yerel bağlayıcıda `delivery.take(..., notify_review=True)` seçeneği, günlük sunum sınırına uyarak bu kartlar için yalnızca sayıyı bir kez hatırlatır. Selamlama için `greeting=True` verilirse günlük sınırın içinde de yeni yanıtsız kayıtların yalnızca sayısı bir defa iletilir. Hatırlatma, gösterim veya karar sayılmaz.
+
+Kullanıcının açık yanıtı bir uygulama talimatı değilse `close KART not --note GEREKÇE` ile kapatılır. Seçenekler `reddet`, `not`, `test`, `kosullu`, `kapsam`. Bu işlem eski kanıta dayanarak kaynak düzenlemez. Gerekçeler yerel kalır. `archive_feedback` daha önceki taslak ve arşiv kararlarını yeni kart üretmeden kaydeder. Kapatılan kartlar aynı konuda ya da aynı hedef ve eylemle tekrar sunulmaz. İsteğe bağlı, en az üç sözcükten oluşan yerel eşleşme kümeleri farklı ifade edilmiş tekrarları azaltır. Anlam eşitliği garanti edilmez.
+
 ## Durdurma ve geri dönüş
 
 Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.

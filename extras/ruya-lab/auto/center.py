@@ -181,18 +181,31 @@ def _research(vault, trial, now, rows):
                 reasons[key] = f"{stamp(at)} · {note}"
             elif item.get("choice") in OUTCOMES:
                 rows["outcomes"].insert(0, f"{stamp(at)} · {key} · {OUTCOMES[item['choice']]} · {note}")
+        for at, raw in c.execute("SELECT at,data FROM delivery_log WHERE kind='feedback' ORDER BY at DESC"):
+            entry = json.loads(raw)
+            key = entry["id"]
+            if not re.fullmatch("[a-f0-9]{16}", key):
+                continue
+            tag = {"reddet": "Ret", "not": "Not alındı", "test": "Yalnız deney",
+                   "kosullu": "Koşullu kullanım", "kapsam": "Kapsam dışı"}.get(entry["choice"])
+            origin = {"card": "Kart", "draft": "Taslak", "legacy": "Arşiv"}.get(entry["origin"])
+            if origin and tag:
+                section = REJECT if entry["choice"] == "reddet" else "closed"
+                rows[section].append(f"{stamp(at)} · {origin} {key} · {tag} · {_label(entry['note'], 220)}")
         check = None
         for key, state, raw, snap, due in c.execute(
                 "SELECT id,state,body,snapshot,due FROM cards ORDER BY created DESC,id"):
             if not re.fullmatch("[a-f0-9]{16}", key):
                 continue
-            if state in ("stale", "superseded"):
+            if state == "closed":
+                continue
+            if state == "superseded":
                 rows["old"].append(key)
                 continue
             item = json.loads(raw)
-            if state in ("ready", "small", "hold", "offered"):
+            if state in ("ready", "small", "hold", "offered", "stale"):
                 fresh = False
-                if active and not meta.get("render_pending"):
+                if state != "stale" and active and not meta.get("render_pending"):
                     try:
                         if check is None:
                             check = delivery._ruya3_guard(c, vault, Path(meta["bind"][1]))
@@ -200,7 +213,7 @@ def _research(vault, trial, now, rows):
                     except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error):
                         pass
                 if not fresh:
-                    rows["unverified"].append(key)
+                    rows["unverified"].append(key + (" · ertelendi" if state == "hold" else " · yanıt yok"))
                     continue
             label = f"{key} · {_label(item.get('title'))}"
             reason = reasons.get(key, "gerekçe kaydı yok")
@@ -321,14 +334,16 @@ def render(*, vault, private, trial, project, now, first=None):
     def group(title, key, empty="Kayıt yok."):
         return _section(title, rows[key], empty)
 
-    pending = (f"**{len(rows[PENDING])}** araştırma kartı · "
+    pending = (f"**{len(rows[PENDING])}** güncel araştırma kartı · "
+               f"**{len(rows['unverified'])}** kaynak kontrolü bekleyen kart · "
                f"**{len(rows['candidates'])}** haftalık inceleme adayı · "
                f"**{len(rows['defer']) + len(rows['held'])}** erteleme veya düzenleme")
     verdicts = (f"{len(rows[ACCEPT]) + len(rows['accepted'])} kabul · "
                 f"{len(rows[REJECT]) + len(rows['rejected'])} ret · "
                 f"{len(rows['outcomes'])} sonuç bildirimi")
-    freshness = (f"{len(rows['unverified'])} araştırma kartının güncelliği doğrulanamadı. "
-                 f"{len(rows['old'])} eski kart listelenmedi.")
+    freshness = (f"{len(rows['closed'])} öneri uygulama onayı verilmeden kapandı. Ayrıntılar Performans sayfasında."
+                 + (" Kaynak kontrolü bekleyen kartlar silinmedi. Yeniden doğrulamadan uygulanamaz."
+                    if rows["unverified"] else ""))
     policy = "Karar kaydı kaynak değişikliği anlamına gelmez. Uygulama ve fayda bildirimleri ayrı tutulur."
     pages = {
         HOME: [" · ".join(map(_link, TITLES[1:4])), " · ".join(map(_link, TITLES[4:])),
@@ -337,6 +352,7 @@ def render(*, vault, private, trial, project, now, first=None):
                + "\n".join(clock_rows) + "\n\nPlan saatleri yerel saatle gösterilir. Zamanlayıcının çalıştığını doğrulamaz.",
                group("Özel raporları aç", "reports", empty="Henüz tamamlanmış rapor yok."), policy],
         PENDING: [pending, group("Araştırma", PENDING), freshness,
+                  group("Yeniden doğrulanacak kartlar", "unverified"),
                   group("Erteleme ve düzenleme", "defer"),
                   group("Haftalık raporda karar bekleyenler", "candidates"),
                   "Haftalık adaylar rapor tarihindeki önerilerdir. Karardan önce dayanakları yeniden denetle.",
@@ -348,7 +364,7 @@ def render(*, vault, private, trial, project, now, first=None):
                f"Haftalık Jev ölçümü ve tokenlar için {_link(PERF)} sayfasına bak."],
         MONTH: [group("İncelenen ayın sonuna göre raporlar", MONTH, empty="İlk stratejik rapor henüz oluşmadı."),
                 "Önerilen değişiklikleri ve yanıt alanını özel raporda incele. Aylık değerlendirme karar vermez."],
-        PERF: [verdicts, group("Araştırma için bildirilen sonuçlar", "outcomes", empty="Gerçek fayda henüz ölçülmedi."),
+        PERF: [group("Uygulama onayı vermeden kapatılanlar", "closed"), verdicts, group("Araştırma için bildirilen sonuçlar", "outcomes", empty="Gerçek fayda henüz ölçülmedi."),
                group("Araştırma geçmişi", "runs"), group("Haftalık ve aylık kullanım", "usage"),
                group("Haftalık Jev karşılaştırması", "jev", empty="Jev uyumu henüz ölçülmedi."),
                "Kapsama = puanlanan / uygun. İşaretleme = işaretlenen / puanlanan. "

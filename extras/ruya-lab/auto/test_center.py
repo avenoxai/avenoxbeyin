@@ -142,6 +142,9 @@ class CenterTests(unittest.TestCase):
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
         self.assertEqual(before, db.read_bytes())
+        for i in (2,3):
+            self.assertIn(f"{i:016x}", pages["Bekleyen Öneriler"])
+        self.assertIn("**2** kaynak kontrolü bekleyen", pages["Rüya Merkezi"])
         self.assertIn("Leaf1", pages["Bekleyen Öneriler"])
         self.assertIn("Leaf0", pages["Kabul Edilenler"])
         self.assertIn("Geçersiz", pages["Reddedilenler"])

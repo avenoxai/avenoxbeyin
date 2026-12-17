@@ -124,6 +124,51 @@ def card(p,refs,docs,vault):
         item['skill']['steps']=[clean(step) for step in skill['steps']]
     return item,digest(enc([kind,sources[0]['path'],sorted(evidence)]))
 
+# Historical feedback is not permission to apply a change. Keep it independent of
+# evidence validity, trial usage counters and source notes. Never send it to a model.
+RESOLUTIONS = {'reddet':'Ret', 'not':'Not alındı', 'test':'Yalnız deney',
+               'kosullu':'Koşullu kullanım', 'kapsam':'Kapsam dışı'}
+
+def _phrase(value):
+    return ' '.join(re.findall(r'[^\W_]+',value.casefold().replace('\u0307','').replace('ı','i')))
+
+
+def _feedback(c, key, item, choice, note, *, origin, aliases=()):
+    if choice not in RESOLUTIONS or not isinstance(note,str) or not re.fullmatch('[a-f0-9]{16}',key):
+        raise ValueError('decision or reference')
+    if c.execute("SELECT 1 FROM delivery_log WHERE kind='feedback' AND json_extract(data,'$.id')=?", (key,)).fetchone():
+        raise ValueError('already answered')
+    target,action=(_phrase(item[k]) for k in ('target','action'))
+    if not target or not action:raise ValueError('empty feedback reference')
+    # Optional, explicitly scoped word-prefix groups for recurring paraphrases.
+    groups=[]
+    for alias in aliases:
+        terms=sorted(set(_phrase(alias).split()))
+        if len(terms)<3 or any(len(w)<3 for w in terms):raise ValueError('narrow alias required')
+        groups.append(terms)
+    log(c,'feedback',id=key,choice=choice,note=clean(note),origin=origin,
+        signature=digest(enc([target,action])),aliases=groups)
+
+
+def archive_feedback(c,vault,home,origin,key,item,choice,note,*,aliases=()):
+    _active(c,vault,home)
+    if origin not in ('draft','legacy') or c.execute('SELECT 1 FROM cards WHERE id=?',(key,)).fetchone():
+        raise ValueError('archive reference')
+    _feedback(c,key,item,choice,note,origin=origin,aliases=aliases)
+
+
+def _prior_feedback(c,item):
+    target,action=(_phrase(item[k]) for k in ('target','action'))
+    identity=digest(enc([target,action]))
+    words=(target+' '+action).split()
+    for (raw,) in c.execute("SELECT data FROM delivery_log WHERE kind='feedback'"):
+        row=json.loads(raw)
+        if row['signature']==identity or any(
+                all(any(w.startswith(term) for w in words) for term in group)
+                for group in row['aliases'] if len(group)>=3):
+            return row['id']
+
+
 def publish(c,vault,home,run,approved,refs,*,defer_display=False):
     init(c)
     vault,home,state=bounds(c,vault,home)
@@ -138,8 +183,12 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
             if not check(item,snapshot):raise ValueError('changed dependencies')
         except (KeyError,OSError,TypeError,ValueError,sqlite3.Error) as e:
             log(c,'quarantined',run=run,category=type(e).__name__);continue
+        prior=_prior_feedback(c,item)
+        if prior:
+            log(c,'suppressed',id=prior,run=run,reason='feedback')
+            continue
         old=c.execute('SELECT id,state,shown,due FROM cards WHERE topic=? ORDER BY created DESC LIMIT 1',(topic,)).fetchone()
-        if old and (old[1] in ('rejected','accepted','edited') or (old[2] and old[1]!='hold')):
+        if old and (old[1] in ('rejected','accepted','edited','closed') or (old[2] and old[1]!='hold')):
             log(c,'suppressed',id=old[0],run=run);continue
         ident=digest(enc([topic,[r['source_hash'] for r in item['refs']],snapshot,str(run)]))[:16]
         status='ready' if item['important'] else 'small'
@@ -171,18 +220,24 @@ def display(c,vault,home):
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
     check=_ruya3_guard(c,vault,state)
-    rows=c.execute("SELECT id,state,body,snapshot,due FROM cards WHERE state IN (?,?,?,?) ORDER BY state='small',created DESC,id",OPEN).fetchall()
+    rows=c.execute("SELECT id,state,body,snapshot,due FROM cards WHERE state IN (?,?,?,?,'stale') ORDER BY state='small',created DESC,id",OPEN).fetchall()
     page=['# Rüya incelemesi','',time.strftime('%Y-%m-%d %H.%M')+' · 0.3.0','',
           'Kart koduyla Uygula, Düzenle, Beklet veya Reddet diyebilirsin. Bu kararlar yalnız deney kaydına yazılır. Not düzenleme ve beceri etkinleştirme ayrı bir karar gerektirir.','']
-    visible=[]
+    visible=[]; blocked=[]
     for k,status,body,snap,due in rows:
         item=json.loads(body)
         if not re.fullmatch('[0-9a-f]{16}',k):continue
         try:fresh=check(item,snap)
-        except (OSError,ValueError,sqlite3.Error):fresh=False
+        except (OSError,ValueError,TypeError,KeyError,IndexError,sqlite3.Error):fresh=False
         if not fresh:
-            c.execute("UPDATE cards SET state='stale' WHERE id=?",(k,))
-            log(c,'stale',id=k);continue
+            # Evidence can be unavailable or no longer shareable. Preserve the
+            # open decision and its due date without displaying unverified text.
+            blocked.append('- '+k+' · '+STATUS.get(status,'Yanıt yok'))
+            continue
+        if status=='stale':
+            shown=c.execute("SELECT shown FROM cards WHERE id=?",(k,)).fetchone()[0]
+            status='hold' if due else ('offered' if shown else 'small')
+            c.execute("UPDATE cards SET state=? WHERE id=?",(status,k))
         visible.append(dict(id=k,state=status,body=item))
         links=[]
         for ref in item['refs']:
@@ -209,7 +264,12 @@ def display(c,vault,home):
                     log(c,'draft',id=k,sha=digest(raw))
                 page.extend(['[Etkin olmayan beceri taslağı]('+p.as_uri()+')',''])
             else:page.append('Taslak dışarıda değişti. Elle doğrulama gerekiyor.')
-    if not visible:page.append('İnceleme bekleyen güncel öneri yok.')
+    if blocked:
+        page.extend(['## Kaynak kontrolü gereken yanıtsız kartlar','',
+                     'Bu kartlar silinmedi. Kaynakları tekrar doğrulamadan uygulama yapılamaz. '
+                     'Kart kimliğiyle kaynağı yeniden inceleyebilir veya gerekçeyle kapatabilirsin.',
+                     '',*blocked,''])
+    elif not visible:page.append('İnceleme bekleyen güncel öneri yok.')
     write(home/'INCELEME.md','\n'.join(page)+'\n')
     c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('render_pending','false')")
     return visible
@@ -226,16 +286,27 @@ def decided(c,key,status):
                      ORDER BY rowid DESC LIMIT 1""",(key,)).fetchone()
     return bool(row and ANSWER_STATES.get(row[0])==status)
 
-def respond(c,vault,home,command,key,choice,note='',hours=None):
+def _active(c,vault,home):
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
     m=meta(c)
     if m['mode']!='live' or not m['start']<=time.time()<m['end'] or (home/'DUR').exists():raise ValueError('inactive')
-    if not re.fullmatch('[0-9a-f]{8,16}',key):raise ValueError('id')
+    return vault,home,state
+
+
+def respond(c,vault,home,command,key,choice,note='',hours=None,*,aliases=()):
+    vault,home,state=_active(c,vault,home)
+    if not isinstance(key,str) or not re.fullmatch('[0-9a-f]{8,16}',key):raise ValueError('id')
     rows=c.execute('SELECT id,state,body,snapshot FROM cards WHERE id LIKE ?',(key+'%',)).fetchall()
     if len(rows)!=1:raise ValueError('ambiguous id')
     k,status,body,snap=rows[0]
     if note:note=clean(note)
+    if command=='close':
+        if status not in (*OPEN,'stale') or hours is not None:raise ValueError('not open')
+        _feedback(c,k,json.loads(body),choice,note,origin='card',aliases=aliases)
+        c.execute("UPDATE cards SET state='closed',due=NULL WHERE id=?",(k,))
+        display(c,vault,home)
+        return dict(id=k,state='closed',choice=choice,source_modified=False)
     if command=='answer':
         if status not in OPEN:raise ValueError('already answered')
         if not _ruya3_guard(c,vault,state)(json.loads(body),snap):raise ValueError('stale')
@@ -255,7 +326,7 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('--vault',type=Path,required=True)
     ap.add_argument('--home',type=Path,required=True)
-    ap.add_argument('command',choices=['show','answer','outcome'])
+    ap.add_argument('command',choices=['show','answer','outcome','close'])
     ap.add_argument('id',nargs='?')
     ap.add_argument('choice',nargs='?')
     ap.add_argument('--hours',type=int)
@@ -264,6 +335,9 @@ if __name__=='__main__':
     db=a.home.resolve()/'trial.db'
     if db.is_symlink():raise ValueError('database path')
     with closing(sqlite3.connect(db.as_uri()+'?mode=rw',uri=True)) as c,c:
-        if a.command=='show':result=dict(count=len(display(c,a.vault,a.home)),page=str(a.home/'INCELEME.md'))
+        if a.command=='show':
+            current=len(display(c,a.vault,a.home))
+            total=c.execute("SELECT count(*) FROM cards WHERE state IN (?,?,?,?,'stale')",OPEN).fetchone()[0]
+            result=dict(count=total,current=current,needs_review=total-current,page=str(a.home/'INCELEME.md'))
         else:result=respond(c,a.vault,a.home,a.command,a.id,a.choice,a.note,a.hours)
     print(enc(result))

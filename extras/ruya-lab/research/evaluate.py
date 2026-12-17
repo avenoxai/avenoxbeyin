@@ -15,7 +15,7 @@ from trial import VERSION, WEEK, INTERVAL, SLOTS, slot_key, db, get, local
 
 OPAQUE = re.compile(r"(?:[0-9a-f]{16}|[pred]_([0-9a-f]{32})|[abAB][_-]?[0-9]{1,5}|c[0-9]{1,5})")
 KINDS = {"skill", "link", "finding", "dependency", "repeat", "outcome", "transfer", "conflict"}
-CARD_STATES = {"ready", "small", "hold", "offered", "accepted", "edited", "rejected", "superseded", "stale"}
+CARD_STATES = {"ready", "small", "hold", "offered", "accepted", "edited", "rejected", "superseded", "stale", "closed"}
 RUN_STATUS = {"running", "ok", "blocked", "error"}
 ROUTING = {"cancelled", "disabled", "provider_not_typesafe", "provider_endpoint_mismatch", "on", "shadow", "error", "no_candidates"}
 CHECKS = {"needs_fresh_approval", "incomplete_reference", "duplicate_or_derived",
@@ -206,7 +206,7 @@ def _delivery(connection, home, before, after):
         kind = entry["kind"]
         payload = _json(entry["data"])
         ident = _id(payload.get("id"))
-        log[_label(kind, {"offered", "answer", "outcome", "draft", "published", "suppressed", "stale", "quarantined"})] += 1
+        log[_label(kind, {"offered", "answer", "outcome", "draft", "published", "suppressed", "stale", "quarantined", "feedback", "review_notice"})] += 1
         if kind == "offered":
             offers += 1
             seen.update(_ids(payload.get("ids")) & cards.keys())
@@ -214,6 +214,9 @@ def _delivery(connection, home, before, after):
             published.add(ident)
         elif ident in cards and kind == "draft":
             drafts.add(ident)
+        elif ident in cards and kind == "feedback":
+            answered.add(ident)
+            decisions[_label(payload.get("choice"), {"reddet", "not", "test", "kosullu", "kapsam"})] += 1
         elif ident in cards and kind == "answer":
             answered.add(ident)
             decisions[_label(payload.get("choice"), DECISIONS)] += 1

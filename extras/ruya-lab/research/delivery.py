@@ -1,5 +1,5 @@
 """This whole section from def take onwards is embedded in the installed hook."""
-def take(vault,state,home,client,room=1500):
+def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False):
     import sqlite3,time,json,re
     from contextlib import closing
     from pathlib import Path
@@ -14,12 +14,35 @@ def take(vault,state,home,client,room=1500):
             meta={k:json.loads(v) for k,v in c.execute('SELECT k,v FROM meta')}
             now=time.time()
             if (meta.get('render_pending') or meta.get('mode')!='live' or meta.get('version')!='0.3.0'
-                or not meta['start']<=now<meta['end'] or meta['bind']!=[str(vault),str(state)]
-                or (meta.get('previous_offer') or 0)>now-86400):return ''
-            if c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-86400,)).fetchone():return ''
+                or not meta['start']<=now<meta['end'] or meta['bind']!=[str(vault),str(state)]):return ''
+            def notice(blocked):
+                if not blocked or time.monotonic()-start>1 or (home/'DUR').exists() or time.time()>=meta['end']:return ''
+                if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-86400,)).fetchone():
+                    return ''
+                prior={i for (row,) in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'")
+                       for i in json.loads(row)['ids']}
+                new=[i for i in blocked if i not in prior and re.fullmatch('[0-9a-f]{16}',i)]
+                if not new:return ''
+                msg=f"Rüya · {len(new)} yanıtsız kart için kaynakları kontrol et. Bekleyen Öneriler sayfasına bak.\n"
+                if len(msg.encode())>room:return ''
+                c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'review_notice',json.dumps(dict(ids=new,client=client))))
+                return msg
+            waiting=((meta.get('previous_offer') or 0)>now-86400 or
+                     c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-86400,)).fetchone())
+            if waiting:
+                # On greeting, only signal the new count. Never expose old text or spend an offer.
+                if not greeting:return ''
+                return notice([key for (key,) in c.execute(
+                    "SELECT id FROM cards WHERE state IN ('ready','small','stale') AND shown IS NULL")])
             rows=c.execute("""SELECT id,body,snapshot FROM cards WHERE state='ready' OR (state='hold' AND due<=?)
                               ORDER BY json_extract(body,'$.important') DESC,created,id""",(now,)).fetchall()
-            if not rows:return ''
+            # A reminder has no card content and is never counted as a delivery.
+            blocked=[]
+            if notify_review or greeting:
+                blocked=[key for (key,) in c.execute("SELECT id FROM cards WHERE state='stale' AND shown IS NULL")]
+            if greeting:
+                blocked.extend(key for (key,) in c.execute("SELECT id FROM cards WHERE state='small' AND shown IS NULL"))
+            if not rows:return notice(blocked)
             check=_ruya3_guard(c,vault,state)
             selected=[]
             labels={'skill':'Beceri taslağı','link':'Bağlantı','finding':'Bulgu','dependency':'Bağlı plan',
@@ -28,7 +51,9 @@ def take(vault,state,home,client,room=1500):
                 p=json.loads(raw)
                 if not re.fullmatch('[0-9a-f]{16}',ident) or p['kind'] not in labels:continue
                 if time.monotonic()-start>.8:return ''
-                if not check(p,snap):continue
+                if not check(p,snap):
+                    if notify_review or greeting:blocked.append(ident)
+                    continue
                 # Only sanitized, reviewed summaries. Never paste source text or feedback.
                 title=p['title']
                 if not re.fullmatch(r"[\w .,()'’+/-]{1,85}",title):title=''
@@ -39,7 +64,8 @@ def take(vault,state,home,client,room=1500):
                 msg+='\nUygula / Düzenle / Beklet / Reddet · '+(home/'INCELEME.md').as_posix()+'\n'
                 if len(msg.encode())<=room:break
                 selected.pop()
-            if not selected or (home/'DUR').exists() or time.time()>=meta['end']:return ''
+            if (home/'DUR').exists() or time.time()>=meta['end']:return ''
+            if not selected:return notice(blocked)
             if time.monotonic()-start>1:return ''
             ids=[key for key,_ in selected]
             c.executemany("UPDATE cards SET state='offered',shown=?,due=NULL WHERE id=?",[(now,k) for k in ids])

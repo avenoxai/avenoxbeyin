@@ -39,6 +39,79 @@ class Delivery(unittest.TestCase):
     def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
     def answer(self,*args,**kwargs):
         with self.c:return q.respond(self.c,self.v,self.h,'answer',self.k[:8],*args,**kwargs)
+    def test_invalid_evidence_keeps_decision_and_notice_private(self):
+        path = self.dir/'s.md'
+        original = path.read_bytes()
+        path.write_text('Yeni karar', encoding='utf8')
+        with self.c:
+            self.assertEqual(q.display(self.c,self.v,self.h), [])
+        page = (self.h/'INCELEME.md').read_text('utf8')
+        self.assertIn(self.k, page)
+        self.assertNotIn(self.card['target'], page)
+        self.assertNotIn(self.card['action'], page)
+        self.assertFalse(self.call())
+        notice = take(self.v,self.s,self.h,'codex',notify_review=True)
+        self.assertIn('1 yanıtsız', notice)
+        self.assertNotIn(self.card['target'], notice)
+        self.assertFalse(take(self.v,self.s,self.h,'codex',notify_review=True))
+        self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(), ('ready',None))
+        with self.assertRaisesRegex(ValueError,'stale'):
+            self.answer('uygula')
+        path.write_bytes(original)
+        self.assertIn(self.k[:8],self.call())
+
+    def test_legacy_stale_feedback_neither_applies_nor_reoffers(self):
+        with self.c:
+            self.c.execute("UPDATE cards SET state='stale'")
+        with self.assertRaises(ValueError), self.c:
+            q.respond(self.c,self.v,self.h,'close',self.k,'uygula','Önce kontrol')
+        with self.c:
+            result=q.respond(self.c,self.v,self.h,'close',self.k,'kosullu','Gerekirse',
+                             aliases=['fener ışık ölçüm'])
+        self.assertFalse(result['source_modified'])
+        self.assertEqual(result['state'],'closed')
+        with self.assertRaises(ValueError):
+            self.answer('uygula')
+        with self.assertRaises(ValueError):
+            self.outcome('uygulandi')
+        self.assertFalse(take(self.v,self.s,self.h,'codex',notify_review=True))
+        self.card.update(target_id='s')
+        self.assertEqual(self.publish()['published'],0)
+        self.card.update(target='Fenerler için ışık ölçümü', action='Sonucu denetle')
+        self.assertEqual(self.publish()['published'],0)
+        self.card.update(target='Denizden gelen ışık', action='Spotu ayarla')
+        self.assertEqual(self.publish()['published'],1)
+
+    def test_draft_does_not_increment_card_count(self):
+        key = '0'*16
+        with self.c:
+            q.archive_feedback(self.c,self.v,self.h,'draft',key,self.card,'not','Soru havuzu')
+        with self.assertRaises(ValueError), self.c:
+            q.archive_feedback(self.c,self.v,self.h,'legacy',key,self.card,'reddet','Yeni cevap')
+        self.assertEqual(self.c.execute('SELECT count(*) FROM cards').fetchone()[0],1)
+        self.assertEqual(q._prior_feedback(self.c,self.card),key)
+
+    def test_greeting_counts_new_cards_once_without_spending_offer(self):
+        self.put('previous_offer',time.time()-15)
+        def prompt(room=1200):
+            return take(self.v,self.s,self.h,'codex',greeting=True,room=room)
+        self.assertFalse(self.call())
+        self.assertFalse(prompt(12))
+        with ThreadPoolExecutor(3) as pool:
+            replies=list(pool.map(lambda _: prompt(),range(3)))
+        self.assertEqual(sum(map(bool,replies)),1)
+        self.assertIn('1 yanıtsız',''.join(replies))
+        self.assertNotIn(self.card['target'],''.join(replies))
+        self.assertFalse(prompt())
+        self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(), ('ready',None))
+        self.put('previous_offer',0)
+        self.assertIn(self.k[:8],prompt())
+        self.assertFalse(prompt())
+        self.card.update(target_id='s', kind='link', important=False)
+        self.assertEqual(self.publish()['published'],1)
+        self.assertIn('1 yanıtsız',prompt())
+        self.assertFalse(prompt())
+
     def test_offer(self):
         self.assertTrue((self.h/'taslak'/self.k/'SKILL.md').is_file())
         self.assertFalse(list(self.v.rglob('SKILL.md')))
