@@ -44,6 +44,7 @@ import uuid
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
+ANTIGRAVITY_MARKER_REFRESH_SECONDS = 3600  # a message refreshes its conversation marker at most hourly
 UNMATCHED_SHOWN = 8  # prompt words listed as unmatched (#909); each at most 64 characters
 COVERAGE_NOTICE_KEY = 'receipt_coverage_gap'  # once-per-session key (#960), independent of N
 HOOK_HEALTH_MAX_BYTES = 8 * 1024 * 1024
@@ -1587,6 +1588,13 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
         except OSError:
             pass
         return None, False
+    # Retention sweeps a marker by its file time, as an idle conversation's (RUNTIME.md). A message
+    # keeps it in use: refresh the time at most once an hour, so a long conversation keeps its marker.
+    try:
+        if time.time() - marker.stat().st_mtime > ANTIGRAVITY_MARKER_REFRESH_SECONDS:
+            os.utime(marker)
+    except OSError:
+        pass  # An unrefreshed marker only means the opening again after a day.
     return 'UserPromptSubmit', False
 
 
