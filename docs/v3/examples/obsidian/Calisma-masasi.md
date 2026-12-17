@@ -3,6 +3,9 @@
 Hedefin ve projenin bağlantısını buraya ekle. İşleri tablodan aç,
 değişikliği V3 üzerinden yap. Son görünüm tanınmayan durumları da içerir.
 
+> Yalnız yerel kullanım için. Bu listeler özel ve eski notları da gösterebilir.
+> Paylaşmadan önce içeriği kontrol et. V3 erişim kuralları burada uygulanmaz.
+
 ## İşler
 
 ```base
@@ -46,6 +49,7 @@ views:
     order:
       - formula.kayit
       - formula.is
+      - formula.tarih
       - formula.durum
   - type: table
     name: Geçmiş
@@ -56,12 +60,14 @@ views:
     order:
       - formula.kayit
       - formula.is
+      - formula.tarih
       - formula.durum
   - type: table
     name: Tümü
     order:
       - formula.kayit
       - formula.is
+      - formula.tarih
       - formula.durum
 ```
 
@@ -82,6 +88,8 @@ properties:
     displayName: Notu aç
   formula.klasor:
     displayName: Klasör
+  file.mtime:
+    displayName: Son değişiklik
 views:
   - type: table
     name: Kavramlar ve bağlantılar

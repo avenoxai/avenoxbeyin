@@ -14,9 +14,9 @@ Bu düzen isteğe bağlı. Kurulum, eklenti veya yeni bir V3 kayıt türü gerek
 
 > Önce mevcut hedef dizinini ve proje notunu bul. Aşağıdaki örneği kişisel kararım sayma.
 > Yalnızca onayladığım hedefi, kaynağını ve hangi proje ile ilişkili olduğunu kaydet.
-> Yakın bir hedef varsa onu güncelle. Yeni not gerekiyorsa dizinden nota,
+> Yakın bir hedef varsa onu güncelle. Yeni not gerekiyorsa elle tutulan dizinden nota,
 > nottan dizine ve mevcut projeye bağlan. Projeden de hedefe dönülebilsin.
-> İstekten kendiliğinden görev, takvim veya bildirim çıkarma.
+> Otomatik üretilen dizine elle yazma. İstekten kendiliğinden görev, takvim veya bildirim çıkarma.
 
 Örneğin hedef dizinine `[[Bitkileri tanımak]]`, ilgili proje sayfasına da
 `[[Bitkileri tanımak|Bu projeyi neden yapıyoruz?]]` eklenebilir.
