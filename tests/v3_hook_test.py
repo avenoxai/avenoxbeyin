@@ -2892,6 +2892,40 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.assertNotIn('failed or conflicted', context)
         self.assertFalse((self.state / 'hook-error.json').exists())
 
+    def test_pending_sync_wait_leaves_retrieval_its_share_of_the_hook_budget(self):
+        # #1534: the prompt hook waited the full SYNC_WAIT for a sync that was still running and
+        # then gave retrieval only what remained of started + HOOK_BUDGET. On Windows a busy
+        # index makes the search take about a second, so the turn lost its context. The worker
+        # here really waits out its timeout and the search costs 2.2 s, as a contended read can.
+        self.seed()
+        wrapper = self.root / 'slow_search_hook.py'
+        wrapper.write_text(f'''import runpy, subprocess, sys, time
+sys.path.insert(0, {str(SCRIPTS)!r})
+class SlowWorker:
+    returncode = None
+    def __init__(self, *args, **kwargs):
+        pass
+    def wait(self, timeout=None):
+        time.sleep(timeout or 0)
+        raise subprocess.TimeoutExpired('worker', timeout)
+subprocess.Popen = SlowWorker
+import beyin_v3, beyin_v3_preferences
+beyin_v3_preferences.claim_check = lambda *args, **kwargs: True
+original = beyin_v3.MemoryStore.context_for
+def slow_context_for(self, *args, **kwargs):
+    time.sleep(2.2)
+    return original(self, *args, **kwargs)
+beyin_v3.MemoryStore.context_for = slow_context_for
+sys.argv[0] = {str(HOOK)!r}
+runpy.run_path({str(HOOK)!r}, run_name='__main__')
+''', encoding='utf-8')
+        self.env.pop('BEYIN_V3_NO_SPAWN')
+        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'slow-search', 'event_id': 'slow-search-1',
+                   'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
+        context = self.invoke(payload, 'claude', script=wrapper)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Synthetic Reviewer', context)
+        self.assertNotIn('süre sınırı', context)
+
     def test_user_prompt_submit_without_index_keeps_pending_notice(self):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'first-sync', 'event_id': 'first-sync-1',
                    'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
