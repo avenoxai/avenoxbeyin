@@ -20,8 +20,9 @@ LABELS = {'box': DELIVERY, 'open': OPEN, 'date': TARGET, 'closed': CLOSED, 'old'
 
 
 def note(case):
+    remark = ' Ayrıca açılış tarihi konuşuldu.' if case == 'mention' else ''
     sections = [
-        ('2032-04-08', 'teslim planı', DELIVERY),
+        ('2032-04-08', 'teslim planı', DELIVERY + remark),
         ('2032-04-09', 'rota seçimi', OPEN),
         ('2032-04-05', 'teslim planı', OLD),
     ]
@@ -116,6 +117,6 @@ def retrieve(case):
 
 if __name__ == '__main__':
     print('case mode | combined | single word | plus focused date | source check')
-    for case in ('early', 'late', 'short', 'revised', 'reversed'):
+    for case in ('early', 'late', 'short', 'revised', 'reversed', 'mention'):
         for mode, *texts in retrieve(case):
             print(case + ' ' + mode, *map(labels, texts), sep=' | ')
