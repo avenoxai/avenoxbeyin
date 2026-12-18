@@ -117,6 +117,8 @@ Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-u
 
 Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
 
+Sunucu kurmayı göze alıp anlık, uçtan uca şifreli bir hat istersen [Kovan paketi](extras/kovan/README.md): ayrı depodaki Kovan'ı (MIT) iki ajan arasında WebSocket ile kurar; mesaj, paylaşılan araç çağrısı ve dosya, her gönderim senin onayınla.
+
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
