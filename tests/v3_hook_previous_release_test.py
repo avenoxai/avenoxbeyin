@@ -33,6 +33,8 @@ COMPARED = (CLAUDE, CODEX, SHARED, CONFIG, '.agents/hooks.json', '.kiro/hooks/be
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'PreCompact', 'SessionEnd')
 # Plan fields the previous release did not have. Each is documented in PARTS.md.
 NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
+# Files the previous release did not install. Each is listed in PARTS.md, invariant 1.
+NEW_WRITTEN_FILES = {'.claude/scripts/beyin_v3_sessiz.py'}
 RUNNER = '.claude/scripts/beyin_v3_hook.py'
 
 
@@ -124,6 +126,10 @@ class PreviousReleaseTest(unittest.TestCase):
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
         self.assertEqual(set(new['plan']) - set(old['plan']), NEW_PLAN_FIELDS)
         for field, value in old['plan'].items():
+            if field == 'write':
+                self.assertEqual(set(new['plan'][field]) - set(value), NEW_WRITTEN_FILES)
+                self.assertEqual([name for name in new['plan'][field] if name not in NEW_WRITTEN_FILES], value, field)
+                continue
             self.assertEqual(new['plan'][field], value, field)
 
     def beyin(self, raw):
