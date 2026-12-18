@@ -16,7 +16,7 @@ class ObsidianGuideTest(unittest.TestCase):
         create, update = [json.loads(block) for block in re.findall(
             r'```json\s*(.*?)```', guide, re.S)]
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vault = root / 'Bahçe örneği'
             settings = vault / '.obsidian' / 'appearance.json'
             settings.parent.mkdir(parents=True)
@@ -55,6 +55,23 @@ class ObsidianGuideTest(unittest.TestCase):
             stale = dict(update, changes={'status': 'cancelled'})
             self.assertNotEqual(call('task-update', stale).returncode, 0)
             self.assertEqual(task.read_bytes(), before)
+            # An Obsidian edit advances the effective revision without touching metadata.
+            task.write_bytes(before + b'\nManual edit\n')
+            history = run_python(ROOT / 'scripts/beyin_v3.py',
+                                 ['--vault', vault, '--state', root / 'state',
+                                  'history', update['id']], vault, env)
+            self.assertEqual(history.returncode, 0, history.stderr)
+            latest = json.loads(history.stdout)[-1]
+            self.assertEqual(latest['record_id'], update['id'])
+            self.assertGreater(latest['revision'], metadata()['revision'])
+            change = dict(update, changes={'status': 'active'},
+                          expected_revision=metadata()['revision'])
+            self.assertNotEqual(call('task-update', change).returncode, 0)
+            change['expected_revision'] = latest['revision']
+            result = call('task-update', change)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'Manual edit', task.read_bytes())
+            before = task.read_bytes()
             # Apply the optional files under fresh names as the guide describes.
             board = vault / 'Çalışma' / 'İzleme.md'
             snippet = settings.parent / 'snippets' / 'demo.css'

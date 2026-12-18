@@ -45,7 +45,12 @@ Bu örnek için açma.
   yolun boş olduğunu doğrula, `expected_sha256: null` ve `content` gönder.
   Çakışmada yeniden oku. Otomatik üretilen dizine elle satır ekleme.
 - Önce mevcut görevi ara. Yoksa ve iş kararlaştırıldıysa `task-create` kullan.
-  Güncellemede aynı görevin güncel kimliğini ve revision değerini kaynaktan oku.
+  Güncellemeden önce görev notunu ve kimliğini oku. Obsidian’da elle düzenleme
+  yaptıysan notun başındaki revision eski kalabilir. Örnekte
+  `python3 beyin.py history etiket-kontrol` eşitleme yapar. Son kaydın görev
+  kimliğini ve kaynağını doğrula, o kaydın üst düzey `revision` değerini
+  `expected_revision` olarak kullan. Geçmiş boşsa, son olay silmeyse veya
+  eşitleme uyarı verdiyse işlemi durdur ve kaynağı kontrol et.
   Aşağıdaki iki örnek yalnızca boş bir deneme kasası içindir. İlk girdi
   `python3 beyin.py task-create --file is.json` içindir.
 
