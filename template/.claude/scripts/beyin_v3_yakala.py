@@ -10865,9 +10865,20 @@ def _agent_codex_permissions():
     """
     if os.name == 'nt':
         return ['-s', 'read-only']
+    named = _agent_codex_named_profile()
+    if named:
+        return ['-c', 'default_permissions=' + json.dumps(named)]
     name = 'beyin_yakala_' + secrets.token_hex(16)
     return ['-c', 'permissions.' + name + '.filesystem={":root"="deny"}',
             '-c', 'default_permissions=' + json.dumps(name)]
+
+
+def _agent_codex_named_profile():
+    """An existing POSIX profile the user vouches for, e.g. one allowed by managed requirements."""
+    name = os.environ.get('BEYIN_CODEX_PROFILE_RO', '')
+    if name and not re.fullmatch(r':?[A-Za-z0-9_.-]+', name):
+        raise ValueError('BEYIN_CODEX_PROFILE_RO gecersiz izin profili adi; ajan baslatilmadi.')
+    return name
 
 
 def _agent_codex_home(vault):
@@ -10909,20 +10920,34 @@ def _agent_codex_profile_preflight(vault):
 
     Codex 0.163.0 can silently select a managed default when a named profile is
     outside allowed_permission_profiles. --strict-config does not prevent that.
-    Never try to infer that an administrator's alternative profile is safe.
+    Never try to infer that an administrator's alternative profile is safe. A
+    profile the user names with BEYIN_CODEX_PROFILE_RO passes only where the
+    allowlist contains it and a managed default selects it.
     """
     if os.name == 'nt':
         return
     import tomllib
+    named = _agent_codex_named_profile()
 
     def check(value, managed=False):
         if isinstance(value, dict):
             for key, item in value.items():
-                if key in ('allowed_permission_profiles', 'allowed_sandbox_modes', 'remote_sandbox_config') or (
+                if named and key == 'allowed_permission_profiles':
+                    if not isinstance(item, list) or named not in item:
+                        raise ValueError('Codex allowed_permission_profiles listesi BEYIN_CODEX_PROFILE_RO '
+                                         'profilini (' + named + ') icermiyor; ajan baslatilmadi.')
+                elif named and key == 'default_permissions' and managed:
+                    if item != named:
+                        raise ValueError('Codex yonetilen default_permissions BEYIN_CODEX_PROFILE_RO '
+                                         'profilinden (' + named + ') farkli; ajan baslatilmadi.')
+                elif named and key == 'allowed_sandbox_modes':
+                    pass  # legacy --sandbox is not sent with a named profile
+                elif key in ('allowed_permission_profiles', 'allowed_sandbox_modes', 'remote_sandbox_config') or (
                         managed and key in ('default_permissions', 'sandbox_mode')):
                     raise ValueError('Codex izin profili yonetici veya kullanici ayariyla kisitli (' + key +
                                      '); guvenli kok reddi dogrulanamadi, ajan baslatilmadi. '
-                                     'Normal Codex oturumunda yapilandirmayi incele.')
+                                     'Normal Codex oturumunda yapilandirmayi incele ya da izinli salt '
+                                     'okunur profili BEYIN_CODEX_PROFILE_RO ile adlandir.')
                 check(item, managed)
         elif isinstance(value, list):
             for item in value:
@@ -10953,6 +10978,12 @@ def _agent_codex_profile_preflight(vault):
         data = read(path)
         if data is not None:
             check_toml(data, managed)
+
+    # shortcut: with a named profile the opaque cloud cache and macOS MDM layers are not
+    # refused or inspected, so a cloud or MDM default/allowlist is not checked against the
+    # name; parse them if Codex documents their schema.
+    if named:
+        return
 
     # Cloud-managed requirements are another config layer. The local CLI probes
     # can refresh this cache; preflight checks it again after those probes.

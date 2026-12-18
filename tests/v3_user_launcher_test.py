@@ -138,6 +138,22 @@ class LauncherRecoveryTest(unittest.TestCase):
         cls.launcher = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.launcher)
 
+    def test_codex_named_permission_profiles_replace_sandbox_only_when_set(self):
+        from unittest.mock import patch
+        flags = self.launcher.mode_flags
+        with patch.dict(os.environ, {'BEYIN_CODEX_PROFILE_RO': '', 'BEYIN_CODEX_PROFILE_RW': ''}):
+            self.assertEqual(flags('codex', 'read-only'), ['--sandbox', 'read-only'])
+            self.assertEqual(flags('codex', 'workspace-write'), ['--sandbox', 'workspace-write'])
+            self.assertEqual(flags('codex', 'inherit'), [])
+        with patch.dict(os.environ, {'BEYIN_CODEX_PROFILE_RO': 'sec-ro', 'BEYIN_CODEX_PROFILE_RW': ':workspace'}):
+            self.assertEqual(flags('codex', 'read-only'), ['-c', 'default_permissions="sec-ro"'])
+            self.assertEqual(flags('codex', 'workspace-write'), ['-c', 'default_permissions=":workspace"'])
+            self.assertEqual(flags('claude', 'plan'), ['--permission-mode', 'plan'])
+        for name in ('sec ro', 'sec"ro', 'a=b', ':'):
+            with self.subTest(name=name), patch.dict(os.environ, {'BEYIN_CODEX_PROFILE_RO': name}), \
+                    self.assertRaisesRegex(ValueError, 'BEYIN_CODEX_PROFILE_RO'):
+                flags('codex', 'read-only')
+
     def test_interrupted_publish_can_repair_without_clobbering(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

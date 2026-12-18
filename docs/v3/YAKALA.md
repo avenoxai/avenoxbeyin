@@ -907,6 +907,23 @@ POSIX'te `-s read-only` eklenmez: eski seçici adlı profili devre dışı bıra
 **Windows'ta `-s read-only` uyumluluk yolu kullanılır; içerik tahmini kanalı açık kalır.**
 Windows `elevated` sandbox kök okuma izni istediği için root-deny başlangıcı durdurmuştur;
 Windows komutuna named profile eklenmez. Kullanıcının sandbox türü/config'i değiştirilmez.
+
+Yönetici `allowed_permission_profiles` ile yalnız adlı profillere izin veriyorsa rastgele
+profil seçilemez ve ön kontrol işi reddeder. Böyle bir kurulumda Linux/macOS'ta Yakala'yı
+çalıştıran ortamda `BEYIN_CODEX_PROFILE_RO=<profil>` ayarlanırsa rastgele profil yerine
+`-c default_permissions="<profil>"` verilir; profilin salt okunur olduğuna kullanıcı kefildir.
+Ön kontrol sürer: `allowed_permission_profiles` bu adı içermeli, yönetilen
+`default_permissions` varsa bu ad olmalı; yönetilen `sandbox_mode`, `remote_sandbox_config`
+ve okunamayan/bozuk config yine reddedilir. `allowed_sandbox_modes` yok sayılır (`--sandbox`
+verilmez). Bulut yönetim önbelleği ve macOS yönetim tercihi bu durumda incelenmez. Windows'ta
+Yakala değişkeni kullanmaz, `-s read-only` yolu değişmez.
+
+Aynı değişken `beyin` komutunun Codex `read-only` kipinde, `BEYIN_CODEX_PROFILE_RW` de
+`workspace-write` kipinde `--sandbox` yerine geçer (izin listesi altında `--sandbox` sessizce
+varsayılan profile döner). Bu, Windows dahil her platformda geçerlidir; Windows'ta npm dışı
+özel bir `.cmd` istemcisi tırnaklı bu argümanı kabul etmez ve komut başlamaz. Ad yalnız harf,
+rakam, `_`, `.`, `-` ve isteğe bağlı baştaki `:` içerebilir; geçersiz ad işi başlatmaz.
+Değişken yoksa davranış değişmez.
 Gizli çalışmada `--ignore-rules` da kullanılır. Ön kontrol önce bayraksız
 `codex features list` düz tablosunu okur; bu komuta `--json` verilmez. Ardından işin kapatma
 bayraklarıyla etkin durumları doğrular. Eksik, kaldırılmış, yinelenen veya ayrıştırılamayan

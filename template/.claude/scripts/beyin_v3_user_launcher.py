@@ -20,6 +20,20 @@ import zipfile
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
 MODES = {'codex': {'read-only': ['--sandbox', 'read-only'], 'workspace-write': ['--sandbox', 'workspace-write']},
          'claude': {'plan': ['--permission-mode', 'plan'], 'default': ['--permission-mode', 'default']}}
+# Under a managed allowed_permission_profiles list Codex clamps --sandbox to the allowed default;
+# a named profile from these variables replaces it.
+CODEX_PROFILES = {'read-only': 'BEYIN_CODEX_PROFILE_RO', 'workspace-write': 'BEYIN_CODEX_PROFILE_RW'}
+
+
+def mode_flags(client, mode):
+    if mode == 'inherit':
+        return []
+    profile = os.environ.get(CODEX_PROFILES[mode], '') if client == 'codex' else ''
+    if not profile:
+        return MODES[client][mode]
+    if not re.fullmatch(r':?[A-Za-z0-9_.-]+', profile):
+        raise ValueError('Geçersiz Codex izin profili adı: ' + CODEX_PROFILES[mode])
+    return ['-c', 'default_permissions=' + json.dumps(profile)]
 
 
 def directories():
@@ -388,7 +402,7 @@ def entry(vault, argv):
         if client not in CLIENTS:
             raise ValueError('Geçersiz istemci')
         mode = data.get('permissions', {}).get(client, 'inherit')
-        flags = [] if mode == 'inherit' else MODES[client][mode]
+        flags = mode_flags(client, mode)
         executable = native(client)
         args = [*flags, *argv[1:]]
         program = [str(executable)]
