@@ -22,12 +22,12 @@ INBOX_WORDS = re.compile(r'(?:inbox|inboxes|gelenkutusu|gelenkutum)')
 
 SENSITIVE_WORDS = re.compile(
     r'(?:kasa|sifre|parola|kimlik|kimlig|finans|finansal|musteri|vergi|fatura|maas|ozel|gizli|gizlilik)'
-    r'(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?'
+    r'(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?'
     r'|(?:private|secret|password|credential)s?')
 
 ARCHIVE_WORDS = re.compile(r'(?:arsiv|archive)\w*')  # any suffix: "Inbox Arşivi", "Archived"
 
-_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|leri|lari)?')  # beyin_v3: yazar kasa (#1207)
+_KASA_WORD = re.compile(r'kasa(?:ler|lar)?(?:i|im|in|imiz|iniz|leri|lari|m|n|si|miz|niz)?')  # beyin_v3: yazar kasa (#1207)
 
 _TR_FOLD = str.maketrans({'ş': 's', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ç': 'c', 'ı': 'i', 'â': 'a', 'î': 'i', 'û': 'u'})
 
@@ -82,37 +82,93 @@ def find_inbox(vault, state=None):
     folder '📥 000-Inbox' included) already holds 'Yakala/', that one; else the starter folder
     when the vault has it; else the only top-level folder named like an inbox. Anything less
     certain is not guessed: the starter path is used, as before. An inbox is told by word; dot
-    folders, links, archives and kasa-class names are never picked.
+    folders, links (symlinks, junctions, also below the top level), archives and kasa-class names
+    are never picked. The fallback starter path may still be a link; writers refuse it then.
     """
     vault = Path(vault)
+
+    def real_folder(relative):  # every part a folder, none a link that may lead out of the vault
+        path = vault
+        for part in relative.split('/'):
+            path = path / part
+            try:
+                if path.is_symlink() or getattr(os.lstat(path), 'st_reparse_tag', 0) & 0x20000000 or \
+                        not path.is_dir():
+                    return False
+            except OSError:
+                return False
+        return True
+
     saved = _saved_inbox(vault, state)
     if saved:
         return saved
-    if (vault / DEFAULT_INBOX).is_dir():
+    if real_folder(DEFAULT_INBOX):
         return DEFAULT_INBOX  # in use: alone it is the one, beside another used inbox the starter wins
     try:
         with os.scandir(vault) as entries:
             names = sorted(entry.name for entry in entries if not entry.name.startswith('.') and
-                           not entry.is_symlink() and entry.is_dir() and _inbox_name(entry.name))
+                           entry.is_dir() and _inbox_name(entry.name) and real_folder(entry.name))
     except OSError:
         names = []
-    used = [name for name in names if (vault / name / CARDS).is_dir()]
+    used = [name for name in names if real_folder(name + '/' + CARDS)]
     if len(used) == 1:
         return used[0] + '/' + CARDS
-    if (vault / STARTER).is_dir():
+    if real_folder(STARTER):
         return DEFAULT_INBOX
     return names[0] + '/' + CARDS if len(names) == 1 else DEFAULT_INBOX
 
 def _value(raw):
     raw = raw.strip()
     if raw.startswith(('"', '[')):
+        # A fixed nesting cap, not the caller's stack depth, keeps a deep value as text, so the
+        # reader and the card rewrite always agree on a field's type. One pass over the line: each
+        # escape, quote and bracket is looked at once, so an unclosed string costs no more than json.
+        depth, quoted = 0, False
+        for match in re.finditer(r'\\.|["\[\]{}]', raw):
+            token = match.group()
+            if token == '"':
+                quoted = not quoted
+            elif quoted or token[0] == '\\':
+                continue
+            elif token in '[{':
+                depth += 1
+                if depth > 64:
+                    return raw.strip('"')
+            else:
+                depth -= 1
         try:
             return json.loads(raw)
-        except ValueError:
+        except (ValueError, RecursionError):  # frontmatter JSON nested too deep stays text
             return raw.strip('"')
     if raw.startswith("'") and raw.endswith("'") and len(raw) > 1:
         return raw[1:-1].replace("''", "'")
     return raw
+
+CARD_BYTES = 16 * 1024 * 1024  # a card is a note; a larger inbox file is not read as one
+
+def _card_bytes(path, limit):
+    """At most limit + 1 bytes of a regular card file, read without following a link.
+
+    A cloned or synced vault can put a link, pipe, device or huge file under a card name.
+    Such an entry raises OSError before any read, so no reader blocks or streams without end.
+    """
+    import stat
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise OSError('Kart normal bir dosya degil: ' + str(path))
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) |
+                         getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError('Kart normal bir dosya degil: ' + str(path))
+        if info.st_size > CARD_BYTES:  # the head readers skip what the card list skips
+            raise OSError('Kart okuma sinirini asiyor: ' + str(path))
+        return stream.read(limit + 1)
+
+def _card_head(path):
+    """The first 600 characters of a card, as SessionStart reads them."""
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
 
 def _parse_card_text(text):
     """Parse metadata and body from the same byte snapshot used by a commit check."""
@@ -146,12 +202,11 @@ def session_notice(vault, state=None):
     if folder.is_dir():
         for path in folder.glob('*.md'):
             try:
-                with path.open(encoding='utf-8', errors='ignore') as stream:
-                    head = stream.read(600)
-                status = _card_head_status(head)
+                # A link, pipe or device under a card name is skipped before any read.
+                status = _card_head_status(_card_head(path))
                 # pending() counts only regular files with the literal .md suffix;
                 # glob also finds .MD on Windows for the other two notices.
-                if status == 'bekliyor' and path.name.endswith('.md') and path.is_file():
+                if status == 'bekliyor' and path.name.endswith('.md'):
                     count += 1
                 active += status == 'ajanda'
                 approval += status == 'onay-bekliyor'
@@ -180,15 +235,54 @@ def default_state(vault):
         base = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state')))
     return base / 'beyin-v3' / hashlib.sha256(str(vault).encode()).hexdigest()[:16]
 
-def resolve_state(vault):
-    config = Path(vault) / '.beyin-runtime.json'
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+def _runtime_pin(vault):
+    """The parsed .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. A UTF-8 BOM (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    Raises OSError or ValueError (a JSONDecodeError for nesting past the decoder limit too).
+    """
+    import stat
+    path = os.path.join(vault, '.beyin-runtime.json')
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError('.beyin-runtime.json normal bir dosya degil')
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(descriptor, 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError('.beyin-runtime.json normal bir dosya degil')
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError('.beyin-runtime.json beklenenden buyuk')
     try:
-        raw_state = json.loads(config.read_text(encoding='utf-8'))['state']
+        return json.loads(data.decode('utf-8-sig'))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError('JSON nested too deeply', '', 0) from None
+
+def resolve_state(vault):
+    try:
+        raw_state = _runtime_pin(vault)['state']
         if not isinstance(raw_state, str) or '\0' in raw_state:
             pinned = None
         else:
             pinned = Path(raw_state).expanduser()
     except (OSError, ValueError, KeyError, TypeError):
         pinned = None
+    local = default_state(Path(vault).resolve())
     # A pin from another OS through a synced vault is not absolute here (#249).
-    return pinned if pinned and pinned.is_absolute() else default_state(Path(vault).resolve())
+    if not pinned or not pinned.is_absolute():
+        return local
+    # Another account's or OS's conventional default state, synced with the vault, is resolved to
+    # this machine's default, the rule beyin_v3.resolve_state applies for `beyin.py` (#318): the
+    # popup, the listener and the notice must use the state `beyin.py yakala` writes. An MSIX
+    # package container pin never has this layout and is kept, as there.
+    portable = str(Path(raw_state)).replace('\\', '/')
+    conventional = re.fullmatch(
+        r'(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|'
+        r'/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}',
+        portable, re.IGNORECASE)
+    if conventional and portable.rsplit('/', 1)[0].casefold() != \
+            str(local.resolve().parent).replace('\\', '/').casefold():
+        return local
+    return pinned

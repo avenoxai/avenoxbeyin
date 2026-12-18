@@ -391,6 +391,57 @@ test_bad_local_fails_cleanly_or_applies_cleanly() {
   fi
 }
 
+add_utf8_bom() {
+  python3 - "$@" <<'PY'
+from codecs import BOM_UTF8
+from pathlib import Path
+import sys
+
+for name in sys.argv[1:]:
+    path = Path(name)
+    raw = path.read_bytes()
+    assert not raw.startswith(BOM_UTF8), path.name
+    path.write_bytes(BOM_UTF8 + raw)
+PY
+}
+
+test_bom_settings_complete_upgrade() {
+  new_case
+  local check_out="$CASE_ROOT/check.out" apply_out="$CASE_ROOT/apply.out" finalize_out="$CASE_ROOT/finalize.out"
+  local settings="$CASE_VAULT/.claude/settings.json" local_settings="$CASE_VAULT/.claude/settings.local.json"
+  add_utf8_bom "$settings" "$local_settings" || return 1
+  run_stage "$check_out" check
+  [ "$RUN_RC" -eq 0 ] || {
+    show_stage_failure check "$check_out"
+    return 1
+  }
+
+  run_stage "$apply_out" apply --confirm-local-hooks
+  [ "$RUN_RC" -eq 0 ] || {
+    show_stage_failure apply "$apply_out"
+    return 1
+  }
+  python3 - "$local_settings" <<'PY' || return 1
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    hooks = json.load(handle)["hooks"]
+assert set(hooks) == {"Notification"}, hooks
+PY
+
+  resolve_fixture_placeholders || return 1
+  # An editor may add a BOM after apply. Finalize must still validate each configuration.
+  add_utf8_bom "$settings" "$local_settings" "$CASE_VAULT/.codex/hooks.json" \
+    "$CASE_VAULT/.agents/hooks.json" || return 1
+  run_stage "$finalize_out" finalize
+  [ "$RUN_RC" -eq 0 ] || {
+    show_stage_failure finalize "$finalize_out"
+    return 1
+  }
+  [ "$(sed -n '1p' "$CASE_VAULT/.beyin-version")" = "2.3.0" ]
+}
+
 test_missing_local_settings_completes() {
   new_case
   git -C "$CASE_VAULT" rm -q -- .claude/settings.local.json
@@ -422,7 +473,7 @@ run_test() {
   cleanup_case
 }
 
-printf '1..12\n'
+printf '1..13\n'
 run_test "onaysız apply 11 ile duruyor ve hiçbir mutasyon yapmıyor" test_confirmation_is_non_mutating
 run_test "ilgisiz Notification kancası birebir korunuyor" test_unrelated_hook_preserved
 run_test "env.MEM0_API_KEY ve permissions birebir korunuyor" test_env_and_permissions_preserved
@@ -433,6 +484,7 @@ run_test "sır içeren yedek vault dışında ve 0600 izinli" test_backup_outsid
 run_test "git tarafından izlenen dosyalarda fixture sırları bulunmuyor" test_no_secret_in_tracked_files
 run_test "temiz local settings onaysız apply edilir ve ilgisiz kanca korunur" test_clean_local_needs_no_confirmation
 run_test "nesne olmayan local settings açık ve atomik biçimde ele alınıyor" test_bad_local_fails_cleanly_or_applies_cleanly
+run_test "UTF-8 BOM ile check, apply ve finalize tamamlanır" test_bom_settings_complete_upgrade
 run_test "settings.local.json yokken tam zincir tamamlanıyor" test_missing_local_settings_completes
 run_test ".gitignore kuralı var ve git check-ignore ile etkili" test_gitignore_rule_is_effective
 

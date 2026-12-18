@@ -109,6 +109,21 @@ class StandaloneCliTest(unittest.TestCase):
         self.assertNotIn('uyari:', (self.vault / captured['path']).read_text(encoding='utf-8'))
         self.assertIn('Düzeltilmiş içerik', (self.vault / retried['ham']).read_text(encoding='utf-8'))
 
+    def test_copied_cli_keeps_the_pinned_inbox_with_a_bom_runtime_file(self):
+        self.command('ekle', '--metin', 'Synthetic fallback inbox card')
+        custom = self.vault / 'custom-cards'
+        custom.mkdir()
+        (self.state / 'yakala.json').write_text(json.dumps({'klasor': custom.name}), encoding='utf-8')
+        selected = self.command('ekle', '--metin', 'Synthetic pinned inbox card')
+        plain = self.command('liste')
+        self.assertEqual([card['id'] for card in plain['kartlar']], [selected['id']])
+
+        pin = self.vault / '.beyin-runtime.json'
+        bom_pin = b'\xef\xbb\xbf' + pin.read_bytes()
+        pin.write_bytes(bom_pin)
+        self.assertEqual(self.command('liste'), plain)
+        self.assertEqual(pin.read_bytes(), bom_pin)
+
     def test_file_card_with_only_invalid_utf8_warns_without_stale_raw_reference(self):
         source = self.root / 'tek.txt'
         source.write_text('İlk geçerli içerik', encoding='utf-8')

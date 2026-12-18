@@ -34,6 +34,7 @@ kopyalama talimatı değildir.
 | Notlar ve companion dosyaları | evet | Markdown kaynak gerçektir. |
 | `.beyin-daily-layout.json` | evet | `preferences --daily-layout flat\|v3\|off` vault'un ortak görünüm yolunu seçer. Aynı vault'a yazan makineler aynı tercihi ve bu seçeneği destekleyen motor sürümünü kullanmalıdır. |
 | `.beyin-exclusions.json` | evet | `--exclude-component` ve `--include-component` seçimleri kurucuda da `preferences` komutunda da bu dosyada saklanır ve vault'u paylaşan her makinede geçerlidir. Değişiklik öbür makineye pull ile geçip orada bir sonraki kurulumda ya da yeni sürüme güncellemede uygulanır. O zamana kadar `doctor` farkı `pending_exclusions` alanında gösterir. |
+| `.beyin-parts.json` | evet | `seed/person-template`, `seed/companion` ve `jobs/skill-mirror` kararı kasanındır; dosyayı tanıyan her makine bir sonraki kurulumda ve kanca işçisi turunda uygular. Dosyayı tanımayan eski sürümlü makine bu kararları uygulamaz. Git çakışması ya da bozuk dosya üç parçayı her makinede bekletir (çalışmazlar, `doctor` bildirir); daha yeni bir sürümün yazdığı bilinmeyen değer de o parçayı bekletir ([PARTS.md](PARTS.md#beyin-partsjson)). |
 | `.beyin-workspaces.json` | evet | `workspace` komutlarının üstverisidir (ad, tür, yaşam döngüsü, provision durumu). Klasör bağlantıları `.beyin-projects.json` içinde kalır; ikisi birlikte eşitlenmelidir. |
 | `🔮 850-Companion/Arşiv/` | evet | `companion-compact` metni canlı dosyadan çıkarıp arşive taşır ve yerine tek bir işaret satırı bırakır. Arşiv tek makinede kalırsa öbür makine içi boş bir işaret görür. Arşivdeki `visibility: private` otomatik bağlama girmez demektir, git dışı demek değildir. |
 | `receipts/` | evet | Receipt dosyası yazıldıktan sonra değişmez ve adı `event_id` özetidir (`beyin_v3_sync.py` `receipt()`). Öbür makine yeni receipt'i bir sonraki `sync`'te kendi veritabanına alır (`_scan_receipts()`). |
@@ -94,7 +95,11 @@ Beyni Guncelle.cmd
 !/Beyni Güncelle.sh/
 /Beyni Güncelle.desktop
 !/Beyni Güncelle.desktop/
-.claude/settings.local.json
+# Yerel ayarlar ve yedekleri anahtar taşıyabilir: hook-reconcile ile köprü yedekleri,
+# eski sürümlerin numaralı kopyaları (.bak.1) dahil
+.claude/settings.local.json*
+*.bak
+*.bak.[0-9]*
 .claude/scripts/
 .claude/hermes-plugin/
 .claude/hermes-compat/
@@ -127,6 +132,10 @@ Beyni Guncelle.cmd
 **/.beyin-compact.lock
 # Aynı makinedeki not yazarlarının yerel kilidi, istekleri ve tam bayt yedekleri
 .beyin-note-write/
+# Python önbelleği: her makine kendisininkini üretir; başka cihazdan gelirse devices --sync-once durur
+__pycache__/
+*.pyc
+*.pyo
 # Yerel veritabanından üretilen görünümler: her makine kendisininkini üretir
 daily/v3/
 knowledge/v3/
@@ -197,7 +206,7 @@ state kullandıysan `--state` ile onu ver), sonra dosyayı `.gitignore`'a ekle.
 
 Aynı veya farklı işletim sisteminden (Windows, Linux, macOS) ya da başka bir kullanıcı hesabından
 gelen varsayılan state yolları (`AppData/Local/beyin-v3/<vault-hash>`, `.local/state/beyin-v3/<vault-hash>`
-veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI ve lifecycle hook bu
+veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI, lifecycle hook ve Yakala'nın kısayol penceresi ile dinleyicisi bu
 makinenin ve kullanıcının yerel varsayılan state dizinine geri döner. Özel `--state` dizinleri bu
 sezgisel eşlemeden etkilenmez; taşınan vault'ta `doctor` ile pin ve etkin state'i ayrıca doğrula.
 
@@ -261,8 +270,9 @@ göre sıralar, en yenisini korur.
   aynı vault'ta son 45 dakikada etkin başka bir oturum varsa ilk isteminde tek satırlık bir
   uyarı alır ([PREFERENCES.md](PREFERENCES.md#paralel-oturum-bildirimi)). Oturumlar vault kökündeki
   hafif `.presence/<session_id[:24]>.json` dosyaları ve makine-yerel runtime işaretleri ile
-  senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir, 45 dakikadan eski
-  işaretler otomatik elenir ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
+  senkronize edilir; oturum kapandığında (`SessionEnd`) dosya temizce silinir. Son 45 dakikada
+  istem almamış oturum uyarıda sayılmaz; kalan işaret dosyası 24 saat sonra silinir
+  ([#205](https://github.com/avenoxai/avenoxbeyin/issues/205)).
   Oturumun kendi `.presence` kaydının zaman damgası ileri tarihliyse, bir sonraki gerçek istemde
   kayıt cihazın o anki saatiyle yenilenir.
 - **Çakışma çözülmeden oturum açma:** `pull --rebase` çakışmada durduğunda dosyada
@@ -587,6 +597,10 @@ Replay kuralları:
   değişmez ve özel olarak oluşturulan benzersiz bir `.sync-conflict-*.md` kopyası açılır
   (`sync` bunu uyarı olarak gösterir, indekslemez). Verilmeyen metadata korunur
   (`visibility`, `project` dahil). Açık sır süzgeci hem güncellemeye hem kopyaya uygulanır.
+  Kopya, notun gizlilik alanlarını (`visibility: private`, `trust: untrusted`,
+  `remote_allowed: false`, kısıtlayıcı `sensitivity`) taşır: kuyruk kaydı bunları kuyruğa
+  alındığı anda saklar, not sonradan taşınsa ya da silinse de en kısıtlayıcı değer geçerlidir.
+  Notun gizliliği hiç bilinmiyorsa kopya `visibility: private` ve `remote_allowed: false` açılır.
 - `note_create` ve `task_create` aynı içerik zaten diskteyse yeniden yazmaz, uygulanmış sayar.
   Karşılaştırmada CRLF ve LF satır sonları eşdeğerdir. Diskteki satır sonları korunur.
   `receipt` aynı `event_id` için motorun kendi idempotens kuralına uyar.

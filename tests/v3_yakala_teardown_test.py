@@ -12,7 +12,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from v3_yakala_pano_test import Canvas, Entry, Root, yakala
+from v3_yakala_pano_test import Canvas, Entry, Label, Root, StringVar, yakala
 
 
 class WarmRoot(Root):
@@ -129,6 +129,7 @@ class WarmPopupTeardownTest(unittest.TestCase):
             parent.flush()
             fake = types.ModuleType('tkinter')
             fake.Tk, fake.Canvas, fake.Entry, fake.TclError = lambda: root, Canvas, Entry, RuntimeError
+            fake.Label, fake.StringVar = Label, StringVar
             fake.font = types.ModuleType('tkinter.font')
             fake.font.Font = lambda **kw: types.SimpleNamespace(measure=lambda text: len(text) * 6)
             patches.enter_context(patch.dict(sys.modules, {'tkinter': fake, 'tkinter.font': fake.font}))

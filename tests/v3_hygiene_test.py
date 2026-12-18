@@ -436,7 +436,7 @@ class RealLayoutTest(unittest.TestCase):
     def test_quiet_template_archive_kasa_and_code_folders_are_never_asked(self):
         questions = hygiene.folder_questions(self.vault, self.state, cooldown_days=14)
         self.assertEqual(len(questions), 1)
-        self.assertTrue(questions[0].startswith('Makaleler/ klasoru 60 gundur bos.'), questions[0])
+        self.assertTrue(questions[0].startswith('"Makaleler/" klasoru 60 gundur bos.'), questions[0])
         cold = [entry['folder'] for entry in hygiene.promotion(self.vault, self.state)['cold']]
         self.assertEqual(cold, ['Makaleler'])
 

@@ -100,6 +100,20 @@ class TriageTest(unittest.TestCase):
             (self.state / 'companion-bootstrap.json').write_text(json.dumps({'directory': directory}), encoding='utf-8')
         return source
 
+    def test_thread_report_survives_a_date_outside_local_timestamp_range(self):
+        self.thread_source('# Threads\n## Active Threads\n### Topic\n1900-01-01 and 2026-09-01\n')
+        report = triage_module.scan_stale_threads(self.vault, self.now, state=self.state)
+        self.assertEqual(report['open_count'], 1)
+        self.assertEqual([row['last_date'] for row in report['stale_threads']], ['2026-09-01'])
+
+    def test_unsupported_local_timestamps_are_ignored_in_each_date_format(self):
+        from unittest.mock import patch
+        with patch.object(triage_module, 'datetime') as dates:
+            dates.return_value.timestamp.side_effect = OSError('outside platform range')
+            for value in ('1900-01-01', '01.01.1900', '1900/01/01'):
+                with self.subTest(value=value):
+                    self.assertIsNone(triage_module._parse_timestamp(value))
+
     def test_thread_dates_are_latest_valid_iso_mentions_never_mtime(self):
         source = self.thread_source('# Threads\n## Active Threads\n'
             '### Old topic (2026-09-01)\nUpdated 2026-09-27. Invalid 2026-99-01.\n'
@@ -621,6 +635,51 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertIn('SQLite Onbellek', titles)
         self.assertIn('Kazanimlar ve Sonuclar', titles)
         self.assertNotIn('Eski DB', titles)
+
+    def test_knowledge_digest_excludes_receipt_view_and_index_seeds(self):
+        from beyin_v3_projections import knowledge_freshness
+        from beyin_v3_sync import SyncEngine
+
+        source = self.vault / 'notes/source.md'
+        source.parent.mkdir()
+        source.write_text('# Synthetic source\n', encoding='utf-8')
+        engine = SyncEngine(self.vault, self.state)
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+        receipt = engine.receipt('result', 'Synthetic result', ['notes/source.md'], 'codex', 'session')
+        self.assertEqual(receipt['status'], 'succeeded')
+        self.assertTrue((self.vault / 'knowledge/v3/outcomes.md').is_file())
+        for seed in ('knowledge/INDEX.MD', 'knowledge/log.md'):
+            (self.vault / seed).write_text('# Index seed\n', encoding='utf-8')
+
+        now = time.time()
+        with engine.store._connect() as db:
+            self.assertIsNone(knowledge_freshness(self.vault, db, now=now)['latest_source'])
+        report = triage_module.triage(self.vault, self.state, now=now)
+        self.assertEqual(report['digest']['items'], [])
+        self.assertEqual(report['digest']['count'], 0)
+        self.assertTrue(any('yeni bilgi/karar notu uretilmedi' in item for item in report['recommendations']))
+
+        paths = ('knowledge/concepts/cache.md', 'decisions/policy.md')
+        for relative in paths:
+            note = self.vault / relative
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text('# Synthetic note\n', encoding='utf-8')
+        digest = triage_module.scan_knowledge_digest(self.vault, now, state=self.state)
+        self.assertCountEqual([item['path'] for item in digest['items']], paths)
+
+    def test_knowledge_digest_keeps_notes_named_like_index_seeds(self):
+        from beyin_v3_projections import is_distilled_note
+
+        paths = ('knowledge/index.md-notes.md', 'knowledge/log.md.backup.MD',
+                 'knowledge/V30/notes.md')
+        for relative in paths + ('knowledge/index.md', 'knowledge/LOG.MD', 'knowledge/V3/derived.md'):
+            note = self.vault / relative
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text('# Synthetic note\n', encoding='utf-8')
+        digest = triage_module.scan_knowledge_digest(self.vault, time.time(), state=self.state)
+        self.assertCountEqual([item['path'] for item in digest['items']], paths)
+        for relative in paths:
+            self.assertTrue(is_distilled_note(relative), relative)
 
     def test_companion_status_parsing_and_active_threads_from_headings(self):
         comp = self.vault / '🔮 850-Companion'

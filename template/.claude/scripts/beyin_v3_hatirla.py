@@ -484,13 +484,54 @@ def _which(name):
     return shutil.which(name)
 
 
+OSASCRIPT = '/usr/bin/osascript'
+# The text never goes on the command line: every local account can read another process's argv on
+# macOS (`ps -axww`), and the passage can come from a private note. Nor on stdin: AppleScript's
+# `read` is documented for files and descriptors from `open for access`, not for osascript's own
+# stdin (its man page names stdin only as a place to read the script from); on the macOS 26 CI
+# runner the clipboard came back empty after `read (POSIX file "/dev/stdin")`. The script reads a
+# 0600 file in a 0700 folder of its own, named by path in argv (only the path is visible), and
+# refuses an empty read, so text lost on the way is a failed copy, never a reported one.
+# Not pbcopy either: see _clipboard_command.
+_MAC_COPY = ['-e', 'on run argv',
+             '-e', 'set copied to (read (POSIX file (item 1 of argv)) as «class utf8»)',
+             '-e', 'if (length of copied) is 0 then error "Hatirla: okunan metin bos" number 1',
+             '-e', 'set the clipboard to copied',
+             '-e', 'end run', '--']
+_MAC_CLEAR = ['-e', 'set the clipboard to ""']  # reading an empty file is an end-of-file error
+
+
+def _private_text_file(data):
+    """A fresh 0700 folder holding one 0600 file with `data`: (folder, file). The caller removes both."""
+    import tempfile
+    folder = os.path.realpath(tempfile.mkdtemp(prefix='hatirla-pano-'))
+    path = os.path.join(folder, 'metin.txt')
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+        descriptor = os.open(path, flags, 0o600)
+        with os.fdopen(descriptor, 'wb') as handle:
+            handle.write(data)
+    except BaseException:
+        _remove_private_text_file(folder, path)
+        raise
+    return folder, path
+
+
+def _remove_private_text_file(folder, path):
+    for remove, target in ((os.unlink, path), (os.rmdir, folder)):
+        try:
+            remove(target)
+        except OSError:
+            pass
+
+
 def _clipboard_command():
     """(argv, environment) for the platform's own copy tool, or None."""
     if sys.platform == 'darwin':
         # Not pbcopy: it publishes input that starts with an RTF or EPS header as that format, so a
         # rich-text app would paste a formatted document instead of the shown text. AppleScript's
-        # `set the clipboard to` with a string argument publishes plain text only.
-        return ['osascript', '-e', 'on run argv', '-e', 'set the clipboard to (item 1 of argv)', '-e', 'end run'], None
+        # `set the clipboard to` with a string publishes plain text only.
+        return [OSASCRIPT] + _MAC_COPY, None
     if os.environ.get('WAYLAND_DISPLAY') and _which('wl-copy'):
         return [_which('wl-copy')], None
     if _which('xclip'):
@@ -508,13 +549,25 @@ def set_clipboard(text):
     if not found:
         raise OSError(NO_CLIPBOARD_TOOL)
     argv, env = found
-    if argv[0] == 'osascript':  # the text is the script's argument; '--' keeps a leading '-' an argument
-        argv, data = argv + ['--', text.replace('\0', '')], None
+    data, private = None, None
+    if argv[0] == OSASCRIPT:
+        text = text.replace('\0', '')
+        if not text:
+            argv = [OSASCRIPT] + _MAC_CLEAR
+        else:
+            private = _private_text_file(text.encode('utf-8'))
+            argv = argv + [private[1]]
     else:
         data = text.encode('utf-8')
-    # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
-    done = subprocess.run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          env=env, timeout=CLIP_TIMEOUT)
+    # osascript reads nothing from stdin: it gets none rather than the caller's terminal.
+    feed = {'input': data} if data is not None else {'stdin': subprocess.DEVNULL}
+    try:
+        # The X11 and Wayland tools leave a child behind that serves the selection; it must not hold a pipe.
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                              timeout=CLIP_TIMEOUT, **feed)
+    finally:
+        if private:
+            _remove_private_text_file(*private)
     if done.returncode:
         raise OSError('Panoya kopyalanamadi (' + Path(argv[0]).name + ' cikis ' + str(done.returncode) + ').')
     return Path(argv[0]).name
@@ -574,7 +627,7 @@ def tell(message):
             import ctypes
             ctypes.WinDLL('user32').MessageBoxW(None, message, 'Hatırla', 0x40)  # MB_ICONINFORMATION
         elif sys.platform == 'darwin':
-            subprocess.run(['osascript', '-e', 'on run argv', '-e',
+            subprocess.run([OSASCRIPT, '-e', 'on run argv', '-e',
                             'display dialog (item 1 of argv) with title "Hatırla" buttons {"Tamam"} default button 1',
                             '-e', 'end run', message], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
         elif _which('kdialog'):

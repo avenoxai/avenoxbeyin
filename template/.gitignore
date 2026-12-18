@@ -6,6 +6,8 @@
 *.yedek
 *.yedek-*
 *.bak
+# Numbered backups written by older releases (settings.local.json.bak.1)
+*.bak.[0-9]*
 *.orig
 
 # Local runtime state

@@ -161,6 +161,18 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertEqual([(link['file_target'], link['display']) for link in links],
                          [('knowledge/plan.md', 'Taslak Plan v2')])
 
+    def test_atx_heading_links_accept_up_to_three_leading_spaces(self):
+        (self.vault / 'b.md').write_text(' ## One\n\n   ## Two Words\n\n    ## Code\n   ##Broken\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#One]] [Two](b.md#two-words) [[b#Code]] [[b#Broken]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Code]]', '[[b#Broken]]'})
+
+    def test_masked_inline_code_is_not_heading_indentation(self):
+        (self.vault / 'b.md').write_text('`C`# Dili\n\n`a`## Notlar\n\n  ## Use `x` now\n## Var Olan\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Dili]] [[b#Notlar]] [[b#Use `x` now]] [[b#Var Olan]]', encoding='utf-8')
+        broken = linter.lint_vault(self.vault)['broken_links']
+        self.assertEqual({link['raw'] for link in broken}, {'[[b#Dili]]', '[[b#Notlar]]'})
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')
@@ -515,7 +527,8 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertIn('Ortak not', text)
         self.assertIn('Açık not', text)
         self.assertNotIn('Canary', text)
-        self.assertEqual(result['skipped'], {'other_scope': 1, 'narrower_visibility': 0, 'untrusted': 2})
+        self.assertEqual(result['skipped'], {'other_scope': 1, 'narrower_visibility': 0, 'untrusted': 2,
+                                            'unlinkable': 0})
         self.assertTrue(all(len(link['display']) <= linter.MAX_MOC_TITLE_CHARS + 1
                             for link in linter.extract_wikilinks(text)))
         start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER
@@ -553,6 +566,46 @@ class KnowledgeLintTest(unittest.TestCase):
                          [('b/sub/source.md', '[[./note]]'), ('b/sub/source.md', '[[missing/temel]]')])
         self.assertNotIn('a.md', result['orphans'])
         self.assertNotIn('knowledge/kavramlar/temel.md', result['orphans'])
+
+    def test_ambiguous_wikilinks_warn_without_changing_the_selected_edge(self):
+        for name in ('a/plans/Plan.md', 'b/plans/Plan.md', 'c/plans/Plan.md'):
+            note = self.vault / name
+            note.parent.mkdir(parents=True)
+            note.write_text('---\nvisibility: private\n---\n' if name.startswith('c/') else '# Plan', encoding='utf-8')
+        (self.vault / 'start.md').write_text('[[Plan|next]]\n[[plans/Plan]]', encoding='utf-8')
+        report = linter.lint_vault(self.vault)
+        self.assertEqual(report['ambiguous_links_count'], 2)
+        self.assertEqual(report['ambiguous_links'], [
+            {'source': 'start.md', 'line': 1, 'target': 'Plan', 'candidate_count': 2},
+            {'source': 'start.md', 'line': 2, 'target': 'plans/Plan', 'candidate_count': 2},
+        ])
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual(report['broken_links_count'], 0)
+        chosen = {linter.resolve_wikilink(self.vault, target, 'start.md')['resolved_path']
+                  for target in ('Plan', 'plans/Plan')}
+        self.assertEqual(set(report['orphans']), {'a/plans/Plan.md', 'b/plans/Plan.md'} - chosen)
+        self.assertEqual(report['unlinked'], ['start.md'])
+
+    def test_ambiguous_wikilinks_respect_exact_paths_and_visibility(self):
+        for name in ('a/Guide.md', 'b/Guide.md', 'a/Only.md', 'b/Only.md'):
+            note = self.vault / name
+            note.parent.mkdir(exist_ok=True)
+            note.write_text('---\nvisibility: private\n---\n' if name == 'b/Only.md' else '# Guide', encoding='utf-8')
+        (self.vault / 'a/start.md').write_text('[[Guide]] [[b/Guide]] [[../b/Guide]] [[Only]]', encoding='utf-8')
+        report = linter.lint_vault(self.vault)
+        self.assertEqual(report['ambiguous_links_count'], 0)
+        self.assertEqual(report['broken_links_count'], 0)
+
+    def test_ambiguous_wikilinks_are_scoped_and_bounded(self):
+        for name in ('a/Card.md', 'b/Card.md', 'outside.md', 'notes/start.md'):
+            note = self.vault / name
+            note.parent.mkdir(exist_ok=True)
+            note.write_text('[[Card]]\n' * (linter.LINT_REPORT_LIMIT + 1), encoding='utf-8')
+        report = linter.lint_vault(self.vault, 'notes')
+        self.assertEqual(report['ambiguous_links_count'], linter.LINT_REPORT_LIMIT + 1)
+        self.assertEqual(len(report['ambiguous_links']), linter.LINT_REPORT_LIMIT)
+        self.assertEqual(report['truncated']['ambiguous_links'], 1)
+        self.assertEqual(report['folder_counts'][0]['ambiguous_links'], linter.LINT_REPORT_LIMIT + 1)
 
     def test_attachments_resolve_by_name_and_dotted_note_names_stay_notes(self):
         for source, text in [('notlar/rapor.md', '![[diyagram.png]] [[belge.pdf]] ![[yok.png]] [[Sürüm v1.2]] '
@@ -994,6 +1047,19 @@ And another link on line 8: [[Components/Auth]].
         result = linter.lint_vault(self.vault)
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["broken_links_count"], 0)
+
+    def test_markdown_link_query_is_not_part_of_the_filename(self):
+        self._write_notes(self.vault, {
+            'notes/source.md': '[note](target.md?view=1#Details)\n'
+                               '[same](?view=1) [unfinished](<draft.md?view=1)\n'
+                               '[missing](missing.md?view=1)\n'
+                               '[encoded](missing%3Fname.md?view=1)\n'
+                               '[section](<target.md?view=1#Missing>)\n',
+            'notes/target.md': '# Target\n## Details\n',
+        })
+        broken = self._lint_cli()['broken_links']
+        self.assertEqual([(link['line'], link['target']) for link in broken],
+                         [(3, 'missing.md'), (4, 'missing?name.md'), (5, 'target.md')])
 
     def test_markdown_link_target_may_hold_parentheses(self):
         # CommonMark keeps balanced parentheses in a destination, and <...> may hold any; Obsidian

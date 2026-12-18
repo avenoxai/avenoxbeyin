@@ -43,7 +43,7 @@ def render(
 
     destination = vault / ".agents" / "hooks.json"
     try:
-        current = json.loads(destination.read_text(encoding="utf-8"))
+        current = json.loads(destination.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         current = {}
     except ValueError as exc:

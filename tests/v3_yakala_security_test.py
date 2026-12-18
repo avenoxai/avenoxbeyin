@@ -679,7 +679,8 @@ class YakalaSecurityTest(unittest.TestCase):
                     # Windows environment names are case-insensitive: os.environ folds
                     # http_proxy and HTTP_PROXY into one upper-case key.
                     env = {key.upper(): item for key, item in env.items()}
-                    self.assertRegex(env['ALL_PROXY'], r'^http://127\.0\.0\.1:\d+$')
+                    # The guard, with its per-run login (s29): the helper's environment carries it.
+                    self.assertRegex(env['ALL_PROXY'], r'^http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+$')
                     self.assertNotIn('HTTP_PROXY', env)
                     self.assertNotIn('HTTPS_PROXY', env)
                     self.assertEqual((env['NPM_CONFIG_HTTPS_PROXY'], env['NPM_CONFIG_PROXY']),

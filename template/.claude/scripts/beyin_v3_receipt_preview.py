@@ -2,9 +2,11 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import stat
+import unicodedata
 
 from beyin_v3_projections import receipt_day
 
@@ -26,6 +28,21 @@ def _stat(path):
 
 def _file(info):
     return stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+
+
+def _bound_here(row, vault):
+    # The runtime's same_vault_spelling rule: the recorded text, or this same folder under
+    # another letter case or Unicode form on a volume that does not tell them apart.
+    if row is None or not isinstance(row[0], str) or '\0' in row[0]:
+        return False
+    if row[0] == str(vault):
+        return True
+    def key(text):
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', text).casefold())
+    try:
+        return key(row[0]) == key(str(vault)) and os.path.samefile(row[0], vault)
+    except (OSError, ValueError):
+        return False
 
 
 def _database_signature(path):
@@ -54,7 +71,7 @@ def _indexed(vault, state, event_id, digest):
             columns = {row[1]: (row[2].upper(), row[5]) for row in db.execute(f'PRAGMA table_info({table})')}
             if kind != ('table',) or columns != {key: ('TEXT', 1), value: ('TEXT', 0)}:
                 raise PreviewError('Unsupported local receipt index schema')
-        if db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone() != (str(vault),):
+        if not _bound_here(db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone(), vault):
             raise PreviewError('Cannot verify local index binding to this vault')
         if event_id is None:
             # Old indexes store exact IDs, without an indexed filename hash.

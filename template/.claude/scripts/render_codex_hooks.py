@@ -54,7 +54,7 @@ def render(vault: Path, platform: str) -> dict[str, Any]:
 
     destination = vault / ".codex" / "hooks.json"
     try:
-        current = json.loads(destination.read_text(encoding="utf-8"))
+        current = json.loads(destination.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         current = {}
     except ValueError as exc:

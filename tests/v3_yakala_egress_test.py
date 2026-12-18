@@ -244,9 +244,18 @@ class Upstream:
         upstream.close()
 
 
-def ask(proxy_port, request, follow=b''):
-    """Send one raw proxy request and return the whole answer (the connection is closed after it)."""
-    with socket.create_connection(('127.0.0.1', proxy_port), 10) as client:
+def as_helper(proxy, request):
+    """`request` as the guard's own helper sends it: with the run's login from the guard URL `proxy`."""
+    parsed = urlparse(proxy)
+    login = base64.b64encode(('%s:%s' % (parsed.username, parsed.password)).encode()).decode()
+    line, rest = request.split(b'\r\n', 1)
+    return parsed.port, line + b'\r\nProxy-Authorization: Basic ' + login.encode() + b'\r\n' + rest
+
+
+def ask(proxy, request, follow=b''):
+    """Send one raw proxy request as the helper and return the whole answer (the connection is closed after it)."""
+    port, request = as_helper(proxy, request)
+    with socket.create_connection(('127.0.0.1', port), 10) as client:
         client.sendall(request)
         data = b''
         if follow:
@@ -270,16 +279,16 @@ class EgressGuardTest(unittest.TestCase):
         self.pages = Pages(self)
         self.guard = yakala._EgressGuard()
         self.addCleanup(self.guard.close)
-        self.port = int(self.guard.url.rsplit(':', 1)[1])
+        self.proxy = self.guard.url
 
     def test_guard_tunnels_public_targets_and_refuses_local_ones(self):
         dns, dial = self.pages.network(private=('ic-ag.example',))
         with dns, dial:
-            tunnel = ask(self.port, b'CONNECT ornek.example:443 HTTP/1.1\r\nHost: ornek.example:443\r\n\r\n',
+            tunnel = ask(self.proxy, b'CONNECT ornek.example:443 HTTP/1.1\r\nHost: ornek.example:443\r\n\r\n',
                          b'GET /acik HTTP/1.1\r\nHost: ornek.example\r\nConnection: close\r\n\r\n')
-            forward = ask(self.port, b'GET http://ornek.example/duz?a=1 HTTP/1.1\r\nHost: ornek.example\r\n'
+            forward = ask(self.proxy, b'GET http://ornek.example/duz?a=1 HTTP/1.1\r\nHost: ornek.example\r\n'
                                      b'Proxy-Connection: keep-alive\r\n\r\n')
-            refused = [ask(self.port, request) for request in (
+            refused = [ask(self.proxy, request) for request in (
                 b'CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n' % self.pages.secret,
                 b'GET http://127.0.0.1:%d/gizli HTTP/1.1\r\n\r\n' % self.pages.secret,
                 b'CONNECT localhost:443 HTTP/1.1\r\n\r\n',
@@ -305,7 +314,7 @@ class EgressGuardTest(unittest.TestCase):
         dns, dial = self.pages.network(rebound=('rebind.example',))
         with dns, dial:
             yakala._safe_network_url('https://rebind.example/')
-            reply = ask(self.port, b'CONNECT rebind.example:%d HTTP/1.1\r\n\r\n' % self.pages.secret,
+            reply = ask(self.proxy, b'CONNECT rebind.example:%d HTTP/1.1\r\n\r\n' % self.pages.secret,
                         b'GET /gizli HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
         self.assertTrue(reply.startswith(b'HTTP/1.1 403'), reply[:80])
         self.assertEqual(self.pages.hits, {'public': [], 'secret': []})
@@ -313,9 +322,10 @@ class EgressGuardTest(unittest.TestCase):
     def test_closing_the_guard_ends_open_tunnels(self):
         dns, dial = self.pages.network()
         with dns, dial:
-            client = socket.create_connection(('127.0.0.1', self.port), 10)
+            port, request = as_helper(self.proxy, b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n')
+            client = socket.create_connection(('127.0.0.1', port), 10)
             self.addCleanup(client.close)
-            client.sendall(b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n')
+            client.sendall(request)
             self.assertTrue(client.recv(4096).startswith(b'HTTP/1.1 200'))
             self.guard.close()
             client.settimeout(5)
@@ -403,16 +413,16 @@ class UserProxyChainTest(unittest.TestCase):
     def guard(self, proxies):
         guard = yakala._EgressGuard(proxies)
         self.addCleanup(guard.close)
-        return int(guard.url.rsplit(':', 1)[1]), guard
+        return guard.url, guard
 
     def test_http_proxy_carries_public_targets_and_never_sees_local_ones(self):
-        port, guard = self.guard({'http': 'http://kullanici:p%%40ss@127.0.0.1:%d' % self.upstream.port})
+        proxy, guard = self.guard({'http': 'http://kullanici:p%%40ss@127.0.0.1:%d' % self.upstream.port})
         dns, dial = self.pages.network(private=('ic-ag.example',))
         with dns, dial:
-            tunnel = ask(port, b'CONNECT ornek.example:443 HTTP/1.1\r\nHost: ornek.example:443\r\n\r\n',
+            tunnel = ask(proxy, b'CONNECT ornek.example:443 HTTP/1.1\r\nHost: ornek.example:443\r\n\r\n',
                          b'GET /tunel HTTP/1.1\r\nHost: ornek.example\r\nConnection: close\r\n\r\n')
-            forward = ask(port, b'GET http://ornek.example/duz?a=1 HTTP/1.1\r\nHost: ornek.example\r\n\r\n')
-            refused = [ask(port, request) for request in (
+            forward = ask(proxy, b'GET http://ornek.example/duz?a=1 HTTP/1.1\r\nHost: ornek.example\r\n\r\n')
+            refused = [ask(proxy, request) for request in (
                 b'CONNECT 127.0.0.1:%d HTTP/1.1\r\n\r\n' % self.pages.secret,
                 b'GET http://127.0.0.1:%d/gizli HTTP/1.1\r\n\r\n' % self.pages.secret,
                 b'CONNECT ic-ag.example:443 HTTP/1.1\r\n\r\n',
@@ -440,13 +450,13 @@ class UserProxyChainTest(unittest.TestCase):
         for proxy, expected in cases:
             with self.subTest(proxy=proxy.split(':')[0]):
                 del self.upstream.asked[:], self.pages.hits['public'][:]
-                port, guard = self.guard({'all': proxy % self.upstream.port})
+                proxy, guard = self.guard({'all': proxy % self.upstream.port})
                 dns, dial = self.pages.network(private=('ic-ag.example',))
                 with dns, dial:
-                    tunnel = ask(port, b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n',
+                    tunnel = ask(proxy, b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n',
                                  b'GET /socks HTTP/1.1\r\nHost: ornek.example\r\nConnection: close\r\n\r\n')
-                    plain = ask(port, b'GET http://ornek.example/duz HTTP/1.1\r\n\r\n')
-                    refused = ask(port, b'CONNECT ic-ag.example:443 HTTP/1.1\r\n\r\n')
+                    plain = ask(proxy, b'GET http://ornek.example/duz HTTP/1.1\r\n\r\n')
+                    refused = ask(proxy, b'CONNECT ic-ag.example:443 HTTP/1.1\r\n\r\n')
                 self.assertIn(b'Acik makale metni.', tunnel)
                 self.assertIn(b'Acik makale metni.', plain)
                 self.assertTrue(refused.startswith(b'HTTP/1.1 403'), refused[:80])
@@ -462,7 +472,7 @@ class UserProxyChainTest(unittest.TestCase):
                     self.upstream.asked.clear()
                     self.pages.hits['public'].clear()
                     self.pages.hits['secret'].clear()
-                    port, _ = self.guard({'all': '%s://127.0.0.1:%d' % (scheme, self.upstream.port)})
+                    proxy, _ = self.guard({'all': '%s://127.0.0.1:%d' % (scheme, self.upstream.port)})
                     dns, dial = self.pages.network(rebound=('rebind.example',))
                     authority = 'rebind.example:%d' % self.pages.secret
                     request = ('GET http://%s/rebind HTTP/1.1\r\n\r\n' % authority).encode()
@@ -471,17 +481,17 @@ class UserProxyChainTest(unittest.TestCase):
                         request = ('CONNECT %s HTTP/1.1\r\n\r\n' % authority).encode()
                         follow = b'GET /rebind HTTP/1.1\r\nHost: rebind.example\r\nConnection: close\r\n\r\n'
                     with dns, dial:
-                        reply = ask(port, request, follow)
+                        reply = ask(proxy, request, follow)
                     self.assertEqual(self.pages.hits['secret'], [], self.upstream.asked)
                     self.assertIn(b'Acik makale metni.', reply)
                     self.assertEqual(self.pages.hits['public'], ['/rebind'])
 
     def test_bypass_list_goes_direct_and_still_through_the_gate(self):
-        port, _ = self.guard({'http': 'http://127.0.0.1:%d' % self.upstream.port, 'no': 'ornek.example,127.0.0.1'})
+        proxy, _ = self.guard({'http': 'http://127.0.0.1:%d' % self.upstream.port, 'no': 'ornek.example,127.0.0.1'})
         dns, dial = self.pages.network()
         with dns, dial:
-            direct = ask(port, b'GET http://ornek.example/dogrudan HTTP/1.1\r\n\r\n')
-            refused = ask(port, b'GET http://127.0.0.1:%d/gizli HTTP/1.1\r\n\r\n' % self.pages.secret)
+            direct = ask(proxy, b'GET http://ornek.example/dogrudan HTTP/1.1\r\n\r\n')
+            refused = ask(proxy, b'GET http://127.0.0.1:%d/gizli HTTP/1.1\r\n\r\n' % self.pages.secret)
         self.assertIn(b'Acik makale metni.', direct)
         self.assertTrue(refused.startswith(b'HTTP/1.1 403'), refused[:80])
         self.assertEqual((self.upstream.asked, self.pages.hits), ([], {'public': ['/dogrudan'], 'secret': []}))
@@ -493,10 +503,10 @@ class UserProxyChainTest(unittest.TestCase):
         self.upstream.refuse = True
         for value in values:
             with self.subTest(proxy=value.split(':')[0]):
-                port, guard = self.guard({'https': value, 'http': value})
+                proxy, guard = self.guard({'https': value, 'http': value})
                 dns, dial = self.pages.network()
                 with dns, dial:
-                    reply = ask(port, b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n')
+                    reply = ask(proxy, b'CONNECT ornek.example:443 HTTP/1.1\r\n\r\n')
                 self.assertTrue(reply.startswith(b'HTTP/1.1 502'), reply[:80])
                 self.assertEqual(guard.blocked, [])
         self.assertEqual(self.upstream.asked, [('http', 'CONNECT', PUBLIC + ':443', None)])  # only the refusing one
@@ -678,7 +688,8 @@ class HelperEnvironmentTest(unittest.TestCase):
         for name, env in self.helper_envs(user).items():
             with self.subTest(helper=name):
                 upper = {key.upper(): value for key, value in env.items()}
-                self.assertRegex(upper['ALL_PROXY'], r'^http://127\.0\.0\.1:\d+$')
+                # The guard, with the run's login: the helper's environment is the one place it travels.
+                self.assertRegex(upper['ALL_PROXY'], r'^http://yakala:[0-9a-f]{48}@127\.0\.0\.1:\d+$')
                 for key in ('NO_PROXY', 'HTTPS_PROXY', 'HTTP_PROXY'):
                     self.assertNotIn(key, upper)
                 # npm reads its own settings for its registry; Defuddle and yt-dlp do not.

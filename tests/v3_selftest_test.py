@@ -191,6 +191,30 @@ class V3SelftestTest(unittest.TestCase):
         self.assertIsNotNone(res2["previous"])
         self.assertEqual(res2["previous"]["passed"], 1)
 
+    def test_selftest_last_records_valid_utc_timestamp(self):
+        from datetime import datetime, timezone
+        import subprocess
+        from v3_package_helpers import inherited_env
+
+        selftest.add_question(self.vault, None, "Project Alpha", "projects/alpha.md")
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/beyin_v3.py"), "--vault", str(self.vault),
+             "--state", str(self.state), "selftest"],
+            text=True, encoding="utf-8", capture_output=True, timeout=60, env=inherited_env(),
+            cwd=str(self.vault),
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        res = json.loads(done.stdout)
+        self.assertEqual(res.get("status"), "ok", res)
+
+        last_file = self.state / "selftest-last.json"
+        saved = json.loads(last_file.read_text(encoding="utf-8"))
+        ts = saved.get("timestamp")
+        self.assertIsInstance(ts, str)
+        self.assertTrue(ts, f"selftest-last.json timestamp must not be empty: {saved}")
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        self.assertEqual(parsed.utcoffset(), timezone.utc.utcoffset(None))
+
 
 if __name__ == "__main__":
     unittest.main()

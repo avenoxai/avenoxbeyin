@@ -5,7 +5,7 @@ import json
 import beyin_v3_jev_client as client
 from beyin_v3 import rejected_matches
 from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration,
-                          context_limit, context_size_detail, limits, remote_allowed, source_context)
+                          context_limit, context_size_detail, limits, remote_gate, source_context)
 
 
 def _time(value):
@@ -72,7 +72,12 @@ def _assess(store, proposal, *, project, transport):
         result['diagnostics'] = ['semantic_off' if mode['valid'] else 'config_invalid']
         return result
     all_records = refs + priors
-    if not all(remote_allowed(r) for r in all_records):
+    try:
+        allowed = remote_gate(store)
+    except ValueError:
+        result['diagnostics'] = ['remote_policy_invalid']
+        return result
+    if not all(allowed(r) for r in all_records):
         result['diagnostics'] = ['source_local_only']
         return result
     # A long source is NOT silently summarized/truncated into seemingly complete evidence.

@@ -192,6 +192,35 @@ an error. With sidecars present, retry when the index is idle. Counts describe
 the inspected locations only. The original report and preview proposal came
 from EmreTekir in [#948](https://github.com/avenoxai/avenoxbeyin/issues/948).
 
+**Forget one receipt.** Inspect first, then use the same filename hash to apply the deletion.
+
+```sh
+python3 beyin.py receipt-forget --hash HASH
+python3 beyin.py receipt-forget --hash HASH --apply
+```
+
+The default preview is read-only. It reports the file, local index, possible generated
+views, and whether the filename appears in this checkout's Git index, local refs or
+remote-tracking refs. Remote-tracking refs reflect your last fetch. No network operation
+or Git history rewrite occurs. On apply, Beyin checks the immutable receipt's identity,
+removes its canonical local source and its SQLite rows and regenerates owned views. Manually
+changed or aliased sources are preserved for inspection. `view_sync` reports whether
+projection finished. If the process was interrupted, repeat the command with the same hash.
+When the opt-in offline mutation queue is in use, the preview counts its records for this
+receipt (`mutation_queue_records`) and apply removes them (`queue_records_scrubbed`); a
+resend of the same mutation ID stays a no-op.
+
+Keep the empty `receipts/HASH.forgotten` file when syncing between devices. A compatible
+client removes a matching indexed row on sync, skips re-import and refuses to write the
+same ID again. A device that did not run the apply command itself reports that removal
+once, as a `receipt_forgotten_by_marker` sync warning naming the marker file. If nobody
+forgot that receipt, delete the marker; while the source is present the next sync indexes
+it again. If an old source is still present on another device, inspect it and run
+the apply command there to remove that copy. Older clients need to be updated first.
+Independently authored notes, past note revisions, manual edits to generated views,
+conflict archives, exports, backups and previously committed Git objects may still contain
+the text. This operation performs a logical deletion and makes no secure-erasure claim.
+
 `recap` is an on-demand activity view over dated receipts. It infers nothing: the
 result lists the most recent agent-authored outcome claims, their receipt source
 paths, and the references submitted with each receipt. The default covers today
@@ -281,11 +310,15 @@ CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olma
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
 için sonraki çağrılarda aynı kimliği ver. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
-karakteri kullanılır. Paralel oturum işareti etkin kaldıkça `companion-compact`
-bu kartın tamamını canlı dosyada tutar. Eski sürümde ham kimlik önekiyle yazılmış
+karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
+isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
+çağrıları ve yanıtın bitmesi bu süreyi uzatmaz. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
-`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Bir metni değiştirmek için
+`threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
+aktif bölümün dışındaysa (ör. `## Closed Threads` altında) isteğin Threads adımlarının
+hiçbiri yazılmaz ve kapalı konu yeniden açılmaz; `steps.threads` `needs_attention` döner.
+Bir metni değiştirmek için
 `{"old": "eski metin", "new": "yeni metin"}` kullan. `learn` içindeki `source`
 verildiyse mevcut bir vault dosyasını göstermelidir. `chat_trace` seçeneği bir
 kısa metin alır ve sohbet izi açıkken geçerlidir. Bunun için Claude veya Codex'in
@@ -520,10 +553,12 @@ headings first, then legacy active `Status`/`Durum` records, then list topics.
 In mixed legacy-status/list documents, the legacy count wins; use one topic format
 consistently. Code fences and frontmatter are never list topics.
 
-Task triage ignores fenced examples when reading body-level `status:` lines and
+Task triage ignores fenced and indented code examples when reading body-level `status:` lines and
 fallback headings. An example `status: done` cannot hide an open task, and an
 example heading cannot replace its title. Frontmatter and unfenced legacy status
-lines keep their existing behavior.
+lines keep their existing behavior. Any line indented by four or more spaces or a
+tab counts as an example, also under a list item or right after a paragraph line;
+write a real legacy `status:` line with at most three leading spaces.
 
 Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
 Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.

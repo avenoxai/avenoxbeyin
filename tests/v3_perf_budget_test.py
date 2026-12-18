@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -99,12 +100,14 @@ def operations(vault, runtime, continuity, passage):
 
 
 class PerfBudgetTest(unittest.TestCase):
+    sizes = (N, 2 * N)
+
     @classmethod
     def setUpClass(cls):
         temporary = tempfile.TemporaryDirectory(prefix='v3-perf-budget-')
         cls.addClassCleanup(temporary.cleanup)
         cls.fixtures = []
-        for count in (N, 2 * N):
+        for count in cls.sizes:
             root = Path(temporary.name).resolve() / str(count)
             vault, state = root / 'Synthetic vault', root / 'external state'
             vault.mkdir(parents=True)
@@ -123,7 +126,7 @@ class PerfBudgetTest(unittest.TestCase):
                 body = ('Quartzanchor rollbackanchor calibration sources. Synthetic owner. 🧠\n'
                         if index == 0 else f'Unrelated filler{index} experiment.\n')
                 metadata = dict(id=f'perf-note-{index}', kind='note', project='nebula',
-                                revision=1, visibility='internal')
+                                revision=1, visibility='internal', updated_at='2026-01-15T00:00:00Z')
                 path.write_text('---\n' + json.dumps(metadata) + '\n---\n' + body, encoding='utf-8')
             # A fixed, realistically clipped opening avoids an ambient snapshot. Its
             # astral characters also exercise the client's UTF-16 delivery budget.
@@ -144,7 +147,7 @@ class PerfBudgetTest(unittest.TestCase):
                 raise AssertionError(f'fixture sync budget setup: notes={count}, result={result}')
             cls.fixtures.append((count, vault, state, env))
 
-    def invoke(self, fixture, hook, event, session, prompt=''):
+    def invoke(self, fixture, hook, event, session, prompt='', expected_error=None):
         count, vault, state, _ = fixture
         payload = json.dumps(dict(hook_event_name=event, session_id=session,
                                   event_id=f'{session}-{event}-{prompt}', prompt=prompt,
@@ -160,8 +163,14 @@ class PerfBudgetTest(unittest.TestCase):
         finally:
             os.umask(old_umask)
         response = json.loads(output.getvalue())
-        self.assertFalse((state / 'hook-error.json').exists(),
-                         f'{event} foreground budget: notes={count}, response={response}')
+        diagnostic = state / 'hook-error.json'
+        if expected_error:
+            self.addCleanup(diagnostic.unlink, missing_ok=True)
+            error = json.loads(diagnostic.read_text(encoding='utf-8'))
+            self.assertEqual(error, {'at': error['at'], 'error': expected_error})
+        else:
+            self.assertFalse(diagnostic.exists(),
+                             f'{event} foreground budget: notes={count}, response={response}')
         return response.get('hookSpecificOutput', {}).get('additionalContext', '')
 
     def assert_no_scan(self, label, count, stats):
@@ -199,6 +208,72 @@ class PerfBudgetTest(unittest.TestCase):
                              f'SessionStart JSON scaling budget: N={N}, loads(N,2N)={decodes}, '
                              f'slack={SCALING_SLACK}')
 
+    def test_pending_index_does_not_read_every_source_twice(self):
+        fixture = self.fixtures[0]
+        count, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime, _, _, continuity, passage = modules
+            store = runtime.MemoryStore(state, vault, read_only=True)
+            with patch.object(passage, '_read_cache', return_value=None), \
+                    patch.object(passage, '_write_cache'), patch.object(passage, 'BUILD_SECONDS', -1), \
+                    operations(vault, runtime, continuity, passage) as stats:
+                result = store.context_for('claude', CONCRETE, strict=True, project='nebula')
+            self.assertTrue(result['records'])
+            self.assertLessEqual(stats['reads']['total'], count + CONSTANT_SLACK)
+
+    def test_hook_spent_budget_records_timeout_before_lookup(self):
+        fixture = self.fixtures[0]
+        _, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime, _, hook, _, passage = modules
+            with patch.object(hook, 'HOOK_BUDGET', 0), \
+                    patch.object(passage, 'build', wraps=passage.build) as build:
+                text = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
+                                   expected_error='ContextDeadlineExceeded')
+                self.assertNotIn('notes/note-0000.md', text)
+                again = self.invoke(fixture, hook, 'UserPromptSubmit', 'expired', CONCRETE,
+                                    expected_error='ContextDeadlineExceeded')
+            self.assertIn('süre sınırı', text)
+            self.assertNotIn('süre sınırı', again)
+            build.assert_not_called()
+
+    def test_deadline_stops_eligibility_and_note_fallback(self):
+        _, vault, state, env = self.fixtures[0]
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime, _, _, _, passage = modules
+            store = runtime.MemoryStore(state, vault, read_only=True)
+            for phase, target, name in [('sources', store, '_source'), ('ranking', runtime._CountCache, 'counts')]:
+                clock = [0]
+                original = getattr(target, name)
+                calls = []
+                def expire(*args):
+                    calls.append(1)
+                    clock[0] = 2
+                    return original(*args)
+                with self.subTest(phase=phase), patch('time.monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(target, name, expire), patch.object(passage, 'build', side_effect=RuntimeError):
+                    with self.assertRaises(runtime.ContextDeadlineExceeded):
+                        store.context_for('claude', CONCRETE, strict=True, deadline=1)
+                    self.assertEqual(len(calls), 1)
+            self.assertTrue(store.context_for('claude', CONCRETE, strict=True)['records'])
+
+    def test_mixed_unicode_keeps_exact_fold(self):
+        import unicodedata
+        _, vault, _, env = self.fixtures[0]
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            ascii_controls = ''.join(map(chr, range(128)))
+            samples = (
+                '', ascii_controls, 'PLAN-2026	I' * 100, None,
+                'İğne ı 🧭 列車 Café ᄒ ᅡ ᆫ' * 100,
+                'Ａ K Straße İ é â ‐',
+                ''.join(map(chr, range(768, 880))) * 100,
+            )
+            for text in samples:
+                with self.subTest(text_type=type(text).__name__, length=len(str(text))):
+                    normalized = unicodedata.normalize('NFKD', str(text).casefold())
+                    expected = ''.join(c for c in normalized if not unicodedata.combining(c)).replace('ı', 'i')
+                    self.assertEqual(modules[0]._fold(text), expected)
+
     def test_concrete_followup_reads_each_source_once_without_continuity(self):
         reads = []
         for fixture in self.fixtures:
@@ -223,7 +298,7 @@ class PerfBudgetTest(unittest.TestCase):
         self.assertLessEqual(reads[1] - reads[0], N + SCALING_SLACK,
                              f'concrete source-read scaling budget: N={N}, reads(N,2N)={reads}')
 
-    def test_vague_continuation_bounds_only_continuity_reads(self):
+    def test_vague_continuation_reads_only_verified_anchors(self):
         measurements = []
         for fixture in self.fixtures:
             count, vault, _, env = fixture
@@ -242,17 +317,114 @@ class PerfBudgetTest(unittest.TestCase):
                 self.assertLessEqual(measured['continuity'], modules[3].MAX_REFS,
                                      f'vague continuity source-read budget: notes={count}, '
                                      f'reads={measured}, MAX_REFS={modules[3].MAX_REFS}')
-                self.assertLessEqual(measured['strict'], count + CONSTANT_SLACK,
-                                     f'vague strict source-read budget: notes={count}, reads={measured}')
-                self.assertLessEqual(measured['total'] - measured['strict'],
+                self.assertEqual((stats['passage'].call_count, stats['retrieve'].call_count,
+                                  measured['strict']), (0, 0, 0),
+                                 f'inherited topic must not search again: notes={count}, reads={measured}')
+                self.assertLessEqual(measured['total'],
                                      modules[3].MAX_REFS + CONSTANT_SLACK,
                                      f'vague non-strict source-read budget: notes={count}, reads={measured}')
                 measurements.append(measured.copy())
         growth = measurements[1]['total'] - measurements[0]['total']
-        strict_growth = measurements[1]['strict'] - measurements[0]['strict']
-        self.assertLessEqual(growth - strict_growth, SCALING_SLACK,
+        self.assertLessEqual(growth, SCALING_SLACK,
                              f'vague source-read scaling budget: N={N}, reads(N,2N)={measurements}, '
-                             f'growth={growth}, strict_growth={strict_growth}, slack={SCALING_SLACK}')
+                             f'growth={growth}, slack={SCALING_SLACK}')
+
+    def test_topicless_turn_does_not_read_or_build_passages(self):
+        fixture = self.fixtures[0]
+        count, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            cache = state / modules[4].CACHE_NAME
+            self.addCleanup(cache.write_bytes, cache.read_bytes())
+            cache.unlink()
+            for i, prompt in enumerate(('tamam, evet', 'Yes, done', 'teşekkürler', '!', 'ok', 'nebula')):
+                with self.subTest(prompt=prompt):
+                    with operations(vault, modules[0], modules[3], modules[4]) as stats:
+                        text = self.invoke(fixture, modules[2], 'UserPromptSubmit', f'ack-{i}', prompt)
+                    self.assertNotIn('notes/note-', text)
+                    self.assertEqual(stats['reads']['strict'], 0)
+                    self.assertFalse(cache.exists())
+            # An acknowledgement can still be a continuation once the topic is established.
+            self.anchor(fixture, modules, 'attached')
+            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'attached', 'devam')
+            self.assert_delivery('attached', count, text, 'notes/note-0000.md')
+
+    def test_advisor_configuration_keeps_strict_index_for_loose_pool(self):
+        fixture = self.fixtures[0]
+        _, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            # No provider is enabled. The presence of the file keeps the full retrieval path.
+            config = state / 'jev.json'
+            self.assertFalse(config.exists())
+            config.write_text('{}', encoding='utf-8')
+            self.addCleanup(config.unlink)
+            with operations(vault, modules[0], modules[3], modules[4]) as stats:
+                self.invoke(fixture, modules[2], 'UserPromptSubmit', 'advisor', 'tamam')
+            self.assertEqual(stats['passage'].call_count, 1)
+
+    def test_unresolved_pronoun_skips_search_and_advisor_even_with_config(self):
+        fixture = self.fixtures[0]
+        _, vault, state, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            config = state / 'jev.json'
+            self.assertFalse(config.exists())
+            self.addCleanup(config.unlink, missing_ok=True)
+            advisor = importlib.import_module('beyin_v3_jev')
+            for i, data in enumerate(('{}', 'invalid', '{"mode":"off"}', '{"mode":"on"}')):
+                config.write_text(data, encoding='utf-8')
+                session = f'no-object-{i}'
+                with patch.object(advisor, 'auto_context', return_value={'records': []}) as suggest, \
+                        patch.object(modules[0].MemoryStore, 'context_for', return_value={'records': []}) as search:
+                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', session,
+                                       'Bunu biraz daha açar mısın?')
+                suggest.assert_not_called()
+                search.assert_not_called()
+                self.assertNotIn('notes/note-', text)
+                self.assertFalse(modules[3]._path(SimpleNamespace(state_dir=state), 'claude', session).exists())
+
+    def test_failed_anchor_and_new_topic_fall_back_to_strict_search(self):
+        fixture = self.fixtures[0]
+        count, vault, _, env = fixture
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            self.anchor(fixture, modules, 'different')
+            text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'different',
+                               'tamam filler1 experiment anlat')
+            self.assert_delivery('different', count, text, 'notes/note-0001.md')
+            self.anchor(fixture, modules, 'changed')
+            self.anchor(fixture, modules, 'changed-topic')
+            path = vault / 'notes/note-0000.md'
+            original = path.read_bytes()
+            try:
+                path.write_bytes(original + b'\nEdited outside the index.\n')
+                with operations(vault, modules[0], modules[3], modules[4]) as stats:
+                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'changed', CONTINUATION)
+                self.assertNotIn('notes/note-0000.md', text)
+                self.assertEqual(stats['current'].call_count, 1)
+                self.assertEqual(stats['passage'].call_count, 0)
+                self.assertEqual(stats['reads']['strict'], 0)
+                # An actual topic still requires a full search when its anchor no longer validates.
+                with operations(vault, modules[0], modules[3], modules[4]) as stats:
+                    text = self.invoke(fixture, modules[2], 'UserPromptSubmit', 'changed-topic',
+                                       'quartzanchor rollbackanchor anlat')
+                self.assertNotIn('notes/note-0000.md', text)
+                self.assertEqual(stats['current'].call_count, 1)
+                self.assertEqual(stats['passage'].call_count, 1)
+            finally:
+                path.write_bytes(original)
+
+    def test_supersession_index_is_only_built_when_needed(self):
+        _, vault, state, env = self.fixtures[0]
+        with clean_environ(**env), installed_runtime(vault) as modules:
+            runtime = modules[0]
+            store = runtime.MemoryStore(state, vault, read_only=True)
+            indexed = store._records()
+            with patch.object(runtime, 'resolve_supersedes', wraps=runtime.resolve_supersedes) as full:
+                self.assertEqual(store._superseded_ids(indexed), set())
+                full.assert_not_called()
+                replacement = dict(id='replacement', source='other.md', visibility='private',
+                                   supersedes=['perf-note-0'])
+                self.assertEqual(store._superseded_ids(indexed + [replacement]), {'perf-note-0'})
+                full.assert_called_once()
+                self.assertEqual(store._superseded_ids(iter(indexed + [replacement])), {'perf-note-0'})
 
     def test_unchanged_warm_sync_has_constant_sql(self):
         totals = []

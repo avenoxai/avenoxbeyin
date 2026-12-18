@@ -42,7 +42,7 @@ import tracemalloc
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILES = ('day1', 'active', 'mega', 'edge')
+PROFILES = ('day1', 'active', 'mega', 'edge', 'mixed')
 EVENTS = dict(session_start='SessionStart', user_prompt='UserPromptSubmit',
               user_prompt_followup='UserPromptSubmit', user_prompt_continuation='UserPromptSubmit',
               post_tool_use='PostToolUse', stop='Stop', session_end='SessionEnd')
@@ -148,6 +148,24 @@ def fixture_hash(vault):
     return digest.hexdigest()
 
 
+def mixed_body(index, count):
+    """Synthetic short logs and a long tail of linked Turkish Markdown (about 63M chars)."""
+    # Mix short and long notes across folders. The rare largest note
+    # remains present even in a scaled smoke run.
+    q = 1 if index == count - 1 else (index * 7919 % count) / count
+    points = ((0, 210), (.25, 700), (.50, 2200), (.75, 5200), (.90, 15000),
+              (.95, 27000), (.99, 85000), (.999, 190000), (1, 695000))
+    for (low, start), (high, end) in zip(points, points[1:]):
+        if q <= high:
+            size = round(start + (end - start) * ((q - low) / (high - low)) ** 1.5)
+            break
+    lines = [f'Ölçüm {i} 🧭 Bağlantı [[Deneme {index + i}]] ve [çizelge](https://example.org/{index}/{i}). '
+             f'İşlem doğrulandı, sürüm değişikliği kaydedildi. #örnek{i}\n' for i in range(32)]
+    block = '\n'.join(f'## Çalışma grubu {i} için günlük değerlendirme sonuçları\n\n' + ''.join(lines[i:i+2])
+                      for i in range(0, len(lines), 2))
+    return (block * (size // len(block) + 1))[:size]
+
+
 def generate(directory, profile, seed=233, scale=1.0):
     directory = Path(directory).resolve()
     if directory.exists() and any(directory.iterdir()):
@@ -159,7 +177,7 @@ def generate(directory, profile, seed=233, scale=1.0):
              '--state', str(state)], vault, env)
     sync, _ = modules(vault)
     rng = random.Random(seed)
-    counts = dict(day1=(40, 2), active=(1500, 300), mega=(10000, 1000), edge=(100, 10))
+    counts = dict(day1=(40, 2), active=(1500, 300), mega=(10000, 1000), edge=(100, 10), mixed=(8633, 2))
     notes, receipts = (max(1, round(n * scale)) for n in counts[profile])
     note = vault / 'notes/000/000/note-000000.md'
     note.parent.mkdir(parents=True, exist_ok=True)
@@ -175,6 +193,8 @@ def generate(directory, profile, seed=233, scale=1.0):
             print(f'Generating {profile}: receipt {index + 1}/{receipts}', flush=True)
     for index in range(notes):
         path = vault / f'notes/{index % 20:03d}/{index % 7:03d}/note-{index:06d}.md'
+        if profile == 'mixed' and index:
+            path = vault / f'notes/🧭 Ölçümler/{index % 31:03d}/işlem-kaydı-{index:06d}.md'
         path.parent.mkdir(parents=True, exist_ok=True)
         # Block YAML like a real vault, and bodies of realistic, varied length (about
         # 0.4-4 KB of mixed Turkish/English prose under two headings).
@@ -188,6 +208,8 @@ def generate(directory, profile, seed=233, scale=1.0):
                 'Verify calibration sources before the next experiment. 🧠\n\n' +
                 '\n\n'.join(paragraphs[:half]) + '\n\n## Ayrıntılar\n\n' + '\n\n'.join(paragraphs[half:]) +
                 '\n\n' + ' '.join(f'#tag{index * 6 + j}' for j in range(6)) + '\n')
+        if profile == 'mixed':
+            body = f'# Deneme {index} #tag{index * 6} #tag{index * 6 + 1} calibration sources\n\n' + mixed_body(index, notes)
         text = frontmatter + body
         if profile == 'edge':
             cases = ('---\nid: edge\nodd:\n  nested:\n    bad: true\n---\n',
@@ -398,6 +420,10 @@ class Benchmark:
         candidates = passage.pool(store, eligible, None, passage.settings(store.state_dir)['exclude'],
                                   superseded=store._superseded_ids(records))
         passage.build(store.state_dir, candidates, write=True, deadline=None)
+        if self.fixture['profile'] == 'mixed':
+            # A timing for an index that never fits on disk is a cold fallback.
+            with patch.object(passage, '_passages', side_effect=AssertionError('mixed cache missed')):
+                passage.build(store.state_dir, candidates, write=False, deadline=0)
 
     def reset(self):
         replace_tree(self.pristine, self.root / 'work')
@@ -506,7 +532,8 @@ class Benchmark:
         text = response.get('hookSpecificOutput', {}).get('additionalContext', '')
         units = len(text.encode('utf-16-le')) // 2
         assert units <= 10000, f'additionalContext exceeded issue #175 budget: {units}'
-        return dict(additional_context_utf16_units=units, sync_pending='sync is pending' in text)
+        return dict(additional_context_utf16_units=units, sync_pending='sync is pending' in text,
+                    anchor_delivered='notes/000/000/note-000000.md' in text)
 
     def run_lock(self):
         coordination = self.root / 'lock-coordination'

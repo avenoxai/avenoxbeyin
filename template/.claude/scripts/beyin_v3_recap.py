@@ -250,7 +250,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
     try:
         source, reason = _threads_source(vault, state)
         if reason or source is None:
-            return [], True
+            return [], reason != 'off'
         try:
             source.stat()
         except FileNotFoundError:
@@ -270,7 +270,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
             vis = str(meta.get('visibility') or '').strip().lower()
             if vis and vis not in ('public', 'internal'):
                 return [], False
-            if str(meta.get('trust') or '').strip().lower() == 'untrusted' or meta.get('trusted') is False:
+            from beyin_v3 import _untrusted
+            if _untrusted(meta):
                 return [], False
     except (OSError, ValueError, UnicodeError):
         return [], True

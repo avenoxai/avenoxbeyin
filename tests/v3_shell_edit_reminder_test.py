@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 from v3_package_helpers import clean_environ, inherited_env
@@ -146,6 +147,35 @@ class ShellEditReminderTest(unittest.TestCase):
         for path in self.state.rglob('*'):
             if path.is_file():
                 self.assertNotIn(CANARY.encode(), path.read_bytes())
+
+    def test_notice_counts_an_nfd_note_once_across_editor_and_shell(self):
+        # #1295 review: an editor row keys a note by the spelling its folder lists, so a command
+        # naming the same NFD file in NFC is that one file.
+        from beyin_v3_preferences import receipt_notice
+        self.engine().sync()
+        receipt_notice(self.state, 'on')
+        nfd = unicodedata.normalize('NFD', 'notes/örnek.md')
+        self.prompt('nfd', 'notu düzenle')
+        self.write(nfd, 'editor edit\n')
+        self.hook('PostToolUse', 'nfd', tool_input={'file_path': str(self.vault / nfd)})
+        self.shell('nfd', 'echo x >> ' + unicodedata.normalize('NFC', nfd),
+                   lambda: self.write(nfd, 'shell edit\n', append=True))
+        self.assertIn('1 dosyada', self.stop('nfd')['systemMessage'])
+
+    def test_sibling_folder_spelled_like_the_vault_is_not_the_vault(self):
+        # #1295 review: vault membership is the folder's identity, not a case-folded prefix.
+        from beyin_v3_preferences import receipt_notice
+        self.engine().sync()
+        receipt_notice(self.state, 'on')
+        sibling = self.root / self.vault.name.casefold()
+        (sibling / 'notes').mkdir(parents=True, exist_ok=True)
+        if os.path.samefile(sibling, self.vault):
+            self.skipTest('case-insensitive volume: the sibling spelling is the vault itself')
+        outside = sibling / 'notes/b.md'
+        self.prompt('sibling', 'notu düzenle')
+        self.shell('sibling', 'echo x >> "%s"' % outside, lambda: outside.write_text('x\n', encoding='utf-8'))
+        self.assertEqual(self.stop('sibling'), {})
+        self.assertFalse(self.marker('sibling').exists())
 
     def test_named_paths_in_heredocs_quotes_globs_and_powershell(self):
         absolute = self.vault / 'notes/b.md'
@@ -1021,6 +1051,61 @@ class ShellEditUnitTest(unittest.TestCase):
                             self.assertEqual(found is not None, seen)
                             counted += found is not None
             self.assertGreaterEqual(counted, 40)  # the grid also proves real edits are seen
+
+    def test_shell_edit_observed_paths_use_probe_relative_path(self):
+        tool = 'PowerShell' if os.name == 'nt' else 'Bash'
+        issued = int(time.time()) - 100
+        done = issued + 6
+        at = issued + 3
+
+        def iso(ts):
+            return datetime.fromtimestamp(ts, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        def write_turn(log_path, command, cwd_value):
+            rows = [
+                {'type': 'user', 'timestamp': iso(issued - 1), 'message': {'content': 'notu düzenle'}},
+                {'type': 'assistant', 'timestamp': iso(issued), 'cwd': cwd_value, 'message': {'content': [
+                    {'type': 'tool_use', 'id': 't1', 'name': tool, 'input': {'command': command}}]}},
+                {'type': 'user', 'timestamp': iso(done), 'message': {'content': [
+                    {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]}},
+            ]
+            log_path.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in rows),
+                                encoding='utf-8', newline='\n')
+            return str(log_path)
+
+        with tempfile.TemporaryDirectory(prefix='v3-shell-observed-') as folder:
+            root = Path(folder).resolve()
+            vault = root / 'VaultMixed'
+            (vault / 'notes').mkdir(parents=True)
+            with self.subTest('nfd_filename'):
+                nfd_name = unicodedata.normalize('NFD', 'örnek.md')
+                nfc_rel = unicodedata.normalize('NFC', 'notes/örnek.md')
+                nfd_file = vault / 'notes' / nfd_name
+                nfd_file.write_text('# örnek\n', encoding='utf-8')
+                os.utime(nfd_file, (at, at))
+                nfd_log = write_turn(root / 'nfd.jsonl', f'echo x >> {nfc_rel}', str(vault))
+                observed = set()
+                result = self.module.shell_edit({'transcript_path': nfd_log, 'cwd': str(vault)},
+                                                vault, None, harness='claude', observed_paths=observed)
+                self.assertIsNotNone(result)
+                # The spelling the folder lists, as the editor rows and the write log key it (#1295 review).
+                self.assertEqual(observed, {'notes/' + nfd_name})
+
+            plain_file = vault / 'notes' / 'a.md'
+            plain_file.write_text('# a\n', encoding='utf-8')
+            os.utime(plain_file, (at, at))
+            lower_vault = Path(str(vault.resolve()).lower())
+            if (str(lower_vault) != str(vault.resolve())
+                    and (lower_vault / 'notes/a.md').exists()
+                    and os.path.samefile(lower_vault / 'notes/a.md', plain_file)):
+                with self.subTest('case_insensitive_vault_path'):
+                    case_log = write_turn(root / 'case.jsonl',
+                                          f'echo x >> "{lower_vault / "notes/a.md"}"', str(lower_vault))
+                    observed_case = set()
+                    case_result = self.module.shell_edit({'transcript_path': case_log, 'cwd': str(lower_vault)},
+                                                         vault, None, harness='claude', observed_paths=observed_case)
+                    self.assertIsNotNone(case_result)
+                    self.assertEqual(observed_case, {'notes/a.md'})
 
 
 class AntigravityShellEditReminderTest(unittest.TestCase):

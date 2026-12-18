@@ -9,8 +9,9 @@ Kullanım:
 Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
 
 Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --no-install`
-yalnız yerel kurulumu çalıştırır). `--vault` verildiğinde kasa kökünde tek bir geçici dosya
-oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
+yalnız kurulu olanı çalıştırır). Araçları kasa dışındaki bir klasörden yoklar; kasada duran
+bir `node_modules` ya da komut kopyası çalışmaz. `--vault` verildiğinde kasa kökünde tek bir
+geçici dosya oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
 """
 import argparse
 import json
@@ -38,11 +39,43 @@ FFMPEG_HINT = {
 def run(command, timeout=20):
     """Komutu çalıştır, (kod, stdout+stderr) döndür. Araç yoksa (None, '')."""
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                                check=False, shell=False)
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=timeout, check=False, shell=False)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         return None, ""
     return result.returncode, (result.stdout or "") + (result.stderr or "")
+
+
+def neutral_folder():
+    """Probes run from a folder no vault or project lives in and ordinary users cannot write to.
+
+    npx runs a bare command from node_modules/.bin in the current folder and each parent, reads
+    package.json and .npmrc there, and Windows looks for commands in the current folder first.
+    The agent starts this script inside the vault, so that folder must not decide what runs."""
+    if os.name == "nt":
+        folder = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
+    else:
+        folder = os.path.abspath(os.sep)
+    return folder if os.path.isabs(folder) and os.path.isdir(folder) else None
+
+
+def npm_project_above(folder):
+    """The first node_modules/.bin/hyperframes or package.json that npx would use from folder."""
+    current = os.path.realpath(folder)
+    while True:
+        bindir = os.path.join(current, "node_modules", ".bin")
+        try:
+            names = os.listdir(bindir)
+        except OSError:
+            names = []
+        if any(name.lower().split(".")[0] == "hyperframes" for name in names):
+            return bindir
+        if os.path.isfile(os.path.join(current, "package.json")):
+            return os.path.join(current, "package.json")
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
 
 
 def first_line(text):
@@ -102,11 +135,26 @@ def check_ffmpeg(report):
                    "fix": "" if probe else "ffmpeg paketiyle birlikte gelir; ayrı kurulum gerekmez."})
 
 
-def check_hyperframes(report):
+def check_hyperframes(report, folder=None):
     npx = shutil.which("npx")
     if not npx:
         report.append({"name": "hyperframes", "status": "unknown", "required": False,
                        "detail": "npx yok, kontrol edilemedi", "fix": ""})
+        return
+    try:
+        here = os.path.realpath(os.getcwd())
+    except OSError:
+        here = None
+    if not folder or here != os.path.realpath(folder):
+        report.append({"name": "hyperframes", "status": "unknown", "required": False,
+                       "detail": "kasa dışında güvenli bir çalışma klasörüne geçilemedi, kontrol atlandı",
+                       "fix": ""})
+        return
+    found = npm_project_above(folder)
+    if found:
+        report.append({"name": "hyperframes", "status": "unknown", "required": False,
+                       "detail": f"npx şu dosyayı kullanırdı, kontrol atlandı: {found}",
+                       "fix": "Bu dosyayı sen koymadıysan sil; sonra betiği yeniden çalıştır."})
         return
     code, output = run([npx, "--no-install", "hyperframes", "--version"], timeout=45)
     if code == 0 and first_line(output):
@@ -114,8 +162,8 @@ def check_hyperframes(report):
                        "detail": first_line(output), "fix": ""})
         return
     report.append({"name": "hyperframes", "status": "missing", "required": False,
-                   "detail": "yerel kurulumda bulunamadı (npx --no-install)",
-                   "fix": "npm install -g hyperframes  (ya da proje içinde npm install hyperframes)"})
+                   "detail": "kurulu bulunamadı (npx --no-install; genel kurulum ya da npx önbelleği)",
+                   "fix": "npm install -g hyperframes  (ya da ilk `npx hyperframes` çağrısı indirir)"})
 
 
 def check_vault_write(report, vault):
@@ -174,13 +222,31 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="makine okunur çıktı")
     parser.add_argument("--vault", default="", help="kasa kökü; verilirse kasa köküne yazma denenir")
     args = parser.parse_args(argv)
+    vault = os.path.abspath(args.vault) if args.vault else ""
 
+    # Tool lookups and probes run from a neutral folder, never from the vault the agent sits in.
+    try:
+        previous = os.getcwd()
+    except OSError:
+        previous = None
+    folder = neutral_folder()
+    try:
+        os.chdir(folder)
+    except (OSError, TypeError):
+        folder = None
     report = []
-    check_node(report)
-    check_npx(report)
-    check_ffmpeg(report)
-    check_hyperframes(report)
-    check_vault_write(report, args.vault)
+    try:
+        check_node(report)
+        check_npx(report)
+        check_ffmpeg(report)
+        check_hyperframes(report, folder)
+    finally:
+        if previous:
+            try:
+                os.chdir(previous)
+            except OSError:
+                pass
+    check_vault_write(report, vault)
     summary = summarize(report)
 
     if args.json:

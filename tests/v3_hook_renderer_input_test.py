@@ -43,6 +43,27 @@ class HookRendererInputTest(unittest.TestCase):
                 module.write(vault, 'posix')
                 self.assertEqual(json.loads(destination.read_text(encoding='utf-8'))['user-key'], {'keep': True})
 
+    def test_utf8_bom_configuration_is_merged(self):
+        # Windows PowerShell 5.1 `Set-Content -Encoding UTF8` and older editors
+        # prepend a BOM; such a file is valid JSON for the user and must not
+        # abort the install as invalid.
+        with tempfile.TemporaryDirectory() as temporary:
+            vault = Path(temporary)
+            adapter = vault / '.claude/scripts/antigravity_hooks.py'
+            adapter.parent.mkdir(parents=True)
+            adapter.touch()
+            for module, folder in ((antigravity, '.agents'), (codex, '.codex')):
+                with self.subTest(folder=folder):
+                    destination = vault / folder / 'hooks.json'
+                    destination.parent.mkdir()
+                    destination.write_bytes(
+                        b'\xef\xbb\xbf' + json.dumps({'user-key': {'keep': True}}).encode('utf-8')
+                    )
+                    module.write(vault, 'posix')
+                    raw = destination.read_bytes()
+                    self.assertFalse(raw.startswith(b'\xef\xbb\xbf'))
+                    self.assertEqual(json.loads(raw.decode('utf-8'))['user-key'], {'keep': True})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -81,7 +81,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Allow the complete test suite and downstream checks on slower native runners.
     # The 15-minute Linux budget timed out during the suite in run 43239032499.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 30 }}
+    # The 60-minute Windows budget timed out in run 48634911852 (3.25.0): the suite alone took 59 minutes.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -128,6 +129,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Only for the announcement step at the end of this job.
+      discussions: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.build.outputs.version }}
@@ -174,3 +177,18 @@ jobs:
               assert package.read_bytes() == Path('dist/beyin-v3-' + version + '.zip').read_bytes()
           print('Published latest release and external digest verified.')
           PY
+      # The release is published and verified by now. The announcement only tells people about
+      # it, so a failure here warns instead of failing a release that is already out.
+      - name: Announce the release in Discussions
+        run: |
+          set -uo pipefail
+          url=''
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" --jq '.id')" || id=''
+          if [ -n "$id" ]; then
+            url="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f discussion_category_name='Announcements' --jq '.discussion_url // empty')" || url=''
+          fi
+          if [ -n "$url" ]; then
+            echo "Announcement: $url"
+          else
+            echo "::warning::v$VERSION is published, but no Announcements discussion was linked to it. Link one by hand from the release page."
+          fi

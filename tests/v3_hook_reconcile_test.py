@@ -245,11 +245,11 @@ class HookReconcileTest(unittest.TestCase):
             return json.loads(result.stdout)
         first = reconcile()
         self.assertEqual(backup.read_bytes(), b'Old backup is user data')
-        first_archive = path.with_name(path.name + '.bak.1')
+        first_archive = path.with_name(path.name + '.1.bak')
         archived = first_archive.read_bytes()
         reconcile()
         self.assertEqual(first_archive.read_bytes(), archived)
-        self.assertTrue(path.with_name(path.name + '.bak.2').is_file())
+        self.assertTrue(path.with_name(path.name + '.2.bak').is_file())
         self.assertIn(custom, json.loads(path.read_text(encoding='utf-8'))['beyin-v3']['PreInvocation'])
 
     def test_symlinked_hook_config_is_preserved(self):
