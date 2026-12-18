@@ -21,7 +21,7 @@ Başlamadan kullanıcıya bunu açıkça söyle:
 - Eski konuşmaların kelimesi kelimesine dökümü gelmez. Uygulama yalnız hafızasında ve geçmişinde ulaşabildiğini anlatır; ne kadarına ulaştığı uygulamaya, plana ve ayarlara göre değişir. İlk turda bunu ölçersin, tahmin etmezsin.
 - Uygulama yanlış hatırlayabilir ya da uydurabilir. Gelen her şey "o uygulamanın beyanı"dır, doğrulanmış olgu değildir.
 - Ham arşiv isteyen kullanıcı uygulamanın kendi dışa aktarımını kullanır. Bu ayrı bir iştir; kasada `gecmis-import` skill'i varsa ona yönlendir, yoksa bu skill'in kapsamı dışında de.
-- Bu makinedeki Claude Code ve Codex oturumları için de bu skill kullanılmaz; onlar zaten yereldedir, beynin chat-trace hattına bakılır.
+- Bu makinedeki yerel oturumlar için de bu skill kullanılmaz: mevcut Claude Code, Codex ve Antigravity oturumları için `chat-trace write` kullanılır; geçmiş yerel konuşmalardan geriye dönük aktarım (`chat-trace backfill`) şu an yalnızca Claude Code kayıtlarını okur.
 
 ## Kurallar
 
