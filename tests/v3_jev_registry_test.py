@@ -1,0 +1,115 @@
+"""Exercise provider registrations through the same dispatch and cache as the CLI."""
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import ROOT
+
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_jev_client as client
+
+
+class RegistryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        env = patch.dict(os.environ, {}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.cards = [dict(id='one', title='Sample', statement='Example', scope='user', domains=['all'])]
+
+    def evaluate(self, transport):
+        return client.evaluate(self.state, 'question', self.cards, transport=transport)
+
+    def test_isolated_keys_and_unknown_saved_provider(self):
+        names = {client.key_variable(p) for p in client.PROVIDERS}
+        self.assertEqual(len(names), 8)
+        os.environ.update({name: 'fixture' for name in names})
+        for name in client.PROVIDERS:
+            self.assertEqual(set(client._environment(dict(provider=name))), {client.key_variable(name)})
+        (self.state / 'jev.json').write_text('{"provider":"hand-written","mode":"on"}')
+        self.assertFalse(client.status(self.state)['config_valid'])
+        self.assertEqual(self.evaluate(None)['network_requests'], 0)
+
+    def test_vercel_never_sends_credentials_to_default_typesafe_endpoint(self):
+        os.environ.update(VERCEL_API_KEY='fixture', TYPESAFE_BASE_URL='https://wrong.invalid')
+        self.assertEqual(client.set_mode(self.state, 'on', provider='vercel')['mode'], 'shadow')
+        result = self.evaluate(None)
+        self.assertEqual(result['network_requests'], 0)
+        self.assertIn('endpoint_invalid', result['diagnostics'])
+
+    def test_register_and_dispatch_with_cache(self):
+        with patch.dict(client.PROVIDER_SPECS):
+            spec = client.ProviderSpec('fixture', 'FIXTURE_API_KEY', 'https://example.invalid/chat/completions', 'test')
+            client.register_provider(spec)
+            with self.assertRaises(ValueError):
+                client.register_provider(spec)
+            with self.assertRaises(ValueError):
+                client.register_provider(spec._replace(name='duplicate'))
+            for provider in ('fixture', 'openai-compatible', 'anthropic'):
+                with self.subTest(provider=provider):
+                    self.check_shadow(provider)
+
+    def check_shadow(self, provider):
+        opts = dict(base_url='http://127.0.0.1:8123/v1/', model='org/test') if provider == 'openai-compatible' else {}
+        status = client.set_mode(self.state, 'on', provider=provider, laya=opts)
+        self.assertEqual(status['mode'], 'shadow')
+        self.assertEqual(client.thresholds(provider, 'test'), {'verified': False})
+        calls = []
+        os.environ[client.key_variable(provider)] = 'fixture-' + provider
+
+        def send(endpoint, body, key, timeout):
+            calls.append((endpoint, key))
+            if provider == 'anthropic':
+                return dict(stop_reason='end_turn', usage=dict(input_tokens=42, output_tokens=3),
+                            content=[dict(type='text', text='{"answers":[[0.1,0.2,0.7]]}')])
+            tokens = [dict(token='{"answers":['), dict(token='2', top_logprobs=[
+                dict(token=str(i), logprob=math.log(p)) for i, p in enumerate([.1, .2, .7])]), dict(token=']}')]
+            return dict(choices=[dict(message=dict(content='{"answers":[2]}'), finish_reason='stop',
+                                      logprobs=dict(content=tokens))], usage=dict(prompt_tokens=42, completion_tokens=3))
+
+        first = self.evaluate(send)
+        self.assertFalse(first['degraded'], first)
+        self.assertEqual(first['usage'], dict(input_tokens=42, output_tokens=3))
+        second = self.evaluate(send)
+        self.assertTrue(second['cache_hit'])
+        for result in (first, second):
+            self.assertEqual(result['mode'], 'shadow')
+            self.assertAlmostEqual(result['scores']['one'], 1.6)
+            self.assertEqual(result['calibration'], 'unverified_for_model')
+        self.assertEqual(calls, [(status[provider]['endpoint'], 'fixture-' + provider)])
+        if opts:
+            self.assertEqual(calls[0][0], 'http://127.0.0.1:8123/v1/chat/completions')
+
+    def test_custom_protocol_checks_translated_budget_before_reading_credentials(self):
+        with patch.dict(client.PROVIDER_SPECS):
+            spec = client.ProviderSpec('custom', 'CUSTOM_API_KEY', 'https://example.invalid/score',
+                                       'test', 'custom', encode=lambda body: {'input': 'x' * 24001},
+                                       decode=lambda raw, body: raw)
+            client.register_provider(spec)
+            client.set_mode(self.state, 'on', provider='custom')
+            self.assertIsNone(client.packages(self.state, 'question', self.cards))
+            with patch.object(client, '_environment') as env:
+                result = self.evaluate(None)
+                env.assert_not_called()
+            self.assertEqual(result['diagnostics'], ['budget_exceeded'])
+            self.assertEqual(result['network_requests'], 0)
+
+    def test_anthropic_auth(self):
+        with patch.object(client, '_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = b'{}'
+            client._transport('https://example.invalid', {}, 'fixture', 1, anthropic=True)
+            req = opener.return_value.open.call_args.args[0]
+            self.assertEqual(req.get_header('X-api-key'), 'fixture')
+            self.assertEqual(req.get_header('Anthropic-version'), '2023-06-01')
+            self.assertFalse(req.has_header('Authorization'))
+
+
+if __name__ == '__main__':
+    unittest.main()

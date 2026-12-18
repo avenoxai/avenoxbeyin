@@ -278,7 +278,7 @@ class ExplicitChoiceTest(Case):
                 both=dict(TYPESAFE_API_KEY=TS_KEY, OPENROUTER_API_KEY=OR_KEY), empty=dict(TYPESAFE_API_KEY='', OPENROUTER_API_KEY=''))
     # Settings a user can have before choosing OpenRouter, including files from before it existed.
     SAVED = [None, dict(mode='off'), dict(mode='off', provider='typesafe'), dict(mode='off', provider='vercel'),
-             dict(mode='off', provider='hand-written'), dict(mode='shadow', timeout=2, features=['context', 'auto_context'])]
+             dict(mode='shadow', timeout=2, features=['context', 'auto_context'])]
     COMMANDS = [dict(mode='on'), dict(mode='shadow'), dict(mode='on', enable=['auto_context']), dict(enable=['auto_context']),
                 dict(mode='off')]
 
@@ -352,8 +352,8 @@ class ExplicitChoiceTest(Case):
 
 class CompatibilityTest(Case):
     """Files written before OpenRouter existed behave exactly as before, whatever keys exist now."""
-    FILES = [dict(mode='on'), dict(mode='shadow', provider='typesafe'), dict(mode='on', provider='vercel'),
-             dict(mode='on', provider='hand-written'), dict(mode='on', timeout=2, features=['context', 'auto_context'])]
+    FILES = [dict(mode='on'), dict(mode='shadow', provider='typesafe'), dict(mode='shadow', provider='vercel', base_url='https://bridge.invalid'),
+             dict(mode='on', timeout=2, features=['context', 'auto_context'])]
 
     def test_existing_files_still_mean_typesafe_and_never_switch_per_call(self):
         for config in self.FILES:
@@ -369,15 +369,16 @@ class CompatibilityTest(Case):
                 self.assertEqual(result['diagnostics'], ['credentials_missing'])
                 self.assertLessEqual(set(result), MAIN_RESULT_KEYS)
                 self.assertFalse(fake.calls)
-                self.environ(TYPESAFE_API_KEY=TS_KEY, OPENROUTER_API_KEY=OR_KEY)
+                self.environ(**{client.key_variable(status['provider']): TS_KEY, 'OPENROUTER_API_KEY': OR_KEY})
                 fake = Fake(model='jev-1.13.0')
                 result = self.evaluate(facets=['x'], transport=fake)
                 self.assertFalse(result['degraded'])
                 self.assertNotIn('calibration', result)
                 self.assertNotIn('cost', result['usage'])
                 self.assertEqual((fake.calls[0]['endpoint'], fake.calls[0]['key'], fake.calls[0]['body']['model']),
-                                 ('https://api.typesafe.ai/v1/systemone', TS_KEY, 'jev-1.13.0'))
-                self.assertEqual(client.thresholds(status['provider'], 'jev-1.13.0'), client.THRESHOLDS[('typesafe', '*')])
+                                 (config.get('base_url', 'https://api.typesafe.ai') + '/v1/systemone', TS_KEY, 'jev-1.13.0'))
+                expected = {'verified': False} if status['provider'] == 'vercel' else client.THRESHOLDS[('typesafe', '*')]
+                self.assertEqual(client.thresholds(status['provider'], 'jev-1.13.0'), expected)
                 for row in self.log():
                     self.assertLessEqual(set(row), MAIN_LOG_KEYS)
                 # The saved file is untouched by reads and calls.
@@ -575,7 +576,8 @@ class ProviderPinTest(Case):
             self.assertNotEqual(self.evaluate(transport=Fake())['request_hash'], first['request_hash'])
 
     def test_other_providers_send_log_and_cache_nothing_new(self):
-        self.environ(TYPESAFE_API_KEY=TS_KEY)
+        self.environ(TYPESAFE_API_KEY=TS_KEY, VERCEL_API_KEY='fixture')
+        self.write(dict(base_url='https://bridge.invalid'))
         for provider in ('typesafe', 'vercel'):
             with self.subTest(provider=provider):
                 client.set_mode(self.state, 'on', provider=provider)
@@ -715,6 +717,13 @@ class EngineTest(Case):
         self.assertEqual(memory['jev']['relations']['support']['choice'], 'supports')
         self.assertNotIn('shadow_not_applied', memory['diagnostics'])
         self.assertTrue(all(c['endpoint'] == client.OPENROUTER_ENDPOINT and c['key'] == OR_KEY for c in fake.calls))
+
+    def test_memory_uses_reported_model_for_alias(self):
+        client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))
+        memory = assess_memory(self.store, self.proposal(), project='quartz', transport=self.scored({}))
+        self.assertEqual(memory['jev']['reported_model'], MEASURED)
+        self.assertEqual(memory['route'], 'candidate_for_agent_review')
+        self.assertFalse(memory['memory_written'])
 
     def test_manual_context_answer_and_memory_never_apply_another_model(self):
         client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))

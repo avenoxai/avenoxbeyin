@@ -2,6 +2,47 @@
 
 Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklenti **varsayılan kapalıdır**. Jev bellek kaydetmez, kullanıcı onayı vermez veya kaynak/proje sınırını genişletmez.
 
+## Sağlayıcı seçimi
+
+`jev --provider` seçimi saklar. Anahtar eklemek seçimi değiştirmez. İlk kurulumda Jev kapalıdır. Sağlayıcı seçmeden açarsanız TypeSafe kullanılır. Tanınmayan bir sağlayıcı adı artık ayarı geçersiz kılar. Geçerli bir sağlayıcı seçerek düzeltebilirsiniz.
+
+| Sağlayıcı | Anahtar değişkeni | İstek ve karar |
+| --- | --- | --- |
+| `typesafe` | `TYPESAFE_API_KEY` | TypeSafe Jev, mevcut varsayılan |
+| `vercel` | `VERCEL_API_KEY` | Jev köprüsü, yalnız gölge |
+| `laya` | `LAYA_API_KEY` | Yerel sunucu isterse anahtar gerekir. Yalnız gölge |
+| `openrouter` | `OPENROUTER_API_KEY` | Yanıtta ölçülen Jev sürümü doğrulanır |
+| `google` | `GEMINI_API_KEY` | Gemini Decisions v1 ve v2 ayrı eşikler kullanır |
+| `openai` | `OPENAI_API_KEY` | [Decisions](https://developers.openai.com/api/reference/resources/decisions/methods/create), ölçülene kadar gölge |
+| `anthropic` | `ANTHROPIC_API_KEY` | [Messages](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), yalnız gölge |
+| `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), yalnız gölge |
+
+**Vercel'e geçiş.** Köprünün adresini `VERCEL_BASE_URL` ile, anahtarını `VERCEL_API_KEY` ile tanımlayın. Eski `TYPESAFE_*` değişkenleri Vercel için okunmaz. Daha önce `jev.json` içinde saklanan özel `base_url` desteklenir. TypeSafe'in varsayılan adresine Vercel anahtarı gönderilmez.
+
+```sh
+python beyin.py jev shadow --provider anthropic --model claude-sonnet-4-6
+python beyin.py jev shadow --provider openai-compatible --base-url https://example.invalid/v1 --model org/model
+python beyin.py jev status
+python beyin.py jev off
+```
+
+Örnek adresi güvendiğiniz hizmetin API köküyle değiştirin. Model kimliği ve adres ilk seçimde gereklidir. İstemci adrese `/chat/completions` ekler. HTTPS veya yalnız yerel geri döngü için HTTP kullanın. Adreste anahtar, kullanıcı bilgisi, sorgu ya da fragment kabul edilmez. Adres ve model yerel ayara yazılır. Adres durum çıktısında da görünür.
+
+**Gölge modunda da istek gider ve ücret doğabilir.** Soru ve uygun not kesitleri seçtiğiniz hizmete gönderilir. Ölçülmemiş yanıtlar sıralamayı, teslim edilen notları veya doğrulama sonucunu değiştirmez. Codex veya ChatGPT aboneliği API anahtarı sağlamaz.
+
+Uyumlu hizmetin JSON şemasını ve `top_logprobs` alanını desteklemesi gerekir. İstemci her seçeneğin log olasılığını aynı konumda karşılaştırıp toplam olasılığı bire eşitler. İkili soruda ikinci seçenek “evet”tir. Bir seçenek eksikse veya yanıt güvenle eşlenemezse yerel sonuç korunur. Claude için yapılandırılmış çıktıdaki dağılım modelin kendi tahminidir. İki yöntem aynı ölçekte kabul edilmez. Başka hizmete otomatik geçiş yapılmaz.
+
+### Yeni hizmet ekleme
+
+Chat Completions protokolüyle çalışan sabit adresli bir hizmeti `beyin_v3_jev_client.py` içinde bir kez kaydedin. Komut seçenekleri, ayar doğrulaması, anahtar seçimi ve durum çıktısı bu kaydı kullanır.
+
+```python
+register_provider(ProviderSpec('ornek', 'ORNEK_API_KEY',
+                               'https://example.invalid/v1/chat/completions', 'org/model'))
+```
+
+Messages biçimi için `protocol='anthropic'` seçilebilir. Bearer anahtarı kullanan farklı bir protokol için aynı kayıtta `protocol='custom'`, `encode(body)` ve `decode(raw, body)` işlevlerini verin. İlk işlev gönderilecek JSON nesnesini, ikincisi Jev biçimindeki yanıtı döndürür. Kayıtlar güvenilen uygulama kodunda tanımlanır. Kullanıcı ayarından kod yüklenmez. Eski sürüme dönmeden önce Jev'i kapatın ve `jev.json` dosyanızı yedekleyin. Önceki sürümün tanımadığı bloklar danışmanı kapalı tutar.
+
 ## Açık etkinleştirme
 
 Kurucu bu eklentiyi sormaz ve kurmaz. Açmak, kapatmak ve durumu görmek için kurulu kasada:
@@ -53,7 +94,9 @@ Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık saya�
 
 Jev'e TypeSafe yerine OpenRouter hesabıyla da ulaşılabilir; bu yalnız `--provider openrouter` ile açıkça seçilince olur, bkz. [OpenRouter bölümü](#openrouter-üzerinden-jev-isteğe-bağlı). Ortamda `OPENROUTER_API_KEY` bulunması tek başına sağlayıcıyı, istekleri veya çıktıları değiştirmez.
 
-`TYPESAFE_API_KEY` ortam değişkeninde olmalıdır. Anahtarı Markdown'a, sürüm kontrolüne veya komut argümanına yazmayın. `env_file` kullanılırsa mutlak yol gerekir. Sağlayıcı URL'si `base_url` veya `TYPESAFE_BASE_URL` ile seçilir; HTTPS ve yerel HTTP desteklenir. Yerel HTTP adresi `http://localhost:<port>`, `http://127.0.0.1:<port>` veya `http://[::1]:<port>` olabilir. `localhost` adı hiç çözülmez: hosts dosyası, arama alanı veya DNS onu başka bir adrese yönlendirebilir ve anahtar ile not alıntıları makineden düz metin olarak çıkabilir. Çağrı önce `127.0.0.1` adresine, orada dinleyen yoksa `[::1]` adresine gider. Yerel sunucu `Host: localhost:<port>` başlığını, yani yazılan adı alır. Köprünüz yalnız `[::1]` üzerinde dinliyorsa adresi `http://[::1]:<port>` olarak yazın; böylece aynı porttaki `127.0.0.1` adresini başka bir yerel hesap tutsa bile istek ona gitmez. Başka adlar (`ornek.localhost`, `localhost.localdomain` dahil) düz HTTP ile `endpoint_invalid` olarak reddedilir. Yönlendirmeler izlenmez. Yerel adreslere (`localhost`, `127.0.0.1`, `::1`) giden çağrılar `HTTP_PROXY`, `ALL_PROXY` veya sistem proxy ayarlarını kullanmaz; uzak HTTPS adresleri tanımlı proxy üzerinden gitmeye devam eder. Vercel uyumlu bir köprü kullanılıyorsa `provider: "vercel"` seçilebilir; bu bir Vercel hesap/anahtar kurucusu değildir. Anahtarsız, yerelde çalışan açık ağırlıklı model için [Laya bölümüne](#yerel-laya-arka-ucu-isteğe-bağlı) bakın.
+Google'ın Gemini Decisions API'si de yalnız `--provider google` ile açıkça seçilince kullanılır (anahtar `GEMINI_API_KEY`), bkz. [Google bölümü](#google-gemini-decisions-api-isteğe-bağlı). Ortamda `GEMINI_API_KEY` bulunması tek başına hiçbir şeyi değiştirmez.
+
+TypeSafe seçiliyken `TYPESAFE_API_KEY` ortam değişkeninde olmalıdır. Anahtarı Markdown'a, sürüm kontrolüne veya komut argümanına yazmayın. `env_file` kullanılırsa mutlak yol gerekir. Sağlayıcı URL'si `base_url` veya `TYPESAFE_BASE_URL` ile seçilir; HTTPS ve yerel HTTP desteklenir. Yerel HTTP adresi `http://localhost:<port>`, `http://127.0.0.1:<port>` veya `http://[::1]:<port>` olabilir. `localhost` adı hiç çözülmez: hosts dosyası, arama alanı veya DNS onu başka bir adrese yönlendirebilir ve anahtar ile not alıntıları makineden düz metin olarak çıkabilir. Çağrı önce `127.0.0.1` adresine, orada dinleyen yoksa `[::1]` adresine gider. Yerel sunucu `Host: localhost:<port>` başlığını, yani yazılan adı alır. Köprünüz yalnız `[::1]` üzerinde dinliyorsa adresi `http://[::1]:<port>` olarak yazın; böylece aynı porttaki `127.0.0.1` adresini başka bir yerel hesap tutsa bile istek ona gitmez. Başka adlar (`ornek.localhost`, `localhost.localdomain` dahil) düz HTTP ile `endpoint_invalid` olarak reddedilir. Yönlendirmeler izlenmez. Yerel adreslere (`localhost`, `127.0.0.1`, `::1`) giden çağrılar `HTTP_PROXY`, `ALL_PROXY` veya sistem proxy ayarlarını kullanmaz; uzak HTTPS adresleri tanımlı proxy üzerinden gitmeye devam eder. Vercel uyumlu bir köprü kullanılıyorsa `provider: "vercel"` seçilebilir; bu bir Vercel hesap/anahtar kurucusu değildir. Anahtarsız, yerelde çalışan açık ağırlıklı model için [Laya bölümüne](#yerel-laya-arka-ucu-isteğe-bağlı) bakın.
 
 ```sh
 python scripts/beyin_v3.py --vault /path/to/vault --state /path/to/state context "kısa notlar" --project demo --jev
@@ -502,6 +545,119 @@ Shadow ve on modlarında 72'şer `auto_context` ve 80'er `retrieval` isteği git
 ### Geri alma
 
 OpenRouter seçildiğinde `jev.json` her zaman `openrouter` bloğunu taşır. Bu bloğu tanımayan önceki sürümler (Laya bloğunu tanıyanlar dahil) dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`): model adını veya bir anahtarı TypeSafe'e göndermez, ağa çıkmaz, yerel sonuç değişmez. Eski sürümde Jev'i yeniden açmak için bloğu `jev.json`'dan silin (eski `jev` komutu da geçersiz dosyaya yazmaz). `typesafe`'e dönüş (`jev on --provider typesafe`) bloğu saklar; bu yüzden dönüşten sonra da önceki sürüm danışmanı kapalı tutar. Elle yazılmış, bloksuz `{"provider":"openrouter"}` yeni sürümde varsayılan modelle çalışır; önceki sürümler ise bilinmeyen sağlayıcı adını `typesafe` gibi okur, bu yüzden elle yazmak yerine komutu kullanın.
+
+## Google Gemini Decisions API (isteğe bağlı)
+
+Google'ın Gemini API'sindeki Decisions uç noktası (`gemini-decision-1`, `gemini-decision-2`) Jev'in sorduğu tipli soruları (`noul`, ölçütlü `score`, ölçütlü `choice`) aynı biçimde cevaplar. Bu sağlayıcı yalnız açıkça seçilince kullanılır; varsayılan sağlayıcı değişmez. Eşikler iki model için ayrı ölçüldü; başka her Gemini Decisions modeli `on` modunda bile gölge gibi çalışır.
+
+```sh
+export GEMINI_API_KEY=...                   # ya da env_file içinde
+python beyin.py jev shadow --provider google                          # önce kendi notlarınızda gölge
+python beyin.py jev status
+python beyin.py jev on --provider google                              # varsayılan model gemini-decision-2
+python beyin.py jev on --provider google --model gemini-decision-1    # v1'de kalmak için
+```
+
+- `GEMINI_API_KEY` yalnız kayıtlı sağlayıcı `google` iken okunur (ortamdan ya da `env_file`'dan). Ortamda bulunması tek başına hiçbir şeyi değiştirmez; başka sağlayıcıların anahtarı Google'a gitmez, Google anahtarı da başka sağlayıcıya gitmez. Anahtar yoksa çağrı `credentials_missing` ile yerel sonuca düşer. Anahtar `jev.json`'a, kayda ya da önbelleğe yazılmaz.
+- Adres sabittir: `POST https://generativelanguage.googleapis.com/v1beta/decisions`. Anahtar `x-goog-api-key` başlığında gider, adreste değil. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıyı yönlendirmez; yönlendirme reddedilir.
+- Ayar `jev.json` içinde ayrı bir `google` bloğundadır (`{"model": "gemini-decision-2"}`); üst düzeydeki TypeSafe `model` değeri korunur. `--model` Google sağlayıcısında `gemini-decision-N[-sürüm]` biçimini kabul eder; başka bir değer argparse tarafından reddedilir (çıkış 2) ya da `google_model_invalid` ile `jev.json` değişmeden döner.
+
+### Google'a ne gönderilir
+
+API `state` alanını kabul etmez (canlı, 2026-12-11: `Unknown parameter 'state'`). Motor Jev için kurduğu gövdeyi aynen kurar; yalnız `state` nesnesi JSON metni olarak `input` alanına yazılır, `questions` değişmez:
+
+```json
+{"model": "gemini-decision-2", "input": "{\"request\": \"...\", \"scope\": \"auto\", \"notes\": {\"k0\": {\"title\": \"...\", \"excerpt\": \"...\"}}}", "questions": {"topical": {...}, "k0": {...}}}
+```
+
+Giden metin Jev'e gidenle aynıdır: istem, aday notların başlığı ve en çok 600 karakterlik kesiti (ya da amaçlara göre iddia ve alıntılar). Gizlilik kapıları, sır taraması, `.beyin-remote.json`, `private`, `remote_allowed: false` ve `daily/` kuralları aynı koddan geçer. Sayaç kaydındaki `input_tokens` Gemini'nin `total_input_tokens` değeridir.
+
+### Google modeli ve kalibrasyon
+
+Gemini cevabı modeli bildirmez (`reported_model` boş kalır). Bu yüzden OpenRouter'dan farklı olarak hangi eşik satırının geçerli olduğuna **ayardaki model adı** karar verir. `THRESHOLDS` içinde iki satır `verified: true`'dur:
+
+| Satır | kapı (`gate`) | tutma (`keep`) | kurtarma (`rescue`) | güven (`confidence`) |
+| --- | ---: | ---: | ---: | ---: |
+| `('google', 'gemini-decision-1')` | 0,20 | 0,40 | 0,60 | 0,80 |
+| `('google', 'gemini-decision-2')` | 0,30 | 0,40 | 0,70 | 0,80 |
+
+`gemini-decision-2` olasılıkları uçlara daha çok yayar; v1 eşikleri ona taşınmaz, bu yüzden iki satır ayrıdır. Başka bir ad (`gemini-decision-3`, `gemini-decision-1-preview` gibi) ölçülmemiş sayılır ve OpenRouter'daki ölçülmemiş model gibi bütün yollarda gölge olarak işlenir: danışman sonucu `mode: "shadow"`, `calibration: "unverified_for_model"`, `diagnostics` içinde `model_unverified` taşır; `auto_context` bağlamı değiştirmez. `jev status` ayardaki modele göre `calibration: "measured"` ya da `"jev_thresholds_unverified_for_google"` ve `auto_context_applied` döndürür.
+
+Sınır: Google aynı adın arkasındaki modeli sessizce değiştirirse bunu cevaptan anlamak mümkün değildir. Yeni bir kurulumda ya da Google'ın model duyurusundan sonra önce `shadow` ile kayıtlara bakın.
+
+### Google ölçümü
+
+Veri: herkese açık sentetik küme [Pirkn/beyin-retrieval-eval](https://github.com/Pirkn/beyin-retrieval-eval) (`paraphrase_v2_dev`, `paraphrase_v2_holdout`, `controls_v2_dev`, `controls_v2_holdout`; 95 Türkçe bilgi notu, aynı klasörden kardeş not çeldiricileri, günlük, ajan ve yakın konu kontrolleri), dev'de ayrıca 12 selamlaşma ve 18 sentetik `answer_check` iddiası, depodaki `tests/fixtures/v3/decision_quality.json` (23 istek) ve `jev-memory` için 12 sentetik `memory_assessment` vakası. İstekleri motorun kendi istemcisi (`beyin_v3_jev_client.evaluate`, `shadow`) kurdu ve doğruladı. Eşikler yalnız dev'de seçildi, holdout'a değiştirilmeden uygulandı. v1 2026-12-11'de ölçüldü; 2026-12-16'da aynı isteklerle yeniden koşuldu ve aynı sayıları verdi (aynı token, aynı uç değerler). v2 aynı gün aynı isteklerle ölçüldü.
+
+| Ölçüt | `gemini-decision-1` | `gemini-decision-2` |
+| --- | ---: | ---: |
+| İstek, dev / holdout / fixture | 132 / 118 / 23, bozulma 0 | 132 / 118 / 23, bozulma 0 |
+| Konu kapısı, holdout gerçek sorular (58) | 58/58 | 58/58 |
+| Konu kapısı, holdout günlük / ajan kontrolleri (11 + 11) | 0 / 0 | 0 / 0 |
+| `auto_context` holdout hedef, tutma / kurtarma (58) | 58 / 58 | 58 / 58 |
+| `auto_context` holdout kontrollerde not teslimi (31) | 0 | 0 |
+| `auto_context` holdout konu dışı not, kurtarma eşiği üstünde (654) | 0 | 0 |
+| `auto_context` dev konu dışı not, kurtarma eşiği üstünde (758) | 1 | 2 |
+| `answer_check` + `memory_assessment`, güven ≥ 0,8 iken yanlış ama emin (45 karar) | 0 | 0 |
+| Aynı 45 kararda doğru ve eşik üstünde | 40 | 43 |
+| `context --jev` (`score >= 1,0`), hedef (65) / diğer (463), üç küme | 64 / 60 | 62 / 2 |
+| Gecikme, ortanca / p95 (bu makineden) | 360-375 / 500-562 ms | 313-375 / 437-485 ms |
+
+Seçim gerekçesi (v2): gerçek konuların en düşük konu puanı 0,35 (dev) / 0,49 (holdout), selam ve günlük kontrollerin en yükseği ≤ 0,27. v1'in 0,20 kapısı v2'de holdout'ta 1/11 günlük ve 1/11 ajan kontrolünü geçiriyor, 0,30 hiçbirini geçirmiyor. Kurtarma 0,70, 0,60'a göre dev'de konu dışı not sayısını 3'ten 2'ye indiriyor, hedef sayısı aynı kalıyor; 0,75 bir hedef daha kaybettiriyor.
+
+`context --jev` kesimi (`score >= 1,0`) kodda sabittir ve bu değişiklikte değişmedi. v2'de hedeflerin 3/65'i bu kesimin altında kalıyor (v1'de 1/65), buna karşılık konu dışı kart 60'tan 2'ye iniyor.
+
+Sınırlar: tek küme, sentetik, Türkçe; v2 için tek koşu. v2'nin ilk koşusunda 281 isteğin 31'i `http_rate_limited` (429) döndü; o koşu atıldı, v2 tek başına yeniden koşuldu ve hata vermedi. 429 yerel sonuca düşer, yanlış puan üretmez. Kendi notlarınızda önce `shadow` ile sayaçlara bakın.
+
+### Google ücreti
+
+Çağrılar kullanıcının Gemini API hesabına yazılır (varsa Google'ın geliştirici kredisinden düşer). Cevapta ücret alanı yoktur; kayıtta yalnız token sayıları durur. Ölçümde dev kümesinin istekleri ortalama yaklaşık 2.400 girdi token'ı tuttu (iki modelde de). `jev status --check` Google'ı yoklamaz; `doctor` ağa çıkmaz.
+
+### Google geri alma
+
+`google` bloğunu tanımayan önceki sürümler dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). Eski sürümde Jev'i yeniden açmak için bloğu silin. `jev on --provider typesafe` bloğu saklar.
+
+## OpenAI Decisions API (isteğe bağlı, henüz ölçülmedi)
+
+OpenAI'ın Decisions API'si (`POST https://api.openai.com/v1/decisions`, model `gpt-6-luna`) Jev'in sorduğu üç soru türünü başka adlarla cevaplar: `noul` için `predicate` (olasılık), ölçütlü `score` için sıralı `levels`, ölçütlü `choice` için `choices`. Bu sağlayıcı yalnız açıkça seçilince kullanılır; varsayılan sağlayıcı değişmez. **Hiçbir OpenAI modeli için ölçülmüş eşik satırı yoktur: `on` modunda da her cevap gölge gibi işlenir**, puanlar yalnız kaydedilir, sonucu değiştirmez. Ölçüm yapılıp satır eklenene kadar bu sağlayıcı yalnız ölçüm ve deneme içindir.
+
+```sh
+export OPENAI_API_KEY=...                   # ya da env_file içinde
+python beyin.py jev shadow --provider openai
+python beyin.py jev status                  # calibration: jev_thresholds_unverified_for_openai
+```
+
+- `OPENAI_API_KEY` yalnız kayıtlı sağlayıcı `openai` iken okunur (ortamdan ya da `env_file`'dan). Ortamda bulunması tek başına hiçbir şeyi değiştirmez; başka sağlayıcıların anahtarı OpenAI'a, OpenAI anahtarı başka sağlayıcıya gitmez. Anahtar yoksa çağrı `credentials_missing` ile yerel sonuca düşer. Anahtar `jev.json`'a, kayda ya da önbelleğe yazılmaz; `Authorization: Bearer` başlığında gider.
+- Adres sabittir. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıyı yönlendirmez; yönlendirme reddedilir.
+- Ayar `jev.json` içinde ayrı bir `openai` bloğundadır (`{"model": "gpt-6-luna"}`). `--model` bu sağlayıcıda `gpt-N-luna[-YYYY-AA-GG]` biçimini kabul eder; başka bir değer argparse tarafından reddedilir (çıkış 2) ya da `openai_model_invalid` ile `jev.json` değişmeden döner.
+
+### OpenAI'a ne gönderilir
+
+Giden metin Jev'e gidenle aynıdır; gizlilik kapıları aynı koddan geçer. Yalnız biçim çevrilir (`openai_wire`): `state` JSON metni olarak `input`'a yazılır, sorular Jev'deki sırayla adlı bir listeye dönüşür. `score` ölçütleri sırayla `levels` olur ve etiketleri sıra numarasıdır (`"0"`, `"1"`, `"2"`); OpenAI'ın `score` değeri bu sıra numaralarının olasılık ağırlıklı ortalamasıdır, yani Jev'in 0-2 ölçeğiyle aynıdır. `choice` ölçütleri `choices` (`value` + `description`) olur.
+
+```json
+{"model": "gpt-6-luna", "input": "{\"request\": \"...\", \"notes\": {...}}",
+ "questions": [{"type": "predicate", "name": "topical", "instructions": "..."},
+               {"type": "predicate", "name": "k0", "instructions": "..."}]}
+```
+
+Cevaptaki liste ada göre eşlenir ve Jev'in cevap biçimine çevrilir (`_openai_answers`); sonra diğer sağlayıcılarla aynı doğrulayıcılardan geçer. Bir soruya `refusal` gelirse bütün cevap atılır ve yerel sonuç kullanılır. Olasılıklar iki haneye yuvarlanmış gelirse toplam denetimine takılır (`probability_sum`); canlı cevap görülmeden gevşetilmedi.
+
+### OpenAI modeli ve kalibrasyon
+
+OpenAI cevabı modeli bildirir (`model`). Bu yüzden OpenRouter'daki gibi eşik satırını **cevaptaki model** seçer (`_calibrate`). Cevaptaki model ayardaki model ya da onun tarihli sürümü değilse cevap atılır (`model_mismatch`). Cevapta model yoksa puanlar tutulur ama hiçbir satırla eşleşmez, gölge kalır. `THRESHOLDS` içinde OpenAI satırı yoktur; satır yalnız aşağıdaki ölçümle, cevabın bildirdiği model adıyla eklenir.
+
+### OpenAI ölçümü (yapılmadı)
+
+Ölçüm Google'daki ile aynı yöntemle yapılacak: aynı sentetik dev / holdout, aynı fixture, aynı 12 `memory_assessment` vakası, aynı eşik seçicisi; eşik dev'de seçilir, holdout'a değiştirilmeden uygulanır; her küme için puan ayrımı (AUC) da hesaplanır. Sonuç gelene kadar bu bölümdeki her davranış gölgedir.
+
+### OpenAI ücreti
+
+Güncel ücret ve kotayı hizmet hesabınızdan kontrol edin. Çağrıların maliyeti API hesabınıza yansır.
+
+### OpenAI geri alma
+
+`openai` bloğunu tanımayan önceki sürümler dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). `jev on --provider typesafe` bloğu saklar.
 
 ## Yerel Laya arka ucu (isteğe bağlı)
 

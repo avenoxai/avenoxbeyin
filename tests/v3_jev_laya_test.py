@@ -255,7 +255,7 @@ class ConfigTest(LayaCase):
             self.assertIs(row['verified'], False)
             self.assertEqual(set(row), {'gate', 'keep', 'rescue', 'confidence', 'verified'})
         self.assertIs(client.thresholds('typesafe', 'jev-1.13.0')['verified'], True)
-        self.assertEqual(client.thresholds('vercel', 'x'), client.THRESHOLDS[('typesafe', '*')])
+        self.assertEqual(client.thresholds('vercel', 'x'), {'verified': False})
         self.assertEqual((advisor.AUTO_GATE, advisor.AUTO_KEEP, advisor.AUTO_RESCUE, advisor.CONFIDENCE_GATE), (0.25, 0.4, 0.6, 0.8))
 
 
@@ -620,7 +620,7 @@ class GateTest(StoreCase):
         rows = [json.loads(line) for line in (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').splitlines()]
         scored = [row for row in rows if row.get('event') == 'auto_context']
         self.assertEqual((scored[-1]['mode'], scored[-1]['outcome'], scored[-1]['dropped'], scored[-1]['rescued']),
-                         ('shadow', 'scored_unverified', 1, 1))
+                         ('shadow', 'scored_unverified', 0, 0))
         # Even a measured threshold row never applies Laya scores: the provider is shadow-only.
         measured = dict(client.THRESHOLDS[('laya', 'multilingual')], verified=True)
         with patch.dict(client.THRESHOLDS, {('laya', 'multilingual'): measured}):

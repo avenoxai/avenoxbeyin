@@ -442,8 +442,8 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
                   scores={k: v for a in advices for k, v in a['scores'].items()},
                   facet_scores={j: {k: v for a in advices for k, v in a['facet_scores'].get(j, {}).items()}
                                 for j in range(len(facets))})
-    # OpenRouter reads `on` as `shadow` per answer from an unmeasured model; one such package keeps
-    # the whole pool unapplied rather than reordering only part of it.
+    # OpenRouter, Google and OpenAI read `on` as `shadow` per answer from an unmeasured model; one such
+    # package keeps the whole pool unapplied rather than reordering only part of it.
     unverified = [a for a in advices if a.get('calibration') == 'unverified_for_model']
     if unverified and {a['mode'] for a in advices} <= {'on', 'shadow'}:
         advice.update(mode='shadow', calibration='unverified_for_model')
@@ -547,10 +547,11 @@ AUTO_RESCUE = _JEV['rescue']
 def limits(mode, advice=None):
     """Thresholds for the configured provider and checkpoint (Jev's unless provider is laya).
 
-    OpenRouter's row is chosen by the model that answered (`advice`), not the configured name.
+    OpenRouter's and OpenAI's rows are chosen by the model that answered (`advice`), not the
+    configured name.
     """
-    if mode.get('provider') == 'openrouter':
-        return client.thresholds('openrouter', (advice or {}).get('reported_model'))
+    if mode.get('provider') in ('openrouter', 'openai'):
+        return client.thresholds(mode['provider'], (advice or {}).get('reported_model'))
     return client.thresholds(mode.get('provider'), mode.get('model'))
 
 
@@ -876,6 +877,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     if advice['degraded'] or advice['mode'] == 'off' or not scores:
         return context
     bar = limits(mode, advice)
+    if not bar['verified']:
+        client.log_event(store.state_dir, dict(outcome, outcome='scored_unverified', dropped=0, rescued=0))
+        return context
     passed = scores['topical'] >= bar['gate']
     by_record = {r['id']: scores[k] for k, r in keys.items()}
     unscored_strict = known - {r['id'] for r in keys.values()}
@@ -887,8 +891,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
              >= (bar['keep'] if r['id'] in known else bar['rescue']))]
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
-    # Laya never reaches `on` (client.SHADOW_ONLY); unmeasured thresholds would only log as well.
-    client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
+    client.log_event(store.state_dir, dict(outcome, outcome='scored',
                                            gate_passed=passed, dropped=dropped, rescued=rescued))
     audit_cfg = load_audit_config(store.state_dir)
     if audit_cfg.get('enabled'):
@@ -930,7 +933,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             },
         }
         _write_audit_log(store.state_dir, audit_entry)
-    if advice['mode'] != 'on' or not bar['verified'] or not (dropped or rescued):
+    if advice['mode'] != 'on' or not (dropped or rescued):
         return context
     if not _fresh(store, records) or client.inspect_config(store.state_dir) != mode:
         return context
@@ -1127,12 +1130,13 @@ def context_limit(mode):
 def _calibration(result, mode, advices=()):
     """Mark decisions made with thresholds nobody measured for this provider.
 
-    OpenRouter is measured per answering model; client.evaluate already read an unmeasured
-    model's `on` as `shadow`, so the mark only explains why nothing was applied.
+    OpenRouter and OpenAI are measured per answering model and Google per configured model;
+    client.evaluate already read an unmeasured model's `on` as `shadow`, so the mark only
+    explains why nothing was applied.
     """
     if not mode.get('valid') or mode.get('mode') == 'off':
         return result
-    if mode.get('provider') == 'openrouter':
+    if mode.get('provider') in ('openrouter', 'google', 'openai'):
         if any(a.get('calibration') == 'unverified_for_model' for a in advices):
             result['calibration'] = 'unverified_for_model'
     elif not limits(mode)['verified']:
@@ -1247,7 +1251,7 @@ def verify_answer(store, claims, *, project, transport=None):
             else:
                 relation = advice['relations']['k' + str(index)]
                 item.update(relation=relation['choice'], confidence=relation['confidence'])
-                if relation['confidence'] >= limits(mode)['confidence']:
+                if relation['confidence'] >= limits(mode, advice)['confidence']:
                     item['verdict'] = VERDICTS[relation['choice']]
                 else:
                     item.update(verdict='uncertain', diagnostics=['low_confidence'])

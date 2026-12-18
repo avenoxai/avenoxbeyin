@@ -617,21 +617,35 @@ def load_sync():
     return SyncEngine
 
 
-# Mirror beyin_v3_jev_client.FEATURES, PROVIDERS and OPENROUTER_MODEL and beyin_v3_laya.CHECKPOINTS;
-# duplicated so argument parsing never imports the optional client. tests/v3_jev_toggle_test.py
-# and tests/v3_jev_openrouter_test.py pin them.
+class JevProviders:
+    """Defer the optional client import until Jev is selected, including after registration."""
+
+    def __iter__(self):
+        return iter(jev_client().PROVIDERS)
+
+    def __contains__(self, value):
+        return value in jev_client().PROVIDERS
+
+    def __eq__(self, other):
+        return jev_client().PROVIDERS == other
+
+
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
-JEV_PROVIDERS = ("typesafe", "vercel", "laya", "openrouter")
+JEV_PROVIDERS = JevProviders()
 LAYA_MODELS = ("multilingual", "english")
 OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
+GOOGLE_MODEL = re.compile(r"gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?")
+OPENAI_MODEL = re.compile(r"gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
 
 
 class JevModels(tuple):
-    """`jev --model` choices: a Laya checkpoint, or a Jev model id for OpenRouter. Any other value
-    is refused by argparse as before (exit 2), and the message still lists the Laya checkpoints."""
+    """`jev --model` choices: a Laya checkpoint, a Jev model id for OpenRouter, a Gemini Decisions
+    model id for Google or a Luna model id for OpenAI. Any other value is refused by argparse as
+    before (exit 2), and the message still lists the Laya checkpoints."""
 
     def __contains__(self, value):
-        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(OPENROUTER_MODEL.fullmatch(value)))
+        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(
+            OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value)))
 
 
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
@@ -653,12 +667,35 @@ OPENROUTER_CALIBRATION = {
     "jev_thresholds_unverified_for_openrouter": ("Model {model} was not measured: its scores are logged like shadow and "
                                                  "never change results. Measured model: {measured}."),
 }
+# Google is used only when saved with --provider google; a missing key never switches providers.
+GOOGLE_NOTICE = ("provider google (chosen with --provider google): the prompt and candidate note titles and "
+                 "excerpts go to {endpoint} (Gemini Decisions API, v1beta), model {model}; key GEMINI_API_KEY.")
+# Gemini's answer names no model, so the configured model decides which thresholds apply.
+GOOGLE_CALIBRATION = {
+    "measured": ("Thresholds were measured on {model}. Gemini answers do not name the model that answered; "
+                 "check shadow mode on your own notes first."),
+    "jev_thresholds_unverified_for_google": ("Model {model} was not measured: its scores are logged like shadow and "
+                                             "never change results. Measured models: {measured}."),
+}
+# OpenAI is used only when saved with --provider openai; a missing key never switches providers.
+OPENAI_NOTICE = ("provider openai (chosen with --provider openai): the prompt and candidate note titles and "
+                 "excerpts go to {endpoint} (OpenAI Decisions API), model {model}; key OPENAI_API_KEY.")
+# OpenAI's answer names its model; no OpenAI model has measured thresholds yet.
+OPENAI_CALIBRATION = {
+    "checked_per_answer": "Scores change results only in answers that report a measured model: {measured}.",
+    "jev_thresholds_unverified_for_openai": ("Model {model} was not measured: its scores are logged like shadow and "
+                                             "never change results, even with jev on. Measured models: {measured}."),
+}
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
 ERROR_HINTS = {
     "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
+    "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmali: gemini-decision-2 (varsayilan, olculen), "
+                             "gemini-decision-1 (olculen) ya da gemini-decision-N[-surum]."),
+    "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmali: gpt-6-luna (varsayilan, olculmedi) "
+                             "ya da gpt-N-luna[-YYYY-AA-GG]."),
     "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
                                  "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
     # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
@@ -835,7 +872,10 @@ def jev_context_mode(vault):
 
 
 def jev_advice(result):
-    laya = result.get("provider") == "laya"
+    provider = result.get("provider")
+    laya = provider == "laya"
+    if provider == "vercel":
+        result["key_variable"] = jev_client().key_variable(provider)
     if result.get("automatic_model_calls"):
         result["notice"] = JEV_NOTICE_LAYA if laya else JEV_NOTICE
         if result.get("context_mode") and result.get("context_mode") != "turn":
@@ -846,13 +886,29 @@ def jev_advice(result):
     if laya:
         result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
     elif result.get("mode") != "off" and not result.get("key_present"):
-        result["warning"] = OPENROUTER_WARNING if result.get("provider") == "openrouter" else JEV_WARNING
-    if result.get("provider") == "openrouter":
-        block = result.get("openrouter", {})
-        result["provider_notice"] = OPENROUTER_NOTICE.format(endpoint=block.get("endpoint", "?"), model=block.get("model", "?"))
-        if result.get("calibration") in OPENROUTER_CALIBRATION:
-            result["calibration_notice"] = OPENROUTER_CALIBRATION[result["calibration"]].format(
-                model=block.get("model", "?"), measured=block.get("measured_model", "?"))
+        key = result.get("key_variable") or jev_client().key_variable(provider or "typesafe")
+        result["warning"] = f"{key} is not set; calls degrade to local results."
+    block = result.get(provider)
+    if not laya and isinstance(block, dict):
+        notice, calibration = {
+            "openrouter": (OPENROUTER_NOTICE, OPENROUTER_CALIBRATION),
+            "google": (GOOGLE_NOTICE, GOOGLE_CALIBRATION),
+            "openai": (OPENAI_NOTICE, OPENAI_CALIBRATION),
+        }.get(provider, (None, {}))
+        endpoint, model = block.get("endpoint", "?"), block.get("model", "?")
+        if notice:
+            result["provider_notice"] = notice.format(endpoint=endpoint, model=model)
+        else:
+            result["provider_notice"] = (
+                f"provider {provider} (chosen with --provider {provider}): the prompt and candidate note titles "
+                f"and excerpts go to {endpoint}, model {model}.")
+        template = calibration.get(result.get("calibration"))
+        if template:
+            measured = block.get("measured_model") or ", ".join(block.get("measured_models", [])) or "none"
+            result["calibration_notice"] = template.format(model=model, measured=measured)
+        elif result.get("auto_context_applied") is False:
+            result["calibration_notice"] = (
+                "Unmeasured model: scores are logged like shadow and never change results, even with jev on.")
     return result
 
 
@@ -2275,12 +2331,14 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
     jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
     jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default), laya, a local laya-serve (shadow only), "
-                     "or openrouter (Jev through OpenRouter; used only when chosen here, key OPENROUTER_API_KEY)")
-    jev.add_argument("--base-url", dest="base_url", help="laya only: loopback URL, default http://127.0.0.1:8765")
-    jev.add_argument("--model", choices=JevModels(LAYA_MODELS), metavar="MODEL",
-                     help="laya: pinned checkpoint, multilingual (default) or english; openrouter: Jev model, "
-                     "default typesafe/jev-1.14-20261014 (the measured one), or ~typesafe/jev-latest, typesafe/jev-X.Y[-YYYYMMDD]")
+    jev.add_argument("--provider", choices=JEV_PROVIDERS, metavar="PROVIDER",
+                     help="Choose explicitly: %(choices)s. Keys never select a provider. "
+                     "Unmeasured models run in shadow even with jev on.")
+    jev.add_argument("--base-url", dest="base_url",
+                     help="Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)")
+    jev.add_argument("--model", metavar="MODEL",
+                     help="Laya checkpoint, OpenRouter Jev, Google gemini-decision-2 or gemini-decision-1, "
+                     "OpenAI, Anthropic, or the model ID accepted by your OpenAI-compatible service")
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
@@ -2924,9 +2982,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if env_overrides:
                 result['env_overrides'] = env_overrides
         elif args.command == "jev":
-            laya = {key: value for key, value in (("base_url", args.base_url), ("model", args.model)) if value is not None}
+            options = {key: value for key, value in (("base_url", args.base_url), ("model", args.model)) if value is not None}
             if args.mode == "status":
-                if args.enable or args.disable or args.provider or laya:
+                if args.enable or args.disable or args.provider or options:
                     raise ValueError("jev status reads only; use jev off/shadow/on with --enable/--disable/--provider")
                 result = jev_client().status(state)
                 if args.check:
@@ -2939,8 +2997,18 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 if args.check:
                     raise ValueError("--check works only with jev status")
-                result = jev_client().set_mode(state, args.mode, enable=args.enable, disable=args.disable,
-                                                provider=args.provider, laya=laya or None)
+                try:
+                    result = jev_client().set_mode(state, args.mode, enable=args.enable, disable=args.disable,
+                                                   provider=args.provider, laya=options or None)
+                except ValueError as exc:
+                    # Each provider validates its own model. Preserve the legacy CLI usage error
+                    # for unknown names without restricting model IDs accepted by other providers.
+                    if (args.model is not None and args.model not in JevModels(LAYA_MODELS)
+                            and str(exc) in ("openrouter_model_invalid", "google_model_invalid", "openai_model_invalid",
+                                             "laya_option_invalid", "laya_option_requires_laya_provider")):
+                        argument_parser.error(f"argument --model: invalid choice: {args.model!r} "
+                                              "(choose from 'multilingual', 'english')")
+                    raise
                 result["context_mode"] = jev_context_mode(vault)
                 result = jev_advice(result)
                 result["changed"] = True
