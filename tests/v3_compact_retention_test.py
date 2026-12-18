@@ -58,6 +58,43 @@ class RetentionTest(unittest.TestCase):
     def run_compact(self, now=NOW):
         return compact.compact(self.vault, self.state, now=now)
 
+    def test_last_session_headroom(self):
+        name = 'Last-Session.md'
+        cards = [f'## 2026-10-{day:02} 08:00 · Test / Codex · abcdef{day:02}\n'
+                 + 'a' * 250 + '\n' for day in range(14, 0, -1)]
+        text = '# Last Session\n' + ''.join(cards)
+        threads = self.write('Threads.md', '# Threads\n## Active Threads\n')
+        before = threads.read_bytes()
+        limits = self.state / 'companion-limits.json'
+        limits.write_text(json.dumps({'schema': 1, name: 5000, 'Threads.md': 8000}), encoding='utf8')
+        for size in (4700, 5000):
+            live = self.write(name, text.ljust(size, 'x'))
+            self.assertEqual(self.run_compact()['status'], 'within_limit')
+            self.assertEqual(len(live.read_bytes().decode()), size)
+        live = self.write(name, text.ljust(5001, 'x'))
+        with patch('beyin_v3_parallel.active_session_keys', return_value={'abcdef01'}):
+            self.assertEqual(self.run_compact()['status'], 'compacted')
+        kept = live.read_bytes().decode()
+        self.assertLessEqual(len(kept), 3500)
+        self.assertGreater(len(kept), 3100)
+        self.assertIn(cards[0], kept)
+        self.assertIn(cards[-1], kept)
+        archive = self.archive('Last-Session').read_bytes().decode()
+        for card in cards:
+            self.assertEqual((kept + archive).count(card), 1)
+        self.assertEqual(threads.read_bytes(), before)
+        self.assertEqual(self.run_compact()['status'], 'within_limit')
+
+    def test_other_last_session_limits_keep_existing_target(self):
+        name = 'Last-Session.md'
+        (self.state / 'companion-limits.json').write_text(
+            json.dumps({'schema': 1, name: 4900, 'Threads.md': 8000}), encoding='utf8')
+        cards = [f'## 2026-10-{day:02} 08:00\n' + 'a' * 350 + '\n' for day in range(14, 0, -1)]
+        live = self.write(name, '# Last Session\n' + ''.join(cards))
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertTrue(3500 < len(live.read_bytes().decode()) <= 4900)
+
+
     def archive(self, name='Threads', month='2026-10'):
         return self.target / 'Arşiv' / f'{name}-{month}.md'
 
