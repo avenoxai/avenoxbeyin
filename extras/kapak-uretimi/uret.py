@@ -1619,6 +1619,8 @@ def cmd_agy(args):
         for job in jobs:
             print(f"  {job['id']}: {len(job['prompt'])} karakter"
                   + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+            for line in kaynak_satirlari(job):
+                print(line)
         print('Hiçbir şey üretilmedi (--kuru).')
         return 0
     binary = agy_bul(args.agy_bin)
