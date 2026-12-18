@@ -306,6 +306,19 @@ göre sıralar, en yenisini korur.
   `event_id`'nin sonuna kart başlığındaki gibi `Receipt session=` değerinin ilk 8 karakterini
   ekle: `ortak-konu-2026-09-27-3f9a1c2b`.
 
+### İkinci kopyadan elle bağlam okumak
+
+[#1604](https://github.com/avenoxai/avenoxbeyin/issues/1604) için geçici bir yol: İkinci kopya ayrı, eşitlenmeyen yerel state ile zaten kurulmuşsa ve bu kopyaya bağlı istemci kancaları ya da başka Beyin yazıcıları çalışmıyorsa, eşitlemenin bitmesini bekle. Sonra ikinci kopyanın kökünden çalıştır:
+
+```sh
+python3 beyin.py recap --human
+python3 beyin.py context --no-sync "aranacak konu"
+```
+
+İlk komut (`--json` eklemeden) yerel indeksi yeniler; `daily/v3/` veya `knowledge/v3/` görünümlerini üretmez. İkinci komut mevcut indeksi okur; yeni notlar geldikten sonra önce ilk komutu yinele. Yenileme bekleyen bir kaynak işlemi veya çakışma nedeniyle durursa, durumu ana kasada incele; ikinci kopyada normal `sync` veya `recover-views` çalıştırarak devam etme.
+
+Bu yalnızca bu iki komut için elle okuma yoludur; dosya sistemi yazma koruması, Hermes kancaları için bir kopya modu veya Syncthing desteği değildir. Mevcut eşitleme uyarılarını temizlemez.
+
 ### Last-Session kartlarını başka bir araçla birleştirme
 
 `checkpoint` kartı şu satırlarla sınırlar. `kısa-id` 8, `sahip` ve `revizyon` 64 küçük onaltılık karakterdir.
