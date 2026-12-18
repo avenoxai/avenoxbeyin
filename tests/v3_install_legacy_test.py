@@ -71,8 +71,8 @@ def flush_sentinel(age):
 # hook only by these bytes, so editing template/.claude/hooks turns every stock V2 vault into
 # "Customized legacy runner requires review" (#155). Fix the V3 engine instead.
 RELEASED_V2_HOOKS = {
-    'session-start.sh': '92dd2ce61777cc80034894fc8e0e053cebcec3bfc3c2455e5c1783b7bbae4088',
-    'session-start.ps1': 'c90f93b3bd21deae6289504646b56b0aeb91a5ba38401b8188053d73eb1edcee',
+    'session-start.sh': '3384914d35ca12e5497848e7bf60daf58638d3dddb52062b8aabb1e42f7b2348',
+    'session-start.ps1': '8db5e4ebe7acfbb3d1beaa658a9da7313e8b3075355a529baa87c27131846763',
     'session-end.sh': '3f079c8b64a907fc81b58187d32317b1db182e14190d600498d6cd48b1fbb92a',
     'session-end.ps1': '8fbf8f92572d01eb5b71582ae4e05df392c0aa69e60cfc57d5f3686c5251471c',
     'pre-compact.sh': '19e39f72f431203374fe3f26b94c4ceae0f031949617d8a5bfdcb9b93964ffd8',
@@ -90,6 +90,10 @@ RELEASED_V2_RUNNERS = {
     'flush.py': 'b6aac4849b79bcd314b922fbd38549d78016266818caf424efb13577322a2fa7',
 }
 PREVIOUS_RELEASED_FLUSH = 'f36f8eb4da19222c7a70ea2659b140595834ce7a52483a6549bcab869e2fb404'
+PREVIOUS_RELEASED_SESSION_START = {
+    '.claude/hooks/session-start.sh': '92dd2ce61777cc80034894fc8e0e053cebcec3bfc3c2455e5c1783b7bbae4088',
+    '.claude/hooks/session-start.ps1': 'c90f93b3bd21deae6289504646b56b0aeb91a5ba38401b8188053d73eb1edcee',
+}
 
 
 class ReleasedLegacyHooksTest(unittest.TestCase):
@@ -285,6 +289,15 @@ class InstallLegacyExemptionTest(unittest.TestCase):
         self.assertIn(PREVIOUS_RELEASED_FLUSH, self.installer.V2_STOCK_RUNNER_HASHES[name])
         self.assertTrue(self.installer.stock_legacy_runner(name, PREVIOUS_RELEASED_FLUSH,
                                                            RELEASED_V2_RUNNERS['flush.py']))
+
+    def test_previously_released_session_start_hooks_stay_stock(self):
+        # Every V3 release up to 3.28.2 shipped the earlier session-start.{sh,ps1} bytes; a V2
+        # vault holding them must still retire without a review demand.
+        for name, old_digest in PREVIOUS_RELEASED_SESSION_START.items():
+            with self.subTest(name=name):
+                self.assertIn(old_digest, self.installer.V2_STOCK_RUNNER_HASHES[name])
+                self.assertTrue(self.installer.stock_legacy_runner(
+                    name, old_digest, RELEASED_V2_HOOKS[name.split('/')[-1]]))
 
     def test_every_version_main_ever_shipped_retires_without_review(self):
         # V1 and V2 were installed by cloning main, so any of these bytes can sit untouched in a

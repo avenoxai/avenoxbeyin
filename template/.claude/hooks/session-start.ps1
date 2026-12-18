@@ -46,9 +46,10 @@ function Get-BeyinFileLines {
 }
 
 
-# session-start.sh:20-27 -- awk prints from the first '## Session:' line and
-# stops at '## Previous', then sed keeps the first 50 lines. The '## Session:'
-# line itself is included; the '## Previous' line is not.
+# session-start.sh:20-27 -- awk prints from the first V2 '## Session:' or V3
+# dated card '## YYYY-MM-DD...' line and stops at '## Previous' / '## Önceki',
+# then sed keeps the first 50 lines. The heading line itself is included; the
+# closing section heading is not.
 $lastSession = ''
 $lastSessionPath = Join-Path $script:BeyinMemoryDir 'Last-Session.md'
 $lines = Get-BeyinFileLines -Path $lastSessionPath
@@ -56,8 +57,8 @@ if ($lines.Count) {
     $kept = [System.Collections.Generic.List[string]]::new()
     $active = $false
     foreach ($line in $lines) {
-        if ($line -match '^## Session:') { $active = $true }
-        if ($active -and $line -match '^## Previous') { break }
+        if ($active -and $line -match '^## (Previous|\u00d6nceki)') { break }
+        if (-not $active -and ($line -match '^## Session:' -or $line -match '^## [0-9]{4}-[0-9]{2}-[0-9]{2}')) { $active = $true }
         if ($active) { $kept.Add($line) }
     }
     $lastSession = ($kept | Select-Object -First 50) -join "`n"

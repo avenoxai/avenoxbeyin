@@ -252,6 +252,76 @@ function Resolve-BeyinPlaceholders {
 }
 
 
+function Sync-BeyinV2VaultLayout {
+    <#
+    .SYNOPSIS
+        Aligns a freshly copied template vault with the V2 Windows runtime installed by install.ps1.
+    .DESCRIPTION
+        template/ also carries V3 skills and beyin_v3*.py modules for the V3 installer.
+        install.ps1 installs the legacy V2 runtime without beyin.py, so V3-only scripts,
+        V3-only skills under .agents/skills, and V3-only commands in CLAUDE.md/AGENTS.md
+        must not be left stranded in the installed V2 vault.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$VaultPath
+    )
+
+    $scriptsDir = Join-Path $VaultPath '.claude\scripts'
+    if (Test-Path -LiteralPath $scriptsDir) {
+        Get-ChildItem -LiteralPath $scriptsDir -Filter 'beyin_v3*.py' -File -ErrorAction SilentlyContinue |
+            Remove-Item -Force
+    }
+
+    $claudeMd = Join-Path $VaultPath 'CLAUDE.md'
+    if (Test-Path -LiteralPath $claudeMd -PathType Leaf) {
+        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $text = [System.IO.File]::ReadAllText($claudeMd, $utf8NoBom)
+        $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+        $text = $text.Replace("`r`n", "`n")
+        $v2DailyRow = [System.Text.RegularExpressions.Regex]::Unescape('| Ge\u00e7mi\u015f oturum kayd\u0131 | `daily/YYYY-MM-DD.md` |')
+        $v2PersonRow = [System.Text.RegularExpressions.Regex]::Unescape('| Ki\u015fi notu | `notes/kisiler/<ad-soyad>.md`, \u015fablon `\ud83d\udccb Templates/Kisi.md` |')
+        $v2Protocol = [System.Text.RegularExpressions.Regex]::Unescape(
+            'Bu kasa eski V2 kurucusu (`scripts/install.ps1`) ile kurulmu\u015ftur (`beyin.py` i\u00e7ermez). ' +
+            'Oturum sonunda `.claude/hooks/session-end.ps1` kancas\u0131 `.claude/scripts/flush.py` beti\u011fini tetikleyerek ' +
+            '`daily/YYYY-MM-DD.md` g\u00fcnl\u00fck logunu yazar; `.claude/scripts/compile.py` bu loglar\u0131 `knowledge/` alt\u0131na derler. ' +
+            '\u0130li\u015fkisel katman ajan\u0131n sorumlulu\u011fundad\u0131r: anlaml\u0131 bir oturum bitmeden `\ud83d\udd2e 850-Companion/Last-Session.md` ' +
+            'i\u00e7inde yeni kart\u0131 en \u00fcste `## YYYY-MM-DD HH:MM \u00b7 <etiket>` ba\u015fl\u0131\u011f\u0131yla yaz (\u00f6nceki oturumlar b\u00f6l\u00fcm\u00fcne dokunma), ' +
+            '`Threads.md` i\u00e7indeki a\u00e7\u0131k konular\u0131 yerinde g\u00fcncelle, \u00f6nemli bir \u015fey olduysa `Journal.md` dosyas\u0131na k\u0131sa bir giri\u015f ekle ' +
+            've kullan\u0131c\u0131 d\u00fczeltmelerini kural olarak kaydet (`\ud83d\udd2e 850-Companion/Kurallar.md` veya proje klas\u00f6r\u00fcndeki `Kurallar.md`). ' +
+            'V3 s\u00fcr\u00fcm\u00fcne (`beyin.py`) ge\u00e7mek i\u00e7in `scripts/install_v3.py` kullan\u0131l\u0131r.'
+        )
+        $text = [System.Text.RegularExpressions.Regex]::Replace(
+            $text,
+            '(?m)^\|[^\r\n]*`daily/v3/`[^\r\n]*\|$',
+            $v2DailyRow
+        )
+        $text = [System.Text.RegularExpressions.Regex]::Replace(
+            $text,
+            '(?m)^\|[^\r\n]*Templates/Kisi\.md[^\r\n]*\|$',
+            $v2PersonRow
+        )
+        $text = [System.Text.RegularExpressions.Regex]::Replace(
+            $text,
+            '(?m)^V3''te aktif ajan[^\r\n]*$',
+            $v2Protocol
+        )
+        [System.IO.File]::WriteAllText($claudeMd, $text.Replace("`n", $nl), $utf8NoBom)
+        Copy-Item -LiteralPath $claudeMd -Destination (Join-Path $VaultPath 'AGENTS.md') -Force
+    }
+
+    # Windows checkouts do not reliably preserve repository symlinks. Materialize
+    # only the installed V2 skills from .claude\skills into .agents\skills so no
+    # V3-only skill referencing a missing beyin.py remains stranded.
+    $agentSkills = Join-Path $VaultPath '.agents\skills'
+    if (Test-Path -LiteralPath $agentSkills) {
+        Remove-Item -LiteralPath $agentSkills -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $agentSkills | Out-Null
+    Copy-Item -Path (Join-Path $VaultPath '.claude\skills\*') `
+              -Destination $agentSkills -Recurse -Force
+}
+
+
 # Dot-source with -PreflightOnly to load the functions without running anything.
 # The tests rely on this and so does the SETUP-WINDOWS.md runbook.
 if ($PreflightOnly) { return }
@@ -340,15 +410,7 @@ Resolve-BeyinPlaceholders -Root $VaultPath -Values @{
     TODAY      = (Get-Date -Format 'yyyy-MM-dd')
 }
 
-# Windows checkouts do not reliably preserve repository symlinks. Materialize
-# the same router and skill content for Codex, while .claude remains canonical
-# for the executable engine on this platform.
-Copy-Item -LiteralPath (Join-Path $VaultPath 'CLAUDE.md') `
-          -Destination (Join-Path $VaultPath 'AGENTS.md') -Force
-$agentSkills = Join-Path $VaultPath '.agents\skills'
-New-Item -ItemType Directory -Force -Path $agentSkills | Out-Null
-Copy-Item -Path (Join-Path $VaultPath '.claude\skills\*') `
-          -Destination $agentSkills -Recurse -Force
+Sync-BeyinV2VaultLayout -VaultPath $VaultPath
 
 & $report.Python (Join-Path $VaultPath '.claude\scripts\render_codex_hooks.py') `
     --vault $VaultPath --platform windows | Out-Null

@@ -20,8 +20,8 @@ fi
 BEYIN_LAST_SESSION=""
 if [ -f "$BEYIN_MEMORY_DIR/Last-Session.md" ]; then
   BEYIN_LAST_SESSION=$(awk '
-    /^## Session:/ { active = 1 }
-    active && /^## Previous/ { exit }
+    active && /^## (Previous|Önceki)/ { exit }
+    !active && (/^## Session:/ || /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) { active = 1 }
     active { print }
   ' "$BEYIN_MEMORY_DIR/Last-Session.md" 2>/dev/null | sed -n '1,50p')
 fi
