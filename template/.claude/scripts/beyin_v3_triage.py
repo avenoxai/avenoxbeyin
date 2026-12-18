@@ -298,7 +298,8 @@ def _scan_front_values(path, keys):
     """
     from beyin_v3_sync import parse
     limit = 1024 * 1024
-    with path.open(encoding='utf-8', errors='replace') as handle:
+    # Keep small header probes independent of the platform's default file buffer.
+    with path.open(encoding='utf-8', errors='replace', buffering=8192) as handle:
         lines, size = [], 0
         while size <= limit:
             chunk = handle.readline(limit - size + 1)
@@ -539,7 +540,9 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
 
 def _threads_source(vault, state):
     """Choose the configured identity or the same unambiguous bootstrap discovery."""
-    from beyin_v3_companion import directory
+    from beyin_v3_companion import directory, enabled
+    if not enabled(vault):
+        return None, 'off'
     marker = Path(state) / 'companion-bootstrap.json' if state is not None else None
     try:
         if marker is not None and (marker.exists() or marker.is_symlink()):
@@ -683,6 +686,8 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
               'stale_days_threshold': stale_days, 'date_basis': 'latest_iso_mention',
               'stale_threads': [], 'undated_threads': []}
     source, reason = _threads_source(vault, state)
+    if reason == 'off':
+        return dict(report, status='off')
     if reason:
         return dict(report, status='unavailable', reason=reason)
     try:
@@ -722,6 +727,13 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
 
 
 def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: Path | None = None) -> dict:
+    try:
+        from beyin_v3_projections import is_distillation_path_excluded
+    except ImportError:  # 3.25.1 projections during an interrupted update or rollback
+        def is_distillation_path_excluded(relative):
+            folded = relative.casefold()
+            return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
+
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
     recent_items = []
@@ -766,6 +778,10 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                 if not _scan_allowed(file_path, vault, excluded) or file_path.suffix.lower() != '.md':
                     continue
 
+                rel = file_path.relative_to(vault).as_posix()
+                if is_distillation_path_excluded(rel):
+                    continue
+
                 f_key = _path_key(file_path)
                 if f_key in seen_files:
                     continue
@@ -773,11 +789,6 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
 
                 age, date_source = _note_age_and_source(file_path, now)
                 if age <= digest_days:
-                    try:
-                        rel = file_path.relative_to(vault).as_posix()
-                    except ValueError:
-                        rel = str(file_path)
-
                     title = ''
                     try:
                         with file_path.open(encoding='utf-8', errors='replace') as handle:
@@ -846,6 +857,9 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
             unreadable.add(path.name)
         return stat.S_ISREG(mode)
 
+    from beyin_v3_companion import enabled
+    if not enabled(vault):
+        return dict(info, status='off')
     comp_dir = None
     companions = companion_names(vault, state)
 
@@ -866,7 +880,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         rules_file = comp_dir / 'Kurallar.md'
         if eligible(rules_file):
             try:
-                text = rules_file.read_text(encoding='utf-8')
+                text = rules_file.read_text(encoding='utf-8-sig')
                 info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
@@ -874,7 +888,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         threads_file = comp_dir / 'Threads.md'
         if eligible(threads_file):
             try:
-                text = threads_file.read_text(encoding='utf-8')
+                text = threads_file.read_text(encoding='utf-8-sig')
                 lines = list(_unfenced_thread_lines(text.splitlines()))
                 text = '\n'.join(lines)
                 in_active = False
@@ -922,7 +936,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         session_file = comp_dir / 'Last-Session.md'
         if eligible(session_file):
             try:
-                text = session_file.read_text(encoding='utf-8')
+                text = session_file.read_text(encoding='utf-8-sig')
                 m = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', text)
                 if m:
                     info['last_session'] = m.group(1)
@@ -1039,8 +1053,15 @@ def triage(
     }
 
 
-def _strip_terminal_controls(text: str) -> str:
-    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', text)
+# Bidi overrides reorder what a terminal shows (Trojan Source); C0/C1 carry ESC, BEL and 8-bit CSI.
+_BIDI_CONTROLS = '\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069'
+_LINE_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x85\u2028\u2029]')
+_TERMINAL_CONTROLS = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f' + _BIDI_CONTROLS + ']')
+
+
+def _strip_terminal_controls(text) -> str:
+    """One report field: line breaks become spaces, control and bidi characters are dropped."""
+    return _TERMINAL_CONTROLS.sub('', _LINE_BREAKS.sub(' ', str(text if text is not None else '')))
 
 
 def format_human(report: dict) -> str:
@@ -1094,14 +1115,15 @@ def format_human(report: dict) -> str:
         title = _strip_terminal_controls(t.get('title', ''))
         st = t.get('status', 'open')
         st_label = f" [{st}]" if st not in ('open', 'active') else ""
-        lines.append(f"  - {t.get('path')}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
+        path = _strip_terminal_controls(t.get('path'))
+        lines.append(f"  - {path}: {title}{st_label} ({t.get('age_days', 0)} gun once)")
     if stale_count > 5:
         lines.append(f"  ... ve {stale_count - 5} gorev daha")
     if undated_count > 0:
         lines.append(f"  (Not: {undated_count} gorevde frontmatter tarih alani yok; mtime yerine tarihsiz sayildi)")
     lines.append('')
 
-    if 'threads' in report:
+    if 'threads' in report and report['threads'].get('status') != 'off':
         threads = report['threads']
         lines.append('[Acik Konular / Threads]')
         lines.append(f"  Acik: {threads.get('open_count', 0)}, Hareketsiz: {threads.get('stale_count', 0)}, "
@@ -1149,31 +1171,32 @@ def format_human(report: dict) -> str:
         lines.append(f"  Tarih onceligine gore yeni sayilan not: {digest_count}")
     for k in digest.get('items', [])[:5]:
         title = _strip_terminal_controls(k.get('title', ''))
-        lines.append(f"  - {k.get('path')}: {title}")
+        lines.append(f"  - {_strip_terminal_controls(k.get('path'))}: {title}")
     if digest_count > 5:
         lines.append(f"  ... ve {digest_count - 5} not daha")
     lines.append('')
 
     comp = report.get('companion', {})
-    lines.append('[Eslikci ve Akis]')
-    unreadable = comp.get('unreadable_sources', [])
-    if comp.get('status') == 'partial':
-        lines.append('  Eslikci taramasi eksik; okunamayan kaynaklar sayilmadi.')
-    if 'Kurallar.md' in unreadable:
-        lines.append('  Kurallar: taranamadi')
-    else:
-        lines.append(f"  Kurallar: {comp.get('rules_count', 0)} kural")
-    if 'Threads.md' in unreadable:
-        lines.append('  Acik is parcaciklari: taranamadi')
-    else:
-        lines.append(f"  Acik is parcaciklari: {comp.get('active_threads', 0)} thread")
-    if 'Last-Session.md' in unreadable:
-        lines.append('  Son oturum: taranamadi')
-    elif comp.get('last_session'):
-        lines.append(f"  Son oturum: {comp.get('last_session')}")
-    if comp.get('active_presence', 0) > 0:
-        lines.append(f"  Aktif diger cihaz oturumlari: {comp.get('active_presence')}")
-    lines.append('')
+    if comp.get('status') != 'off':
+        lines.append('[Eslikci ve Akis]')
+        unreadable = comp.get('unreadable_sources', [])
+        if comp.get('status') == 'partial':
+            lines.append('  Eslikci taramasi eksik; okunamayan kaynaklar sayilmadi.')
+        if 'Kurallar.md' in unreadable:
+            lines.append('  Kurallar: taranamadi')
+        else:
+            lines.append(f"  Kurallar: {comp.get('rules_count', 0)} kural")
+        if 'Threads.md' in unreadable:
+            lines.append('  Acik is parcaciklari: taranamadi')
+        else:
+            lines.append(f"  Acik is parcaciklari: {comp.get('active_threads', 0)} thread")
+        if 'Last-Session.md' in unreadable:
+            lines.append('  Son oturum: taranamadi')
+        elif comp.get('last_session'):
+            lines.append(f"  Son oturum: {comp.get('last_session')}")
+        if comp.get('active_presence', 0) > 0:
+            lines.append(f"  Aktif diger cihaz oturumlari: {comp.get('active_presence')}")
+        lines.append('')
 
     recs = report.get('recommendations', [])
     if recs:
@@ -1181,4 +1204,6 @@ def format_human(report: dict) -> str:
         for i, r in enumerate(recs, 1):
             lines.append(f"  {i}. {r}")
 
-    return '\n'.join(lines)
+    # Every remaining field (session name, recommendation text) goes through the same filter;
+    # the report's own line breaks and tabs stay.
+    return _TERMINAL_CONTROLS.sub('', '\n'.join(lines))

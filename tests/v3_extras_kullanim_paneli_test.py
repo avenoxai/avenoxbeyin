@@ -407,9 +407,13 @@ class PanelServerAndCliTest(unittest.TestCase):
         tok = srv.new_launch_token()
         resp, _ = self._req(port, 'GET', '/?token=' + tok)
         self.assertEqual(resp.status, 303)
+        app = srv.app_path
+        self.assertEqual(resp.getheader('Location'), app)
         cookie_header = resp.getheader('Set-Cookie')
         self.assertIn('HttpOnly', cookie_header)
         self.assertIn('SameSite=Strict', cookie_header)
+        # Çerez porta göre ayrılmadığı için yalnız rastgele uygulama yoluna bağlıdır, köke değil.
+        self.assertIn('Path=' + app, cookie_header)
         cookie = cookie_header.split(';')[0]
 
         # Aynı launch token ikinci kez çalışmaz
@@ -417,7 +421,7 @@ class PanelServerAndCliTest(unittest.TestCase):
         self.assertEqual(resp.status, 401)
 
         # Sayfa ve güvenlik başlıkları
-        resp, page = self._req(port, 'GET', '/', headers={'Cookie': cookie})
+        resp, page = self._req(port, 'GET', app, headers={'Cookie': cookie})
         self.assertEqual(resp.status, 200)
         self.assertIn("script-src 'self'", resp.getheader('Content-Security-Policy'))
         self.assertEqual(resp.getheader('X-Content-Type-Options'), 'nosniff')
@@ -430,30 +434,30 @@ class PanelServerAndCliTest(unittest.TestCase):
             self.assertTrue(body)
 
         # API uçları çalışır ve ham metin döndürmez
-        resp, raw_usage = self._req(port, 'GET', '/api/usage?gun=0', headers={'Cookie': cookie})
+        resp, raw_usage = self._req(port, 'GET', app + 'api/usage?gun=0', headers={'Cookie': cookie})
         self.assertEqual(resp.status, 200)
         self.assertNotIn(b'GIZLI_SUNUCU_CANARY_7744', raw_usage)
         u = json.loads(raw_usage)
         self.assertEqual(u['toplam']['inp'], 42)
         self.assertEqual(u['toplam']['out'], 18)
 
-        resp, raw_jev = self._req(port, 'GET', '/api/jev', headers={'Cookie': cookie})
+        resp, raw_jev = self._req(port, 'GET', app + 'api/jev', headers={'Cookie': cookie})
         self.assertEqual(resp.status, 200)
         j = json.loads(raw_jev)
         self.assertEqual(j['cagri'], 1)
         self.assertEqual(j['hata_kodlari'], [{'kod': 'rate_limit', 'adet': 1}])
 
-        resp, raw_sess = self._req(port, 'GET', '/api/oturum?id=s1', headers={'Cookie': cookie})
+        resp, raw_sess = self._req(port, 'GET', app + 'api/oturum?id=s1', headers={'Cookie': cookie})
         self.assertEqual(resp.status, 200)
         self.assertNotIn(b'GIZLI_SUNUCU_CANARY_7744', raw_sess)
 
         # POST CSRF kontrolü
-        resp, _ = self._req(port, 'POST', '/api/etkinlik',
+        resp, _ = self._req(port, 'POST', app + 'api/etkinlik',
                             headers={'Cookie': cookie, 'Origin': f'http://127.0.0.1:{port}',
                                      'Content-Type': 'application/json', 'X-Panel-CSRF': 'yanlis'},
                             body={})
         self.assertEqual(resp.status, 403)
-        resp, _ = self._req(port, 'POST', '/api/etkinlik',
+        resp, _ = self._req(port, 'POST', app + 'api/etkinlik',
                             headers={'Cookie': cookie, 'Origin': f'http://127.0.0.1:{port}',
                                      'Content-Type': 'application/json', 'X-Panel-CSRF': csrf},
                             body={})

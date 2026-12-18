@@ -108,6 +108,35 @@ HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is t
 FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
+# A folder or file name shown in a hook notice is not text the user wrote: a shared vault, a
+# synced device or an extracted archive can carry a line break in it (macOS and Linux allow one),
+# which would start a new, label-shaped line in the agent's context. json.dumps escapes the
+# quote, the backslash and the ASCII controls; this class adds what it leaves as is: the C1
+# controls (NEL among them), the Unicode line and paragraph separators, bidirectional controls,
+# lone surrogates and the invisible format characters that can hide text (soft hyphen, zero-width
+# space, word joiner, BOM, tag characters). str.splitlines() then finds no break inside a shown
+# name. ZWJ and ZWNJ stay as they are: emoji and some scripts need them.
+DISPLAY_NAME_LIMIT = 160
+_DISPLAY_ESCAPE = re.compile(r'[\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028\u2029\u202a-\u202e'
+                             r'\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff\U000e0000-\U000e007f]')
+# The touch log is one row per line for str.splitlines(): a path loses every break it honours.
+_ROW_BREAKS = re.compile(r'[\t\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
+
+
+def display_name(value, limit=DISPLAY_NAME_LIMIT):
+    """A vault folder or file name as one quoted, inert line for a hook notice.
+
+    Over `limit` characters the middle is elided, so the folder and the file name both stay."""
+    text = value if isinstance(value, str) else str(value)
+    if len(text) > limit:
+        keep = max(1, (limit - 3) // 2)
+        text = text[:keep] + '...' + text[-keep:]
+    return _DISPLAY_ESCAPE.sub(_escape_code_point, json.dumps(text, ensure_ascii=False))
+
+
+def _escape_code_point(match):
+    code = ord(match[0])
+    return '\\u%04x' % code if code <= 0xFFFF else '\\U%08x' % code
 
 
 
@@ -272,6 +301,9 @@ def companion_names(vault, state=None):
     name rule the companion bootstrap uses (a top-level name ending in
     'companion' or 'echo') keep a personalized folder exempt anyway.
     """
+    from beyin_v3_companion import enabled
+    if not enabled(vault):
+        return set()
     names = {DEFAULT_COMPANION}
     try:
         marker = Path(state) / 'companion-bootstrap.json' if state else None
@@ -444,6 +476,9 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     if path.is_symlink() or path.suffix.lower() != '.md':
         return None
     relative = _vault_relative(vault, path)
+    from beyin_v3_companion import enabled
+    if path.name.casefold() in HANDOFF_NAMES and not enabled(vault):
+        return None
     if relative is None or _excluded(relative, companion_names(vault, state)):
         return None
     skipped = _index_excluded(state, vault)
@@ -462,6 +497,8 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
 def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
     """Over-cap user notes across the vault. Informational; the doctor runs it only when opted in."""
     vault = Path(vault).resolve()
+    from beyin_v3_companion import enabled
+    skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
     over, checked, visited, truncated = [], 0, 0, False
@@ -484,7 +521,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             if path.is_symlink():
                 continue
             relative = path.relative_to(vault).as_posix()
-            if _excluded(relative, companions):
+            if (skip_handoffs and name.casefold() in HANDOFF_NAMES) or _excluded(relative, companions):
                 continue
             try:
                 text = path.read_text(encoding='utf-8', errors='replace')
@@ -524,9 +561,9 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
         relative = _vault_relative(vault, path) or str(path)
         if Path(relative).name.casefold() in HANDOFF_NAMES:
             # A handoff file (project Threads.md) grows by closed topics, not by a second subject (#707).
-            lines.append('Buyuk devir dosyasi: "%s" %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
+            lines.append('Buyuk devir dosyasi: %s %d kelime - %d kelime tavan uzerinde. Bolme: kapanan ve '
                          'eski bolumleri ayni klasordeki Arsiv/ altina kelimesi kelimesine tasi, acik konular '
-                         'yerinde kalsin.\n' % (relative, words, words - cap))
+                         'yerinde kalsin.\n' % (display_name(relative), words, words - cap))
             continue
         # Tailor advice by file type
         advice = ('dosya tek soruyu cevapliyorsa birak; birden fazla soruyu cevapliyorsa '
@@ -540,8 +577,8 @@ def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
                       'Makbuz sadece ozet tutar, detay kaynakta kalir.')
         elif rel_lower.startswith('daily/') or rel_lower.startswith('gunluk/'):
             advice = ('gunluk kayit cok uzun; o gun icin ozet tut, detaylari konu notlarina [[wikilink]] ile bagla.')
-        lines.append('Buyuk not: "%s" %d kelime - %d kelime tavan uzerinde. Bolum SINYALI, emir degil: '
-                     '%s\n' % (relative, words, words - cap, advice))
+        lines.append('Buyuk not: %s %d kelime - %d kelime tavan uzerinde. Bolum SINYALI, emir degil: '
+                     '%s\n' % (display_name(relative), words, words - cap, advice))
     return ''.join(lines)
 
 
@@ -591,9 +628,9 @@ def folder_questions(vault, state, cooldown_days=14, limit=3):
                 empty = next(entries, None) is None
         except OSError:
             empty = False
-        questions.append('%s/ klasoru %d gundur %s. Kullaniciya sor: bu alanda yazmaya '
+        questions.append('%s klasoru %d gundur %s. Kullaniciya sor: bu alanda yazmaya '
                          'deger bir not var mi? Varsa o klasor altina kaynakli not yaz; yoksa sadece soruyu '
-                         'ilet, kendin bos icerik uretme.' % (name, int((now - newest) // 86400),
+                         'ilet, kendin bos icerik uretme.' % (display_name(name + '/'), int((now - newest) // 86400),
                                                               'bos' if empty else 'dokunulmadi'))
         if len(questions) >= limit:
             break
@@ -620,7 +657,7 @@ def touch_log(state, vault, payload):
         relative = _vault_relative(vault, path)
         if relative is None or '/' not in relative or _excluded(relative, companions):
             continue  # a root-level file has no folder to promote
-        rows.append('%d\t%s\n' % (int(time.time()), re.sub(r'[\t\r\n]', ' ', relative)))
+        rows.append('%d\t%s\n' % (int(time.time()), _ROW_BREAKS.sub(' ', relative)))
     if not rows:
         return
     log = state / 'touch-log.tsv'

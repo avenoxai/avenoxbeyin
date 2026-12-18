@@ -156,6 +156,16 @@ class CompanionScanErrorsTest(unittest.TestCase):
                     source.chmod(mode)
                 self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
 
+    def test_utf8_bom_does_not_hide_the_first_line_of_a_source(self):
+        self.seed()
+        (self.companion / 'Kurallar.md').write_text('- Şifre\n- ılık\n', encoding='utf-8', newline='\n')
+        for filename in ('Kurallar.md', 'Threads.md', 'Last-Session.md'):
+            path = self.companion / filename
+            path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        summary = triage.scan_companion(self.vault, self.state)
+        self.assertEqual((summary['rules_count'], summary['active_threads'], summary['last_session']),
+                         (2, 1, '2026-11-10 12:30'))
+
 
 if __name__ == '__main__':
     unittest.main()

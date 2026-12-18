@@ -375,13 +375,39 @@ def _update_turns(state, sessions, session_id, platform=None, first=False, final
     return candidate
 
 
+RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
+
+
+def _runtime_pin_bytes(vault):
+    """The raw .beyin-runtime.json, read like `beyin.py` reads it (scripts/beyin_entry.py).
+
+    Only a regular file of at most RUNTIME_PIN_BYTES is read, and a pipe or device never blocks
+    the reader. Raises OSError or ValueError. The caller decodes with utf-8-sig, so a UTF-8 BOM
+    (Notepad, PowerShell 5) is accepted, as the installer accepts it.
+    """
+    import stat
+    path = os.path.join(vault, ".beyin-runtime.json")
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError(".beyin-runtime.json normal bir dosya degil")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    with open(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise OSError(".beyin-runtime.json normal bir dosya degil")
+        data = stream.read(RUNTIME_PIN_BYTES + 1)
+    if len(data) > RUNTIME_PIN_BYTES:
+        raise ValueError(".beyin-runtime.json beklenenden buyuk")
+    return data
+
+
 def _runtime(vault):
     """Resolve the state directory from the vault's installer-written runtime file."""
     runtime = Path(vault) / ".beyin-runtime.json"
     # A file that does not parse names itself (#587); the exception type, which register()
-    # logs, is kept.
+    # logs, is kept. A pipe at the name never blocks the Hermes host.
     try:
-        data = json.loads(runtime.read_text(encoding="utf-8"))
+        data = json.loads(_runtime_pin_bytes(vault).decode("utf-8-sig"))
+    except RecursionError:  # as beyin_v3.load_json: nesting past the decoder's limit is malformed JSON
+        raise json.JSONDecodeError(runtime.name + " is not valid JSON: nested too deeply", "", 0) from None
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(runtime.name + " is not valid JSON: " + exc.msg, exc.doc, exc.pos) from None
     except UnicodeDecodeError as exc:
@@ -451,23 +477,38 @@ def run_hook(vault, state, payload, python=None, timeout=None):
     if timeout is None:
         timeout = _hook_timeout()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+    # A prompt or directory from Hermes can hold a lone surrogate, which UTF-8 cannot carry.
+    # It only occurs inside JSON strings, so backslashreplace writes it as the JSON escape
+    # the adapter decodes back to the same text; any other text is sent unchanged.
+    reminder_turn = payload.get('hermes_reminder_turn')
+    command = hook_command(vault, state, python)
+    if reminder_turn:
+        command.append('--hermes-receipt-gate')
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
     try:
-        completed = subprocess.run(hook_command(vault, state, python), input=json.dumps(payload, ensure_ascii=False),
-                                   capture_output=True, text=True, encoding="utf-8", timeout=timeout, env=env)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        # Bytes, decoded here: on Windows subprocess decodes text output in a reader thread,
+        # where a codec error is printed as a stray traceback and the output becomes None.
+        completed = subprocess.run(command, input=body.encode("utf-8"),
+                                   capture_output=True, timeout=timeout, env=env)
+        stdout = completed.stdout.decode("utf-8")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        # ValueError covers codec failures (undecodable adapter output) as a transport failure.
         LOGGER.warning("Beyin V3 adapter transport failed (%s)", type(exc).__name__)
         return ""
     if completed.returncode:
         LOGGER.warning("Beyin V3 adapter exited with status %s", completed.returncode)
         return ""
     try:
-        output = json.loads(completed.stdout or "{}")
+        output = json.loads(stdout or "{}")
     except ValueError:
         LOGGER.warning("Beyin V3 adapter returned invalid JSON")
         return ""
     specific = output.get("hookSpecificOutput") if isinstance(output, dict) else None
     text = specific.get("additionalContext") if isinstance(specific, dict) else None
-    return text if isinstance(text, str) else ""
+    text = text if isinstance(text, str) else ""
+    if reminder_turn and isinstance(output, dict) and output.get('receipt_gate') is True:
+        return (text + "\n\n" if text else "") + REMINDER.format(n=reminder_turn)
+    return text
 
 
 def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=None, is_viewer_submission=None):
@@ -504,10 +545,12 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
         # A chat has no workspace: its checkpoint belongs to the vault, never the gateway folder.
         return {"cwd": str(vault)}
 
-    def run_prompt(kw, selected_cwd):
+    def run_prompt(kw, selected_cwd, reminder_turn=None):
         event = "SessionStart" if kw.get("is_first_turn") else "UserPromptSubmit"
         prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
         payload = {"hook_event_name": event, "session_id": kw["session_id"], "prompt": prompt, **selected_cwd}
+        if reminder_turn:
+            payload['hermes_reminder_turn'] = reminder_turn
         return run_hook(vault, state, payload, python)
 
     def before(**kw):
@@ -547,10 +590,22 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
             selected_cwd = cwd_payload(kw)
             _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
             session_cwds = _recent_turns(session_cwds, time.time())
-        text = run_prompt(kw, selected_cwd)
-        parts = [text] if text else []
         unattended = resolve_unattended_platforms(vault, state)
-        if turns % REMINDER_EVERY == 0 and platform not in unattended:
+        due = turns % REMINDER_EVERY == 0 and platform not in unattended
+        # Hermes loads this standalone plugin without the runtime on sys.path. Let its usual
+        # hook subprocess read a configured switch, without another process or a second parser.
+        configured = False
+        if due:
+            try:
+                os.lstat(vault / '.beyin-parts.json')
+                configured = True
+            except FileNotFoundError:
+                pass
+            except OSError:
+                configured = True
+        text = run_prompt(kw, selected_cwd, turns if configured else None)
+        parts = [text] if text else []
+        if due and not configured:
             parts.append(REMINDER.format(n=turns))
         return {"context": "\n\n".join(parts)} if parts else None
 

@@ -217,6 +217,20 @@ class ComponentExclusionTest(unittest.TestCase):
         uninst = self.cli("--uninstall")
         self.assertEqual(uninst.returncode, 0, uninst.stderr)
 
+    def test_excluded_antigravity_keeps_a_foreign_hook_file_byte_for_byte(self):
+        # A vault's own .agents/hooks.json with nothing of Beyin's in it is neither rewritten
+        # (formatting included) nor recorded; uninstall leaves it as it is too.
+        hooks_path = self.vault / ".agents/hooks.json"
+        hooks_path.parent.mkdir()
+        original = b'{\r\n    "local": {"Stop": [{"type": "command", "command": "mine"}]}\r\n}\r\n'
+        hooks_path.write_bytes(original)
+        result = self.cli("--exclude-component", "harnesses/antigravity")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(hooks_path.read_bytes(), original)
+        self.assertNotIn(".agents/hooks.json", self.manifest()["files"])
+        self.assertEqual(self.cli("--uninstall").returncode, 0)
+        self.assertEqual(hooks_path.read_bytes(), original)
+
     def test_include_unknown_component_fails_cli(self):
         # Point 7: include unknown component must fail
         res = self.cli("--include-component", "olmayan-bilesen")

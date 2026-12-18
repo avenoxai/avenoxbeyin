@@ -1,5 +1,6 @@
 """Fail closed before rollback can expose copied facts to an older reader."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -84,12 +85,12 @@ class HomepageRollbackTest(unittest.TestCase):
 
     def test_unreadable_markdown_blocks_preflight(self):
         self.note.write_text('human note')
-        original = Path.open
+        original = os.open
         def fail(path, *args, **kwargs):
-            if path == self.note:
+            if isinstance(path, (str, os.PathLike)) and Path(path) == self.note:
                 raise PermissionError('synthetic unreadable note')
             return original(path, *args, **kwargs)
-        with patch.object(Path, 'open', fail):
+        with patch.object(os, 'open', fail):
             with self.assertRaisesRegex(ValueError, 'cannot verify homepage safety'):
                 self.updater.rollback(self.vault, self.state)
         self.assertTrue(self.module.exists())

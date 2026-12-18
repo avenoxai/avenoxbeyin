@@ -38,6 +38,15 @@ Tamamlanmamış bir güncelleme veya geri alma varsa `doctor`, `update --check` 
 
 `update --check` resmi stable release'i inceler ve paketi geçici alanda doğrular. Vault ve mevcut runtime dosyalarını değiştirmez. Paket verilmezse ağ erişimi gerekir. `update` aynı doğrulamadan sonra yeni sürümü uygular. Aynı sürüme ikinci güncelleme no-op'tur; sayısal sürüm sırası kullanılır. Eski bir paketi yükleyerek downgrade yapılmaz; geri dönüş için `rollback` kullanılır.
 
+Beyin eklentisi etkin bir Hermes profili kullanıyorsan, başarılı güncellemeden sonra ilgili gateway veya Desktop arka ucunu yeniden başlat. [Hermes için güncelleme sonrası adımlar](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar).
+
+Açılmış paketten `scripts/install_v3.py` ile aynı sürümü aynı kasa yoluna yeniden
+kurarsan son sürüm yükseltmesinin geri dönüş yedeği korunur. Kurucunun `--plan`
+çıktısında `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
+Bileşen seçimini değiştirsen de `rollback` önceki sürüme döner. Yönetilen
+dosyalardaki kullanıcı değişiklikleri için mevcut çakışma denetimleri geçerlidir.
+Taşınan kasanın eski yoluna bağlı yedek bu kapsama girmez.
+
 `python3 beyin.py update --plan` kurulu dosyalarla hedef paketi karşılaştırır. `--json` çıktısındaki `files` her planlanan kasa yolunu ve işlemini, `trust_review_files` onay gerektiren kancaları, `excluded_components` kurulumdan hariç tutulan bileşenleri gösterir. Paket şeması ve paketin beyan ettiği geçişler de çıktıya eklenir. Aynı sürümde sonuç `noop` olur. Kurucu çakışan dosyaların tümünü tek seferde gösterir ve güncellemeyi durdurur. Önizleme kasa ve state üzerinde yazma veya kilitleme yapmaz. Dosya çakışmaları kurucunun yönetilen dosya denetimine aittir. Gerçek güncelleme ayrıca eski sürümün etkin kilitlerini ve geçiş koşullarını denetler. Çevrimdışı kullanım için `--package` ile resmi ZIP’i ver.
 
 Varsayılan indirme kaynağı `avenoxai/avenoxbeyin` deposunun resmi GitHub stable release'idir. Preview, hareket eden geliştirme dalı veya üçüncü taraf paket kaynağı otomatik seçilmez. Stable release ya da beklenen ZIP yoksa bunu hata olarak bildirir; yayın varmış gibi sonuç vermez.
@@ -50,6 +59,8 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 ```
 
 Yerel paketi yalnız güvendiğin kaynaktan al: checksum bütünlüğü kontrol eder; bağımsız bir imza veya kaynak güveninin yerine geçmez.
+
+Bu komutlar vault'taki kodla çalışır; bu makinede kendin kurduğun vault içindir. Başka bir cihazdan, paylaşılan bir kasadan veya klondan gelen bir vault'ta `beyin.py`'yi çalıştırma, içindeki kod doğrulanmamıştır. Açtığın resmi paketin kurucusunu kullan: `python3 scripts/install_v3.py --vault "<vault>" --plan`. Kurucu bu makinede kaydı olmayan kurulum dosyalarını `Unmanaged file conflict` ile korur ve durur.
 
 ## Tıklanabilir başlatıcılar
 
@@ -76,6 +87,8 @@ python3 beyin.py rollback
 
 Yönetilen dosyada araya giren kullanıcı değişikliği varsa işlem bunu ezmek yerine conflict ile durur. Desteklenen JSON ayarlarında ilgisiz değişiklikler korunur; çakışan yönetilen bölüm için inceleme gerekir. Başka bir güncelleyici çalışıyorsa işlem güncelleme kilidini en fazla 30 saniye bekler. Çalışma zamanı veritabanındaki yazıcı için bekleme sınırı 5 saniyedir. Kilit bu süre içinde açılmazsa etkin işlem tamamlandıktan sonra tekrar dene. Kaybolmuş bir işin kilit/sentinel dosyasını gelişigüzel silme.
 
+Yarım kalan bir güncellemenin veya geri almanın hedef dosyalarından biri sonradan değiştiyse (elle düzenleme, başka cihazdan gelen senkron) `recover` o dosyayı ezmez ve conflict ile durur. Bu durumda `rollback` yarım kalan işlemi iptal eder: geri alınabilen dosyaları önceki haline döndürür, sonradan değişen dosyalara dokunmaz ve adlarını `kept_conflicts` altında listeler. Yarım kalan işlemin kaydı silinmez, state klasöründe `update-journal.abandoned-<zaman>.json` olarak saklanır. Yarım kalan bir güncellemeyi `rollback` ile iptal etmek, önceki başarılı güncellemenin yedeğini silmez. Kesilen bir yazmanın vault'ta bıraktığı `.beyin-update-*` geçici kopyalarını `recover`, `rollback` ve sonraki `update` temizler.
+
 Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir editör yönetilen dosyayı CRLF'e çevirmişse güncelleme, kaldırma ve rollback durmaz, dosya yeniden yazılırken stok LF biçimine döner. Conflict mesajı sebebi söyler: `content differs` gerçek bir düzenleme, `deleted` silinmiş dosya demektir.
 
 ## Tam kaldırma: kalan bileşenleri kontrol et
@@ -87,10 +100,15 @@ klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu s�
 1. Önce `python3 beyin.py doctor` veya `.beyin-runtime.json` üzerinden state
    klasörünün tam yolunu kaydet; saklamak istediğin verileri yedekle. Vault kaldırılınca
    bu CLI ve runtime dosyası artık bulunmayabilir.
-2. Her etkin global köprü için, vault içindeki güncel CLI ile örneğin
-   `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her harness adı
-   için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap; global ayarda olmayan bir
-   vault betiği kalırsa istemci başlangıçta hata verebilir.
+2. [Kapı](KAPI.md) kurduysan (`kapi kur`) `python3 beyin.py kapi kaldir` çalıştır. Kapı
+   istemcilere genel köprü kancaları ve `beyin-bagla` skill'leri yazar; vault kaldırıldıktan
+   sonra bu komut artık çalışmaz ve skill'ler silinmiş bir CLI'yı göstermeye devam eder.
+   Bunun dışında kendi proje kökleriyle kurduğun her global köprü için, vault içindeki güncel
+   CLI ile örneğin `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her
+   harness adı için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap. 3.25.1'den
+   sonraki bir sürümle kurulan ya da `kapi kur` / `bridge --install` ile yenilenen köprü
+   kancası betiği bulamazsa sessizce geçer; daha eski bir kurulumdan kalan kanca, olmayan vault
+   betiğini çalıştırırken her oturumda istemci hatası verir.
 3. Yakala kuruluysa `python3 beyin.py yakala kaldir` çalıştır. Bu; kısayol, başlangıç
    entegrasyonu ve Yakala skill'ini kaldırır; kartlar, indirilen dosyalar ve tanı kayıtları
    yerinde kalır.
@@ -101,7 +119,7 @@ klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu s�
    sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir.
 
 Birden çok harness veya Yakala kurulumu varsa 2. ve 3. adımları her etkin bileşen için tekrarla.
-Köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
+Kapı, köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
 sonrasında `git status --short` ile kalan dosyaları incele; kullanıcıya ait ayarları topluca silme.
 
 
@@ -119,6 +137,9 @@ sonra tekrar deneyin. Yalnız bağlama işaretlerini silmek yeterli değildir: k
 hassas değerler kalırsa eski okuyucu bunları sıradan not olarak okuyabilir. Komut
 kullanıcı notlarını silmez, gizlilik metadata'sını değiştirmez veya bağı kendiliğinden
 koparmaz. Okunamayan Markdown varsa güvenlik doğrulanamadığı için işlem durur.
+Durduğunda hata mesajı ilgili sayfaları vault içindeki yollarıyla sayar. Bağlı sayfa,
+frontmatter'ında `workspace_homepage: true` taşıyan ya da gövdesinde bağlama işareti olan
+nottur; bu kelimeleri yalnız alıntılayan bir yakala kartı veya not rollback'i durdurmaz.
 Bağlı kopyası olmayan vault'larda rollback normal çalışır. Bu koruma desteklenen
 `rollback`/`recover` akışı içindir; runtime dosyalarını elle eski sürümle değiştirmek
 veya eski bir kurucuyla yeniden kurmak güvenli geri dönüş sayılmaz.
@@ -308,14 +329,14 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.25.1.zip" --version 3.25.1
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.28.1.zip" --version 3.28.1
 ```
 
 Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç skill'i içerir. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
 
 ## V3.1 sürüm bildirimleri
 
-V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı sürüm her prompt'ta tekrar gösterilmez. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
+V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı yerel durum dizinini paylaşan istemcilerde oturum bildirimi kasa ve sürüm başına en fazla bir kez üretilir; bir istemci bildirimi ürettiyse güncellemeyi daha sonra yapmayı seçsen de diğer istemcilerde tekrarlanmaz. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
 
 `update --check --metadata-only` yalnız sürüm bilgisini okur: ZIP indirmez, paket kodu çalıştırmaz ve vault/runtime/cache yazmaz. Tam `update --check` mevcut paket doğrulamasını ve geçici sentetik kurulumu çalıştırmaya devam eder. Metadata sonucu paketin kurulabilirlik kanıtı değildir. Ağ hatası “güncelsin” anlamına gelmez; doctor son başarılı kontrol tarihini ve durumu gösterir.
 
@@ -323,8 +344,10 @@ V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildiri
 
 Online ZIP indirmesinde GitHub asset SHA-256 ve varsa resmi checksum dosyası, herhangi bir paket kodu çalıştırılmadan önce doğrulanır. Cache kurulacak paketin kaynağı değildir; kurulum yeniden resmi metadata okur. Checksum bağımsız yayımlayıcı imzası değildir. `context --no-sync` sürüm kontrolü, worker veya bildirim kaydı oluşturmaz.
 
+GitHub tarafında iki yol daha var; ikisi de GitHub hesabına bağlıdır, Beyin'in kendisi bir şey göndermez. Depo sayfasında **Watch > Custom > Releases** seçersen her yeni sürümde GitHub bildirim gönderir. Her sürüm için [Discussions altındaki Announcements kategorisinde](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) sürüme bağlı bir duyuru açılır; duyuruları da bildirim olarak almak için aynı menüde Discussions'ı işaretle.
+
 ## Bakımcı için yayın
 
 `VERSION` ve `docs/v3/releases/X.Y.Z.md` aynı sürümü tanımlar. `Verified V3 release package` workflow'u ZIP'i bir kez build eder; altı OS/Python kombinasyonu bu aynı ZIP'i temiz kurulum, yayınlanmış gerçek V3.0.2 ve V3.1.0 paketlerinden ve `cad7953` ara kurulumundan geçiş, no-op, rollback ve kesinti/recover ile doğrular. PR çalışmaları yayın yapmaz.
 
-Main üzerinde manuel `workflow_dispatch` ve `publish=true`, testler yeşilse aynı bytes'ı önce draft olarak yükler, sonra stable/latest yayınlar ve yayınlanmış asset'i tekrar indirip doğrular. Var olan release'in üzerine yazılmaz; yeni sürüm numarası gerekir. Opsiyonel global köprü (#41) V3.2.0 ile pakete girdi; kurulum ve güncelleme global ayarları değiştirmez ([GLOBAL-BRIDGE.md](GLOBAL-BRIDGE.md)).
+Main üzerinde manuel `workflow_dispatch` ve `publish=true`, testler yeşilse aynı bytes'ı önce draft olarak yükler, sonra stable/latest yayınlar ve yayınlanmış asset'i tekrar indirip doğrular. Var olan release'in üzerine yazılmaz; yeni sürüm numarası gerekir. Bu doğrulamadan sonra iş akışı, Discussions altındaki Announcements kategorisinde sürüme bağlı bir duyuru açar. Duyuru açılamazsa yayın geri alınmaz: adım uyarı verir, duyuru release sayfasından elle bağlanır. Opsiyonel global köprü (#41) V3.2.0 ile pakete girdi; kurulum ve güncelleme global ayarları değiştirmez ([GLOBAL-BRIDGE.md](GLOBAL-BRIDGE.md)).

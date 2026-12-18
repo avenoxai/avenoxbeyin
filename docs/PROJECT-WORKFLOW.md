@@ -37,11 +37,14 @@ nerede olduğunu ve hangi kararın alındığını hatırlar.
 
 ## OpenCode durumu
 
-v2.3'ün otomatik başlangıç/flush adaptörleri Claude Code, Codex ve Google Antigravity içindir.
-OpenCode için resmi bir hook adaptörü şu anda yoktur. OpenCode vault Markdown'ını normal dosya gibi
-okuyabilir; fakat bir OpenCode oturumunun kendiliğinden `daily/` loguna yazıldığını veya başlangıçta
-hafızayı otomatik aldığını varsayma. Böyle bir destek eklenene kadar OpenCode çıktısının kalıcı
-özetini proje notuna elle ya da desteklenen bir harness oturumundan geçirerek kaydet.
+v2.3'te otomatik başlangıç/flush adaptörleri Claude Code, Codex ve Google Antigravity içindi.
+Güncel v3 kurucusu ise kasa içine yönetilen bir OpenCode eklentisi de yerleştirir.
+Desteklenen OpenCode sürümünü kasa klasöründe açtığında eklenti oturum başlangıcında
+ve sonraki istemlerde bağlam sağlar. Kasa dışındaki projeler için global köprü
+isteğe bağlıdır ve yalnız seçtiğin proje köklerinde çalışır.
+
+Bu destek, sohbetin tamamının kendiliğinden `daily/` günlüğüne yazılması anlamına gelmez.
+Desteklenen sürümler ve kurulum ayrıntıları için [OpenCode rehberine](v3/OPENCODE.md) bak.
 
 ## Kısa kural
 

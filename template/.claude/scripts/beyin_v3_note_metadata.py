@@ -41,7 +41,15 @@ class _DarwinAttributes:
     # macOS also manages the access label. A staged note may lack the original's
     # label or carry another value; macOS may reapply it after replacement,
     # depending on the destination. A staged note may not gain one.
-    system_restamped = frozenset({b'com.apple.macl'})
+    # Google Drive for desktop adds its item id a few seconds after a file appears,
+    # along with the last-used date (#1411). Never copy the id to the staged note:
+    # Drive could then see the staged file as the note itself, and once moved such
+    # a note to the trash. Without it, Drive normally keeps the same item for the path.
+    system_restamped = frozenset({b'com.apple.macl', b'com.apple.lastuseddate#PS',
+                                  b'com.google.drivefs.item-id#S'})
+    # A staging file that lived long enough to get its own id would replace the
+    # note's Drive item with a new one.
+    provider_identity = frozenset({b'com.google.drivefs.item-id#S'})
 
     def __init__(self):
         import ctypes
@@ -113,6 +121,11 @@ class _LinuxAttributes:
         os.setxattr(fd, name, value)
 
 
+def _check_provider_identity(api, staged):
+    if getattr(api, 'provider_identity', frozenset()) & api.names(staged):
+        raise OSError('staged note already has its own Google Drive item id; retry the edit')
+
+
 def _apply_permissions_and_attributes(api, source, staged, mode):
     system_managed = getattr(api, 'system_managed', frozenset())
     names, inherited = api.names(source) - system_managed, api.names(staged) - system_managed
@@ -120,6 +133,7 @@ def _apply_permissions_and_attributes(api, source, staged, mode):
         raise OSError('cannot safely replace a note with an extended ACL')
     if inherited - names:
         raise OSError('staged note inherited different extended attributes')
+    _check_provider_identity(api, staged)
     if b'com.apple.decmpfs' in names - inherited:
         # Compression metadata can describe the old contents; never transplant it.
         raise OSError('cannot safely transfer a non-user note extended attribute: com.apple.decmpfs')
@@ -222,6 +236,13 @@ def staged_note(path, data, *, expected_exists=None):
                     if info is not None and os.name == 'nt':
                         # Windows ctime can be the creation time, even after an ACL change.
                         _check_windows_replacement_metadata(path, name)
+                    if source is not None:
+                        # The caller may journal between staging and this rename.
+                        staged = os.open(name, os.O_RDONLY | os.O_NOFOLLOW)
+                        try:
+                            _check_provider_identity(api, staged)
+                        finally:
+                            os.close(staged)
                 except OSError as exc:
                     raise NoteReplacementRefused(str(exc)) from exc
                 _safe_replace(name, path)

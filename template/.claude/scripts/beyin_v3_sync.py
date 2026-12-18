@@ -41,6 +41,26 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
+try:
+    # the bounds MemoryStore._validate applies
+    from beyin_v3 import MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth
+except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update, rollback): same bounds
+    MAX_RECORD_DEPTH = 64
+    MAX_REVISION = 2 ** 53 - 1
+
+    def _check_record_depth(record, label='record', limit=MAX_RECORD_DEPTH):
+        stack = [(record, 1)]
+        while stack:
+            value, depth = stack.pop()
+            if depth > limit:
+                raise ValueError('%s nested too deeply (at most %d levels)' % (label, limit))
+            children = value.values() if isinstance(value, dict) else value
+            stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+
+
+# One depth rule for frontmatter: the JSON decoder gives up (RecursionError) only far past
+# MAX_RECORD_DEPTH, so a note it cannot decode gets the same reason as one _check_record_depth refuses.
+FRONTMATTER_TOO_DEEP = 'frontmatter nested too deeply (at most %d levels)' % MAX_RECORD_DEPTH
 
 
 def redact_secrets(text, state, *, preserve_status=False):
@@ -50,8 +70,34 @@ def redact_secrets(text, state, *, preserve_status=False):
     return redact(text, state, preserve_status=preserve_status)
 
 
+def _recovery_phrase_spans(value):
+    if _MODULE_DIR not in sys.path:
+        sys.path.insert(0, _MODULE_DIR)
+    from beyin_v3_secrets import recovery_phrase_spans
+    # Only the containers the facts walk rebuilds, so every path can be masked in place.
+    return recovery_phrase_spans(value, sequences=list)
+
+
 def _hash(data):
     return hashlib.sha256(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+# Receipt hashes this device forgot itself (receipt-forget --apply). Written by
+# beyin_v3_receipt_forget under the same name; machine-local state, never a preference.
+RECEIPT_FORGET_RECORD = 'receipt-forget-local.json'
+
+
+def _forgotten_here(state):
+    """Hashes in the local forget record; a missing or damaged record reads as empty."""
+    try:
+        path = Path(state) / RECEIPT_FORGET_RECORD
+        _unlinked(path)
+        with path.open('rb') as handle:
+            data = json.loads(handle.read(1 << 20))
+        digests = data.get('digests') if isinstance(data, dict) else None
+        return {item for item in digests if isinstance(item, str)} if isinstance(digests, list) else set()
+    except (OSError, ValueError, RecursionError):
+        return set()
 
 
 def _read_only(path):
@@ -146,30 +192,46 @@ def _plain_scalar(value):
     if scalar != value.rstrip():
         # A trailing comment must not change the type: `priority: 2 # high` stays a number.
         try:
-            return json.loads(scalar)
+            return _json_value(scalar)
         except json.JSONDecodeError:
             pass
     return scalar
 
 
+_FLOW_ITEM = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
+_SPACES = re.compile(r'\s*')
+
+
 def _yaml_sequence(value):
+    """An inline `[a, "b", 'c']` list, walked by index so a long list costs linear time."""
     if not value.endswith(']'):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    remaining, items = value[1:-1].strip(), []
-    while remaining:
-        match = re.match(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''', remaining)
+    text, items = value[1:-1].strip(), []
+    pos, end = 0, len(text)
+    while pos < end:
+        match = _FLOW_ITEM.match(text, pos)
         if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
         item = match[0].strip()
         if item[0] not in '"\'' and any(char in item for char in '[]{}'):
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
         items.append(_yaml_scalar(item))
-        remaining = remaining[match.end():].strip()
-        if remaining:
-            if not remaining.startswith(',') or not remaining[1:].strip():
+        pos = _SPACES.match(text, match.end()).end()
+        if pos < end:
+            if text[pos] != ',':
                 raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-            remaining = remaining[1:].strip()
+            pos = _SPACES.match(text, pos + 1).end()
+            if pos == end:
+                raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     return items
+
+
+def _json_value(text):
+    """json.loads where nesting too deep for the parser is an ordinary per-note ValueError."""
+    try:
+        return json.loads(text)
+    except RecursionError:
+        raise ValueError(FRONTMATTER_TOO_DEEP) from None
 
 
 def _parse_yaml_value(value):
@@ -178,7 +240,7 @@ def _parse_yaml_value(value):
     if value[0] in '|>&*!':
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     try:
-        return json.loads(value)
+        return _json_value(value)
     except json.JSONDecodeError:
         if value.startswith("'") and value.endswith("'"):
             return value[1:-1].replace("''", "'")
@@ -334,13 +396,67 @@ def _parse_frontmatter(text):
 
 
 def parse(text):
-    """Parse source text, rejecting an unresolved Git merge before ingest."""
-    metadata, body, _, _ = _parse_frontmatter(text)
+    """Parse source text, rejecting an unresolved Git merge before ingest.
+
+    Frontmatter sync would refuse as nested too deeply is a ValueError here too, so every reader
+    that parses notes itself (audit, lint, recap, note read, ...) skips the same notes, whatever
+    its own stack depth or Python version.
+    """
+    try:
+        metadata, body, _, _ = _parse_frontmatter(text)
+    except RecursionError:
+        raise ValueError(FRONTMATTER_TOO_DEEP) from None
+    _check_record_depth(metadata, 'frontmatter')
     return metadata, body
 
 
 NOTE_CREATE_RESERVED_ROOTS = frozenset({'tasks', 'receipts', 'daily', 'raw'})
 WORKSPACE_CONFIG_MAX_BYTES = 1024 * 1024
+# A vault source above this size stays out of the index with a warning that names it, decided
+# from its size before it is read. Read whole and escaped into a record, such a file could pass
+# SQLite's value limit and fail every other source's sync, or exhaust memory. Far above any
+# written note.
+SOURCE_MAX_BYTES = 16 * 1024 * 1024
+SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it out of the vault'
+# Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
+# `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
+# title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
+_PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
+
+
+def _check_source_size(size):
+    if size > SOURCE_MAX_BYTES:
+        raise ValueError(SOURCE_TOO_LARGE)
+
+
+NAME_NOT_UTF8 = 'file name is not valid UTF-8; rename it'
+
+
+def _utf8_name(name):
+    """False for a name SQLite and the reports cannot hold: surrogate escapes of non-UTF-8 bytes
+    (POSIX) or an unpaired surrogate (Windows)."""
+    try:
+        name.encode('utf-8')
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _printable_name(name):
+    """The name for a warning: the original bytes as \\xNN, an unpaired surrogate as \\uNNNN."""
+    try:
+        return name.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+    except UnicodeEncodeError:
+        return name.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _printable_source(relative_directory, name):
+    """Vault-relative POSIX source for a warning about a name. Joined as text after escaping: a
+    Path would read the escape's backslash as a separator on Windows ('caf\\xe9.md' became
+    'caf/xe9.md', and a name starting with one dropped its folder)."""
+    folder = relative_directory.as_posix()
+    shown = _printable_name(name)
+    return shown if folder == '.' else folder + '/' + shown
 
 
 def _is_regular_local_file(path, max_bytes=WORKSPACE_CONFIG_MAX_BYTES):
@@ -363,6 +479,16 @@ EVIDENCE_SCAN_BYTES = 1024 * 1024
 EVIDENCE_FUTURE_SLACK_SECONDS = 48 * 3600
 
 
+def _refuse_configuration_source(source):
+    """A new note or task never takes a name the scan skips as configuration: an agent instruction
+    file, a setup file, or a path under a built-in excluded directory. Refused before anything is
+    written, so the caller never gets a file on disk that the index cannot see."""
+    folded = [part.casefold() for part in source.split('/')]
+    if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
+            any(part in EXCLUDED_DIRS for part in folded[:-1])):
+        raise ValueError('configuration or excluded source rejected')
+
+
 def _check_task_dates(fields):
     """Write-path check for due_at/updated_at/created_at given to task-create or task-update.
 
@@ -380,6 +506,14 @@ def _check_task_dates(fields):
             datetime.fromisoformat(value)
         except ValueError as exc:
             raise ValueError(field + ' must be an ISO date or timestamp') from exc
+
+
+def _check_stored_receipt_refs(refs):
+    # receipt() checks existence before journaling. Both recovery and a fresh scan
+    # must accept historical paths after a move, without following them.
+    if not isinstance(refs, list) or not refs or any(
+            not isinstance(ref, str) or not ref or Path(ref).is_absolute() or '..' in Path(ref).parts for ref in refs):
+        raise ValueError('missing or invalid refs')
 
 
 def _has_conflict_markers(text):
@@ -562,6 +696,7 @@ class SyncEngine:
         self.writes = None  # enabled only for the lifetime of an attributed CLI command
         with self.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS markdown_sources(id TEXT PRIMARY KEY, source TEXT NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS markdown_source_lookup ON markdown_sources(source)')
             db.execute('CREATE TABLE IF NOT EXISTS markdown_task_revisions(id_hash TEXT PRIMARY KEY, revision INTEGER NOT NULL)')
 
     @classmethod
@@ -579,7 +714,14 @@ class SyncEngine:
         return self.store.snapshot_context(**kwargs)
 
     def _screens(self):
-        return read_preferences(self.root)['secret_filter'] if self.secret_policy is None else True
+        if self.secret_policy is not None:
+            return True
+        try:
+            return read_preferences(self.root)['secret_filter']
+        except (ValueError, OSError):
+            # A damaged settings file must not stop receipts and note writes (doctor names it);
+            # an unknown choice is read as on, the side that never stores an unscreened secret.
+            return True
 
     def _refuse_or(self, original, protected, count):
         if self.secret_policy != 'refuse':
@@ -644,6 +786,22 @@ class SyncEngine:
                 return result
 
             protected['facts'] = _walk_facts(protected['facts'])
+            # A recovery phrase split over the values (a list, a numbered map, one key per
+            # word) is in no single string: the masked facts are read together once more, and
+            # the part of every string a phrase covers is masked; the rest of a string stays.
+            covered = {}
+            for run in _recovery_phrase_spans(protected['facts']):
+                for path, start, end in run:
+                    covered.setdefault(path, []).append((start, end))
+                total_redacted += 1
+            for path, spans in covered.items():
+                node = protected['facts']
+                for part in path[:-1]:
+                    node = node[part]
+                text = node[path[-1]]
+                for start, end in sorted(spans, reverse=True):
+                    text = text[:start] + '[REDACTED]' + text[end:]
+                node[path[-1]] = text
 
         return self._refuse_or(metadata, protected, total_redacted)
 
@@ -706,22 +864,44 @@ class SyncEngine:
 
     def _scan_path(self, relative):
         """Prove a walk entry's realpath using the already resolved vault root."""
-        if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts:
+        if not isinstance(relative, str):
             raise ValueError('relative source required')
+        if os.name == 'posix':
+            if relative.startswith('/') or '..' in relative.split('/'):
+                raise ValueError('relative source required')
+        else:
+            parsed = Path(relative)
+            if parsed.is_absolute() or '..' in parsed.parts:
+                raise ValueError('relative source required')
         path = self.root / relative
-        if not path.is_relative_to(self.root):
+        if os.name != 'posix' and not path.is_relative_to(self.root):
             raise ValueError('source outside vault')
-        cursor, boundary = str(path), str(self.root.parent)
-        while cursor != boundary:
+        # Check all parents. A rename followed by a symlink above the vault
+        # may preserve the vault inode even though its real path has changed.
+        cursor = str(path)
+        while True:
+            if os.name == 'posix':
+                cut = cursor.rfind('/')
+                if cut <= 0:
+                    break
+                cursor = cursor[:cut]
+            else:
+                parent = os.path.dirname(cursor)
+                if parent == os.path.dirname(parent):
+                    break
+                cursor = parent
             if _path_redirected(cursor):
-                # Preserve the original outside-vault vs symlink rejection reason.
                 checked = self._path(relative, existing=True)
                 return checked, checked.resolve()
-            cursor = os.path.dirname(cursor)
-        # Without symlinks or traversal, joining a resolved root is its realpath.
-        if not path.is_file():
-            raise ValueError('source missing')
-        return path, path
+        try:
+            info = path.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0):
+                return path, path
+        except OSError:
+            pass
+        # Preserve normal errors for missing, symlinked and outside sources.
+        checked = self._path(relative, existing=True)
+        return checked, checked.resolve()
 
     @staticmethod
     def _source_identity(path):
@@ -906,6 +1086,12 @@ class SyncEngine:
                 dirs.clear()
                 continue
             dirs[:] = sorted(d for d in dirs if not scan_skips_dir(d, sensitive_excluded) and not (Path(directory) / d).is_symlink())
+            # A name that is not UTF-8 can be neither stored nor cited by a receipt: one warning,
+            # under a printable name, and nothing below it is read.
+            for name in [d for d in dirs if not _utf8_name(d)]:
+                dirs.remove(name)
+                warnings.append({'source': _printable_source(Path(directory).relative_to(self.root), name),
+                                 'reason': NAME_NOT_UTF8})
             if excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
                 dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
@@ -916,11 +1102,18 @@ class SyncEngine:
                     continue
                 if relative_directory is None:
                     relative_directory = Path(directory).relative_to(self.root)
-                relative = (relative_directory / name).as_posix()
+                    prefix = relative_directory.as_posix() + '/' if relative_directory.parts else ''
                 if stamped_copy(name):
-                    warnings.append({'source': relative, 'reason': 'file sync conflict copy; compare it with the original, '
-                                                                   'keep the right side and delete the other'})
+                    # Never read; a name that is not UTF-8 is shown printable, as below.
+                    warnings.append({'source': _printable_source(relative_directory, name),
+                                     'reason': 'file sync conflict copy; compare it with the original, '
+                                               'keep the right side and delete the other'})
                     continue
+                if not _utf8_name(name):
+                    warnings.append({'source': _printable_source(relative_directory, name),
+                                     'reason': NAME_NOT_UTF8})
+                    continue
+                relative = prefix + name
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
                     self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
@@ -936,8 +1129,12 @@ class SyncEngine:
                         # edited view. Omitting it also retires its owned record and
                         # signature through sync's normal stale-source cleanup.
                         continue
+                    # A note can change during the view identity check. Only a
+                    # fresh stat after that check may authorize a cache hit.
+                    st = os.stat(resolved, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                        raise ValueError('source changed while scanning')
                     if cache is not None:
-                        st = os.stat(resolved)
                         id = cache.lookup(relative, st)
                         if id is not None:
                             # Not decoded: sync leaves an unchanged indexed record as it is.
@@ -946,11 +1143,14 @@ class SyncEngine:
                             source_ids[relative] = id
                             records[id] = None
                             continue
+                    _check_source_size(st.st_size)
                     raw = path.read_bytes()
+                    _check_source_size(len(raw))  # grew after the stat
                     text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
                     if _has_conflict_markers(text):
                         raise ValueError('unresolved git conflict markers; resolve the merge before sync')
                     metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+                    _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
                     if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
                         raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
@@ -965,6 +1165,13 @@ class SyncEngine:
                     record = self.store._validate(record, _resolved_source=resolved)
                     if record['source_sha256'] != _hash(raw):
                         raise ValueError('source changed while scanning')
+                    # The raw bytes are valid UTF-8, but a JSON escape such as "\ud800" decodes to
+                    # text SQLite cannot bind: checked here, where the warning names this source.
+                    try:
+                        _json(record).encode('utf-8')
+                    except UnicodeEncodeError:
+                        raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
+                                         'write the intended character instead') from None
                     for reason in privacy_warnings:
                         warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
                     if record['id'] in records:
@@ -973,13 +1180,22 @@ class SyncEngine:
                     records[record['id']] = record
                     if cache is not None and not privacy_warnings:
                         cache.read(relative, st, record['id'])
-                except (ValueError, OSError, UnicodeError) as exc:
-                    warnings.append({'source': relative, 'reason': str(exc)})
+                except (ValueError, OSError, UnicodeError, RecursionError) as exc:
+                    # Whatever this source's bytes cause stays this source's warning; deeply
+                    # nested frontmatter JSON raises RecursionError, not ValueError.
+                    reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
+                    warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
+                                    if _PRIVACY_REFUSAL.match(reason) else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
         self.source_ids = source_ids
         for id in sorted(duplicate):
             records.pop(id, None)
             conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+        if duplicate:
+            # Every copy leaves the index, so none has a known visibility any more: like an
+            # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
+            # that copies a private note's id would open that note's receipts.
+            unreadable.update(source for source, id in source_ids.items() if id in duplicate)
         return records, warnings, conflicts
 
     def _copy_candidate(self, directory, name, original):
@@ -991,6 +1207,8 @@ class SyncEngine:
             # never follow an external sibling symlink merely to compare its contents.
             copy_path, _ = self._scan_path(candidate['source'])
             original_path, _ = self._scan_path(candidate['original'])
+            _check_source_size(copy_path.stat().st_size)  # never read an oversized file whole
+            _check_source_size(original_path.stat().st_size)
             candidate['same_content'] = copy_path.read_bytes() == original_path.read_bytes()
         except (OSError, ValueError):
             candidate['same_content'] = None
@@ -1002,9 +1220,16 @@ class SyncEngine:
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
                 if intent.get('kind') == 'receipt':
-                    if receipt_forgotten(self.root, _hash(intent['event']['event_id'])):
+                    event = intent['event']
+                    if receipt_forgotten(self.root, _hash(event['event_id'])):
                         completed.append(entry)
                         continue
+                    # The journal carries both the index row and the exact bytes to publish.
+                    # Check their refs before replay, even when the old note has since moved.
+                    _check_stored_receipt_refs(event['refs'])
+                    metadata, _ = parse(intent['content'])
+                    if metadata.get('refs') != event['refs']:
+                        raise ReceiptConflict('receipt journal refs differ from source')
                 # Failed note-create operations can leave an intent behind. Its
                 # replay is a note writer too. Never wait here while holding a DB
                 # transaction: another writer may hold the note lock and need it.
@@ -1043,9 +1268,6 @@ class SyncEngine:
                         # Reserve replayed notes until commit AND journal cleanup.
                         note_locks.enter_context(guard.pop_all())
                 if intent['kind'] == 'receipt':
-                    event = intent['event']
-                    for ref in event['refs']:
-                        self.store._source(ref)
                     row = db.execute('SELECT payload FROM receipts WHERE id=?', (event['event_id'],)).fetchone()
                     if row:
                         previous = json.loads(row[0])
@@ -1061,8 +1283,14 @@ class SyncEngine:
     def _receipt_event(self, relative, expected_summary=None, *, raw=None):
         """Rebuild a receipts row from its immutable source; ValueError when the file is not a valid receipt."""
         path = self._path(relative, existing=raw is None)
-        # Forgetting can validate the originally captured bytes after an interrupted rename.
-        text = (path.read_bytes() if raw is None else raw).decode('utf-8')
+        if raw is None:
+            _check_source_size(path.stat().st_size)
+            # Keep legacy bytes available for exact reconstruction of old generated views.
+            raw = path.read_bytes()
+        # Forgetting can validate the originally captured bytes after an interrupted rename;
+        # those bytes obey the same cap as a file read here.
+        _check_source_size(len(raw))
+        text = raw.decode('utf-8')
         if _has_conflict_markers(text):
             raise ValueError('unresolved git conflict markers; resolve the merge before sync')
         metadata, body = parse(text)
@@ -1078,10 +1306,7 @@ class SyncEngine:
             raise ValueError('invalid receipt client')
         if harness == 'manual' and client in RECEIPT_CLIENTS:
             harness = client  # the backward-readable form _receipt_harness writes (#385)
-        # Refs were validated when the receipt was written; a later rename must not block recovery.
-        if not isinstance(refs, list) or not refs or any(
-                not isinstance(ref, str) or not ref or Path(ref).is_absolute() or '..' in Path(ref).parts for ref in refs):
-            raise ValueError('missing or invalid refs')
+        _check_stored_receipt_refs(refs)
         # The released reading, byte for byte: drop only the writer's final LF.
         # A CRLF checkout (core.autocrlf) keeps a trailing CR here, exactly as
         # V3.12 and older index it, so a row indexed by this engine still matches
@@ -1118,6 +1343,7 @@ class SyncEngine:
 
     def _scan_receipts(self, db, *, full=False):
         """Re-index receipt sources missing from local state, e.g. after a state reset or on a new device."""
+        self._receipts_unchanged = False
         try:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
@@ -1128,6 +1354,7 @@ class SyncEngine:
             stat = receipts_dir.stat()
             signature = f'{stat.st_dev}:{stat.st_ino}:{stat.st_mtime_ns}'
             if not full and db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_signature' AND value=?", (signature,)).fetchone():
+                self._receipts_unchanged = True
                 return [], []
             names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
@@ -1145,18 +1372,39 @@ class SyncEngine:
                     forgotten.add(digest)
             except (ValueError, OSError):
                 warnings.append({'source': 'receipts/' + name, 'reason': 'invalid receipt deletion marker'})
+        local = _forgotten_here(self.state) if any(name[:-3] in forgotten for name in known) else set()
         for filename, event in known.items():
             if filename[:-3] in forgotten:
                 # As on the forgetting device: zero the row's bytes rather than leave free space.
                 db.execute('PRAGMA secure_delete=ON')
                 db.execute('DELETE FROM receipts WHERE id=?', (event['event_id'],))
+                if filename[:-3] not in local:
+                    # Never silent: the marker came from another device, another tool or a file nobody
+                    # meant to create. Reported once, by hash, in the sync that removes the row.
+                    warnings.append({'source': 'receipts/' + filename[:-3] + '.forgotten',
+                                     'kind': 'receipt_forgotten_by_marker',
+                                     'reason': 'a deletion marker this device did not create removed this receipt '
+                                               'from the local index; if nobody forgot it, delete the marker and '
+                                               'keep or restore its source'})
+        if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='receipt_private_refs'").fetchone():
+            db.executemany('DELETE FROM receipt_private_refs WHERE digest=?', ((digest,) for digest in forgotten))
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_ref_origins'").fetchone():
+                db.executemany('DELETE FROM receipt_ref_origins WHERE digest=?', ((digest,) for digest in forgotten))
+        if forgotten and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='receipt_view_receipts'").fetchone():
+            # The view quarantine keeps exact event ids; a forgotten one must not stay behind there.
+            for ident, in db.execute('SELECT id FROM receipt_view_receipts').fetchall():
+                if isinstance(ident, str) and _hash(ident) in forgotten:
+                    db.execute('PRAGMA secure_delete=ON')
+                    db.execute('DELETE FROM receipt_view_receipts WHERE id=?', (ident,))
         for name in names:
             if not re.fullmatch(r'[0-9a-f]{64}\.md', name):
                 # receipt() writes only <hash>.md; that name with anything more is a sync service's
                 # copy of an append-only receipt, never indexed, always shown. Other names were
                 # never written by receipt().
                 if re.fullmatch(r'[0-9a-f]{64}.+\.md', name, re.IGNORECASE):
-                    warnings.append({'source': 'receipts/' + name, 'reason': 'file sync copy of a receipt; '
+                    warnings.append({'source': 'receipts/' + _printable_name(name), 'reason': 'file sync copy of a receipt; '
                                      'receipts are append-only, compare it with the original and delete the copy'})
                 continue
             if name[:-3] in forgotten:
@@ -1173,24 +1421,44 @@ class SyncEngine:
                                           'reason': 'receipt source differs from indexed receipt; event_id reused on another device'})
                     continue
                 db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
-            except (ValueError, OSError, UnicodeError) as exc:
-                warnings.append({'source': rel, 'reason': str(exc)})
+            except (ValueError, OSError, UnicodeError, RecursionError, sqlite3.DataError) as exc:
+                # One statement, so a refused INSERT wrote nothing; nested JSON raises RecursionError.
+                warnings.append({'source': rel, 'reason': 'frontmatter nested too deeply'
+                                 if isinstance(exc, RecursionError) else str(exc)})
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
         if not warnings and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         return warnings, conflicts
 
-    def sync(self, full=False, recover_views=False, *, index_only=False):
+    def sync(self, full=False, recover_views=False, *, index_only=False, receipt_gate=None):
         """Refresh the state index. Full scans ignore cached signatures.
 
         An index-only scan leaves journal replay and vault writes to an explicit sync.
         """
+        adoption = self._adopt_homepages()
         with ExitStack() as note_locks:
-            result = self._sync(full, recover_views, note_locks, index_only)
+            result = self._sync(full, recover_views, note_locks, index_only, receipt_gate)
+        if adoption:
+            result.setdefault('warnings', []).append({'source': 'state', 'reason': adoption})
+            if result.get('status') == 'succeeded':
+                result['status'] = 'degraded'
         if not index_only and not getattr(self, '_homepage_busy', False):
             self._refresh_homepages(result)
         return result
+
+    def _adopt_homepages(self):
+        """Before any scan: once per state, the homepages already indexed keep write-back."""
+        if _MODULE_DIR not in sys.path:
+            sys.path.insert(0, _MODULE_DIR)
+        try:
+            from beyin_v3_homepages import adopt_existing
+        except ImportError:
+            return None  # An interrupted update left the older module, which keeps no selections.
+        try:
+            return adopt_existing(self)
+        except (OSError, ValueError) as exc:  # Nothing in the old index may block the scan.
+            return 'existing homepages not adopted: ' + str(exc)
 
     def _refresh_homepages(self, result, *, on_write=None):
         if getattr(self, '_homepage_busy', False):
@@ -1202,9 +1470,11 @@ class SyncEngine:
             from beyin_v3_homepages import reconcile
             try:
                 outcome = reconcile(self, on_write=on_write)
-            except (OSError, ValueError, NoteConflict, sqlite3.Error) as exc:
+            except (OSError, ValueError, NoteConflict, sqlite3.Error, RecursionError) as exc:
                 # Source writes have already succeeded; refresh issues must not undo that result.
-                outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': str(exc)}]}
+                # RecursionError: a stored value nested deeper than this stack can decode.
+                reason = 'homepage data nested too deeply' if isinstance(exc, RecursionError) else str(exc)
+                outcome = {'updated': 0, 'conflicts': [], 'warnings': [{'reason': reason}]}
             if outcome['updated'] or outcome['conflicts'] or outcome['warnings']:
                 result['workspace_homepages'] = outcome
                 if outcome['conflicts'] or outcome['warnings']:
@@ -1213,10 +1483,29 @@ class SyncEngine:
         finally:
             self._homepage_busy = self._refreshing = False
 
-    def _sync(self, full, recover_views, note_locks, index_only=False):
+    @staticmethod
+    def _supersedes_issues(db):
+        """Return diagnostics and whether exact ids suffice for topic lookup."""
+        # Preserve full decoding and diagnostic order. An empty string is
+        # itself a broken reference in legacy data, unlike an empty list.
+        rows, aligned = [], True
+        for key, payload in db.execute('SELECT id,payload FROM records ORDER BY id'):
+            row = json.loads(payload)
+            rows.append(row)
+            aligned = aligned and isinstance(row, dict) and row.get('id') == key
+        if not any(isinstance(row, dict) and 'supersedes' in row and row['supersedes'] != [] for row in rows):
+            return [], aligned
+        return resolve_supersedes(rows)[1], False
+
+    def _sync(self, full, recover_views, note_locks, index_only=False, gate=None):
         # Serialize recovery, source scan and projection across local processes.
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS learning_map_epoch('
+                       'singleton INTEGER PRIMARY KEY CHECK(singleton=1), nonce BLOB NOT NULL, entries INTEGER NOT NULL)')
+            import beyin_v3_projections as projections
+            if hasattr(projections, 'prepare_receipt_privacy'):  # interrupted upgrade
+                self._receipt_origins = projections.prepare_receipt_privacy(db)
             state_regression_warnings = []
             now_sec = int(time.time())
             stored_sync = db.execute("SELECT value FROM metadata WHERE key='last_sync_time'").fetchone()
@@ -1246,7 +1535,20 @@ class SyncEngine:
             except (ValueError, OSError) as exc:
                 layout_issue = {'source': '.beyin-daily-layout.json',
                                 'reason': 'invalid daily layout; receipt views left unchanged: ' + str(exc)}
-            desired_views = {} if layout_issue else _receipt_view_contents(self, db, receipt_warnings)
+            if layout_issue is None:
+                # The same for the migration marker in the runtime state: only receipt views need it.
+                try:
+                    from beyin_v3_projections import historical_receipts
+                    historical_receipts(self.state)
+                except ImportError:
+                    pass  # a mixed install reads it the old way, in the views
+                except ValueError as exc:
+                    layout_issue = {'source': 'v2-migration.json', 'reason': str(exc)}
+            plan = getattr(projections, 'receipt_view_plan', _receipt_view_contents)
+            if gate is None:  # A worker already has the switches for this drain.
+                from beyin_v3_preferences import receipt_gate_enabled
+                gate = receipt_gate_enabled(self.root)
+            desired_views = {} if not gate or layout_issue else plan(self, db, receipt_warnings)
             view_paths = set(desired_views)
             # First sync has no tracking table. Keep edited stale views excluded
             # even when no receipt currently produces them; unexpected tracking
@@ -1351,11 +1653,33 @@ class SyncEngine:
                 payload = _json(record)
                 if previous_payload is not None and id not in old_owned and previous_payload != payload:
                     conflicts.append({'id': id, 'reason': 'id already owned by another record'})
+                    # Not indexed, so its visibility is unknown: its receipts stay withheld.
+                    self.unreadable_sources.add(record['source'])
                     continue
                 if previous_payload != payload:
                     event_type = 'update' if previous_payload is not None else 'ingest'
-                    db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
-                    db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                    try:
+                        db.execute('INSERT OR REPLACE INTO records VALUES (?,?)', (id, payload))
+                        db.execute('INSERT INTO events(event_type,record_id,revision,record) VALUES (?,?,?,?)', (event_type, id, record['revision'], payload))
+                    except (sqlite3.DataError, OverflowError):
+                        # SQLite refused one value of this record (its length or integer limit); a
+                        # failed statement writes nothing. Retire the source like an unreadable one,
+                        # including an older indexed copy whose privacy may have changed since, so
+                        # it costs only itself instead of every source's sync.
+                        db.execute('DELETE FROM records WHERE id=?', (id,))
+                        old = json.loads(previous_payload) if previous_payload is not None else None
+                        if old is not None:
+                            db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('delete',?,?,?)", (id, old['revision'], previous_payload))
+                        if (old or record).get('kind') == 'task':
+                            # Keep the task's high-water revision, read above, for when it returns.
+                            floor = old['revision'] if old is not None else record['revision'] - 1
+                            db.execute('INSERT INTO markdown_task_revisions VALUES (?,?) ON CONFLICT(id_hash) '
+                                       'DO UPDATE SET revision=max(revision,excluded.revision)', (_hash(id), floor))
+                        db.execute('DELETE FROM markdown_sources WHERE id=?', (id,))
+                        warnings.append({'source': record['source'],
+                                         'reason': 'record too large to store; split the note or move it out of the vault'})
+                        self.unreadable_sources.add(record['source'])
+                        continue
                 if old_sources.get(id) != record['source']:
                     db.execute('INSERT OR REPLACE INTO markdown_sources VALUES (?,?)', (id, record['source']))
                 indexed[id] = payload
@@ -1384,14 +1708,16 @@ class SyncEngine:
             # exclusion/unreadable evidence before rendering from the new index.
             _record_excluded_dirs(self, db)
             _record_unreadable_sources(self, db)
-            if not index_only and not layout_issue:
+            if gate and not index_only and not layout_issue:
                 # Render again from the records this scan indexed, for the same paths: whether a
                 # summary refers to a private source is decided by this sync, not the previous one.
                 rendered = _receipt_view_contents(self, db)
                 desired_views = {path: rendered.get(path, content) for path, content in desired_views.items()}
-            view_issues = project_receipts(self, db, warnings, recover_views=recover_views,
-                                          recovered=recovered_views, desired=desired_views,
-                                          allow_view_writes=not index_only and provenance_durable and not layout_issue)
+            view_issues = []
+            if gate:
+                view_issues = project_receipts(self, db, warnings, recover_views=recover_views,
+                                               recovered=recovered_views, desired=desired_views,
+                                               allow_view_writes=not index_only and provenance_durable and not layout_issue)
             for issue in view_issues:
                 if is_receipt_view_conflict(issue):
                     warnings.append(dict(issue, kind='receipt_view'))
@@ -1399,7 +1725,7 @@ class SyncEngine:
                     conflicts.append(issue)
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
-            dead_supersedes = resolve_supersedes([json.loads(row[0]) for row in db.execute('SELECT payload FROM records ORDER BY id')])[1]
+            dead_supersedes, independent = self._supersedes_issues(db)
             if conflicts or view_issues:
                 # A receipt hidden by a directory mtime that did not move surfaces as a view
                 # conflict; the next sync then rescans receipts/ in full.
@@ -1431,6 +1757,12 @@ class SyncEngine:
                     sync_health['receipt_view_conflicts'] = previous['receipt_view_conflicts']
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
                        (LAST_SYNC_WARNINGS_ROW, json.dumps(sync_health)))  # ASCII escapes even for lone surrogates
+            try:
+                from beyin_v3_learning import remember_verified_map
+            except ImportError:
+                pass  # Mixed versions use the full scan.
+            else:
+                remember_verified_map(db, records, indexed, independent=independent)
         for entry in completed:
             entry.unlink(missing_ok=True)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
@@ -1486,7 +1818,10 @@ class SyncEngine:
         if event:
             intent['event'] = event
         # A metadata refusal must not leave an unperformed edit queued for a later sync.
-        with staged_note(path, content.encode('utf-8')) as publish:
+        encoded = content.encode('utf-8')
+        if kind == 'task':  # Both task-create and task-update use this path.
+            _check_source_size(len(encoded))
+        with staged_note(path, encoded) as publish:
             actual = _hash(path.read_bytes()) if path.exists() else None
             if actual != old_hash:
                 raise RevisionConflict('source changed before replace')
@@ -1721,9 +2056,7 @@ class SyncEngine:
                 'new semantic notes belong under notes/, knowledge/, or a project folder; '
                 'managed paths under tasks/, receipts/, daily/v3/, and knowledge/v3/ require their dedicated V3 command'
             )
-        if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
-                any(part in EXCLUDED_DIRS for part in folded[:-1])):
-            raise ValueError('configuration or excluded source rejected')
+        _refuse_configuration_source(source)
         if len(parts) >= 2 and folded[0] not in NOTE_CREATE_RESERVED_ROOTS:
             if parts[0] in ('notes', 'knowledge'):
                 return
@@ -1787,8 +2120,11 @@ class SyncEngine:
             raise ValueError('record id must be nonempty text')
         if 'facts' in metadata and not isinstance(metadata['facts'], dict):
             raise ValueError('facts must be an object')
-        if 'revision' in metadata and (type(metadata['revision']) is not int or metadata['revision'] < 1):
-            raise ValueError('positive revision required')
+        if 'revision' in metadata and (type(metadata['revision']) is not int or
+                                       not 1 <= metadata['revision'] <= MAX_REVISION):
+            raise ValueError('positive revision required (at most %d)' % MAX_REVISION)
+        # Refused before the file is written: sync would not index it.
+        _check_record_depth(metadata, 'frontmatter')
         metadata, _, privacy_conflict = normalize_privacy_metadata(metadata)
         if privacy_conflict or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid visibility')
@@ -1811,6 +2147,9 @@ class SyncEngine:
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
         intended = render(metadata, text+'\n')
+        # Scan measures the final bytes, including frontmatter, redaction and
+        # the terminating newline. Refuse before creating an idempotency record.
+        _check_source_size(len(intended.encode('utf-8')))
         # All participating note writers share this vault-local lock, even when
         # clients use different state roots. Acquire it before the DB transaction.
         with note_locked(self) as folder:
@@ -1867,6 +2206,7 @@ class SyncEngine:
             raise ValueError('task body and metadata required')
         if text.lstrip().startswith('---'):
             raise ValueError('text must be body only; put frontmatter fields in metadata')
+        _refuse_configuration_source(source)
         self._refuse_excluded(source)
         allowed = {'id', 'title', 'kind', 'revision', 'status', 'owner', 'project', 'project_id', 'visibility', 'facts', 'next_action', 'priority', 'due_at', 'updated_at', 'created_at', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if set(metadata) - allowed:
@@ -1954,6 +2294,56 @@ class SyncEngine:
                 kept.append(link)
         return kept
 
+    def _protect_receipt_refs(self, db, event):
+        """Persist privacy before the receipt can be published or queued for recovery.
+
+        The last index may be stale, or absent at the very first submission. Inspect
+        only scan-eligible notes cited by this event, never an excluded subtree.
+        """
+        import beyin_v3_projections as projections
+        if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
+            return
+        from beyin_v3 import _untrusted, effective_visibility
+        excluded = applied_keys(index_exclusions(self.state, self.root)[0], EXCLUDED_DIRS)
+        origins = {}
+        refs = () if external_work_reason(event) else event['refs']
+        for index, ref in enumerate(refs):
+            if (any(dir_key(name) in excluded for name in Path(ref).parts[:-1])
+                    or projections.unindexed_receipt_note(ref)):
+                # This receipt was submitted while reading this tree was forbidden.
+                # A future owner of the path cannot authorize the old summary.
+                projections.private_ref_marker(self, _hash(event['event_id']), index, '-')
+                continue
+            if not ref.casefold().endswith('.md'):
+                continue
+            try:
+                path = self._path(ref, existing=True)
+                size = path.stat().st_size
+                _check_source_size(size)
+                with path.open('rb') as stream:
+                    raw = stream.read(size + 1)
+                if len(raw) != size:
+                    raise ValueError('source changed while reading receipt evidence')
+                metadata, body, _, _ = _parse_frontmatter(decode_utf8(raw))
+                record = dict(metadata, source=ref, text=body)
+                visible = effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
+                record.setdefault('kind', 'note')
+                proof = projections._publication_identity(self.store._validate(record)) if record.get('id') else '-'
+                if visible:
+                    if proof != '-':
+                        origins[index] = proof
+                    continue
+            except (ValueError, OSError, RecursionError):
+                proof = '-'  # A malformed or unreadable note cannot prove publication.
+            saved = projections.private_ref_marker(self, _hash(event['event_id']), index, proof)
+            if saved not in (proof, '-'):
+                raise ReceiptConflict('receipt privacy marker conflict')
+        # The empty mapping also records that this writer checked the refs.
+        if hasattr(projections, '_origin_table'):
+            projections._origin_table(db)
+            db.execute('INSERT OR IGNORE INTO receipt_ref_origins VALUES (?,?)',
+                       (_hash(event['event_id']), _json(origins)))
+
     def receipt(self, event_id, summary, refs, harness, session=None, links=None, *, write_session=..., evidence=None, reason=None):
         if not isinstance(event_id, str) or not event_id.strip() or not isinstance(summary, str) or not summary.strip():
             raise ValueError('event id and summary required')
@@ -1992,7 +2382,7 @@ class SyncEngine:
                 # Local state was reset: adopt the on-disk receipt instead of reporting a false conflict.
                 try:
                     old = self._receipt_event(source)
-                except (ValueError, OSError, UnicodeError) as exc:
+                except (ValueError, OSError, UnicodeError, RecursionError) as exc:
                     raise ReceiptConflict('receipt source manually changed') from exc
                 db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event_id, _json(old)))
                 row = (_json(old),)
@@ -2009,6 +2399,8 @@ class SyncEngine:
                 if _receipt_lf(path.read_bytes()) != _receipt_lf(content.encode('utf-8')):
                     raise ReceiptConflict('receipt source manually changed')
             else:
+                if not row:
+                    self._protect_receipt_refs(db, event)
                 self._intent(source, None, content, 'receipt', event)
         result = self.sync()
         referenced_ids = {self.source_ids.get(ref) for ref in refs}
@@ -2042,7 +2434,7 @@ class SyncEngine:
             try:
                 from beyin_v3_learning import resolve_candidates
                 resolved_count = resolve_candidates(self.state, session=event['session'],
-                                                    target_status="distilled", sources=refs)
+                                                    target_status="distilled", sources=refs, vault=self.root)
                 if resolved_count:
                     receipt_res['candidates_resolved'] = resolved_count
             except Exception:

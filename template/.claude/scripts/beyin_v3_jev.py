@@ -106,7 +106,8 @@ def _safe(store, value):
     # Scan raw strings too: JSON escapes a newline as \n, which hides a line-leading key.
     text = json.dumps(value, ensure_ascii=False) + '\n' + '\n'.join(_strings(value))
     _, count = redact(text, store.state_dir)
-    if count:
+    from beyin_v3_secrets import recovery_phrase_paths  # a phrase split over values, one word each
+    if count or recovery_phrase_paths(value):
         raise ValueError('advisor_sensitive_input')
 
 
@@ -258,22 +259,19 @@ def _policy_key(value):
     return _scope_key(value).replace('i\u0307', 'i').replace('ı', 'i')
 
 
-def remote_gate(store):
-    """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
+def policy_local_only(vault_root):
+    """The path half of remote_gate: a predicate for vault-relative paths the remote policy keeps local.
 
-    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
-    auto_context) builds this once per call and filters with it right before cards are
-    made, so a record read from the index, the passage index or a cached request meets
-    the same decision. Matching is by path, so a note created later in a listed folder is
-    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
-    Raises ValueError for an unusable policy; callers then make no remote request.
+    None without a policy file. Raises ValueError for an unusable policy, as remote_gate does.
+    A writer that copies text from one note into another asks this as well as remote_allowed(),
+    so a file kept local by path never feeds a note that remote models may read.
     """
-    policy = read_remote_policy(store.vault_root)
+    policy = read_remote_policy(vault_root)
     if policy is None:
-        return remote_allowed
+        return None
     folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
     files = {_policy_key(name) for name in policy['local_only_files']}
-    root = os.path.realpath(store.vault_root)
+    root = os.path.realpath(vault_root)
 
     def matches(path):
         key = _policy_key(path)
@@ -294,6 +292,22 @@ def remote_gate(store):
         if os.path.isabs(real) or real == os.pardir or real.startswith(os.pardir + os.sep):
             return True
         return matches(real)
+    return local_only
+
+
+def remote_gate(store):
+    """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
+
+    Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
+    auto_context) builds this once per call and filters with it right before cards are
+    made, so a record read from the index, the passage index or a cached request meets
+    the same decision. Matching is by path, so a note created later in a listed folder is
+    covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
+    Raises ValueError for an unusable policy; callers then make no remote request.
+    """
+    local_only = policy_local_only(store.vault_root)
+    if local_only is None:
+        return remote_allowed
 
     def allowed(record):
         # A workspace homepage carries text from its dependencies; any local-only one keeps it local.
@@ -303,15 +317,66 @@ def remote_gate(store):
 
 
 def remote_policy_status(vault_root):
-    """For `jev status` and doctor: the configured paths only, never a note."""
+    """For `jev status` and doctor: the configured paths only, never a note.
+
+    An entry that names nothing keeps nothing local, so it is listed: missing_folders, and
+    missing_files for file entries with no file under the send-time folding (a renamed note,
+    a path through a link, or a folder written as a file; the latter also in
+    files_naming_folders). A warning only.
+    """
     try:
         policy = read_remote_policy(vault_root)
     except ValueError as exc:
         return dict(status='error', error=str(exc), remote_requests='blocked')
     if policy is None:
         return dict(status='absent')
-    return dict(status='ok', **policy, missing_folders=[folder for folder in policy['local_only_folders']
-                                                         if not _scope_folder_exists(vault_root, folder, _policy_key)])
+    listings = {}
+
+    def listing(folder):
+        # (key, is folder, is file) per child, once per folder. A link or other reparse point is
+        # neither: sync never indexes a note under such a spelling and the gate matches entries
+        # against indexed sources without resolving them, so such an entry keeps nothing local.
+        if folder not in listings:
+            children = []
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        plain = not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_reparse_tag', 0)
+                        children.append((_policy_key(entry.name), plain and stat.S_ISDIR(info.st_mode),
+                                         plain and stat.S_ISREG(info.st_mode), entry.path))
+            except OSError:
+                pass
+            listings[folder] = children
+        return listings[folder]
+
+    def kinds(name):
+        # Every same-key spelling is followed (Notlar and NOTLAR on a case-sensitive disk).
+        parts = name.split('/')
+        level, found = [os.fspath(vault_root)], set()
+        for index, part in enumerate(parts):
+            key, last, below = _policy_key(part), index == len(parts) - 1, []
+            for folder in level:
+                for child_key, is_dir, is_file, path in listing(folder):
+                    if child_key != key:
+                        continue
+                    if is_dir and not last:
+                        below.append(path)
+                    elif last and (is_dir or is_file):
+                        found.add('folder' if is_dir else 'file')
+            level = below
+            if not level:
+                break
+        return found
+    named = {name: kinds(name) for name in policy['local_only_files']}
+    return dict(status='ok', **policy,
+                missing_folders=[folder for folder in policy['local_only_folders']
+                                 if not _scope_folder_exists(vault_root, folder, _policy_key)],
+                missing_files=[name for name in policy['local_only_files'] if 'file' not in named[name]],
+                files_naming_folders=[name for name in policy['local_only_files'] if named[name] == {'folder'}])
 
 
 def _signature(records):

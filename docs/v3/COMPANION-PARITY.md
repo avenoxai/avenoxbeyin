@@ -44,6 +44,9 @@ sildiği notlar yeniden yaratılmaz. Başlatma işareti yalnız dış yerel runt
 
 Normal 5.000, Ekonomik 2.000 karakter sınırı ve kayıtlı tercihler korunur. Daha az
 bağlamda bütün dosyanın sığacağı iddia edilmez: kırpılan kaynağa okuma işareti eklenir.
+Açılış, `Journal.md` içinde son kaydı ve `Last-Session.md` içinde geçmiş bölümünün
+başlangıcını seçerken kod bloklarındaki örnek başlıkları atlar. Geçmiş bölümündeki
+kod örnekleri arşiv bağlantısı olarak da kullanılmaz.
 Private/untrusted ve indekslendikten sonra değişmiş kayıtlar otomatik bağlamdan dışlanır.
 `no_memory` olayları bağlam enjekte etmez ve kuyruğa yazılmaz.
 
@@ -80,7 +83,11 @@ satır çiti kapatmaz; içindeki başlıklar yeni konu veya eski devir kartı sa
 `**Durum:**` ile `**Next step:**` / `**Sonraki adım:**` paragrafları varsa bunlar, devam
 satırlarıyla birlikte aynen alınır; kalın yazılmamış `Status:` / `Next:` alanları da tanınır.
 İlk durum ve sonraki adım alanı güncel karttır; sonraki tarihli geçmiş paragrafları bu kısa
-görünümü büyütmez. Ayrıntı paragrafı boş satırla ayrılır. Eski serbest
+görünümü büyütmez. Ayrıntı paragrafı boş satırla ayrılır. Açık bir sonraki adımı olan
+kartta satır başındaki `- Geçmiş:` veya `- History:` maddesi de boş satır olmasa bile
+ayrı sayılır (liste işareti `-`, `*` veya `+`). Bu geçmiş tam kartta kalır, kısa görünümde
+durum veya sonraki adımın payını büyütmez. Girintili devam satırlarını ayırmak için
+bu kural kullanılmaz. Eski serbest
 metin biçiminde ilk cümle ve bekleyen iş/hatırlatma belirten cümleler aynen seçilir.
 Alan daralırsa bu eski biçimden bir bekleyen adım cümlesi seçilir; başlıkların kendisi de
 sığamayacak kadar küçük bütçelerde bütün başlıkların görünmesi garanti edilmez.
@@ -125,7 +132,8 @@ devam eder.
 Kapsamlı kurallar (#333, [#375](https://github.com/avenoxai/avenoxbeyin/issues/375)): tek bir
 projeye ya da alana ait düzeltme `projects/<proje>/Kurallar.md` dosyasına yazılır; global
 `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık işaretçi kalır. Etiket
-`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır),
+`[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır;
+bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
 ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
@@ -267,15 +275,17 @@ Düzeltme dört parçadır:
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
   `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
-  olduğu için düz bir paragraf satırındaki tek satırlık `[metin](../yol)` ve `![alt](../yol)`
-  bağlantısının hedefine bir `../` daha eklenir; bağlantı arşivden aynı dosyaya gider, `#başlık`,
-  başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
+  olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya
+  `./` ile başlayan hedeflerinin önüne `../` eklenir. Bağlantı arşivden aynı dosyaya gider.
+  Sorgu, `#başlık`, başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
   ve satır içi kod, HTML ve HTML yorumları, `%%` yorumları ve matematik, alıntı blokları,
   girintili ya da liste içi kod, referans tanımları (`[x]: ../yol`), tablolar, dipnotlar, wiki
-  bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, `../` ile başlamayan göreli hedefler
-  (`not.md`, `./not.md`) ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
+  bağlantıları, URL'ler, `/` ve `#` ile başlayan hedefler, yalın göreli hedefler (`not.md`)
+  ve kasanın dışına çıkan hedefler. Paragrafında ya da dosyada
   ayrıştırması belirsiz bir yapı varsa bağlantı da olduğu gibi kalır. Arşiv `visibility: private` işaretlidir;
-  otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Canlı dosyada
+  otomatik bağlama ve olağan aramaya girmez, gerektiğinde doğrudan açılır. Var olan bir arşivin ön
+  bilgisi artık `visibility: private` değilse komut ona hiçbir şey eklemez ve hiçbir şey taşımaz
+  (`needs_attention`); arşivi yeniden gizli işaretleyip tekrar çalıştır. Canlı dosyada
   arşiv yolunu gösteren tek bir satır kalır. Frontmatter, kod blokları, CRLF satır sonları
   ve tarihsiz yapı korunur. Taşınacak tarihli kayıt yoksa ya da taşımadan sonra dosya
   hala sınırı aşıyorsa komut dosyanın kalan tam metnini aynı aylık arşive yedekler
@@ -323,8 +333,9 @@ Düzeltme dört parçadır:
   `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi
   engellemez. Aktarım yazılamazsa kart canlıda kalır, durum
   `needs_attention` olur; sonraki koşu arşivdeki kopyayı yeniden kullanır. Gizli, güvenilmeyen
-  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan bir Last-Session yalnız uzak
-  modele kapalı bir `Threads.md`'ye aktarılır. Sync'in reddettiği (birleştirme işaretli ya da ön
+  veya reddedilmiş kaynaktan aktarılmaz. `remote_allowed: false` olan ya da `.beyin-remote.json`'ın
+  yerel tuttuğu bir Last-Session yalnız uzak modele kapalı (ön bilgiyle ya da aynı dosyayla) bir
+  `Threads.md`'ye aktarılır; `.beyin-remote.json` geçersizse hiçbir açık iş aktarılmaz. Sync'in reddettiği (birleştirme işaretli ya da ön
   bilgisi bozuk) `Threads.md` varken kart canlıda kalır. Aynı madde sayılması için metnin Threads'te
   satır, madde, etiket ya da cümle başından satır sonuna kadar bütün olarak durması gerekir; başka bir
   cümlenin içindeki sözcük sayılmaz. Rapor `open_items_carried` (`--dry-run`'da
@@ -392,6 +403,17 @@ işaret o metnin yerinde, sabitlenen maddelerin önünde durur. Bu iki düzende 
 dosyalarında aynı çalışır. Sabitlenenler kural payının en fazla yarısını kullanır
 (dosyadaki sırayla, sığanlar); sığmayan işaretli maddeler normal kırpılır ve
 `doctor` bunları `pinned_omitted` alanında ve `--human` çıktısında bildirir.
+
+Aynı işaret açılan kimlik dosyasında da çalışır (#1239): `Core.md`, yalnız `Soul.md`
+tutan kasada `Soul.md`. `Core.md` yanındaki `Soul.md` üslup notu olarak kalır; oradaki
+işaret sabitlemez. Kural ve konu sayısı arttığında kimlik açılışta kısa bir baş ya da
+yalnız okuma işareti olarak gelebilir; işaretli kimlik maddeleri ise kurallardan sonra,
+en yeni devir kartı ve konu özetinden önce korunan çekirdeğe girer. Açılışta önce
+işaretli maddeler, ardından sığdığı kadar dosyanın başı gelir. Sabitlenen kimlik
+maddeleri bütçenin en fazla %10'unu kullanır (dosyadaki sırayla, sığanlar). Kurallar
+kimlik sabitlemesi yüzünden kırpılmaz. Sığmayan işaretli maddeleri `doctor`
+`companion_opening.files[<kimlik>].pinned_omitted` alanında sayar. İşaret yoksa açılış
+bugünkü gibidir.
 
 `doctor`, proje klasörlerindeki (`projects/`, `Projects/`, `Projeler/`, `projeler/`,
 `🏰 300-Projects/`, `300-Projects/` ve adı `-projects`, `-projeler`, `_projects` ya da
