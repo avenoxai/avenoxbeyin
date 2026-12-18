@@ -2133,7 +2133,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     settings.add_argument("--project-context", choices=("on", "off"),
                           help="Inject scoped project receipt and due tasks at SessionStart")
     settings.add_argument("--word-cap-warning", choices=("on", "off"),
-                          help="Opt-in PostToolUse split signal for a long note (Claude and Codex only)")
+                          help="Opt-in PostToolUse split signal for a long note (Claude, Codex, Pi, and Antigravity)")
     settings.add_argument("--max-words", type=int, help="Word cap for --word-cap-warning (10..100000, default 500)")
     settings.add_argument("--folder-questions", choices=("on", "off"),
                           help="Opt-in SessionStart question for a long-quiet top-level folder")
