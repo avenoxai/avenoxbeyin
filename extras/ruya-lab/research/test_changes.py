@@ -65,3 +65,14 @@ class Changes(unittest.TestCase):
         self.assertTrue(conflict(item,page,[('# Atlas','Önceki 16.45 planı geçersiz.','')],True))
         item['target']='Fener kontrolü'
         self.assertTrue(conflict(item,page,[('# Fener','Önceki 16.45 planı geçersiz.','')],True))
+
+    def test_separate_log_entries_and_change_marker(self):
+        from delivery import _ruya3_conflict as conflict
+        entry = "0 yayın. 09.15 (Client 12abcdef) Takip sistemi eski girdileri artık yeni saymıyor."
+        for name in ("Yayın takvimi","Artık dosya"):
+            item=dict(names=[],target=name,terms=['yayin','takvimi'] if name.startswith('Y') else ['artik','dosya'])
+            def blocked(text):return conflict(item,'log.md',[('# Test',text,'')],False)
+            self.assertFalse(blocked(entry))
+            self.assertTrue(blocked(name+" artık işlenmiyor."))
+            self.assertTrue(blocked(name+". Artık yasak."))
+            self.assertTrue(blocked(name+". 09.15 (Client 12abcdef) İptal edildi."))

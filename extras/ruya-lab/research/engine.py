@@ -189,12 +189,13 @@ def cycle():
                 with c:
                     c.execute('BEGIN IMMEDIATE')
                     if not current() or not b.guard():raise research.TrialStopped('source_changed')
-                    published=queue_store.publish(c,VAULT,HOME,run,[card for _,card in ready],refs,defer_display=True)
+                    published=queue_store.publish(c,VAULT,HOME,run,[card for _,card in ready],refs,defer_display=True,baseline=getattr(corpus,"generated_baseline",None))
                     for n in published['published_indexes']:
                         fp,card=ready[n]
                         c.execute('INSERT INTO decisions VALUES(?,?,?)',(fp,run,card['kind']))
                     put(c,'sampler',hist)
-                    summary.update(status='ok',review=published['review'],published=published['published'],candidates=len(result['candidates']),drafts=len(result['drafts']),
+                    quarantined=c.execute("SELECT count(*) FROM delivery_log WHERE kind='quarantined' AND json_extract(data,'$.run')=?",(run,)).fetchone()[0]
+                    summary.update(status='ok',quarantined=quarantined,review=published['review'],published=published['published'],candidates=len(result['candidates']),drafts=len(result['drafts']),
                                    rejected=len(result['rejected']),checks=dict(Counter(r['status'] for r in reviews)),turns=result['usage']['turns']['total'],
                                    tools=result['usage']['tool_calls']['total'],discovered=len(result['scope']['discovered_doc_ids']))
                 with c:

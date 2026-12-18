@@ -167,8 +167,11 @@ def _research(vault, trial, now, rows):
             release = data.get("release", meta["version"])
             if not re.fullmatch(r"\d+\.\d+\.\d+", release):
                 release = "?"
+            counts = dict(c.execute("SELECT kind,count(*) FROM delivery_log WHERE kind IN ('quarantined','published') AND json_extract(data,'$.run')=? GROUP BY kind",(run,)))
+            delivered = max(int(data.get("published") or 0), counts.get("published",0))
+            held = counts.get("quarantined",0)
             rows["runs"].append(f"{stamp(started)} · {release} · {STATUS.get(state,'bilinmiyor')} · "
-                                f"kart {_num(data.get('published'))} · Jev istekleri {_num(data.get('jev'))} · "
+                                f"kart {delivered} · karantina olayı {held} · Jev istekleri {_num(data.get('jev'))} · "
                                 f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage)}")
         reasons = {}
         for at, kind, raw in c.execute(

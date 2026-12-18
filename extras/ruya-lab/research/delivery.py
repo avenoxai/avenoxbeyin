@@ -188,7 +188,11 @@ def _ruya3_conflict(item,path,parts,sibling):
             context=' '.join((name,heading,sentence))
             override=re.search(overrides,context)
             if override or re.search(mention,context):
-                scope=context+' '+nearby
+                # A new, attributed log entry has its own subject. Keep the
+                # heading and explicit revocations, including cross-sentence ones.
+                attributed=re.match(r'^\s*(?:\d{1,2}[./]\d{1,2}[./]\d{4}\s+)?\d{1,2}[:.]\d{2}\s+\([\w.-]+\s+[0-9a-f]{8,}\)\s+\w',sentence,re.I)
+                separate=attributed and not sibling and not re.search(wide,context)
+                scope=context if separate and not re.search(overrides, re.sub(r'(?i)\bartık\b','',context)) else context+' '+nearby
                 # An explicit time scopes a schedule change. Avoid inferring that it
                 # revokes an unrelated sentence or every topic in the same document.
                 clock=r'(?<!\d)(?:[01]?\d|2[0-3])[:.][0-5]\d(?!\d)'
@@ -201,6 +205,12 @@ def _ruya3_conflict(item,path,parts,sibling):
                 scoped=_ruya3_words(scope)
                 if override and len(action & scoped)>=2:return True
                 common=words & scoped
+                # A change marker by itself is not the topic 'residual files'.
+                if (not sibling and common=={'artik'} and len(subject)>1
+                        and re.search(r'(?i)\bartık\s+\w+',sentence)
+                        and not re.search(r'(?i)\bartık\s+(?:dosya|veri|kayıt|kalıntı|öğe|kopya|klasör)',scope)
+                        and not re.search(overrides,re.sub(r'(?i)\bartık\b','',scope))):
+                    common=set()
                 # A mention of an exception plus one word from a secondary filename
                 # elsewhere in the page title is not itself a new instruction.
                 if (common and not override and len(common)==1 and not common & subject

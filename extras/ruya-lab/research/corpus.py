@@ -845,6 +845,7 @@ class Corpus:
         return json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
 
     def refresh(self):
+        self.generated_baseline = {}
         start_time = time.perf_counter()
         self.exclusions = Exclusions(self,save=True)
         self.ready = False
@@ -934,6 +935,8 @@ class Corpus:
                     group["errors"] += 1
                     group["reason:" + (str(err) if isinstance(err, ValueError) else "source_read_error")] += 1
                     continue
+                # Local change detection only, never add excluded files to model inputs.
+                self.generated_baseline[rel] = sha(raw)
                 registered = by_path[rel]
                 if registered:
                     hit_paths.add(rel)

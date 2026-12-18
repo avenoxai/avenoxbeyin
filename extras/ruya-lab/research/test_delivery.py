@@ -332,6 +332,22 @@ class Delivery(unittest.TestCase):
     def test_wrong_binding(self):
         self.put('bind',['x','y']);self.assertFalse(self.call())
 
+    def test_omitted_source_needs_a_verified_baseline(self):
+        path=self.dir/'external.md'
+        path.write_bytes(b'previous')
+        hashes={'knowledge/external.md':q.digest(path.read_bytes())}
+        with closing(sqlite3.connect(self.h/'corpus.sqlite3')) as db,db:
+            db.execute('CREATE TABLE docs(path TEXT,sha TEXT,record_id TEXT,record_signature TEXT,reason TEXT,source_key TEXT)')
+            db.execute("INSERT INTO docs VALUES('knowledge/s.md',?,'r','z','','')",(self.refs['s']['source_hash'],))
+        def stamp(baseline):
+            docs,key=q.capture(self.c,self.v,self.h,baseline)
+            self.assertNotIn('knowledge/external.md',docs)
+            return json.loads(self.c.execute('SELECT stamp FROM delivery_snapshots WHERE id=?',(key,)).fetchone()[0])
+        self.assertNotIn('knowledge/external.md',stamp(None))
+        self.assertIn('knowledge/external.md',stamp(hashes))
+        path.write_bytes(b'changed')
+        self.assertNotIn('knowledge/external.md',stamp(hashes))
+
     def test_before_publish(self):
         self.answer('reddet')
         self.card.update(kind='link')

@@ -55,7 +55,7 @@ def line_schema(c):
     c.execute('CREATE TABLE IF NOT EXISTS delivery_lines(snap TEXT,path TEXT,hashes BLOB NOT NULL,PRIMARY KEY(snap,path)) WITHOUT ROWID')
 
 
-def capture(c,vault,home):
+def capture(c,vault,home,baseline=None):
     line_schema(c)
     verified={}
 
@@ -73,6 +73,11 @@ def capture(c,vault,home):
         # Include newly added files and changes during the research pass in the live check.
         for path in list(stamp):
             if path not in docs:
+                if baseline and path in baseline:
+                    data=_ruya3_read(vault,path)
+                    if digest(data)==baseline[path]:
+                        verified[path]=data
+                        continue
                 stamp.pop(path)
                 continue
             data=_ruya3_read(vault,path)
@@ -182,7 +187,7 @@ def _prior_feedback(c,item):
             return row['id']
 
 
-def publish(c,vault,home,run,approved,refs,*,defer_display=False):
+def publish(c,vault,home,run,approved,refs,*,defer_display=False,baseline=None):
     init(c)
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
@@ -191,7 +196,7 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
     review=dict(refreshed=0,blocked=0)
     if approved or pending:
         inventory=_ruya3_inventory(vault) if pending else None
-        docs,snapshot=capture(c,vault,home)
+        docs,snapshot=capture(c,vault,home,baseline)
         check=_ruya3_guard(c,vault,state)
         if pending:
             from freshness import review_pending
@@ -201,7 +206,13 @@ def publish(c,vault,home,run,approved,refs,*,defer_display=False):
             item,topic=card(p,refs,docs,vault)
             if not check(item,snapshot):raise ValueError('changed dependencies')
         except (KeyError,OSError,TypeError,ValueError,sqlite3.Error) as e:
-            log(c,'quarantined',run=run,category=type(e).__name__);continue
+            # Persist only fixed reason codes, never paths or user text.
+            reason = str(e) if isinstance(e, ValueError) and str(e) in {
+                'kind','source changed','range','index permission','wrong evidence range',
+                'duplicate evidence','empty reference','changed dependencies','steps',
+                'insufficient references','unsafe or empty summary'} else 'validation'
+            log(c,'quarantined',run=run,category=type(e).__name__,reason=reason,position=pos)
+            continue
         from repeat_review import relation
         prior,disposition=relation(c,item,_prior_feedback(c,item))
         if disposition=='duplicate':
