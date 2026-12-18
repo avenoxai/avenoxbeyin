@@ -2330,7 +2330,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     undo_mode.add_argument("--apply", metavar="PLAN_ID", help="Apply exactly the preview with this digest")
     undo.add_argument("--note", help="Limit preview or application to this exact source")
     undo_who = undo.add_mutually_exclusive_group(required=True)
-    undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
+    undo_who.add_argument("--session", help="Client session ID (hashed as the writer hashes it) or 24-hex Receipt session key")
     undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
     undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
     # Like context: the CLI never serves the private audience.
@@ -3648,7 +3648,18 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--session cannot be empty")
             key = args.session_key
             if args.session is not None:
-                key = write_log.session_key(args.session, vault, state=state, harness=args.client)
+                if args.client is not None:
+                    raw = raw_env_session(args.client)
+                    env_raw = {raw} if raw else set()
+                else:
+                    env_raw = {os.environ[name] for name in (
+                        "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+                        "BEYIN_V3_SESSION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID",
+                    ) if os.environ.get(name)}
+                if re.fullmatch(r"[0-9a-f]{24}", args.session) and args.session not in env_raw:
+                    key = args.session
+                else:
+                    key = write_log.session_key(args.session, vault, state=state, harness=args.client)
             if not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
