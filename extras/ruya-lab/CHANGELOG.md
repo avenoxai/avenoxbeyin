@@ -1,5 +1,12 @@
 # Rüya sürüm geçmişi
 
+## 0.5.2 · 18 Aralık 2026
+
+- Araştırma dizinine alınmayan dosyalarda başlangıç ve teslim anındaki içerik özetleri karşılaştırılır. Değişmeyen dosyalar yeni karar sayılmaz. Yeni ve değişmiş belgeler denetlenir. Bu karşılaştırma paylaşım iznini genişletmez.
+- Tarihli farklı kayıtların ve “artık” kelimesinin yol açtığı iki yanlış eşleşme düzeltildi. Açık iptal ve kaynak değişikliği denetimleri sürüyor.
+- Performans sayfasında yayımlanan kartlar ve karantina olayları ayrı sayılır. Yeni kayıtlarda metin içermeyen hata nedeni tutulur. Eski kartlar otomatik onaylanmaz.
+- Yükseltirken araştırma ve otomasyon dosyalarıyla beceriyi aynı sürümden alın. Yerel ayarların sürümünü 0.5.2 yapın. Araştırma verisi 0.3.0 biçiminde kalır.
+
 ## 0.5.1 · 17 Aralık 2026
 
 - İlk başarılı Beyin kurulumu Rüya’yı bir defa tanıtır. Paket kapalıdır. Kurulum ve model paylaşımı ayrıca izin gerektirir.

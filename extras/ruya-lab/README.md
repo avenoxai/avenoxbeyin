@@ -1,4 +1,4 @@
-# Rüya 0.5.1 · Araştırma ve inceleme
+# Rüya 0.5.2 · Araştırma ve inceleme
 
 **Kapalı başlar.** [Elle inceleme](../ruya/README.md) için model, ek Python paketi veya görev gerekmez. Bu klasör zamanlayıcı kurmaz. Bir özelliğin ayarını açmak izin verir, çalıştırmak için ilgili komut gerekir. Temel V3 aramasını ve sohbet kancasını değiştirmez.
 
@@ -6,7 +6,7 @@
 
 İlk Beyin kurulumunda bir kez tanıtılır. Önizleme, tekrar kurulum ve güncelleme sırasında öneri gösterilmez. Tanıtımın kendisi hiçbir hizmeti açmaz. Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
 
-[0.5.1 değişiklikleri ve yükseltme notları](CHANGELOG.md)
+[0.5.2 değişiklikleri ve yükseltme notları](CHANGELOG.md)
 
 ## Kurulum
 
