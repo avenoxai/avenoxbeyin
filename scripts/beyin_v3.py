@@ -2744,6 +2744,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 if not 1000 <= args.context_fill_repeat <= 1000000:
                     raise ValueError('--context-fill-repeat must be between 1000 and 1000000')
                 fill_changes['repeat_threshold'] = args.context_fill_repeat
+            if fill_changes:  # validated before anything is saved, like hygiene and context-share
+                current_fill, fill_valid = context_fill.read_config(state)
+                if not fill_valid:
+                    raise ValueError(context_fill.CONTEXT_FILL_FILE + ' in the runtime state is invalid; fix or remove it first')
+                context_fill.check_config(dict(current_fill, **fill_changes))
             changes = {key: getattr(args, key) for key in ('interval_minutes', 'context_mode', 'context_chars') if getattr(args, key) is not None}
             if args.auto_sync is not None:
                 changes['auto_sync'] = args.auto_sync == 'on'
@@ -2787,11 +2792,17 @@ def main(argv=None, return_result=False, outside_check=True):
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
             if fill_changes:
-                cfg = dict(context_fill.load_config(state), **fill_changes)
+                cfg = dict(current_fill, **fill_changes)
                 context_fill.save_config(state, cfg)
-                result.update(status="saved", context_fill=cfg)
-            result['note_language'] = (preferences.save_note_language(vault, args.note_language)
-                                       if args.note_language is not None else note_language)
+                result.update(status='saved', context_fill=cfg)
+            else:
+                result['context_fill'], fill_valid = context_fill.read_config(state)
+                if not fill_valid:
+                    result['context_fill_notice'] = 'context-fill.json gecersiz; baglam doluluk hatirlatmasi kapali sayiliyor.'
+            result['note_language'] = note_language
+            if args.note_language is not None:
+                result['note_language'] = preferences.save_note_language(vault, args.note_language)
+                result['status'] = 'saved'
             result['daily_layout'] = daily_layout
             if args.daily_layout is not None:
                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
