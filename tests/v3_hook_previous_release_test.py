@@ -123,8 +123,15 @@ class PreviousReleaseTest(unittest.TestCase):
                     self.assertEqual(new[stage][name], old[stage][name], name)
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
         self.assertEqual(set(new['plan']) - set(old['plan']), NEW_PLAN_FIELDS)
+        # A runtime file this release adds to the template (absent from the previous release's
+        # template) is the one entry `write` may gain; the previous entries keep their order.
+        added = [name for name in new['plan']['write'] if name not in old['plan']['write']]
+        for name in added:
+            self.assertTrue((ROOT / 'template' / name).is_file() and not (self.old / 'template' / name).exists(), name)
+        self.assertEqual([name for name in new['plan']['write'] if name not in added], old['plan']['write'])
         for field, value in old['plan'].items():
-            self.assertEqual(new['plan'][field], value, field)
+            if field != 'write':
+                self.assertEqual(new['plan'][field], value, field)
 
     def beyin(self, raw):
         def text(command):

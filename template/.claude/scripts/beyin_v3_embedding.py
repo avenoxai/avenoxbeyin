@@ -405,8 +405,8 @@ def _read_capped(response, limit):
 
 
 def _pinned_connection(scheme, host, port, address, timeout, connect_timeout=None):
-    """An http.client connection to `host` that connects to `address` (the one that was checked),
-    not to whatever the name resolves to next. The connection itself may get a shorter wait
+    """An http.client connection to `host` (the Host header keeps the written name) that connects
+    to the loopback `address`, never to the name. The connection itself may get a shorter wait
     (`connect_timeout`) than the socket's later reads and writes (`timeout`). Imported here: the
     hook never loads http.client or ssl for this module."""
     import http.client
@@ -430,30 +430,23 @@ def _pinned_connection(scheme, host, port, address, timeout, connect_timeout=Non
     return Pinned(host, port, timeout=timeout)
 
 
+# Where `localhost` goes, in this order and without any lookup, as Jev's own loopback client
+# (beyin_v3_jev_client.LOCALHOST_DIAL, upstream 59498690): a hosts file, a search domain or a
+# resolver could point the name elsewhere, and getaddrinfo often answers ::1 first, so a server
+# on 127.0.0.1 only would leave [::1] on the same port to another local account, which would then
+# receive the note texts. [::1] is tried only when nothing listens on 127.0.0.1.
+LOCALHOST_DIAL = ('127.0.0.1', '::1')
+
+
 def loopback_addresses(url):
-    """The URL's host resolved (the only resolution of a request); every address must be
-    loopback. [address, ...] in the resolver's order, or raise."""
-    parsed = urllib.parse.urlsplit(url)
-    host = parsed.hostname
-    if host not in LOOPBACK_HOSTS:
-        raise EmbeddingError('local_endpoint_not_loopback')
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == 'https' else 80),
-                                   proto=socket.IPPROTO_TCP)
-        addresses = [info[4][0].split('%')[0] for info in infos]
-        checked = [ipaddress.ip_address(address) for address in addresses]
-    except (OSError, ValueError):
-        raise EmbeddingError('local_endpoint_unresolved') from None
-    if not checked or not all(address.is_loopback for address in checked):
-        raise EmbeddingError('local_endpoint_not_loopback')
-    return addresses
-
-
-# A loopback connection is made by the kernel in well under a millisecond, and refused at once
-# on macOS and Linux. Windows refuses one only after retrying for about 2 s (Windows CI: the ::1
-# attempt of `localhost` used up a 2 s request before 127.0.0.1 was tried). So while another
-# checked address remains, one attempt waits at most this long; the last gets the rest.
-LOCAL_CONNECT_TRY = 0.25
+    """The addresses a loopback URL is dialed at, in order; no name is ever resolved. A literal
+    127.0.0.1 or ::1 as written; `localhost` LOCALHOST_DIAL. Raises for any other host."""
+    host = urllib.parse.urlsplit(url).hostname
+    if host == 'localhost':
+        return list(LOCALHOST_DIAL)
+    if host in LOCALHOST_DIAL:
+        return [host]
+    raise EmbeddingError('local_endpoint_not_loopback')
 
 
 class _Write:
@@ -480,14 +473,13 @@ class _Write:
 
 
 def _local_transport(url, body, timeout, addresses=None, write=None):
-    """A loopback endpoint through http.client. `addresses` are the ones embed() resolved and
-    checked (resolved here when called directly); the connection goes only to one of them, in
-    the resolver's order (`localhost` is ::1 first on macOS; a server bound to 127.0.0.1 only is
-    reached on the next one), never to a name resolved again and never to a non-loopback
-    address. The body is written only after a connection is up and `write` (a _Write) allows it:
-    when no connection comes up, the request never left this process
-    (`local_endpoint_unreachable`, not counted in the budget). http.client
-    reads no proxy settings and follows no redirects; no Authorization header is ever sent."""
+    """A loopback endpoint through http.client. `addresses` are loopback_addresses(url); the
+    connection goes only to one of them, never to a resolved name: the next address is tried only
+    when the previous one refused the connection (nothing listens there), never after a timeout or
+    another error. The body is written only after a connection is up and `write` (a _Write) allows
+    it: when no connection comes up, the request never left this process
+    (`local_endpoint_unreachable`, not counted in the budget). http.client reads no proxy settings
+    and follows no redirects; no Authorization header is ever sent."""
     parsed = urllib.parse.urlsplit(url)
     addresses = list(addresses) if addresses is not None else loopback_addresses(url)
     if not addresses or not all(ipaddress.ip_address(a).is_loopback for a in addresses):
@@ -495,18 +487,19 @@ def _local_transport(url, body, timeout, addresses=None, write=None):
     port = parsed.port or (443 if parsed.scheme == 'https' else 80)
     connection = None
     deadline = time.monotonic() + timeout
-    for position, address in enumerate(addresses):
+    for address in addresses:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        # Every address but the last gets at most LOCAL_CONNECT_TRY to connect (see there).
-        wait = remaining if position == len(addresses) - 1 else min(LOCAL_CONNECT_TRY, remaining)
-        candidate = _pinned_connection(parsed.scheme, parsed.hostname, port, address, timeout, wait)
+        candidate = _pinned_connection(parsed.scheme, parsed.hostname, port, address, timeout, remaining)
         try:
             candidate.connect()
-        except OSError:
+        except ConnectionRefusedError:
             candidate.close()
             continue
+        except OSError:
+            candidate.close()
+            break
         connection = candidate
         break
     if connection is None:
@@ -539,8 +532,7 @@ def _transport(url, body, key, timeout):
 
 _REAL_TRANSPORT = _transport
 # Refusals raised before the body left this process: the reserved request is given back.
-NOT_SENT = ('local_endpoint_unreachable', 'local_endpoint_not_loopback', 'local_endpoint_unresolved',
-            'send_window_passed')
+NOT_SENT = ('local_endpoint_unreachable', 'local_endpoint_not_loopback', 'send_window_passed')
 
 
 def _bounded(transport, url, body, key, timeout):
@@ -654,9 +646,9 @@ def embed(state, config, texts, *, purpose, timeout, transport=None, path=None, 
         sender = transport or _transport
         write = None
         if config['endpoint'] == 'local':
-            # The one resolution of this request: refused here before the budget is touched
-            # (a hosts-file `localhost` that points elsewhere), and the real transport connects
-            # only to these checked addresses.
+            # The fixed loopback addresses of this request (no lookup; see LOCALHOST_DIAL): any
+            # other host is refused here before the budget is touched, and the real transport
+            # connects only to these.
             addresses = loopback_addresses(config['url'])
             if sender is _REAL_TRANSPORT:
                 write = _Write()

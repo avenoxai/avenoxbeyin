@@ -488,15 +488,29 @@ class LoopbackTest(Base):
             measured = embedding_index.context_measure(self.store, QUERY, dict(records=[]))
         self.assertEqual((measured['diagnostics'], fake.calls), (['local_endpoint_not_loopback'], []))
 
-    def test_localhost_that_resolves_elsewhere_is_refused_before_sending(self):
+    def test_localhost_is_never_resolved(self):
+        """A hosts file, search domain or resolver that points `localhost` elsewhere is never
+        consulted: the name is dialed at 127.0.0.1, then [::1] (as Jev, upstream 59498690)."""
         self.shadow('local', base_url='http://localhost:8080/v1', model='bge-m3')
         config = settings.load_config(self.state)
-        fake = FakeEmbeddings(provider=None)
-        remote = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('203.0.113.5', 8080))]
-        with patch.object(settings, '_transport', fake), patch.object(settings.socket, 'getaddrinfo', return_value=remote):
+        looked_up, connects = [], []
+
+        def resolver(host, *a, **k):
+            looked_up.append(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('203.0.113.5', 8080))]
+
+        def connect(address, *a, **k):
+            connects.append(address)
+            raise ConnectionRefusedError
+        with patch.object(socket, 'getaddrinfo', resolver), patch.object(socket, 'create_connection', connect):
             with self.assertRaises(settings.EmbeddingError) as caught:
                 settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
-        self.assertEqual((caught.exception.code, caught.exception.sent, fake.calls), ('local_endpoint_not_loopback', False, []))
+        self.assertEqual((caught.exception.code, caught.exception.sent), ('local_endpoint_unreachable', False))
+        self.assertEqual((looked_up, connects), ([], [('127.0.0.1', 8080), ('::1', 8080)]))
+        self.assertEqual(settings.loopback_addresses('http://[::1]:9/v1'), ['::1'])
+        self.assertEqual(settings.loopback_addresses('http://127.0.0.1:9/v1'), ['127.0.0.1'])
+        with self.assertRaises(settings.EmbeddingError):
+            settings.loopback_addresses('http://sub.localhost:9/v1')
 
     def test_a_real_loopback_server_gets_the_texts_and_no_authorization(self):
         """The stdlib transport end to end against a server on 127.0.0.1 (no outside network)."""
@@ -566,41 +580,28 @@ class LoopbackTest(Base):
         remote = settings._opener(settings.OPENROUTER_URL).handlers
         self.assertTrue(any(isinstance(h, settings._NoRedirect) for h in remote))
 
-    def test_the_connection_goes_to_the_address_that_was_checked(self):
+    def test_the_connection_goes_only_to_the_fixed_loopback_addresses(self):
         """Concern: resolve-then-connect let a resolver answer 127.0.0.1 to the check and another
-        address to urllib. A request resolves the name once (round 2: it was resolved twice, the
-        second answer pinned) and connects only to that checked address."""
-        answers = iter(['127.0.0.1', '10.255.255.4', '10.255.255.4'])
-        resolved, connects = [], []
-
-        def resolver(host, *a, **k):
-            address = next(answers)
-            resolved.append(address)
-            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, 9))]
-
-        def connect(address, *a, **k):
-            connects.append(address)
-            raise ConnectionRefusedError
+        address to the connection. No name is resolved at all now; [::1] is tried only when
+        127.0.0.1 refused, never after a timeout or another error there."""
+        connects = []
         settings.set_mode(self.state, 'shadow', endpoint='local', base_url='http://localhost:9/v1', model='m')
         config = settings.load_config(self.state)
-        with patch.object(socket, 'getaddrinfo', resolver), patch.object(socket, 'create_connection', connect):
-            with self.assertRaises(settings.EmbeddingError) as caught:
-                settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
-        self.assertEqual((caught.exception.code, resolved, connects),
-                         ('local_endpoint_unreachable', ['127.0.0.1'], [('127.0.0.1', 9)]))
-        connects.clear()
-        # A name that resolves elsewhere is refused before any connection.
-        with patch.object(socket, 'getaddrinfo', lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('10.255.255.4', 9))]), \
-                patch.object(socket, 'create_connection', connect):
-            with self.assertRaises(settings.EmbeddingError) as caught:
-                settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
-        self.assertEqual((caught.exception.code, connects), ('local_endpoint_not_loopback', []))
-        # A stable answer: the connection is made to exactly the checked address.
-        with patch.object(socket, 'getaddrinfo', lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 9))]), \
-                patch.object(socket, 'create_connection', connect):
-            with self.assertRaises(settings.EmbeddingError):
-                settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
-        self.assertEqual(connects, [('127.0.0.1', 9)])
+        for label, error, expected in (('refused', ConnectionRefusedError, ['127.0.0.1', '::1']),
+                                       ('timeout', TimeoutError, ['127.0.0.1']),
+                                       ('other', OSError, ['127.0.0.1'])):
+            with self.subTest(label=label):
+                connects.clear()
+
+                def connect(address, *a, **k):
+                    connects.append(address[0])
+                    raise error
+                with patch.object(socket, 'getaddrinfo', side_effect=AssertionError('resolved')), \
+                        patch.object(socket, 'create_connection', connect):
+                    with self.assertRaises(settings.EmbeddingError) as caught:
+                        settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
+                self.assertEqual((caught.exception.code, connects), ('local_endpoint_unreachable', expected))
+        self.assertEqual(settings._budget_calls(self.state), 0)
 
     def test_an_oversized_answer_is_cut_while_reading(self):
         """Defect 1: a 15 MB answer was read and parsed whole. A prompt answer may be at most
@@ -1568,22 +1569,11 @@ class HandoffRulesTest(Base):
 
 
 class LocalFallbackTest(Base):
-    """Hardening 1: `localhost` is ::1 first on macOS; a server on 127.0.0.1 only was unreachable,
-    and the attempt was counted in the daily budget."""
+    """Hardening 1, revised for upstream's loopback rule (59498690): `localhost` is dialed at
+    127.0.0.1 first and at [::1] only when nothing listens there; an attempt that never
+    connected is not counted in the daily budget."""
 
-    def both(self, port):
-        """`localhost` answers ::1 then 127.0.0.1; a literal address resolves to itself, as the real
-        resolver does (create_connection looks the literal up again)."""
-        real = socket.getaddrinfo
-
-        def resolve(host, *a, **k):
-            if host == 'localhost':
-                return [(socket.AF_INET6, socket.SOCK_STREAM, 6, '', ('::1', port, 0, 0)),
-                        (socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', port))]
-            return real(host, *a, **k)
-        return resolve
-
-    def test_each_checked_loopback_address_is_tried_in_order(self):
+    def test_localhost_reaches_a_server_on_127_0_0_1_without_trying_ipv6(self):
         seen = []
         server = served(answering(seen))
         self.addCleanup(server.server_close)
@@ -1592,13 +1582,29 @@ class LocalFallbackTest(Base):
         settings.set_mode(self.state, 'shadow', endpoint='local', base_url=f'http://localhost:{port}/v1', model='m')
         config = settings.load_config(self.state)
         connects, real = [], socket.create_connection
-        with patch.object(socket, 'getaddrinfo', self.both(port)), \
-                patch.object(socket, 'create_connection', lambda address, *a, **k: connects.append(address[0]) or real(address, *a, **k)):
+        with patch.object(socket, 'create_connection', lambda address, *a, **k: connects.append(address[0]) or real(address, *a, **k)):
             vectors, _ = settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=2)
-        self.assertEqual((len(vectors), len(seen)), (1, 1))
-        self.assertEqual(connects[-1], '127.0.0.1')
-        self.assertIn('::1', connects)
+        self.assertEqual((len(vectors), len(seen), connects), (1, 1, ['127.0.0.1']))
         self.assertEqual(settings._budget_calls(self.state), 1)
+
+    def test_ipv6_is_used_only_when_nothing_listens_on_127_0_0_1(self):
+        seen = []
+        server = served(answering(seen))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        settings.set_mode(self.state, 'shadow', endpoint='local', base_url=f'http://localhost:{port}/v1', model='m')
+        config = settings.load_config(self.state)
+        connects, real = [], socket.create_connection
+
+        def connect(address, *a, **k):
+            connects.append(address[0])
+            if address[0] == '127.0.0.1':
+                raise ConnectionRefusedError
+            return real(('127.0.0.1', address[1]), *a, **k)  # the test server stands in for [::1]
+        with patch.object(socket, 'create_connection', connect):
+            vectors, _ = settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=2)
+        self.assertEqual((len(vectors), len(seen), connects), (1, 1, ['127.0.0.1', '::1']))
 
     def test_a_request_that_never_connected_is_not_counted(self):
         settings.set_mode(self.state, 'shadow', endpoint='local', base_url='http://localhost:9/v1', model='m')
@@ -1608,16 +1614,15 @@ class LocalFallbackTest(Base):
         def connect(address, *a, **k):
             refused.append(address[0])
             raise ConnectionRefusedError
-        with patch.object(socket, 'getaddrinfo', self.both(9)), patch.object(socket, 'create_connection', connect):
+        with patch.object(socket, 'create_connection', connect):
             with self.assertRaises(settings.EmbeddingError) as caught:
                 settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
         self.assertEqual((caught.exception.code, caught.exception.sent, refused),
-                         ('local_endpoint_unreachable', False, ['::1', '127.0.0.1']))
+                         ('local_endpoint_unreachable', False, ['127.0.0.1', '::1']))
         self.assertEqual(settings._budget_calls(self.state), 0)
         self.assertEqual([r for r in self.log() if r.get('purpose') == 'query'], [])
         # A request whose body was sent and failed is counted, as before.
-        with patch.object(socket, 'getaddrinfo', self.both(9)), \
-                patch.object(settings, '_transport', FakeEmbeddings(error=OSError('reset'))):
+        with patch.object(settings, '_transport', FakeEmbeddings(error=OSError('reset'))):
             with self.assertRaises(settings.EmbeddingError):
                 settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=1)
         self.assertEqual(settings._budget_calls(self.state), 1)
@@ -1924,9 +1929,10 @@ class Round4Test(Base):
 class WindowsCiTest(Base):
     """windows-latest CI (cebaa580): behaviour that only passed on POSIX by luck."""
 
-    def test_a_slowly_refused_address_leaves_time_for_the_next(self):
-        """Windows refuses a loopback connection only after ~2 s of retries: `localhost` (::1
-        first) with a server on 127.0.0.1 used up the whole 2 s request on the ::1 attempt."""
+    def test_a_slowly_refusing_ipv6_attempt_never_delays_a_server_on_127_0_0_1(self):
+        """Windows refuses a loopback connection only after ~2 s of retries: `localhost` (then
+        ::1 first) with a server on 127.0.0.1 used up the whole 2 s request on the ::1 attempt.
+        127.0.0.1 is dialed first now, so [::1] is not tried at all."""
         seen = []
         server = served(answering(seen))
         self.addCleanup(server.server_close)
@@ -1937,20 +1943,16 @@ class WindowsCiTest(Base):
         given, real = [], socket.create_connection
 
         def connect(address, timeout=None, *a, **k):
-            given.append((address[0], timeout))
+            given.append(address[0])
             if address[0] == '::1':
                 time.sleep(min(timeout, 2.0))  # what Windows does before WSAECONNREFUSED
                 raise ConnectionRefusedError
             return real(address, timeout, *a, **k)
-        with patch.object(socket, 'getaddrinfo', LocalFallbackTest.both(self, port)), \
-                patch.object(socket, 'create_connection', connect):
+        with patch.object(socket, 'create_connection', connect):
             started = time.monotonic()
             vectors, _ = settings.embed(self.state, config, ['quartz deploy'], purpose='query', timeout=2)
             elapsed = time.monotonic() - started
-        self.assertEqual((len(vectors), len(seen)), (1, 1))
-        self.assertEqual([address for address, _ in given], ['::1', '127.0.0.1'])
-        self.assertLessEqual(given[0][1], settings.LOCAL_CONNECT_TRY)
-        self.assertGreater(given[1][1], 1.0)                     # the last address gets the rest
+        self.assertEqual((len(vectors), len(seen), given), (1, 1, ['127.0.0.1']))
         self.assertLess(elapsed, 1.5)
         self.assertEqual(settings._budget_calls(self.state), 1)
 
