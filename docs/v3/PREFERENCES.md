@@ -116,6 +116,12 @@ dosyası hiçbir ayarı kaydettirmez. Sınır aşılınca oturum başındaki uya
 ve kayıpsız `companion-compact` komutu [companion incelemesinde](COMPANION-PARITY.md)
 anlatılır.
 
+`Last-Session.md` sınırı aşıldığında `companion-compact`, yeni oturumlara yer bırakmak
+için dosyayı ayarlanan sınırın %70’ine indirmeyi hedefler. Örneğin 4.000 karakterde
+arşivleme başlamaz. 4.001 karakterde hedef 2.800 olur. Kartlar bölünmez. En yeni kart
+ve korunan oturumlar nedeniyle sonuç hedefin üzerinde kalabilir. `Threads.md` için
+arşivleme kendi sınırına ulaşıldığında durur.
+
 ## Oturum başı hafıza bağlamı
 
 Oturum başındaki hafıza bağlamı (ve "nerede kaldık" gibi süreklilik soruları) `Core`, `Kurallar`,

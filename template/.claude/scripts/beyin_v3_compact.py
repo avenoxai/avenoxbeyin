@@ -1326,9 +1326,9 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
         archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'
-        # Leave headroom only after crossing the configured 5,000 limit.
+        # Leave headroom only after crossing the configured limit.
         # Whole cards and protected sessions take precedence over the soft target.
-        goal = 3500 if name == 'Last-Session.md' and limit == 5000 else limit
+        goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
         result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners)
         report.update(archive=archive_relative)
         if result is None:

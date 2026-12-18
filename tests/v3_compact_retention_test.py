@@ -85,15 +85,24 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(threads.read_bytes(), before)
         self.assertEqual(self.run_compact()['status'], 'within_limit')
 
-    def test_other_last_session_limits_keep_existing_target(self):
+    def test_last_session_headroom_scales_with_limit(self):
         name = 'Last-Session.md'
         (self.state / 'companion-limits.json').write_text(
             json.dumps({'schema': 1, name: 4900, 'Threads.md': 8000}), encoding='utf8')
         cards = [f'## 2026-10-{day:02} 08:00\n' + 'a' * 350 + '\n' for day in range(14, 0, -1)]
         live = self.write(name, '# Last Session\n' + ''.join(cards))
         self.assertEqual(self.run_compact()['status'], 'compacted')
-        self.assertTrue(3500 < len(live.read_bytes().decode()) <= 4900)
+        self.assertTrue(3050 < len(live.read_bytes().decode()) <= 3430)
 
+    def test_last_session_protected_card_can_exceed_soft_target(self):
+        name = 'Last-Session.md'
+        (self.state / 'companion-limits.json').write_text(
+            json.dumps({'schema': 1, name: 2000, 'Threads.md': 8000}), encoding='utf8')
+        latest = '## 2026-10-04 10:00\n' + 'x' * 1500 + '\n'
+        live = self.write(name, '# Last Session\n' + latest + '## 2026-10-03 10:00\n' + 'y' * 600)
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertIn(latest, live.read_bytes().decode())
+        self.assertEqual(self.run_compact()['status'], 'within_limit')
 
     def archive(self, name='Threads', month='2026-10'):
         return self.target / 'Arşiv' / f'{name}-{month}.md'
