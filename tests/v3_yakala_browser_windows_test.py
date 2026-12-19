@@ -618,6 +618,30 @@ class BrowserDocumentPublicPathTest(unittest.TestCase):
             self.assertEqual([c.args[0] for c in read.call_args_list], ['browser_document', 'browser_document'])
             self.assertEqual(read.call_args.args[1:], ({'hwnd': 42, 'app': app, 'at': [-10, 20]}, .2, cancel))
 
+    def test_default_timeout_uses_opera_budget_for_warmup_readers_and_address_budget_for_others(self):
+        with self.reader(dict(DOCUMENT, hover_value=LINK, hover_name='A link')) as read:
+            self.assertEqual(y.windows_browser_url(42, 'browser'), PAGE)
+            self.assertEqual(y.windows_hovered_link(42, 'browser', [-10, 20]), (LINK, 'A link'))
+            self.assertEqual(y._windows_document_snapshot(42, 'browser'), dict(DOCUMENT, hover_value=LINK, hover_name='A link'))
+            self.assertEqual(y.windows_browser_url(42, 'chrome'), PAGE)
+            self.assertEqual(y.windows_browser_url(42, 'brave'), PAGE)
+            self.assertEqual(y.windows_browser_url(42, 'firefox'), PAGE)
+            self.assertEqual(y.windows_hovered_link(42, 'zen', [-10, 20]), (LINK, 'A link'))
+            self.assertEqual(y.windows_hovered_link(42, 'chrome', [-10, 20]), (PAGE, 'Current page'))
+        self.assertEqual(
+            [c.args[2] for c in read.call_args_list],
+            [y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.OPERA_TIMEOUT, y.OPERA_TIMEOUT,
+             y.ADDRESS_TIMEOUT, y.ADDRESS_TIMEOUT, y.ADDRESS_TIMEOUT],
+        )
+        for app, brand, expected in (('browser', 'Yandex', y.OPERA_TIMEOUT),
+                                     ('firefox', 'Mozilla Firefox', y.ADDRESS_TIMEOUT)):
+            context = {'hwnd': 42, 'uygulama': app, 'pencere': 'Current page - ' + brand}
+            with self.subTest(app=app), self.reader(dict(DOCUMENT)) as read, \
+                    patch.object(y, '_win_foreground', return_value=42), \
+                    patch.object(y, '_win_title', return_value=context['pencere']):
+                y.windows_enrich(context)
+            self.assertEqual(read.call_args.args[2], expected)
+
     def test_unsupported_families_and_unmeasured_arc_are_not_assumed_chromium(self):
         for app in ('arc', 'samsung', 'firefox-beta', 'zen_test', 'notbrowser', 'browser-test'):
             with self.subTest(app=app), self.reader(DOCUMENT) as read:

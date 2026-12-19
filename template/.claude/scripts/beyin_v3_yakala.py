@@ -4227,7 +4227,7 @@ def _windows_opera_snapshot(window, at=None, timeout=OPERA_TIMEOUT, cancel=None)
     request = {'hwnd': int(window)}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('opera', request, timeout, cancel)
+    return _windows_read('opera', request, OPERA_TIMEOUT if timeout is None else timeout, cancel)
 
 
 def _win_document_identity(window, app):
@@ -4573,13 +4573,14 @@ def _document_browser_snapshot(window, app, at=None):
     return result if _win_document_identity(window, app) == identity else {}
 
 
-def _windows_document_snapshot(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=None):
+def _windows_document_snapshot(window, app, at=None, timeout=None, cancel=None):
     if not window or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
         return {}
     request = {'hwnd': int(window), 'app': app}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('browser_document', request, timeout, cancel)
+    budget = (OPERA_TIMEOUT if app in WIN_DOCUMENT_CHROMIUM else ADDRESS_TIMEOUT) if timeout is None else timeout
+    return _windows_read('browser_document', request, budget, cancel)
 
 
 def _chromium_committed_url(window, class_name):
@@ -4632,7 +4633,7 @@ def tab_url(value):
     return _opera_url(value.strip()) if isinstance(value, str) else None
 
 
-def windows_browser_url(window, app, timeout=ADDRESS_TIMEOUT, cancel=None):
+def windows_browser_url(window, app, timeout=None, cancel=None):
     """A committed page URL from an existing omnibox or an explicitly allowlisted document."""
     app = (app or '').lower()
     name = WIN_CHROMIUM.get(app)
@@ -4650,11 +4651,13 @@ def windows_browser_url(window, app, timeout=ADDRESS_TIMEOUT, cancel=None):
         return _opera_url(_windows_document_snapshot(window, app, timeout=timeout, cancel=cancel).get('value'))
     if app == 'opera':
         return _opera_url(_windows_opera_snapshot(window, timeout=timeout, cancel=cancel).get('value'))
-    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, timeout, cancel)
+    # Scheme-omitted Chromium omnibox values fall back to _opera_snapshot() (OPERA_WARMUP = 0.8s).
+    budget = OPERA_TIMEOUT if timeout is None else timeout
+    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, budget, cancel)
     return tab_url(result.get('value'))
 
 
-def windows_hovered_link(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=None, extra=None, posts=False):
+def windows_hovered_link(window, app, at=None, timeout=None, cancel=None, extra=None, posts=False):
     """(url, text) of a real browser link under the pointer, e.g. a video card on a home page.
 
     `at` is the pointer position recorded at the key press (physical pixels); without it the current one.
@@ -4677,7 +4680,8 @@ def windows_hovered_link(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=N
             request['at'] = [int(at[0]), int(at[1])]
         if posts:
             request['posts'] = True
-        result = _windows_read('uia_link', request, timeout, cancel)
+        budget = ADDRESS_TIMEOUT if timeout is None else timeout
+        result = _windows_read('uia_link', request, budget, cancel)
     check = _opera_url if document_reader else tab_url
     url = check(result.get('value'))
     text = re.sub(r'\s+', ' ', str(result.get('name') or '')).strip()
