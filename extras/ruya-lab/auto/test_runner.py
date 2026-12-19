@@ -111,6 +111,15 @@ class Flow(unittest.TestCase):
 
     def test_weekly(self): self.example("weekly")
 
+    def test_late_weekly_report_distinguishes_note_and_chat_dates(self):
+        self.now = datetime(2026,12,21,1,15,tzinfo=r.TZ)
+        self.example("weekly")
+        report = (self.dest/"REPORT.md").read_text("utf8")
+        self.assertIn("Notlar için dönem sonu 2026-12-20", report)
+        self.assertIn("Sohbet taraması " + self.now.isoformat(timespec="minutes"), report)
+        self.assertEqual(r.load(self.dest/"packet.json")["automation"]["at"], self.now.isoformat())
+
+
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
         for hours,day in ((10,"20"),(-5,"19")):

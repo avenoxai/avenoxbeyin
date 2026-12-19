@@ -243,7 +243,15 @@ def run_review(mode,end,now,dest,*,probe=False):
         text+=(f"İlk taramada gizlilik nedeniyle atlanan {scope.get('skipped_private',0)}. "
                f"Sonraki elemede ayrılan {scope['messages_seen']-scope['eligible_messages']}. "
                f"Kapsam dışında kalan {scope['eligible_messages']-summary['selected_messages']}.\n")
-    text+="\n\nDönem sonu "+end.isoformat()+". Kaynak anahtarı aynı klasördeki sources.json dosyasında.\n"
+        # Notes use the scheduled date. Conversation preview and revalidation
+        # share the actual scan instant, even when the machine wakes up late.
+        text += "\nNotlar için dönem sonu " + end.isoformat() + "."
+        if scope.get("chat_status") == "ok":
+            cutoff = now.astimezone(TZ).isoformat(timespec="minutes")
+            text += " Sohbet taraması " + cutoff + " anına kadar."
+    else:
+        text += "\n\nDönem sonu " + end.isoformat() + "."
+    text += " Kaynak anahtarı aynı klasördeki sources.json dosyasında.\n"
     if not guard(): raise PermissionError("source changed")
     if commit_packet is not None:
         atom(dest/"packet.json",commit_packet)
