@@ -1009,13 +1009,16 @@ log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal'
         for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID'):
             env.pop(name, None)
         env['CLAUDE_CODE_SESSION_ID'] = raw_hex
-        done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
-                               '--state', str(self.state), 'session-undo', '--session', raw_hex, '--plan'],
-                              text=True, encoding='utf-8', capture_output=True, timeout=60, env=env, cwd=str(self.vault))
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        raw_plan = json.loads(done.stdout)
-        self.assertEqual([n['source'] for n in raw_plan['notes']], ['notes/rawhex.md'])
-        self.assertEqual(raw_plan['session'], session_key(raw_hex))
+        for client in ((), ('--client', 'claude')):
+            with self.subTest(client=client):
+                done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                       '--state', str(self.state), 'session-undo', '--session', raw_hex, *client,
+                                       '--plan'], text=True, encoding='utf-8', capture_output=True, timeout=60,
+                                      env=env, cwd=str(self.vault))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                raw_plan = json.loads(done.stdout)
+                self.assertEqual([n['source'] for n in raw_plan['notes']], ['notes/rawhex.md'])
+                self.assertEqual(raw_plan['session'], session_key(raw_hex))
 
 
 class ReceiptEvidenceTest(unittest.TestCase):
