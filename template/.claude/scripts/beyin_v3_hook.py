@@ -44,6 +44,7 @@ import uuid
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
+SEARCH_RESERVE = 2.5  # seconds of HOOK_BUDGET the sync wait leaves for retrieval (#1534)
 UNMATCHED_SHOWN = 8  # prompt words listed as unmatched (#909); each at most 64 characters
 COVERAGE_NOTICE_KEY = 'receipt_coverage_gap'  # once-per-session key (#960), independent of N
 HOOK_HEALTH_MAX_BYTES = 8 * 1024 * 1024
@@ -2264,7 +2265,10 @@ def main(*, grant_origin=None, gate=None):
             pending = False
             try:
                 if process is not None:
-                    process.wait(timeout=SYNC_WAIT)
+                    # The wait and the search share one budget. A sync still running after the wait
+                    # leaves only the previous index to read, so the wait never takes the search's share.
+                    process.wait(timeout=min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
+                                                             - (time.monotonic() - started))))
             except subprocess.TimeoutExpired:
                 pending = True
             if process is not None and not pending and process.returncode:
