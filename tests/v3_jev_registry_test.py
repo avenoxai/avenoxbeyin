@@ -56,6 +56,15 @@ class RegistryTest(unittest.TestCase):
         self.evaluate(capture)
         self.assertEqual(calls[0], ('https://legacy.invalid/v1/systemone', 'fixture'))
 
+    def test_user_agent_on_both_transports(self):
+        for transport in (client._transport, client._google_transport):
+            with self.subTest(transport=transport.__name__), patch.object(client, '_opener') as opener:
+                send = opener.return_value.open
+                send.return_value.__enter__.return_value.read.return_value = b'{}'
+                transport('https://example.invalid', {}, 'fixture', 1)
+                request = send.call_args.args[0]
+                self.assertEqual(request.get_header('User-agent'), 'beyin-v3-jev/1.0')
+
     def test_register_and_dispatch_with_cache(self):
         with patch.dict(client.PROVIDER_SPECS):
             spec = client.ProviderSpec('fixture', 'FIXTURE_API_KEY', 'https://example.invalid/chat/completions', 'test')

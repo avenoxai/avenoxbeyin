@@ -837,7 +837,7 @@ def _transport(endpoint, body, key, timeout, *, anthropic=False):
     auth = ({'x-api-key': key, 'anthropic-version': '2023-06-01'} if anthropic
             else {'Authorization': 'Bearer ' + key})
     request=urllib.request.Request(endpoint,data=json.dumps(body).encode(),
-        headers={**auth,'Content-Type':'application/json'},method='POST')
+        headers={**auth,'Content-Type':'application/json','User-Agent':'beyin-v3-jev/1.0'},method='POST')
     with _opener(endpoint).open(request,timeout=timeout) as response:
         raw=response.read(1000001)
         if len(raw)>1000000: raise ValueError('response_too_large')
@@ -847,7 +847,7 @@ def _transport(endpoint, body, key, timeout, *, anthropic=False):
 def _google_transport(endpoint, body, key, timeout):
     """Gemini API: the key goes in x-goog-api-key (never a URL parameter); redirects are refused."""
     request=urllib.request.Request(endpoint,data=json.dumps(body,ensure_ascii=False).encode('utf-8'),
-        headers={'x-goog-api-key':key,'Content-Type':'application/json'},method='POST')
+        headers={'x-goog-api-key':key,'Content-Type':'application/json','User-Agent':'beyin-v3-jev/1.0'},method='POST')
     with _opener(endpoint).open(request,timeout=timeout) as response:
         raw=response.read(1000001)
         if len(raw)>1000000: raise ValueError('response_too_large')
