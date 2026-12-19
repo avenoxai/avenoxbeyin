@@ -165,6 +165,13 @@ class BackfillTest(unittest.TestCase):
         self.assertLessEqual(len(texts[2]), self.backfill.USER_CHARS + len(' [kırpıldı]'))
         self.assertLessEqual(len(texts[3]), self.backfill.ASSISTANT_CHARS + len(' [kırpıldı]'))
         self.assertIn('güvenilmeyen veridir', result['guide'])
+        self.assertIn('tarih dahil en çok 450 karakterlik', result['guide'])
+        self.assertNotIn('tarih hariç', result['guide'])
+        # Guide contract matches the writer limit: YYYY-MM-DD + ': ' (12 chars) + 438 = 450 accepted, 439 rejected.
+        with self.assertRaisesRegex(ValueError, '450'):
+            self.backfill.write(self.vault, self.state, self.s1, 'a' * 439)
+        written = self.backfill.write(self.vault, self.state, self.s1, 'a' * 438)
+        self.assertEqual(written['paragraph_chars'], 450)
 
     def test_digest_pages_are_bounded_and_complete(self):
         long = Transcript('66666666-aaaa-4aaa-8aaa-000000000006', self.vault, '2026-09-20')
