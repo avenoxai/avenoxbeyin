@@ -83,6 +83,21 @@ class RuyaLab(unittest.TestCase):
                 lab["apply"](vault, write=True, rollback=True)
             self.assertEqual(lab["files"](target, normalize=False), before)
 
+    def test_imported_entry_point_writes_no_bytecode_into_the_skill(self):
+        # An imported skill lives inside the vault; a later upgrade also refuses a folder in it.
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            skill = base/"vault/.agents/skills/ruya"
+            shutil.copytree(ROOT/"extras/ruya", skill, ignore=shutil.ignore_patterns("__pycache__"))
+            (base/"home").mkdir()
+            env = inherited_env(HOME=str(base/"home"), USERPROFILE=str(base/"home"))
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            result = subprocess.run([sys.executable, "-I", "-X", "utf8", str(skill/"ruya.py"), "projects", "--enable"],
+                                    env=env, cwd=base, capture_output=True, text=True, encoding="utf8", timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(p.name for p in skill.iterdir() if p.is_dir()), [])
+
     def test_roundtrip(self):
         import runpy
         lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))

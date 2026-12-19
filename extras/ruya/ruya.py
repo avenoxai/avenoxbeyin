@@ -10,6 +10,7 @@ import sqlite3
 import sys
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # the imported skill folder lives inside the vault
     sys.path.append(str(Path(__file__).resolve().parent))
 
 import ozet
