@@ -1266,6 +1266,14 @@ And another link on line 8: [[Components/Auth]].
         self.assertEqual(linter.extract_note_title(folder / "empty-h1.md"), "empty-h1")
         self.assertEqual(linter.extract_note_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
 
+    def test_moc_title_takes_only_h1_and_strips_hashes_before_trailing_space(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "h2-first.md").write_text("## Alt Başlık\n\n# Müşteri Notu\n", encoding="utf-8")
+        (folder / "trailing.md").write_text("# Şifre Politikası ##  \n", encoding="utf-8")
+        self.assertEqual(linter.extract_note_title(folder / "h2-first.md"), "Müşteri Notu")
+        self.assertEqual(linter.extract_note_title(folder / "trailing.md"), "Şifre Politikası")
+
     def test_moc_title_uses_the_same_snapshot_as_visibility(self):
         folder = self.vault / "knowledge"
         folder.mkdir()
