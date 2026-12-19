@@ -155,8 +155,24 @@ def _ruya3_changed(c,snap,path,text):
     new=_ruya3_digests(parts,snap)
     if old==new:return []
     if max(len(old),len(new))>12000:return [(h,t,parts[i-1][1] if i else '') for i,(h,t) in enumerate(parts)]
+    ops=SequenceMatcher(None,old,new).get_opcodes()
+    # The generated outcomes window drops complete entries at the front and
+    # appends new ones. A surviving dated entry after the unchanged guide is
+    # not a new decision. Still check the entire appended range below.
+    if (path=="knowledge/v3/outcomes.md" and
+            [op[0] for op in ops]==["equal","delete","equal","insert"]):
+        import re
+        first,tail=ops[2][3:5]
+        header=[line for _,line in parts[:first]]
+        if (header[:6]==['---','{','"generated": true,','"kind": "receipt-index"','}','---']
+                and len(header)==9 and header[6]=="# Outcome source index"
+                and header[7].startswith("This index links semantic receipts.")
+                and re.match(r"Only the \d+ newest receipts are listed\.",header[8])
+                and parts[tail-1][1].startswith("Source: ")
+                and all(re.match(r"- \d{4}-\d\d-\d\d: ",parts[k][1]) for k in (first,tail))):
+            ops=ops[3:]
     delta=[]
-    for op,a,b,i,j in SequenceMatcher(None,old,new).get_opcodes():
+    for op,a,b,i,j in ops:
         if op=='equal':continue
         if op=='delete':
             # Removing a line can join an instruction to its preceding subject.

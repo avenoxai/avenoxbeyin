@@ -2,6 +2,8 @@
 
 ## 0.5.3 · 19 Aralık 2026
 
+- Otomatik sonuç dizini eski bir kaydı listeden çıkardığında, üstte kalan değişmemiş satır yeniden karar sayılmaz. Yeni kayıtlar denetlenmeye devam eder.
+
 - Haftalık raporda notların dönem sonu ve sohbetin tarandığı an ayrı yazılır. Gecikmeli çalışmada tarihler farklı olabilir. Seçim kapsamı değişmez.
 - Değerlendirmede olay toplamları korunur. Kart başına son karar ve son sonuç ayrı sayılır. Arşivdeki taslak ve önceki sürüm yanıtları ayrıca gösterilir.
 - Geri dönüşte birden fazla yedek aynı metni farklı satır sonlarıyla içeriyorsa araç özgün dosyayı tahmin etmeden durur. Yedekler korunur.

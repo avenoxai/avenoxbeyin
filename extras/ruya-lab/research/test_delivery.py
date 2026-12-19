@@ -39,6 +39,30 @@ class Delivery(unittest.TestCase):
     def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
     def answer(self,*args,**kwargs):
         with self.c:return q.respond(self.c,self.v,self.h,'answer',self.k[:8],*args,**kwargs)
+    def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
+        import delivery
+        path = "knowledge/v3/outcomes.md"
+        header = ('---\n{\n  "generated": true,\n  "kind": "receipt-index"\n}\n---\n'
+                  '# Outcome source index\n\nThis index links semantic receipts. '
+                  'It is not an automatic knowledge compiler.\n\n'
+                  'Only the 2 newest receipts are listed. Older receipts remain in '
+                  '`receipts/`; `python3 beyin.py recap --since YYYY-MM-DD --until YYYY-MM-DD` lists them by date.\n\n')
+        first = "- 2026-02-01: İlk teslim.\n  Source: [[receipts/first]]\n"
+        prior = "- 2026-02-02: Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
+        new = "- 2026-02-03: Çizim tamamlandı.\n  Source: [[receipts/new]]\n"
+        def changes(before, after, name=path):
+            hashes = delivery._ruya3_digests(delivery._ruya3_parts(before), "snap")
+            self.c.execute("INSERT OR REPLACE INTO delivery_lines VALUES (?,?,?)",
+                           ("snap", name, b"".join(hashes)))
+            return [line for _,line,_ in delivery._ruya3_changed(self.c,"snap",name,after)]
+        old = header + first + prior
+        rolled = header + prior + new
+        self.assertEqual(changes(old, rolled), [line.strip() for line in new.splitlines()])
+        self.assertIn(prior.splitlines()[0], changes(old, rolled, "notes.md"))
+        self.assertIn(prior.splitlines()[0], changes(old, rolled.replace('"generated": true','"generated": false')))
+        self.assertIn(prior.splitlines()[0], changes(header + first + new, rolled))
+        self.assertIn(prior.splitlines()[0], changes(old, header + prior))
+
     def test_invalid_evidence_keeps_decision_and_notice_private(self):
         path = self.dir/'s.md'
         original = path.read_bytes()
