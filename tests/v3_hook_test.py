@@ -1777,6 +1777,50 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(self.invoke(dict(second, lastUserInput='zzqx'), 'antigravity',
                                      extra=['--event', 'PreInvocation']), {})
 
+    def test_antigravity_marker_of_a_conversation_in_use_is_not_swept_as_idle(self):
+        # RUNTIME.md: a conversation idle longer than a day gets its opening once more. The marker
+        # was written only at the start and on a checkpoint, so retention swept it a day after the
+        # start even while messages kept arriving, and the next message got the opening again.
+        import beyin_v3_retention as retention
+        self.seed()
+        conversation = 'agy-marker-in-use'
+        base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+        self.invoke(dict(base, hookEventName='SessionStart', lastUserInput='Nebula calibration status?'),
+                    'antigravity', extra=['--event', 'SessionStart'])
+        marker = self.hook.antigravity_session_marker(self.state, conversation)
+        aged = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS + 1800
+        os.utime(marker, (aged, aged))
+        turn = dict(base, hookEventName='PreInvocation', invocationNum=0, initialNumSteps=9,
+                    lastUserInput='Who owns Nebula calibration?')
+        text = self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation'])['injectSteps'][0]['ephemeralMessage']
+        self.assertNotIn('companion protocol', text)
+        # An hour after this message the conversation is still not idle for a day.
+        self.assertGreater(marker.stat().st_mtime, time.time() - 600)
+        later = time.time() + 3600
+        self.assertLess(later - marker.stat().st_mtime, retention.SESSION_MARKER_MAX_AGE_SECONDS)
+
+    def test_antigravity_marker_refresh_is_hourly_and_never_revives_an_expired_marker(self):
+        # #1592: a message refreshes the marker at most once an hour. A marker already past the
+        # retention age (idle for a day, not swept yet) stays expired so the sweep still reopens it.
+        import beyin_v3_retention as retention
+        self.seed()
+        conversation = 'agy-marker-refresh-bounds'
+        base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+        self.invoke(dict(base, hookEventName='SessionStart', lastUserInput='Nebula calibration status?'),
+                    'antigravity', extra=['--event', 'SessionStart'])
+        marker = self.hook.antigravity_session_marker(self.state, conversation)
+        turn = dict(base, hookEventName='PreInvocation', invocationNum=0, initialNumSteps=9)
+        recent = time.time() - 600
+        os.utime(marker, (recent, recent))
+        self.invoke(dict(turn, lastUserInput='Who owns Nebula calibration?'), 'antigravity',
+                    extra=['--event', 'PreInvocation'])
+        self.assertAlmostEqual(marker.stat().st_mtime, recent, delta=1)
+        expired = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS - 60
+        os.utime(marker, (expired, expired))
+        self.invoke(dict(turn, lastUserInput='And the reviewer?'), 'antigravity',
+                    extra=['--event', 'PreInvocation'])
+        self.assertAlmostEqual(marker.stat().st_mtime, expired, delta=1)
+
     def test_antigravity_start_does_not_search_the_first_message(self):
         # #1082: the native SessionStart has a 5 s limit; searching the vault for lastUserInput there
         # was killed on large vaults. The opening is companion context only; the first message is
