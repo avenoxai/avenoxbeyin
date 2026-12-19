@@ -2936,72 +2936,62 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.assertNotIn('failed or conflicted', context)
         self.assertFalse((self.state / 'hook-error.json').exists())
 
-    def test_pending_sync_wait_leaves_retrieval_its_share_of_the_hook_budget(self):
-        # #1534: the prompt hook waited the full SYNC_WAIT for a sync that was still running and
-        # then gave retrieval only what remained of started + HOOK_BUDGET. On Windows a busy
-        # index makes the search take about a second, so the turn lost its context. The worker
-        # here really waits out its timeout and the search costs 2.2 s, as a contended read can.
+    def assert_sync_budget(self, startup, expected_wait):
+        # #1534: measure what the hook grants the worker and the real lookup.
+        # Sleeping through 3.5 of the 3.8 seconds left CI only 300 ms of jitter.
+        # The lock test above still exercises the real wall-clock bound.
         self.seed()
+        trace = self.root / 'sync-budget.json'
         wrapper = self.root / 'slow_search_hook.py'
-        wrapper.write_text(f'''import runpy, subprocess, sys, time
+        wrapper.write_text(f'''import json, subprocess, sys, time
+from pathlib import Path
+from unittest.mock import Mock
 sys.path.insert(0, {str(SCRIPTS)!r})
+import beyin_v3, beyin_v3_hook as hook, beyin_v3_corrections, beyin_v3_preferences
+# Only the hook reads the simulated clock. Keep the store and SQLite on real time.
+now = time.monotonic()
+timing = {{}}
+hook.time = Mock(wraps=time)
+hook.time.monotonic.side_effect = lambda: now
+def record_prompt(*args, **kwargs):
+    global now
+    now += {startup!r}
 class SlowWorker:
     returncode = None
     def __init__(self, *args, **kwargs):
         pass
     def wait(self, timeout=None):
-        time.sleep(timeout or 0)
+        global now
+        timing['wait'] = timeout
+        now += timeout
         raise subprocess.TimeoutExpired('worker', timeout)
 subprocess.Popen = SlowWorker
-import beyin_v3, beyin_v3_preferences
 beyin_v3_preferences.claim_check = lambda *args, **kwargs: True
+beyin_v3_corrections.record_prompt = record_prompt
 original = beyin_v3.MemoryStore.context_for
-def slow_context_for(self, *args, **kwargs):
-    time.sleep(2.2)
+def measured_lookup(self, *args, **kwargs):
+    timing['search'] = kwargs['deadline'] - now
+    Path({str(trace)!r}).write_text(json.dumps(timing), encoding='utf-8')
     return original(self, *args, **kwargs)
-beyin_v3.MemoryStore.context_for = slow_context_for
+beyin_v3.MemoryStore.context_for = measured_lookup
 sys.argv[0] = {str(HOOK)!r}
-runpy.run_path({str(HOOK)!r}, run_name='__main__')
+hook.run_installed()
 ''', encoding='utf-8')
         self.env.pop('BEYIN_V3_NO_SPAWN')
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'slow-search', 'event_id': 'slow-search-1',
                    'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
         context = self.invoke(payload, 'claude', script=wrapper)['hookSpecificOutput']['additionalContext']
+        timing = json.loads(trace.read_text(encoding='utf-8'))
+        self.assertAlmostEqual(timing['wait'], expected_wait, places=5)
+        self.assertAlmostEqual(timing['search'], 2.5, places=5)
         self.assertIn('Synthetic Reviewer', context)
         self.assertNotIn('süre sınırı', context)
 
+    def test_pending_sync_wait_leaves_retrieval_its_share_of_the_hook_budget(self):
+        self.assert_sync_budget(startup=0.0, expected_wait=1.3)
+
     def test_slow_hook_start_shortens_the_sync_wait_instead_of_the_search(self):
-        # #1534: the sync wait counts the hook's own time since start. When the work before the
-        # wait already took a second, a fixed 1.3 s wait would still push the search past the budget.
-        self.seed()
-        wrapper = self.root / 'slow_start_hook.py'
-        wrapper.write_text(f'''import runpy, subprocess, sys, time
-sys.path.insert(0, {str(SCRIPTS)!r})
-class SlowWorker:
-    returncode = None
-    def __init__(self, *args, **kwargs):
-        pass
-    def wait(self, timeout=None):
-        time.sleep(timeout or 0)
-        raise subprocess.TimeoutExpired('worker', timeout)
-subprocess.Popen = SlowWorker
-import beyin_v3, beyin_v3_corrections, beyin_v3_preferences
-beyin_v3_preferences.claim_check = lambda *args, **kwargs: True
-beyin_v3_corrections.record_prompt = lambda *args, **kwargs: time.sleep(1.0)
-original = beyin_v3.MemoryStore.context_for
-def slow_context_for(self, *args, **kwargs):
-    time.sleep(2.2)
-    return original(self, *args, **kwargs)
-beyin_v3.MemoryStore.context_for = slow_context_for
-sys.argv[0] = {str(HOOK)!r}
-runpy.run_path({str(HOOK)!r}, run_name='__main__')
-''', encoding='utf-8')
-        self.env.pop('BEYIN_V3_NO_SPAWN')
-        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'slow-start', 'event_id': 'slow-start-1',
-                   'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
-        context = self.invoke(payload, 'claude', script=wrapper)['hookSpecificOutput']['additionalContext']
-        self.assertIn('Synthetic Reviewer', context)
-        self.assertNotIn('süre sınırı', context)
+        self.assert_sync_budget(startup=1.0, expected_wait=0.3)
 
     def test_user_prompt_submit_without_index_keeps_pending_notice(self):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'first-sync', 'event_id': 'first-sync-1',
