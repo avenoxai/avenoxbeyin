@@ -102,7 +102,7 @@ açıp kapat ve 6 numaralı kontrolü tekrarla.
 ### 5. python3-missing işareti
 
 ```bash
-f=".claude/scripts/.state/python3-missing"; if [ -f "$f" ]; then t=$(head -1 "$f" 2>/dev/null); [ -n "$t" ] || t=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f" 2>/dev/null || stat -c '%y' "$f" 2>/dev/null | cut -d. -f1 || echo "dosya mevcut"); echo "isaret VAR, tarih: $t"; else echo "isaret yok"; fi
+f=".claude/scripts/.state/python3-missing"; if [ -f "$f" ]; then t=$(head -1 "$f" 2>/dev/null); [ -n "$t" ] || t=$(stat -c '%y' "$f" 2>/dev/null | cut -d. -f1); [ -n "$t" ] || t=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f" 2>/dev/null); [ -n "$t" ] || t="dosya mevcut"; echo "isaret VAR, tarih: $t"; else echo "isaret yok"; fi
 ```
 
 🟢 işaret yok. 🔴 işaret var: hook'lar python3 bulamadığı için JSON kaçışını yapamamış.

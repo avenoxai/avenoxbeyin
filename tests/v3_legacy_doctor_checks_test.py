@@ -18,7 +18,7 @@ import tempfile
 import time
 import unittest
 
-from v3_package_helpers import ROOT
+from v3_package_helpers import ROOT, inherited_env
 
 POSIX_DOCTOR = ROOT / 'template/.claude/skills/beyin-doktor/SKILL.md'
 WINDOWS_DOCTOR = ROOT / 'scripts/skill.beyin-doktor.windows.md'
@@ -77,7 +77,7 @@ class V2DoctorChecksTest(unittest.TestCase):
     def _run_posix_check8(self):
         bash_block = _section_code_block(POSIX_DOCTOR, '8.', 'bash')
         py_code = _extract_heredoc_python(bash_block)
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
+        env = inherited_env(PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
         result = subprocess.run(
             [sys.executable, '-B', '-c', py_code],
             cwd=str(self.vault),
@@ -96,7 +96,7 @@ class V2DoctorChecksTest(unittest.TestCase):
             self.skipTest('PowerShell not available on this host')
         script_file = Path(self.tmp.name) / 'check.ps1'
         script_file.write_text(script_text, encoding='utf-8')
-        run_env = dict(os.environ)
+        run_env = inherited_env()
         if env:
             run_env.update(env)
         result = subprocess.run(
@@ -142,6 +142,16 @@ class V2DoctorChecksTest(unittest.TestCase):
         out_corrupt = self._run_posix_check8()
         self.assertIn('HATA | health | okunamayan-json', out_corrupt)
         self.assertIn('ozet: son 48 saatte 1 hata, 0 uyari', out_corrupt)
+
+    def test_posix_check8_skips_records_that_are_not_objects(self):
+        # A bare string row (an array member or a JSONL line) used to crash on r.get().
+        record = json.dumps({'ts': int(time.time()), 'component': 'flush', 'error': 'fail:x'})
+        for raw in ('["warn:loose", ' + record + ']', '"warn:loose"\n' + record + '\n{broken\n'):
+            with self.subTest(raw=raw):
+                (self.state / 'health.json').write_text(raw, encoding='utf-8')
+                out = self._run_posix_check8()
+                self.assertIn('HATA | flush | fail:x |', out)
+                self.assertIn('ozet: son 48 saatte 1 hata, 0 uyari', out)
 
     def test_windows_check8_parses_compile_multiline_health_json_and_fallbacks(self):
         ps_block = _section_code_block(WINDOWS_DOCTOR, '8.', 'powershell')
@@ -192,9 +202,21 @@ class V2DoctorChecksTest(unittest.TestCase):
         out_win = self._run_ps_block(ps_block).strip()
         self.assertRegex(out_win, r'^isaret VAR, tarih: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$')
 
+    def test_posix_check5_reports_timestamp_for_zero_byte_python3_missing_marker(self):
+        bash = shutil.which('bash')
+        if os.name == 'nt' or not bash:
+            self.skipTest('POSIX shell not available on this host')
+        marker = self.state / 'python3-missing'
         bash_block = _section_code_block(POSIX_DOCTOR, '5.', 'bash')
-        self.assertIn('stat ', bash_block)
-        self.assertIn('isaret VAR, tarih:', bash_block)
+        run = lambda: subprocess.run([bash, '-c', bash_block], cwd=str(self.vault), env=inherited_env(),
+                                     capture_output=True, text=True, encoding='utf-8', timeout=30).stdout.strip()
+        marker.write_bytes(b'')
+        # GNU stat reads -f as --file-system and prints file-system rows: the date must be the mtime alone.
+        self.assertRegex(run(), r'^isaret VAR, tarih: \d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$')
+        marker.write_text('2026-12-01 10:00\n', encoding='utf-8')
+        self.assertEqual(run(), 'isaret VAR, tarih: 2026-12-01 10:00')
+        marker.unlink()
+        self.assertEqual(run(), 'isaret yok')
 
     def test_v3_installer_recognizes_updated_and_previous_v2_doctor_digests(self):
         installer = _load_module('v2_doctor_installer', ROOT / 'scripts/install_v3.py')
