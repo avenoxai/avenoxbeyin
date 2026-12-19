@@ -8,6 +8,7 @@ happen; otherwise the next update no longer knows a component was excluded and i
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,90 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
     def skill_files(self, name):
         return sorted(p.relative_to(self.vault).as_posix() for p in self.vault.glob('.*/skills/' + name + '/SKILL.md'))
 
+    def test_ruya_is_optional_only_on_initial_install(self):
+        self.assertNotIn('ruya_notice', self.run_installer('--plan'))
+        first = self.run_installer()
+        self.assertEqual(first['status'], 'installed')
+        self.assertIn('kapalı', first['ruya_notice'])
+        self.assertIn('izin', first['ruya_notice'])
+        self.assertIn('kota', first['ruya_notice'])
+        self.assertFalse(self.skill_files('ruya'))
+        self.assertFalse((self.base / 'home' / '.ruya').exists())
+        self.assertNotIn('ruya_notice', self.run_installer())
+        self.assertNotIn('ruya_notice', self.run_installer('--plan'))
+
+    def test_synced_vault_does_not_repeat_notice_with_new_machine_state(self):
+        self.run_installer()
+        # Sync vault contents, excluding files that embed machine-specific paths.
+        (self.vault / '.beyin-runtime.json').rename(self.base / 'runtime.json')
+        (self.vault / '.kiro/hooks/beyin-v3.json').rename(self.base / 'kiro.json')
+        self.state = self.base / 'second-machine'
+        self.assertTrue((self.vault / '.beyin-version').is_file())
+        self.assertNotIn('ruya_notice', self.run_installer())
+        self.assertTrue((self.state / 'v3-install.json').is_file())
+
+    def test_existing_install_manifest_is_enough_without_vault_stamp(self):
+        # A deleted stamp normally stops the installer before this policy is called.
+        # Check the other half of the two-marker rule independently.
+        notice = runpy.run_path(str(INSTALLER))['_ruya_intro']
+        result = dict(status='installed')
+        notice(result, dict(direction='update', operations=[
+            dict(scope='state', name='v3-install.json', old='e30='),
+            dict(scope='vault', name='.beyin-version', old=None),
+        ]))
+        self.assertNotIn('ruya_notice', result)
+
+    def test_unversioned_v1_migration_is_a_first_v3_install(self):
+        # V1 (3961c0cb) had a Claude hook registration, but neither V3 marker.
+        config = self.vault / '.claude/settings.json'
+        config.parent.mkdir()
+        hook = dict(type='command', command='"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh"', timeout=15)
+        config.write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [hook]}]}}), encoding='utf-8')
+        note = self.vault / 'CLAUDE.md'
+        note.write_text('# Existing vault\n', encoding='utf-8')
+        self.assertIn('ruya_notice', self.run_installer())
+        self.assertIn('# Existing vault', note.read_text(encoding='utf-8'))
+        self.assertNotIn('ruya_notice', self.run_installer())
+
+    def test_full_uninstall_then_new_install_can_show_the_notice_again(self):
+        self.run_installer()
+        self.assertNotIn('ruya_notice', self.run_installer('--uninstall'))
+        self.assertFalse((self.vault / '.beyin-version').exists())
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        self.assertIn('ruya_notice', self.run_installer())
+
+    def test_noop_recovery_cannot_announce_a_successful_install(self):
+        # A second installer consumes the journal after the first one read it but
+        # before it acquires the recovery lock. Both use the real installer.
+        self.interrupted()
+        code = r'''
+import runpy, subprocess, sys
+from pathlib import Path
+journal, winner = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+sys.argv = sys.argv[3:]
+read = Path.read_text
+def read_pending(path, *args, **kwargs):
+    data = read(path, *args, **kwargs)
+    if path.name == journal.name and path.resolve() == journal:
+        Path.read_text = read
+        done = subprocess.run([sys.executable, *sys.argv], capture_output=True,
+                              check=True, timeout=240)
+        winner.write_bytes(done.stdout)
+    return data
+Path.read_text = read_pending
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+        saved = self.base / 'winner.json'
+        result = subprocess.run([sys.executable, '-c', code, str(self.state / 'update-journal.json'),
+                                 str(saved), *self.command()], cwd=ROOT, env=self.env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=600)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        winner, follower = json.loads(saved.read_bytes()), json.loads(result.stdout)
+        self.assertEqual(winner['status'], 'recovered')
+        self.assertIn('ruya_notice', winner)
+        self.assertEqual(follower['status'], 'noop')
+        self.assertNotIn('ruya_notice', follower)
+
     def test_resumed_install_keeps_its_exclusions_through_the_next_update(self):
         agents = self.vault / 'AGENTS.md'
         agents.write_text('# Kurallarim\nNotlarimi silme.\n', encoding='utf-8')
@@ -78,6 +163,7 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.interrupted(*flags)
         resumed = self.run_installer(*flags)
         self.assertEqual((resumed['status'], resumed['install_resumed']), ('recovered', True))
+        self.assertIn('kapalı', resumed['ruya_notice'])
         self.assertFalse((self.state / 'update-journal.json').exists())
         self.assertEqual(self.stored(), ['agents_block', 'skills/beyin-doktor'])
         self.assertEqual(resumed['excluded_components'], ['agents_block', 'skills/beyin-doktor'])
