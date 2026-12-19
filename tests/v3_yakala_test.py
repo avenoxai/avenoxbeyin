@@ -2222,6 +2222,15 @@ class YakalaVideoLanguageTest(unittest.TestCase):
         self.assertEqual((entry['yontem'], self.track_requests()), ('defuddle', []))
         self.assertNotIn('uyari', meta)
 
+    def test_garbled_defuddle_transcript_without_a_clean_track_goes_to_whisper(self):
+        scenario = {'video': video('en', audio=[('en', -1)], recognised=['en-orig']),
+                    'defuddle': {'': defuddle('en', '[Music] [Applause] ' * 10)},
+                    'speech': {'auto:en-orig': '[Music] ' * 40}, 'audio': ENGLISH}
+        entry, meta, raw = self.isle(scenario, whisper=True)
+        self.assertEqual((entry['durum'], entry['yontem']), ('cikarildi', 'ses-whisper'))
+        self.assertIn(ENGLISH, raw)
+        self.assertIn('Altyazi bozuk gorunuyordu (altyazinin cogu [Music] gibi etiket)', meta.get('uyari', ''))
+
     def test_video_length_reaches_the_subtitle_check(self):
         def tracks(data):
             with tempfile.TemporaryDirectory() as work, patch.object(yakala, '_run', return_value=(0, json.dumps(data), '')):
@@ -2261,6 +2270,16 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
             'altyazi anlamsiz karakterlerle dolu': 'ab ' + '#%&*@!?+=~ ' * 10,
             'altyazida ayni sozler tekrar tekrar geciyor': 'thank you for watching ' * 30,
         }
+        # Each repetition sign on its own: five words shuffled (no 4-word group dominates), and one
+        # short phrase looping between otherwise distinct words (most words are still distinct).
+        chooser = random.Random(1219)
+        shuffled = ' '.join(chooser.choice(('alpha', 'beta', 'gamma', 'delta', 'omega')) for _ in range(300))
+        distinct = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
+        phrase = ' '.join(word + ' ' + ' '.join(distinct[4 * index:4 * index + 4])
+                          for index, word in enumerate(['come back next week'] * 30))
+        for text in (shuffled, phrase):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(yakala.bozuk_altyazi(text), 'altyazida ayni sozler tekrar tekrar geciyor')
         for reason, text in cases.items():
             with self.subTest(reason=reason):
                 self.assertEqual(yakala.bozuk_altyazi(text), reason)
