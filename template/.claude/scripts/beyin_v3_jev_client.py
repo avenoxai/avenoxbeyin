@@ -125,7 +125,7 @@ class ProviderSpec(NamedTuple):
 
     @property
     def shadow_only(self):
-        return self.protocol in ('chat', 'anthropic', 'custom', 'vercel')
+        return self.protocol in ('chat', 'anthropic', 'custom')
 
 
 PROVIDER_SPECS = {}
@@ -201,7 +201,7 @@ THRESHOLDS = {
 def thresholds(provider, model):
     """For openrouter and openai, `model` is the model a response reported (None before any
     answer); for google it is the configured model."""
-    if provider != 'typesafe':
+    if provider not in ('typesafe', 'vercel'):
         return THRESHOLDS.get((provider, model), dict(verified=False))
     return THRESHOLDS[('typesafe', '*')]
 
@@ -705,6 +705,8 @@ def _environment(config):
     names = (key_variable(provider),)
     if provider in ('typesafe', 'vercel'):
         names += (provider.upper() + '_BASE_URL',)
+    if provider == 'vercel':
+        names += ('TYPESAFE_API_KEY', 'TYPESAFE_BASE_URL')
     values = {}
     if config.get('env_file'):
         path = Path(config['env_file'])
@@ -719,7 +721,16 @@ def _environment(config):
                 values[match[1]]=value
     for name in names:
         if name in os.environ: values[name]=os.environ[name]
+    if provider == 'vercel':
+        # Never mix a key from one pair with the other pair's address.
+        if not values.get('VERCEL_API_KEY') and 'VERCEL_BASE_URL' not in values:
+            return {name: value for name, value in values.items() if name.startswith('TYPESAFE_')}
+        return {name: value for name, value in values.items() if name.startswith('VERCEL_')}
     return values
+
+
+def _credential(env, provider):
+    return env.get(key_variable(provider)) or (env.get('TYPESAFE_API_KEY') if provider == 'vercel' else None)
 
 
 # Names that skip the proxy (_opener).
@@ -1023,7 +1034,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         if laya: endpoint=laya.endpoint(config['base_url'])
         elif spec.endpoint or spec.custom_base: endpoint=_service_url(spec, config)
         elif provider == 'vercel':
-            base = env.get('VERCEL_BASE_URL', config['base_url'])
+            base = env.get('VERCEL_BASE_URL', env.get('TYPESAFE_BASE_URL', config['base_url']))
             if urllib.parse.urlsplit(base).hostname == 'api.typesafe.ai' and env.get('VERCEL_API_KEY'):
                 raise ValueError('endpoint_invalid')
             endpoint = _endpoint(base)
@@ -1073,7 +1084,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             result['diagnostics'].append('cache_provider_unverified' if str(exc) == 'cache_provider_unverified' else 'cache_unavailable')
         # laya-serve needs a key only when it was started with LAYA_API_KEY.
         # A saved provider never falls back to another one's key.
-        key=(env.get('LAYA_API_KEY') or '') if laya else env.get(key_variable(provider))
+        key=(env.get('LAYA_API_KEY') or '') if laya else _credential(env, provider)
         if not key and not laya: raise ValueError('credentials_missing')
         remaining=config['timeout']-(time.monotonic()-started)
         if remaining<=0: raise ValueError('deadline_exceeded')
@@ -1269,7 +1280,7 @@ def status(vault):
     key_present = False
     key_checked = info['valid'] and info['mode'] != 'off' and bool(features)
     if key_checked:
-        try: key_present=bool(_environment(load_config(vault)).get(key_variable(provider)))
+        try: key_present=bool(_credential(_environment(load_config(vault)), provider))
         except Exception: pass
     try: saved=_validated(dict(DEFAULTS,**_supplied(vault)))['mode']
     except Exception: saved='off'
@@ -1317,7 +1328,7 @@ def status(vault):
                       key_variable=key_variable(provider),
                       calibration='checked_per_answer' if measured else 'jev_thresholds_unverified_for_openai',
                       auto_context_applied=measured)
-    if provider and PROVIDER_SPECS[provider].shadow_only and provider != 'vercel':
+    if provider and PROVIDER_SPECS[provider].shadow_only:
         config = load_config(vault)
         result[provider] = dict(model=config['model'], endpoint=_service_url(PROVIDER_SPECS[provider], config))
         result.update(key_variable=key_variable(provider), shadow_only=True,

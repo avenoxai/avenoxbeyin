@@ -74,7 +74,7 @@ class ProviderCommandTest(unittest.TestCase):
         self.assertIn('shadow', saved['calibration_notice'])
 
     def test_vercel_missing_key_warning_does_not_name_typesafe(self):
-        result = json.loads(self.cli('shadow', '--provider', 'vercel', keys=['TYPESAFE_API_KEY']).stdout)
+        result = json.loads(self.cli('shadow', '--provider', 'vercel', keys=[]).stdout)
         self.assertIn('VERCEL_API_KEY', result['warning'])
         self.assertNotIn('TYPESAFE_API_KEY', load_script('beyin_entry').human_result(result, 'jev'))
 

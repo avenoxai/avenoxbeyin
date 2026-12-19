@@ -39,10 +39,21 @@ class RegistryTest(unittest.TestCase):
 
     def test_vercel_never_sends_credentials_to_default_typesafe_endpoint(self):
         os.environ.update(VERCEL_API_KEY='fixture', TYPESAFE_BASE_URL='https://wrong.invalid')
-        self.assertEqual(client.set_mode(self.state, 'on', provider='vercel')['mode'], 'shadow')
+        self.assertEqual(client.set_mode(self.state, 'on', provider='vercel')['mode'], 'on')
         result = self.evaluate(None)
         self.assertEqual(result['network_requests'], 0)
         self.assertIn('endpoint_invalid', result['diagnostics'])
+
+    def test_saved_vercel_on_uses_legacy_pair(self):
+        (self.state / 'jev.json').write_text('{"provider":"vercel","mode":"on"}')
+        os.environ.update(TYPESAFE_API_KEY='fixture', TYPESAFE_BASE_URL='https://legacy.invalid')
+        calls = []
+        def capture(endpoint, body, key, *args):
+            calls.append((endpoint, key))
+            return {}
+        self.assertEqual(client.status(self.state)['mode'], 'on')
+        self.evaluate(capture)
+        self.assertEqual(calls[0], ('https://legacy.invalid/v1/systemone', 'fixture'))
 
     def test_register_and_dispatch_with_cache(self):
         with patch.dict(client.PROVIDER_SPECS):
