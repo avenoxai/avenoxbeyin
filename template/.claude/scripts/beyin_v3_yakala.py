@@ -48,7 +48,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
 sys.dont_write_bytecode = True
 
@@ -512,7 +512,7 @@ class _EgressGuard:
             raise ValueError('Yakala proxy yalniz CONNECT ve HTTP GET/HEAD iletir.')
         try:
             _safe_source_url(url)
-            parsed = urlparse(url)
+            parsed = urlsplit(url)  # urlparse would cut `;params` off the path
             host, port = parsed.hostname, parsed.port or 80
             proxy = self._upstream(parsed.scheme, host)
             if proxy is None:
