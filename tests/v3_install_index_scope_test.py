@@ -300,6 +300,72 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(result['index_exclusions'], {'excluded_dirs': ['🔐 400-Vault', 'wallet']})
         self.assertNotIn('sensitive_review', self.beyin(vault, 'doctor')[1]['index_exclusions'])
 
+    def test_install_root_option_keeps_the_top_level_folder_out_of_the_first_scan(self):
+        vault, state = self.vault('tmp', 'Wallet', 'Projects')
+        (vault / 'Projects/tmp').mkdir(parents=True, exist_ok=True)
+        (vault / 'Projects/tmp/derin.md').write_text('Derin tmp notu.\n', encoding='utf-8')
+        code, result = self.installer(vault, state, '--index-exclude-root-dir', 'tmp')
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result['status'], result['index_exclusions']),
+                         ('installed', {'excluded_dirs': [], 'root_excluded_dirs': ['tmp']}))
+        self.assertEqual(json.loads((state / 'index-root.json').read_text(encoding='utf-8')),
+                         {'schema': 1, 'root_excluded_dirs': ['tmp']})
+        self.assertFalse((state / 'index.json').exists(), 'root-only option must leave index.json untouched')
+
+        code, synced = self.beyin(vault, 'sync')
+        self.assertEqual(code, 0, synced)
+        sources = self.indexed(state)
+        self.assertEqual([source for source in sources if source.startswith('tmp/')], [])
+        self.assertIn('Projects/tmp/derin.md', sources)
+        self.assertIn('Wallet/icerik.md', sources)
+        self.assertEqual(synced['index_exclusions']['root_excluded_dirs'], ['tmp'])
+        self.assertEqual(synced['index_exclusions']['pruned_dirs'], ['tmp'])
+
+    def test_plan_and_doctor_omit_root_excluded_folder_from_sensitive_review(self):
+        vault, state = self.vault('Wallet', 'Personal-Finance', 'Projects')
+        code, plain_plan = self.installer(vault, state, '--plan')
+        self.assertEqual(code, 0, plain_plan)
+        self.assertEqual(plain_plan['index_scope']['review'], ['Personal-Finance', 'Wallet'])
+
+        code, plan = self.installer(vault, state, '--plan', '--index-exclude-root-dir', 'Wallet')
+        self.assertEqual(code, 0, plan)
+        self.assertEqual(plan['index_scope']['root_excluded_dirs'], ['Wallet'])
+        self.assertEqual(plan['index_scope']['review'], ['Personal-Finance'])
+        self.assertFalse(state.exists(), '--plan writes nothing')
+
+        code, installed = self.installer(vault, state, '--index-exclude-root-dir', 'Wallet')
+        self.assertEqual(code, 0, installed)
+        # Re-running plain --plan reads persisted index-root.json and keeps Wallet omitted from review.
+        code, after_plan = self.installer(vault, state, '--plan')
+        self.assertEqual(code, 0, after_plan)
+        self.assertEqual(after_plan['index_scope']['root_excluded_dirs'], ['Wallet'])
+        self.assertEqual(after_plan['index_scope']['review'], ['Personal-Finance'])
+
+        self.assertEqual(self.beyin(vault, 'sync')[0], 0)
+        report = self.beyin(vault, 'doctor')[1]['index_exclusions']
+        self.assertEqual(report['status'], 'active')
+        self.assertEqual(report['sensitive_review'], {'dirs': [{'dir': 'Personal-Finance', 'notes': 1}]})
+
+    def test_a_refused_root_name_stops_the_install_before_anything_is_written(self):
+        vault, state = self.vault('notes', 'Projects')
+        before = sorted(path.relative_to(vault).as_posix() for path in vault.rglob('*'))
+        for extra in (('--plan',), ()):
+            code, error = self.installer(vault, state, *extra, '--index-exclude-root-dir', 'notes')
+            self.assertEqual(code, 1)
+            self.assertIn('read back through the index', error['message'])
+            code, error = self.installer(vault, state, *extra, '--index-exclude-root-dir', 'tmp/gecici')
+            self.assertEqual(code, 1)
+            self.assertIn('not paths', error['message'])
+            code, error = self.installer(vault, state, *extra, '--index-exclude-root-dir', ' tmp ')
+            self.assertEqual(code, 1)
+            self.assertIn('without surrounding spaces', error['message'])
+        self.assertFalse(state.exists())
+        self.assertEqual(sorted(path.relative_to(vault).as_posix() for path in vault.rglob('*')), before)
+        done = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(vault), '--uninstall',
+                               '--index-exclude-root-dir', 'tmp'], capture_output=True, env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn(b'--index-exclude-root-dir applies to an install', done.stderr)
+
     def test_install_without_the_option_writes_no_list_and_excludes_nothing(self):
         vault, state = self.vault('🔐 400-Vault')
         code, result = self.installer(vault, state)

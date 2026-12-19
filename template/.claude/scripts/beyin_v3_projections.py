@@ -26,6 +26,8 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
 EXCLUDED_DIRS_ROW = 'index_excluded_dirs'
+# metadata row: the folded top-level directory names the last sync kept out of the index.
+EXCLUDED_ROOT_DIRS_ROW = 'index_root_excluded_dirs'
 # metadata row: the sources the last sync could not read or parse, as a JSON list.
 UNREADABLE_SOURCES_ROW = 'index_unreadable_sources'
 # metadata row: bounded summary of degraded sync warnings (with reasons) from the last sync (#964).
@@ -50,6 +52,7 @@ def _record_excluded_dirs(engine, db):
     always describes the records the same reader sees. A release without the row ignores it.
     """
     _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
+    _record_names(db, EXCLUDED_ROOT_DIRS_ROW, getattr(engine, 'excluded_root_dir_keys', None))
 
 
 def _record_unreadable_sources(engine, db):
@@ -85,6 +88,10 @@ def _stored_names(db, key):
 
 def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
+
+
+def _excluded_root_dir_keys(db):
+    return _stored_names(db, EXCLUDED_ROOT_DIRS_ROW)
 
 
 def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
@@ -135,9 +142,10 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
     unreadable = {ref_key(name) for name in _stored_names(db, UNREADABLE_SOURCES_ROW)}
     hidden.update(ref for ref in refs if ref_key(ref) in unreadable)
     excluded = _excluded_dir_keys(db)
-    if excluded:
-        hidden.update(ref for ref in refs
-                      if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
+    root_excluded = _excluded_root_dir_keys(db)
+    if excluded or root_excluded:
+        from beyin_v3_index import path_excluded
+        hidden.update(ref for ref in refs if path_excluded(ref, excluded, root_excluded))
     indexed = set()
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
@@ -288,11 +296,12 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
     if upgrade:
         # A legacy submission under a pruned directory has no note row or
         # history. Its last committed exclusion is still evidence to retain.
-        from beyin_v3_index import dir_key
+        from beyin_v3_index import dir_key, path_excluded
         excluded = _excluded_dir_keys(db)
+        root_excluded = _excluded_root_dir_keys(db)
         unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
         for ref in refs:
-            if dir_key(ref) in unreadable or any(dir_key(part) in excluded for part in Path(ref).parts[:-1]):
+            if dir_key(ref) in unreadable or path_excluded(ref, excluded, root_excluded):
                 private.setdefault(ref, '-')
     # Imported legacy receipts may have bypassed the local submission guard.
     if upgrade or imported:
@@ -621,9 +630,10 @@ LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
 
 def current_receipt(db, vault, state, sessions=None):
     """One opening receipt. A stale index cannot authorize changed source bytes."""
-    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_index import exclusions, path_excluded, root_keys
     root = Path(vault).resolve()
     excluded, report = exclusions(state, root)
+    root_excluded = root_keys(report)
     if report and report.get('error'):
         return None
     remaining, checks = 1024 * 1024, 128
@@ -636,7 +646,7 @@ def current_receipt(db, vault, state, sessions=None):
             return False
         checks -= 1
         parts = Path(ref).parts
-        if (any(part.startswith('.') for part in parts) or any(dir_key(part) in excluded for part in parts[:-1])
+        if (any(part.startswith('.') for part in parts) or path_excluded(ref, excluded, root_excluded)
                 or not _plain_vault_file(root, ref)):
             return False
         if not ref.casefold().endswith('.md'):

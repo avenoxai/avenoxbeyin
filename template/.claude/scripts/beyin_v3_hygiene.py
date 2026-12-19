@@ -273,24 +273,25 @@ def save_settings(state, changes):
 
 
 def _index_excluded(state, vault):
-    """Predicate for directory names the user keeps out of the index (state/index.json).
+    """Predicate for directory names the user keeps out of the index (state/index.json, index-root.json).
 
     Such a tree is not the user's notes, so the word cap leaves it alone like a code folder.
     Without a state, a list or a valid file nothing is skipped, as before the setting existed.
     """
     if state is None:
-        return lambda name: False
+        return lambda name, top=False: False
     try:
         directory = str(Path(__file__).resolve().parent)
         if directory not in sys.path:  # loaded by file path: keep the adjacent module importable
             sys.path.insert(0, directory)
-        from beyin_v3_index import dir_key, exclusions
-        keys = exclusions(state, vault)[0]
+        from beyin_v3_index import dir_key, exclusions, root_keys
+        keys, report = exclusions(state, vault)
+        rkeys = root_keys(report)
     except Exception:  # a report or a hook signal never fails on this setting
-        keys = frozenset()
-    if not keys:
-        return lambda name: False
-    return lambda name: dir_key(name) in keys
+        keys, rkeys = frozenset(), frozenset()
+    if not keys and not rkeys:
+        return lambda name, top=False: False
+    return lambda name, top=False: dir_key(name) in keys or (top and dir_key(name) in rkeys)
 
 
 def companion_names(vault, state=None):
@@ -482,7 +483,7 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
     if relative is None or _excluded(relative, companion_names(vault, state)):
         return None
     skipped = _index_excluded(state, vault)
-    if any(skipped(part) for part in relative.split('/')[:-1]):
+    if any(skipped(part, top=(index == 0)) for index, part in enumerate(relative.split('/')[:-1])):
         return None
     try:
         text = path.read_text(encoding='utf-8', errors='replace')
@@ -513,7 +514,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             continue
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
-                      and not (top and sensitive_excluded(name)) and not skipped(name)]
+                      and not (top and sensitive_excluded(name)) and not skipped(name, top=top)]
         for name in files:
             if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
                 continue
