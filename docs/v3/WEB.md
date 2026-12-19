@@ -63,8 +63,9 @@ Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kay
 - Her açılışta iki ayrı belirteç üretilir: sunucu kontrol belirteci state klasöründeki
   `web/running.json` dosyasında tutulur ve sunucu kapanana kadar geçerlidir; bu dosyanın izni
   macOS ve Linux'ta 0600'dür, Windows bu izni uygulamaz. Tarayıcıya oturum açan tek kullanımlık
-  giriş belirteci ise `web/ac-*.html` dosyasında ve `--json` çıktısındaki `adres` alanında yer
-  alır; insan çıktısında terminale yazdırılmaz. Tarayıcı bu bağlantıyla ilk kez geldiğinde sunucu
+  giriş belirteci ise `--json` çıktısındaki `adres` alanında ve tarayıcı açılırken yazılan
+  `web/ac-*.html` dosyasında yer alır (`--no-browser` bu dosyayı yazmaz); insan çıktısında terminale
+  yazdırılmaz. Tarayıcı bu bağlantıyla ilk kez geldiğinde sunucu
   giriş belirtecini tüketir, `web/ac-*.html` dosyalarını siler, ayrı bir
   `HttpOnly; SameSite=Strict` oturum çerezi verir ve belirteci adres çubuğundan hemen kaldırır.
   Tek kullanımlık adres tarayıcı geçmişinde (ve geçmiş eşitleniyorsa diğer cihazlarda) kalabilir;
