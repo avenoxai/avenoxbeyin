@@ -121,7 +121,7 @@ Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/k
 
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
-[Rüya](extras/ruya-lab/README.md) izinli notlar ve sohbetler arasında bağlantılar arar, önerileri kararına sunar. İlk kurulumda yalnızca bir kez tanıtılır ve kapalı kalır. Model kullanımı için veri paylaşımını ve olası maliyetleri ayrıca değerlendirirsin.
+[Rüya](extras/ruya/README.md) isteğe bağlıdır ve kapalı kalır. İlk V3 kurulumunda, eski bir kasadan ilk geçiş dahil, kısa bir tanıtım gösterilir. Güncellemede ve sürüm işareti eşitlenmiş bir kasada tekrarlanmaz. Tam kaldırma iki kurulum kaydını da silerse yeni kurulumda tekrar görünebilir. Model kullanımı için veri paylaşımını ve olası maliyetleri ayrıca değerlendirirsin.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
 

@@ -2241,7 +2241,8 @@ def _ruya_intro(result, journal):
     """Only a completed first install creates both markers. No extra setting or hook."""
     previous = {(op.get('scope'), op.get('name')): op.get('old', 'unknown')
                 for op in journal.get('operations', [])}
-    if (journal.get('direction') == 'update'
+    if (result.get('status') in ('installed', 'recovered')
+            and journal.get('direction') == 'update'
             and previous.get(('state', 'v3-install.json'), 'unknown') is None
             and previous.get(('vault', '.beyin-version'), 'unknown') is None):
         result['ruya_notice'] = (
@@ -2332,8 +2333,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         result = updater.recover(vault, state)
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
-            if result.get('status') == 'recovered':
-                _ruya_intro(result, pending)
+            _ruya_intro(result, pending)
             if exclusions is not None:
                 result.update(_finish_resumed_install(vault, state, directory, exclusions, exclude_components,
                                                       include_components, accept_customized, keep_customized,

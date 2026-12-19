@@ -8,6 +8,7 @@ happen; otherwise the next update no longer knows a component was excluded and i
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,55 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertFalse((self.base / 'home' / '.ruya').exists())
         self.assertNotIn('ruya_notice', self.run_installer())
         self.assertNotIn('ruya_notice', self.run_installer('--plan'))
+
+    def test_synced_vault_does_not_repeat_notice_with_new_machine_state(self):
+        self.run_installer()
+        # Sync vault contents, excluding files that embed machine-specific paths.
+        (self.vault / '.beyin-runtime.json').rename(self.base / 'runtime.json')
+        (self.vault / '.kiro/hooks/beyin-v3.json').rename(self.base / 'kiro.json')
+        self.state = self.base / 'second-machine'
+        self.assertTrue((self.vault / '.beyin-version').is_file())
+        self.assertNotIn('ruya_notice', self.run_installer())
+        self.assertTrue((self.state / 'v3-install.json').is_file())
+
+    def test_existing_install_manifest_is_enough_without_vault_stamp(self):
+        # A deleted stamp normally stops the installer before this policy is called.
+        # Check the other half of the two-marker rule independently.
+        notice = runpy.run_path(str(INSTALLER))['_ruya_intro']
+        result = dict(status='installed')
+        notice(result, dict(direction='update', operations=[
+            dict(scope='state', name='v3-install.json', old='e30='),
+            dict(scope='vault', name='.beyin-version', old=None),
+        ]))
+        self.assertNotIn('ruya_notice', result)
+
+    def test_unversioned_v1_migration_is_a_first_v3_install(self):
+        # V1 (3961c0cb) had a Claude hook registration, but neither V3 marker.
+        config = self.vault / '.claude/settings.json'
+        config.parent.mkdir()
+        hook = dict(type='command', command='"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh"', timeout=15)
+        config.write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [hook]}]}}), encoding='utf-8')
+        note = self.vault / 'CLAUDE.md'
+        note.write_text('# Existing vault\n', encoding='utf-8')
+        self.assertIn('ruya_notice', self.run_installer())
+        self.assertIn('# Existing vault', note.read_text(encoding='utf-8'))
+        self.assertNotIn('ruya_notice', self.run_installer())
+
+    def test_full_uninstall_then_new_install_can_show_the_notice_again(self):
+        self.run_installer()
+        self.assertNotIn('ruya_notice', self.run_installer('--uninstall'))
+        self.assertFalse((self.vault / '.beyin-version').exists())
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        self.assertIn('ruya_notice', self.run_installer())
+
+    def test_noop_recovery_cannot_announce_a_successful_install(self):
+        # Another process can finish this journal before recover() obtains its lock.
+        self.interrupted()
+        pending = json.loads((self.state / 'update-journal.json').read_text(encoding='utf-8'))
+        notice = runpy.run_path(str(INSTALLER))['_ruya_intro']
+        result = dict(status='noop', install_resumed=True)
+        notice(result, pending)
+        self.assertNotIn('ruya_notice', result)
 
     def test_resumed_install_keeps_its_exclusions_through_the_next_update(self):
         agents = self.vault / 'AGENTS.md'

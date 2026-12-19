@@ -96,7 +96,7 @@ Buldugun ayni Python yorumlayicisiyla:
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
-Kurulum sonucunda `ruya_notice` varsa bu kisa oneriyi bir kez kullaniciya ilet.
+Kurulum sonucunda `ruya_notice` varsa bu kisa oneriyi kullaniciya ilet.
 Rüya istege baglidir. Kullanici ayrica istemeden kurma, etkinlestirme veya veri gonderme.
 Bu adim kurulumun diger kontrollerini bekletmez.
 
