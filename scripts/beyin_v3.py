@@ -648,11 +648,11 @@ class JevModels(tuple):
             OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value)))
 
 
-JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
-              "candidate internal/public notes to the provider. Private notes are never sent.")
-JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
-                   "candidate internal/public notes to the local Laya server, one request per note. Private notes are never sent. "
-                   "Laya is shadow-only: its scores are only logged and never change the context.")
+JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
+              "600 characters (from any section) of up to 8 candidate internal/public notes to the provider. Private notes are never sent.")
+JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
+                   "600 characters (from any section) of up to 8 candidate internal/public notes to the local Laya server, one request per note. "
+                   "Private notes are never sent. Laya is shadow-only: its scores are only logged and never change the context.")
 JEV_WARNING = "TYPESAFE_API_KEY is not set; calls degrade to local results."
 # OpenRouter is used only when saved with --provider openrouter; a missing key never switches providers.
 OPENROUTER_WARNING = "OPENROUTER_API_KEY is not set; calls degrade to local results."
@@ -2189,7 +2189,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     settings.add_argument("--project-context", choices=("on", "off"),
                           help="Inject scoped project receipt and due tasks at SessionStart")
     settings.add_argument("--word-cap-warning", choices=("on", "off"),
-                          help="Opt-in PostToolUse split signal for a long note (Claude and Codex only)")
+                          help="Opt-in PostToolUse split signal for a long note (Claude, Codex, Pi, and Antigravity)")
     settings.add_argument("--max-words", type=int, help="Word cap for --word-cap-warning (10..100000, default 500)")
     settings.add_argument("--folder-questions", choices=("on", "off"),
                           help="Opt-in SessionStart question for a long-quiet top-level folder")
@@ -2391,7 +2391,7 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     undo_mode.add_argument("--apply", metavar="PLAN_ID", help="Apply exactly the preview with this digest")
     undo.add_argument("--note", help="Limit preview or application to this exact source")
     undo_who = undo.add_mutually_exclusive_group(required=True)
-    undo_who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
+    undo_who.add_argument("--session", help="Client session ID (hashed as the writer hashes it) or 24-hex Receipt session key")
     undo_who.add_argument("--session-key", help="24-hex session key, as receipts and the write log show it")
     undo.add_argument("--client", help="Only this client's rows (required when the key has rows of several clients)")
     # Like context: the CLI never serves the private audience.
@@ -2805,6 +2805,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 if not 1000 <= args.context_fill_repeat <= 1000000:
                     raise ValueError('--context-fill-repeat must be between 1000 and 1000000')
                 fill_changes['repeat_threshold'] = args.context_fill_repeat
+            if fill_changes:  # validated before anything is saved, like hygiene and context-share
+                current_fill, fill_valid = context_fill.read_config(state)
+                if not fill_valid:
+                    raise ValueError(context_fill.CONTEXT_FILL_FILE + ' in the runtime state is invalid; fix or remove it first')
+                context_fill.check_config(dict(current_fill, **fill_changes))
             changes = {key: getattr(args, key) for key in ('interval_minutes', 'context_mode', 'context_chars') if getattr(args, key) is not None}
             if args.auto_sync is not None:
                 changes['auto_sync'] = args.auto_sync == 'on'
@@ -2848,11 +2853,17 @@ def main(argv=None, return_result=False, outside_check=True):
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
             if fill_changes:
-                cfg = dict(context_fill.load_config(state), **fill_changes)
+                cfg = dict(current_fill, **fill_changes)
                 context_fill.save_config(state, cfg)
-                result.update(status="saved", context_fill=cfg)
-            result['note_language'] = (preferences.save_note_language(vault, args.note_language)
-                                       if args.note_language is not None else note_language)
+                result.update(status='saved', context_fill=cfg)
+            else:
+                result['context_fill'], fill_valid = context_fill.read_config(state)
+                if not fill_valid:
+                    result['context_fill_notice'] = 'context-fill.json gecersiz; baglam doluluk hatirlatmasi kapali sayiliyor.'
+            result['note_language'] = note_language
+            if args.note_language is not None:
+                result['note_language'] = preferences.save_note_language(vault, args.note_language)
+                result['status'] = 'saved'
             result['daily_layout'] = daily_layout
             if args.daily_layout is not None:
                 result['daily_layout'] = preferences.save_daily_layout(vault, args.daily_layout)
@@ -3605,8 +3616,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 if '--file' in inputs:
                     return inputs.pop('--file')
                 if args.file == '-':
-                    return sys.stdin.read(4097)
-                with Path(args.file).open(encoding='utf-8') as handle:
+                    return sys.stdin.read(4097)  # main() already reads stdin as utf-8-sig
+                with Path(args.file).open(encoding='utf-8-sig') as handle:
                     return handle.read(4097)
 
             backfill_only = (args.show or args.skip or args.page is not None
@@ -3719,7 +3730,18 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--session cannot be empty")
             key = args.session_key
             if args.session is not None:
-                key = write_log.session_key(args.session, vault, state=state, harness=args.client)
+                if args.client is not None:
+                    raw = raw_env_session(args.client)
+                    env_raw = {raw} if raw else set()
+                else:
+                    env_raw = {os.environ[name] for name in (
+                        "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+                        "BEYIN_V3_SESSION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID",
+                    ) if os.environ.get(name)}
+                if re.fullmatch(r"[0-9a-f]{24}", args.session) and args.session not in env_raw:
+                    key = args.session
+                else:
+                    key = write_log.session_key(args.session, vault, state=state, harness=args.client)
             if not re.fullmatch(r"[0-9a-f]{24}", key):
                 raise ValueError("session key must be 24 lowercase hex characters")
             if args.client is not None and not re.fullmatch(r"[a-z]{1,32}", args.client):
@@ -4209,8 +4231,13 @@ def main(argv=None, return_result=False, outside_check=True):
                 log_key = write_log_session(vault, harness, payload.get('session'), state)
                 if 'session' not in payload and (session := env_session(harness)):
                     payload['session'] = session
+            session = payload.get('session')
+            # Hermes Desktop raw IDs exceed the stored receipt limit (#1415).
+            if isinstance(session, str) and re.fullmatch(r'[a-zA-Z0-9_-]{65,}', session):
+                from beyin_v3_parallel import receipt_session
+                session = receipt_session(session)
             result = sync.receipt(payload["event_id"], payload["summary"],
-                                  payload.get('refs'), harness, session=payload.get('session'),
+                                  payload.get('refs'), harness, session=session,
                                   links=payload.get('links'), write_session=log_key,
                                   evidence=payload.get('evidence'), reason=payload.get('reason'))
             import beyin_v3_writelog as write_log

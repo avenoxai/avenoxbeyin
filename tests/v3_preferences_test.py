@@ -653,6 +653,130 @@ class PreferencesTest(unittest.TestCase):
                 (self.state / 'context-share.json').write_bytes(raw)
                 self.assertEqual(prefs.read_context_share(self.state), ('top', False))
 
+    def test_note_language_save_reports_saved_status(self):
+        saved = self.cli('preferences', '--note-language', 'tr')
+        self.assertEqual(saved['status'], 'saved')
+        self.assertEqual(saved['note_language'], 'tr')
+        current = self.cli('preferences')
+        self.assertEqual(current['status'], 'current')
+        self.assertEqual(current['note_language'], 'tr')
+
+    def test_context_fill_read_write_fail_closed_and_human_output(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        import beyin_v3_context_fill as cf
+
+        # Read-only preferences always surfaces context_fill defaults without writing a file.
+        current = self.cli('preferences')
+        self.assertEqual(current['status'], 'current')
+        self.assertEqual(current['context_fill'], {
+            'enabled': False, 'first_threshold': 150000, 'repeat_threshold': 75000,
+        })
+        self.assertNotIn('context_fill_notice', current)
+        self.assertFalse((self.state / 'context-fill.json').exists())
+
+        human_default = beyin_entry.human_result(current, 'preferences')
+        self.assertIn('Kisi sablonu: otomatik (seed)', human_default)
+        self.assertIn('Oturum hedefi: kapali', human_default)
+        self.assertIn('Receipt hatirlatma bildirimi: kapali', human_default)
+        self.assertIn('Baglam doluluk hatirlatmasi: kapali', human_default)
+
+        # Updating context_fill and toggling person_template/session_goal/receipt_notice persists and renders in human mode.
+        saved = self.cli('preferences', '--context-fill', 'on',
+                         '--context-fill-first', '120000', '--context-fill-repeat', '60000',
+                         '--person-template', 'off', '--session-goal', 'on', '--receipt-notice', 'on')
+        self.assertEqual(saved['status'], 'saved')
+        self.assertEqual(saved['context_fill'], {
+            'enabled': True, 'first_threshold': 120000, 'repeat_threshold': 60000,
+        })
+        reloaded = self.cli('preferences')
+        self.assertEqual(reloaded['status'], 'current')
+        self.assertEqual(reloaded['context_fill'], saved['context_fill'])
+        human_on = beyin_entry.human_result(reloaded, 'preferences')
+        self.assertIn('Kisi sablonu: kapali (off)', human_on)
+        self.assertIn('Oturum hedefi: acik', human_on)
+        self.assertIn('Receipt hatirlatma bildirimi: acik', human_on)
+        self.assertIn('Baglam doluluk hatirlatmasi: acik (ilk esik 120000, tekrar 60000 token)', human_on)
+
+        # UTF-8 BOM context-fill.json is accepted on read; double BOM is invalid.
+        bom = b'\xef\xbb\xbf'
+        (self.state / 'context-fill.json').write_bytes(
+            bom + b'{"enabled": true, "first_threshold": 140000, "repeat_threshold": 70000}\n')
+        bom_read = self.cli('preferences')
+        self.assertEqual(bom_read['context_fill'], {
+            'enabled': True, 'first_threshold': 140000, 'repeat_threshold': 70000,
+        })
+        self.assertNotIn('context_fill_notice', bom_read)
+
+        # Corrupt context-fill.json: read surfaces notice + defaults, hook fails open, write refuses without overwriting.
+        damaged_bytes = b'{broken context-fill'
+        (self.state / 'context-fill.json').write_bytes(damaged_bytes)
+        damaged = self.cli('preferences')
+        self.assertEqual(damaged['context_fill']['enabled'], False)
+        self.assertIn('context-fill.json', damaged.get('context_fill_notice', ''))
+        self.assertIn('context-fill.json', beyin_entry.human_result(damaged, 'preferences'))
+        self.assertEqual((self.state / 'context-fill.json').read_bytes(), damaged_bytes)
+        self.assertFalse(cf.load_config(self.state)['enabled'])
+        self.assertEqual(self.cli('doctor').get('context_fill', {}).get('status'), 'invalid')
+
+        refused = subprocess.run(
+            [sys.executable, '-B', str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+             '--state', str(self.state), 'preferences', '--profile', 'economical', '--context-fill', 'on'],
+            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20,
+        )
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertIn('context-fill.json', refused.stdout + refused.stderr)
+        self.assertEqual((self.state / 'context-fill.json').read_bytes(), damaged_bytes)
+        self.assertFalse((self.vault / '.beyin-preferences.json').exists())
+
+    def test_context_fill_rejects_out_of_contract_oversized_and_redirected_files(self):
+        import beyin_v3_context_fill as cf
+        self.cli('preferences')
+        path = self.state / 'context-fill.json'
+        cases = {
+            'unknown key': b'{"enabled": true, "extra": 1}',
+            'above range': b'{"enabled": true, "first_threshold": 1000001}',
+            'oversized': b'{"enabled": true}' + b' ' * 4096,
+            'below range': b'{"enabled": true, "first_threshold": 999}',
+            'float threshold': b'{"enabled": true, "repeat_threshold": 75000.0}',
+        }
+        for label, raw in cases.items():
+            with self.subTest(label):
+                path.write_bytes(raw)
+                self.assertEqual(cf.read_config(self.state), (cf.DEFAULT_CONFIG, False))
+                self.assertFalse(cf.load_config(self.state)['enabled'])
+                self.assertEqual(cf.get_doctor_status(self.state)['status'], 'invalid')
+                with self.assertRaises(ValueError):
+                    cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
+                self.assertEqual(path.read_bytes(), raw)
+        path.unlink()
+        # A directory in place of the file is neither read nor replaced.
+        path.mkdir()
+        self.assertEqual(cf.read_config(self.state), (cf.DEFAULT_CONFIG, False))
+        with self.assertRaises(ValueError):
+            cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
+        self.assertTrue(path.is_dir())
+        path.rmdir()
+        outside = self.root / 'outside-context-fill.json'
+        outside.write_text('{"enabled": true, "first_threshold": 120000}', encoding='utf-8')
+        try:
+            path.symlink_to(outside)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        self.assertEqual(cf.read_config(self.state), (cf.DEFAULT_CONFIG, False))
+        with self.assertRaises(ValueError):
+            cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(outside.read_text(encoding='utf-8'), '{"enabled": true, "first_threshold": 120000}')
+        # A redirected runtime state folder is never written through.
+        target = self.root / 'outside-state'
+        target.mkdir()
+        redirected = self.root / 'redirected-state'
+        redirected.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            cf.save_config(redirected, dict(cf.DEFAULT_CONFIG, enabled=True))
+        self.assertEqual(list(target.iterdir()), [])
+
 
 class EnvOverrideAllowlistTest(unittest.TestCase):
     """#961: doctor and preferences name every BEYIN_V3_* toggle the runtime reads, and only those."""

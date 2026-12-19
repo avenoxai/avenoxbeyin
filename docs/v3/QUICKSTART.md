@@ -1,7 +1,8 @@
 # V3 local foundation quickstart
 
 V3 is an **opt-in project-local installation**. The Python installer wires Claude,
-Codex, Antigravity and Kiro to one source-backed engine. It installs no system service,
+Codex, Antigravity, Kiro, Hermes, OpenCode, OMP, and Pi to one source-backed engine
+(optional adapters can be excluded with `--exclude-component`). It installs no system service,
 connects no account, calls no model and does not enable Mem0. Existing legacy
 installers are separate; run the V3 installer below to choose this runtime.
 
@@ -121,16 +122,21 @@ python3 scripts/beyin_v3.py --vault /absolute/vault recap --days 7 --limit 20
 python3 scripts/beyin_v3.py --vault /absolute/vault recap --since 2026-09-24 --until 2026-09-24
 ```
 
-Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`, and
-`budget_chars`. JSON fields override corresponding command-line retrieval
-options. `audience` accepts only `internal` and `public`; any other value is
+Retrieval JSON accepts `query`, `project`, `audience`, `statuses`, `limit`,
+`budget_chars`, and `share`. JSON fields override corresponding command-line
+retrieval options, except `--project` and `--share`, where an explicit
+command-line flag takes precedence over the JSON field. `audience` accepts only `internal` and `public`; any other value is
 rejected. Command-line `--status` can be repeated. `--limit` defaults to 5 and
 `--budget-chars` to 8000. Receipt JSON requires `event_id`, `summary`, and `refs`.
 The `--harness` option takes precedence over the JSON `harness` field, and omitting
-both uses `codex`. Reuse an event ID only for the same outcome.
+both uses `codex`, except that a request without `session` from a shell whose only
+client ID is `CLAUDE_CODE_SESSION_ID` uses `claude`. Reuse an event ID only for the same outcome.
 Prefer receipt flags to avoid preparing JSON: `--event-id`, exactly one of
 `--summary` or `--summary-file PATH` (UTF-8), and at least one repeatable `--ref`.
-`--session` is optional. `--link URL` (JSON `links`) names an external result such as
+`--session` (JSON `session`) is optional. Raw IDs longer than 64 characters that use
+only ASCII letters, digits, underscores, and hyphens are stored under the same
+24-character session key as `checkpoint` and the hook.
+`--link URL` (JSON `links`) names an external result such as
 a pull request or a published page; it is repeatable, only http(s), never read and never
 a vault source, so it adds to `--ref` rather than replacing it. A link with credentials or
 a known secret pattern is refused. Summary text and line endings are preserved; literal
@@ -370,7 +376,10 @@ never fabricates trust hashes or bypasses review. Antigravity also requires
 trusting the vault folder before project hooks can run; review its folder trust
 prompt in the client. Kiro IDE 1.x and CLI V3 load `.kiro/hooks/beyin-v3.json`;
 review it in the Agent Hooks panel or CLI `/hooks` (see [KIRO.md](KIRO.md)).
-Start a fresh Claude/Codex/Antigravity/Kiro session. Files
+Hermes loads plugins only from its own plugin folder: link the installed
+`.claude/hermes-plugin` there once and enable it (see [HERMES.md](HERMES.md)).
+Pi loads `.pi/extensions/` only after its project trust decision (see [PI.md](PI.md)).
+Start a fresh Claude/Codex/Antigravity/Kiro/Hermes/OpenCode/OMP/Pi session. Files
 existing on disk do not prove actual client delivery.
 
 For Antigravity print mode, explicitly attach the vault workspace. Running from
@@ -433,8 +442,8 @@ reading or decoding an instruction file fails, the report is
 partial link count. Human output also says the check could not complete;
 the file contents and raw error message are not printed.
 
-After moving a vault, `doctor` also reports stale global Claude, Codex and
-Antigravity bridge paths under `global_bridge_paths` when the command is explicitly
+After moving a vault, `doctor` also reports stale global Claude, Codex,
+Antigravity, and OpenCode bridge paths under `global_bridge_paths` when the command is explicitly
 bound to this vault's current state directory. Bridges bound to another state,
 missing settings and invalid settings are ignored. This is an informational path
 check, not a complete global-hook health check. It does not execute hook commands

@@ -309,15 +309,58 @@ class AskKeepsTheOriginalTest(unittest.TestCase):
 
     def test_violation_is_a_failure_in_json_output_too(self):
         calls = []
-        code, out, _ = self.ask(calls, extra=("--json",))
+        code, out, err = self.ask(calls, extra=("--json",))
         self.assertEqual(code, 2)
-        payload = json.loads(out[out.index("{"):])
-        self.assertNotEqual(payload["durum"], "tamam")
+        payload = json.loads(out)
+        self.assertEqual(payload["durum"], "ihlal")
+        self.assertIsNone(payload["yanit"])
+        self.assertNotIn("cevap metni", out)
+        self.assertIn("1 agy çağrısı", err)
+
+    def test_violation_hides_the_answer_even_when_the_file_was_not_read(self):
+        def write_only(komut, cwd, log, err, zaman_asimi):
+            target = next(p for p in Path(cwd).iterdir() if p.name.startswith("girdi"))
+            events = [{"event": "step_update", "step_update": {"step_type": "tool", "tool_name": "write_file",
+                                                              "tool_info": {"parameters": {"Path": str(target)}}}},
+                      {"event": "result", "result": {"status": "SUCCESS", "response": "cevap metni"}}]
+            Path(log).write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+            Path(err).write_text("", encoding="utf-8")
+            return 0
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(kg, "arac", side_effect=lambda ad: "/fake/agy" if ad == "agy" else None), \
+                patch.object(kg, "agy_cagir", side_effect=write_only), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = kg.main(["sor", str(self.original), "Bu videoda ne var?", "--json"])
+        self.assertEqual(code, 2)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["durum"], "okunmadi")
+        self.assertTrue(payload["ihlal"])
+        self.assertIsNone(payload["yanit"])
+        self.assertNotIn("cevap metni", out.getvalue())
+
+    def test_json_output_routes_notices_to_stderr_including_long_audio(self):
+        audio = Path(self.tmp.name) / "uzun.wav"
+        audio.write_bytes(b"RIFF" + b"\x00" * 64)
+        calls = []
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(kg, "arac", side_effect=lambda ad: f"/fake/{ad}" if ad in ("agy", "ffprobe") else None), \
+                patch.object(kg, "kaynak_bilgisi", return_value={"sure": 120.0, "ses": True, "video": False}), \
+                patch.object(kg, "agy_cagir", side_effect=fake_agy(calls, write_in_place=False)), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = kg.main(["sor", str(audio), "Bu seste ne var?", "--json"])
+        self.assertEqual(code, 0, err.getvalue())
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["durum"], "tamam")
+        self.assertEqual(payload["yanit"], "cevap metni")
+        self.assertIn("75 saniyeden uzun", err.getvalue())
+        self.assertIn("1 agy çağrısı", err.getvalue())
 
     def test_clean_read_still_answers(self):
         calls = []
         code, out, err = self.ask(calls, write_in_place=False)
         self.assertEqual(code, 0, err)
+        self.assertIn("1 agy çağrısı", out)
         self.assertIn("cevap metni", out)
         self.assertEqual(self.original.read_bytes(), self.ORIGINAL)
 

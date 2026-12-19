@@ -9,7 +9,7 @@ kurulmaz. Yalnız sen komutu çalıştırınca açılır.
 ```sh
 python3 beyin.py web ac              # sunucuyu başlatır, tarayıcıyı açar
 python3 beyin.py web ac --read-only  # yalnız okuma: görev, eşitleme ve sıkıştırma kapalı
-python3 beyin.py web ac --no-browser # adresi yalnız yazdırır
+python3 beyin.py web ac --no-browser # sunucuyu tarayıcı açmadan başlatır (tek kullanımlık giriş bağlantısı için --json ekleyin)
 python3 beyin.py web durum
 python3 beyin.py web durdur
 ```
@@ -60,12 +60,16 @@ Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kay
 - Sunucu yalnız `127.0.0.1` üzerinde dinler. Her istekte `Host` başlığı bu dinleyiciyi
   (`127.0.0.1:<port>` ya da `localhost:<port>`) göstermeli; `Origin` ve `Sec-Fetch-Site` varsa
   aynı kaynağı göstermeli. Başka bir site, DNS rebinding ile de olsa yanıt alamaz.
-- Her açılışta yeni bir belirteç üretilir ve sunucu kapanana kadar geçerlidir. Belirteç,
-  terminale yazdırılan adreste (`--json` çıktısında `adres` alanında) ve state klasöründeki
-  `web/running.json` dosyasında bulunur; bu dosyanın izni macOS ve Linux'ta 0600'dür, Windows bu
-  izni uygulamaz. Tarayıcı bu adresle bir kez gelir; sunucu ayrı bir `HttpOnly; SameSite=Strict`
-  oturum çerezi verir ve belirteci adres çubuğundan hemen kaldırır. Belirteçli adres tarayıcı
-  geçmişinde (ve geçmiş eşitleniyorsa diğer cihazlarda) kalabilir; sunucu kapanınca işe yaramaz.
+- Her açılışta iki ayrı belirteç üretilir: sunucu kontrol belirteci state klasöründeki
+  `web/running.json` dosyasında tutulur ve sunucu kapanana kadar geçerlidir; bu dosyanın izni
+  macOS ve Linux'ta 0600'dür, Windows bu izni uygulamaz. Tarayıcıya oturum açan tek kullanımlık
+  giriş belirteci ise `--json` çıktısındaki `adres` alanında ve tarayıcı açılırken yazılan
+  `web/ac-*.html` dosyasında yer alır (`--no-browser` bu dosyayı yazmaz); insan çıktısında terminale
+  yazdırılmaz. Tarayıcı bu bağlantıyla ilk kez geldiğinde sunucu
+  giriş belirtecini tüketir, `web/ac-*.html` dosyalarını siler, ayrı bir
+  `HttpOnly; SameSite=Strict` oturum çerezi verir ve belirteci adres çubuğundan hemen kaldırır.
+  Tek kullanımlık adres tarayıcı geçmişinde (ve geçmiş eşitleniyorsa diğer cihazlarda) kalabilir;
+  kullanıldıktan sonra ya da sunucu kapanınca işe yaramaz.
 - `web ac` tarayıcıya belirteçli adresi komut satırında vermez (Linux'ta başka kullanıcılar
   süreçlerin komut satırını görebilir). Adres, state klasöründe yalnız senin okuyabildiğin
   `web/ac-*.html` dosyasına yazılır ve tarayıcı bu dosyayı açar; belirteç kullanılınca ya da
@@ -85,9 +89,11 @@ Herhangi bir vault yolu doğrudan istenemez; önizleme yalnız dizindeki bir kay
   bir bağlantı sayfayı, `web durum` ve `web durdur` komutlarını bekletemez; okunan isteklerin işi
   yine sırayla, birer birer yapılır. Sunucu kapanırken süren iş önce tamamlanır.
 - Sayfadan gelen her yazma isteği oturum çerezi, aynı kaynaktan `Origin`, `application/json`
-  gövdesi ve o oturumun CSRF belirtecini taşımalıdır. Tek istisna `beyin.py web durdur`: belirteci
-  `Authorization` başlığında gönderir, `Origin` taşımaz ve yalnız sunucuyu kapatır. CORS başlığı
-  hiç gönderilmez.
+  gövdesi ve o oturumun CSRF belirtecini taşımalıdır. İki yerel CLI istisnası vardır:
+  `beyin.py web durdur` (`/api/kapat`) ve zaten çalışan sunucuda yeni tek kullanımlık giriş
+  bağlantısı isteyen `beyin.py web ac` (`/api/ac`). İkisi de `web/running.json` içindeki sunucu
+  belirtecini `Authorization` başlığında gönderir, `Origin` taşımaz ve vault verisi yazmaz. CORS
+  başlığı hiç gönderilmez.
 - Çerezler porta göre ayrılmaz: tarayıcı oturum çerezini `127.0.0.1` üzerindeki başka portlara da
   gönderir. Başka bir sayfadan gelen istek `Origin` ve `Sec-Fetch-Site` denetimine takılır; ancak
   aynı bilgisayarda başka bir porttan yayın yapan bir yerel sunucu (bir geliştirme sunucusu ya da
