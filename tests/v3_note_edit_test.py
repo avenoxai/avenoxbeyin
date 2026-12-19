@@ -327,6 +327,36 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
         self.assertEqual(path.read_bytes(), ('\ufeff' + new + '\r\n').encode())
 
+    def test_similar_rule_and_repeat_counts_work_at_the_start_of_a_bom_note(self):
+        source = 'companion/Kurallar.md'
+        first = '- Dosya adlarını İngilizce yaz'
+        similar = '- Dosya isimleri İngilizce olsun'
+        replaced = '- Dosya adlarını İngilizce yaz.'
+        path = self.write(source, ('\ufeff' + first + '\r\n').encode())
+
+        # Similar rule appended after line-1 BOM rule returns similar_rule hint without changing count.
+        hinted = self.note_edit_cli(source, (first, first + '\n' + similar))
+        self.assertEqual(hinted.get('similar_rule', {}).get('existing'), first)
+        self.assertEqual(hinted['similar_rule']['count'], 1)
+        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
+
+        # Exact repeat of line-1 BOM rule increments repeated_rules and is read back via repeated_rules().
+        repeated = self.note_edit_cli(source, (first + '\r\n' + similar, first + '\n' + first))
+        self.assertEqual(repeated.get('similar_rule', {}).get('existing'), first)
+        self.assertEqual(repeated['similar_rule']['count'], 2)
+        self.assertEqual(self.rule_counts(), {first: 2})
+        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
+
+        # Remove duplicate, then replace counted line-1 BOM rule with similar wording: count moves.
+        self.note_edit_cli(source, (first + '\r\n' + first, first))
+        self.assertEqual(self.rule_counts(), {first: 2})
+        moved = self.note_edit_cli(source, (first, replaced))
+        self.assertEqual(moved.get('similar_rule', {}).get('existing'), first)
+        self.assertEqual(moved['similar_rule']['count'], 2)
+        self.assertEqual(moved.get('rule_change'), [{'old': first, 'new': replaced}])
+        self.assertEqual(self.rule_counts(), {replaced: 2})
+        self.assertEqual(path.read_bytes(), ('\ufeff' + replaced + '\r\n').encode())
+
     def test_rule_changes_follow_the_order_of_rules_rather_than_prose_quotes(self):
         source = 'companion/Kurallar.md'
         first, second = '- Şablon A kullan.', '- Dosyaları aç.'
