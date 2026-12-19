@@ -76,6 +76,18 @@ class SecretTokenLabelTest(unittest.TestCase):
                 self.assertGreaterEqual(count, 1, filtered)
                 self.assertNotIn(secret, filtered)
 
+    def test_a_short_value_with_a_digit_or_mixed_case_keeps_masking(self):
+        # Under the 16-letter bound, a digit or mixed case alone still marks a credential:
+        # each gate of _reads_as_prose must hold on its own.
+        for text, secret in (('token: abc123def456', 'abc123def456'),
+                             ('token: deadbeef0123', 'deadbeef0123'),
+                             ('token: XyzAbcDefGhi', 'XyzAbcDefGhi'),
+                             ('Token: aBcDeFgHiJ', 'aBcDeFgHiJ')):
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1, filtered)
+                self.assertNotIn(secret, filtered)
+
     def test_the_exemption_holds_on_every_redaction_path(self):
         # A format character sends the text through the normalized path, and
         # note writes redact with preserve_status; both must keep the word.
