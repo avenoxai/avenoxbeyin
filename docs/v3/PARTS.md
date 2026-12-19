@@ -97,6 +97,8 @@ her dilimde elle koşulur.
      pozitif bir tam sayıya değiştirdiyse yeniden kurulum ve güncelleme bunu korur (aşağıda
      [Kanca kayıtları](#kanca-kayıtları), Açık). Önceki sürüm girdiyi sona yeniden kuruyor, zaman
      aşımı değişikliğinde ise çakışma verip duruyordu. Dokunulmamış kasada baytlar aynıdır.
+   - Yeni bir komutun betiği eklenir: `.claude/scripts/beyin_v3_sessiz.py` (`beyin.py sessiz`). Kurulum
+     onu da yazar ve `--plan` çıktısının `write` listesinde görünür; diğer dosyalar ve sıraları aynıdır.
    - `--plan` JSON çıktısına alan eklenir: her zaman `hook_ownership` ve `diger_hooklar`; duruma göre
      `diger_hooklar_notu`, `preserved_rollback_version` ve `index_scope`. Var olan alanların değeri
      aynıdır. İnsan okunur güncelleme önizlemesi açık (`on`) kanca kayıtları için satır eklemez.
