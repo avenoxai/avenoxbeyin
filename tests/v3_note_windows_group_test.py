@@ -164,7 +164,7 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
 
         with self.assertRaisesRegex(OSError, 'different owner') as caught:
             self.engine.note_edit(self.request())
-        self.assertIn(str(self.note), str(caught.exception))
+        self.assertIn(str(self.note.resolve()), str(caught.exception))
         self.assertEqual(self.note.read_bytes(), b'alpha\nbeta\n')
         self.assertEqual(self.owner_sid(self.note), SYSTEM_OWNER_SID)
 
