@@ -3534,7 +3534,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 if '--file' in inputs:
                     return inputs.pop('--file')
                 if args.file == '-':
-                    return sys.stdin.read(4097).removeprefix('\ufeff')  # Windows shells may prepend a BOM
+                    return sys.stdin.read(4097)  # main() already reads stdin as utf-8-sig
                 with Path(args.file).open(encoding='utf-8-sig') as handle:
                     return handle.read(4097)
 
