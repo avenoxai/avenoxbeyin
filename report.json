@@ -1,0 +1,97 @@
+{
+  "head": "3295cb8e51b6b12808c59cc721451183b35da4ae",
+  "suite": {
+    "py311": {
+      "python": "3.11.15",
+      "modules": 477,
+      "tests": 7678,
+      "failures": []
+    },
+    "py314": {
+      "python": "3.14.6",
+      "modules": 477,
+      "tests": 7678,
+      "failures": []
+    },
+    "user": "beyin"
+  },
+  "evaluate": {
+    "python": "3.11.15",
+    "passed": true,
+    "development": {
+      "cases": 10,
+      "passed_cases": 10,
+      "privacy_canary_leaks": 0,
+      "passed": true
+    },
+    "holdout": {
+      "cases": 6,
+      "passed_cases": 6,
+      "privacy_canary_leaks": 0,
+      "passed": true
+    },
+    "privacy_leaks": 0
+  },
+  "build": {
+    "zip": "beyin-v3-3.29.0.zip",
+    "sha256": "f432ebd3223947fd5bec13f10275512bc8a8a338352716f944bddb3e166c5e29",
+    "size": 1322538,
+    "files": 86
+  },
+  "verify_release": {
+    "status": "passed",
+    "baseline": "3.28.2",
+    "baseline_sha256": "cf69d449f934c2452a86f1bc39055b4ff0276b3c3db81bd7616d1438432e7717",
+    "baseline_sha256_check": "OK",
+    "checks": [
+      "clean_install",
+      "released_baseline_update",
+      "read_only_check",
+      "same_version_noop",
+      "doctor",
+      "preferences",
+      "no_sync",
+      "rollback_old_preferences",
+      "interrupted_recover",
+      "user_notes_preserved"
+    ]
+  },
+  "update_scenario": [
+    {
+      "step": "install 3.28.2 via scripts/install_v3.py --vault --state",
+      "result": "installed, 117 files, trust_review_required true (fresh install)"
+    },
+    {
+      "step": "SessionStart + drain + doctor on 3.28.2",
+      "result": "hook exit 0, drain processed 1 failed 0, doctor exit 0, claude lifecycle observed_metadata"
+    },
+    {
+      "step": "beyin.py update --package 3.29.0",
+      "result": "updated 3.28.2 -> 3.29.0; trust_review_required FALSE, so no confirmation was needed and no extra flag was passed (brief expected trust_review_required first)"
+    },
+    {
+      "step": "SessionStart + drain + doctor on 3.29.0",
+      "result": "hook exit 0, drain processed 1 failed 0, doctor exit 0"
+    },
+    {
+      "step": "beyin.py rollback",
+      "result": "rolled_back to 3.28.2"
+    },
+    {
+      "step": "SessionStart + drain + doctor after rollback",
+      "result": "hook exit 0, drain processed 1 failed 0, doctor exit 0"
+    },
+    {
+      "step": "beyin.py update --package 3.29.0 again",
+      "result": "updated 3.28.2 -> 3.29.0, trust_review_required false; follow-up SessionStart/drain/doctor all exit 0"
+    }
+  ],
+  "prefs_cmp": "identical (cmp exit 0); file was created with `preferences --profile economical --update-notifications off` before the update because a fresh install writes none",
+  "beyin_md_changed": true,
+  "beyin_md_diff": "@@ -244,7 +244,8 @@\n-fazla 8 aday notun basligi ile ilk 600 karakteri saglayiciya gider. `private` notlar\n+fazla 8 aday notun basligi ile sorguya gore notun herhangi bir bolumunden secilen en fazla\n+600 karakterlik pasaj gorunumu saglayiciya gider. `private` notlar",
+  "problems": [
+    "update to 3.29.0 reported trust_review_required=false; the brief expected true. Not a failure, but the expectation differs from what happened.",
+    "beyin.md changed since v3.28.2 (auto_context wording, 1 line becomes 2): website copy needs syncing.",
+    "doctor boundary reports attention no_root_obsidian on the synthetic temp vault (expected, there is no .obsidian folder)."
+  ]
+}
