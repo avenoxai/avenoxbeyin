@@ -550,16 +550,16 @@ def ozet_yaz(a):
                 out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
                 # Karar kesilmemiş metne göre verilir: bir kesim maske işaretini düşürüp arkasında
                 # kalan değeri tutabilir (çekirdek Jev kuralı, beyin_v3_jev._holds_secret).
-                satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], ts[:16], t[:1500], onceki)
+                # Jev'e yalnız özette görünen metin gider (--mesaj-sinir, --cevap-sinir); README, "Jev'e giden".
+                satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], ts[:16], gorunen[:1500], onceki)
                 if satir:
                     jev_kayitlari.append(satir)
                 else:
                     jev_atlanan += 1
-            else:
-                if a.cevap_sinir > 0:
-                    gorunen = t[:a.cevap_sinir]
-                    out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
-                onceki = "" if CEKIRDEK_ISARETI in t else t[-300:]
+            elif a.cevap_sinir > 0:
+                gorunen = t[:a.cevap_sinir]
+                out.append(f"[{ts[:16]}] ASISTAN: {gorunen}")
+                onceki = "" if CEKIRDEK_ISARETI in t else gorunen[-300:]
         oturum_say += 1
         satirlar.append(f"\n## Oturum {f.stem[:8]}\n" + "\n".join(out))
     not_yolu = not_ac(ruya, a.proje) if oturum_say else None  # yeni oturum yoksa not açılmaz

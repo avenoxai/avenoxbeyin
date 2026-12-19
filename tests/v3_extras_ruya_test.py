@@ -371,17 +371,14 @@ class RuyaPackTest(unittest.TestCase):
 
     def test_jev_preview_uses_only_the_saved_summary_snapshot(self):
         info = self.summary("-home-u-kasa", "--since", SINCE, "--mesaj-sinir", "6", "--cevap-sinir", "0")
-        summary_text = Path(info["yol"]).read_text(encoding="utf-8")
-        self.assertIn("KULLANICI: Bundan [...]", summary_text)
-        self.assertNotIn("ASISTAN:", summary_text)
         project = self.projects / "-home-u-kasa"
         write_session(project, "aaaaaaaa1111", "Sonradan eklendi", hour=12)
         write_session(project, "new-backdated-session", "Önceki tarihle eklendi", hour=9)
         preview = json.loads(self.run_script("jev_onele.py", "--onizle", info["yol"]).stdout)
         rows = [json.loads(line) for line in Path(preview["onizleme"]).read_text(encoding="utf-8").splitlines()]
-        self.assertEqual([(r["metin"], r["onceki"]) for r in rows], [("Bundan sonra kısa yaz.", "")])
+        self.assertEqual([(r["metin"], r["onceki"]) for r in rows], [("Bundan", "")])
 
-    def test_jev_preview_keeps_1500_char_user_and_last_300_char_assistant_independently_of_summary_limits(self):
+    def test_jev_preview_sends_only_text_visible_in_the_summary(self):
         reply_ok = "BAS-" + ("a" * 260) + "-ORTA-" + ("b" * 260) + "-SON"
         user_long = "KULLANICI-BAS-" + ("u" * 700) + "-700SONRASI-" + ("v" * 900) + "-1600SON"
         reply_secret = "Kaydettim, sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc " + ("c" * 350) + "-GIZLI-SON"
@@ -397,30 +394,22 @@ class RuyaPackTest(unittest.TestCase):
         (self.projects / "-home-u-kasa" / "zzzzzzzz9999.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 
-        for extra, expect_asistan in (((), True), (("--cevap-sinir", "0"), False)):
+        # (extra arguments, message sent, previous reply sent): never more than the summary shows, at
+        # most 1500 characters of a message and the last 300 of the visible reply; --cevap-sinir 0 sends none.
+        cases = (((), user_long[:600], reply_ok[:200]),
+                 (("--cevap-sinir", "0"), user_long[:600], ""),
+                 (("--mesaj-sinir", "2000", "--cevap-sinir", "1000"), user_long[:1500], reply_ok[-300:]))
+        for extra, metin, onceki in cases:
             with self.subTest(extra=extra):
                 info = self.summary("-home-u-kasa", "--since", "2026-02-02T00:00+00:00", *extra)
                 summary_text = Path(info["yol"]).read_text(encoding="utf-8")
-                self.assertIn("KULLANICI-BAS-", summary_text)
-                self.assertNotIn("-700SONRASI-", summary_text)
-                if expect_asistan:
-                    self.assertIn("ASISTAN: BAS-", summary_text)
-                    self.assertNotIn("-SON", summary_text)
-                else:
-                    self.assertNotIn("ASISTAN:", summary_text)
-
                 preview = json.loads(self.run_script("jev_onele.py", "--onizle", info["yol"]).stdout)
                 jev_rows = [json.loads(line) for line in Path(preview["onizleme"]).read_text(encoding="utf-8").splitlines()]
-                self.assertEqual(len(jev_rows), 3)
-                self.assertEqual(len(jev_rows[1]["metin"]), 1500)
-                self.assertEqual(jev_rows[1]["metin"], user_long[:1500])
-                self.assertIn("-700SONRASI-", jev_rows[1]["metin"])
-                self.assertNotIn("-1600SON", jev_rows[1]["metin"])
-                self.assertEqual(jev_rows[1]["onceki"], reply_ok[-300:])
-                self.assertTrue(jev_rows[1]["onceki"].endswith("-SON"))
-                self.assertNotIn("BAS-", jev_rows[1]["onceki"])
-                self.assertEqual(jev_rows[2]["metin"], "Tamam, kural bu olsun.")
-                self.assertEqual(jev_rows[2]["onceki"], "")
+                self.assertEqual([(r["metin"], r["onceki"]) for r in jev_rows],
+                                 [("Ilk soru", ""), (metin, onceki), ("Tamam, kural bu olsun.", "")])
+                for r in jev_rows:
+                    self.assertIn(r["metin"], summary_text)
+                    self.assertIn(r["onceki"], summary_text)
 
     def test_jev_preview_makes_no_call_and_send_uses_only_the_preview(self):
         info = self.summary("-home-u-kasa", "--since", SINCE)
