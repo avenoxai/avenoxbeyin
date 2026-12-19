@@ -1258,6 +1258,14 @@ And another link on line 8: [[Components/Auth]].
         self.assertIn("- [[knowledge/closed.md|Kapalı Başlık]]", moc)
         self.assertNotIn("Kod yorumu", moc)
 
+    def test_moc_title_skips_h1_made_only_of_closing_hashes(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "empty-h1.md").write_text("# ##\n", encoding="utf-8")
+        (folder / "empty-then-real.md").write_text("# #\n\n# Arşiv Başlığı\n", encoding="utf-8")
+        self.assertEqual(linter.extract_note_title(folder / "empty-h1.md"), "empty-h1")
+        self.assertEqual(linter.extract_note_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
+
     def test_moc_title_uses_the_same_snapshot_as_visibility(self):
         folder = self.vault / "knowledge"
         folder.mkdir()
