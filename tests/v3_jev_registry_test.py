@@ -143,6 +143,26 @@ class RegistryTest(unittest.TestCase):
         if opts:
             self.assertEqual(calls[0][0], 'http://127.0.0.1:8123/v1/chat/completions')
 
+    def test_compatible_base_url_is_https_or_loopback_http(self):
+        # The key goes to this address: plain http only to loopback, never another scheme.
+        os.environ['OPENAI_COMPATIBLE_API_KEY'] = 'fixture'
+        for base in ('http://example.invalid/v1', 'http://sub.localhost:8123/v1',
+                     'ftp://example.invalid/v1', 'file:///tmp/v1'):
+            with self.subTest(base=base):
+                with self.assertRaises(ValueError):
+                    client.set_mode(self.state, 'shadow', provider='openai-compatible',
+                                    laya=dict(base_url=base, model='org/test'))
+                self.assertFalse((self.state / 'jev.json').exists())
+                (self.state / 'jev.json').write_text(json.dumps(
+                    {'mode': 'shadow', 'provider': 'openai-compatible',
+                     'openai-compatible': {'base_url': base, 'model': 'org/test'}}), encoding='utf-8')
+                self.assertFalse(client.inspect_config(self.state)['valid'])
+                calls = []
+                result = self.evaluate(lambda *args: calls.append(args) or {})
+                self.assertEqual(calls, [])
+                self.assertEqual(result['network_requests'], 0)
+                (self.state / 'jev.json').unlink()
+
     def test_custom_protocol_checks_translated_budget_before_reading_credentials(self):
         with patch.dict(client.PROVIDER_SPECS):
             spec = client.ProviderSpec('custom', 'CUSTOM_API_KEY', 'https://example.invalid/score',
