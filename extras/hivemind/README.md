@@ -168,8 +168,9 @@ da değiştirilmiş mesajı sana doğrulanmış gibi gösteremez. Bütün anahta
    dosyaya yazılır ve komut dosyanın yolunu söyler; `--pano` eklersen dosya yerine panoya gider.
    Anahtarı (`HM3-...`) karşı tarafa **kovanın dışından** iletir, sonra dosyayı silersin.
 2. Diğeri kendi terminalinde `python3 -I <paket>/hivemind.py anahtar --kovan <kovan> --gir`
-   çalıştırır ve anahtarı girer; yazarken görünmez. Anahtar eksik ya da bir harfi hatalıysa komut
-   bunu anlar ve üç kereye kadar yeniden sorar. Yazmak yerine `--gir --pano` panodan, `--gir --dosya
+   çalıştırır ve ortak anahtarı tek satır halinde girer. Yazarken görünmez. Parmak izi yalnızca
+   karşılaştırma içindir. Boş girişte veya parmak izi biçiminde bir değer girildiğinde komut
+   bunu belirtir. Toplam üç deneme hakkı vardır. Yazmak yerine `--gir --pano` panodan, `--gir --dosya
    <yol>` bir dosyadan okur.
 3. İki tarafta görünen **parmak izi** aynı olmalıdır (`anahtar` komutu yalın haliyle gösterir).
 
