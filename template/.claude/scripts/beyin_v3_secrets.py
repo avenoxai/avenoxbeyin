@@ -305,9 +305,54 @@ _VALUE_GAP = (_SPACE + "*(?:" + _LINE_BREAK + "(?:" + _SPACE + "*" + _LINE_BREAK
 # letters and an environment prefix's underscore. After a failed escaped
 # quote, reject punctuation before trying all label alternatives again.
 _ASSIGNMENT = re.compile(
-    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)""" + _SECRET_NAME +
-    r"""(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|[:=])""" + _VALUE_GAP
-    + _SECRET_VALUE)
+    r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
+    r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
+    + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
+
+# A bare "token" name in prose. "dosya yaklaşık 5,2 bin token: özetlemeden
+# sonra" and "is not a single token: {token_ids}" name a word and a
+# placeholder, not a credential, so every note-edit of a note that holds them
+# was refused (#1530). Only this name with a colon is read that way: an
+# assignment (token=..., token:=...), a prefixed name (GITHUB_TOKEN), another
+# secret name (access_token), the Turkish possessive (token'ı) and a value
+# that looks like a credential keep the current masking.
+_BARE_TOKEN_NAME = re.compile(r"(?i)\Atoken\Z")
+_TURKISH_LETTER = re.compile("[çğıöşüÇĞİÖŞÜ]")
+_PLACEHOLDER_VALUE = re.compile(r"\A\{[^{}]*\}")
+_VALUE_MARKS = "\"'\x60"
+_PROSE_WORD_LIMIT = 16
+
+
+def _reads_as_prose(value):
+    """True when a value reads as a word or as a placeholder, not as a secret."""
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in _VALUE_MARKS:
+        text = text[1:-1].strip()
+    text = text.rstrip(" \t.,;:!?")
+    if not text:
+        return True
+    if _PLACEHOLDER_VALUE.match(text):
+        return True
+    if not text.isalpha():
+        # A digit or a symbol in it: the value looks like a credential.
+        return False
+    # A word in one case, or a Turkish word, is prose. A mixed-case word may
+    # be a credential, so it keeps the current masking. So does a run of 16
+    # or more lowercase ASCII letters: a 16-letter app password or a hex
+    # digest without a digit is generated, not a word.
+    if _TURKISH_LETTER.search(text) is not None:
+        return True
+    return text == text.lower() and len(text) < _PROSE_WORD_LIMIT
+
+
+def _is_prose_token(match):
+    """True when an assignment match is a bare token label that names a word."""
+    if match.group("sep") != ":":
+        return False
+    if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
+        return False
+    return _reads_as_prose(match.group("value"))
+
 
 # XML secret elements (<password>...</password>, <api_key>...</api_key>,
 # <passphrase>...</passphrase>, with optional namespace/prefix and attributes,
@@ -969,12 +1014,24 @@ def _is_status_line(text, start, end):
     return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
+def _keep_prose_token(kept):
+    """The replacement of an assignment match: a prose token label stays text."""
+    def replace(match):
+        if _is_prose_token(match):
+            kept.append(match)
+            return match.group(0)
+        return '[REDACTED]'
+    return replace
+
+
 def _sub_normalized(pattern, text, positions, status_source=None):
     parts, mapped, spans = [], [], []
     end, count = 0, 0
     for match in pattern.finditer(text):
         span = _match_span(pattern, text, match)
         if span is None:
+            continue
+        if pattern is _ASSIGNMENT and _is_prose_token(match):
             continue
         mstart, mstop = span
         start, stop = positions[mstart], positions[mstop - 1] + 1
@@ -1042,8 +1099,13 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                     collect(spans)
             elif preserve_status and pattern is _ASSIGNMENT:
                 spans = [(m.start(), m.end(), '[REDACTED]') for m in pattern.finditer(result)
-                         if not _is_status_line(result, m.start(), m.end())]
+                         if not _is_status_line(result, m.start(), m.end())
+                         and not _is_prose_token(m)]
                 result, matches = _restore_original(result, spans)
+            elif pattern is _ASSIGNMENT:
+                kept = []
+                result, matches = pattern.subn(_keep_prose_token(kept), result)
+                matches -= len(kept)
             elif pattern in _CUSTOM_PATTERNS:
                 spans = []
                 for match in pattern.finditer(result):
