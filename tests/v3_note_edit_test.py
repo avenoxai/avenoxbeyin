@@ -687,6 +687,19 @@ class NoteEditTest(unittest.TestCase):
                     pass
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_open_staging_directory_owned_by_someone_else_is_refused(self):
+        """The drvfs exception (#1124) covers the mode only; the directory must still be ours."""
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write()
+        path.chmod(0o777)
+        with patch.object(metadata.os, 'geteuid', return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(OSError, 'private staging directory'):
+                with metadata.staged_note(path, b'ALPHA\n', expected_exists=True):
+                    pass
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
     def without_links(self, info):
         """The stat a virtual filesystem reports for a file it serves: no link count."""
         from types import SimpleNamespace
