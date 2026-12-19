@@ -784,6 +784,9 @@ def _check_windows_replacement_metadata(source, staged):
             source_owner = _windows_owner_name(source)
             staged_owner = _windows_owner_name(staged)
             target_owner = staged_owner or '<user>'
+            if target_owner.startswith('S-1-'):
+                # An account name that did not resolve; icacls takes a numeric SID only after '*'.
+                target_owner = '*' + target_owner
             detail = (
                 f' (source: {source_owner}, staged: {staged_owner})'
                 if source_owner and staged_owner

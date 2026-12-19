@@ -107,8 +107,13 @@ class CopyWindowsSecurityMetadataTest(unittest.TestCase):
 
         calls = []
         descriptors = {'note.md': source, 'staged.tmp': staged}
+
+        def descriptor(path, parts):
+            # Both files have the same owner: these tests are about the group and DACL.
+            return b'owner' if parts == 0x01 else descriptors[path]
+
         fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(lambda *args: calls.append(args) or 1)})
-        with patch.object(bridge, '_windows_security_descriptor', side_effect=lambda path, parts: descriptors[path]), \
+        with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor), \
              patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
             bridge._copy_windows_security_metadata('note.md', 'staged.tmp')
         return calls

@@ -2511,6 +2511,51 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
                            side_effect=AssertionError('SetFileSecurityW must not run when metadata matches'))):
             bridge._copy_windows_security_metadata('source', 'staged')
 
+    def test_an_unresolved_owner_is_named_by_sid_in_the_icacls_command(self):
+        owners = {'source': 'S-1-5-21-1-2-3-1001', 'staged': 'S-1-5-21-1-2-3-1002'}
+        with (patch.object(bridge, '_windows_owner_name', side_effect=owners.get),
+              self.assertRaisesRegex(OSError, r'/setowner "\*S-1-5-21-1-2-3-1002"')):
+            self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
+
+    def copy_then_check(self, *, owner_assignable):
+        """Copy, then run the real gate, against one stateful fake advapi32 and kernel32 (#1600)."""
+        import ctypes
+
+        components = (0x01, 0x02, 0x04)  # owner, group, DACL
+        state = {'source': {0x01: b'O:note', 0x02: b'G:note', 0x04: b'D:note'},
+                 'staged': {0x01: b'O:session', 0x02: b'G:session', 0x04: b'D:session'}}
+
+        def descriptor(path, parts):
+            return b'|'.join(state[str(path)][part] for part in components if parts & part)
+
+        def set_file_security(path, parts, value):
+            if parts & 0x01 and not owner_assignable:
+                return 0  # ERROR_INVALID_OWNER: this token cannot assign the note's owner.
+            self.assertEqual(value, descriptor('source', parts))
+            state[path].update({part: state['source'][part] for part in components if parts & part})
+            return 1
+
+        no_streams = ctypes.c_void_p(-1).value
+        fake = type('Win32', (), {'SetFileSecurityW': staticmethod(set_file_security),
+                                  'FindFirstStreamW': staticmethod(lambda *args: no_streams)})
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(bridge, '_windows_owner_name', return_value=None),
+              patch.object(ctypes, 'WinDLL', create=True, return_value=fake),
+              patch.object(ctypes, 'get_last_error', create=True, return_value=38)):  # ERROR_HANDLE_EOF
+            bridge._copy_windows_security_metadata('source', 'staged')
+            bridge._check_windows_replacement_metadata('source', 'staged')
+        return state
+
+    def test_a_refused_owner_copy_still_fails_closed(self):
+        # Another account or a deny-only group: Windows refuses the owner, the group and DACL are
+        # still copied, and the gate refuses the replacement because only the owner differs.
+        with self.assertRaisesRegex(OSError, 'different owner'):
+            self.copy_then_check(owner_assignable=False)
+
+    def test_an_assignable_owner_is_copied_and_passes_the_gate(self):
+        state = self.copy_then_check(owner_assignable=True)
+        self.assertEqual(state['staged'], state['source'])
+
     @unittest.skipUnless(os.name == 'nt', 'Windows only')
     def test_windows_owner_name_and_copy_on_real_files(self):
         with tempfile.TemporaryDirectory() as tmp:
