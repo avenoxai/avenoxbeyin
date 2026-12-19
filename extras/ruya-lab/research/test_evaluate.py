@@ -44,6 +44,24 @@ class EvaluateTest(unittest.TestCase):
             self.assertEqual(report["explicitly_acknowledged"], 2)
             self.assertNotIn("private-sentinel", json.dumps(report))
 
+    def test_unknown_feedback_origin_stays_out_and_card_closures_keep_their_label(self):
+        from evaluate import _delivery
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            init(home)
+            with closing(db(home)) as conn, conn:
+                conn.execute("INSERT INTO cards VALUES(?,?,?,?,?,?,?,?,?)",
+                             (SECOND, SECOND, START, "closed", "{}", "", None, None, RUN))
+                for key, choice, origin in ((SECOND, "kapsam", "card"),
+                                            ("5"*16, "reddet", "Müşteri Şifre Arşivi")):
+                    data = dict(id=key, choice=choice, origin=origin)
+                    conn.execute("INSERT INTO delivery_log VALUES(?,?,?)", (START, "feedback", json.dumps(data)))
+                report = _delivery(conn, home, START, START+1)
+            self.assertEqual(report["decisions"], {"kapsam":1})
+            self.assertEqual(report["latest_card_decisions"], {"feedback:kapsam":1})
+            self.assertEqual(report["archived_feedback"], {})
+            self.assertNotIn("Müşteri", json.dumps(report, ensure_ascii=False))
+
     def test_partial_and_full_aggregate_no_content_and_no_writes(self):
         with tempfile.TemporaryDirectory(prefix="ruya-review-") as folder:
             home = Path(folder).resolve()
