@@ -528,6 +528,34 @@ class WarmSyncTest(unittest.TestCase):
         with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
             self.assertIn('notes/broken.md', [warning['source'] for warning in self.engine.sync()['warnings']])
 
+    def test_fast_walk_leaves_a_folder_that_became_a_nested_checkout(self):
+        # The full scan never enters a folder holding .git; its indexed notes leave the index.
+        self.settle()
+        (self.vault / 'notes/.git').mkdir()
+        result = self.engine.sync()
+        self.assertEqual((result['status'], result['deleted']), ('succeeded', 1))
+        with self.engine.store._connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM markdown_sources').fetchone()[0], 0)
+
+    def test_fast_walk_keeps_the_stamped_copy_warning(self):
+        # A stamped sync-conflict copy is never read and always reported, even a generated one.
+        copy = self.vault / 'notes/Müşteri (çakışan kopya).md'
+        copy.parent.mkdir()
+        copy.write_text(subject.render({'generated': True, 'kind': 'catalog'}, 'Kopya.\n'), encoding='utf-8')
+        self.settle()
+        fast_engine, fast, full_engine, full = self.fast_and_full(require_fast=False)
+        self.assertIn('notes/Müşteri (çakışan kopya).md', [warning['source'] for warning in fast['warnings']])
+        self.assertEqual(fast['warnings'], full['warnings'])
+
+    def test_fast_walk_registers_a_receipt_view_found_for_the_first_time(self):
+        self.settle()
+        view = self.vault / 'daily/2026-01-01.md'
+        view.parent.mkdir()
+        view.write_text(subject.render({'generated': True, 'kind': 'receipt-index'}, 'Makbuzlar.\n'),
+                        encoding='utf-8')
+        result = self.engine.sync()
+        self.assertIn('daily/2026-01-01.md', self.engine.discovered_receipt_views, result['warnings'])
+
     def test_unchanged_warm_sync_avoids_content_reads(self):
         paths = [self.write(f'notes/note-{index}.md', id=f'note-{index}') for index in range(10)]
         self.engine.sync()
