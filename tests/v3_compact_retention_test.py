@@ -104,6 +104,43 @@ class RetentionTest(unittest.TestCase):
         self.assertIn(latest, live.read_bytes().decode())
         self.assertEqual(self.run_compact()['status'], 'within_limit')
 
+    def test_last_session_headroom_crash_retry_across_months_reuses_the_archive(self):
+        # The retry replans with the moved payload of the first run: a replan with the full limit
+        # moved fewer cards, missed the committed archive and wrote a second copy next month.
+        name = 'Last-Session.md'
+        limits = json.dumps({'schema': 1, name: 5000, 'Threads.md': 8000})
+        (self.state / 'companion-limits.json').write_text(limits, encoding='utf8')
+        cards = [f'## 2026-10-{day:02} 08:00\nCARD_{day:02} ' + 'a' * 340 + '\n' for day in range(20, 0, -1)]
+        live = self.write(name, '# Last Session\n' + ''.join(cards))
+        original = compact._write
+        def fail(path, text):
+            if Path(path) == live:
+                raise OSError('interruption')
+            original(path, text)
+        with patch.object(compact, '_write', fail), self.assertRaises(OSError):
+            self.run_compact()
+        before = self.archive('Last-Session').read_bytes()
+        self.state = self.root / 'fresh-state'
+        self.state.mkdir()
+        (self.state / 'companion-limits.json').write_text(limits, encoding='utf8')
+        self.assertEqual(self.run_compact(NEXT)['status'], 'compacted')
+        self.assertEqual(self.archive('Last-Session').read_bytes(), before)
+        self.assertFalse(self.archive('Last-Session', '2026-11').exists())
+        kept = live.read_bytes().decode('utf-8')
+        self.assertIn('Last-Session-2026-10.md', kept)
+        for card in cards:
+            self.assertEqual((kept + before.decode('utf-8')).count(card), 1)
+
+    def test_threads_over_its_limit_keeps_the_full_limit_as_target(self):
+        # The headroom is for Last-Session cards only; Threads.md still stops at its own limit.
+        (self.state / 'companion-limits.json').write_text(
+            json.dumps({'schema': 1, 'Last-Session.md': 5000, 'Threads.md': 5000}), encoding='utf8')
+        updates = ''.join(f'#### 2026-10-{day:02} 08:00\nUPDATE_{day:02} ' + 'b' * 340 + '\n'
+                          for day in range(1, 21))
+        live = self.write('Threads.md', '# Threads\n## Active Threads\n### Thread: A\n' + updates)
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertTrue(3500 < len(live.read_bytes().decode('utf-8')) <= 5000)
+
     def archive(self, name='Threads', month='2026-10'):
         return self.target / 'Arşiv' / f'{name}-{month}.md'
 

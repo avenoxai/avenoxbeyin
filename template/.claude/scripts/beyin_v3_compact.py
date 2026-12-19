@@ -1410,7 +1410,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # turn a retry into a new archive operation; changed payloads still differ.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
-            replanned = (plan(text, name, limit, POINTER.format(committed[1]), active_keys, protected_owners)
+            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners)
                          if committed is not None and _relink_variant(committed[0], result['archive'], relative)
                          else None)
             if replanned is not None and replanned['archive'] == result['archive']:
