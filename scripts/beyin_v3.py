@@ -3024,7 +3024,17 @@ def main(argv=None, return_result=False, outside_check=True):
                                                   if isinstance(local_context, dict)
                                                   and isinstance(local_context.get('enabled'), bool) else None)
             except (OSError, ValueError):
+                local_context = None
                 result['hermes_local_context'] = None
+            result['hermes_module_current'] = None
+            if isinstance(local_context, dict):
+                digest = local_context.get('module_sha256')
+                if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
+                    try:
+                        module = vault / '.claude/scripts/beyin_v3_hermes.py'
+                        result['hermes_module_current'] = hashlib.sha256(module.read_bytes()).hexdigest() == digest
+                    except OSError:
+                        pass
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
             try:  # information only: the last scheduled-check run, if the user set one up (#267)
                 _ensure_scripts_path()
