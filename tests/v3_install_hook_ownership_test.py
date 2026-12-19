@@ -131,6 +131,33 @@ class HookOwnershipTest(unittest.TestCase):
                 self.assertEqual(sorted((row['file'], row['event']) for row in result.get('kept_other_state_hooks', [])),
                                  [('.claude/settings.json', 'SessionStart'), ('.claude/settings.json', 'UserPromptSubmit')])
 
+    def test_settings_json_still_retires_this_installs_runners_and_ones_without_state(self):
+        # The exemption is only for a registration this install never wrote. After the state
+        # folder moved, the recorded commands name the old folder and still go; a runner of this
+        # vault with no --state goes too; --state=PATH names another state like --state PATH.
+        path = self.vault / '.claude/settings.json'
+        path.unlink()  # written after install below, as a user checks one in
+        self.cli()
+        local = json.loads((self.vault / '.claude/settings.local.json').read_text(encoding='utf-8-sig'))['hooks']
+        own = [handler['command'] for groups in local.values() for group in groups for handler in group['hooks']
+               if handler['command'] not in self.user.values()]
+        moved = self.base / 'moved-state'
+        self.state.rename(moved)
+        self.state = moved
+        runner = 'python3 .claude/scripts/beyin_v3_hook.py --vault "$CLAUDE_PROJECT_DIR" '
+        unstated = runner + '--harness claude'
+        equals = runner + '--state=' + shlex.quote(str(self.base / 'other-state')) + ' --harness claude'
+        hooks = dict(local, PreCompact=[{'hooks': [{'type': 'command', 'command': unstated},
+                                                   {'type': 'command', 'command': equals}]}])
+        path.write_text(json.dumps({'hooks': hooks}, indent=2) + '\n', encoding='utf-8')
+        result = self.cli()
+        commands = all_commands(path)
+        self.assertTrue(own)
+        self.assertFalse(set(own) & set(commands), commands)
+        self.assertNotIn(unstated, commands)
+        self.assertIn(equals, commands)
+        self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
+
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
         self.cli('--uninstall')
