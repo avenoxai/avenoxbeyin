@@ -78,6 +78,19 @@ class RegistryTest(unittest.TestCase):
                 self.assertTrue(calls)
                 self.assertEqual(set(calls), {(endpoint, 'fixture')})
 
+    def test_anthropic_dispatch_sends_its_own_auth_headers(self):
+        client.set_mode(self.state, 'shadow', provider='anthropic')
+        os.environ['ANTHROPIC_API_KEY'] = 'fixture'
+        reply = dict(stop_reason='end_turn', content=[dict(type='text', text='{"answers":[[0.1,0.2,0.7]]}')])
+        with patch.object(client, '_opener') as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value = json.dumps(reply).encode()
+            result = self.evaluate(None)
+            request = opener.return_value.open.call_args.args[0]
+        self.assertFalse(result['degraded'], result)
+        self.assertEqual(request.full_url, 'https://api.anthropic.com/v1/messages')
+        self.assertEqual(request.get_header('X-api-key'), 'fixture')
+        self.assertFalse(request.has_header('Authorization'))
+
     def test_user_agent_on_both_transports(self):
         for transport in (client._transport, client._google_transport):
             with self.subTest(transport=transport.__name__), patch.object(client, '_opener') as opener:
