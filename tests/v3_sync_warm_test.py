@@ -459,6 +459,66 @@ class WarmSyncTest(unittest.TestCase):
             checked.assert_any_call('notes/Sezon 2.md')
             self.assertIn('notes/Sezon 2.md', [warning['source'] for warning in result['warnings']])
 
+    def fast_and_full(self, require_fast=True):
+        """(engine, sync result) twice for the same unchanged vault and state: as sync runs it, then full."""
+        make_engine = lambda: subject.SyncEngine(self.vault, self.root / 'state')
+        fast_engine = make_engine()
+        with patch.object(fast_engine, '_scan_path', wraps=fast_engine._scan_path) as checked:
+            fast = fast_engine.sync()
+            if require_fast:
+                checked.assert_not_called()
+        full_engine = make_engine()
+        with patch.object(full_engine, '_fast_unchanged_scan', return_value=None):
+            full = full_engine.sync()
+        return fast_engine, fast, full_engine, full
+
+    def test_fast_walk_keeps_numbered_copy_warning_once_both_are_indexed(self):
+        self.write('notes/Sezon.md', id='season-original')
+        self.write('notes/Sezon 2.md', id='season')
+        self.settle()
+        fast_engine, fast, full_engine, full = self.fast_and_full(require_fast=False)
+        self.assertIn('notes/Sezon 2.md', [warning['source'] for warning in fast['warnings']])
+        self.assertEqual(fast['warnings'], full['warnings'])
+        self.assertEqual(fast_engine.copy_candidates, full_engine.copy_candidates)
+
+    def test_fast_walk_reports_exclusions_and_source_ids_like_the_full_scan(self):
+        (self.root / 'state').mkdir(exist_ok=True)
+        (self.root / 'state/index.json').write_text(json.dumps({'excluded_dirs': ['arşiv']}), encoding='utf-8')
+        (self.vault / 'Arşiv').mkdir()
+        (self.vault / 'Arşiv/eski.md').write_text('Eski not.\n', encoding='utf-8')
+        self.settle()
+        fast_engine, fast, full_engine, full = self.fast_and_full()
+        self.assertEqual(fast['index_exclusions']['pruned_dirs'], ['Arşiv'])
+        self.assertEqual(fast['index_exclusions'], full['index_exclusions'])
+        # A new engine (one CLI run) must know which source owns which id after a fast scan.
+        self.assertEqual(fast_engine.source_ids, {'notes/note.md': 'note'})
+        self.assertEqual(fast_engine.source_ids, full_engine.source_ids)
+
+    @unittest.skipIf(os.name != 'posix', 'directory symlinks need privileges on Windows')
+    def test_fast_walk_refuses_a_vault_or_parent_swapped_for_a_symlink(self):
+        # The engine resolved its root before the swap; only a full scan may judge the new path.
+        for level in ('vault', 'parent'):
+            with self.subTest(level=level):
+                outer = self.root / ('dış-' + level)
+                vault = outer / 'Kasa Notları'
+                note = vault / 'notes/note.md'
+                note.parent.mkdir(parents=True)
+                note.write_text(subject.render({'id': 'note', 'kind': 'note'}, 'Gövde.\n'), encoding='utf-8')
+                engine = subject.SyncEngine(vault, self.root / ('state-' + level))
+                engine.sync()
+                with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
+                    engine.sync()
+                with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
+                    engine.sync()
+                    checked.assert_not_called()  # the fast walk served the unchanged vault
+                swapped = vault if level == 'vault' else outer
+                moved = swapped.with_name(swapped.name + '-taşındı')
+                swapped.rename(moved)
+                swapped.symlink_to(moved, target_is_directory=True)
+                with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
+                    engine.sync()
+                    checked.assert_any_call('notes/note.md')
+
     def test_fast_walk_skips_nothing_the_full_scan_reports(self):
         self.settle()
         broken = self.vault / 'notes/broken.md'
