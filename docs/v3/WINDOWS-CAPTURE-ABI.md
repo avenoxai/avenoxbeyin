@@ -272,8 +272,9 @@ yakalanan nokta sanmaz. Bu, butun masaustunun atomik snapshot'i degildir.
 `_chromium_committed_url`, mevcut `uia` cocuk isteginde calisir. Acik HTTP(S) omnibox degeri
 strict dogrulanir. Sema yoksa ayni cocuk/butcede `_opera_snapshot` ile gercek belge URL'si
 alinir; gorunen metinle uyum, ikinci odaksiz UIA okumasi ve foreground yeniden kontrol edilir.
-Odakli veya okunamaz kutuda fallback yoktur. Yalniz kok sondaki `/` farki esdeger sayilir;
-`www`, IDN ve percent-encoding gosterimi tahminle normalize edilmez. `tab_url` artik strict
+Odakli veya okunamaz kutuda fallback yoktur. Yalniz kok sondaki `/` farki ve Chromium'un
+gizledigi tek bas `www.` etiketi esdeger sayilir (belge URL'si `www.` ile basliyorsa);
+IDN ve percent-encoding gosterimi tahminle normalize edilmez. `tab_url` artik strict
 tam URL ister. Soguk renderer veya birebir gosterim uyusmazliginda sonuc bos olabilir.
 
 Yandex'in genel `browser.exe` adi tek basina guvenilir urun secimi degildir. Canli exe yolu
