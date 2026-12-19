@@ -154,8 +154,13 @@ def register_provider(spec):
     PROVIDER_SPECS[spec.name] = spec
 
 
+def _saved_spec(provider):
+    # Older files allow arbitrary labels for the TypeSafe protocol.
+    return PROVIDER_SPECS.get(provider, PROVIDER_SPECS['typesafe'])
+
+
 def key_variable(provider):
-    return PROVIDER_SPECS[provider].key_var
+    return _saved_spec(provider).key_var
 
 
 def can_reach_measured(model):
@@ -201,7 +206,7 @@ THRESHOLDS = {
 def thresholds(provider, model):
     """For openrouter and openai, `model` is the model a response reported (None before any
     answer); for google it is the configured model."""
-    if provider not in ('typesafe', 'vercel'):
+    if provider in PROVIDERS and provider not in ('typesafe', 'vercel'):
         return THRESHOLDS.get((provider, model), dict(verified=False))
     return THRESHOLDS[('typesafe', '*')]
 
@@ -295,7 +300,7 @@ def _score_body(config, query, candidates, facets, purpose):
 
 
 def _wire(config, body):
-    spec = PROVIDER_SPECS[config['provider']]
+    spec = _saved_spec(config['provider'])
     if spec.encode:
         return spec.encode(body)
     if spec.protocol in ('chat', 'anthropic'):
@@ -409,7 +414,7 @@ def load_config(vault, kill=None):
         # survive a switch back. Releases before the block existed reject it: rollback is off.
         block = config['laya']
         config.update(base_url=block['base_url'], model=block['model'], timeout=block['timeout'])
-    spec = PROVIDER_SPECS[config['provider']]
+    spec = _saved_spec(config['provider'])
     if spec.default_model or spec.custom_base:
         config.update(config[spec.name])
     if spec.shadow_only and config['mode'] == 'on':
@@ -441,8 +446,6 @@ def _validated(config):
     if 'laya' in config or config['provider'] == 'laya':
         import beyin_v3_laya as laya
         config['laya'] = laya.validate(config.get('laya', {}))
-    if config['provider'] not in PROVIDERS:
-        raise ValueError('config_invalid')
     for spec in PROVIDER_SPECS.values():
         if (spec.default_model or spec.custom_base) and (spec.name in config or config['provider'] == spec.name):
             config[spec.name] = _model_block(spec, config.get(spec.name, {}))
@@ -687,7 +690,7 @@ def _openrouter_refusal(raw):
 def _calibrate(result, config):
     """Apply the same model check to fresh and cached answers."""
     provider = config['provider']
-    if provider in ('typesafe', 'vercel', 'laya'):
+    if provider not in PROVIDERS or provider in ('typesafe', 'vercel', 'laya'):
         return
     model = result['reported_model'] if provider in ('openrouter', 'openai') else config['model']
     if thresholds(provider, model)['verified']:
@@ -701,7 +704,7 @@ def _calibrate(result, config):
 
 
 def _environment(config):
-    provider = config.get('provider', 'typesafe')
+    provider = _saved_spec(config.get('provider', 'typesafe')).name
     names = (key_variable(provider),)
     if provider in ('typesafe', 'vercel'):
         names += (provider.upper() + '_BASE_URL',)
@@ -1029,7 +1032,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             requests=laya.plan(purpose,body,config['model'])
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         env=_environment(config)
-        spec = PROVIDER_SPECS[provider]
+        spec = _saved_spec(provider)
         chat = spec.protocol in ('chat', 'anthropic')
         if laya: endpoint=laya.endpoint(config['base_url'])
         elif spec.endpoint or spec.custom_base: endpoint=_service_url(spec, config)
@@ -1328,9 +1331,9 @@ def status(vault):
                       key_variable=key_variable(provider),
                       calibration='checked_per_answer' if measured else 'jev_thresholds_unverified_for_openai',
                       auto_context_applied=measured)
-    if provider and PROVIDER_SPECS[provider].shadow_only:
+    if provider and _saved_spec(provider).shadow_only:
         config = load_config(vault)
-        result[provider] = dict(model=config['model'], endpoint=_service_url(PROVIDER_SPECS[provider], config))
+        result[provider] = dict(model=config['model'], endpoint=_service_url(_saved_spec(provider), config))
         result.update(key_variable=key_variable(provider), shadow_only=True,
                       calibration='jev_thresholds_unverified_for_' + provider, auto_context_applied=False)
     return result
@@ -1373,9 +1376,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         raise ValueError('laya_shadow_only')
     options=dict(laya or {})
     name = supplied.get('provider', DEFAULTS['provider'])
-    if name not in PROVIDERS:
-        raise ValueError('config_invalid')
-    spec = PROVIDER_SPECS[name]
+    spec = _saved_spec(name)
     if spec.default_model or spec.custom_base:
         if not spec.custom_base and set(options) - {'model'}:
             raise ValueError('laya_option_requires_laya_provider')

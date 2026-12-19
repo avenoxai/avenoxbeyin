@@ -27,15 +27,16 @@ class RegistryTest(unittest.TestCase):
     def evaluate(self, transport):
         return client.evaluate(self.state, 'question', self.cards, transport=transport)
 
-    def test_isolated_keys_and_unknown_saved_provider(self):
+    def test_isolated_keys(self):
         names = {client.key_variable(p) for p in client.PROVIDERS}
         self.assertEqual(len(names), 8)
         os.environ.update({name: 'fixture' for name in names})
         for name in client.PROVIDERS:
             self.assertEqual(set(client._environment(dict(provider=name))), {client.key_variable(name)})
-        (self.state / 'jev.json').write_text('{"provider":"hand-written","mode":"on"}')
-        self.assertFalse(client.status(self.state)['config_valid'])
-        self.assertEqual(self.evaluate(None)['network_requests'], 0)
+
+    def test_explicit_unknown_provider_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'provider_unknown'):
+            client.set_mode(self.state, 'on', provider='hand-written')
 
     def test_vercel_never_sends_credentials_to_default_typesafe_endpoint(self):
         os.environ.update(VERCEL_API_KEY='fixture', TYPESAFE_BASE_URL='https://wrong.invalid')

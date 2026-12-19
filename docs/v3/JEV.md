@@ -4,7 +4,7 @@ Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklen
 
 ## Sağlayıcı seçimi
 
-`jev --provider` seçimi saklar. Anahtar eklemek seçimi değiştirmez. İlk kurulumda Jev kapalıdır. Sağlayıcı seçmeden açarsanız TypeSafe kullanılır. Tanınmayan bir sağlayıcı adı artık ayarı geçersiz kılar. Geçerli bir sağlayıcı seçerek düzeltebilirsiniz.
+`jev --provider` seçimi saklar. Anahtar eklemek seçimi değiştirmez. İlk kurulumda Jev kapalıdır. Sağlayıcı seçmeden açarsanız TypeSafe kullanılır. Eski dosyalardaki tanınmayan sağlayıcı adları TypeSafe gibi çalışır. Komut satırında yalnız kayıtlı sağlayıcılar seçilebilir.
 
 | Sağlayıcı | Anahtar değişkeni | İstek ve karar |
 | --- | --- | --- |

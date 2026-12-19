@@ -245,8 +245,7 @@ class ClientTests(unittest.TestCase):
             count=[]
             self.assertEqual(j._scores(raw,['x'],allow_quantized=True,quantized_counter=count),{'x':score})
             self.assertEqual(count,['x'])
-        os.environ['VERCEL_API_KEY']='bridge-fixture'
-        self.config(provider='vercel',base_url='https://bridge.invalid')
+        self.config(provider='vercel')
         def response(*args):return dict(answers={'f0_c0':dict(type='score',score=.63,probabilities={'2':.03,'0':.4,'1':.56})})
         result=j.evaluate(self.vault,'q',self.cards,transport=response)
         self.assertFalse(result['degraded']);self.assertEqual(result['quantized_probability_count'],1)

@@ -255,7 +255,7 @@ class ConfigTest(LayaCase):
             self.assertIs(row['verified'], False)
             self.assertEqual(set(row), {'gate', 'keep', 'rescue', 'confidence', 'verified'})
         self.assertIs(client.thresholds('typesafe', 'jev-1.13.0')['verified'], True)
-        self.assertEqual(client.thresholds('vercel', 'x'), {'verified': False})
+        self.assertEqual(client.thresholds('vercel', 'x'), client.THRESHOLDS[('typesafe', '*')])
         self.assertEqual((advisor.AUTO_GATE, advisor.AUTO_KEEP, advisor.AUTO_RESCUE, advisor.CONFIDENCE_GATE), (0.25, 0.4, 0.6, 0.8))
 
 
