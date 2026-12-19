@@ -2256,6 +2256,14 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
         # Japanese has no spaces between words: judged by letters, not by a word count.
         japanese = '今日は二つのモデルに同じ指示を与えて、四つの異なる構築で費用を比較しました。'
         self.assertIsNone(yakala.bozuk_altyazi(self.transcript([japanese] * 6), 180))
+        # Song lyrics are captioned with a ♪ around each sung line: words, not tags.
+        lyrics = ['♪ Bir gün gelecek sen de anlayacaksın ♪ ♪ Gözlerimde kalan o son bakışı ♪',
+                  '♪ Şarkılar seni söyler hala ♪ ♪ Yollar uzun geceler soğuk ♪',
+                  '♪ İstanbul sokaklarında yürürken ♪ ♪ Arşivde kalan fotoğraflar ♪',
+                  '♪ Rüzgâr eser denizden yana ♪ ♪ Çiçekler açar baharda yine ♪',
+                  '♪ Unutma beni gittiğin yerde ♪ ♪ Kalbim seninle her zaman ♪',
+                  '♪ Işıklar söner şehir uyurken ♪ ♪ Ben hala seni beklerim ♪']
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(lyrics, step=30), 180))
         # An hour-long talk repeats its vocabulary: 9000 words over 1000 distinct ones is under 12%
         # for the whole transcript, yet every 500-word stretch is varied speech.
         vocabulary = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]

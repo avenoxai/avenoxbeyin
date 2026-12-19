@@ -2069,7 +2069,9 @@ def bozuk_altyazi(text, duration=None):
     """
     stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
     body = DAMGA.sub(' ', text or '')
-    tags = len(ETIKET.findall(body))
+    # A ♪ wraps each sung line of ordinary lyrics captions, so only bracketed tags are counted;
+    # captions of notes alone still have no words.
+    tags = len(ETIKET.findall(body.replace('♪', ' ')))
     words = re.findall(r'[^\W\d_]{2,}', ETIKET.sub(' ', body))
     if not words:
         return 'altyazida konusma yok'
