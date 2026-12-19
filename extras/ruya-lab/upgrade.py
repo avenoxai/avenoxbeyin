@@ -54,7 +54,12 @@ def apply(vault, *, write=False, rollback=False):
     if vault.resolve(strict=True) != vault or not (vault/"beyin.py").is_file():
         raise ValueError("expected an absolute vault root")
     targets = [vault/s/"skills/ruya" for s in (".agents",".claude",".kiro")]
-    installed = [p for p in targets if p.exists()]
+    # Outside Windows skill-import links the other clients to the .agents copy.
+    # Such a link follows the swap; a link to anything else stays a manual case.
+    links = [p for p in targets[1:] if p.is_symlink()]
+    if any(p.resolve() != targets[0] for p in links):
+        raise ValueError("unexpected installation, inspect manually")
+    installed = [p for p in targets if p.exists() and p not in links]
     current = files(SOURCE)
     if not installed or any(files(p) != (current if rollback else BASE) for p in installed):
         raise ValueError("unexpected installation, inspect manually")

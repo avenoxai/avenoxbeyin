@@ -98,6 +98,42 @@ class RuyaLab(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(sorted(p.name for p in skill.iterdir() if p.is_dir()), [])
 
+    def test_upgrade_follows_client_links_to_the_shared_copy(self):
+        # Outside Windows skill-import links .claude and .kiro to the .agents copy by default.
+        import os
+        import runpy
+        import shutil
+        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            shared = vault/".agents/skills/ruya"
+            shared.mkdir(parents=True)
+            (shared/"SKILL.md").write_text("Örnek Müşteri Arşivi\n", encoding="utf8")
+            links = [vault/s/"skills/ruya" for s in (".claude", ".kiro")]
+            try:
+                for link in links:
+                    link.parent.mkdir(parents=True)
+                    link.symlink_to(os.path.relpath(shared, link.parent), target_is_directory=True)
+            except OSError:
+                self.skipTest("symbolic links are not available")
+            lab["BASE"].clear()
+            lab["BASE"].update(lab["files"](shared))
+            self.assertEqual(lab["apply"](vault), [str(shared)])
+            lab["apply"](vault, write=True)
+            for link in links:
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(lab["files"](link.resolve()), lab["files"](lab["SOURCE"]))
+            lab["apply"](vault, write=True, rollback=True)
+            self.assertEqual([lab["files"](link.resolve()) for link in links], [lab["BASE"]] * 2)
+            # A link to any other folder is not one of these mirrors.
+            other = shutil.copytree(shared, vault/"Arşiv")
+            links[1].unlink()
+            links[1].symlink_to(other, target_is_directory=True)
+            for rollback in (False, True):
+                with self.assertRaisesRegex(ValueError, "unexpected installation"):
+                    lab["apply"](vault, rollback=rollback)
+
     def test_roundtrip(self):
         import runpy
         lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
