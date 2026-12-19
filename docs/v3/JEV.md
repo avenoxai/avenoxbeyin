@@ -17,7 +17,7 @@ Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklen
 | `anthropic` | `ANTHROPIC_API_KEY` | [Messages](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), yalnız gölge |
 | `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), yalnız gölge |
 
-**Vercel.** Eski kurulumlarda `on`, `TYPESAFE_API_KEY` ve `TYPESAFE_BASE_URL` çalışmaya devam eder. Yeni `VERCEL_API_KEY` ve `VERCEL_BASE_URL` çifti önceliklidir. İki çiftin değerleri karıştırılmaz. Adres belirtilmezse kayıtlı `base_url` kullanılır. Vercel anahtarı varsayılan TypeSafe adresine gönderilmez.
+**Vercel.** Eski kurulumlarda `on`, `TYPESAFE_API_KEY` ve `TYPESAFE_BASE_URL` çalışmaya devam eder. `TYPESAFE_API_KEY` ile birlikte `TYPESAFE_BASE_URL` ya da kayıtlı bir `base_url` varsa bu eski çift kullanılır; ortamda başka bir iş için duran `VERCEL_API_KEY` veya `VERCEL_BASE_URL` onu değiştirmez. Bunun dışında yeni `VERCEL_API_KEY` ve `VERCEL_BASE_URL` çifti önceliklidir. İki çiftin değerleri karıştırılmaz. Adres belirtilmezse kayıtlı `base_url` kullanılır. Vercel anahtarı varsayılan TypeSafe adresine gönderilmez.
 
 ```sh
 python beyin.py jev shadow --provider anthropic --model claude-sonnet-4-6

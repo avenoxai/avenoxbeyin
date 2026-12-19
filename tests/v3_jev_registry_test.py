@@ -56,6 +56,28 @@ class RegistryTest(unittest.TestCase):
         self.evaluate(capture)
         self.assertEqual(calls[0], ('https://legacy.invalid/v1/systemone', 'fixture'))
 
+    def test_complete_legacy_vercel_pair_ignores_unrelated_vercel_variables(self):
+        # A setup that worked before VERCEL_* existed keeps its key and address.
+        cases = [('{"provider":"vercel","mode":"on","base_url":"http://127.0.0.1:8765"}',
+                  dict(TYPESAFE_API_KEY='fixture', VERCEL_API_KEY='unrelated'), 'http://127.0.0.1:8765/v1/systemone'),
+                 ('{"provider":"vercel","mode":"on"}',
+                  dict(TYPESAFE_API_KEY='fixture', TYPESAFE_BASE_URL='https://legacy.invalid', VERCEL_API_KEY='unrelated'),
+                  'https://legacy.invalid/v1/systemone'),
+                 ('{"provider":"vercel","mode":"on"}',
+                  dict(TYPESAFE_API_KEY='fixture', TYPESAFE_BASE_URL='https://legacy.invalid',
+                       VERCEL_BASE_URL='https://unrelated.invalid'), 'https://legacy.invalid/v1/systemone')]
+        for config, env, endpoint in cases:
+            with self.subTest(env=sorted(env)), patch.dict(os.environ, env, clear=True):
+                (self.state / 'jev.json').write_text(config)
+                calls = []
+                def capture(endpoint, body, key, *args):
+                    calls.append((endpoint, key))
+                    return {}
+                self.assertTrue(client.status(self.state)['key_present'])
+                self.evaluate(capture)
+                self.assertTrue(calls)
+                self.assertEqual(set(calls), {(endpoint, 'fixture')})
+
     def test_user_agent_on_both_transports(self):
         for transport in (client._transport, client._google_transport):
             with self.subTest(transport=transport.__name__), patch.object(client, '_opener') as opener:

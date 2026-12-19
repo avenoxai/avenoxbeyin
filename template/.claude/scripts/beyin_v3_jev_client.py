@@ -725,8 +725,11 @@ def _environment(config):
     for name in names:
         if name in os.environ: values[name]=os.environ[name]
     if provider == 'vercel':
-        # Never mix a key from one pair with the other pair's address.
-        if not values.get('VERCEL_API_KEY') and 'VERCEL_BASE_URL' not in values:
+        # Never mix a key from one pair with the other pair's address. A pair that worked before
+        # VERCEL_* existed (key plus TYPESAFE_BASE_URL or a saved base_url) is kept as it was.
+        legacy = values.get('TYPESAFE_API_KEY') and ('TYPESAFE_BASE_URL' in values or
+                                                     config.get('base_url', DEFAULTS['base_url']) != DEFAULTS['base_url'])
+        if legacy or (not values.get('VERCEL_API_KEY') and 'VERCEL_BASE_URL' not in values):
             return {name: value for name, value in values.items() if name.startswith('TYPESAFE_')}
         return {name: value for name, value in values.items() if name.startswith('VERCEL_')}
     return values
