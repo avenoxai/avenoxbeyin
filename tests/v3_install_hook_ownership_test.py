@@ -214,6 +214,23 @@ class HookOwnershipTest(unittest.TestCase):
         self.cli()
         self.assertIn(cloud, all_commands(path))
 
+    def test_other_state_hook_in_an_editors_formatting_is_no_conflict(self):
+        # The conflict checks of update and uninstall read settings.json as the merge does: another
+        # state's registration added after install, saved in an editor's own formatting so the file
+        # differs from the planned bytes, is no change to Beyin's part, and stays.
+        path = self.vault / '.claude/settings.json'
+        for args in ((), ('--uninstall',)):
+            with self.subTest(args=args):
+                self.cli()
+                cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                                 self.vault, '--state', self.base / ('cloud-' + str(len(args))),
+                                                 '--harness', 'claude'])[0]
+                data = json.loads(path.read_text(encoding='utf-8-sig'))
+                data['hooks'].setdefault('PreCompact', []).append({'hooks': [{'type': 'command', 'command': cloud}]})
+                path.write_text(json.dumps(data, indent=4), encoding='utf-8')
+                self.cli(*args)
+                self.assertIn(cloud, all_commands(path))
+
     def test_other_state_hook_deleted_after_install_is_not_brought_back_by_uninstall(self):
         # Install kept the original's registration for another state, so its absence from a later
         # installed file is the user's deletion, not a retirement for uninstall to undo.
