@@ -36,6 +36,11 @@ class RuyaLab(unittest.TestCase):
             script.write_bytes(b'line = "\\n"\n')
             self.assertNotEqual(files(folder), original)
 
+    def test_imported_guide_does_not_require_the_adjacent_lab_directory(self):
+        guide = (ROOT/"extras/ruya/README.md").read_text(encoding="utf8")
+        self.assertNotIn("](../ruya-lab/", guide)
+        self.assertRegex(guide, r"https://github\.com/avenoxai/avenoxbeyin/blob/[0-9a-f]{40}/extras/ruya-lab/README\.md")
+
     def test_roundtrip(self):
         import runpy
         lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))

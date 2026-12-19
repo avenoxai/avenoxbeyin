@@ -2,7 +2,7 @@
 
 Kullanıcı açıkça isteyince bir Claude Code projesinin yeni konuşmalarını seçili notlarla karşılaştırma ve ay sonunda kanıtlarla değerlendirme. Araştırma motoru ayrıca kuruluysa onun geçerli kartlarını ve sonuç ölçümlerini de kullanır. Bu paket zamanlayıcı, günlük araştırma motoru, model veya bağımlılık kurmaz. Ağ çağrısı ve otomatik not yazımı yoktur. Python 3.11+ standart kütüphane. Kaynak ve kapsam için [SOURCE](SOURCE.md).
 
-İsteğe bağlı otomasyon için kaynak deposundaki [araştırma ve yönetim rehberine](../ruya-lab/README.md) bakın. Bu dizindeki elle inceleme yolu otomasyondan bağımsız çalışır. Eski özet aracı ve Jev ön elemesi kendi açık izinleriyle kullanılabilir.
+İsteğe bağlı otomasyon için kaynak deposundaki [araştırma ve yönetim rehberine](https://github.com/avenoxai/avenoxbeyin/blob/d9144daeacd9f6b8565d95fd94331b6bedec55cf/extras/ruya-lab/README.md) bakın. Bu dizindeki elle inceleme yolu otomasyondan bağımsız çalışır. Eski özet aracı ve Jev ön elemesi kendi açık izinleriyle kullanılabilir.
 
 ## Başlangıç
 
