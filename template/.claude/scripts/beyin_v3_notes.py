@@ -573,9 +573,17 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
-    from beyin_v3_index import dir_key, exclusions as index_exclusions
-    excluded_keys = index_exclusions(engine.state, engine.root)[0] if engine.state else frozenset()
-    return bool(excluded_keys and any(dir_key(part) in excluded_keys for part in Path(source).parts[:-1]))
+    from beyin_v3_index import dir_key, exclusions as index_exclusions, root_keys
+    if not engine.state:
+        return False
+    excluded_keys, report = index_exclusions(engine.state, engine.root)
+    root_excluded_keys = root_keys(report)
+    if excluded_keys and any(dir_key(part) in excluded_keys for part in Path(source).parts[:-1]):
+        return True
+    # A root-only name covers a top-level directory: the sources under it are excluded too.
+    if root_excluded_keys and len(Path(source).parts) > 1:
+        return dir_key(Path(source).parts[0]) in root_excluded_keys
+    return False
 
 
 def _idempotency_path(folder, key):
