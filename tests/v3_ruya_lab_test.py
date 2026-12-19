@@ -62,6 +62,27 @@ class RuyaLab(unittest.TestCase):
                     lab["apply"](vault, write=write, rollback=True)
             self.assertEqual(lab["files"](target), before)
 
+    def test_rollback_refuses_ambiguous_bytes_whichever_backup_sorts_first(self):
+        # "g" sorts after every UUID hex name, so the real backup is the first candidate here.
+        import runpy
+        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            target = vault/".agents/skills/ruya"
+            target.mkdir(parents=True)
+            (target/"README.md").write_bytes("Arşiv\r\n".encode("utf8"))
+            lab["BASE"].clear()
+            lab["BASE"].update(lab["files"](target))
+            lab["apply"](vault, write=True)
+            stale = vault/".agents/.ruya-backup-g"
+            stale.mkdir()
+            (stale/"README.md").write_bytes("Arşiv\n".encode("utf8"))
+            before = lab["files"](target, normalize=False)
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                lab["apply"](vault, write=True, rollback=True)
+            self.assertEqual(lab["files"](target, normalize=False), before)
+
     def test_roundtrip(self):
         import runpy
         lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
