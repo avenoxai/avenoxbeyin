@@ -638,6 +638,31 @@ class MusicMediaBoundaryTest(MusicFiles):
             with mock.patch.object(shutil, 'which', return_value=str(path)), self.assertRaises(ValueError):
                 yakala._agent_music_executable('yt-dlp', self.vault, self.state)
 
+    def test_executable_ignores_relative_path_and_cwd_vault_decoy(self):
+        exe_name = 'yt-dlp.exe' if os.name == 'nt' else 'yt-dlp'
+        outside = Path(self.tmp.name) / 'outside-cwd'
+        relbin = outside / 'relbin'
+        absbin = Path(self.tmp.name) / 'trusted-bin'
+        for folder in (self.vault, relbin, absbin):
+            folder.mkdir(parents=True, exist_ok=True)
+            tool = folder / exe_name
+            tool.write_text('stub', encoding='utf-8')
+            if os.name != 'nt':
+                tool.chmod(0o755)
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(outside)
+        with mock.patch.dict(os.environ, {'PATH': 'relbin'}), self.assertRaises(FileNotFoundError):
+            yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+        os.chdir(self.vault)
+        rel_only = os.pathsep.join(['', '.', os.path.relpath(relbin, self.vault)])
+        with mock.patch.dict(os.environ, {'PATH': rel_only}), self.assertRaises(FileNotFoundError):
+            yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+        mixed = os.pathsep.join(['', '.', os.path.relpath(relbin, self.vault), str(absbin)])
+        with mock.patch.dict(os.environ, {'PATH': mixed}):
+            resolved = yakala._agent_music_executable('yt-dlp', self.vault, self.state)
+        self.assertEqual(Path(resolved).resolve(), (absbin / exe_name).resolve())
+
     def test_extractor_argv_disables_plugins_commands_javascript_and_remote_components(self):
         job = self.new_job()
         gateway = mock.MagicMock()

@@ -12242,7 +12242,7 @@ $notifier.Show($toast)
             script = 'on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\nend run'
             command = [executable, '-e', script, title, body]
         else:
-            executable = shutil.which('notify-send')
+            executable = _which('notify-send')
             if not executable:
                 log('notification=log-only reason=notify-send-unavailable event=' + event)
                 return False
@@ -13860,7 +13860,7 @@ def _agent_music_process_env():
 
 
 def _agent_music_executable(name, vault, state):
-    found = shutil.which(name)
+    found = _which(name)
     if not found:
         raise FileNotFoundError('Gerekli yerel arac yok: ' + name)
     path = Path(found).resolve(strict=True)
