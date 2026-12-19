@@ -15,6 +15,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from tests.v3_package_helpers import inherited_env
+
 SCRIPT = Path(__file__).resolve().parents[1] / "extras/video-motoru/on-kontrol.py"
 spec = importlib.util.spec_from_file_location("video_preflight", SCRIPT)
 preflight = importlib.util.module_from_spec(spec)
@@ -138,7 +140,7 @@ class PreflightTest(unittest.TestCase):
             user_rc.write_text("", encoding="utf-8")
             global_rc.write_text("", encoding="utf-8")
             env = {
-                k: v for k, v in os.environ.items()
+                k: v for k, v in inherited_env().items()
                 if k.lower() not in (
                     "npm_config_offline", "npm_config_registry", "npm_config_cache",
                     "npm_config_userconfig", "npm_config_globalconfig",
