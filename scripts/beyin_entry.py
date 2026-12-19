@@ -105,7 +105,8 @@ def jev_lines(result):
     laya = result.get('provider') == 'laya'
     if result.get('automatic_model_calls'):
         lines.append('Otomatik baglam acik: her turda istemin ve en fazla 8 aday ic/kamu notunun basligi ile'
-                     ' ilk 600 karakteri ' + ('yerel Laya sunucusuna' if laya else 'saglayiciya') +
+                     ' sorguya gore notun herhangi bir bolumunden secilen en fazla 600 karakterlik pasaj gorunumu '
+                     + ('yerel Laya sunucusuna' if laya else 'saglayiciya') +
                      ' gider. Ozel notlar gonderilmez.')
         if result.get('context_mode_notice'):
             lines.append("Uyari: otomatik baglam yalniz 'context_mode: turn' ile calisir; su anki ayar '" +

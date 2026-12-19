@@ -244,7 +244,8 @@ kendisi koyar. Once `jev shadow` ile olc, sonra `jev on` yap. `jev on` iken ajan
 `context --jev` sorgu ile izin verilen her adayin basligini ve metninden bir kesiti
 yollar. `auto_context` ayri ve ek
 bir opt-in'dir: `jev on --enable auto_context` acildiginda her turda istem metni ve en
-fazla 8 aday notun basligi ile ilk 600 karakteri saglayiciya gider. `private` notlar
+fazla 8 aday notun basligi ile sorguya gore notun herhangi bir bolumunden secilen en fazla
+600 karakterlik pasaj gorunumu saglayiciya gider. `private` notlar
 hicbir yolda gonderilmez; V3.2.0 ve sonrasinda `remote_allowed: false` ve
 `sensitivity: sensitive` kayitlar da gonderilmez. Bunlari acmadan once kullaniciya soyle. Mod `off` degilken anahtar yoksa komut
 uyarir ve cagrilar yerel sonuca duser. Kapatma: `<python> beyin.py jev off`; acil durumda

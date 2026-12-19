@@ -634,11 +634,11 @@ class JevModels(tuple):
         return tuple.__contains__(self, value) or (isinstance(value, str) and bool(OPENROUTER_MODEL.fullmatch(value)))
 
 
-JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
-              "candidate internal/public notes to the provider. Private notes are never sent.")
-JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
-                   "candidate internal/public notes to the local Laya server, one request per note. Private notes are never sent. "
-                   "Laya is shadow-only: its scores are only logged and never change the context.")
+JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
+              "600 characters (from any section) of up to 8 candidate internal/public notes to the provider. Private notes are never sent.")
+JEV_NOTICE_LAYA = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
+                   "600 characters (from any section) of up to 8 candidate internal/public notes to the local Laya server, one request per note. "
+                   "Private notes are never sent. Laya is shadow-only: its scores are only logged and never change the context.")
 JEV_WARNING = "TYPESAFE_API_KEY is not set; calls degrade to local results."
 # OpenRouter is used only when saved with --provider openrouter; a missing key never switches providers.
 OPENROUTER_WARNING = "OPENROUTER_API_KEY is not set; calls degrade to local results."
