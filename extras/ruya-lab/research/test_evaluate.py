@@ -17,6 +17,33 @@ START = datetime(2026, 12, 16, 12, tzinfo=TR).timestamp()
 
 
 class EvaluateTest(unittest.TestCase):
+    def test_delivery_separates_events_from_last_choice_and_archives(self):
+        from evaluate import _delivery
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            init(home)
+            with closing(db(home)) as conn, conn:
+                for key, state in ((FIRST, "accepted"), (SECOND, "closed")):
+                    conn.execute("INSERT INTO cards VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (key, key, START, state, "{}", "", None, None, RUN))
+                for kind, key, choice, origin in (
+                    ("answer", FIRST, "beklet", ""), ("answer", FIRST, "uygula", ""),
+                    ("feedback", SECOND, "reddet", "card"),
+                    ("feedback", "3"*16, "reddet", "legacy"),
+                    ("feedback", "4"*16, "not", "draft"),
+                    ("outcome", FIRST, "uygulandi", ""), ("outcome", FIRST, "faydali", ""),
+                ):
+                    data = dict(id=key, choice=choice, origin=origin, note="private-sentinel")
+                    conn.execute("INSERT INTO delivery_log VALUES(?,?,?)", (START, kind, json.dumps(data)))
+                report = _delivery(conn, home, START, START+1)
+            self.assertEqual(report["decisions"], {"beklet":1, "uygula":1, "reddet":1})
+            self.assertEqual(report["latest_card_decisions"], {"answer:uygula":1, "feedback:reddet":1})
+            self.assertEqual(report["archived_feedback"], {"legacy:reddet":1, "draft:not":1})
+            self.assertEqual(report["outcomes"], {"uygulandi":1, "faydali":1})
+            self.assertEqual(report["latest_card_outcomes"], {"faydali":1})
+            self.assertEqual(report["explicitly_acknowledged"], 2)
+            self.assertNotIn("private-sentinel", json.dumps(report))
+
     def test_partial_and_full_aggregate_no_content_and_no_writes(self):
         with tempfile.TemporaryDirectory(prefix="ruya-review-") as folder:
             home = Path(folder).resolve()

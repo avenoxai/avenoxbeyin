@@ -201,7 +201,11 @@ def _delivery(connection, home, before, after):
                                 _label(_json(row["body"]).get("kind"), KINDS), _id(row["run"]))
     seen, answered, outcome_ids, drafts, published = set(), set(), set(), set(), set()
     offers, decisions, outcome_counts, log = 0, Counter(), Counter(), Counter()
-    for entry in connection.execute("SELECT kind,data FROM delivery_log WHERE at>=? AND at<=? ORDER BY at",
+    # Keep event totals for compatibility, but count each card only once in
+    # the latest-choice breakdowns. rowid breaks timestamp ties in log order.
+    latest_decisions, latest_outcomes, archived = {}, {}, Counter()
+    closures = {"reddet", "not", "test", "kosullu", "kapsam"}
+    for entry in connection.execute("SELECT kind,data FROM delivery_log WHERE at>=? AND at<=? ORDER BY at,rowid",
                                     (before, after)):
         kind = entry["kind"]
         payload = _json(entry["data"])
@@ -214,15 +218,18 @@ def _delivery(connection, home, before, after):
             published.add(ident)
         elif ident in cards and kind == "draft":
             drafts.add(ident)
-        elif ident in cards and kind == "feedback":
+        elif ident in cards and kind in ("feedback", "answer"):
             answered.add(ident)
-            decisions[_label(payload.get("choice"), {"reddet", "not", "test", "kosullu", "kapsam"})] += 1
-        elif ident in cards and kind == "answer":
-            answered.add(ident)
-            decisions[_label(payload.get("choice"), DECISIONS)] += 1
+            choice = _label(payload.get("choice"), closures if kind == "feedback" else DECISIONS)
+            decisions[choice] += 1
+            latest_decisions[ident] = kind + ":" + choice
+        elif ident and kind == "feedback" and payload.get("origin") in ("draft", "legacy"):
+            archived[payload["origin"] + ":" + _label(payload.get("choice"), closures)] += 1
         elif ident in cards and kind == "outcome":
             outcome_ids.add(ident)
-            outcome_counts[_label(payload.get("choice"), OUTCOMES)] += 1
+            choice = _label(payload.get("choice"), OUTCOMES)
+            outcome_counts[choice] += 1
+            latest_outcomes[ident] = choice
     existing = {ident for ident in drafts if (home / "taslak" / ident / "SKILL.md").is_file()
                 and not (home / "taslak" / ident / "SKILL.md").is_symlink()}
     return {
@@ -233,6 +240,9 @@ def _delivery(connection, home, before, after):
         "not_offered_ids": sorted(cards.keys() - seen),
         "actual_view_count": None, "explicitly_acknowledged": len(answered | outcome_ids),
         "answered_ids": sorted(answered), "decisions": dict(decisions),
+        "latest_card_decisions": dict(Counter(latest_decisions.values())),
+        "latest_card_outcomes": dict(Counter(latest_outcomes.values())),
+        "archived_feedback": dict(archived),
         "outcome_ids": sorted(outcome_ids), "outcomes": dict(outcome_counts),
         "drafts_logged": len(drafts), "draft_files_present": len(existing),
         "missing_draft_ids": sorted(drafts - existing), "activated_skills": None,
