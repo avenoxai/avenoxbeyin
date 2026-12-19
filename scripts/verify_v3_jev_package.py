@@ -111,6 +111,59 @@ def check(candidate, baseline):
         checks.append(dict(initial_mode='shadow', provider='laya', on_refused='laya_shadow_only', mode_after_rollback='off',
                            config_valid_after_rollback=False, provider_cache_created=False,
                            restored_after_update=True))
+        # The optional OpenRouter provider lives in a nested `openrouter` block. A released 3.1.0
+        # client rejects that unknown key on rollback (config_invalid, mode off) instead of treating
+        # the file as TypeSafe and sending TYPESAFE_API_KEY, and in the candidate version selecting
+        # OpenRouter never falls back to TYPESAFE_API_KEY when OPENROUTER_API_KEY is absent.
+        vault = root / 'Installed openrouter'; vault.mkdir(); state = root / 'state-openrouter'
+        openrouter_env = dict(env, TYPESAFE_API_KEY='MARKER-NOT-A-REAL-KEY')
+        installed = run_python(root / 'old/scripts/install_v3.py', ['--vault', vault, '--state', state], root, openrouter_env)
+        assert installed.returncode == 0, installed.stderr
+        def or_cli(*args, payload=None):
+            response = run_python(vault / 'beyin.py', args, root, openrouter_env, payload)
+            assert response.returncode == 0, response.stderr
+            return json.loads(response.stdout)
+        assert or_cli('update', '--package', candidate)['status'] == 'updated'
+        chosen = or_cli('jev', 'on', '--provider', 'openrouter', '--disable', 'auto_context')
+        assert chosen['provider'] == 'openrouter' and chosen['config_valid'] and chosen['mode'] == 'on'
+        assert chosen['key_variable'] == 'OPENROUTER_API_KEY' and not chosen['key_present']
+        assert 'OPENROUTER_API_KEY' in chosen['warning']
+        assert chosen['openrouter']['model'] == 'typesafe/jev-1.14-20261014' and chosen['calibration'] == 'measured'
+        configured = (state / 'jev.json').read_bytes()
+        assert set(json.loads(configured)['openrouter']) == {'model'}
+        # OpenRouter rejects Laya checkpoint names without modifying jev.json, and --check never probes it.
+        refused = run_python(vault / 'beyin.py', ['jev', 'on', '--model', 'english'], root, openrouter_env)
+        assert refused.returncode == 1 and json.loads(refused.stderr)['message'] == 'openrouter_model_invalid', refused.stderr
+        assert (state / 'jev.json').read_bytes() == configured
+        probe = or_cli('jev', 'status', '--check')
+        assert probe['server']['reason'] == 'not_applicable'
+        or_cli('note-create', '--file', '-', payload=dict(source='notes/openrouter-proof.md', text='OpenRouter geri alma kaniti.',
+            metadata=dict(id='openrouter-proof', kind='fact', project='demo', aliases=['openrouter-proof-alias'])))
+        assert or_cli('rollback')['status'] == 'rolled_back'
+        assert (state / 'jev.json').read_bytes() == configured
+        old_status = or_cli('jev', 'status')
+        assert old_status['config_valid'] is False and old_status['mode'] == 'off' and not old_status['automatic_model_calls']
+        found = or_cli('context', 'openrouter-proof-alias', '--project', 'demo', '--jev')
+        assert found['jev']['mode'] == 'off' and found['jev']['diagnostics'] == ['config_invalid']
+        assert [r['id'] for r in found['records']] == ['openrouter-proof']
+        assert not (state / '.cache/jev').exists() and not (state / 'jev-calls.jsonl').exists()
+        assert or_cli('update', '--package', candidate)['status'] == 'updated'
+        restored = or_cli('jev', 'status')
+        assert restored['config_valid'] and restored['provider'] == 'openrouter' and restored['mode'] == 'on'
+        # Without OPENROUTER_API_KEY, candidate degrades locally without using TYPESAFE_API_KEY or caching.
+        degraded = or_cli('context', 'openrouter-proof-alias', '--project', 'demo', '--jev')
+        assert degraded['jev']['degraded'] is True and 'credentials_missing' in degraded['jev']['diagnostics']
+        assert [r['id'] for r in degraded['records']] == ['openrouter-proof']
+        assert not (state / '.cache/jev').exists() or not any((state / '.cache/jev').glob('*.json'))
+        log_rows = [json.loads(line) for line in (state / 'jev-calls.jsonl').read_text(encoding='utf-8').splitlines() if line.strip()]
+        assert len(log_rows) == 1 and log_rows[0]['provider'] == 'openrouter' and log_rows[0]['code'] == 'credentials_missing' and log_rows[0]['network_requests'] == 0
+        assert 'MARKER-NOT-A-REAL-KEY' not in (state / 'jev-calls.jsonl').read_text(encoding='utf-8')
+        back = or_cli('jev', 'off', '--provider', 'typesafe')
+        assert back['provider'] == 'typesafe' and 'openrouter' in json.loads((state / 'jev.json').read_text(encoding='utf-8'))
+        checks.append(dict(initial_mode='on', provider='openrouter', invalid_model_refused='openrouter_model_invalid',
+                           missing_key_degraded='credentials_missing', mode_after_rollback='off',
+                           config_valid_after_rollback=False, provider_cache_created=False,
+                           restored_after_update=True))
         clean = root / 'Clean'; clean.mkdir(); state = root / 'clean-state'
         installed = run_python(root / 'new/scripts/install_v3.py', ['--vault', clean, '--state', state], root, env)
         assert installed.returncode == 0, installed.stderr
