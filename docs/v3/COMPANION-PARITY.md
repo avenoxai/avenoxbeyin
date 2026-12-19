@@ -138,16 +138,17 @@ bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşlu
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
 ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
-sayar. Hook başka projelerin etiketli maddelerini yalnız kanca girdisinde etkin bir `project`
-adı geldiğinde eler; o zaman önce `.beyin-projects.json` içindeki eşleşen klasörlere, ardından
+sayar. Hook etkin projeyi kanca girdisindeki `project` alanından, yoksa çalışma klasöründen
+(`cwd`), o da yoksa sorgudan bulur. Etkin proje bulunduğunda başka projelerin etiketli maddelerini
+eler; o zaman önce `.beyin-projects.json` içindeki eşleşen klasörlere, ardından
 vault kökündeki `projects/`, `Projeler/`, `projeler/`, `Projects/`, `🏰 300-Projects/`,
 `300-Projects/` ve `-projects` / `-projeler` / `_projects` / `_projeler` ile biten üst klasörler
 altında bu adı taşıyan klasörlere bakar ve ilk bulunan `Kurallar.md` (yoksa `.rules.md` veya
 `rules.md`) dosyasını da ekler. Sembolik bağ ve vault dışına çıkan yol okunmaz; dosya indekslenmiş
-ve `private` olmayan bir kaynak olmalıdır. Claude Code kanca girdisinde `project` alanı göndermez: orada
-etiketli kurallar da açılışa girer ve proje dosyası otomatik gelmez. Bu yüzden işaretçi satırı
-ajana dosyayı ne zaman açacağını söyler. Etkin projeyi `cwd` üzerinden bulma ayrı bir iştir
-([#288](https://github.com/avenoxai/avenoxbeyin/issues/288)).
+ve `private` olmayan bir kaynak olmalıdır. Claude Code ve Antigravity kanca girdisinde `project` alanı
+göndermez, çalışma klasörünü gönderir ([#288](https://github.com/avenoxai/avenoxbeyin/issues/288)).
+Klasör ya da sorgu tek bir projeye çözülmezse etiketli kurallar da açılışa girer ve proje dosyası
+otomatik gelmez; bu yüzden işaretçi satırı ajana dosyayı ne zaman açacağını söyler.
 
 ## Bilgi haritası ve isteğe bağlı `INDEKS.md` (#595)
 
