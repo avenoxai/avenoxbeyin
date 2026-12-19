@@ -165,6 +165,26 @@ class KanitDenetcisiTest(unittest.TestCase):
             self.assertEqual(sonuc.returncode, 0, girdi)
             self.assertEqual(json.loads(sonuc.stdout), {}, girdi)
 
+    def test_yanlis_kurulmus_kanca_ve_bozuk_kural_turu_durdurmaz(self):
+        # Çıkış 2 Stop kancasında turu durdurur; iz yığını da sessiz kalma sözünü bozar.
+        olay = json.dumps(self.dokum())
+        for kurallar in ('{"kurallar": ["metin"]}', '{"kurallar": [{"ad": "a", "kanit": "b", "niyet": [1]}]}'):
+            self.kurallar.write_text(kurallar, encoding='utf-8')
+            sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),
+                                    '--kurallar', str(self.kurallar)], input=olay,
+                                   capture_output=True, text=True, env=inherited_env(), timeout=30)
+            self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}), kurallar)
+            self.assertNotIn('Traceback', sonuc.stderr)
+        sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum)], input=olay,
+                               capture_output=True, text=True, env=inherited_env(), timeout=30)
+        self.assertEqual((sonuc.returncode, json.loads(sonuc.stdout)), (0, {}))
+
+    def test_buyuk_harfli_turkce_istek_ve_parca_adi_eslesir(self):
+        self.yaz_kurallar('engelle', niyet=['geldi mi'])
+        self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?'))['decision'], 'block')
+        self.kanit_yaz(self.istek_zamani + timedelta(seconds=1), {'İş': 'hata'})
+        self.assertEqual(self.calistir(self.dokum(istek='E-POSTA GELDİ Mİ?', yanit='iş kutusuna ulaşılamadı.')), {})
+
     def test_ornek_kurallar_gecerli(self):
         kurallar = kanit.kurallari_oku(ROOT / 'extras/kanit-denetcisi/ornek-kurallar.json')
         kural = kurallar[0]

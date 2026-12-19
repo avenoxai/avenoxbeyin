@@ -130,7 +130,9 @@ def kurallari_oku(yol):
 
 
 def eslesir(kural, istek):
-    yazi = ' '.join(istek.casefold().split())
+    # casefold() kullanılmaz: 'İ' iki karaktere ('i' + birleşik nokta) döner ve 'GELDİ Mİ' gibi büyük
+    # harfli Türkçe istek 'geldi mi' desenini kaçırır. Desenler zaten re.I ile derlenir.
+    yazi = ' '.join(istek.split())
     return any(d.search(yazi) for d in kural['niyet']) and not any(d.search(yazi) for d in kural['haric'])
 
 
@@ -150,7 +152,7 @@ def denetle(kural, istek_zamani, yanit, durum):
     if not kanit:
         return 'eksik', []
     hatali = [p for p, d in (kanit.get('parcalar') or {}).items() if d != 'tamam']
-    anilmayan = [p for p in hatali if p.casefold() not in yanit.casefold()]
+    anilmayan = [p for p in hatali if not re.search(re.escape(p), yanit, re.I)]
     return ('bildirilmedi', anilmayan) if anilmayan else ('tamam', [])
 
 
@@ -220,7 +222,15 @@ def main(argv=None):
             p.add_argument('--parca', action='append', default=[])
         if ad == 'stop':
             p.add_argument('--kurallar', type=Path, required=True)
-    args = ayr.parse_args(argv)
+    try:
+        args = ayr.parse_args(argv)
+    except SystemExit as cikis:
+        # Claude Code Stop kancasında çıkış 2'yi "turu durdur" sayar; yanlış kurulmuş bir kanca
+        # (eksik ya da bilinmeyen bayrak) her turu geri çevirmesin.
+        if cikis.code in (0, None) or list(sys.argv[1:] if argv is None else argv)[:1] != ['stop']:
+            raise
+        print('{}')
+        return 0
     if args.komut == 'kaydet':
         kaydet(args.durum, args.ad, args.parca)
         return 0
@@ -231,7 +241,7 @@ def main(argv=None):
     try:
         olay = json.loads(sys.stdin.read() or '{}')
         cikti = stop(olay, args.kurallar, args.durum)
-    except (OSError, ValueError, re.error) as hata:
+    except Exception as hata:  # bozuk kural (liste yerine metin, sayı desen) dahil: iz yığını basılmaz
         print(f'kanit-denetcisi: {hata}', file=sys.stderr)
         cikti = {}
     print(json.dumps(cikti, ensure_ascii=False))
