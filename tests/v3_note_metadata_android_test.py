@@ -165,7 +165,7 @@ class AndroidNoteMetadataTest(unittest.TestCase):
             get = staticmethod(lambda fd, name: files[fd][name])
             set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
 
-        with patch.object(os, 'fchmod'):
+        with patch.object(os, 'fchmod', create=True):
             metadata._apply_permissions_and_attributes(Fake(), 1, 2, 0o600)
             self.assertEqual(files[2][b'user.tag'], b'x')
             files[1][b'security.other'], files[2][b'security.other'] = b'1', b'2'
