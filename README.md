@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.28.2** dosyaların başındaki UTF-8 işareti yüzünden triage’ın ilk kuralı atlamasını düzeltiyor. Ana sayfa oluştururken olmayan bir alan seçildiğinde anlaşılır hata gösteriliyor. [Sürüm notu](docs/v3/releases/3.28.2.md) · [Önceki sürüm](docs/v3/releases/3.28.1.md).
+> **V3.29.0** Windows'ta (Google Drive dahil), WSL'de, Linux'ta ntfs3 ile bağlanmış NTFS disklerde ve Android'de not düzenlemeyi durduran hataları düzeltiyor. Yakala bozuk YouTube altyazısında sesi Whisper ile yazıya döküyor; kasa değişmediyse eşitleme daha hızlı. [Sürüm notu](docs/v3/releases/3.29.0.md) · [Önceki sürüm](docs/v3/releases/3.28.2.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
