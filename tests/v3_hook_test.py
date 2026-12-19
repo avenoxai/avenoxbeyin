@@ -1777,6 +1777,50 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(self.invoke(dict(second, lastUserInput='zzqx'), 'antigravity',
                                      extra=['--event', 'PreInvocation']), {})
 
+    def test_antigravity_marker_of_a_conversation_in_use_is_not_swept_as_idle(self):
+        # RUNTIME.md: a conversation idle longer than a day gets its opening once more. The marker
+        # was written only at the start and on a checkpoint, so retention swept it a day after the
+        # start even while messages kept arriving, and the next message got the opening again.
+        import beyin_v3_retention as retention
+        self.seed()
+        conversation = 'agy-marker-in-use'
+        base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+        self.invoke(dict(base, hookEventName='SessionStart', lastUserInput='Nebula calibration status?'),
+                    'antigravity', extra=['--event', 'SessionStart'])
+        marker = self.hook.antigravity_session_marker(self.state, conversation)
+        aged = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS + 1800
+        os.utime(marker, (aged, aged))
+        turn = dict(base, hookEventName='PreInvocation', invocationNum=0, initialNumSteps=9,
+                    lastUserInput='Who owns Nebula calibration?')
+        text = self.invoke(turn, 'antigravity', extra=['--event', 'PreInvocation'])['injectSteps'][0]['ephemeralMessage']
+        self.assertNotIn('companion protocol', text)
+        # An hour after this message the conversation is still not idle for a day.
+        self.assertGreater(marker.stat().st_mtime, time.time() - 600)
+        later = time.time() + 3600
+        self.assertLess(later - marker.stat().st_mtime, retention.SESSION_MARKER_MAX_AGE_SECONDS)
+
+    def test_antigravity_marker_refresh_is_hourly_and_never_revives_an_expired_marker(self):
+        # #1592: a message refreshes the marker at most once an hour. A marker already past the
+        # retention age (idle for a day, not swept yet) stays expired so the sweep still reopens it.
+        import beyin_v3_retention as retention
+        self.seed()
+        conversation = 'agy-marker-refresh-bounds'
+        base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+        self.invoke(dict(base, hookEventName='SessionStart', lastUserInput='Nebula calibration status?'),
+                    'antigravity', extra=['--event', 'SessionStart'])
+        marker = self.hook.antigravity_session_marker(self.state, conversation)
+        turn = dict(base, hookEventName='PreInvocation', invocationNum=0, initialNumSteps=9)
+        recent = time.time() - 600
+        os.utime(marker, (recent, recent))
+        self.invoke(dict(turn, lastUserInput='Who owns Nebula calibration?'), 'antigravity',
+                    extra=['--event', 'PreInvocation'])
+        self.assertAlmostEqual(marker.stat().st_mtime, recent, delta=1)
+        expired = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS - 60
+        os.utime(marker, (expired, expired))
+        self.invoke(dict(turn, lastUserInput='And the reviewer?'), 'antigravity',
+                    extra=['--event', 'PreInvocation'])
+        self.assertAlmostEqual(marker.stat().st_mtime, expired, delta=1)
+
     def test_antigravity_start_does_not_search_the_first_message(self):
         # #1082: the native SessionStart has a 5 s limit; searching the vault for lastUserInput there
         # was killed on large vaults. The opening is companion context only; the first message is
@@ -2891,6 +2935,73 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.assertIn('V3 source sync is pending', context)
         self.assertNotIn('failed or conflicted', context)
         self.assertFalse((self.state / 'hook-error.json').exists())
+
+    def test_pending_sync_wait_leaves_retrieval_its_share_of_the_hook_budget(self):
+        # #1534: the prompt hook waited the full SYNC_WAIT for a sync that was still running and
+        # then gave retrieval only what remained of started + HOOK_BUDGET. On Windows a busy
+        # index makes the search take about a second, so the turn lost its context. The worker
+        # here really waits out its timeout and the search costs 2.2 s, as a contended read can.
+        self.seed()
+        wrapper = self.root / 'slow_search_hook.py'
+        wrapper.write_text(f'''import runpy, subprocess, sys, time
+sys.path.insert(0, {str(SCRIPTS)!r})
+class SlowWorker:
+    returncode = None
+    def __init__(self, *args, **kwargs):
+        pass
+    def wait(self, timeout=None):
+        time.sleep(timeout or 0)
+        raise subprocess.TimeoutExpired('worker', timeout)
+subprocess.Popen = SlowWorker
+import beyin_v3, beyin_v3_preferences
+beyin_v3_preferences.claim_check = lambda *args, **kwargs: True
+original = beyin_v3.MemoryStore.context_for
+def slow_context_for(self, *args, **kwargs):
+    time.sleep(2.2)
+    return original(self, *args, **kwargs)
+beyin_v3.MemoryStore.context_for = slow_context_for
+sys.argv[0] = {str(HOOK)!r}
+runpy.run_path({str(HOOK)!r}, run_name='__main__')
+''', encoding='utf-8')
+        self.env.pop('BEYIN_V3_NO_SPAWN')
+        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'slow-search', 'event_id': 'slow-search-1',
+                   'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
+        context = self.invoke(payload, 'claude', script=wrapper)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Synthetic Reviewer', context)
+        self.assertNotIn('süre sınırı', context)
+
+    def test_slow_hook_start_shortens_the_sync_wait_instead_of_the_search(self):
+        # #1534: the sync wait counts the hook's own time since start. When the work before the
+        # wait already took a second, a fixed 1.3 s wait would still push the search past the budget.
+        self.seed()
+        wrapper = self.root / 'slow_start_hook.py'
+        wrapper.write_text(f'''import runpy, subprocess, sys, time
+sys.path.insert(0, {str(SCRIPTS)!r})
+class SlowWorker:
+    returncode = None
+    def __init__(self, *args, **kwargs):
+        pass
+    def wait(self, timeout=None):
+        time.sleep(timeout or 0)
+        raise subprocess.TimeoutExpired('worker', timeout)
+subprocess.Popen = SlowWorker
+import beyin_v3, beyin_v3_corrections, beyin_v3_preferences
+beyin_v3_preferences.claim_check = lambda *args, **kwargs: True
+beyin_v3_corrections.record_prompt = lambda *args, **kwargs: time.sleep(1.0)
+original = beyin_v3.MemoryStore.context_for
+def slow_context_for(self, *args, **kwargs):
+    time.sleep(2.2)
+    return original(self, *args, **kwargs)
+beyin_v3.MemoryStore.context_for = slow_context_for
+sys.argv[0] = {str(HOOK)!r}
+runpy.run_path({str(HOOK)!r}, run_name='__main__')
+''', encoding='utf-8')
+        self.env.pop('BEYIN_V3_NO_SPAWN')
+        payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'slow-start', 'event_id': 'slow-start-1',
+                   'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
+        context = self.invoke(payload, 'claude', script=wrapper)['hookSpecificOutput']['additionalContext']
+        self.assertIn('Synthetic Reviewer', context)
+        self.assertNotIn('süre sınırı', context)
 
     def test_user_prompt_submit_without_index_keeps_pending_notice(self):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'first-sync', 'event_id': 'first-sync-1',

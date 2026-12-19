@@ -272,8 +272,9 @@ yakalanan nokta sanmaz. Bu, butun masaustunun atomik snapshot'i degildir.
 `_chromium_committed_url`, mevcut `uia` cocuk isteginde calisir. Acik HTTP(S) omnibox degeri
 strict dogrulanir. Sema yoksa ayni cocuk/butcede `_opera_snapshot` ile gercek belge URL'si
 alinir; gorunen metinle uyum, ikinci odaksiz UIA okumasi ve foreground yeniden kontrol edilir.
-Odakli veya okunamaz kutuda fallback yoktur. Yalniz kok sondaki `/` farki esdeger sayilir;
-`www`, IDN ve percent-encoding gosterimi tahminle normalize edilmez. `tab_url` artik strict
+Odakli veya okunamaz kutuda fallback yoktur. Yalniz kok sondaki `/` farki ve Chromium'un
+gizledigi tek bas `www.` etiketi esdeger sayilir (belge URL'si `www.` ile basliyorsa);
+IDN ve percent-encoding gosterimi tahminle normalize edilmez. `tab_url` artik strict
 tam URL ister. Soguk renderer veya birebir gosterim uyusmazliginda sonuc bos olabilir.
 
 Yandex'in genel `browser.exe` adi tek basina guvenilir urun secimi degildir. Canli exe yolu
@@ -283,11 +284,11 @@ kurulum bu sozlesmeyi saglamiyorsa adres yoktur. Tek gorunur renderer, iki belge
 ve mevcut UIA hyperlink sinirlari korunur. Arc/Samsung Windows okuyuculari, exact process ve
 provider agaci cihazda olculmeden bu izin listesine eklenmedi. [B10]
 
-Opera Air'de soguk web erisilebilirligini tek UIA istegiyle uyandirma,
-[#399](https://github.com/avenoxai/avenoxbeyin/pull/399) ayri calismasidir. Bu yama o degisikligi
-icermez; `_opera_snapshot` tarafina wake/retry/bekleme eklenmemistir. Ortak yolu kullanan
-Yandex ve sema dogrulamasi gereken Chromium icin soguk/sicak saglayici olcumu ayrica gerekir.
-#399 daha sonra birlesirse ortak yardimcinin tum cagricilari tekrar olculmelidir.
+Opera Air'de soguk web erisilebilirligini tek UIA istegiyle uyandirma
+([#399](https://github.com/avenoxai/avenoxbeyin/pull/399)) birlestirilmis olup yukarida
+belgelendigi gibi `_opera_snapshot` icinde etkindir (`_uia_touch` + en fazla `0,8 s`
+`OPERA_WARMUP`). Ortak yardimciyi kullanan Yandex ve sema dogrulamasi gereken Chromium icin
+soguk/sicak saglayici olcumu cihazda ayrica dogrulanmalidir.
 
 ## Yeni tarayici okuyucularinin kabul olcumu
 

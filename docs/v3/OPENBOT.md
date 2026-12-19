@@ -37,7 +37,7 @@ Kurulum, plan ve kaldırma tüm hedefleri önceden denetler. Kasanın içini, ka
 python3 beyin.py bridge --harness openbot --project-root "<ajan-klasörü>" --print-config --openbot-db "<çevrimdışı-yedek.db>"
 ```
 
-Varsayılan sonuç `db_status: skipped` olur. Verilen dosya normal yoldan salt okunur açılır. SQLite sorgusu yalnız bellekteki kopyada çalışır. WAL biçimi, yanında günlük veya paylaşımlı bellek dosyası, okuma sırasında saptanan değişiklik, 64 MiB üstü dosya, desteklenmeyen SQLite veya şema için sonuç `unavailable` olur. Köprü DB incelemesi olmadan da kullanılabilir.
+Varsayılan sonuç `db_status: skipped` olur. Verilen yolda dosya yoksa sonuç `absent` olur. Verilen dosya normal yoldan salt okunur açılır. SQLite sorgusu yalnız bellekteki kopyada çalışır. WAL biçimi, yanında günlük veya paylaşımlı bellek dosyası, okuma sırasında saptanan değişiklik, 64 MiB üstü dosya, desteklenmeyen SQLite veya şema için sonuç `unavailable` olur. Köprü DB incelemesi olmadan da kullanılabilir.
 
 Çıktı, seçilen klasöre uyan kaydın sağlayıcı, erişim ve yerleşik hafıza durumunu ve kasanın ek klasörler arasında bulunup bulunmadığını gösterir. Claude için `Workspace only` modundaki `allowManagedHooksOnly` kullanıcı hook'larını sınırlar. Claude kullanıcı hook'ları için `Full access` ve `Use my Claude Code setup` ayarlarının ikisi de gerekir. Açık CLI akışı kendi başına bu izin genişletmesini gerektirmez. Bir sağlayıcı köprüsü ayrıca kurulacaksa kapsamını [global köprü rehberinden](GLOBAL-BRIDGE.md) kontrol et.
 

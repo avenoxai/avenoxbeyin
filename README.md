@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.28.1** Beyin'in çalışma biçimini değiştirmez: her yeni sürümün duyurusu artık [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında da açılır. 3.28.0, kendi kancalarını ve kendi düzenini kurmuş kasaların Beyin'e bozulmadan bağlanmasını sağlamıştı. [Sürüm notu](docs/v3/releases/3.28.1.md) · [Önceki sürüm](docs/v3/releases/3.28.0.md).
+> **V3.28.2** dosyaların başındaki UTF-8 işareti yüzünden triage’ın ilk kuralı atlamasını düzeltiyor. Ana sayfa oluştururken olmayan bir alan seçildiğinde anlaşılır hata gösteriliyor. [Sürüm notu](docs/v3/releases/3.28.2.md) · [Önceki sürüm](docs/v3/releases/3.28.1.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -117,9 +117,9 @@ Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-u
 
 Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
 
-Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
+Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
 
-[Rüya](extras/ruya-lab/README.md) izinli notlar ve sohbetler arasında bağlantılar arar, önerileri kararına sunar. İlk kurulumda yalnızca bir kez tanıtılır ve kapalı kalır. Model kullanımı için veri paylaşımını ve olası maliyetleri ayrıca değerlendirirsin.
+Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
 

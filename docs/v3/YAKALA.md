@@ -307,8 +307,9 @@ Windows'ta kısayol, tarayıcının (Chrome/Edge/Brave/Vivaldi) adres çubuğunu
 odaktaysa (yazılıp Enter'a basılmamış taslak) veya değer iki okumada değişiyorsa URL sayılmaz.
 Chromium semayi gizlerse ayni sure siniri icinde tek gorunur renderer'in acik MSAA belge
 URL'siyle dogrulama yapilir; gorunen metin ve ikinci odaksiz UIA okumasi uyusmalidir.
-`https://` tahmini yapilmaz. Yalniz kok adresin sondaki `/` farki kabul edilir; `www`, IDN
-ve percent-encoding gosterim farki veya soguk renderer bos sonuca yol acabilir.
+`https://` tahmini yapilmaz. Kok adresin sondaki `/` farki ve Chromium'un gizledigi bastaki
+tek `www.` etiketi (or. `youtube.com/...` ile `https://www.youtube.com/...`) belge URL'siyle
+eslenir; IDN ve percent-encoding gosterim farki veya soguk renderer bos sonuca yol acabilir.
 Kısayol anında fare bir linkin
 (ör. YouTube ana sayfasındaki bir video kartı) üstündeyse o link varsayılan kaynak olur; açık
 sayfa **Alt+S**, imlecin altındaki link **Alt+I** ile seçilir. Okuma sırasında pencere veya sekme
@@ -351,10 +352,10 @@ Yandex `browser.exe` adi ancak gercek yol `\\YandexBrowser\\Application\\browser
 bitiyorsa kabul edilir; mevcut Opera renderer/MSAA yolu kullanilir. Ozel portable/beta yolu
 bu kurala uymuyorsa destek verilmez. Arc/Samsung'in Windows okuyucusu henuz etkin degildir.
 
-Opera Air soguk erisilebilirlik olcumu ve tek UIA uyandirma istegi ayri
-[#399](https://github.com/avenoxai/avenoxbeyin/pull/399) calismasidir; bu ekleme o PR'yi
-icermiyor. Yandex ortak renderer yolunu kullandigi icin soguk/sicak saglayici sonucu ve
-#399 oncesi/sonrasi ayrica olculmelidir. Eski Opera Air sonucu yeni tarayicilar icin kanit degildir.
+Opera Air soguk erisilebilirlik uyandirmasi ([#399](https://github.com/avenoxai/avenoxbeyin/pull/399))
+yukaridaki ortak `_opera_snapshot` yolunda etkindir. Yandex ortak renderer yolunu kullandigi icin
+soguk/sicak saglayici sonucu cihazda ayrica olculmelidir; eski Opera Air sonucu yeni tarayicilar icin
+tek basina kanit degildir.
 
 Tarayıcıdan okunan link (imlecin altındaki ya da açık sayfa) varsa varsayılan odur. Pano metni
 yalnız tazeliği doğrulanmışsa görünür; linkin yanında kapalı gelir. Eski pano metni gösterilmez.
@@ -1360,8 +1361,8 @@ Ozet her sorguda gercek is kayitlarindan hesaplanir: hazirlanan, siradaki,
 calisan, tamamlanan, hata, onay bekleyen ve iptal edilmis uyeler ayri sayilir.
 Her uyenin sonuc ozeti, olusan not yolu ve receipt yolu varsa gosterilir.
 Modelin `complete` demesi veya kuyruga kabul edilmesi tek basina tamamlanma
-degildir; mevcut worker'in hafiza/receipt/Last-Session dogrulamasi sonrasi terminal
-sonucu kullanilir. `bitti`, tum uyelerin terminal durumda ve kart uzlastirmalarinin
+degildir; mevcut worker'in hafiza/receipt ve aylik ajan gunlugu (`Ajan/Gunluk-YYYY-MM.md`)
+dogrulamasi sonrasi terminal sonucu kullanilir. `bitti`, tum uyelerin terminal durumda ve kart uzlastirmalarinin
 tamamlanmis oldugunu; `hepsi_basarili`, hepsinin `completed` oldugunu belirtir.
 Iptal veya hata ile biten bir toplu is basarili sayilmaz.
 
@@ -1638,7 +1639,7 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | Kaynak | Yol |
 |---|---|
 | Web Clipper ile gelen sayfa | Yakalanan metin kullanılır, ağa çıkılmaz |
-| YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa ya da dili konuşma diliyle uyuşmazsa `yt-dlp` altyazısı; o da yoksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir |
+| YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa, dili konuşma diliyle uyuşmazsa ya da bozuk görünüyorsa `yt-dlp` altyazısı; o da yoksa ya da bozuksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir. Bozuk sayılan: çoğu `[Music]` gibi etiket olan, aynı sözü döngüyle tekrarlayan, anlamsız karakterle dolu, videonun süresine göre çok kısa kalan ya da videonun yalnız başını kapsayan altyazı. Whisper çalışmazsa bozuk transkript saklanır, kartın `uyari` alanı nedenini söyler |
 | X, Reddit, GitHub, makale | Defuddle; yoksa düz HTTP ile metin |
 | Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
@@ -1791,11 +1792,17 @@ elde olanla devam edilir.
 ```text
 beyin.py yakala              yakalama penceresi
 beyin.py yakala hatirla      Hatırla penceresi: ara, tek alıntıyı panoya kopyala
-beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."]
-beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata]
+beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."] [--metin "..."] [--baslik "..."]
+beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata|ajanda|onay-bekliyor]
 beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]
 beyin.py yakala bitti ID --bilgi knowledge/concepts/x.md [--ozet "..."]
-beyin.py yakala kur [--kisayol-yok] [--tus 'ctrl+alt+b'] [--klasor "Notlar/Yakala"]
+beyin.py yakala kur [--kisayol-yok] [--tus 'ctrl+alt+b'] [--klasor "Notlar/Yakala"] [--ajan claude|codex|kapali|otomatik] [--ajan-gorunum gizli|pencere]
+beyin.py yakala ajan [claude|codex|kapali|otomatik] [--gorunum gizli|pencere] [--ag kisitli|acik] [--ayar YOL]
+beyin.py yakala ajan-gonder ID --istek "..." [--ses-isle] [--tani-servise-gonder]
+beyin.py yakala ajan-muzik [durum|audd|kapali] [--anahtar-dosyasi YOL]
+beyin.py yakala ajan-toplu [KART_ID ...] (--neden | --istek "...") [--tur TUR] [--alan ALAN] [--limit N] [--gonder --plan PLAN]
+beyin.py yakala ajan-toplu-durum TOPLU_ID | ajan-toplu-iptal TOPLU_ID
+beyin.py yakala ajan-devam | ajan-serbest ID
 beyin.py yakala kisayol ['cmd+"']
 beyin.py yakala kaldir | durum | sablon
 ```

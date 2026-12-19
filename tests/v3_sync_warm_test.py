@@ -382,6 +382,180 @@ class WarmSyncTest(unittest.TestCase):
             self.assertEqual(errors[0], errors[1])
 
 
+    def settle(self):
+        self.write(visibility='internal')
+        self.engine.sync()
+        with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
+            self.engine.sync()
+
+    def test_private_old_writer_then_restored_metadata_stays_hidden(self):
+        from beyin_v3_projections import _hidden_ref_sources
+        self.settle()
+        with self.engine.store._connect() as db:
+            refs = ['notes/note.md']
+            self.assertFalse(_hidden_ref_sources(db, refs, self.vault))
+            snapshot = db.execute('SELECT * FROM metadata').fetchall()
+            self.assertIsNotNone(db.execute('SELECT nonce FROM learning_map_epoch').fetchone())
+            payload = json.loads(db.execute('SELECT payload FROM records').fetchone()[0])
+            payload['visibility'] = 'private'
+            db.execute('UPDATE records SET payload=?', (_json(payload),))
+            db.execute('DELETE FROM metadata')
+            db.executemany('INSERT INTO metadata VALUES (?,?)', snapshot)
+            self.assertIsNone(db.execute('SELECT nonce FROM learning_map_epoch').fetchone())
+            self.assertEqual(_hidden_ref_sources(db, refs, self.vault), set(refs))
+
+    def test_fast_walk_requires_both_tables_and_original_schema(self):
+        self.settle()
+        with patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as checked:
+            self.assertEqual(self.engine.sync()['indexed'], 1)
+            checked.assert_not_called()
+            for statement in ('UPDATE markdown_sources SET source=source',
+                              'UPDATE records SET payload=payload',
+                              'CREATE TABLE other_writer(x)'):
+                with self.subTest(statement=statement):
+                    with self.engine.store._connect() as db:
+                        snapshot = db.execute('SELECT * FROM metadata').fetchall()
+                        db.execute(statement)
+                        db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', snapshot)
+                    checked.reset_mock()
+                    self.engine.sync()
+                    checked.assert_any_call('notes/note.md')
+
+    def test_partial_walk_discards_hits_on_change_and_deletion(self):
+        self.settle()
+        other = self.write('notes/z.md', id='z')
+        self.assertEqual(self.engine.sync()['indexed'], 2)
+        with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
+            self.engine.sync()
+        other.unlink()
+        self.assertEqual(self.engine.sync()['deleted'], 1)
+        self.write(visibility='private')
+        self.engine.sync()
+        with self.engine.store._connect() as db:
+            self.assertEqual(json.loads(db.execute('SELECT payload FROM records').fetchone()[0])['visibility'],
+                             'private')
+
+    def test_fast_walk_reads_generated_notes_like_the_full_scan(self):
+        # Generated notes are read and left out on every scan, so they have no signature row;
+        # a numbered name without its original is an ordinary note.
+        generated = self.vault / 'catalog/list.md'
+        generated.parent.mkdir()
+        generated.write_text(subject.render({'generated': True, 'kind': 'catalog'}, 'Generated list.\n'),
+                             encoding='utf-8')
+        self.write('notes/Sezon 2.md', id='season')
+        self.settle()
+        with patch.object(self.engine, '_scan_path', wraps=self.engine._scan_path) as checked:
+            result = self.engine.sync()
+            self.assertEqual((result['status'], result['indexed']), ('succeeded', 2))
+            checked.assert_not_called()
+            # The same file stops being generated: only the full scan may index it.
+            generated.write_text(subject.render({'id': 'list', 'kind': 'note'}, 'Now a note.\n'), encoding='utf-8')
+            self.assertEqual(self.engine.sync()['indexed'], 3)
+            checked.assert_any_call('catalog/list.md')
+            # A numbered copy beside its original is listed by the full scan.
+            self.write('notes/Sezon.md', id='season-original')
+            checked.reset_mock()
+            result = self.engine.sync()
+            checked.assert_any_call('notes/Sezon 2.md')
+            self.assertIn('notes/Sezon 2.md', [warning['source'] for warning in result['warnings']])
+
+    def fast_and_full(self, require_fast=True):
+        """(engine, sync result) twice for the same unchanged vault and state: as sync runs it, then full."""
+        make_engine = lambda: subject.SyncEngine(self.vault, self.root / 'state')
+        fast_engine = make_engine()
+        with patch.object(fast_engine, '_scan_path', wraps=fast_engine._scan_path) as checked:
+            fast = fast_engine.sync()
+            if require_fast:
+                checked.assert_not_called()
+        full_engine = make_engine()
+        with patch.object(full_engine, '_fast_unchanged_scan', return_value=None):
+            full = full_engine.sync()
+        return fast_engine, fast, full_engine, full
+
+    def test_fast_walk_keeps_numbered_copy_warning_once_both_are_indexed(self):
+        self.write('notes/Sezon.md', id='season-original')
+        self.write('notes/Sezon 2.md', id='season')
+        self.settle()
+        fast_engine, fast, full_engine, full = self.fast_and_full(require_fast=False)
+        self.assertIn('notes/Sezon 2.md', [warning['source'] for warning in fast['warnings']])
+        self.assertEqual(fast['warnings'], full['warnings'])
+        self.assertEqual(fast_engine.copy_candidates, full_engine.copy_candidates)
+
+    def test_fast_walk_reports_exclusions_and_source_ids_like_the_full_scan(self):
+        (self.root / 'state').mkdir(exist_ok=True)
+        (self.root / 'state/index.json').write_text(json.dumps({'excluded_dirs': ['arşiv']}), encoding='utf-8')
+        (self.vault / 'Arşiv').mkdir()
+        (self.vault / 'Arşiv/eski.md').write_text('Eski not.\n', encoding='utf-8')
+        self.settle()
+        fast_engine, fast, full_engine, full = self.fast_and_full()
+        self.assertEqual(fast['index_exclusions']['pruned_dirs'], ['Arşiv'])
+        self.assertEqual(fast['index_exclusions'], full['index_exclusions'])
+        # A new engine (one CLI run) must know which source owns which id after a fast scan.
+        self.assertEqual(fast_engine.source_ids, {'notes/note.md': 'note'})
+        self.assertEqual(fast_engine.source_ids, full_engine.source_ids)
+
+    @unittest.skipIf(os.name != 'posix', 'directory symlinks need privileges on Windows')
+    def test_fast_walk_refuses_a_vault_or_parent_swapped_for_a_symlink(self):
+        # The engine resolved its root before the swap; only a full scan may judge the new path.
+        for level in ('vault', 'parent'):
+            with self.subTest(level=level):
+                outer = self.root / ('dış-' + level)
+                vault = outer / 'Kasa Notları'
+                note = vault / 'notes/note.md'
+                note.parent.mkdir(parents=True)
+                note.write_text(subject.render({'id': 'note', 'kind': 'note'}, 'Gövde.\n'), encoding='utf-8')
+                engine = subject.SyncEngine(vault, self.root / ('state-' + level))
+                engine.sync()
+                with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
+                    engine.sync()
+                with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
+                    engine.sync()
+                    checked.assert_not_called()  # the fast walk served the unchanged vault
+                swapped = vault if level == 'vault' else outer
+                moved = swapped.with_name(swapped.name + '-taşındı')
+                swapped.rename(moved)
+                swapped.symlink_to(moved, target_is_directory=True)
+                with patch.object(engine, '_scan_path', wraps=engine._scan_path) as checked:
+                    engine.sync()
+                    checked.assert_any_call('notes/note.md')
+
+    def test_fast_walk_skips_nothing_the_full_scan_reports(self):
+        self.settle()
+        broken = self.vault / 'notes/broken.md'
+        broken.write_text('---\nkind: task\n---\n---\nid: x\n---\nbody\n', encoding='utf-8')
+        result = self.engine.sync()
+        self.assertIn('notes/broken.md', [warning['source'] for warning in result['warnings']])
+        with patch.object(subject.time, 'time_ns', return_value=subject.time.time_ns() + 5_000_000_000):
+            self.assertIn('notes/broken.md', [warning['source'] for warning in self.engine.sync()['warnings']])
+
+    def test_fast_walk_leaves_a_folder_that_became_a_nested_checkout(self):
+        # The full scan never enters a folder holding .git; its indexed notes leave the index.
+        self.settle()
+        (self.vault / 'notes/.git').mkdir()
+        result = self.engine.sync()
+        self.assertEqual((result['status'], result['deleted']), ('succeeded', 1))
+        with self.engine.store._connect() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM markdown_sources').fetchone()[0], 0)
+
+    def test_fast_walk_keeps_the_stamped_copy_warning(self):
+        # A stamped sync-conflict copy is never read and always reported, even a generated one.
+        copy = self.vault / 'notes/Müşteri (çakışan kopya).md'
+        copy.parent.mkdir()
+        copy.write_text(subject.render({'generated': True, 'kind': 'catalog'}, 'Kopya.\n'), encoding='utf-8')
+        self.settle()
+        fast_engine, fast, full_engine, full = self.fast_and_full(require_fast=False)
+        self.assertIn('notes/Müşteri (çakışan kopya).md', [warning['source'] for warning in fast['warnings']])
+        self.assertEqual(fast['warnings'], full['warnings'])
+
+    def test_fast_walk_registers_a_receipt_view_found_for_the_first_time(self):
+        self.settle()
+        view = self.vault / 'daily/2026-01-01.md'
+        view.parent.mkdir()
+        view.write_text(subject.render({'generated': True, 'kind': 'receipt-index'}, 'Makbuzlar.\n'),
+                        encoding='utf-8')
+        result = self.engine.sync()
+        self.assertIn('daily/2026-01-01.md', self.engine.discovered_receipt_views, result['warnings'])
+
     def test_unchanged_warm_sync_avoids_content_reads(self):
         paths = [self.write(f'notes/note-{index}.md', id=f'note-{index}') for index in range(10)]
         self.engine.sync()

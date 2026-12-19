@@ -52,8 +52,11 @@ semantik/search fixture'ları değişmez.
 
 ## Kendi kasanızda mevcut salt-okunur ölçüm
 
-#675'in istediği kurulu `selftest` komutu, otomatik sonuç geçmişi veya güncelleme
-kapısı henüz yok. Kaynak repo üzerinden mevcut passage değerlendirmesi kullanılabilir:
+Kurulu kasa için `beyin.py selftest` komutu (`--mode candidates` için `state/selftest-last.json`
+üzerinden önceki sonuçla karşılaştırma ve `--mode context` için salt-okunur teslim ölçümü)
+mevcuttur; otomatik güncelleme kapısı ise henüz yoktur. Kurulu indeksi kullanmadan, geçici runtime
+üzerinde not ve pasaj yollarını ayrı karşılaştırmak için kaynak repo üzerinden passage
+değerlendirmesi de kullanılabilir:
 
 ```sh
 python scripts/evaluate_v3_passages.py --vault /kasanizin/yolu --questions /ozel/konum/sorular.json

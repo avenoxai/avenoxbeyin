@@ -123,6 +123,8 @@ V2_STOCK_DOCTOR_HASHES = (
     "ec97cdc8c3d0a55d4cc9de14ff29bcf03960965be7c6385a8a7f52b46d0dfe97",  # 2026-08-24
     "cd143814fb0d5b1ae1186e92a709fe5ee7b318f333421245fc72aa3ef9024e27",  # 2026-08-29
     "1b818b6ad9e3103c8d69eeda1613bd290d4fb82021325d6653deccef3595c2a1",  # 2026-09-03
+    "78682ba527ea0c43d91674fffc47b895881edf62ba47e38ab16e77c98f05178b",  # POSIX health.json + python3-missing fix
+    "187d22395e621b15b9aa797413d098c1e2ca855ed56a1f36d3d1718513237539",  # Windows health.json + agy + python3-missing fix
 )
 RETIRED_STUB = b"# BEYIN_V3_LEGACY_RETIRED: canonical source runtime owns new outcomes.\n"
 
@@ -247,7 +249,7 @@ Başlamadan kullanıcıya bunu açıkça söyle:
 - Eski konuşmaların kelimesi kelimesine dökümü gelmez. Uygulama yalnız hafızasında ve geçmişinde ulaşabildiğini anlatır; ne kadarına ulaştığı uygulamaya, plana ve ayarlara göre değişir. İlk turda bunu ölçersin, tahmin etmezsin.
 - Uygulama yanlış hatırlayabilir ya da uydurabilir. Gelen her şey "o uygulamanın beyanı"dır, doğrulanmış olgu değildir.
 - Ham arşiv isteyen kullanıcı uygulamanın kendi dışa aktarımını kullanır. Bu ayrı bir iştir; kasada `gecmis-import` skill'i varsa ona yönlendir, yoksa bu skill'in kapsamı dışında de.
-- Bu makinedeki Claude Code ve Codex oturumları için de bu skill kullanılmaz; onlar zaten yereldedir, beynin chat-trace hattına bakılır.
+- Bu makinedeki yerel oturumlar için de bu skill kullanılmaz: mevcut Claude Code, Codex ve Antigravity oturumları için `chat-trace write` kullanılır; geçmiş yerel konuşmalardan geriye dönük aktarım (`chat-trace backfill`) şu an yalnızca Claude Code kayıtlarını okur.
 
 ## Kurallar
 
@@ -2082,7 +2084,6 @@ On an empty local context search, use a configured note-language hint to retry w
               'skills':{'synced':[s for s in ('beyin','beyin-doktor','beyin-guncelle', *(n for n, _ in EMBEDDED_SKILLS))
                                   if s not in kept_user_skills and not is_component_excluded(f'.agents/skills/{s}/', user_excluded)],
                         'conflicts':[], 'mode':'managed'}}
-    _ruya_intro(result, journal)
     if kept_user_skills:
         # The user's own skill under a shipped name: left as it is, never mirrored over.
         result['skills']['kept_user_skills'] = kept_user_skills
@@ -2235,19 +2236,6 @@ def _seed_companion(vault, state):
     return initialize(vault, state)
 
 
-def _ruya_intro(result, journal):
-    """Only a completed first install creates both markers. No extra setting or hook."""
-    previous = {(op.get('scope'), op.get('name')): op.get('old', 'unknown')
-                for op in journal.get('operations', [])}
-    if (journal.get('direction') == 'update'
-            and previous.get(('state', 'v3-install.json'), 'unknown') is None
-            and previous.get(('vault', '.beyin-version'), 'unknown') is None):
-        result['ruya_notice'] = (
-            'Rüya isteğe bağlı ve kapalı. İzin verdiğin notlar ve sohbetlerden bağlantılar bulup '
-            'öneriler sunabilir. Model kullanımı verileri seçtiğin hizmete iletebilir ve kota '
-            'veya ücret gerektirebilir. Ayrı kurulum ve açık izin gerekir. İstersen ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin.')
-
-
 def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
                             accept_customized, keep_customized, rebind_state):
     """The steps an install takes after its journal, for a journal that recover() finished instead.
@@ -2330,8 +2318,6 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         result = updater.recover(vault, state)
         if pending.get('direction') != 'uninstall':
             result = dict(result, install_resumed=True)
-            if result.get('status') == 'recovered':
-                _ruya_intro(result, pending)
             if exclusions is not None:
                 result.update(_finish_resumed_install(vault, state, directory, exclusions, exclude_components,
                                                       include_components, accept_customized, keep_customized,

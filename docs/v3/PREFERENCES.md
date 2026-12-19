@@ -116,6 +116,12 @@ dosyası hiçbir ayarı kaydettirmez. Sınır aşılınca oturum başındaki uya
 ve kayıpsız `companion-compact` komutu [companion incelemesinde](COMPANION-PARITY.md)
 anlatılır.
 
+`Last-Session.md` sınırı aşıldığında `companion-compact`, yeni oturumlara yer bırakmak
+için dosyayı ayarlanan sınırın %70’ine indirmeyi hedefler. Örneğin 4.000 karakterde
+arşivleme başlamaz. 4.001 karakterde hedef 2.800 olur. Kartlar bölünmez. En yeni kart
+ve korunan oturumlar nedeniyle sonuç hedefin üzerinde kalabilir. `Threads.md` için
+arşivleme kendi sınırına ulaşıldığında durur.
+
 ## Oturum başı hafıza bağlamı
 
 Oturum başındaki hafıza bağlamı (ve "nerede kaldık" gibi süreklilik soruları) `Core`, `Kurallar`,
@@ -181,6 +187,8 @@ Bu denetim şu yazıcıları kapsamaz; her biri nereden çalıştırılırsa ça
 
 `TYPESAFE_API_KEY=...`, `OPENAI_API_KEY=...`, `MY_SECRET=...`, `DB_PASSWORD=...`, `AWS_SECRET_ACCESS_KEY=...` ve `PRIVATE_KEY=...` gibi ön ekli ortam değişkeni atamaları da tanınır; `export`, `set`, `$env:`, `os.environ["..."] = ...`, Go `:=`, Ruby/PHP/Perl `=>` ve tırnaklı yazım desteklenir. XML yapılandırma öğeleri (`<password>...</password>`, `<api_key>...</api_key>`, `<secret>...</secret>`, `<token>...</token>`, `<passphrase>...</passphrase>` gibi eşleşen tek satırlık etiketler; boş, kısa veya yer tutucu değerler hariç) ile `curl -u` / `--user` kimlik bilgileri (`kullanici:parola`; parolasız veya yer tutucu değerler hariç) de maskelenir. Ad ile değer arasında `=` veya `:` olmayan Windows `setx` ve `[Environment]::SetEnvironmentVariable` ile fish `set -x` komutları da tanınır; bu komutlarda tırnaksız değer en az bir rakam içermelidir, böylece düz yazıdaki bir sonraki kelime karartılmaz. Tanınan sır adı değişkenin sonunda olmalıdır: `PUBLIC_API_KEY_NAME`, `API_KEY_COUNT` ve `SSH_PRIVATE_KEY_PATH` gibi yapılandırma adları bu nedenle karartılmaz. Hugging Face tokenizer alanları (`pad_token`, `eos_token`, `bos_token`, `unk_token`, `sep_token`, `cls_token`, `mask_token`) sır sayılmaz. Türkçe harf içeren bir adda (`KİŞİSEL_API_KEY=...`) değer karartılır, adın Türkçe kısmı korunur. Mevcut değer uzunluğu ve biçim sınırları geçerlidir; her ortam değişkeni veya kısa parola sır olarak algılanmaz. Tırnak veya ters tırnak içindeki boşluklu değerler (`password: "must be rotated every month"`, `şifre: "her ay değiştirilmeli"` gibi) düz yazıyı korumak için bilinçli olarak maskelenmez; boşluk içeren belirli bir sabit parolayı maskelemek için `secret-patterns.txt` kullanılabilir.
 
+Çıplak `token` etiketi bir istisnadır. Etiket iki nokta ile değerini adlandırdığında (`token: ...`) ve değer bir sözcük ya da bir yer tutucu olduğunda (`{token_ids}` gibi) düz yazı sayılır ve maskelenmez; böylece “dosya yaklaşık 5,2 bin token: özetlemeden sonra” cümlesi geçen bir notun düzenlenmesini engellemez. Atama (`token=...`, `token:=...`), ön ekli ad (`GITHUB_TOKEN`), öteki sır adları (`access_token`), Türkçe iyelik (`token'ı`) ve sır biçiminde bir değer (rakam ya da simge içeren) eskisi gibi maskelenir. Sağlayıcı biçimindeki bir anahtar (`ghp_...`) etiketten bağımsız olarak maskelenmeye devam eder.
+
 Groq, xAI, Replicate ve NVIDIA anahtarları, Docker Hub ve Supabase kişisel erişim jetonları ve `ya29.` önekinden sonra tek parçalı bir değer taşıyan Google OAuth erişim jetonları tek başlarına yazıldıklarında da tanınır.
 
 Türkçe `şifre` ve `parola` etiketleri iyelik ekleriyle de tanınır: `Wi-Fi şifresi:`, `Geçici şifreniz:`, `Parolam:`, `şifremiz:` ve Türkçe harfsiz `sifreniz:` gibi. Çoğul bir başlık (`Şifreler:`) bir liste açtığı için etiket sayılmaz.
@@ -207,8 +215,6 @@ Süre en son otomatik başlatmaya göre yerel SQLite kaydıyla, istemciler aras�
 Aralığa takılmış bir kontrolde turn bağlamı istenirse eski kayıtları güncel diye sunmak yerine kısa tazeleme uyarısı verilir. Ekonomik modda sonraki mesajlarda tekrar bağlam eklenmez; beyin skill'i bilgi gerektiğinde kaynakları doğrudan tazeler.
 
 Özel V2 cron/LaunchAgent/Task Scheduler işleri veya kullanıcının ayrı kurduğu 15 dakikalık ücretli ajan otomasyonları bu tercihlerle kapatılmaz. Önce ilgili işi tespit edip ayrı yönetmek gerekir. V3 kendiliğinden Luna/Sonnet çalıştırmaz.
-
-Bu değişiklik yerel adaydır; yayımlanmış v3.0.0 paketine otomatik olarak eklenmez. Yeni paket yayımlanmadan kullanıcılara mevcut sürüm özelliği diye duyurulmamalıdır.
 
 ## Projeyi tanıyan oturum başı
 
@@ -446,7 +452,7 @@ Her mesajda hook'un eklediği bağlam (`context_mode: turn`) strict aramadan gel
 
 İndeks türetilmiş veridir ve vault dışındaki runtime klasöründe `passages.json` olarak durur (JSON, 0600 izin, atomik yazım, 128 MiB sınırı, pickle yoktur). Yalnız değişen kayıtlar yeniden işlenir; kelime ayırıcı değişirse önbellek kendiliğinden yeniden kurulur. İlk kurulumda pasajlar yaklaşık birer saniyelik adımlarla hazırlanır. İstem kancası tamamlanan kısmın sözcük sıklıklarını da saklar. İndeks hazır olana kadar aynı turda doğrulanmış notlarla arama yapılır. Kancanın başlangıcından itibaren 3,8 saniyelik bütçe dolarsa arama durur. Kısmen taranmış kaynaklar gönderilmez. Yazılabilir durumda `hook-error.json` dosyasına `ContextDeadlineExceeded` kaydedilir. Elle başlatılan aramalarda bu süre sınırı yoktur. Tek bir notun işi de kendi içinde sınırlıdır: başlık, takma ad ve facts kelimeleri 256 kelime ve 2.048 karakterle, her ara başlık 160 karakterle, pasajlara bölünen metin ilk 1.000.000 karakterle sınırlıdır. 1.024 bloktan fazlası olduğunda ya da her pasaja kopyalanan başlık yolu, başlık ve üst veri kelimelerinin önbellekte kapladığı yer (JSON ve UTF-8 olarak, bayt cinsinden) toplamda 2.048 bayt artı metnin UTF-8 boyunun sekiz katını aştığında kısa komşu bloklar uzunluklarına bakılarak, azar azar birleştirilir (uzun bir paragraf kendi pasajı olarak kalır). Bu pay notun boyuyla büyür; bu yüzden çok sayıda küçük not başlıklarının kopyalarıyla önbelleği dolduramaz. Sıradan yazılar, toplantı kayıtları ve SSS notları bu sınırların altında kalır; uzun başlık, takma ad ve etiketlerin altında çok sayıda tek satırlık blok taşıyan bir notta iki üç komşu satır aynı pasajda gelebilir.
 
-Kanca bağlam ekleyecekse ve bir eşitleme işçisi başlattıysa, işçiyi en fazla 1,5 saniye bekler. Bu bekleme 3,8 saniyelik bütçeye dahildir; arama başladığında sayaç sıfırlanmaz. Bekleme sınırı dolarsa eşitleme arka planda sürer ve kanca varsa son tamamlanan indeksi kullanır. Otomatik eşitleme açıkken `interval_minutes` değerini artırmak sonraki kontrolleri seyrekleştirebilir ama `SessionStart` kontrolünü ertelemez.
+Kanca bağlam ekleyecekse ve bir eşitleme işçisi başlattıysa, işçiyi en fazla 1,5 saniye bekler. Bu bekleme 3,8 saniyelik bütçeye dahildir; arama başladığında sayaç sıfırlanmaz. Bekleme bütçenin son 2,5 saniyesine girmez: kanca açılışı uzadıysa işçi daha kısa beklenir, arama payı korunur. Bekleme sınırı dolarsa eşitleme arka planda sürer ve kanca varsa son tamamlanan indeksi kullanır. Otomatik eşitleme açıkken `interval_minutes` değerini artırmak sonraki kontrolleri seyrekleştirebilir ama `SessionStart` kontrolünü ertelemez.
 
 Uyarı tekrarlanırsa `beyin.py doctor` ile kontrol et. Sorun bildirirken Beyin, işletim sistemi, Python ve istemci sürümlerini; uyarının ilk istemde mi, sonraki istemlerde mi çıktığını belirt. İstemleri, notları veya ham günlükleri paylaşma.
 

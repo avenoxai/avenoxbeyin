@@ -1552,6 +1552,23 @@ def receipt_view_plan(engine, db, warnings):
     return _receipt_view_contents(engine, db, warnings, plan_only=True)
 
 
+def _literal_path_placeholders(summary):
+    """Obsidian treats a bare path segment like /<project>/ as an open HTML tag."""
+    parts = re.split(r'(`+)', summary)
+    # An unmatched run is literal text, not a code span extending to the end.
+    last = {parts[i]: i for i in range(1, len(parts), 2)}
+    delimiter = None
+    for i, part in enumerate(parts):
+        if i % 2:
+            if delimiter is None and last[part] > i:
+                delimiter = part
+            elif delimiter == part:
+                delimiter = None
+        elif delimiter is None:
+            parts[i] = re.sub(r'(?<=/)<([a-zA-Z][\w-]*)>(?=/)', r'&lt;\1&gt;', part)
+    return ''.join(parts)
+
+
 def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=False, receipt_sources=None,
                            released_format=False, plan_only=False):
     """Render receipts without side effects; include_human_daily is for comparison only.
@@ -1590,6 +1607,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             continue
         withheld = plan_only or event['event_id'] in protected or bool(hidden.intersection(_event_refs(event)))
         summary = WITHHELD_SUMMARY if withheld else event['summary']
+        if not released_format and '/<' in summary:
+            summary = _literal_path_placeholders(summary)
         # The agent-chosen event id usually names the same work as the summary, so a
         # withheld receipt keeps the bare hash link, as recap shows no event id either.
         grouped[day].append((_receipt_instant(event['created_at']), event['created_at'], source, summary,
