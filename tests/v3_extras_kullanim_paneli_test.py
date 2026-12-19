@@ -336,6 +336,18 @@ class UsageCliTest(unittest.TestCase):
         self.assertTrue(usage.db_path(state2).is_file())
         self.assertEqual(list(self.cwd.iterdir()), [])
 
+        # --projects-dir alone must find the transcripts: the default folder here is empty.
+        empty_config = self.root / 'bos-config'
+        empty_config.mkdir()
+        state3 = self.root / 'state-only-flag'
+        res3 = subprocess.run(
+            [sys.executable, '-I', str(PACK / 'usage.py'), str(state3), '--projects-dir', str(alt_projects)],
+            cwd=str(self.cwd), capture_output=True, text=True,
+            encoding='utf-8', errors='replace', env=self._env(CLAUDE_CONFIG_DIR=str(empty_config)), timeout=30,
+        )
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(json.loads(res3.stdout)['taranan'], 1)
+
         cp = subprocess.run(
             [sys.executable, '-B', str(PACK / 'usage.py'), '--help'],
             cwd=str(self.cwd), capture_output=True,
