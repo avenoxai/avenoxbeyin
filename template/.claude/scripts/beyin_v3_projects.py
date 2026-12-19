@@ -577,29 +577,17 @@ def _query_mentions(key, query):
     return len(key) >= 3 and re.search(r'(?<![\w\-])' + re.escape(key) + r'(?![\w\-])', query)
 
 
-def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
-    """Detect if the query explicitly mentions a known project scope from the vault.
-    Returns the canonical project name if exactly one known project is mentioned,
-    or None if ambiguous (multiple mentioned) or none mentioned.
-    """
-    if not vault or not query or not isinstance(query, str) or not query.strip():
-        return None
+def _query_trigger_folders(store, q_folded):
+    if store is None:
+        return set()
+    import sqlite3
     try:
-        vault_root = Path(vault).resolve(strict=True)
-    except (RuntimeError, OSError, TypeError, ValueError):
-        return None
+        return _project_rule_triggers(store, q_folded)
+    except (ValueError, OSError, sqlite3.Error):
+        return set()  # An unavailable index cannot disable explicit project-name matching.
 
-    q_folded = _scope_key(query)
-    trigger_folders = set()
-    if store is not None:
-        import sqlite3
-        try:
-            trigger_folders = _project_rule_triggers(store, q_folded)
-        except (ValueError, OSError, sqlite3.Error):
-            pass  # An unavailable index cannot disable explicit project-name matching.
-    if require_trigger and not trigger_folders:
-        return None
 
+def _collect_known_projects(vault_root):
     try:
         scopes = read_project_scopes(vault_root)
     except ValueError:
@@ -625,7 +613,27 @@ def resolve_project_from_query(vault, query, *, store=None, require_trigger=Fals
                         known.setdefault(_scope_key(cand.name), {cand.name})
             except OSError:
                 pass
+    return known, folders
 
+
+def resolve_project_from_query(vault, query, *, store=None, require_trigger=False):
+    """Detect if the query explicitly mentions a known project scope from the vault.
+    Returns the canonical project name if exactly one known project is mentioned,
+    or None if ambiguous (multiple mentioned) or none mentioned.
+    """
+    if not vault or not query or not isinstance(query, str) or not query.strip():
+        return None
+    try:
+        vault_root = Path(vault).resolve(strict=True)
+    except (RuntimeError, OSError, TypeError, ValueError):
+        return None
+
+    q_folded = _scope_key(query)
+    trigger_folders = _query_trigger_folders(store, q_folded)
+    if require_trigger and not trigger_folders:
+        return None
+
+    known, folders = _collect_known_projects(vault_root)
     if not known:
         return None
 
@@ -637,3 +645,49 @@ def resolve_project_from_query(vault, query, *, store=None, require_trigger=Fals
     if len(matches) == 1 and (triggers or not require_trigger):
         return next(iter(matches))
     return None
+
+
+def diagnose_project_query(vault, query, *, store=None):
+    """Read-only breakdown of opening vs normal-turn project matching for a query (#1489)."""
+    empty = {'status': 'no_match', 'project': None}
+    if not vault or not query or not isinstance(query, str) or not query.strip():
+        return {'opening': dict(empty), 'turn': dict(empty)}
+    try:
+        vault_root = Path(vault).resolve(strict=True)
+    except (RuntimeError, OSError, TypeError, ValueError):
+        return {'opening': dict(empty), 'turn': dict(empty)}
+
+    q_folded = _scope_key(query)
+    trigger_folders = _query_trigger_folders(store, q_folded)
+    known, folders = _collect_known_projects(vault_root)
+    if not known:
+        return {'opening': dict(empty), 'turn': dict(empty)}
+
+    triggers = {folders[folder] for folder in trigger_folders if folder in folders}
+    name_matches = set()
+    for key, canon in known.items():
+        if _query_mentions(key, q_folded):
+            name_matches.update(canon)
+    all_matches = triggers | name_matches
+
+    if not all_matches:
+        return {'opening': dict(empty), 'turn': dict(empty)}
+
+    if len(all_matches) == 1:
+        proj = next(iter(all_matches))
+        via = ('name_and_trigger' if proj in name_matches and proj in triggers
+               else 'trigger' if proj in triggers else 'name')
+        opening = {'status': 'matched', 'project': proj, 'matched_via': via}
+    else:
+        opening = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
+
+    if not triggers:
+        turn = {'status': 'not_triggered', 'project': None, 'name_matched_count': len(name_matches)}
+    elif len(all_matches) == 1:
+        proj = next(iter(all_matches))
+        via = 'name_and_trigger' if proj in name_matches and proj in triggers else 'trigger'
+        turn = {'status': 'matched', 'project': proj, 'matched_via': via}
+    else:
+        turn = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
+
+    return {'opening': opening, 'turn': turn}
