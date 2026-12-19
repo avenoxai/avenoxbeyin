@@ -375,6 +375,15 @@ class HostileTreeTest(Base):
             result, codes = self.review(source)
             self.assertEqual((codes, result['importable']), ({'frontmatter'}, True))
 
+    def test_quoted_frontmatter_keys_are_read_like_plain_ones(self):
+        # YAML allows "hooks": and 'allowed-tools': ; a quoted key must not hide the capability finding.
+        for key in ('"hooks"', "'allowed-tools'", '"allowed-tools"'):
+            content = ('---\nname: x\ndescription: y\n' + key + ': Bash\n---\n').encode()
+            source = write(self.base / ('kt' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
+            self.assertEqual(self.review(source)[1], {'frontmatter_capability'}, key)
+        quoted = write(self.base / 'ktad', {'SKILL.md': b'---\n"name": x\n\'description\': y\n---\n'})
+        self.assertEqual(self.review(quoted)[1], set())
+
     @unittest.skipUnless(POSIX, 'symlinks and named pipes')
     def test_links_are_not_followed(self):
         source = write(self.base / 'baglar', {'SKILL.md': skill_md()})
