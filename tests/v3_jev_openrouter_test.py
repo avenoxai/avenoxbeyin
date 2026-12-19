@@ -716,6 +716,13 @@ class EngineTest(Case):
         self.assertNotIn('shadow_not_applied', memory['diagnostics'])
         self.assertTrue(all(c['endpoint'] == client.OPENROUTER_ENDPOINT and c['key'] == OR_KEY for c in fake.calls))
 
+    def test_memory_uses_reported_model_for_alias(self):
+        client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))
+        memory = assess_memory(self.store, self.proposal(), project='quartz', transport=self.scored({}))
+        self.assertEqual(memory['jev']['reported_model'], MEASURED)
+        self.assertEqual(memory['route'], 'candidate_for_agent_review')
+        self.assertFalse(memory['memory_written'])
+
     def test_manual_context_answer_and_memory_never_apply_another_model(self):
         client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))
         query = 'quartz deploy steps'
