@@ -748,6 +748,37 @@ class NoteEditTest(unittest.TestCase):
                 self.assertEqual(str(refused.exception),
                                  'could not verify note extended attributes after applying permissions')
 
+    def test_linux_ntfs3_permission_attributes_may_differ_on_the_staged_note(self):
+        """ntfs3 stamps $LX* on files Linux creates, not on notes Windows wrote (#1601)."""
+        from beyin_v3_note_metadata import _LinuxAttributes, _apply_permissions_and_attributes
+
+        def api(source, staged):
+            files = {1: source, 2: staged}
+
+            class Fake:
+                system_managed = getattr(_LinuxAttributes, 'system_managed', frozenset())
+                names = staticmethod(lambda fd: set(files[fd]))
+                get = staticmethod(lambda fd, name: files[fd][name])
+                set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
+
+            return Fake()
+
+        lx = {b'$LXUID': b'\xe8\x03\x00\x00', b'$LXGID': b'\xe8\x03\x00\x00', b'$LXMOD': b'\x80\x81\x00\x00'}
+        with patch.object(os, 'fchmod', create=True):
+            # A note Windows wrote has none; the staged file has them; owner, group and mode are checked apart.
+            _apply_permissions_and_attributes(api({}, dict(lx)), 1, 2, 0o600)
+            staged = dict(lx)
+            _apply_permissions_and_attributes(api({b'user.tag': b'x', b'$LXDEV': b'0'}, staged), 1, 2, 0o600)
+            self.assertEqual(staged, {**lx, b'user.tag': b'x'})
+            # Any other name ntfs3 or anything else adds is still refused.
+            with self.assertRaisesRegex(OSError, 'inherited different'):
+                _apply_permissions_and_attributes(api({}, {**lx, b'$LXOTHER': b'1'}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api({b'trusted.x': b'1'}, dict(lx)), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'extended ACL'):
+                _apply_permissions_and_attributes(
+                    api({}, {**lx, b'system.posix_acl_access': b'A'}), 1, 2, 0o600)
+
     @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
     def test_note_edit_refuses_windows_named_stream(self):
         path = self.write()
