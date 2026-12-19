@@ -3,6 +3,7 @@
 Only facts explicitly selected on a trusted homepage are writable. Baselines live
 beside each cell, so a crash after a source write converges without repeating it.
 """
+import errno
 import html
 import hashlib
 import json
@@ -330,6 +331,8 @@ def adopt_existing(engine):
             handle.flush()
             os.fsync(handle.fileno())
         try:
+            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(temporary, path)  # Creates the complete file or fails; never replaces one.
         except FileExistsError:
             return None  # Another process adopted first, from the same pre-scan index.
