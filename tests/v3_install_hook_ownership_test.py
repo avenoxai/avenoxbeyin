@@ -39,7 +39,8 @@ class HookOwnershipTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-ownership-')
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        # Match the canonical vault/state paths written by the installer.
+        self.base = Path(self.tmp.name).resolve()
         self.home = self.base / 'home'
         self.env = isolated_env(self.home)
         self.vault, self.state = self.base / 'vault', self.base / 'state'
