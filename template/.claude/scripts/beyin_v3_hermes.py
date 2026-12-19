@@ -421,6 +421,7 @@ def _runtime(vault):
     return state
 
 
+LOADED_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 LOCAL_CONTEXT_FILE = "hermes-local-context.json"
 
 
@@ -437,7 +438,7 @@ def record_local_context(state, enabled):
         fd, temporary = tempfile.mkstemp(prefix=".hermes-local-context-", dir=state)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"enabled": bool(enabled), "at": time.time()}, handle)
+                json.dump({"enabled": bool(enabled), "at": time.time(), "module_sha256": LOADED_SHA256}, handle)
             os.replace(temporary, state / LOCAL_CONTEXT_FILE)
         except BaseException:
             try:

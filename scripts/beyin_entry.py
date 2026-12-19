@@ -785,6 +785,9 @@ def _client_doctor_issues(result):
     if type(hermes_missing) is int and hermes_missing > 0:
         add('hermes', 'kapanış sinyali eksik')
 
+    if result.get('hermes_module_current') is False:
+        add('hermes', 'kayıtlı Hermes gateway güncellemeden önce eski Beyin modülüyle başlamış olabilir: çalışıyorsa gateway veya arka ucunu yeniden başlat')
+
     local_context = result.get('hermes_local_context')
     if isinstance(local_context, dict) and local_context.get('enabled') is False:
         add('hermes', 'yerel CLI/TUI otomatik bağlamı kapalı: bu Hermes revizyonu desteklenmiyor olabilir, '
