@@ -505,7 +505,7 @@ Tanılama, eski notta en fazla 1.000 farklı kural ve düzenlemede en fazla 20 e
 
 ### Onaylanan oturum geri alması
 
-`session-undo --session ID --plan` çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session ID --apply PLAN_ID` çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
+`session-undo --session-key ANAHTAR --plan` (kancanın ve makbuzların gösterdiği 24 haneli anahtar; ham istemci kimliğiyle `--session ID`, kancanın verdiği 24 haneli anahtar `--session` ile de doğrudan tanınır) çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session-key ANAHTAR --apply PLAN_ID` (veya `--session ID`) çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
 
 Kasa yazım kilidi altında hedefler tekrar denetlenir. Her notun mevcut baytları işlemden önce yerel yedeğe alınır. Dosyalardan biri sonradan değişmişse eski plan geçerliliğini yitirir. Oturumda oluşturulan uygun notlar silinmek yerine özel işlem klasörüne arşivlenir. Çıktı arşiv yolunu gösterir. Eski metne dönüş geçmişte yeni bir sürümdür.
 
