@@ -99,7 +99,9 @@ her dilimde elle koşulur.
      aşımı değişikliğinde ise çakışma verip duruyordu. Dokunulmamış kasada baytlar aynıdır.
    - `--plan` JSON çıktısına alan eklenir: her zaman `hook_ownership` ve `diger_hooklar`; duruma göre
      `diger_hooklar_notu`, `preserved_rollback_version` ve `index_scope`. Var olan alanların değeri
-     aynıdır. İnsan okunur güncelleme önizlemesi açık (`on`) kanca kayıtları için satır eklemez.
+     aynıdır; tek istisna `write` listesidir: sürümün şablona eklediği, önceki sürümde olmayan
+     çalışma zamanı dosyaları (ör. `.claude/scripts/beyin_v3_embedding.py`) listeye girer, önceki
+     girdiler ve sıraları aynı kalır. İnsan okunur güncelleme önizlemesi açık (`on`) kanca kayıtları için satır eklemez.
 2. **Sahipsiz dosya yoktur.** Varsayılan düzendeki bir kasada kurucunun ve bir tam kanca turunun
    (Claude Code'un bütün olayları ve ardından işçi) kasaya yazdığı her dosya tam bir parçanın
    alanındadır. Kasaya yeni bir dosya yazan değişiklik, o dosyayı bir parçaya bağlamadan giremez
