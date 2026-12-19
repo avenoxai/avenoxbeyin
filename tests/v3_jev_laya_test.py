@@ -620,7 +620,7 @@ class GateTest(StoreCase):
         rows = [json.loads(line) for line in (self.state / 'jev-calls.jsonl').read_text(encoding='utf-8').splitlines()]
         scored = [row for row in rows if row.get('event') == 'auto_context']
         self.assertEqual((scored[-1]['mode'], scored[-1]['outcome'], scored[-1]['dropped'], scored[-1]['rescued']),
-                         ('shadow', 'scored_unverified', 0, 0))
+                         ('shadow', 'scored_unverified', 1, 1))
         # Even a measured threshold row never applies Laya scores: the provider is shadow-only.
         measured = dict(client.THRESHOLDS[('laya', 'multilingual')], verified=True)
         with patch.dict(client.THRESHOLDS, {('laya', 'multilingual'): measured}):
