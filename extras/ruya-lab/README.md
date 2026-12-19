@@ -4,7 +4,7 @@
 
 ## Kısa başlangıç
 
-İlk Beyin kurulumunda bir kez tanıtılır. Önizleme, tekrar kurulum ve güncelleme sırasında öneri gösterilmez. Tanıtımın kendisi hiçbir hizmeti açmaz. Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
+Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
 
 [0.5.2 değişiklikleri ve yükseltme notları](CHANGELOG.md)
 
@@ -35,6 +35,10 @@ Python 3.11+ ile bir kaynak kopyasını kasa dışında tutun. Komutlarda çalı
 
 Sağlayıcı kullanım kotası ve varsa ücretleri size aittir. Kullanım kayıtları mevcut olduğunda girdi, önbellekten girdi ve çıktı ayrı görünür. Önbellek girdisi toplam girdiye dahildir. Eksik veya başarısız çağrıların tüketimi bilinmeyebilir. Önceden sabit ücret vaat edilmez. İnceleme çıktıları güvenilmeyen önerilerdir. Doğrudan komut olarak yürütmeyin.
 
+## Kasa düzeni
+
+Merkez, kasanın kökünde sabit `🌙 860-Ruya` dizinini kullanır. Bu adı özel notlarınız için kullanmayın. Araştırmada V3 paylaşım kurallarına ek olarak üst klasör adında `400-`, `700-` ve `800-` geçen alanlar dar kapsamın dışında kalır. Farklı klasör düzenlerinde yalnızca ada güvenmeyin. Özel notlarda `remote_allowed: false` kullanın. Geniş Astra izninin kapsamını ayrıca inceleyin.
+
 ## Dönem raporları
 
 İlk pazar ve ayın ilk günü tarihlerini ayarlayın. Örnekte iki tarih de kapalıdır. Yerel saat farkı dakika cinsinden sabittir. Yaz saati kullanan bölgelerde tarih ve saat farkını kontrol edin. Pazar 12.00 ve ayın ilk günü 12.30 itibarıyla yeni dönem başlar. Python komutları bu dizinde çalışır.
@@ -48,13 +52,13 @@ python -I -B -X utf8 auto/runner.py run monthly
 python -I -B -X utf8 auto/runner.py view
 ~~~
 
-`probe` yerel seçimi ve güncelliği dener, özel indeks yazabilir. `run` için hem astra hem ilgili dönem etkin olmalıdır. Dönem başına ilk başarılı sonuç korunur. Başarısız model denemesi en fazla bir kez tekrar edilebilir ve ücret doğurabilir. `view` yalnız görünümü yeniler. Özel rapor oluşmadıysa boş takvimi gösterir. Kaynak not, erişim kuralı veya yönetilen metin değiştiğinde işlemin durma nedenini araştırın. Merkezi yeniden kurmak için ücretli akışı tekrarlamayın.
+`probe` yerel seçimi ve güncelliği dener, özel indeks yazabilir. `run` için hem astra hem ilgili dönem etkin olmalıdır. Dönem başına ilk başarılı sonuç korunur. Başarısız model denemesi en fazla bir kez tekrar edilebilir ve ücret doğurabilir. `view` için `center` izni gerekir. Bu komut yalnız görünümü yeniler. Özel rapor oluşmadıysa boş takvimi gösterir. Kaynak not, erişim kuralı veya yönetilen metin değiştiğinde işlemin durma nedenini araştırın. Merkezi yeniden kurmak için ücretli akışı tekrarlamayın.
 
 Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet yoksa rapor tek başına karar paketi olmaz. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
 
 ## Yedi günlük araştırma
 
-Araştırma işçisi Windows gerektirir. Ayrı Python ortamında numpy, onnxruntime, tokenizers ve pywin32 kullanır. Güvenilir yerel çok dilli E5-base ONNX modelinin 768 boyutlu model.onnx ve tokenizer.json dosyalarını e5_dir altına koyun. e5_python bu ortamın yorumlayıcısıdır. Ağırlıklar dağıtıma girmez. Çevrimdışı işçi öneklerle kodlar, 192 token sınırı ve ortalama havuzlama kullanır.
+Araştırma işçisi Windows gerektirir. Ayrı ve kalıcı bir Python ortamında numpy, onnxruntime, tokenizers ve pywin32 kullanır. Başka bir deneyin geçici ortamını seçerseniz o ortam kaldırıldığında araştırma durur. Güvenilir yerel çok dilli E5-base ONNX modelinin 768 boyutlu model.onnx ve tokenizer.json dosyalarını e5_dir altına koyun. e5_python bu ortamın yorumlayıcısıdır. Ağırlıklar dağıtıma girmez. Çevrimdışı işçi öneklerle kodlar, 192 token sınırı ve ortalama havuzlama kullanır.
 
 ~~~text
 python -E -s -B -X utf8 research/trial.py init
@@ -65,7 +69,7 @@ python -E -s -B -X utf8 research/evaluate.py --home TRIAL
 python -E -s -B -X utf8 research/queue_store.py --vault KASA --home TRIAL show
 ~~~
 
-Sadece yeni dizinde init ve start çalıştırın. 168 saatte 14 fırsat vardır. İlk cycle hemen, sonraki çağrılar 12 saatte bir yapılabilir. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
+Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. 168 saatte 14 fırsat vardır. İlk cycle hemen, sonraki çağrılar 12 saatte bir yapılabilir. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
 
 Karar için show yerine kullanıcının açık seçimiyle `answer KART beklet --hours 24`, `answer KART reddet --note GEREKÇE` veya `answer KART uygula` kullanın. Ayrı sonuç örneği `outcome KART faydali --note KANIT`. Kaynak düzenlemesi ve beceri etkinleştirmesi ayrıca onay gerektirir.
 
