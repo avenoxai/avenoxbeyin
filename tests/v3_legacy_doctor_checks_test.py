@@ -184,7 +184,14 @@ class V2DoctorChecksTest(unittest.TestCase):
         ps_block = _section_code_block(WINDOWS_DOCTOR, '4b.', 'powershell')
         bin_dir = Path(self.tmp.name) / 'bin-agy'
         bin_dir.mkdir()
-        (bin_dir / 'agy.cmd').write_text('@echo off\r\necho agy-stub\r\n', encoding='ascii')
+        # Get-Command resolves agy.cmd through PATHEXT only on Windows; PowerShell on
+        # Linux and macOS (present on CI runners) needs an executable without extension.
+        if os.name == 'nt':
+            (bin_dir / 'agy.cmd').write_text('@echo off\r\necho agy-stub\r\n', encoding='ascii')
+        else:
+            stub = bin_dir / 'agy'
+            stub.write_text('#!/bin/sh\necho agy-stub\n', encoding='ascii')
+            stub.chmod(0o755)
 
         out_agy = self._run_ps_block(ps_block, env={'PATH': str(bin_dir)})
         self.assertIn("agy kullaniliyor, bu kontrol claude'a ozgu", out_agy)
