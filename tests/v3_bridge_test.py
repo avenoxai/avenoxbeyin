@@ -372,6 +372,79 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('Learned:', reason)
         self.assertIn('Öğrenilen: yok (<reason>)', reason)
 
+    def test_context_mode_defers_bridge_receipt_reminder_to_the_next_prompt(self):
+        # #1581: the global bridge no longer forces a blocking Stop turn in context mode.
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.invoke(harness='claude')
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.create_cli_knowledge()
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude'), {})
+        result = self.invoke(dict(prompt, prompt='Another task'), harness='claude')
+        self.assertNotIn('decision', result)
+        context = result['hookSpecificOutput']['additionalContext']
+        self.assertIn('Reminder from the previous turn', context)
+        self.assertIn('no receipt was written', context)
+        self.assertNotIn('Reminder from the previous turn',
+                         json.dumps(self.invoke(dict(prompt, prompt='Third task'), harness='claude')))
+
+    def test_context_mode_without_a_prompt_hook_keeps_the_blocking_bridge_stop(self):
+        # An install made before #1581 never sends UserPromptSubmit: deferring would lose the reminder.
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.invoke(harness='claude')
+        self.create_cli_knowledge()
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude')['decision'], 'block')
+
+    def test_prompt_hook_is_installed_for_claude_only_and_silent_by_default(self):
+        self.assertIn('UserPromptSubmit', bridge.hook_groups('cmd', 'claude', bridge.EVENTS))
+        self.assertNotIn('UserPromptSubmit', bridge.hook_groups('cmd', 'codex', bridge.EVENTS))
+        self.assertNotIn('UserPromptSubmit', bridge.hook_groups('cmd', 'claude', ['SessionStart']))
+        self.invoke(harness='claude')
+        self.create_cli_knowledge()
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude')['decision'], 'block')
+
+    def test_context_mode_defers_bridge_context_fill_reminder_to_the_next_prompt(self):
+        from beyin_v3_context_fill import save_config
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        usage = {'input_tokens': 160000, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0}
+        stop = dict(self.payload, hook_event_name='Stop', transcript=[{'role': 'assistant', 'usage': usage}])
+        self.assertEqual(self.invoke(stop, harness='claude')['decision'], 'block')  # default mode blocks
+        save_config(self.state, dict(enabled=True, first_threshold=150000, repeat_threshold=75000))
+        self.payload = dict(self.payload, session_id='deferred-fill-session')
+        stop['session_id'] = 'deferred-fill-session'
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.assertEqual(self.invoke(stop, harness='claude'), {})
+        context = self.invoke(dict(prompt, prompt='Another task'), harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('Reminder from the previous turn', context)
+        self.assertIn('160', context.replace('.', '').replace(',', ''))
+        self.assertEqual(self.invoke(dict(prompt, prompt='Third task'), harness='claude'), {})
+
+    def test_context_mode_carries_an_undelivered_receipt_reminder_to_the_next_session(self):
+        # The session ends after its Stop without another prompt: the next session gets the reminder once.
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.invoke(harness='claude')
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.create_cli_knowledge()
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude'), {})
+        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('carry-*'))), 1)
+        later = dict(prompt, session_id='a-later-session', prompt='New session task')
+        context = self.invoke(later, harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('Reminder from the previous session in this project', context)
+        self.assertNotIn('one-session', context)
+        self.assertEqual(self.invoke(dict(later, prompt='Second task'), harness='claude'), {})
+        self.assertEqual(list((self.state / 'receipt-reminders').glob('carry-*')), [])
+        # The ended session's own reminder is not delivered a second time.
+        self.assertNotIn('Reminder', json.dumps(self.invoke(dict(prompt, prompt='Late'), harness='claude')))
+
+    def test_bridge_start_asks_for_the_receipt_without_waiting_for_a_reminder(self):
+        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('do not wait for a Stop reminder', text)
+
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
@@ -455,7 +528,8 @@ class BridgeTest(unittest.TestCase):
         bridge.install_bridge(self.vault, self.state, 'claude', roots,
                               ['SessionStart', 'Stop', 'PreCompact', 'SessionEnd'], home=self.home)
         handlers = self.installed_handlers('claude')
-        self.assertEqual(set(handlers), {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse'})
+        self.assertEqual(set(handlers), {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse',
+                                         'UserPromptSubmit'})
         self.assertEqual(handlers['PostToolUse'][0]['matcher'], bridge.EDIT_MATCHER)
         for event, groups in handlers.items():
             # Older bridges parse this command line too; they answer {} to the edit observer.
@@ -537,7 +611,7 @@ class BridgeTest(unittest.TestCase):
         target.write_text(json.dumps({'hooks': {'PostToolUse': [custom]}}), encoding='utf-8')
         bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
         self.assertEqual(set(self.installed_handlers('claude')),
-                         {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse'})
+                         {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse', 'UserPromptSubmit'})
         bridge.install_bridge(self.vault, self.state, 'claude', [self.project], ['SessionStart'], home=self.home)
         hooks = json.loads(target.read_text(encoding='utf-8'))['hooks']
         self.assertEqual(set(hooks), {'PostToolUse', 'SessionStart'})
@@ -968,9 +1042,9 @@ class BridgeTest(unittest.TestCase):
     def test_cli_print_config_keeps_the_selected_events(self):
         base = [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
                 'bridge', '--harness', 'claude', '--project-root', str(self.project), '--print-config']
-        for extra, expected in (([], set(bridge.EVENTS) | {'PostToolUse'}),
+        for extra, expected in (([], set(bridge.EVENTS) | {'PostToolUse', 'UserPromptSubmit'}),
                                 (['--event', 'SessionStart'], {'SessionStart'}),
-                                (['--event', 'Stop'], {'Stop', 'PostToolUse'})):
+                                (['--event', 'Stop'], {'Stop', 'PostToolUse', 'UserPromptSubmit'})):
             with self.subTest(extra=extra):
                 result = subprocess.run(base + extra, capture_output=True, text=True, encoding='utf-8',
                                         env=self.env, cwd=self.project, timeout=30)
@@ -1602,7 +1676,8 @@ class BridgeTest(unittest.TestCase):
         bridge.save_project_context(self.state, True)
         for harness in ('codex', 'claude'):
             config = self.invoke(extra=['--print-config'], harness=harness, script=installed)
-            self.assertEqual(set(config['hooks']), set(bridge.EVENTS) | {'PostToolUse'})
+            self.assertEqual(set(config['hooks']), set(bridge.EVENTS) | {'PostToolUse'} |
+                             ({'UserPromptSubmit'} if harness == 'claude' else set()))
             self.assertEqual(config['hooks']['PostToolUse'][0]['matcher'], bridge.EDIT_MATCHER)
             command = config['hooks']['SessionStart'][0]['hooks'][0]['command']
             result = subprocess.run(command, shell=True, input=json.dumps(self.payload), capture_output=True,

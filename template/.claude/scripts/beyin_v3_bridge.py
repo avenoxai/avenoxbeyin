@@ -47,6 +47,9 @@ EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # installed command line stays the one older bridges parse, and they answer {} for this event.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
+# Delivers a deferred receipt reminder (BEYIN_V3_RECEIPT_REMINDER=context) on the next prompt
+# (#1581). Like EDIT_EVENT it is not an --event choice, so older bridges answer {} for it.
+NEXT_PROMPT_EVENT = 'UserPromptSubmit'
 # Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
 # --native-event keeps the two values every bridge since 3.10 parses. SessionStart and PostToolUse
 # handlers carry no --native-event: the bridge reads hookEventName, and the 3.17.0 bridge (the one
@@ -57,11 +60,24 @@ ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=
 ANTIGRAVITY_EDIT_MATCHER = '^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$'
 
 
+def _prompt_marker(state, payload, suffix):
+    """The per-session receipt-reminders file the hook names after the namespaced session (#1581)."""
+    digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
+    return Path(state) / 'receipt-reminders' / (digest + suffix)
+
+
+def _carry_marker(state, scope):
+    """One file per project scope naming the session whose deferred receipt reminder is undelivered."""
+    return Path(state) / 'receipt-reminders' / ('carry-' + hashlib.sha256(scope.encode('utf-8')).hexdigest())
+
+
 def handled_events(harness, events):
     """Selected lifecycle events, plus edit observation whenever Stop can remind (Claude, Codex, Antigravity)."""
     events = list(events)
     if harness in ('claude', 'codex', 'antigravity') and 'Stop' in events:
         events.append(EDIT_EVENT)
+    if harness == 'claude' and 'Stop' in events:
+        events.append(NEXT_PROMPT_EVENT)
     return events
 
 
@@ -1837,6 +1853,8 @@ def _main(argv=None):
         event = payload.get('hook_event_name')
         if event not in handled_events(args.harness, events) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
+        if event == NEXT_PROMPT_EVENT and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') != 'context':
+            print(quiet); return 0  # the default blocking Stop needs nothing on the prompt
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
         # session folder the plugin sends may select a project root, never the process directory.
         if args.harness == 'opencode' and not isinstance(payload.get('cwd'), str):
@@ -1905,6 +1923,42 @@ def _main(argv=None):
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
             receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
             print(quiet); return 0
+        if event == NEXT_PROMPT_EVENT:
+            # Only the deferred reminder: no checkpoint, retrieval or context on the prompt.
+            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+                                        grant_origin=grant_origin, gate=gate)
+            context = reminder.get('context') if isinstance(reminder, dict) else None
+            from beyin_v3_hook import is_synthetic_prompt
+            pending = _prompt_marker(state, payload, '.pending-context-fill')
+            if pending.is_file() and not is_synthetic_prompt(payload):
+                try:
+                    reason = pending.read_text(encoding='utf-8').strip()
+                    pending.unlink()
+                except (OSError, UnicodeError):
+                    reason = ''
+                if reason:
+                    note = 'Reminder from the previous turn: ' + reason
+                    context = context + '\n' + note if context else note
+            # A deferred receipt reminder of an earlier session that ended without another prompt
+            # reaches the next session of the same project once, instead of being lost.
+            carry = _carry_marker(state, scope)
+            if carry.is_file() and not is_synthetic_prompt(payload):
+                try:
+                    earlier = carry.read_text(encoding='utf-8').strip()
+                    current = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
+                    left = Path(state) / 'receipt-reminders' / (earlier + '.pending-receipt')
+                    if earlier != current and re.fullmatch(r'[0-9a-f]{64}', earlier) and left.is_file():
+                        left.unlink()
+                        carry.unlink()
+                        note = ('Reminder from the previous session in this project: it edited files and ended '
+                                'before its receipt was written. Write that receipt now from git log and the '
+                                'changed files, with the session value of this session.')
+                        context = context + '\n' + note if context else note
+                    elif not left.is_file():
+                        carry.unlink()
+                except (OSError, UnicodeError):
+                    pass
+            print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
             sys.argv = ['beyin_v3_hook.py', '--vault', str(vault), '--state', str(state),
@@ -1922,9 +1976,23 @@ def _main(argv=None):
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
                                         grant_origin=grant_origin, gate=gate)
+            if not reminder and args.harness == 'claude' and _prompt_marker(state, payload, '.pending-receipt').is_file():
+                try:
+                    _carry_marker(state, scope).write_text(
+                        hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest(), encoding='utf-8')
+                except OSError:
+                    pass
             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
+                if (reminder and args.harness == 'claude' and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') == 'context'
+                        and _prompt_marker(state, payload, '.prompt').is_file()):
+                    # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
+                    try:
+                        _prompt_marker(state, payload, '.pending-context-fill').write_text(reminder['reason'], encoding='utf-8')
+                        reminder = None
+                    except (OSError, KeyError, TypeError):
+                        pass
             if reminder:
                 print(json.dumps(reminder)); return 0
         # Never inject Companion/history into an unrelated repository. The agent
@@ -1956,6 +2024,7 @@ def _main(argv=None):
                 f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
                 'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
                 'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
+                'Write the receipt as the work ends; do not wait for a Stop reminder. '
                 if gate else 'Follow the vault owner workflow for handoff. ')
                 + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                 'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
