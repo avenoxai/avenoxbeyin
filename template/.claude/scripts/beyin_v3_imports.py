@@ -157,7 +157,7 @@ def _frontmatter(head):
             for at, row in enumerate(body):  # `key:` with only an indented continuation is a filled value too
                 key, _, value = row.partition(':')
                 if (row[:1].isalpha() or row[:1] in '"\'') and not value.strip() and at + 1 < len(body) \
-                        and body[at + 1][:1] in (' ', '\t') and body[at + 1].strip():
+                        and body[at + 1][:1] in (' ', '\t') and body[at + 1].strip()[:1] not in ('', '#'):
                     filled.add(key.strip().strip('"\''))
             return ({'name', 'description'} <= filled,
                     bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
