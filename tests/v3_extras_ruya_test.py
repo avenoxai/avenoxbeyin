@@ -28,7 +28,14 @@ SINCE = "2026-01-01T00:00+00:00"
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); return module
+    module = importlib.util.module_from_spec(spec)
+    # Keep the source pack free of __pycache__; the Rüya upgrade compares it file by file.
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
 
 
 def skills_module():

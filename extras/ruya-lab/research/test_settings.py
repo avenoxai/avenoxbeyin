@@ -1,0 +1,64 @@
+"""No grants from the repository, no implicit escalation or persistent consent."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import ruya_settings as cfg
+
+
+class Consent(unittest.TestCase):
+    def test_revoke_or_rebind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            paths = {k:str(root/k) for k in ("vault","private","project","skill","state","trial","auto_dir")}
+            path = root/"local.json"
+            with patch.object(cfg, "CONFIG", path):
+                self.assertEqual(cfg.read(), {})
+                obj = dict(paths, version=cfg.VERSION, research_dir=str(cfg.ROOT), astra=True)
+                path.write_text(json.dumps(obj))
+                with patch.object(cfg, "SETTINGS", cfg.read()):
+                    self.assertTrue(cfg.allowed("astra"))
+                    self.assertFalse(cfg.allowed("weekly_jev"))
+                    self.assertFalse(cfg.allowed("expanded_astra"))
+                    for update in (dict(astra=False), dict(private=paths["vault"]),
+                                   dict(research_dir=str(root)), dict(weekly_jev=True)):
+                        path.write_text(json.dumps({**obj, **update}))
+                        self.assertFalse(cfg.allowed("astra"))
+                    path.write_text("{")
+                    self.assertFalse(cfg.allowed("astra"))
+
+    def test_only_literal_true_grants_and_private_storage_stays_out_of_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            paths = {k:str(root/k) for k in ("vault","private","project","skill","state","trial","auto_dir")}
+            path = root/"local.json"
+            obj = dict(paths, version=cfg.VERSION, research_dir=str(cfg.ROOT))
+            with patch.object(cfg, "CONFIG", path):
+                for value in (1, "true", "yes", [True]):
+                    path.write_text(json.dumps(dict(obj, astra=value)))
+                    with patch.object(cfg, "SETTINGS", cfg.read()):
+                        self.assertFalse(cfg.allowed("astra"), value)
+                (root/"private"/".git").mkdir(parents=True)
+                path.write_text(json.dumps(dict(obj, astra=True)))
+                with self.assertRaises(ValueError):
+                    cfg.read()
+
+
+class ModelGate(unittest.TestCase):
+    def test_cli_needs_astra_and_pinned_digest(self):
+        import modelio
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = Path(tmp).resolve()/"cli"
+            cli.write_bytes(b"fixture")
+            with patch.object(modelio, "CLI", cli), \
+                 patch.object(modelio.subprocess, "Popen", side_effect=AssertionError("started")):
+                with patch.object(modelio.settings, "allowed", return_value=False), \
+                     patch.object(modelio.settings, "SETTINGS", {}):
+                    with self.assertRaisesRegex(RuntimeError, "validate installed package"):
+                        modelio._command()
+                with patch.object(modelio.settings, "allowed", return_value=True), \
+                     patch.object(modelio.settings, "SETTINGS", {"cli_sha256": "0" * 64}):
+                    with self.assertRaisesRegex(RuntimeError, "digest changed"):
+                        modelio._command()

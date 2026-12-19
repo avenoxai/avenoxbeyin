@@ -1,0 +1,32 @@
+# Rüya sürüm geçmişi
+
+## 0.5.3 · 19 Aralık 2026
+
+- Otomatik sonuç dizini eski bir kaydı listeden çıkardığında, üstte kalan değişmemiş satır yeniden karar sayılmaz. Yeni kayıtlar denetlenmeye devam eder.
+
+- Haftalık raporda notların dönem sonu ve sohbetin tarandığı an ayrı yazılır. Gecikmeli çalışmada tarihler farklı olabilir. Seçim kapsamı değişmez.
+- Değerlendirmede olay toplamları korunur. Kart başına son karar ve son sonuç ayrı sayılır. Arşivdeki taslak ve önceki sürüm yanıtları ayrıca gösterilir.
+- Geri dönüşte birden fazla yedek aynı metni farklı satır sonlarıyla içeriyorsa araç özgün dosyayı tahmin etmeden durur. Yedekler korunur.
+- Güncellemede beceri, araştırma ve otomasyonu birlikte alın. İzinlerinizi gözden geçirip yerel ayar sürümünü 0.5.3 yapın. Deneme verisi 0.3.0 biçiminde kalır. Yeni izin veya zamanlayıcı eklenmez.
+
+## 0.5.2 · 18 Aralık 2026
+
+- Araştırma dizinine alınmayan dosyalarda başlangıç ve teslim anındaki içerik özetleri karşılaştırılır. Değişmeyen dosyalar yeni karar sayılmaz. Yeni ve değişmiş belgeler denetlenir. Bu karşılaştırma paylaşım iznini genişletmez.
+- Tarihli farklı kayıtların ve “artık” kelimesinin yol açtığı iki yanlış eşleşme düzeltildi. Açık iptal ve kaynak değişikliği denetimleri sürüyor.
+- Performans sayfasında yayımlanan kartlar ve karantina olayları ayrı sayılır. Yeni kayıtlarda metin içermeyen hata nedeni tutulur. Eski kartlar otomatik onaylanmaz.
+- Yükseltirken araştırma ve otomasyon dosyalarıyla beceriyi aynı sürümden alın. Yerel ayarların sürümünü 0.5.2 yapın. Araştırma verisi 0.3.0 biçiminde kalır.
+
+## 0.5.1 · 17 Aralık 2026
+
+- Paket kapalıdır. Kurulum ve model paylaşımı ayrıca izin gerektirir.
+- Yanıtsız önerilerin kanıtı değiştiğinde kart kimliği incelemede kalır. Yeni kartlarda günlük yayın adımı, aynı başlıktaki benzersiz kanıt aralığını, yeni kaynakları, izinleri ve karşı kararları yerelde karşılaştırır. Boş satırlar, bağımsız bir bölüm veya yalın bir bağlantı yüzünden kesilen öneri yeniden doğrulanabilir. Belirsiz veya değişen kanıt kendiliğinden onaylanmaz. Eski kartlarda gerekli kanıt özeti yoksa kaynak değişikliği elle incelenir.
+- Hedef, eylem, kapsam ve kanıt karşılaştırması aynı önerinin başka sözlerle tekrarını azaltır. Yerel Türkçe sözcük eşlemesi sınırlıdır. Benzer öneri yeni kanıt içeriyorsa olağan otomatik teklif yerine önceki karta bağlı inceleme açılabilir. Açık ret, not veya deney izni uygulama sayılmaz.
+- Kurulu sürüm ve önceki araştırma sürümleri merkezde ayrı gösterilir. Araştırma verisi 0.3.0 biçiminde kalır.
+
+### Mevcut deneyler
+
+İzinleri genişletmeden, önce devam eden işleri ve bekleyen raporları kontrol edin. Kendi kurulumunuzu yedekleyin. Özelleştirilmiş dosyaları koruyarak araştırma, otomasyon ve beceri kodunu birlikte güncelleyin. Önceki ayarları kullanacaksanız yerel `settings.json` içindeki `version` alanını yeni sürümle eşleştirin. Sürüm veya izin özeti farklı eski otomatik raporları elle inceleyin. Eski deney zamanlarını ya da kararları yeniden yazmayın.
+
+## 0.5.0 · 16 Aralık 2026
+
+İsteğe bağlı yerel araştırma, haftalık değerlendirme, aylık strateji ve özel inceleme merkezi.
