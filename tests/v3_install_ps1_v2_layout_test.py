@@ -57,10 +57,12 @@ class InstallPs1V2LayoutTest(unittest.TestCase):
         if not ps:
             self.skipTest('PowerShell not available on this host')
         runner = self.base / ('run-' + vault.name + '.ps1')
-        script = f". '{INSTALL_PS1}' -PreflightOnly\nSync-BeyinV2VaultLayout -VaultPath '{vault}'\n"
+        # Paths go in as arguments: an apostrophe in a temp path must not break the script.
+        script = "param([string]$installer, [string]$target)\n. $installer -PreflightOnly\nSync-BeyinV2VaultLayout -VaultPath $target\n"
         # UTF-8 with BOM so Windows PowerShell 5.1 reads the runner cleanly too.
         runner.write_bytes(b'\xef\xbb\xbf' + script.encode('utf-8'))
-        result = subprocess.run([ps, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(runner)],
+        result = subprocess.run([ps, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(runner),
+                                 str(INSTALL_PS1), str(vault)],
                                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

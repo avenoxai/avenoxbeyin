@@ -274,6 +274,9 @@ function Sync-BeyinV2VaultLayout {
 
     $claudeMd = Join-Path $VaultPath 'CLAUDE.md'
     if (Test-Path -LiteralPath $claudeMd -PathType Leaf) {
+        # [System.IO.File] resolves relative paths against the process directory,
+        # not PowerShell's location; pin the file PowerShell just found.
+        $claudeMd = (Get-Item -LiteralPath $claudeMd -Force).FullName
         $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
         $text = [System.IO.File]::ReadAllText($claudeMd, $utf8NoBom)
         $nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -322,8 +325,11 @@ function Sync-BeyinV2VaultLayout {
         Remove-Item -LiteralPath $agentSkills -Recurse -Force
     }
     New-Item -ItemType Directory -Force -Path $agentSkills | Out-Null
-    Copy-Item -Path (Join-Path $VaultPath '.claude\skills\*') `
-              -Destination $agentSkills -Recurse -Force
+    # -LiteralPath: brackets in a vault folder name must not act as wildcards.
+    Get-ChildItem -LiteralPath (Join-Path $VaultPath '.claude\skills') -Force -ErrorAction Stop |
+        ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $agentSkills -Recurse -Force
+        }
 }
 
 
