@@ -250,6 +250,19 @@ class PiHarnessTest(unittest.TestCase):
         self.assertIn('--harness pi', reminder['reason'])
         self.assertIn(hashlib.sha256(b'pi-1').hexdigest()[:24], reminder['reason'])
 
+    def test_shell_cli_write_in_pi_started_from_claude_shell_marks_pi_session(self):
+        # Pi's shell tool inside a Claude Code shell exports both IDs; the write belongs to Pi.
+        self.env.update(PI_SESSION_ID='pi-1', CLAUDE_CODE_SESSION_ID='claude-outer')
+        payload = json.dumps({'source': 'notes/nested-shell.md', 'text': 'Synthetic nested write.',
+                              'metadata': {'kind': 'fact'}})
+        created = self.cli('note-create', '--file', '-', stdin=payload)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        for key in ('PI_SESSION_ID', 'CLAUDE_CODE_SESSION_ID'):
+            self.env.pop(key)
+        reminder = json.loads(self.hook('Stop').stdout)
+        self.assertEqual(reminder['decision'], 'block')
+        self.assertIn(hashlib.sha256(b'pi-1').hexdigest()[:24], reminder['reason'])
+
     def test_receipt_and_learning_from_pi_shell_use_pi_session(self):
         # Pi started from a Claude Code shell inherits the outer CLAUDE_CODE_SESSION_ID; a receipt
         # that names --harness pi must still close the Pi checkpoint, not the Claude session.

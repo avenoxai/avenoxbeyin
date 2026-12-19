@@ -144,6 +144,9 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
     claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
     antigravity = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
     pi = os.environ.get("PI_SESSION_ID")
+    if pi:
+        # Pi's shell may inherit the outer Claude/Antigravity ID; the write belongs to the inner Pi session.
+        claude = antigravity = None
     session = claude or antigravity or pi
     if not session or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
         return
