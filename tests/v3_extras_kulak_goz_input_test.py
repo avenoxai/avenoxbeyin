@@ -317,6 +317,28 @@ class AskKeepsTheOriginalTest(unittest.TestCase):
         self.assertNotIn("cevap metni", out)
         self.assertIn("1 agy çağrısı", err)
 
+    def test_violation_hides_the_answer_even_when_the_file_was_not_read(self):
+        def write_only(komut, cwd, log, err, zaman_asimi):
+            target = next(p for p in Path(cwd).iterdir() if p.name.startswith("girdi"))
+            events = [{"event": "step_update", "step_update": {"step_type": "tool", "tool_name": "write_file",
+                                                              "tool_info": {"parameters": {"Path": str(target)}}}},
+                      {"event": "result", "result": {"status": "SUCCESS", "response": "cevap metni"}}]
+            Path(log).write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+            Path(err).write_text("", encoding="utf-8")
+            return 0
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(kg, "arac", side_effect=lambda ad: "/fake/agy" if ad == "agy" else None), \
+                patch.object(kg, "agy_cagir", side_effect=write_only), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = kg.main(["sor", str(self.original), "Bu videoda ne var?", "--json"])
+        self.assertEqual(code, 2)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["durum"], "okunmadi")
+        self.assertTrue(payload["ihlal"])
+        self.assertIsNone(payload["yanit"])
+        self.assertNotIn("cevap metni", out.getvalue())
+
     def test_json_output_routes_notices_to_stderr_including_long_audio(self):
         audio = Path(self.tmp.name) / "uzun.wav"
         audio.write_bytes(b"RIFF" + b"\x00" * 64)
