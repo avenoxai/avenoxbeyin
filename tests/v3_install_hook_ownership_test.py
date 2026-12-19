@@ -214,6 +214,27 @@ class HookOwnershipTest(unittest.TestCase):
         self.cli()
         self.assertIn(cloud, all_commands(path))
 
+    def test_other_state_hook_deleted_after_install_is_not_brought_back_by_uninstall(self):
+        # Install kept the original's registration for another state, so its absence from a later
+        # installed file is the user's deletion, not a retirement for uninstall to undo.
+        path = self.vault / '.claude/settings.json'
+        cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                         self.vault, '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['hooks']['Notification'] = [{'hooks': [{'type': 'command', 'command': cloud}]}]
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.cli()
+        self.assertIn(cloud, all_commands(path))
+        data = json.loads(path.read_text(encoding='utf-8'))
+        del data['hooks']['Notification']
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.cli()
+        self.cli('--uninstall')
+        commands = all_commands(path)
+        self.assertNotIn(cloud, commands)
+        for command in list(self.user.values()) + list(self.ours.values()):
+            self.assertIn(command, commands)
+
     def test_other_state_exemption_is_only_for_shared_settings_json(self):
         # The exemption is ee3e2880's: .claude/settings.json only. The same registration added to
         # the machine's own settings.local.json or .codex/hooks.json after install changes a

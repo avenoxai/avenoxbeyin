@@ -623,11 +623,13 @@ def _hook_handlers(raw):
         return []
 
 
-def retired_handlers(original, installed):
+def retired_handlers(original, installed, vault=None, state=None):
     """The handlers install took out of the original hook file, as recorded: Beyin runners of the
     original that the installed file no longer holds. Uninstall reads this instead of asking the
     file system again, so a volume mounted, a file restored or a link removed in between cannot
-    turn a retired handler into a user deletion (or a kept one into Beyin's)."""
+    turn a retired handler into a user deletion (or a kept one into Beyin's). With `state`, another
+    state's runner (other_state_runner) is one install kept: gone from the installed file, the user
+    deleted it, and uninstall must not bring it back."""
     runners = [V3_HOOK_RUNNER] + [root + name for root in (".claude/hooks/", ".codex/hooks/", ".agents/hooks/")
                                   for name in LEGACY_HOOK_FILES]
     def runner(handler):
@@ -635,7 +637,8 @@ def retired_handlers(original, installed):
         return any(word == path or word.endswith("/" + path) for word in words for path in runners)
     key = lambda handler: json.dumps(handler, sort_keys=True)
     still = {key(h) for h in _hook_handlers(installed) if isinstance(h, dict)}
-    return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)}
+    return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)
+            and not (state is not None and other_state_runner(h, vault, state, resolve=False))}
 
 
 def encoded_script(command):
@@ -1099,7 +1102,7 @@ def uninstalled_content(name, item, current, previous, kept, vault=None, state=N
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
             return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
         installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
-        retired = retired_handlers(original, installed) if original is not None else set()
+        retired = retired_handlers(original, installed, vault, state) if original is not None else set()
         rest = unmanaged_json(name, json.loads(current), previous, kept, vault, retired, state)
         if original is None:
             return jbytes(rest) if rest else None
@@ -1128,7 +1131,7 @@ def switched_off_content(name, item, current, previous, kept, vault=None, state=
         return uninstalled_content(name, item, current, previous, kept, vault, state)
     original = base64.b64decode(item["original"])
     installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
-    retired = retired_handlers(original, installed)
+    retired = retired_handlers(original, installed, vault, state)
     if not any(managed_handler(h, previous, kept, vault, resolve=False, state=state) or json.dumps(h, sort_keys=True) in retired
                for h in _hook_handlers(original) if isinstance(h, dict)):
         return uninstalled_content(name, item, current, previous, kept, vault, state)
