@@ -125,13 +125,36 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertIn('ruya_notice', self.run_installer())
 
     def test_noop_recovery_cannot_announce_a_successful_install(self):
-        # Another process can finish this journal before recover() obtains its lock.
+        # A second installer consumes the journal after the first one read it but
+        # before it acquires the recovery lock. Both use the real installer.
         self.interrupted()
-        pending = json.loads((self.state / 'update-journal.json').read_text(encoding='utf-8'))
-        notice = runpy.run_path(str(INSTALLER))['_ruya_intro']
-        result = dict(status='noop', install_resumed=True)
-        notice(result, pending)
-        self.assertNotIn('ruya_notice', result)
+        code = r'''
+import runpy, subprocess, sys
+from pathlib import Path
+journal, winner = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+sys.argv = sys.argv[3:]
+read = Path.read_text
+def read_pending(path, *args, **kwargs):
+    data = read(path, *args, **kwargs)
+    if path.name == journal.name and path.resolve() == journal:
+        Path.read_text = read
+        done = subprocess.run([sys.executable, *sys.argv], capture_output=True,
+                              check=True, timeout=240)
+        winner.write_bytes(done.stdout)
+    return data
+Path.read_text = read_pending
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+        saved = self.base / 'winner.json'
+        result = subprocess.run([sys.executable, '-c', code, str(self.state / 'update-journal.json'),
+                                 str(saved), *self.command()], cwd=ROOT, env=self.env, capture_output=True,
+                                text=True, encoding='utf-8', timeout=600)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        winner, follower = json.loads(saved.read_bytes()), json.loads(result.stdout)
+        self.assertEqual(winner['status'], 'recovered')
+        self.assertIn('ruya_notice', winner)
+        self.assertEqual(follower['status'], 'noop')
+        self.assertNotIn('ruya_notice', follower)
 
     def test_resumed_install_keeps_its_exclusions_through_the_next_update(self):
         agents = self.vault / 'AGENTS.md'
