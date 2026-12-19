@@ -33,6 +33,10 @@ class Flow(unittest.TestCase):
         self.assertEqual(r.period("monthly",datetime(2028,3,2,tzinfo=r.TZ))[1],date(2028,2,29))
         self.assertEqual(r.execute("monthly","run",self.now)["status"],"not_due")
 
+    def test_center_view_needs_its_own_opt_in(self):
+        # weekly, monthly and astra are allowed here; center is not.
+        self.assertEqual(r.refresh(self.now), dict(status="disabled"))
+
     def test_no_duplicate(self):
         with patch.object(r,"run_review",return_value={}) as fn:
             first=r.execute("weekly","run",self.now)
