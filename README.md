@@ -188,7 +188,7 @@ python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.
 
-**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar, yeni sürüm çıkınca oturum açılışında bir kez haber verir. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
+**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar. Yeni sürümü kurana veya `update --dismiss X.Y.Z` ile erteleyene kadar oturum açılışında 24 saatte en fazla bir kez hatırlatır. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
 
 **Yakala kullanıyorsan**, güncellemeden sonra `python3 beyin.py yakala kur` komutunu bir kez daha çalıştır; ayrı kopyalanan dinleyici ve skill de yenilensin. İstemcinde yeni oturum aç. Global köprü kullanıyorsan sürümün [yeniden kurulum notlarını](docs/v3/releases/3.13.0.md) da kontrol et.
 
