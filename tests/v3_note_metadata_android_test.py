@@ -115,6 +115,63 @@ class AndroidNoteMetadataTest(unittest.TestCase):
             self.assertEqual((final.st_uid, final.st_gid, stat.S_IMODE(final.st_mode)),
                              (original.st_uid, original.st_gid, 0o640))
 
+    @unittest.skipUnless(BIONIC_CALLS and hasattr(os, 'setxattr'), 'descriptor xattr calls and a way to set them')
+    def test_bionic_backend_copies_user_attributes_and_refuses_an_acl(self):
+        """The ctypes backend must really read and write attributes, or every check passes vacuously."""
+        import struct
+        from beyin_v3_sync import SyncEngine
+
+        with tempfile.TemporaryDirectory() as folder:
+            vault = Path(folder) / 'vault'
+            vault.mkdir()
+            engine = SyncEngine(vault, Path(folder) / 'state')
+            self.addCleanup(engine.store.close)
+            note = vault / 'Threads.md'
+            note.write_bytes(b'alpha\nbeta\n')
+            try:
+                os.setxattr(note, 'user.beyin-test', b'kept')
+            except OSError as exc:
+                self.skipTest(f'user extended attributes unavailable: {exc}')
+
+            def edit(old, new):
+                request = {'source': 'Threads.md', 'expected_sha256': engine.note_read('Threads.md')['sha256'],
+                           'edits': [{'old': old, 'new': new}]}
+                with patch.object(metadata.sys, 'platform', 'android'):
+                    return engine.note_edit(request)
+
+            edit('alpha', 'ALPHA')
+            self.assertEqual(note.read_bytes(), b'ALPHA\nbeta\n')
+            self.assertEqual(os.getxattr(note, 'user.beyin-test'), b'kept')
+
+            # An extended POSIX ACL (an extra named user entry) is still refused on Android.
+            entries = [(0x01, 6, 0xFFFFFFFF), (0x02, 4, os.getuid() + 1), (0x04, 4, 0xFFFFFFFF),
+                       (0x10, 4, 0xFFFFFFFF), (0x20, 4, 0xFFFFFFFF)]
+            acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
+            try:
+                os.setxattr(note, 'system.posix_acl_access', acl)
+            except OSError as exc:
+                self.skipTest(f'POSIX ACLs unavailable: {exc}')
+            with self.assertRaisesRegex(Exception, 'extended ACL'):
+                edit('ALPHA', 'alpha')
+            self.assertEqual(note.read_bytes(), b'ALPHA\nbeta\n')
+
+    def test_only_the_selinux_label_may_differ_on_android(self):
+        files = {1: {b'security.selinux': b'u:object_r:app_data_file:s0:c1', b'user.tag': b'x'},
+                 2: {b'security.selinux': b'u:object_r:app_data_file:s0:c2'}}
+
+        class Fake:
+            system_managed = metadata._BionicAttributes.system_managed
+            names = staticmethod(lambda fd: set(files[fd]))
+            get = staticmethod(lambda fd, name: files[fd][name])
+            set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
+
+        with patch.object(os, 'fchmod'):
+            metadata._apply_permissions_and_attributes(Fake(), 1, 2, 0o600)
+            self.assertEqual(files[2][b'user.tag'], b'x')
+            files[1][b'security.other'], files[2][b'security.other'] = b'1', b'2'
+            with self.assertRaisesRegex(OSError, r'permissions: security\.other$'):
+                metadata._apply_permissions_and_attributes(Fake(), 1, 2, 0o600)
+
 
 if __name__ == '__main__':
     unittest.main()
