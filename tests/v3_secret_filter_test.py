@@ -1267,7 +1267,11 @@ class SecretFilterTest(unittest.TestCase):
                 plain = ('hello world abc ' * (len(text) // 16 + 1))[:len(text)]
                 started = time.monotonic()
                 redact(plain, self.state)
-                budget = max(2.0, 25 * (time.monotonic() - started))
+                plain_seconds = time.monotonic() - started
+                # A scan that turns quadratic on every input also slows the baseline: plain text
+                # keeps the absolute bound, so the relative one cannot follow it up.
+                self.assertLess(plain_seconds, 2.0)
+                budget = max(2.0, 25 * plain_seconds)
                 started = time.monotonic()
                 redact(text, self.state)
                 self.assertLess(time.monotonic() - started, budget)
