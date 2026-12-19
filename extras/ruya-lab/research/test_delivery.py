@@ -63,6 +63,35 @@ class Delivery(unittest.TestCase):
         self.assertIn(prior.splitlines()[0], changes(header + first + new, rolled))
         self.assertIn(prior.splitlines()[0], changes(old, header + prior))
 
+    def test_rolling_window_skip_needs_the_generated_index_shape(self):
+        # Each variant keeps the delete-then-append shape and breaks one index check.
+        import delivery
+        path = "knowledge/v3/outcomes.md"
+        top = '---\n{\n  "generated": true,\n  "kind": "receipt-index"\n}\n---\n'
+        title = "# Outcome source index\n\n"
+        intro = "This index links semantic receipts. It is not an automatic knowledge compiler.\n\n"
+        guide = "Only the 2 newest receipts are listed. Older receipts remain in `receipts/`.\n\n"
+        first = "- 2026-02-01: İlk teslim.\n  Source: [[receipts/first]]\n"
+        prior = "- 2026-02-02: Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
+        new = "- 2026-02-03: Çizim tamamlandı.\n  Source: [[receipts/new]]\n"
+        def changes(header, survivor=prior):
+            hashes = delivery._ruya3_digests(delivery._ruya3_parts(header + first + survivor), "snap")
+            self.c.execute("INSERT OR REPLACE INTO delivery_lines VALUES (?,?,?)",
+                           ("snap", path, b"".join(hashes)))
+            return [line for _,line,_ in delivery._ruya3_changed(self.c, "snap", path, header + survivor + new)]
+        self.assertEqual(changes(top + title + intro + guide), [line.strip() for line in new.splitlines()])
+        undated = "- Fener kontrolü kaldırıldı.\n  Source: [[receipts/old]]\n"
+        unsourced = "- 2026-02-02: Fener kontrolü kaldırıldı.\n"
+        for header, survivor in (
+                (top.replace('"generated": true', '"generated": false') + title + intro + guide, prior),
+                (top + "# Müşteri arşivi\n\n" + intro + guide, prior),
+                (top + title + "Şifre notları burada.\n\n" + guide, prior),
+                (top + title + intro + "Arşiv elle tutulur.\n\n", prior),
+                (top + title + intro + guide + "Ek satır.\n\n", prior),
+                (top + title + intro + guide, undated),
+                (top + title + intro + guide, unsourced)):
+            self.assertIn(survivor.splitlines()[0], changes(header, survivor), header)
+
     def test_invalid_evidence_keeps_decision_and_notice_private(self):
         path = self.dir/'s.md'
         original = path.read_bytes()
