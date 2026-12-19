@@ -479,9 +479,31 @@ def _windows_set_clipboard(text, tries=40):
     return 'windows'
 
 
-def _which(name):
+def _which(*names):
+    """The first of `names` found in an absolute PATH folder, as a full path; None without one.
+
+    Hatırla may run with the vault as its working folder, so a program planted in the current
+    folder or reachable only through an empty or relative PATH entry must never be chosen.
+    """
     import shutil
-    return shutil.which(name)
+    windows = sys.platform == 'win32'
+    folders = []
+    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
+        folder = folder.strip().strip('"') if windows else folder
+        if folder and os.path.isabs(folder) and folder not in folders:
+            folders.append(folder)
+    suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
+    for name in names:
+        if windows and not any(name.lower().endswith(ext.lower()) for ext in suffixes):
+            candidates = [name + ext for ext in suffixes]  # 3.11's which() skips PATHEXT for a full path
+        else:
+            candidates = [name]
+        for folder in folders:
+            for candidate in candidates:
+                found = shutil.which(os.path.join(folder, candidate))
+                if found:
+                    return found
+    return None
 
 
 OSASCRIPT = '/usr/bin/osascript'

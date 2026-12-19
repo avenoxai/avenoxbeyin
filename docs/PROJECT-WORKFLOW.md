@@ -23,10 +23,11 @@ amacını, kararlarını, bağlantılarını, mevcut durumunu ve sonraki işini 
 - İş bittiğinde vault'taki proje notuna yalnız kalıcı sonucu yaz: commit/PR bağlantısı, alınan
   karar, doğrulanan durum ve sıradaki adım. Kaynak kodu vault'a kopyalama.
 
-Bu ayrım sandbox değildir. Avenox Beyin'in derleyicisi model değişikliklerini vault dışında geçici
-bir sahnede üretip yalnız `knowledge/` altındaki izinli Markdown dosyalarını geri taşır. Etkileşimli
-agent'ın kod reposunda ne okuyup yazabileceğini ise Claude Code, Codex veya Antigravity'nin kendi
-izin/sandbox ayarları belirler.
+Bu ayrım sandbox değildir. Emekliye ayrılan V2 arka plan derleyicisi model değişikliklerini vault
+dışında geçici bir sahnede üretip yalnız `knowledge/` altındaki izinli Markdown dosyalarını geri
+taşıyordu; V3'te arka plan derleyicisi yoktur ve bilgi notlarını aktif ajan doğrudan yazar.
+Etkileşimli agent'ın kod reposunda ne okuyup yazabileceğini ise Claude Code, Codex veya
+Antigravity'nin kendi izin/sandbox ayarları belirler.
 
 ## Video ve diğer içerik projeleri
 

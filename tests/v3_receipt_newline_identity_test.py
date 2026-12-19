@@ -470,21 +470,24 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
 
     WITHHELD =b'[summary withheld: the receipt refers to a private or untrusted source]'
 
-    def seed_released(self, ref='notes/a.md'):
+    def seed_released(self, ref='notes/a.md', first_line='First line'):
         """Recreate a V3.12.0 view: hash-named links, an unwithheld CRLF summary, LF wrapper."""
-        legacy = b'First line\r\nSecond line'
+        text = first_line + '\nSecond line'
+        legacy = text.replace('\n', '\r\n').encode()
+        # The current view escapes /<placeholder>/ path segments; V3.12.0 wrote them raw.
+        rendered = text.replace('/<', '/&lt;').replace('>/', '&gt;/').encode()
         first = self.cli('receipt', '--harness', 'claude', payload={
-            'event_id': 'r1', 'summary': 'First line\nSecond line', 'refs': [ref]})
+            'event_id': 'r1', 'summary': text, 'refs': [ref]})
         source = self.vault / first['source']
         link = first['source'].encode()
-        source.write_bytes(source.read_bytes().replace(b'First line\nSecond line', legacy))
+        source.write_bytes(source.read_bytes().replace(text.encode(), legacy))
         with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
             old = self.saved()
             old['summary'] = legacy.decode()
             db.execute('UPDATE receipts SET payload=? WHERE id=?', (engine_json(old), 'r1'))
             for path in self.views():
                 raw = path.read_bytes().replace(b'[[' + link + b'|r1]]', b'[[' + link + b']]')
-                raw = raw.replace(self.WITHHELD, legacy).replace(b'First line\nSecond line', legacy)
+                raw = raw.replace(self.WITHHELD, legacy).replace(rendered, legacy)
                 self.assertNotIn(b'|r1]]', raw)
                 self.assertIn(b'[[' + link + b']]', raw)
                 self.assertIn(legacy, raw)
@@ -506,6 +509,19 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
             self.assertIn(b'New recorded result', raw)
             self.assertIn(b'|r1]]', raw)
         self.assert_clean(self.cli('sync', '--full'))
+
+    def test_released_engine_view_with_path_placeholder_recovers_after_newline_drift(self):
+        # V3.12.0 wrote /<proje>/ raw; only the current rendering escapes it (#1582).
+        self.seed_released(first_line='projects/<proje>/')
+        for view in self.views():
+            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
+        second = self.receipt('r2', 'New recorded result')
+        self.assertNotIn('source_sync', second)
+        for view in self.views():
+            raw = view.read_bytes()
+            self.assertIn(b'New recorded result', raw)
+            self.assertIn(b'projects/&lt;proje&gt;/', raw)
+            self.assertNotIn(b'projects/<proje>/', raw)
 
     def test_released_engine_view_with_real_edit_stays_preserved(self):
         self.seed_released()

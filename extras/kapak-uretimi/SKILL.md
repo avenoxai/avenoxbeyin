@@ -69,7 +69,7 @@ kullanıcının Codex ya da Antigravity kotasından düşer; bunu da söyle.
 | --- | --- | --- | --- |
 | Gereken | `OPENAI_API_KEY` ortam değişkeni | Kurulu ve oturum açık `codex` | Kurulu ve oturum açık `agy` |
 | Ödeme | Kullandıkça, API hesabından | Codex üyeliğinin kotasından | Antigravity kotasından |
-| Aynı anda | Varsayılan 8, en çok 32 | En çok 3 | En çok 3 (denenmedi) |
+| Aynı anda | Varsayılan 8, en çok 32 | En çok 3 | En çok 3 (fazlası denenmedi) |
 | İstek | Kelimesi kelimesine gider | Codex kendi aracına iletirken yeniden yazar | agy kendi görsel alt ajanına iletirken yeniden yazar |
 | Boyut ve kalite | Sabit, istenen gider | Codex kendisi seçebilir | agy seçer, yalnız oran istenir |
 | Referans görsel | Var | Var | Yok |
