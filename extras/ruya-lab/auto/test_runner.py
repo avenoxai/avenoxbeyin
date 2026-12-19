@@ -119,6 +119,23 @@ class Flow(unittest.TestCase):
         self.assertIn("Sohbet taraması " + self.now.isoformat(timespec="minutes"), report)
         self.assertEqual(r.load(self.dest/"packet.json")["automation"]["at"], self.now.isoformat())
 
+    def test_notes_only_weekly_report_claims_no_chat_scan(self):
+        self.now = datetime(2026,12,21,1,15,tzinfo=r.TZ)
+        notes=[dict(id="n1",date="2026-12-03",project="p1",text="Kurgusal bahçede İğdır vanası denetlendi.")]
+        view=dict(project="notes",batch="notes-only",messages=[],accepted=[],pending=[],rejected=[])
+        scope=dict(notes_scan=dict(eligible_passages=1,undated_documents=0,source_read_errors=0),
+                   chat_status="FileNotFoundError",messages_seen=0,eligible_messages=0)
+        reader=MagicMock(stats=[dict(seconds=3)])
+        reader.ask.return_value=dict(candidates=[],audit=[])
+        with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},view,[],None,scope)), \
+             patch.object(r.notes_auto,"guard",return_value=True), \
+             patch.object(r.modelio,"Session",return_value=reader):
+            r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+        report=(self.dest/"REPORT.md").read_text("utf8")
+        self.assertIn("Notlar için dönem sonu 2026-12-20.", report)
+        self.assertIn("Sohbet kapsamı eksik.", report)
+        self.assertNotIn("Sohbet taraması", report)
+
 
     def test_weekly_report_uses_runner_timezone(self):
         # The fixture's 14:30 UTC message is already on the next day at UTC+10.
