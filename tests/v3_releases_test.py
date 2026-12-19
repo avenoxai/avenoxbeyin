@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -235,6 +236,26 @@ class ReleasesTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             notices = list(pool.map(lambda _: releases.notification(self.vault, self.state, now=1001 + releases.DAY), range(4)))
         self.assertEqual(sum(bool(x) for x in notices), 1)
+
+    def test_reminder_clock_is_read_after_taking_the_lock(self):
+        # A client that read the clock before the lock could store an older time than a client
+        # that wrote in between; the upsert would then take it for a clock reversal and remind twice.
+        self.seed_cache()
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        ticks = iter(range(1001 + releases.DAY, 1101 + releases.DAY))
+        other = []
+
+        def clock():
+            value = next(ticks)
+            if sys._getframe(1).f_code.co_name == 'notification' and not other:
+                other.append('')  # a second client starts while this one records its reminder
+                other[0] = releases.notification(self.vault, self.state)
+            return value
+
+        with patch.object(releases, 'time', SimpleNamespace(time=clock)):
+            first = releases.notification(self.vault, self.state)
+        self.assertEqual(len(other), 1)
+        self.assertEqual(sum(bool(x) for x in (first, *other)), 1)
 
     def test_clock_reversal_resets_reminder(self):
         self.seed_cache()
