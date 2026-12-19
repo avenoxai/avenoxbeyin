@@ -662,6 +662,11 @@ def _copy_windows_security_metadata(source, staged):
     from ctypes import wintypes
 
     descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
+    # Write nothing when the staged file already matches. A volume without Windows ACLs
+    # (FAT, exFAT, some virtual drives) can refuse SetFileSecurityW, and its notes passed
+    # the comparison before this copy existed.
+    if descriptor == _windows_security_descriptor(staged, 0x06):
+        return
     set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
     set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
     set_security.restype = wintypes.BOOL

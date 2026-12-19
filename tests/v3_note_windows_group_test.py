@@ -97,5 +97,29 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
                          _windows_security_descriptor(staged, 0x07))
 
 
+class CopyWindowsSecurityMetadataTest(unittest.TestCase):
+    """Runs on every platform against a fake advapi32."""
+
+    def copy(self, source, staged):
+        import ctypes
+        from unittest.mock import patch
+        import beyin_v3_bridge as bridge
+
+        calls = []
+        descriptors = {'note.md': source, 'staged.tmp': staged}
+        fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(lambda *args: calls.append(args) or 1)})
+        with patch.object(bridge, '_windows_security_descriptor', side_effect=lambda path, parts: descriptors[path]), \
+             patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
+            bridge._copy_windows_security_metadata('note.md', 'staged.tmp')
+        return calls
+
+    def test_matching_descriptors_are_not_written(self):
+        # A volume without Windows ACLs can refuse SetFileSecurityW; a match needs no write.
+        self.assertEqual(self.copy(b'same', b'same'), [])
+
+    def test_a_different_group_or_dacl_is_copied(self):
+        self.assertEqual(self.copy(b'note', b'staged'), [('staged.tmp', 0x06, b'note')])
+
+
 if __name__ == '__main__':
     unittest.main()
