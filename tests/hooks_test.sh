@@ -360,7 +360,9 @@ RECENT_KEY=$(session_key recent-session)
 printf '%s\n' 1 > "$STATE/session_start_time.$OLD_KEY"
 printf '%s\n' 2 > "$STATE/prompt_count.$OLD_KEY"
 printf '%s\n' old > "$STATE/needs_reflection.$OLD_KEY"
+mkdir -p "$STATE/prompt_count.$OLD_KEY.lock"
 printf '%s\n' 3 > "$STATE/prompt_count.$RECENT_KEY"
+mkdir -p "$STATE/prompt_count.$RECENT_KEY.lock"
 python3 - "$STATE" "$OLD_KEY" <<'PY'
 import os
 from pathlib import Path
@@ -374,6 +376,7 @@ for name in (
     f"session_start_time.{key}",
     f"prompt_count.{key}",
     f"needs_reflection.{key}",
+    f"prompt_count.{key}.lock",
 ):
     os.utime(state / name, (old, old))
 PY
@@ -383,8 +386,11 @@ printf '%s\n' '{"session_id":"s-cleanup","transcript_path":"/tmp/transcript.json
 [ ! -e "$STATE/session_start_time.$OLD_KEY" ] || fail "eski session_start_time temizlenmedi"
 [ ! -e "$STATE/prompt_count.$OLD_KEY" ] || fail "eski prompt_count temizlenmedi"
 [ ! -e "$STATE/needs_reflection.$OLD_KEY" ] || fail "eski needs_reflection temizlenmedi"
+[ ! -e "$STATE/prompt_count.$OLD_KEY.lock" ] || fail "eski prompt_count kilit dizini temizlenmedi"
 [ "$(sed -n '1p' "$STATE/prompt_count.$RECENT_KEY")" = 3 ] || fail "yeni oturum durumu temizlendi"
-pass "SessionStart yedi günden eski oturum durumunu temizleyip yeni durumu koruyor"
+[ -d "$STATE/prompt_count.$RECENT_KEY.lock" ] || fail "yeni oturum kilit dizini temizlendi"
+rmdir "$STATE/prompt_count.$RECENT_KEY.lock"
+pass "SessionStart yedi günden eski oturum durumunu ve bayat kilidi temizleyip yeni durumu koruyor"
 
 rm -f "$VAULT/daily/$TODAY.md"
 YESTERDAY=$(CLAUDE_PROJECT_DIR="$VAULT" /bin/bash -c '. "$1"; beyin_yesterday' _ "$HOOKS/lib.sh")
@@ -449,26 +455,34 @@ PY
 [ "$(sed -n '1p' "$STATE/prompt_count.$SERIAL_KEY")" = 30 ] || fail "prompt sayacı 30 değil"
 pass "UserPromptSubmit yalnızca her 15. mesajda tam Türkçe metni yayıyor"
 
+# Frozen V2 prompt-counter.sh intentionally fails open after 500 mkdir retries
+# (matching UserPromptSubmit's 5s timeout). Firing 100 calls at once on a loaded
+# CI runner queues 100 critical sections past that 500-retry ceiling; 10 waves
+# of 10 parallel calls still saturate mkdir contention and catch missing locks
+# while staying well within the frozen fail-open budget.
 CONCURRENT_SESSION=s-counter-concurrent
 CONCURRENT_KEY=$(session_key "$CONCURRENT_SESSION")
 printf '%s\n' '{"session_id":"s-counter-concurrent","transcript_path":"/tmp/transcript.jsonl"}' \
   | CLAUDE_PROJECT_DIR="$VAULT" "$HOOKS/session-start.sh" >/dev/null
-CONCURRENT_PIDS=""
-i=1
-while [ "$i" -le 100 ]; do
-  CONCURRENT_OUT="$TEST_TMP/concurrent-$i.out"
-  printf '%s\n' '{"session_id":"s-counter-concurrent","prompt":"eşzamanlı"}' \
-    | CLAUDE_PROJECT_DIR="$VAULT" "$HOOKS/prompt-counter.sh" > "$CONCURRENT_OUT" &
-  CONCURRENT_PIDS="$CONCURRENT_PIDS $!"
-  i=$((i + 1))
-done
-for CONCURRENT_PID in $CONCURRENT_PIDS; do
-  wait "$CONCURRENT_PID" || fail "eşzamanlı prompt-counter başarısız: $CONCURRENT_PID"
-done
-i=1
-while [ "$i" -le 100 ]; do
-  assert_json_or_empty "$TEST_TMP/concurrent-$i.out" UserPromptSubmit
-  i=$((i + 1))
+CONCURRENT_WAVE_COUNT=10
+CONCURRENT_WAVE_SIZE=10
+CONCURRENT_INDEX=0
+wave=1
+while [ "$wave" -le "$CONCURRENT_WAVE_COUNT" ]; do
+  CONCURRENT_PIDS=""
+  j=1
+  while [ "$j" -le "$CONCURRENT_WAVE_SIZE" ]; do
+    CONCURRENT_INDEX=$((CONCURRENT_INDEX + 1))
+    CONCURRENT_OUT="$TEST_TMP/concurrent-$CONCURRENT_INDEX.out"
+    printf '%s\n' '{"session_id":"s-counter-concurrent","prompt":"eşzamanlı"}' \
+      | CLAUDE_PROJECT_DIR="$VAULT" "$HOOKS/prompt-counter.sh" > "$CONCURRENT_OUT" &
+    CONCURRENT_PIDS="$CONCURRENT_PIDS $!"
+    j=$((j + 1))
+  done
+  for CONCURRENT_PID in $CONCURRENT_PIDS; do
+    wait "$CONCURRENT_PID" || fail "eşzamanlı prompt-counter başarısız: $CONCURRENT_PID"
+  done
+  wave=$((wave + 1))
 done
 CONCURRENT_FINAL=$(sed -n '1p' "$STATE/prompt_count.$CONCURRENT_KEY" 2>/dev/null || :)
 CONCURRENT_LOCK="yok"
@@ -476,8 +490,68 @@ if [ -d "$STATE/prompt_count.$CONCURRENT_KEY.lock" ]; then
   CONCURRENT_LOCK="kilit-dizini-kaldi"
 fi
 [ "$CONCURRENT_FINAL" = 100 ] \
-  || fail "100 eşzamanlı çağrı sonrası sayaç $CONCURRENT_FINAL değil (kilit: $CONCURRENT_LOCK)"
-pass "100 gerçek paralel prompt-counter çağrısı atomik kilitle tam olarak 100 sayılıyor"
+  || fail "100 eşzamanlı çağrı sonrası sayaç 100 değil (gerçek: ${CONCURRENT_FINAL:-boş}, kilit: $CONCURRENT_LOCK)"
+[ "$CONCURRENT_LOCK" = "yok" ] \
+  || fail "100 eşzamanlı çağrı sonrası kilit dizini kaldı"
+python3 - "$TEST_TMP" 100 <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+total = int(sys.argv[2])
+messages = []
+for idx in range(1, total + 1):
+    path = root / f"concurrent-{idx}.out"
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            payload = json.loads(line)
+            output = payload["hookSpecificOutput"]
+            assert output["hookEventName"] == "UserPromptSubmit"
+            assert isinstance(output["additionalContext"], str)
+            messages.append(output["additionalContext"])
+
+expected = [
+    f"[Hafıza] {n}. mesaj. Oturum sonunda 🔮 850-Companion/Last-Session.md ve Threads.md güncellemeyi unutma."
+    for n in (15, 30, 45, 60, 75, 90)
+]
+assert sorted(messages) == sorted(expected), messages
+PY
+pass "10x10 paralel dalgada 100 prompt-counter çağrısı atomik kilitle kayıpsız 100 sayılıyor"
+
+LOCK_SESSION=s-counter-lock
+LOCK_KEY=$(session_key "$LOCK_SESSION")
+printf '%s\n' '{"session_id":"s-counter-lock","transcript_path":"/tmp/transcript.jsonl"}' \
+  | CLAUDE_PROJECT_DIR="$VAULT" "$HOOKS/session-start.sh" >/dev/null
+LOCK_DIR="$STATE/prompt_count.$LOCK_KEY.lock"
+mkdir "$LOCK_DIR"
+WAIT_OUT="$TEST_TMP/lock-wait.out"
+printf '%s\n' '{"session_id":"s-counter-lock","prompt":"bekle"}' \
+  | CLAUDE_PROJECT_DIR="$VAULT" "$HOOKS/prompt-counter.sh" > "$WAIT_OUT" &
+WAIT_PID=$!
+sleep 0.2
+[ "$(sed -n '1p' "$STATE/prompt_count.$LOCK_KEY")" = 0 ] \
+  || fail "kilit tutulurken prompt-counter sayacı artırdı"
+rmdir "$LOCK_DIR"
+wait "$WAIT_PID" || fail "kilit bırakılınca bekleyen prompt-counter başarısız oldu"
+assert_json_or_empty "$WAIT_OUT" UserPromptSubmit
+[ "$(sed -n '1p' "$STATE/prompt_count.$LOCK_KEY")" = 1 ] \
+  || fail "kilit bırakıldıktan sonra sayaç 1 olmadı"
+[ ! -d "$LOCK_DIR" ] || fail "kilit bırakıldıktan sonra kilit dizini kaldı"
+
+mkdir "$LOCK_DIR"
+FAILOPEN_OUT="$TEST_TMP/lock-failopen.out"
+printf '%s\n' '{"session_id":"s-counter-lock","prompt":"zaman-asimi"}' \
+  | CLAUDE_PROJECT_DIR="$VAULT" "$HOOKS/prompt-counter.sh" > "$FAILOPEN_OUT" \
+  || fail "kilit zaman aşımında prompt-counter fail-open çıkmadı"
+[ ! -s "$FAILOPEN_OUT" ] || fail "kilit zaman aşımında beklenmeyen çıktı üretildi"
+[ "$(sed -n '1p' "$STATE/prompt_count.$LOCK_KEY")" = 1 ] \
+  || fail "kilit zaman aşımında sayaç değişti"
+[ -d "$LOCK_DIR" ] || fail "kilit zaman aşımında yabancı kilit dizini silindi"
+rmdir "$LOCK_DIR"
+pass "prompt-counter aktif kilidi bekler, serbest kalınca sayar ve 500 deneme sınırında yabancı kilide dokunmadan fail-open çıkar"
 
 cat > "$VAULT/.claude/scripts/flush.py" <<'PY'
 #!/usr/bin/env python3
