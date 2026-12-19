@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -17,6 +18,13 @@ CONTEXT_FILL_FILE = "context-fill.json"
 CONTEXT_FILL_DIR = "context-fill"
 DEFAULT_FIRST_THRESHOLD = 150000
 DEFAULT_REPEAT_THRESHOLD = 75000
+DEFAULT_CONFIG = {
+    "enabled": False,
+    "first_threshold": DEFAULT_FIRST_THRESHOLD,
+    "repeat_threshold": DEFAULT_REPEAT_THRESHOLD,
+}
+THRESHOLD_RANGE = (1000, 1000000)
+_CONFIG_MAX_BYTES = 4096
 MAX_STATE_FILES = 128
 STATE_TTL_SECONDS = 24 * 3600
 
@@ -29,36 +37,59 @@ def _state_dir(state_dir):
     return Path(state_dir) / CONTEXT_FILL_DIR
 
 
+def check_config(value):
+    """Validate context-fill settings; reject unknown keys, wrong types and out-of-range thresholds."""
+    if not isinstance(value, dict) or set(value) - set(DEFAULT_CONFIG):
+        raise ValueError("context-fill settings accept only " + ", ".join(sorted(DEFAULT_CONFIG)))
+    result = dict(DEFAULT_CONFIG, **value)
+    if type(result["enabled"]) is not bool:
+        raise ValueError("context-fill enabled must be true or false")
+    low, high = THRESHOLD_RANGE
+    for key in ("first_threshold", "repeat_threshold"):
+        if type(result[key]) is not int or not low <= result[key] <= high:
+            raise ValueError(f"context-fill {key} must be an integer between {low} and {high}")
+    return result
+
+
+def read_config(state_dir):
+    """Return (config, valid). Missing file is defaults and valid; damaged or redirected file is defaults and invalid."""
+    path = _config_path(state_dir)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return dict(DEFAULT_CONFIG), True
+    except OSError:
+        return dict(DEFAULT_CONFIG), False
+    try:
+        if (stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0))
+                or not stat.S_ISREG(info.st_mode) or info.st_size > _CONFIG_MAX_BYTES):
+            return dict(DEFAULT_CONFIG), False
+        with path.open("r", encoding="utf-8-sig") as handle:
+            raw = handle.read(_CONFIG_MAX_BYTES + 1)
+        if len(raw) > _CONFIG_MAX_BYTES:
+            return dict(DEFAULT_CONFIG), False
+        return check_config(json.loads(raw)), True
+    except (ValueError, OSError, RecursionError):
+        return dict(DEFAULT_CONFIG), False
+
+
 def load_config(state_dir):
     """Load context-fill configuration. Returns dict with defaults if missing/invalid."""
-    path = _config_path(state_dir)
-    defaults = dict(
-        enabled=False,
-        first_threshold=DEFAULT_FIRST_THRESHOLD,
-        repeat_threshold=DEFAULT_REPEAT_THRESHOLD,
-    )
-    if not path.exists() or path.is_symlink():
-        return defaults
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return defaults
-        result = dict(defaults, **data)
-        if type(result.get("enabled")) is not bool:
-            result["enabled"] = False
-        for key, default in (("first_threshold", DEFAULT_FIRST_THRESHOLD),
-                              ("repeat_threshold", DEFAULT_REPEAT_THRESHOLD)):
-            if type(result.get(key)) is not int or result[key] < 1000:
-                result[key] = default
-        return result
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-        return defaults
+    return read_config(state_dir)[0]
 
 
 def save_config(state_dir, config):
-    """Save context-fill configuration atomically."""
+    """Save context-fill configuration atomically; refuse overwriting an invalid or redirected file."""
+    _, valid = read_config(state_dir)
+    if not valid:
+        raise ValueError(CONTEXT_FILL_FILE + " in the runtime state is invalid; fix or remove it first")
+    validated = check_config(config)
+    _unlinked(Path(state_dir))
+    path = _config_path(state_dir)
+    _unlinked(path)
     from beyin_v3_releases import atomic_json
-    atomic_json(_config_path(state_dir), config)
+    atomic_json(path, validated)
+    return validated
 
 
 def _session_state_path(state_dir, session_digest):
@@ -405,10 +436,9 @@ def reset_session_state(state_dir, session_id):
 
 def get_doctor_status(state_dir):
     """Return status info for doctor output."""
-    config = load_config(state_dir)
+    config, valid = read_config(state_dir)
+    if not valid:
+        return {"status": "invalid", "error": "context-fill.json is invalid"}
     if not config.get("enabled"):
         return None
-    # Check for invalid config
-    if config.get("first_threshold", 0) < 1000 or config.get("repeat_threshold", 0) < 1000:
-        return {"status": "invalid", "error": "thresholds too low"}
     return {"enabled": True, **config}

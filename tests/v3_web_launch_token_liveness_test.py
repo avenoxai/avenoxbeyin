@@ -284,7 +284,10 @@ class WebLivenessTest(Base):
                                        kwargs={'vault': self.vault, 'state': self.state, 'cli': CLI}, daemon=True)
             serving.start()
             self.addCleanup(serving.join, 20)
-            running = wait_for(lambda: (web.read_running(self.state) or {}).get('port') not in (None, impostor.port)
+            # serve() writes the running record before it prints the JSON line; wait for both so a
+            # slow thread cannot leave the captured output empty when the record already points to it.
+            running = wait_for(lambda: output.getvalue().strip()
+                               and (web.read_running(self.state) or {}).get('port') not in (None, impostor.port)
                                and web.read_running(self.state))
         self.assertNotIn('IMPOSTOR', output.getvalue())
         self.assertEqual(json.loads(output.getvalue().splitlines()[0])['durum'], 'basladi')

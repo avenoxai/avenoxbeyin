@@ -1141,10 +1141,12 @@ def komut_sor(args):
     if kaynak.stat().st_size > BOYUT_SINIRI:
         raise Hata("Dosya 95 MB'tan büyük; model okumaz. `izle` ya da `dinle` ile dilimle.")
     agy, model = agy_gerekli(), model_sec(args.model)
+    bilgi_akisi = sys.stderr if args.json else sys.stdout
     if arac("ffprobe") and kaynak.suffix.lower() != ".mp4":
         try:
             if kaynak_bilgisi(kaynak)["sure"] > 75:
-                print("Not: 75 saniyeden uzun seste zaman damgası kayabilir; zaman gerekiyorsa `dinle` kullan.")
+                print("Not: 75 saniyeden uzun seste zaman damgası kayabilir; zaman gerekiyorsa `dinle` kullan.",
+                      file=bilgi_akisi)
         except Hata:
             pass
     gecici = Path(tempfile.mkdtemp(prefix="kulak-goz-sor-"))
@@ -1155,14 +1157,17 @@ def komut_sor(args):
         dil = ("Answer in Turkish." if args.dil == "tr" else "Answer in English.")
         istem = "\n\n".join([ON_SOZ.format(dosya=dosya), "Question: " + args.soru.strip(),
                              "Give times as m:ss from the start of the file. If you are not sure, say so. " + dil])
-        print(f"1 agy çağrısı (model {model}). Dosya Antigravity üzerinden Google'a gönderilir.", flush=True)
+        print(f"1 agy çağrısı (model {model}). Dosya Antigravity üzerinden Google'a gönderilir.",
+              file=bilgi_akisi, flush=True)
         kayit = tek_cagri(agy, model, istem, gecici, dosya, gecici, "cevap", args.zaman_asimi)
     finally:
         shutil.rmtree(gecici, ignore_errors=True)
-    if kayit["ihlal"] and kayit["durum"] == "tamam":
-        # Okumadan başka araç çağrısı yapan modelin cevabı temiz değildir; uyarı değil hata sayılır.
-        kayit["durum"] = "ihlal"
-        kayit["hata"] = "model verilen dosyayı okumak dışında araç kullandı; cevap gösterilmedi."
+    if kayit["ihlal"]:
+        kayit["yanit"] = None
+        if kayit["durum"] == "tamam":
+            # Okumadan başka araç çağrısı yapan modelin cevabı temiz değildir; uyarı değil hata sayılır.
+            kayit["durum"] = "ihlal"
+            kayit["hata"] = "model verilen dosyayı okumak dışında araç kullandı; cevap gösterilmedi."
     if args.json:
         print(json.dumps({k: v for k, v in kayit.items() if k != "araclar"}, ensure_ascii=False, indent=1))
     elif kayit["durum"] == "tamam":

@@ -215,6 +215,116 @@ class V3SelftestTest(unittest.TestCase):
         parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
         self.assertEqual(parsed.utcoffset(), timezone.utc.utcoffset(None))
 
+    def test_context_mode_uses_term_dictionary_like_context_no_sync(self):
+        import subprocess
+        from v3_package_helpers import inherited_env
+
+        (self.vault / "knowledge").mkdir(exist_ok=True)
+        (self.vault / "knowledge/Sozluk.md").write_text(
+            "- auth = kimlik doğrulama = oturum açma\n", encoding="utf-8"
+        )
+        note = self.vault / "projects/security.md"
+        body = "# Güvenlik\n\nSistem kimlik doğrulama akışını OIDC ile yürütür.\n"
+        note.write_text(body, encoding="utf-8")
+        self.store.ingest({
+            "id": "sec-1", "kind": "note", "visibility": "internal",
+            "text": body, "source": "projects/security.md",
+            "updated_at": "2026-11-19T00:00:00Z",
+        })
+        self.store.ingest({
+            "id": "sozluk-1", "kind": "note", "visibility": "internal",
+            "text": "- auth = kimlik doğrulama = oturum açma\n",
+            "source": "knowledge/Sozluk.md",
+            "updated_at": "2026-11-19T00:00:00Z",
+        })
+        q_file = self.vault / "questions-dict.json"
+        q_file.write_text(json.dumps({
+            "questions": [
+                {"query": "auth", "source": "projects/security.md", "sentence": "OIDC ile yürütür."}
+            ]
+        }), encoding="utf-8")
+
+        ctx_done = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/beyin_v3.py"), "--vault", str(self.vault),
+             "--state", str(self.state), "context", "auth", "--no-sync",
+             "--limit", "3", "--budget-chars", "8000"],
+            text=True, encoding="utf-8", capture_output=True, timeout=60, env=inherited_env(),
+            cwd=str(self.vault),
+        )
+        self.assertEqual(ctx_done.returncode, 0, ctx_done.stdout + ctx_done.stderr)
+        ctx_sources = [rec["source"] for rec in json.loads(ctx_done.stdout)["records"]]
+        self.assertIn("projects/security.md", ctx_sources)
+
+        st_done = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/beyin_v3.py"), "--vault", str(self.vault),
+             "--state", str(self.state), "selftest", "--mode", "context",
+             "--questions", q_file.name, "--limit", "3", "--budget", "8000"],
+            text=True, encoding="utf-8", capture_output=True, timeout=60, env=inherited_env(),
+            cwd=str(self.vault),
+        )
+        self.assertEqual(st_done.returncode, 0, st_done.stdout + st_done.stderr)
+        st_res = json.loads(st_done.stdout)
+        self.assertEqual(st_res["passed"], 1, st_res)
+        self.assertEqual(st_res["missed"], [])
+        self.assertFalse((self.state / "selftest-last.json").exists())
+
+    def test_context_mode_respects_saved_balanced_context_share(self):
+        import subprocess
+        from v3_package_helpers import inherited_env
+
+        body1 = "# Ruzgar Turbini Bakim\n\nRuzgar turbini bakim notu. " + ("birinci dolgu cumlesi " * 100) + "\n"
+        body2 = (
+            "# Ruzgar Turbini Yaglama\n\nRuzgar turbini bakim notu. "
+            + ("ikinci aciklama metni " * 40)
+            + " KRITIK_HEDEF_CUMLE_42. "
+            + ("ek paragraf metni " * 60)
+            + "\n"
+        )
+        (self.vault / "projects/b1.md").write_text(body1, encoding="utf-8")
+        (self.vault / "projects/b2.md").write_text(body2, encoding="utf-8")
+        self.store.ingest({
+            "id": "b1", "kind": "fact", "visibility": "internal",
+            "text": body1, "source": "projects/b1.md",
+            "updated_at": "2026-10-02T00:00:00Z",
+        })
+        self.store.ingest({
+            "id": "b2", "kind": "fact", "visibility": "internal",
+            "text": body2, "source": "projects/b2.md",
+            "updated_at": "2026-10-01T00:00:00Z",
+        })
+        (self.state / "context-share.json").write_text(
+            json.dumps({"schema": 1, "context_share": "balanced"}) + "\n", encoding="utf-8"
+        )
+        q_file = self.vault / "questions-share.json"
+        q_file.write_text(json.dumps({
+            "questions": [
+                {"query": "ruzgar turbini bakim", "source": "projects/b2.md", "sentence": "KRITIK_HEDEF_CUMLE_42."}
+            ]
+        }), encoding="utf-8")
+
+        ctx_done = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "scripts/beyin_v3.py"), "--vault", str(self.vault),
+             "--state", str(self.state), "context", "ruzgar turbini bakim", "--no-sync",
+             "--limit", "2", "--budget-chars", "3200"],
+            text=True, encoding="utf-8", capture_output=True, timeout=60, env=inherited_env(),
+            cwd=str(self.vault),
+        )
+        self.assertEqual(ctx_done.returncode, 0, ctx_done.stdout + ctx_done.stderr)
+        ctx_records = {rec["source"]: rec["text"] for rec in json.loads(ctx_done.stdout)["records"]}
+        self.assertIn("KRITIK_HEDEF_CUMLE_42.", ctx_records.get("projects/b2.md", ""))
+
+        st_res = selftest.run_selftest(self.vault, self.state, q_file.name, limit=2, mode="context", budget=3200)
+        self.assertEqual(st_res["passed"], 1, st_res)
+        self.assertEqual(st_res["truncated"], 0)
+        self.assertFalse((self.state / "selftest-last.json").exists())
+
+        # Corrupted context-share.json falls back cleanly to top without raising or writing.
+        (self.state / "context-share.json").write_text("{broken", encoding="utf-8")
+        fallback = selftest.run_selftest(self.vault, self.state, q_file.name, limit=2, mode="context", budget=3200)
+        self.assertEqual(fallback["status"], "ok")
+        self.assertEqual(fallback["passed"], 0)
+        self.assertEqual(fallback["truncated"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

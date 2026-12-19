@@ -527,7 +527,7 @@ Windows PowerShell:
     python beyin.py jev shadow --provider laya --model multilingual
     python beyin.py jev on --provider typesafe
 
-Son komut Jev'e döner; Laya ayarları saklanır. `jev on --provider laya` kabul edilmez (`laya_shadow_only`); aşağıya bakın. `--base-url` ve `--model` yalnız Laya sağlayıcısıyla kabul edilir. `status --check` yalnız yapılandırılmış yerel sunucunun `/health` adresini bir kez okur (1 saniye), not veya anahtar göndermez; TypeSafe'i hiç yoklamaz. `doctor` ağa çıkmaz.
+Son komut Jev'e döner; Laya ayarları saklanır. `jev on --provider laya` kabul edilmez (`laya_shadow_only`); aşağıya bakın. `--base-url` yalnız Laya sağlayıcısıyla kabul edilir; `--model` Laya'da checkpoint, OpenRouter'da ise Jev modeli seçer (bkz. [Model ve modele göre kalibrasyon](#model-ve-modele-göre-kalibrasyon)). `status --check` yalnız yapılandırılmış yerel sunucunun `/health` adresini bir kez okur (1 saniye), not veya anahtar göndermez; TypeSafe'i hiç yoklamaz. `doctor` ağa çıkmaz.
 
 Ayar `jev.json` içinde ayrı bir `laya` bloğunda durur:
 

@@ -1043,6 +1043,121 @@ class SyncEngine:
         dead = resolve_supersedes(records)[1]
         return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
 
+    @staticmethod
+    def _read_source(path, st):
+        """Bytes and frontmatter of one source, with the checks every source gets before indexing."""
+        _check_source_size(st.st_size)
+        raw = path.read_bytes()
+        _check_source_size(len(raw))  # grew after the stat
+        text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
+        if _has_conflict_markers(text):
+            raise ValueError('unresolved git conflict markers; resolve the merge before sync')
+        metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+        _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
+        if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
+            raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+        return raw, metadata, body, privacy_warnings
+
+    def _skipped_unindexed(self, path, relative, st):
+        """True when the ordinary scan reads this source and leaves it out without a warning."""
+        try:
+            _raw, metadata, _body, _warnings = self._read_source(path, st)
+        except (ValueError, OSError, UnicodeError, RecursionError):
+            return False
+        if metadata.get('kind') != 'receipt' and metadata.get('generated') is not True:
+            return False
+        # A receipt view found for the first time is registered by the ordinary scan.
+        return not (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index'
+                    and is_receipt_view_source(relative, proven=True))
+
+    def _fast_unchanged_scan(self, cache, view_paths, view_identities):
+        """Prove every indexed source is still present and settled, or request a normal scan.
+
+        One os.scandir walk replaces the per-file realpath proof of the ordinary scan: each
+        directory is checked once for a symlink or reparse point, every source must be a plain
+        file whose stat signature and payload hash match its settled row, and the source map
+        must carry sync's current learning_map_epoch generation. Anything else returns None.
+        """
+        if cache is None or cache.full or not cache.rows or len(cache.rows) != len(cache.sources):
+            return None
+        if any(not row[5] for row in cache.rows.values()):
+            return None
+        try:
+            from beyin_v3_learning import _verified_map
+            if not _verified_map(cache.db):
+                return None
+        except (ImportError, sqlite3.Error):
+            return None
+
+        # The map only certifies ownership. Keep the usual payload hash and stat
+        # checks, and leave all visibility decisions to the normal readers.
+        if any(_path_redirected(path) for path in (self.root, *self.root.parents)):
+            return None
+        excluded = self.excluded_dir_keys
+        report = dict(self.index_exclusions, pruned_dirs=[]) if excluded else self.index_exclusions
+        sources = {}
+        stack = [(str(self.root), '')]
+        try:
+            while stack:
+                directory, prefix = stack.pop()
+                if _path_redirected(directory):
+                    return None
+                with os.scandir(directory) as listing:
+                    entries = sorted(listing, key=lambda entry: entry.name)
+                if prefix and any(entry.name == '.git' for entry in entries):
+                    continue
+                dirs = []
+                siblings = {entry.name.casefold(): entry.name for entry in entries if not entry.is_dir()}
+                for entry in entries:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if not scan_skips_dir(name, sensitive_excluded):
+                            if not _utf8_name(name):
+                                return None
+                            dirs.append(name)
+                        continue
+                    if scan_skips_file(name):
+                        continue
+                    # Names the ordinary scan warns about or lists as a possible copy.
+                    if not _utf8_name(name) or stamped_copy(name) or numbered_copy_of(name, siblings) is not None:
+                        return None
+                    relative = prefix + name
+                    if entry.is_symlink():
+                        return None
+                    if relative in view_paths:
+                        st = os.stat(entry.path, follow_symlinks=False)
+                        if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                            return None
+                        continue
+                    # Same order as the ordinary scan: the alias check first, then the stat
+                    # whose signature is looked up, so a replacement during the alias check
+                    # shows up as a changed signature.
+                    if view_identities and self._source_identity(Path(entry.path)) in view_identities:
+                        return None
+                    st = os.stat(entry.path, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                        return None
+                    key = cache.lookup(relative, st)
+                    if key is None:
+                        # Generated notes and receipts are read and left out on every
+                        # ordinary scan, so they never have a signature row. Read them
+                        # the same way here; anything else is a change.
+                        if not self._skipped_unindexed(Path(entry.path), relative, st):
+                            return None
+                        continue
+                    sources[relative] = key
+                if excluded:
+                    dirs = prune_excluded(self.root, directory, dirs, excluded, report)
+                for name in reversed(dirs):
+                    stack.append((os.path.join(directory, name), prefix + name + '/'))
+        except OSError:
+            return None
+        if len(sources) != len(cache.sources):
+            return None
+        self.index_exclusions = report
+        self.source_ids = sources
+        return dict.fromkeys(sources.values()), [], []
+
     def _scan(self, cache=None, receipt_views=(), alias_identities=()):
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
         and its value in the returned records is None: sync keeps that record as indexed."""
@@ -1073,6 +1188,12 @@ class SyncEngine:
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
         # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
         unreadable_dirs = self.unreadable_dirs = []
+
+        fast = self._fast_unchanged_scan(cache, view_paths, view_identities)
+        if fast is not None:
+            return fast
+        if cache is not None:
+            cache.kept.clear()  # discard partial hits before the normal scan
 
         def unlisted(error):
             try:
@@ -1143,16 +1264,7 @@ class SyncEngine:
                             source_ids[relative] = id
                             records[id] = None
                             continue
-                    _check_source_size(st.st_size)
-                    raw = path.read_bytes()
-                    _check_source_size(len(raw))  # grew after the stat
-                    text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
-                    if _has_conflict_markers(text):
-                        raise ValueError('unresolved git conflict markers; resolve the merge before sync')
-                    metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
-                    _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
-                    if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
-                        raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+                    raw, metadata, body, privacy_warnings = self._read_source(path, st)
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
                         if (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index' and
                                 is_receipt_view_source(relative, proven=True)):

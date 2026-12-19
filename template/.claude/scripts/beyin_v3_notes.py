@@ -773,7 +773,7 @@ def _rule_lines(text, *, body_only=False):
     from beyin_v3_companion import FENCE, RULE
     from beyin_v3_sync import parse
     if not body_only:
-        _, text = parse(text)
+        _, text = parse(text.removeprefix('\ufeff'))
     fence = None
     for line in text.splitlines():
         marker = FENCE.match(line)
@@ -811,7 +811,7 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
         last = len(text) if last < 0 else last
         before_text = text[first:last]
         after_text = text[first:start] + new + text[end:last]
-        if in_context and first == 0:
+        if first == 0:
             before_text = before_text.removeprefix('\ufeff')
             after_text = after_text.removeprefix('\ufeff')
         before = {line.strip() for line in before_text.splitlines()}
@@ -834,9 +834,6 @@ def _replaced_rules(original, edits, removed, added, *, in_context=False):
             context_budget -= len(before_scope) + len(after_scope)
             if context_budget < 0:
                 return set()  # Bound optional parsing under the writer lock.
-            if scope_start == 0:
-                before_scope = before_scope.removeprefix('\ufeff')
-                after_scope = after_scope.removeprefix('\ufeff')
             try:
                 before_counts = Counter(_rule_lines(before_scope, body_only=bool(scope_start)))
                 after_counts = Counter(_rule_lines(after_scope, body_only=bool(scope_start)))
@@ -856,8 +853,8 @@ def _rule_change(original, updated, edits):
     Only informs: whether the new wording reverses the old one is not decided here, and nothing
     is rejected. Pairs come from the same edit and do not depend on similarity.
     """
-    old = Counter(_rule_lines(original.removeprefix('\ufeff')))
-    new = Counter(_rule_lines(updated.removeprefix('\ufeff')))
+    old = Counter(_rule_lines(original))
+    new = Counter(_rule_lines(updated))
     added = new - old
     if len(old) > 1000 or sum(added.values()) > 20:
         return None  # the same bound as the repeat diagnostics

@@ -48,7 +48,7 @@ import tempfile
 import threading
 import time
 import unicodedata
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
 sys.dont_write_bytecode = True
 
@@ -512,7 +512,7 @@ class _EgressGuard:
             raise ValueError('Yakala proxy yalniz CONNECT ve HTTP GET/HEAD iletir.')
         try:
             _safe_source_url(url)
-            parsed = urlparse(url)
+            parsed = urlsplit(url)  # urlparse would cut `;params` off the path
             host, port = parsed.hostname, parsed.port or 80
             proxy = self._upstream(parsed.scheme, host)
             if proxy is None:
@@ -2049,7 +2049,54 @@ def youtube_tracks(url, found, workdir):
     tracks = []
     for keys, automatic in ((manual, False), (recognised, True), ([key for key in auto if key not in recognised], True)):
         tracks += [(key, automatic) for key in sorted(keys, key=order) if not spoken or _base(key) == _base(spoken)]
-    return {'dil': spoken, 'dublaj': dubbed, 'adaylar': tracks[:3]}
+    result = {'dil': spoken, 'dublaj': dubbed, 'adaylar': tracks[:3]}
+    duration = data.get('duration')
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0:
+        result['sure'] = duration  # seconds; lets bozuk_altyazi compare a transcript with the video's length
+    return result
+
+
+ETIKET = re.compile(r'\[[^\]]{1,30}\]|\([^)]{1,30}\)|♪+')
+DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
+
+
+def bozuk_altyazi(text, duration=None):
+    """Why a transcript looks unusable, or None. Cheap checks only; a false alarm costs a Whisper run.
+
+    Catches what YouTube really serves now and then: captions that are mostly [Music] tags, one
+    phrase looping, a track that stops a few minutes in, or a handful of letters for a long talk.
+    `duration` (seconds, from yt-dlp) enables the last two checks; without it they are skipped.
+    """
+    stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
+    body = DAMGA.sub(' ', text or '')
+    # A ♪ wraps each sung line of ordinary lyrics captions, so only bracketed tags are counted;
+    # captions of notes alone still have no words.
+    tags = len(ETIKET.findall(body.replace('♪', ' ')))
+    words = re.findall(r'[^\W\d_]{2,}', ETIKET.sub(' ', body))
+    if not words:
+        return 'altyazida konusma yok'
+    if tags >= 5 and tags > len(words) / 4:
+        return 'altyazinin cogu [Music] gibi etiket'
+    letters = sum(ch.isalpha() for ch in body)
+    if letters < 0.6 * sum(not ch.isspace() for ch in body):
+        return 'altyazi anlamsiz karakterlerle dolu'
+    if len(words) >= 60:
+        lowered = [w.lower() for w in words]
+        grams = list(zip(lowered, lowered[1:], lowered[2:], lowered[3:]))
+        top = max(grams.count(g) for g in set(grams[:400]))
+        # The share of distinct words falls as any talk grows (an hour of speech can drop under 12%),
+        # so it is judged in windows of 500 words and a loop must fill most of them.
+        windows = [lowered[i:i + 500] for i in range(0, len(lowered), 500)]
+        looping = sum(len(set(part)) < 0.12 * len(part) for part in windows)
+        if looping * 2 > len(windows) or top >= 8 and top > 0.1 * len(grams):
+            return 'altyazida ayni sozler tekrar tekrar geciyor'
+    if duration and duration >= 180:
+        # Letters, not words: Chinese or Japanese captions have no spaces, so a word count would be tiny.
+        if letters / (duration / 60) < 40:
+            return 'video %d dk, altyazida yalniz %d harf var' % (duration // 60, letters)
+        if stamps and max(stamps) < 0.4 * duration:
+            return "altyazi videonun yalniz ilk %%%d kismini kapsiyor" % (100 * max(stamps) // duration)
+    return None
 
 
 def via_subtitles(found, workdir, track, automatic):
@@ -2188,7 +2235,13 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
         text = via_defuddle(url, found, info, spoken, state)
         section = re.search(r'^## Transcript', text or '', re.M)
         took = info.get('language', '')[:20] if section else None
-        if section and (not spoken or _base(took) == _base(spoken)):
+        duration = tracks.get('sure') if tracks else None
+        broken = None  # (text, method, reason, language, track): a transcript that looked unusable, kept as a last resort
+        matched = section and (not spoken or _base(took) == _base(spoken))
+        reason = bozuk_altyazi(text[section.end():], duration) if matched else None
+        if reason:
+            broken = (text, 'defuddle', reason, took, None)
+        elif matched:
             info['dil'] = took
             if unsure:
                 info['uyari'] = unsure + 'transkript dili: ' + (took or 'bilinmiyor') + '.'
@@ -2197,20 +2250,32 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
         lead += '\n\n## Transcript\n\n' if lead else ''
         for track, automatic in (tracks['adaylar'] if tracks else ()):
             subtitles = via_subtitles(found, workdir, track, automatic)
+            reason = bozuk_altyazi(subtitles, duration) if subtitles else None
+            if reason:
+                broken = broken or (lead + subtitles, 'yt-dlp-altyazi', reason, track.removesuffix('-orig'),
+                                    track + (' (otomatik)' if automatic else ' (elle)'))
+                continue
             if subtitles:
                 info.update(dil=track.removesuffix('-orig'), altyazi=track + (' (otomatik)' if automatic else ' (elle)'))
                 if unsure:
                     info['uyari'] = unsure + 'kullanilan altyazi izi: ' + info['altyazi'] + '.'
                 return lead + subtitles, 'yt-dlp-altyazi', info['uyari']
         problems = []
-        if allow_audio and not section:
+        if allow_audio and (not section or broken):
             words = via_audio(url, found, workdir, spoken, problems)
             if words:
                 info['dil'] = spoken
                 notes = ([unsure + 'yaziya dokulen ses asil dilde olmayabilir.'] if unsure else []) + problems
+                notes = (['Altyazi bozuk gorunuyordu (' + broken[2] + '); ses Whisper ile yaziya dokuldu.'] if broken else []) + notes
                 info['uyari'] = ' '.join(notes) or None
                 return lead + words, 'ses-whisper', info['uyari']
     whisper_failed = (' ' + problems[0]) if problems else ''
+    if broken:  # Whisper could not run: a doubtful transcript still beats none, the card says why
+        text, method, reason, language, track = broken
+        info.update(dil=language, altyazi=track)
+        info['uyari'] = ('Altyazi bozuk gorunuyor (' + reason + '); Whisper ile yeniden yazilamadi.' + whisper_failed +
+                         ' Sonra `yakala isle <kart>` ile yeniden dene.')
+        return text, method, info['uyari']
     if section:  # only a transcript in another language could be had: keep it and say so on the card
         info['dil'] = took
         info['uyari'] = ('Transkript konusma dilinde olmayabilir: video ' + spoken + ', transkript ' + (took or 'bilinmiyor') +
@@ -4227,7 +4292,7 @@ def _windows_opera_snapshot(window, at=None, timeout=OPERA_TIMEOUT, cancel=None)
     request = {'hwnd': int(window)}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('opera', request, timeout, cancel)
+    return _windows_read('opera', request, OPERA_TIMEOUT if timeout is None else timeout, cancel)
 
 
 def _win_document_identity(window, app):
@@ -4567,19 +4632,20 @@ def _document_browser_snapshot(window, app, at=None):
     identity = _win_document_identity(window, app)
     if app not in WIN_DOCUMENT_CHROMIUM or not identity:
         return {}
-    # This uses the same strict renderer contract as Opera. It does not add the separate
-    # Opera accessibility-wake change or rely on guessed Chromium omnibox values.
+    # This uses the same strict renderer contract as Opera (including _opera_snapshot's
+    # single UIA accessibility wake) and never relies on guessed Chromium omnibox values.
     result = _opera_snapshot(window, at)
     return result if _win_document_identity(window, app) == identity else {}
 
 
-def _windows_document_snapshot(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=None):
+def _windows_document_snapshot(window, app, at=None, timeout=None, cancel=None):
     if not window or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
         return {}
     request = {'hwnd': int(window), 'app': app}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('browser_document', request, timeout, cancel)
+    budget = (OPERA_TIMEOUT if app in WIN_DOCUMENT_CHROMIUM else ADDRESS_TIMEOUT) if timeout is None else timeout
+    return _windows_read('browser_document', request, budget, cancel)
 
 
 def _chromium_committed_url(window, class_name):
@@ -4632,7 +4698,7 @@ def tab_url(value):
     return _opera_url(value.strip()) if isinstance(value, str) else None
 
 
-def windows_browser_url(window, app, timeout=ADDRESS_TIMEOUT, cancel=None):
+def windows_browser_url(window, app, timeout=None, cancel=None):
     """A committed page URL from an existing omnibox or an explicitly allowlisted document."""
     app = (app or '').lower()
     name = WIN_CHROMIUM.get(app)
@@ -4650,11 +4716,13 @@ def windows_browser_url(window, app, timeout=ADDRESS_TIMEOUT, cancel=None):
         return _opera_url(_windows_document_snapshot(window, app, timeout=timeout, cancel=cancel).get('value'))
     if app == 'opera':
         return _opera_url(_windows_opera_snapshot(window, timeout=timeout, cancel=cancel).get('value'))
-    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, timeout, cancel)
+    # Scheme-omitted Chromium omnibox values fall back to _opera_snapshot() (OPERA_WARMUP = 0.8s).
+    budget = OPERA_TIMEOUT if timeout is None else timeout
+    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, budget, cancel)
     return tab_url(result.get('value'))
 
 
-def windows_hovered_link(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=None, extra=None, posts=False):
+def windows_hovered_link(window, app, at=None, timeout=None, cancel=None, extra=None, posts=False):
     """(url, text) of a real browser link under the pointer, e.g. a video card on a home page.
 
     `at` is the pointer position recorded at the key press (physical pixels); without it the current one.
@@ -4677,7 +4745,8 @@ def windows_hovered_link(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=N
             request['at'] = [int(at[0]), int(at[1])]
         if posts:
             request['posts'] = True
-        result = _windows_read('uia_link', request, timeout, cancel)
+        budget = ADDRESS_TIMEOUT if timeout is None else timeout
+        result = _windows_read('uia_link', request, budget, cancel)
     check = _opera_url if document_reader else tab_url
     url = check(result.get('value'))
     text = re.sub(r'\s+', ' ', str(result.get('name') or '')).strip()
@@ -9242,9 +9311,9 @@ kendisi secilir. `ajan-gonder`, `ajan-toplu --gonder --plan`, `--ses-isle` ve `-
 kullanicinin o is icin verdigi acik izinlerdir: kullanici istemeden bunlari calistirma veya ekleme,
 `onay-bekliyor` kartindaki onerilen komutu da once kullaniciya sor. Toplu gonderimden once
 onizlemeyi kullaniciya goster.
-Ajani kullanici icin kurarken (Windows + Claude) gorunumu kullaniciya sor ve cevabini
+Ajani kullanici icin kurarken (Windows + Claude veya Codex) gorunumu kullaniciya sor ve cevabini
 `--ajan-gorunum` ile ver: `gizli` arka planda calisir ve bildirimle haber verir; `pencere`
-ekranda Claude Code penceresi acar, kullanici canli izler ve araya girebilir.
+ekranda Claude Code veya Codex penceresi acar, kullanici canli izler ve araya girebilir.
 '''
 
 
@@ -12242,7 +12311,7 @@ $notifier.Show($toast)
             script = 'on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\nend run'
             command = [executable, '-e', script, title, body]
         else:
-            executable = shutil.which('notify-send')
+            executable = _which('notify-send')
             if not executable:
                 log('notification=log-only reason=notify-send-unavailable event=' + event)
                 return False
@@ -13860,7 +13929,7 @@ def _agent_music_process_env():
 
 
 def _agent_music_executable(name, vault, state):
-    found = shutil.which(name)
+    found = _which(name)
     if not found:
         raise FileNotFoundError('Gerekli yerel arac yok: ' + name)
     path = Path(found).resolve(strict=True)
@@ -15429,11 +15498,12 @@ def main(argv=None, vault=None, state=None):
     setup.add_argument('--klasor', help='Kartlarin yazilacagi klasor, vault icinde (ornek: 000-Inbox/Yakala)')
     setup.add_argument('--ajan', choices=('claude', 'codex', 'kapali', 'otomatik'), help='Ctrl+Enter ajanini sec (varsayilan kapali)')
     setup.add_argument('--ajan-gorunum', choices=AGENT_VIEWS,
-                       help='gizli: arka planda, bildirimle; pencere: ekranda Claude Code penceresi (Windows)')
+                       help='gizli: arka planda, bildirimle; pencere: ekranda Claude Code veya Codex penceresi (Windows)')
     agent = command_parser('ajan', help='Arka plan ajanini goster veya sec')
     agent.add_argument('client', nargs='?', choices=('claude', 'codex', 'kapali', 'otomatik'))
     agent.add_argument('--ayar', type=Path, help='Ileri kullanici JSON ayarlari')
-    agent.add_argument('--gorunum', choices=AGENT_VIEWS, help='gizli (arka plan) ya da pencere (canli izlenen Claude Code)')
+    agent.add_argument('--gorunum', choices=AGENT_VIEWS,
+                       help='gizli (arka plan) ya da pencere (canli izlenen Claude Code veya Codex)')
     agent.add_argument('--ag', choices=AGENT_NETWORK,
                        help='kisitli (varsayilan: yalniz yakalanan URL ve ondan donen linkler) ya da acik (web aramasi)')
     send = command_parser('ajan-gonder', help='Kayitli tek karti acik istekle ajana ver')

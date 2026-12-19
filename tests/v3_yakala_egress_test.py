@@ -309,6 +309,14 @@ class EgressGuardTest(unittest.TestCase):
         self.assertIn('https://ic-ag.example:443/', self.guard.blocked)
         self.assertIn('http://127.0.0.1:%d/gizli' % self.pages.secret, self.guard.blocked)
 
+    def test_plain_http_forward_keeps_path_parameters(self):
+        """A `;param` segment is part of the path: urlparse splits it off, the guard must still send it."""
+        dns, dial = self.pages.network()
+        with dns, dial:
+            for target in ('/a;sid=1?x=1', '/a;b'):
+                ask(self.proxy, b'GET http://ornek.example' + target.encode() + b' HTTP/1.1\r\nHost: ornek.example\r\n\r\n')
+        self.assertEqual(self.pages.hits['public'], ['/a;sid=1?x=1', '/a;b'])
+
     def test_a_name_rebound_after_the_check_never_reaches_a_local_target(self):
         """The first answer passes _safe_network_url; the guard asks again and refuses the loopback one."""
         dns, dial = self.pages.network(rebound=('rebind.example',))
