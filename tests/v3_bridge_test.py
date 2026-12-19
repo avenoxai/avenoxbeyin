@@ -2418,7 +2418,7 @@ assert bridge['hook_arguments'](command) == paths
 class WindowsOwnerMetadataTest(unittest.TestCase):
     """An elevated process may own settings.json; the staged copy is owned by this user (#1092)."""
 
-    def check(self, descriptors):
+    def check(self, descriptors, source='source', staged='staged'):
         """Run the real check against a fake GetFileSecurityW: descriptors[path] = (owner, group_and_dacl) bytes."""
         import ctypes
 
@@ -2433,7 +2433,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
 
         fake = type('Advapi', (), {'GetFileSecurityW': staticmethod(get_file_security)})
         with patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
-            bridge._check_windows_replacement_metadata('source', 'staged')
+            bridge._check_windows_replacement_metadata(source, staged)
 
     def test_owner_only_difference_names_the_cause_and_the_fix(self):
         with self.assertRaisesRegex(OSError, r'different owner.*icacls .*/setowner'):
@@ -2468,6 +2468,60 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
         with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor):
             with self.assertRaisesRegex(OSError, r'different primary group.*SetGroup'):
                 bridge._check_windows_replacement_metadata('source', 'staged')
+
+    def test_owner_only_difference_includes_path_and_both_owners(self):
+        owners = {'C:\\Vault\\Last-Session.md': 'BUILTIN\\Administrators', 'staged': 'PC\\alice'}
+        with (patch.object(bridge, '_windows_owner_name', side_effect=owners.get),
+              self.assertRaises(OSError) as ctx):
+            self.check({'C:\\Vault\\Last-Session.md': (b'admins', b'same'), 'staged': (b'user', b'same')}, source='C:\\Vault\\Last-Session.md')
+        msg = str(ctx.exception)
+        self.assertIn('C:\\Vault\\Last-Session.md', msg)
+        self.assertIn('BUILTIN\\Administrators', msg)
+        self.assertIn('PC\\alice', msg)
+        self.assertIn('icacls "C:\\Vault\\Last-Session.md" /setowner "PC\\alice"', msg)
+
+    def test_copy_windows_security_metadata_attempts_owner_copy_and_tolerates_refusal(self):
+        import ctypes
+
+        calls = []
+
+        def set_file_security(path, parts, descriptor):
+            calls.append((path, parts, descriptor))
+            # Refuse owner assignment (0x01) as Windows does in a non-elevated session.
+            return 0 if parts == 0x01 else 1
+
+        def descriptor(path, parts):
+            if parts == 0x06:
+                return b'same-group-dacl'
+            return b'admins-owner' if path == 'source' else b'user-owner'
+
+        fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(set_file_security)})
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(ctypes, 'WinDLL', create=True, return_value=fake)):
+            # Must not raise on owner refusal; _check_windows_replacement_metadata enforces the gate.
+            bridge._copy_windows_security_metadata('source', 'staged')
+
+        self.assertEqual(calls, [('staged', 0x01, b'admins-owner')])
+
+    def test_copy_windows_security_metadata_skips_write_when_all_match(self):
+        import ctypes
+
+        with (patch.object(bridge, '_windows_security_descriptor', return_value=b'same'),
+              patch.object(ctypes, 'WinDLL', create=True,
+                           side_effect=AssertionError('SetFileSecurityW must not run when metadata matches'))):
+            bridge._copy_windows_security_metadata('source', 'staged')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_windows_owner_name_and_copy_on_real_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'source.md'
+            dst = Path(tmp) / 'staged.tmp'
+            src.write_text('hello', encoding='utf-8')
+            dst.write_text('world', encoding='utf-8')
+            owner = bridge._windows_owner_name(src)
+            self.assertTrue(owner)
+            bridge._copy_windows_security_metadata(src, dst)
+            bridge._check_windows_replacement_metadata(src, dst)
 
 if __name__ == '__main__':
     unittest.main()
