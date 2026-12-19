@@ -729,6 +729,37 @@ class PreferencesTest(unittest.TestCase):
         self.assertEqual((self.state / 'context-fill.json').read_bytes(), damaged_bytes)
         self.assertFalse((self.vault / '.beyin-preferences.json').exists())
 
+    def test_context_fill_rejects_out_of_contract_oversized_and_redirected_files(self):
+        import beyin_v3_context_fill as cf
+        self.cli('preferences')
+        path = self.state / 'context-fill.json'
+        cases = {
+            'unknown key': b'{"enabled": true, "extra": 1}',
+            'above range': b'{"enabled": true, "first_threshold": 1000001}',
+            'oversized': b'{"enabled": true}' + b' ' * 4096,
+        }
+        for label, raw in cases.items():
+            with self.subTest(label):
+                path.write_bytes(raw)
+                self.assertEqual(cf.read_config(self.state), (cf.DEFAULT_CONFIG, False))
+                self.assertFalse(cf.load_config(self.state)['enabled'])
+                self.assertEqual(cf.get_doctor_status(self.state)['status'], 'invalid')
+                with self.assertRaises(ValueError):
+                    cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
+                self.assertEqual(path.read_bytes(), raw)
+        path.unlink()
+        outside = self.root / 'outside-context-fill.json'
+        outside.write_text('{"enabled": true, "first_threshold": 120000}', encoding='utf-8')
+        try:
+            path.symlink_to(outside)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+        self.assertEqual(cf.read_config(self.state), (cf.DEFAULT_CONFIG, False))
+        with self.assertRaises(ValueError):
+            cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(outside.read_text(encoding='utf-8'), '{"enabled": true, "first_threshold": 120000}')
+
 
 class EnvOverrideAllowlistTest(unittest.TestCase):
     """#961: doctor and preferences name every BEYIN_V3_* toggle the runtime reads, and only those."""
