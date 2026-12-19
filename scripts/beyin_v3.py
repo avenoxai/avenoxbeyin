@@ -2331,9 +2331,12 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
     jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
     jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--provider", choices=JEV_PROVIDERS, metavar="PROVIDER",
-                     help="Choose explicitly: %(choices)s. Keys never select a provider. "
-                     "Unmeasured models run in shadow even with jev on.")
+    # Python 3.14 expands help during add_argument. Attach the dynamic choices
+    # afterwards so only explicit provider selection or Jev help loads the client.
+    provider_option = jev.add_argument("--provider", metavar="PROVIDER")
+    provider_option.choices = JEV_PROVIDERS
+    provider_option.help = ("Choose explicitly: %(choices)s. Keys never select a provider. "
+                            "Unmeasured models run in shadow even with jev on.")
     jev.add_argument("--base-url", dest="base_url",
                      help="Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)")
     jev.add_argument("--model", metavar="MODEL",

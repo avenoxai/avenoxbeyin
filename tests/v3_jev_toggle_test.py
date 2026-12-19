@@ -140,6 +140,22 @@ class FreshInstallTest(JevToggleTestCase):
 
 
 class NoConfigImportTest(JevToggleTestCase):
+    def test_doctor_when_parser_inspects_choices(self):
+        # Exercise eager choices inspection even on older argparse versions.
+        wrapper = DOCTOR_WRAPPER.replace("buffer = io.StringIO()", """
+import argparse
+original = argparse.ArgumentParser.add_argument
+def inspect_choices(self, *args, **kwargs):
+    if kwargs.get('choices') is not None:
+        tuple(kwargs['choices'])
+    return original(self, *args, **kwargs)
+argparse.ArgumentParser.add_argument = inspect_choices
+buffer = io.StringIO()
+""")
+        report = self.wrapper('choices_wrapper.py', wrapper, [CLI, self.vault, self.state])
+        self.assertEqual(report['code'], 0)
+        self.assertEqual(report['modules'], [])
+
     def test_hook_without_config_never_imports_the_client(self):
         report = self.wrapper('hook_wrapper.py', HOOK_WRAPPER, [SCRIPTS, HOOK, self.vault, self.state])
         self.assertEqual(report['modules'], [])
