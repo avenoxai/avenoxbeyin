@@ -4567,8 +4567,8 @@ def _document_browser_snapshot(window, app, at=None):
     identity = _win_document_identity(window, app)
     if app not in WIN_DOCUMENT_CHROMIUM or not identity:
         return {}
-    # This uses the same strict renderer contract as Opera. It does not add the separate
-    # Opera accessibility-wake change or rely on guessed Chromium omnibox values.
+    # This uses the same strict renderer contract as Opera (including _opera_snapshot's
+    # single UIA accessibility wake) and never relies on guessed Chromium omnibox values.
     result = _opera_snapshot(window, at)
     return result if _win_document_identity(window, app) == identity else {}
 
@@ -9246,9 +9246,9 @@ kendisi secilir. `ajan-gonder`, `ajan-toplu --gonder --plan`, `--ses-isle` ve `-
 kullanicinin o is icin verdigi acik izinlerdir: kullanici istemeden bunlari calistirma veya ekleme,
 `onay-bekliyor` kartindaki onerilen komutu da once kullaniciya sor. Toplu gonderimden once
 onizlemeyi kullaniciya goster.
-Ajani kullanici icin kurarken (Windows + Claude) gorunumu kullaniciya sor ve cevabini
+Ajani kullanici icin kurarken (Windows + Claude veya Codex) gorunumu kullaniciya sor ve cevabini
 `--ajan-gorunum` ile ver: `gizli` arka planda calisir ve bildirimle haber verir; `pencere`
-ekranda Claude Code penceresi acar, kullanici canli izler ve araya girebilir.
+ekranda Claude Code veya Codex penceresi acar, kullanici canli izler ve araya girebilir.
 '''
 
 
@@ -15433,11 +15433,12 @@ def main(argv=None, vault=None, state=None):
     setup.add_argument('--klasor', help='Kartlarin yazilacagi klasor, vault icinde (ornek: 000-Inbox/Yakala)')
     setup.add_argument('--ajan', choices=('claude', 'codex', 'kapali', 'otomatik'), help='Ctrl+Enter ajanini sec (varsayilan kapali)')
     setup.add_argument('--ajan-gorunum', choices=AGENT_VIEWS,
-                       help='gizli: arka planda, bildirimle; pencere: ekranda Claude Code penceresi (Windows)')
+                       help='gizli: arka planda, bildirimle; pencere: ekranda Claude Code veya Codex penceresi (Windows)')
     agent = command_parser('ajan', help='Arka plan ajanini goster veya sec')
     agent.add_argument('client', nargs='?', choices=('claude', 'codex', 'kapali', 'otomatik'))
     agent.add_argument('--ayar', type=Path, help='Ileri kullanici JSON ayarlari')
-    agent.add_argument('--gorunum', choices=AGENT_VIEWS, help='gizli (arka plan) ya da pencere (canli izlenen Claude Code)')
+    agent.add_argument('--gorunum', choices=AGENT_VIEWS,
+                       help='gizli (arka plan) ya da pencere (canli izlenen Claude Code veya Codex)')
     agent.add_argument('--ag', choices=AGENT_NETWORK,
                        help='kisitli (varsayilan: yalniz yakalanan URL ve ondan donen linkler) ya da acik (web aramasi)')
     send = command_parser('ajan-gonder', help='Kayitli tek karti acik istekle ajana ver')
