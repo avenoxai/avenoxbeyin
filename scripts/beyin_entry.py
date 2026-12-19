@@ -1162,6 +1162,8 @@ def human_result(result, command, installed_version=None):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')
+        if result.get('person_template') in ('seed', 'off'):
+            lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
         opening = (result.get('companion_context') or {}).get('context_chars')
         if opening is not None:
             lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else 'baglam ust siniri kadar'))
@@ -1198,6 +1200,18 @@ def human_result(result, command, installed_version=None):
             lines.append('Baglam butce paylasimi: ' + ascii_text(result['context_share']))
         if result.get('context_share_notice'):
             lines.append(result['context_share_notice'])
+        if result.get('session_goal'):
+            lines.append('Oturum hedefi: ' + ('acik' if result['session_goal'] == 'on' else 'kapali'))
+        if result.get('receipt_notice'):
+            lines.append('Receipt hatirlatma bildirimi: ' + ('acik' if result['receipt_notice'] == 'on' else 'kapali'))
+        ctx_fill = result.get('context_fill')
+        if isinstance(ctx_fill, dict):
+            lines.append('Baglam doluluk hatirlatmasi: ' +
+                         ('acik (ilk esik ' + str(ctx_fill.get('first_threshold', 150000)) +
+                          ', tekrar ' + str(ctx_fill.get('repeat_threshold', 75000)) + ' token)'
+                          if ctx_fill.get('enabled') else 'kapali'))
+        if result.get('context_fill_notice'):
+            lines.append(result['context_fill_notice'])
         hermes_p = result.get('hermes_platforms') or {}
         if hermes_p.get('attended') or hermes_p.get('unattended'):
             h_parts = []
