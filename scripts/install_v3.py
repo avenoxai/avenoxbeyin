@@ -566,22 +566,26 @@ def other_state_runner(handler, vault, state, resolve=True):
     if not found or not found[1]:
         return False
     words = hook_words(handler_text(handler))
+    named = None
     for index, word in enumerate(words):
+        # Read as the hook's argparse does: "--state X" or "--state=X", the last one wins.
         if word.startswith("--state="):
             named = word.split("=", 1)[1]
         elif word == "--state" and index + 1 < len(words):
             named = words[index + 1]
-        else:
-            continue
-        if named.startswith(("~", "$", "%")):
-            return True  # resolved by the shell of that environment: not this install's folder
-        try:
-            # Without resolve no link is followed: the comparison must not read the disk.
-            same = os.path.realpath if resolve else os.path.abspath
-            return os.path.normcase(same(named)) != os.path.normcase(same(state))
-        except (OSError, ValueError):
-            return True
-    return False
+    if named is None:
+        return False
+    if named.startswith(("~", "$", "%")):
+        return True  # resolved by the shell of that environment: not this install's folder
+    try:
+        # The hook runs in the project folder, so a relative --state is read from the vault, as a
+        # relative runner path is (_names_vault), not from the installer's working folder.
+        named = os.path.join(vault, named)
+        # Without resolve no link is followed: the comparison must not read the disk.
+        same = os.path.realpath if resolve else os.path.abspath
+        return os.path.normcase(same(named)) != os.path.normcase(same(state))
+    except (OSError, ValueError):
+        return True
 
 
 def handler_text(handler):

@@ -159,6 +159,35 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertIn(equals, commands)
         self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
 
+    def test_relative_state_is_read_from_the_vault_and_the_last_one_wins(self):
+        # The hook runs in the project folder and its argparse keeps the last --state. A relative
+        # --state naming this install's folder is this install's, whatever folder the installer
+        # runs from (cli() runs it from the repository), and uninstall reads it the same way.
+        runner = 'python3 .claude/scripts/beyin_v3_hook.py --vault "$CLAUDE_PROJECT_DIR" '
+        other = shlex.quote(str(self.base / 'other-state'))
+        mine = [runner + '--state ../state --harness claude',
+                runner + '--state ' + other + ' --state ../state --harness claude']
+        theirs = [runner + '--state ../other-state --harness claude',
+                  runner + '--state ../state --state=../other-state --harness claude']
+        hooks = {'Stop': [{'hooks': [{'type': 'command', 'command': command} for command in mine]}],
+                 'PreCompact': [{'hooks': [{'type': 'command', 'command': command} for command in theirs]}]}
+        path = self.vault / '.claude/settings.json'
+        written = (json.dumps({'hooks': hooks}, indent=2) + '\n').encode()
+        path.write_bytes(written)
+        result = self.cli()
+        commands = all_commands(path)
+        self.assertFalse(set(mine) & set(commands), commands)
+        self.assertTrue(set(theirs) <= set(commands), commands)
+        self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
+        from unittest import mock
+        with mock.patch.object(self.installer.os.path, 'realpath', side_effect=os.path.realpath) as spy:
+            for command in theirs:
+                handler = {'type': 'command', 'command': command}
+                self.assertTrue(self.installer.other_state_runner(handler, self.vault, self.state, resolve=False))
+            self.assertEqual(spy.call_count, 0)
+        self.cli('--uninstall')
+        self.assertEqual(path.read_bytes(), written)
+
     def other_state_after_install(self):
         # settings.json is managed from the first install; the user adds a registration for another
         # state (a cloud copy of this vault) afterwards, and an update runs over it.
