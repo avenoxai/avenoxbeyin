@@ -737,6 +737,8 @@ class PreferencesTest(unittest.TestCase):
             'unknown key': b'{"enabled": true, "extra": 1}',
             'above range': b'{"enabled": true, "first_threshold": 1000001}',
             'oversized': b'{"enabled": true}' + b' ' * 4096,
+            'below range': b'{"enabled": true, "first_threshold": 999}',
+            'float threshold': b'{"enabled": true, "repeat_threshold": 75000.0}',
         }
         for label, raw in cases.items():
             with self.subTest(label):
@@ -748,6 +750,13 @@ class PreferencesTest(unittest.TestCase):
                     cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
                 self.assertEqual(path.read_bytes(), raw)
         path.unlink()
+        # A directory in place of the file is neither read nor replaced.
+        path.mkdir()
+        self.assertEqual(cf.read_config(self.state), (cf.DEFAULT_CONFIG, False))
+        with self.assertRaises(ValueError):
+            cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
+        self.assertTrue(path.is_dir())
+        path.rmdir()
         outside = self.root / 'outside-context-fill.json'
         outside.write_text('{"enabled": true, "first_threshold": 120000}', encoding='utf-8')
         try:
@@ -759,6 +768,14 @@ class PreferencesTest(unittest.TestCase):
             cf.save_config(self.state, dict(cf.DEFAULT_CONFIG, enabled=True))
         self.assertTrue(path.is_symlink())
         self.assertEqual(outside.read_text(encoding='utf-8'), '{"enabled": true, "first_threshold": 120000}')
+        # A redirected runtime state folder is never written through.
+        target = self.root / 'outside-state'
+        target.mkdir()
+        redirected = self.root / 'redirected-state'
+        redirected.symlink_to(target, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            cf.save_config(redirected, dict(cf.DEFAULT_CONFIG, enabled=True))
+        self.assertEqual(list(target.iterdir()), [])
 
 
 class EnvOverrideAllowlistTest(unittest.TestCase):
