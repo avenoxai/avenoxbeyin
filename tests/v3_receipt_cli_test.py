@@ -107,6 +107,13 @@ class ReceiptCliTest(unittest.TestCase):
                     payload=dict(payload, event_id='session-at-limit', session=accepted))
         self.assertEqual(self.saved('session-at-limit')['session'], accepted)
 
+        # One character past the stored limit is the first raw ID that takes the key.
+        over = accepted + 'z'
+        self.submit('--harness', 'hermes', '--file', '-',
+                    payload=dict(payload, event_id='session-over-limit', session=over))
+        self.assertEqual(self.saved('session-over-limit')['session'],
+                         hashlib.sha256(over.encode('utf-8')).hexdigest()[:24])
+
     def test_multiline_turkish_summary_is_preserved(self):
         summary = 'İş tamamlandı; çığ ve şüphe kontrol edildi.\nDoğrulama: geçti.\nÖğrenilen: yok'
         result = self.submit('--event-id', 'turkish', '--summary', summary, '--ref', 'notes/ilk.md')
