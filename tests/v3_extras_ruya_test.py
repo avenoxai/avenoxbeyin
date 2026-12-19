@@ -133,6 +133,39 @@ class RuyaPackTest(unittest.TestCase):
         self.assertEqual([p["proje"] for p in json.loads(result.stdout)], ["-home-u-baska", "-home-u-kasa"])
         self.assertNotIn("BASKA", result.stdout)
 
+    def test_list_skips_reparse_point_project_folders(self):
+        ozet = load("ruya_ozet_reparse", PACK / "ozet.py")
+        target = self.projects / "-home-u-baska"
+        real_lstat = Path.lstat
+
+        class FakeReparseStat:
+            def __init__(self, base):
+                self.st_mode = base.st_mode
+                self.st_reparse_tag = 0xA0000003
+
+        def fake_lstat(path):
+            base = real_lstat(path)
+            if path == target:
+                return FakeReparseStat(base)
+            return base
+
+        with mock.patch.object(Path, "lstat", fake_lstat):
+            listed = ozet.listele(self.projects)
+        self.assertEqual([p["proje"] for p in listed], ["-home-u-kasa"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows NTFS junction testi")
+    def test_windows_junction_project_folder_is_skipped_in_list_and_refused(self):
+        junction = self.projects / "-home-u-junction"
+        created = subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(self.projects / "-home-u-baska")],
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(created.returncode, 0, created.stderr or created.stdout)
+        self.addCleanup(lambda: junction.exists() and os.rmdir(junction))
+        listed = json.loads(self.run_script("ozet.py", "--listele", "--projects-dir", str(self.projects)).stdout)
+        self.assertNotIn("-home-u-junction", [p["proje"] for p in listed])
+        refused = self.summary("-home-u-junction", "--since", SINCE, ok=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("bağlantı", refused.stderr)
+
     # --- 1. links cannot widen the scope ---
 
     @unittest.skipUnless(LINKS, "symlinks need extra rights on this system")
@@ -344,6 +377,39 @@ class RuyaPackTest(unittest.TestCase):
         preview = json.loads(self.run_script("jev_onele.py", "--onizle", info["yol"]).stdout)
         rows = [json.loads(line) for line in Path(preview["onizleme"]).read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(r["metin"], r["onceki"]) for r in rows], [("Bundan", "")])
+
+    def test_jev_preview_sends_only_text_visible_in_the_summary(self):
+        reply_ok = "BAS-" + ("a" * 260) + "-ORTA-" + ("b" * 260) + "-SON"
+        user_long = "KULLANICI-BAS-" + ("u" * 700) + "-700SONRASI-" + ("v" * 900) + "-1600SON"
+        reply_secret = "Kaydettim, sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc " + ("c" * 350) + "-GIZLI-SON"
+        rows = [
+            {"type": "user", "timestamp": "2026-02-02T10:00:00Z", "message": {"content": "Ilk soru"}},
+            {"type": "assistant", "timestamp": "2026-02-02T10:00:30Z",
+             "message": {"content": [{"type": "text", "text": reply_ok}]}},
+            {"type": "user", "timestamp": "2026-02-02T10:01:00Z", "message": {"content": user_long}},
+            {"type": "assistant", "timestamp": "2026-02-02T10:01:30Z",
+             "message": {"content": [{"type": "text", "text": reply_secret}]}},
+            {"type": "user", "timestamp": "2026-02-02T10:02:00Z", "message": {"content": "Tamam, kural bu olsun."}},
+        ]
+        (self.projects / "-home-u-kasa" / "zzzzzzzz9999.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+        # (extra arguments, message sent, previous reply sent): never more than the summary shows, at
+        # most 1500 characters of a message and the last 300 of the visible reply; --cevap-sinir 0 sends none.
+        cases = (((), user_long[:600], reply_ok[:200]),
+                 (("--cevap-sinir", "0"), user_long[:600], ""),
+                 (("--mesaj-sinir", "2000", "--cevap-sinir", "1000"), user_long[:1500], reply_ok[-300:]))
+        for extra, metin, onceki in cases:
+            with self.subTest(extra=extra):
+                info = self.summary("-home-u-kasa", "--since", "2026-02-02T00:00+00:00", *extra)
+                summary_text = Path(info["yol"]).read_text(encoding="utf-8")
+                preview = json.loads(self.run_script("jev_onele.py", "--onizle", info["yol"]).stdout)
+                jev_rows = [json.loads(line) for line in Path(preview["onizleme"]).read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([(r["metin"], r["onceki"]) for r in jev_rows],
+                                 [("Ilk soru", ""), (metin, onceki), ("Tamam, kural bu olsun.", "")])
+                for r in jev_rows:
+                    self.assertIn(r["metin"], summary_text)
+                    self.assertIn(r["onceki"], summary_text)
 
     def test_jev_preview_makes_no_call_and_send_uses_only_the_preview(self):
         info = self.summary("-home-u-kasa", "--since", SINCE)
