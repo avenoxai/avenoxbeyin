@@ -64,6 +64,26 @@ class SecretTokenLabelTest(unittest.TestCase):
                 self.assertGreaterEqual(count, 1, filtered)
                 self.assertNotIn(secret, filtered)
 
+    def test_only_the_bare_label_with_a_short_one_case_word_is_exempt(self):
+        # A long lowercase run (a 16-letter app password, a hex digest without a
+        # digit), a mixed-case word and another secret name keep the masking.
+        for text, secret in (('token: qwertyuiasdfghjk', 'qwertyuiasdfghjk'),
+                             ('token: deadbeefcafebabedeadbeefcafebabe', 'deadbeefcafebabe'),
+                             ('token: XyzAbcDefGhiJklMno', 'XyzAbcDefGhiJklMno'),
+                             ('access_token: abcdefghijklmn', 'abcdefghijklmn')):
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1, filtered)
+                self.assertNotIn(secret, filtered)
+
+    def test_the_exemption_holds_on_every_redaction_path(self):
+        # A format character sends the text through the normalized path, and
+        # note writes redact with preserve_status; both must keep the word.
+        text = 'Not: dosya yaklaşık 5,2 bin token: özetlemeden sonra kesilir.'
+        for variant, preserve in ((text, True), (text.replace('Not:', 'N\u200bot:'), False)):
+            with self.subTest(variant=variant, preserve=preserve):
+                self.assertEqual(redact(variant, self.state, preserve_status=preserve), (variant, 0))
+
     def test_a_note_with_a_word_is_editable_and_a_note_with_a_key_is_not(self):
         save(self.vault, {'secret_filter': True})
         engine = SyncEngine(self.vault, self.state)

@@ -320,6 +320,7 @@ _BARE_TOKEN_NAME = re.compile(r"(?i)\Atoken\Z")
 _TURKISH_LETTER = re.compile("[çğıöşüÇĞİÖŞÜ]")
 _PLACEHOLDER_VALUE = re.compile(r"\A\{[^{}]*\}")
 _VALUE_MARKS = "\"'\x60"
+_PROSE_WORD_LIMIT = 16
 
 
 def _reads_as_prose(value):
@@ -336,8 +337,12 @@ def _reads_as_prose(value):
         # A digit or a symbol in it: the value looks like a credential.
         return False
     # A word in one case, or a Turkish word, is prose. A mixed-case word may
-    # be a credential, so it keeps the current masking.
-    return text == text.lower() or _TURKISH_LETTER.search(text) is not None
+    # be a credential, so it keeps the current masking. So does a run of 16
+    # or more lowercase ASCII letters: a 16-letter app password or a hex
+    # digest without a digit is generated, not a word.
+    if _TURKISH_LETTER.search(text) is not None:
+        return True
+    return text == text.lower() and len(text) < _PROSE_WORD_LIMIT
 
 
 def _is_prose_token(match):
