@@ -2082,7 +2082,11 @@ def bozuk_altyazi(text, duration=None):
         lowered = [w.lower() for w in words]
         grams = list(zip(lowered, lowered[1:], lowered[2:], lowered[3:]))
         top = max(grams.count(g) for g in set(grams[:400]))
-        if len(set(lowered)) < 0.12 * len(lowered) or top >= 8 and top > 0.1 * len(grams):
+        # The share of distinct words falls as any talk grows (an hour of speech can drop under 12%),
+        # so it is judged in windows of 500 words and a loop must fill most of them.
+        windows = [lowered[i:i + 500] for i in range(0, len(lowered), 500)]
+        looping = sum(len(set(part)) < 0.12 * len(part) for part in windows)
+        if looping * 2 > len(windows) or top >= 8 and top > 0.1 * len(grams):
             return 'altyazida ayni sozler tekrar tekrar geciyor'
     if duration and duration >= 180:
         # Letters, not words: Chinese or Japanese captions have no spaces, so a word count would be tiny.

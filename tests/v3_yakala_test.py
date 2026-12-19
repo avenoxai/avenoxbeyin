@@ -7,9 +7,11 @@ import ast
 from contextlib import contextmanager
 from email.message import Message
 import io
+import itertools
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -102,6 +104,7 @@ def public_dns_fixture(test):
 FAKE_TOOL = r'''
 import json, re, sys
 from pathlib import Path
+import random
 
 here = Path(__file__).resolve().parent
 name, args = sys.argv[1], sys.argv[2:]
@@ -2244,6 +2247,12 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
         # Japanese has no spaces between words: judged by letters, not by a word count.
         japanese = '今日は二つのモデルに同じ指示を与えて、四つの異なる構築で費用を比較しました。'
         self.assertIsNone(yakala.bozuk_altyazi(self.transcript([japanese] * 6), 180))
+        # An hour-long talk repeats its vocabulary: 9000 words over 1000 distinct ones is under 12%
+        # for the whole transcript, yet every 500-word stretch is varied speech.
+        vocabulary = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
+        chooser = random.Random(1219)
+        hour = [' '.join(chooser.choice(vocabulary) for _ in range(75)) for _ in range(120)]
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(hour), 3600))
 
     def test_each_sign_of_a_broken_transcript(self):
         cases = {
