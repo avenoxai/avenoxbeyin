@@ -23,8 +23,12 @@ def _bionic_calls_available():
     """True when this host can serve the descriptor-based xattr calls bionic provides.
 
     glibc exports the same three calls, so a Linux host runs the Android backend
-    through the fallback: the running process's own libc.
+    through the fallback: the running process's own libc. macOS libc also exports
+    flistxattr/fgetxattr/fsetxattr, but with an extra options argument, so the
+    bionic signatures only hold on Linux.
     """
+    if not sys.platform.startswith('linux'):
+        return False
     for candidate in ('libc.so', None):
         try:
             lib = ctypes.CDLL(candidate, use_errno=True)

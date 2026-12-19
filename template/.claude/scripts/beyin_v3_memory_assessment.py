@@ -119,7 +119,8 @@ def _assess(store, proposal, *, project, transport):
     result['prior_relations'] = [dict(record_id=record['id'], **choices['relation_p' + str(i)])
                                  for i, record in enumerate(priors)]
     _calibration(result, mode, [advice])
-    uncertain = any(not (item['confidence'] >= limits(mode)['confidence']) for item in choices.values())
+    confidence_gate = limits(mode, advice)['confidence']
+    uncertain = any(item['confidence'] < confidence_gate for item in choices.values())
     conflict = any(relation['choice'] == 'contradiction' for relation in result['prior_relations'])
     if conflict:
         result['diagnostics'].append('prior_conflict')

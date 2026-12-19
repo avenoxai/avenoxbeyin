@@ -39,7 +39,8 @@ class HookOwnershipTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-ownership-')
         self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        # Match the canonical vault/state paths written by the installer.
+        self.base = Path(self.tmp.name).resolve()
         self.home = self.base / 'home'
         self.env = isolated_env(self.home)
         self.vault, self.state = self.base / 'vault', self.base / 'state'
@@ -105,6 +106,191 @@ class HookOwnershipTest(unittest.TestCase):
                 self.assertIn((name, path.replace('\\', '/')), reported)
         self.assertFalse(any('log_beyin' in row['path'] or str(self.home) in row['path']
                              for row in result.get('retired_foreign_hooks', [])), result)
+
+    def test_settings_json_keeps_this_vaults_runner_registered_for_another_state(self):
+        # A checked-in registration the user wrote for another environment of the same vault
+        # (a cloud copy with its own state folder) is not this install's to retire.
+        gate = '[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0; cd "$CLAUDE_PROJECT_DIR" || exit 0; '
+        cloud = gate + 'python3 .claude/scripts/beyin_v3_hook.py --vault "$CLAUDE_PROJECT_DIR" ' \
+                       '--state "$HOME/.local/state/beyin-v3/cloud" --harness claude'
+        other = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                         self.vault, '--state', self.base / 'other-state', '--harness', 'claude'])[0]
+        same = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                        self.vault, '--state', self.state, '--harness', 'claude'])[0]
+        hooks = {'SessionStart': [{'hooks': [{'type': 'command', 'command': cloud}]}],
+                 'UserPromptSubmit': [{'hooks': [{'type': 'command', 'command': other},
+                                                 {'type': 'command', 'command': same}]}]}
+        path = self.vault / '.claude/settings.json'
+        path.write_text(json.dumps({'hooks': hooks}, indent=2) + '\n', encoding='utf-8')
+        for run in ('install', 'reinstall'):
+            result = self.cli()
+            with self.subTest(run=run):
+                commands = all_commands(path)
+                self.assertIn(cloud, commands)
+                self.assertIn(other, commands)
+                self.assertNotIn(same, commands)
+                self.assertEqual(sorted((row['file'], row['event']) for row in result.get('kept_other_state_hooks', [])),
+                                 [('.claude/settings.json', 'SessionStart'), ('.claude/settings.json', 'UserPromptSubmit')])
+
+    def test_settings_json_still_retires_this_installs_runners_and_ones_without_state(self):
+        # The exemption is only for a registration this install never wrote. After the state
+        # folder moved, the recorded commands name the old folder and still go; a runner of this
+        # vault with no --state goes too; --state=PATH names another state like --state PATH.
+        path = self.vault / '.claude/settings.json'
+        path.unlink()  # written after install below, as a user checks one in
+        self.cli()
+        local = json.loads((self.vault / '.claude/settings.local.json').read_text(encoding='utf-8-sig'))['hooks']
+        own = [handler['command'] for groups in local.values() for group in groups for handler in group['hooks']
+               if handler['command'] not in self.user.values()]
+        moved = self.base / 'moved-state'
+        self.state.rename(moved)
+        self.state = moved
+        runner = 'python3 .claude/scripts/beyin_v3_hook.py --vault "$CLAUDE_PROJECT_DIR" '
+        unstated = runner + '--harness claude'
+        equals = runner + '--state=' + shlex.quote(str(self.base / 'other-state')) + ' --harness claude'
+        hooks = dict(local, PreCompact=[{'hooks': [{'type': 'command', 'command': unstated},
+                                                   {'type': 'command', 'command': equals}]}])
+        path.write_text(json.dumps({'hooks': hooks}, indent=2) + '\n', encoding='utf-8')
+        result = self.cli()
+        commands = all_commands(path)
+        self.assertTrue(own)
+        self.assertFalse(set(own) & set(commands), commands)
+        self.assertNotIn(unstated, commands)
+        self.assertIn(equals, commands)
+        self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
+
+    def test_relative_state_is_read_from_the_vault_and_the_last_one_wins(self):
+        # The hook runs in the project folder and its argparse keeps the last --state. A relative
+        # --state naming this install's folder is this install's, whatever folder the installer
+        # runs from (cli() runs it from the repository), and uninstall reads it the same way.
+        runner = 'python3 .claude/scripts/beyin_v3_hook.py --vault "$CLAUDE_PROJECT_DIR" '
+        other = shlex.quote(str(self.base / 'other-state'))
+        mine = [runner + '--state ../state --harness claude',
+                runner + '--state ' + other + ' --state ../state --harness claude']
+        theirs = [runner + '--state ../other-state --harness claude',
+                  runner + '--state ../state --state=../other-state --harness claude']
+        hooks = {'Stop': [{'hooks': [{'type': 'command', 'command': command} for command in mine]}],
+                 'PreCompact': [{'hooks': [{'type': 'command', 'command': command} for command in theirs]}]}
+        path = self.vault / '.claude/settings.json'
+        written = (json.dumps({'hooks': hooks}, indent=2) + '\n').encode()
+        path.write_bytes(written)
+        result = self.cli()
+        commands = all_commands(path)
+        self.assertFalse(set(mine) & set(commands), commands)
+        self.assertTrue(set(theirs) <= set(commands), commands)
+        self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
+        from unittest import mock
+        with mock.patch.object(self.installer.os.path, 'realpath', side_effect=os.path.realpath) as spy:
+            for command in theirs:
+                handler = {'type': 'command', 'command': command}
+                self.assertTrue(self.installer.other_state_runner(handler, self.vault, self.state, resolve=False))
+            self.assertEqual(spy.call_count, 0)
+        self.cli('--uninstall')
+        self.assertEqual(path.read_bytes(), written)
+
+    def other_state_after_install(self):
+        # settings.json is managed from the first install; the user adds a registration for another
+        # state (a cloud copy of this vault) afterwards, and an update runs over it.
+        self.cli()
+        path = self.vault / '.claude/settings.json'
+        cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                         self.vault, '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data.setdefault('hooks', {}).setdefault('PreCompact', []).append({'hooks': [{'type': 'command', 'command': cloud}]})
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        result = self.cli()
+        self.assertIn(cloud, all_commands(path))
+        self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
+        return path, cloud
+
+    def test_other_state_hook_added_after_install_survives_update_then_uninstall(self):
+        path, cloud = self.other_state_after_install()
+        self.cli('--uninstall')
+        self.assertIn(cloud, all_commands(path))
+
+    def test_other_state_hook_added_after_install_survives_update_then_client_off(self):
+        path, cloud = self.other_state_after_install()
+        (self.vault / '.beyin-parts.json').write_text(json.dumps({'parts': {'hooks/claude': 'off'}}), encoding='utf-8')
+        self.cli()
+        self.assertIn(cloud, all_commands(path))
+
+    def test_other_state_hook_in_an_editors_formatting_is_no_conflict(self):
+        # The conflict checks of update and uninstall read settings.json as the merge does: another
+        # state's registration added after install, saved in an editor's own formatting so the file
+        # differs from the planned bytes, is no change to Beyin's part, and stays.
+        path = self.vault / '.claude/settings.json'
+        for args in ((), ('--uninstall',)):
+            with self.subTest(args=args):
+                self.cli()
+                cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                                 self.vault, '--state', self.base / ('cloud-' + str(len(args))),
+                                                 '--harness', 'claude'])[0]
+                data = json.loads(path.read_text(encoding='utf-8-sig'))
+                data['hooks'].setdefault('PreCompact', []).append({'hooks': [{'type': 'command', 'command': cloud}]})
+                path.write_text(json.dumps(data, indent=4), encoding='utf-8')
+                self.cli(*args)
+                self.assertIn(cloud, all_commands(path))
+
+    def test_other_state_hook_deleted_after_install_is_not_brought_back_by_uninstall(self):
+        # Install kept the original's registration for another state, so its absence from a later
+        # installed file is the user's deletion, not a retirement for uninstall to undo.
+        path = self.vault / '.claude/settings.json'
+        cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                         self.vault, '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
+        data = json.loads(path.read_text(encoding='utf-8'))
+        data['hooks']['Notification'] = [{'hooks': [{'type': 'command', 'command': cloud}]}]
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.cli()
+        self.assertIn(cloud, all_commands(path))
+        data = json.loads(path.read_text(encoding='utf-8'))
+        del data['hooks']['Notification']
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.cli()
+        self.cli('--uninstall')
+        commands = all_commands(path)
+        self.assertNotIn(cloud, commands)
+        for command in list(self.user.values()) + list(self.ours.values()):
+            self.assertIn(command, commands)
+
+    def test_other_state_exemption_is_only_for_shared_settings_json(self):
+        # The exemption is ee3e2880's: .claude/settings.json only. The same registration added to
+        # the machine's own settings.local.json or .codex/hooks.json after install changes a
+        # managed file as before: update refuses and the file keeps what the user added.
+        for name, harness in (('.claude/settings.local.json', 'claude'), ('.codex/hooks.json', 'codex')):
+            with self.subTest(file=name):
+                self.cli()
+                path = self.vault / name
+                cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                                 self.vault, '--state', self.base / 'cloud-state', '--harness', harness])[0]
+                installed = path.read_bytes()
+                data = json.loads(path.read_text(encoding='utf-8-sig'))
+                data.setdefault('hooks', {}).setdefault('PreCompact', []).append({'hooks': [{'type': 'command', 'command': cloud}]})
+                path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+                before = path.read_bytes()
+                for args in ((), ('--uninstall',)):
+                    result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
+                                             '--state', str(self.state), *args],
+                                            cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=300)
+                    self.assertNotEqual(result.returncode, 0, (args, result.stdout))
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertIn(cloud, all_commands(path))
+                path.write_bytes(installed)  # the next file starts from the installed state
+
+    def test_resolve_false_reads_no_disk_for_other_state_check(self):
+        # Uninstall and client off ask with resolve=False: no link is followed, no path is resolved.
+        from unittest import mock
+        link = self.base / 'vault-link'
+        link.symlink_to(self.vault, target_is_directory=True)  # a spelling only a resolve would match
+        other = self.installer.commands([sys.executable, link / '.claude/scripts/beyin_v3_hook.py', '--vault', link,
+                                         '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
+        handler = {'type': 'command', 'command': other}
+        real = os.path.realpath
+        with mock.patch.object(self.installer.os.path, 'realpath', side_effect=real) as spy:
+            self.assertFalse(self.installer.other_state_runner(handler, self.vault, self.state, resolve=False))
+            self.assertTrue(self.installer.managed_handler(handler, [], (), self.vault, resolve=False, state=self.state))
+            self.assertEqual(spy.call_count, 0)
+            self.assertTrue(self.installer.other_state_runner(handler, self.vault, self.state, resolve=True))
+            self.assertGreater(spy.call_count, 0)
 
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
