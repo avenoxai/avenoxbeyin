@@ -41,6 +41,27 @@ class RuyaLab(unittest.TestCase):
         self.assertNotIn("](../ruya-lab/", guide)
         self.assertRegex(guide, r"https://github\.com/avenoxai/avenoxbeyin/blob/[0-9a-f]{40}/extras/ruya-lab/README\.md")
 
+    def test_rollback_refuses_ambiguous_original_bytes(self):
+        import runpy
+        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            target = vault/".agents/skills/ruya"
+            target.mkdir(parents=True)
+            (target/"README.md").write_bytes(b"sample\r\n")
+            lab["BASE"].clear()
+            lab["BASE"].update(lab["files"](target))
+            lab["apply"](vault, write=True)
+            stale = vault/".agents/.ruya-backup-0000"
+            stale.mkdir()
+            (stale/"README.md").write_bytes(b"sample\n")
+            before = lab["files"](target)
+            for write in (False, True):
+                with self.assertRaisesRegex(ValueError, "ambiguous"):
+                    lab["apply"](vault, write=write, rollback=True)
+            self.assertEqual(lab["files"](target), before)
+
     def test_roundtrip(self):
         import runpy
         lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))

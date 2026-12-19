@@ -15,14 +15,15 @@ BASE = {
 SOURCE = Path(__file__).resolve().parent.parent / "ruya"
 
 
-def files(folder):
+def files(folder, *, normalize=True):
     if folder.resolve(strict=True) != folder or not folder.is_dir():
         raise ValueError("unsafe path")
     result = {}
     for p in folder.iterdir():
         if p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink != 1:
             raise ValueError("unexpected entry")
-        result[p.name] = sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        data = p.read_bytes()
+        result[p.name] = sha256(data.replace(b"\r\n", b"\n") if normalize else data).hexdigest()
     return result
 
 
@@ -64,7 +65,13 @@ def apply(vault, *, write=False, rollback=False):
             backups = [p for p in target.parents[1].glob(".ruya-backup-*") if files(p) == BASE]
             if not backups:
                 raise ValueError("identify the original backup manually")
-            source = min(backups)  # All candidates match the same signed-off file hashes.
+            source = min(backups)
+            # UUID order says nothing about age. A previous cycle may have used
+            # different line endings even though the normalized hashes match.
+            if len(backups) > 1:
+                original = files(source, normalize=False)
+                if any(files(p, normalize=False) != original for p in backups if p != source):
+                    raise ValueError("ambiguous backups: identify the original bytes manually")
         plan.append((target,source))
     if not write:
         return [str(p) for p,_ in plan]
