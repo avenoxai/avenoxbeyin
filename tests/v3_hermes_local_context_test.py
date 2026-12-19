@@ -100,6 +100,18 @@ class HermesLocalContextTest(unittest.TestCase):
         (self.state / FILE).write_text('{', encoding='utf-8')
         self.check_module(None)
 
+    def test_doctor_stays_quiet_without_hermes_bad_digest_or_module(self):
+        path = self.installed_module()
+        self.check_module(None)  # Hermes never started: no record at all
+        other = hashlib.sha256(b'another module').hexdigest()
+        for value in ('abc', other.upper(), 7):
+            with self.subTest(value=value):
+                (self.state / FILE).write_text(json.dumps({'enabled': True, 'module_sha256': value}), encoding='utf-8')
+                self.check_module(None)
+        (self.state / FILE).write_text(json.dumps({'enabled': True, 'module_sha256': other}), encoding='utf-8')
+        path.unlink()
+        self.check_module(None)
+
     def human(self, local_context):
         lifecycle = {'hermes': {'status': 'observed_metadata', 'events': ['SessionStart']}}
         result = {'status': 'observed_metadata', 'pending_events': 0, 'lifecycle': lifecycle,
