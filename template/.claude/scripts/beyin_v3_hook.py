@@ -1590,9 +1590,14 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
         return None, False
     # Retention sweeps a marker by its file time, as an idle conversation's (RUNTIME.md). A message
     # keeps it in use: refresh the time at most once an hour, so a long conversation keeps its marker.
+    # A marker already past the retention age belongs to a conversation that was idle for a day; it
+    # stays expired, so the daily sweep still gives that conversation its opening once more.
     try:
-        if time.time() - marker.stat().st_mtime > ANTIGRAVITY_MARKER_REFRESH_SECONDS:
-            os.utime(marker)
+        age = time.time() - marker.stat().st_mtime
+        if age > ANTIGRAVITY_MARKER_REFRESH_SECONDS:
+            from beyin_v3_retention import SESSION_MARKER_MAX_AGE_SECONDS
+            if age < SESSION_MARKER_MAX_AGE_SECONDS:
+                os.utime(marker)
     except OSError:
         pass  # An unrefreshed marker only means the opening again after a day.
     return 'UserPromptSubmit', False
