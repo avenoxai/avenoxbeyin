@@ -134,6 +134,11 @@ class _DarwinAttributes:
 
 
 class _LinuxAttributes:
+    # The ntfs3 driver stamps WSL-style owner, group, mode and device attributes on
+    # every file Linux creates, and a note written on Windows has none (#1601).
+    # They only mirror st_uid, st_gid and st_mode, which _prepare_posix checks itself.
+    system_managed = frozenset({b'$LXUID', b'$LXGID', b'$LXMOD', b'$LXDEV'})
+
     @staticmethod
     def names(fd):
         return {os.fsencode(name) for name in os.listxattr(fd)}
