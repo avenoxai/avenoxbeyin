@@ -2271,6 +2271,20 @@ class YakalaBrokenSubtitleTest(unittest.TestCase):
         hour = [' '.join(chooser.choice(vocabulary) for _ in range(75)) for _ in range(120)]
         self.assertIsNone(yakala.bozuk_altyazi(self.transcript(hour), 3600))
 
+    def test_guards_keep_short_and_partly_looping_transcripts(self):
+        # A couple of tags among a few words is not "mostly tags": five are needed.
+        self.assertIsNone(yakala.bozuk_altyazi('Evet [Alkış] tamam, başlıyoruz.'))
+        # Under 60 words the variety checks do not run: a short chant is speech.
+        self.assertIsNone(yakala.bozuk_altyazi('Gol! ' * 20))
+        # Under three minutes the length and coverage checks do not run either.
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript([ENGLISH]), 120))
+        # One looping stretch (a chorus, an outro) in an otherwise varied hour is not a looping caption.
+        vocabulary = [''.join(letters) for letters in itertools.product('abcdefghij', repeat=3)]
+        chooser = random.Random(1219)
+        hour = [' '.join(chooser.choice(vocabulary) for _ in range(75)) for _ in range(120)]
+        hour.append('thank you for watching ' * 125)
+        self.assertIsNone(yakala.bozuk_altyazi(self.transcript(hour), 3600))
+
     def test_each_sign_of_a_broken_transcript(self):
         cases = {
             'altyazida konusma yok': '[Music]\n\n♪♪',
