@@ -988,6 +988,38 @@ log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal'
         self.assertEqual((notes['tasks/t.md']['action'], notes['tasks/t.md']['reason']),
                          ('skip', 'no byte-exact backup of the bytes before the session that the audience may see'))
 
+    def test_session_flag_accepts_24hex_hook_key_and_keeps_matching_env_id_raw(self):
+        self.run_cli('note-create', {'source': 'notes/h.md', 'text': 'before'}, session='seed')
+        self.edit_as('notes/h.md', 'before', 'after', 'raw-hook-session')
+        hook_key = session_key('raw-hook-session')
+        by_key = self.plan('--session-key', hook_key)
+        by_session = self.plan('--session', hook_key)
+        self.assertEqual(by_session, by_key)
+        self.assertEqual([n['source'] for n in by_session['notes']], ['notes/h.md'])
+        self.assertIn('plan_id', by_session)
+        applied = self.plan('--session', hook_key, '--apply', by_session['plan_id'])
+        self.assertEqual((applied['status'], applied['restored']), ('committed', ['notes/h.md']))
+        self.assertTrue((self.vault / 'notes/h.md').read_bytes().rstrip().endswith(b'before'))
+
+        # A raw 24-hex client session matching the active environment variable is still hashed as raw.
+        raw_hex = '2b' * 12
+        self.run_cli('note-create', {'source': 'notes/rawhex.md', 'text': 'initial'}, session='seed')
+        self.edit_as('notes/rawhex.md', 'initial', 'edited', raw_hex)
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID'):
+            env.pop(name, None)
+        env['CLAUDE_CODE_SESSION_ID'] = raw_hex
+        for client in ((), ('--client', 'claude')):
+            with self.subTest(client=client):
+                done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                       '--state', str(self.state), 'session-undo', '--session', raw_hex, *client,
+                                       '--plan'], text=True, encoding='utf-8', capture_output=True, timeout=60,
+                                      env=env, cwd=str(self.vault))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                raw_plan = json.loads(done.stdout)
+                self.assertEqual([n['source'] for n in raw_plan['notes']], ['notes/rawhex.md'])
+                self.assertEqual(raw_plan['session'], session_key(raw_hex))
+
 
 class ReceiptEvidenceTest(unittest.TestCase):
     """Receipt evidence from the write log (#967, part 5): derived at read time, never stored."""

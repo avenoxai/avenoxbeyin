@@ -252,8 +252,8 @@ V3 writes exclusively to its explicit managed vault files:
 - Entry point and metadata: `beyin.py`, `.beyin-runtime.json`, `.beyin-version`.
 - Scripts: `.claude/scripts/beyin_v3*.py`.
 - Managed starter skills: `.agents/skills/{beyin,beyin-doktor,beyin-guncelle,beyin-kontrol,veri-cek}/`, `.claude/skills/...`, and `.kiro/skills/...`. A same-named skill the user already has is left as it is; a rollback removes the folders of a skill the update added.
-- Platform launchers: `Beyni Guncelle.cmd`, `Beyni Güncelle.sh`, `Beyni Guncelle.command`, `Beyni Güncelle.desktop`.
-- Adapter shims: `.claude/hermes-plugin/`, `.claude/scripts/beyin_v3_kiro.py`, `.opencode/plugins/`, `.omp/hooks/`, `.pi/extensions/beyin-v3.ts`.
+- Platform launchers: `Beyni Guncelle.cmd`, `Beyni Güncelle.sh`, `Beyni Güncelle.command`, `Beyni Güncelle.desktop`.
+- Adapter shims: `.claude/hermes-plugin/`, `.claude/hermes-compat/`, `.claude/scripts/beyin_v3_hermes_compat.py`, `.claude/scripts/beyin_v3_kiro.py`, `.opencode/plugins/`, `.omp/hooks/`, `.pi/extensions/beyin-v3.ts`.
 - Harness hook declarations: `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.agents/hooks.json`, `.kiro/hooks/beyin-v3.json`.
 - Companion instruction blocks: `AGENTS.md`, `CLAUDE.md`.
 
@@ -326,8 +326,9 @@ görmek için bayraksız `project-scope list` kullan.
   `[etiket] (açıklama)` düz metindir; içindeki ayrı wikilink yine sayılır. Kısmi yol
   (`[[klasör/not]]`) ve ekler Obsidian gibi ad ve yol
   sonuyla çözülür; kod blokları ve satır içi kod sayılmaz. Hassas, arşiv (`📦 900-Archive`,
-  `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; böyle bir nota
-  giden bağlantı da kırık görünür. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
+  `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; hedef dosya
+  diskte varsa böyle bir nota giden bağlantı `broken_links` yerine
+  `withheld_targets_count` içinde sayılır. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
   bulunan düz `.md` receipt dosyalarına tam vault yoluyla verilen bağlantı çözülür; receipt
   gövdesi okunmaz ve `#başlık` bölümü doğrulanmaz. Receipt dosyaları tarama/MOC listesine
   girmez; yalın ad veya olmayan receipt hâlâ kırık sayılır. Sayılar her zaman tam döner; listeler en fazla 100 kayıt
@@ -505,7 +506,7 @@ Tanılama, eski notta en fazla 1.000 farklı kural ve düzenlemede en fazla 20 e
 
 ### Onaylanan oturum geri alması
 
-`session-undo --session ID --plan` çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session ID --apply PLAN_ID` çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
+`session-undo --session-key ANAHTAR --plan` (kancanın ve makbuzların gösterdiği 24 haneli anahtar; ham istemci kimliğiyle `--session ID`, kancanın verdiği 24 haneli anahtar `--session` ile de doğrudan tanınır) çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session-key ANAHTAR --apply PLAN_ID` (veya `--session ID`) çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
 
 Kasa yazım kilidi altında hedefler tekrar denetlenir. Her notun mevcut baytları işlemden önce yerel yedeğe alınır. Dosyalardan biri sonradan değişmişse eski plan geçerliliğini yitirir. Oturumda oluşturulan uygun notlar silinmek yerine özel işlem klasörüne arşivlenir. Çıktı arşiv yolunu gösterir. Eski metne dönüş geçmişte yeni bir sürümdür.
 

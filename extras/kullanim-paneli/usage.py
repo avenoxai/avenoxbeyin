@@ -704,8 +704,28 @@ def _tips(data):
     return tips
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    import argparse
     import sys
-    if len(sys.argv) < 2:
-        raise SystemExit('Kullanım: python3 usage.py <state-klasoru>')
-    print(json.dumps(ingest(sys.argv[1]), ensure_ascii=False))
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, 'reconfigure'):
+            continue
+        if stream.isatty():
+            stream.reconfigure(errors='replace')
+        else:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+    parser = argparse.ArgumentParser(
+        prog='usage.py',
+        description='Transkriptlerden ham mesaj metni saklamadan token kullanım ambarını günceller',
+    )
+    parser.add_argument('state', metavar='state-klasoru',
+                        help='Ambarın yazılacağı state klasörü (vault dışında)')
+    parser.add_argument('--projects-dir', type=Path, default=None,
+                        help='Özel transkript klasörü (varsayılan: $CLAUDE_CONFIG_DIR/projects veya ~/.claude/projects)')
+    args = parser.parse_args(argv)
+    print(json.dumps(ingest(args.state, projects_dir=args.projects_dir), ensure_ascii=False))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -304,10 +304,11 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) 
 def _normalize_session(session: str | None) -> str:
     if not session or session == "cli":
         return "cli"
-    session_str = str(session).strip()
-    if len(session_str) > 24:
+    session_str = str(session)
+    # Match the checkpoint receipt key for invalid raw IDs without trimming them.
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,24}", session_str):
         return hashlib.sha256(session_str.encode("utf-8")).hexdigest()[:24]
-    return session_str[:24]
+    return session_str
 
 
 def _source_key(source: str) -> str:
@@ -581,11 +582,23 @@ def _created_at(item: dict) -> float | None:
         return None
 
 
+_HASHED_SESSION = re.compile(r"[0-9a-f]{24}")
+
+
 def _matches_session(item: dict, target: str | None, *, include_cli_fallback: bool = False) -> bool:
     if target is None:
         return True
     session = item.get("session")
-    return session == target or (include_cli_fallback and session == "cli")
+    if session == target or (include_cli_fallback and session == "cli"):
+        return True
+    if not isinstance(session, str) or not session or not _HASHED_SESSION.fullmatch(target):
+        return False
+    # Older rows kept invalid short keys. Normalize the exact stored spelling on read only.
+    # Old trimming lost any padding; a valid stored key cannot be attributed to a padded ID.
+    try:
+        return _normalize_session(session) == target
+    except UnicodeEncodeError:
+        return False  # An escaped lone surrogate could not have been written by staging.
 
 
 def list_candidates(state: Path, session: str | None = None, status: str = "candidate", scope: str | None = None,
@@ -655,8 +668,8 @@ def _iter_candidates(state, session, status, scope, since, *, strict, include_cl
     elif not ledger.is_file():
         return
     target_sess = _normalize_session(session) if session else None
-    # Legacy callers treated a session that normalizes to empty as unfiltered.
-    if include_cli_fallback and target_sess == "":
+    # Legacy listing treats a whitespace-only session as unfiltered.
+    if include_cli_fallback and session and str(session).isspace():
         target_sess = None
     try:
         with _ledger_lines(ledger, max_bytes) as f:
@@ -754,10 +767,11 @@ def _resolution_match(line, target_session, source_keys, scope=None):
 def _resolution_rows(lines, target_session, source_keys, scope, *, state, vault, automatic):
     """Choose visible rows under the writer lock, keeping unrelated ledger bytes out of memory."""
     groups, refs = {}, set()
+    literal_only = target_session is not None and not _HASHED_SESSION.fullmatch(target_session)
     for position, line in enumerate(lines):
         # An unescaped JSON string must contain its decoded value verbatim.
-        # Keep every possible match and every escaped row on the full parser.
-        if target_session is not None and target_session not in line and "\\" not in line:
+        # A hashed target can also match an old row without the literal key.
+        if literal_only and target_session not in line and "\\" not in line:
             continue
         item = _resolution_match(line, target_session, source_keys, scope)
         if item is None:

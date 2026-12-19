@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
@@ -267,6 +268,31 @@ class JobsRefsTest(unittest.TestCase):
                 self.assertIn(f"referans: {shared / 'logo.png'} (JSONL klasörünün dışında)", stdout)
                 self.assertIn(f"referans: {self.pack / 'v01.png'}", stdout)
                 self.assertNotIn(f"{self.pack / 'v01.png'} (JSONL", stdout)
+
+    def test_agy_dry_run_shows_where_every_prompt_file_comes_from(self):
+        (self.pack / "temel.txt").write_text("A calm desk cover.", encoding="utf-8")
+        jobs = self.jobs({"id": "k1", "prompt_file": "temel.txt"}, {"id": "k2", "prompt": "Inline cover prompt."})
+        expected = f"    istek dosyası: {self.pack / 'temel.txt'}"
+        code, stdout, stderr = run_main(["agy", "--jobs", str(jobs), "--out", str(self.out), "--kuru"])
+        self.assertEqual(code, 0, stdout + stderr)
+        self.assertIn(expected, stdout)
+        self.assertEqual(stdout.count("istek dosyası:"), 1)
+        self.assertIn("Hiçbir şey üretilmedi (--kuru).", stdout)
+        self.assertFalse(self.out.exists())
+
+        env = inherited_env(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        for name in ("OPENAI_API_KEY", "KAPAK_AGY_MODEL", "KAPAK_AGY_BIN", "KAPAK_AGY_BRAIN"):
+            env.pop(name, None)
+        proc = subprocess.run(
+            [sys.executable, "-B", str(PACK / "uret.py"), "agy", "--jobs", str(jobs),
+             "--out", str(self.out), "--kuru"],
+            capture_output=True, text=True, encoding="utf-8", env=env, timeout=60, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(expected, proc.stdout)
+        self.assertEqual(proc.stdout.count("istek dosyası:"), 1)
+        self.assertIn("Hiçbir şey üretilmedi (--kuru).", proc.stdout)
+        self.assertFalse(self.out.exists())
 
     def test_codex_path_refuses_a_non_image_ref_before_anything_runs(self):
         jobs = self.jobs({"id": "k1", "prompt": "a cover", "refs": [str(self.private / "anahtar")]})

@@ -814,6 +814,66 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(later.get("candidates_resolved"), 1)
         self.assertEqual(list_candidates(self.state, status="candidate"), [])
 
+    def test_later_checkpoint_receipt_distills_learning_for_invalid_short_session(self):
+        source = "knowledge/test.md"
+        for raw in ("a:b", " ab "):
+            with self.subTest(session=raw):
+                candidate = f"Lesson for {raw!r}"
+                learn = {"learn": [{"candidate": candidate, "source": source}]}
+                result = run_checkpoint(self.sync, self.vault, self.state, learn, "hermes", raw)
+                self.assertEqual(result["steps"]["learn"], {"status": "recorded", "count": 1})
+                row = next(r for r in list_candidates(self.state, status="candidate")
+                           if r["candidate"] == candidate)
+
+                receipt = {"receipt": {"event_id": f"cp-learn-{raw!r}",
+                                       "summary": "Lesson recorded in the note.", "refs": [source]}}
+                result = run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", raw)
+                self.assertEqual(result["steps"]["receipt"], "succeeded")
+                updated = next(r for r in list_candidates(self.state, status=None) if r["id"] == row["id"])
+                self.assertEqual(updated["status"], "distilled")
+
+    def test_legacy_invalid_learning_key_matches_raw_lookup_and_checkpoint_receipt(self):
+        from beyin_v3_learning import LEARNING_STATE_FILE, has_candidates
+
+        raw, source, candidate = "a:b", "knowledge/test.md", "Legacy lesson"
+        key = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        identity = json.dumps(["checkpoint-learn", raw, candidate, source, "global"], ensure_ascii=False)
+        row = {"id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16],
+               "created_at": datetime.now(timezone.utc).isoformat(), "session": raw,
+               "candidate": candidate, "source": source, "scope": "global", "status": "candidate"}
+        ledger = self.state / LEARNING_STATE_FILE
+        ledger.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+        learn = {"learn": [{"candidate": candidate, "source": source}]}
+        retry = run_checkpoint(self.sync, self.vault, self.state, learn, "hermes", raw)
+        self.assertEqual(retry["steps"]["learn"], {"status": "unchanged", "count": 0})
+        self.assertEqual(list_candidates(self.state), [row])
+        for lookup in (raw, key):
+            with self.subTest(lookup=lookup):
+                self.assertEqual(list_candidates(self.state, lookup, include_cli_fallback=False), [row])
+                self.assertTrue(has_candidates(self.state, lookup))
+
+        receipt = {"receipt": {"event_id": "cp-learn-legacy", "summary": "Legacy lesson distilled.",
+                               "refs": [source]}}
+        result = run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", raw)
+        self.assertEqual(result["steps"]["receipt"], "succeeded")
+        updated, = list_candidates(self.state, status=None)
+        self.assertEqual((updated["id"], updated["session"], updated["status"]), (row["id"], raw, "distilled"))
+        before_retry = ledger.read_bytes()
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", raw)
+                         ["steps"]["receipt"], "succeeded")
+        self.assertEqual(ledger.read_bytes(), before_retry)
+
+    def test_padded_learning_lookup_does_not_alias_valid_stripped_key(self):
+        row = stage_candidate(self.state, "ab", "Valid-session lesson", source="knowledge/test.md")
+        self.assertEqual(list_candidates(self.state, "ab", include_cli_fallback=False), [row])
+        self.assertEqual(list_candidates(self.state, " ab ", include_cli_fallback=False), [])
+        receipt = {"receipt": {"event_id": "cp-learn-padded", "summary": "Separate session.",
+                               "refs": ["knowledge/test.md"]}}
+        result = run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", " ab ")
+        self.assertEqual(result["steps"]["receipt"], "succeeded")
+        self.assertEqual(list_candidates(self.state, "ab", include_cli_fallback=False), [row])
+
     def test_long_raw_session_receipt_takes_the_card_and_hook_key(self):
         # Hermes Desktop passes `local-` + 64 hex (#1415): the card took the hook's key but the
         # receipt kept the raw value and was refused, leaving a card without its receipt.
