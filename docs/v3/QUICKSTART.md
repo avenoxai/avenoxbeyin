@@ -372,6 +372,9 @@ never fabricates trust hashes or bypasses review. Antigravity also requires
 trusting the vault folder before project hooks can run; review its folder trust
 prompt in the client. Kiro IDE 1.x and CLI V3 load `.kiro/hooks/beyin-v3.json`;
 review it in the Agent Hooks panel or CLI `/hooks` (see [KIRO.md](KIRO.md)).
+Hermes loads plugins only from its own plugin folder: link the installed
+`.claude/hermes-plugin` there once and enable it (see [HERMES.md](HERMES.md)).
+Pi loads `.pi/extensions/` only after its project trust decision (see [PI.md](PI.md)).
 Start a fresh Claude/Codex/Antigravity/Kiro/Hermes/OpenCode/OMP/Pi session. Files
 existing on disk do not prove actual client delivery.
 
