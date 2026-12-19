@@ -158,6 +158,72 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertIn(equals, commands)
         self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
 
+    def other_state_after_install(self):
+        # settings.json is managed from the first install; the user adds a registration for another
+        # state (a cloud copy of this vault) afterwards, and an update runs over it.
+        self.cli()
+        path = self.vault / '.claude/settings.json'
+        cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                         self.vault, '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        data.setdefault('hooks', {}).setdefault('PreCompact', []).append({'hooks': [{'type': 'command', 'command': cloud}]})
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        result = self.cli()
+        self.assertIn(cloud, all_commands(path))
+        self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
+        return path, cloud
+
+    def test_other_state_hook_added_after_install_survives_update_then_uninstall(self):
+        path, cloud = self.other_state_after_install()
+        self.cli('--uninstall')
+        self.assertIn(cloud, all_commands(path))
+
+    def test_other_state_hook_added_after_install_survives_update_then_client_off(self):
+        path, cloud = self.other_state_after_install()
+        (self.vault / '.beyin-parts.json').write_text(json.dumps({'parts': {'hooks/claude': 'off'}}), encoding='utf-8')
+        self.cli()
+        self.assertIn(cloud, all_commands(path))
+
+    def test_other_state_exemption_is_only_for_shared_settings_json(self):
+        # The exemption is ee3e2880's: .claude/settings.json only. The same registration added to
+        # the machine's own settings.local.json or .codex/hooks.json after install changes a
+        # managed file as before: update refuses and the file keeps what the user added.
+        for name, harness in (('.claude/settings.local.json', 'claude'), ('.codex/hooks.json', 'codex')):
+            with self.subTest(file=name):
+                self.cli()
+                path = self.vault / name
+                cloud = self.installer.commands([sys.executable, self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault',
+                                                 self.vault, '--state', self.base / 'cloud-state', '--harness', harness])[0]
+                installed = path.read_bytes()
+                data = json.loads(path.read_text(encoding='utf-8-sig'))
+                data.setdefault('hooks', {}).setdefault('PreCompact', []).append({'hooks': [{'type': 'command', 'command': cloud}]})
+                path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+                before = path.read_bytes()
+                for args in ((), ('--uninstall',)):
+                    result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
+                                             '--state', str(self.state), *args],
+                                            cwd=ROOT, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=300)
+                    self.assertNotEqual(result.returncode, 0, (args, result.stdout))
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertIn(cloud, all_commands(path))
+                path.write_bytes(installed)  # the next file starts from the installed state
+
+    def test_resolve_false_reads_no_disk_for_other_state_check(self):
+        # Uninstall and client off ask with resolve=False: no link is followed, no path is resolved.
+        from unittest import mock
+        link = self.base / 'vault-link'
+        link.symlink_to(self.vault, target_is_directory=True)  # a spelling only a resolve would match
+        other = self.installer.commands([sys.executable, link / '.claude/scripts/beyin_v3_hook.py', '--vault', link,
+                                         '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
+        handler = {'type': 'command', 'command': other}
+        real = os.path.realpath
+        with mock.patch.object(self.installer.os.path, 'realpath', side_effect=real) as spy:
+            self.assertFalse(self.installer.other_state_runner(handler, self.vault, self.state, resolve=False))
+            self.assertTrue(self.installer.managed_handler(handler, [], (), self.vault, resolve=False, state=self.state))
+            self.assertEqual(spy.call_count, 0)
+            self.assertTrue(self.installer.other_state_runner(handler, self.vault, self.state, resolve=True))
+            self.assertGreater(spy.call_count, 0)
+
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
         self.cli('--uninstall')
