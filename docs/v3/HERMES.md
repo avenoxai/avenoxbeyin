@@ -362,6 +362,13 @@ işler bitince gateway servisini yeniden başlat veya elle başlattığın `herm
 arka ucunu kapatıp yeniden aç. Birden çok profil varsa yalnız ilgili profilleri yeniden başlat.
 Bu adım yerel CLI/TUI uyarlamasından ayrıdır; Beyin güncelleyicisi servisleri yeniden başlatmaz.
 
+`beyin.py doctor`, gateway açılırken kaydedilen modül karması diskteki dosyayla uyuşmuyorsa
+yeniden başlatma uyarısı verir. Bu kayıt gateway’in hâlâ çalıştığını kanıtlamaz.
+Birden çok Hermes süreci aynı state dizinini paylaşıyorsa son kaydedenin yazdığı karma
+geçerli olur. Bu yüzden uyarı eksik kalabilir.
+Eski gateway bu damgayı yazmadığı için ilk yeniden başlatmaya
+kadar `doctor` bu konuda sessiz kalır.
+
 - **Normal CLI ve TUI.** Yukarıdaki uyarlamayı kullandığın Hermes kaynak kopyasına uygula.
   Profili kullanan gateway ve istemcileri yeniden başlat. Kasada veya altında açtığın
   terminal otomatik bağlam alır. Aynı konuşmaya dışarıdan yeniden bağlanırsan o terminalin
