@@ -172,6 +172,19 @@ class AndroidNoteMetadataTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, r'permissions: security\.other$'):
                 metadata._apply_permissions_and_attributes(Fake(), 1, 2, 0o600)
 
+    def test_bionic_backend_refuses_an_attribute_list_over_one_mebibyte(self):
+        backend = object.__new__(metadata._BionicAttributes)
+        sizes = []
+
+        def flistxattr(fd, buffer, size):
+            sizes.append(size)
+            return 1024 * 1024 + 1
+
+        backend.lib = type('Lib', (), {'flistxattr': staticmethod(flistxattr)})
+        with self.assertRaisesRegex(OSError, 'exceeds the supported copy size'):
+            backend.names(3)
+        self.assertEqual(sizes, [0])  # refused before any buffer is allocated
+
 
 if __name__ == '__main__':
     unittest.main()
