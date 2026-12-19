@@ -22,7 +22,7 @@ def files(folder):
     for p in folder.iterdir():
         if p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink != 1:
             raise ValueError("unexpected entry")
-        result[p.name] = sha256(p.read_bytes().replace(b"\\r\\n", b"\\n")).hexdigest()
+        result[p.name] = sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     return result
 
 

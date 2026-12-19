@@ -23,6 +23,19 @@ class RuyaLab(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertRegex(result.stderr, r"Ran [1-9]\d* tests")
 
+    def test_upgrade_accepts_windows_newlines_but_not_changed_escape_sequences(self):
+        import runpy
+        files = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))["files"]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            script = folder/"example.py"
+            script.write_bytes(b'line = "\\r\\n"\n')
+            original = files(folder)
+            script.write_bytes(b'line = "\\r\\n"\r\n')
+            self.assertEqual(files(folder), original)
+            script.write_bytes(b'line = "\\n"\n')
+            self.assertNotEqual(files(folder), original)
+
     def test_roundtrip(self):
         import runpy
         lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
