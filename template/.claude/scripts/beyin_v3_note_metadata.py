@@ -24,12 +24,26 @@ def _staging_is_private(directory_mode, note_mode):
     return not (directory_mode & 0o077 & ~note_mode)
 
 
+def _single_link(info):
+    """True unless another name points at the same file.
+
+    Google Drive for desktop serves every file through a virtual filesystem that
+    reports no link count at all (st_nlink == 0): os.lstat, os.fstat and the Win32
+    handle all report 0, for new files as well (#1163). A count of 0 is not a second
+    link, so Windows accepts it. A POSIX count of 0 means the file was unlinked
+    while open, which stays refused.
+    """
+    if info.st_nlink == 1:
+        return True
+    return os.name == 'nt' and info.st_nlink == 0
+
+
 def _snapshot(path):
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+    if (not stat.S_ISREG(info.st_mode) or not _single_link(info) or
             getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise OSError('note replacement requires a single-link regular file')
     return info
