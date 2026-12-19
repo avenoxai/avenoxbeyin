@@ -20,6 +20,8 @@ import time
 import unittest
 from unittest import mock
 
+from tests.v3_package_helpers import inherited_env
+
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'extras' / 'kullanim-paneli'
 sys.path.insert(0, str(PACK))
@@ -271,8 +273,7 @@ class UsageCliTest(unittest.TestCase):
         self.cwd.mkdir()
 
     def _env(self, **extra):
-        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'CLAUDE_CONFIG_DIR': str(self.root), **extra}
-        return env
+        return inherited_env(**{'PYTHONDONTWRITEBYTECODE': '1', 'CLAUDE_CONFIG_DIR': str(self.root), **extra})
 
     def test_help_flag_prints_usage_and_writes_nothing_to_cwd(self):
         for flag in ('--help', '-h'):
