@@ -1,5 +1,12 @@
 # Rüya sürüm geçmişi
 
+## 0.5.3 · 19 Aralık 2026
+
+- Haftalık raporda notların dönem sonu ve sohbetin tarandığı an ayrı yazılır. Gecikmeli çalışmada tarihler farklı olabilir. Seçim kapsamı değişmez.
+- Değerlendirmede olay toplamları korunur. Kart başına son karar ve son sonuç ayrı sayılır. Arşivdeki taslak ve önceki sürüm yanıtları ayrıca gösterilir.
+- Geri dönüşte birden fazla yedek aynı metni farklı satır sonlarıyla içeriyorsa araç özgün dosyayı tahmin etmeden durur. Yedekler korunur.
+- Güncellemede beceri, araştırma ve otomasyonu birlikte alın. İzinlerinizi gözden geçirip yerel ayar sürümünü 0.5.3 yapın. Deneme verisi 0.3.0 biçiminde kalır. Yeni izin veya zamanlayıcı eklenmez.
+
 ## 0.5.2 · 18 Aralık 2026
 
 - Araştırma dizinine alınmayan dosyalarda başlangıç ve teslim anındaki içerik özetleri karşılaştırılır. Değişmeyen dosyalar yeni karar sayılmaz. Yeni ve değişmiş belgeler denetlenir. Bu karşılaştırma paylaşım iznini genişletmez.

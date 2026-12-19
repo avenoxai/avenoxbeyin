@@ -1,4 +1,4 @@
-# Rüya 0.5.2 · Araştırma ve inceleme
+# Rüya 0.5.3 · Araştırma ve inceleme
 
 **Kapalı başlar.** [Elle inceleme](../ruya/README.md) için model, ek Python paketi veya görev gerekmez. Bu klasör zamanlayıcı kurmaz. Bir özelliğin ayarını açmak izin verir, çalıştırmak için ilgili komut gerekir. Temel V3 aramasını ve sohbet kancasını değiştirmez.
 
@@ -6,7 +6,7 @@
 
 Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
 
-[0.5.2 değişiklikleri ve yükseltme notları](CHANGELOG.md)
+[0.5.3 değişiklikleri ve yükseltme notları](CHANGELOG.md)
 
 ## Kurulum
 
@@ -79,9 +79,13 @@ Güncelliği doğrulanamayan kartın metni ve bağlantıları gizlenir. Kimliği
 
 Kullanıcının açık yanıtı bir uygulama talimatı değilse `close KART not --note GEREKÇE` ile kapatılır. Seçenekler `reddet`, `not`, `test`, `kosullu`, `kapsam`. Bu işlem eski kanıta dayanarak kaynak düzenlemez. Gerekçeler yerel kalır. `archive_feedback` daha önceki taslak ve arşiv kararlarını yeni kart üretmeden kaydeder. Aynı kanıtla yinelenen hedef ve eylem, bilinen ifade değişiklikleriyle birlikte süzülür. Eylem değiştiğinde veya karşı kanıt geldiğinde önceki kararın kapsamını kontrol edin. İsteğe bağlı, en az üç sözcükten oluşan yerel eşleşme kümeleri farklı ifade edilmiş tekrarları azaltır. Anlam eşitliği garanti edilmez.
 
+### Karar sayılarını okuma
+
+Değerlendirme dosyasındaki `decisions` ve `outcomes` olayları sayar. Aynı kartı önce bekletip sonra kabul etmek iki olaydır. `latest_card_decisions` ve `latest_card_outcomes` her kart için yalnız son kaydı sayar. `archived_feedback` önceki sürüm ve taslaklara verilen yanıtları kartlardan ayırır.
+
 ## Durdurma ve geri dönüş
 
-Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.
+Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Özgün yedekler satır sonları açısından birbirinden farklıysa otomatik geri dönüş durur. Bu durumda yükseltmede bildirilen yedeği kontrol edin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.
 
 ## Testler
 

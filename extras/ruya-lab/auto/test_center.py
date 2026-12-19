@@ -142,7 +142,7 @@ class CenterTests(unittest.TestCase):
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
         self.assertEqual(before, db.read_bytes())
-        self.assertIn("Rüya 0.5.2", pages["Rüya Merkezi"])
+        self.assertIn("Rüya 0.5.3", pages["Rüya Merkezi"])
         for i in (2,3):
             self.assertIn(f"{i:016x}", pages["Bekleyen Öneriler"])
         self.assertIn("**2** kaynak kontrolü bekleyen", pages["Rüya Merkezi"])
