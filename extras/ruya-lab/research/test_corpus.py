@@ -233,6 +233,17 @@ class TestCorpus(unittest.TestCase):
             for value in ("45200","594823","gizliyumurta","30241"):
                 self.assertNotIn(value,output)
 
+    def test_inline_opt_out_and_sensitive_tag_stay_local(self):
+        self.note("knowledge/Shared.md", "# Paylaşım\n\nortakkanarya Müşteri Arşiv")
+        self.note("knowledge/Inline.md", "# Şifre\n\nsatirkanarya [private] Müşteri")
+        self.note("knowledge/Tagged.md", "---\ntags: [sensitive]\n---\n# Arşiv\n\netiketkanarya",
+                  tags=["sensitive"])
+        self.corpus.refresh()
+        self.assertTrue(self.corpus.search("ortakkanarya", remote=True))
+        for word in ("satirkanarya", "etiketkanarya"):
+            self.assertTrue(self.corpus.search(word, 4))
+            self.assertFalse(self.corpus.search(word, remote=True))
+
     def test_status_counters_and_navigation_edges_are_not_derivatives(self):
         import corpus
         perf = "🌙 860-Ruya/Performans.md"
