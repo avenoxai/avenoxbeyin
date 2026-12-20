@@ -683,6 +683,47 @@ class HookInstallerTest(unittest.TestCase):
         self.lifecycle('PostToolUse', 'continued', 'claude')
         self.assertEqual(self.lifecycle('Stop', 'continued', 'claude').get('decision'), 'block')
 
+    def test_codex_annotation_search_uses_the_question_not_editor_metadata(self):
+        engine = self.seed()
+        (self.vault / 'notes/editor.md').write_text(
+            'Display the selected text and comment together. Include annotations in display order, '
+            'preserving each original message and selection.', encoding='utf-8')
+        engine.sync()
+        prompt = ('# Response annotations:\nEach item contains text selected from an earlier Codex response '
+                  'and may include a user comment. Use every selection as context.\n'
+                  '<response-annotations>\n' + json.dumps([{
+                      'text': 'Schedule', 'annotation': 'Who owns Nebula calibration?',
+                      'source': {'messageId': 'editor-metadata', 'startOffset': 0, 'endOffset': 8},
+                  }]) + '\n</response-annotations>\n\n## My request:\n')
+        result = self.lifecycle('UserPromptSubmit', 'selection', 'codex', prompt=prompt)
+        text = result['hookSpecificOutput']['additionalContext']
+        self.assertIn('notes/task.md', text)
+        self.assertNotIn('notes/editor.md', text)
+        self.assertNotIn('annotations', text)
+
+        from beyin_v3 import MemoryStore
+        store = MemoryStore(self.state, self.vault, read_only=True)
+        turn = self.hook.prompt_context(store, 'codex', {'prompt': prompt}, 5000)
+        self.assertEqual([r['source'] for r in turn.delivered['records']], ['notes/task.md'])
+
+    def test_annotation_envelope_only_affects_codex_retrieval(self):
+        header = ('# Response annotations:\nEach item contains text selected from an earlier Codex response.'
+                  '\n<response-annotations>\n')
+        ending = '\n</response-annotations>\n\n## My request:\n'
+        selected = 'quoted </response-annotations> [nosave]'
+        prompt = header + json.dumps([{'text': selected, 'annotation': 'süre'},
+                                      {'text': 'other', 'annotation': 'renk'}]) + ending + 'kaç?'
+        payload = {'prompt': [{'type': 'text', 'text': prompt}]}
+        self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre\nrenk\nkaç?')
+        self.assertEqual(self.hook._retrieval_query('claude', payload), prompt)
+        self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
+        only_selection = header + json.dumps([{'text': 'Nebula'}]) + ending
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': only_selection}), 'Nebula')
+        for raw in ('plain', 'example: ' + prompt, header + '[', header + '[null]' + ending,
+                    header + '[{"text":"x","annotation":7}]' + ending, prompt.split(ending)[0]):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
+
     def test_user_prompt_submit_accepts_null_and_block_list_prompts(self):
         self.seed()
         for index, prompt in enumerate((None, [{'type': 'text', 'text': 'Nebula calibration owner'}], 42)):
