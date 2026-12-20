@@ -279,7 +279,7 @@ def _reports(private, project, now, rows):
         if state != "ok":
             rows[title].append(summary)
             continue
-        fields = (("proposals", "öneri"), ("open", "açık iş"), ("uncertain", "belirsiz")) if mode == "weekly" else (
+        fields = (("proposals", "öneri"), ("open", "açık iş"), ("uncertain", "belirsiz öneri")) if mode == "weekly" else (
             ("goals", "hedef"), ("stalled", "duraklama"), ("patterns", "örüntü"), ("lessons", "ders"))
         counts = status["counts"]
         info = " · ".join(f"{_num(counts.get(key))} {label}" for key, label in fields)
@@ -295,7 +295,20 @@ def _reports(private, project, now, rows):
         rows["usage"].append(f"{tag} · Astra tokenları {_tokens(coverage['usage'])}")
         if mode == "monthly":
             continue
-        if data := coverage["scope"].get("jev"):
+        scope = coverage["scope"]
+        if scope.get("chat_status") == "ok":
+            seen_count = _num(scope.get("messages_seen"))
+            if seen_count == 0:
+                rows[title][-1] += " · İncelemeye uygun sohbet iletisi yok"
+            elif seen_count != UNKNOWN:
+                rows[title][-1] += f" · Seçilen ileti {_num(counts.get('selected_messages'))}/{seen_count}"
+        elif scope.get("chat_status"):
+            rows[title][-1] += " · Sohbet kapsamı eksik"
+        # A notes-only report may have no decision packet at all.
+        if "audit_total" in counts:
+            rows[title][-1] += (f" · Belirsiz iş satırı {_num(counts.get('audit_uncertain'))}"
+                                f"/{_num(counts['audit_total'])}")
+        if data := scope.get("jev"):
             rows["jev"].append(f"{tag} · {_jev(data)}")
         packet = folder / "packet.json"
         if not _plain_file(packet):
@@ -307,6 +320,14 @@ def _reports(private, project, now, rows):
                 rows["no_packet"].append(f"{link} · bu koşunun karar paketi doğrulanamadı.")
                 continue
         data = _load(packet)
+        # Older summaries count low-confidence proposals only. Recover the
+        # task counts from the matching packet without copying evidence.
+        audit = data.get("audit")
+        if ("audit_total" not in counts and "version" in status and isinstance(audit, list)
+                and all(isinstance(row, dict) and row.get("disposition") in
+                        ("tracked", "closed", "parked", "missing", "uncertain") for row in audit)):
+            uncertain = sum(row["disposition"] == "uncertain" for row in audit)
+            rows[title][-1] += f" · Belirsiz iş satırı {uncertain}/{len(audit)}"
         if data["batch"] in closed:
             continue
         for item in data["candidates"]:

@@ -1,5 +1,11 @@
 # Rüya sürüm geçmişi
 
+## 0.5.4 · 20 Aralık 2026
+
+- Haftalık İncelemeler, düşük güvenli önerilerle durumu belirsiz iş satırlarını ayrı gösterir. Yeni rapor özetleri iş sayılarını karar paketi oluşmadığında da saklar. Eski raporlarda doğrulanmış paketin denetim satırları kullanılır.
+- Merkez, sohbet taramasında uygun ileti bulunmamasıyla eksik taramayı ayırır. Haftalık Jev yalnız seçilmiş kullanıcı iletilerini ölçer.
+- Beceriyi, araştırmayı ve otomasyonu birlikte güncelleyip yerel ayar sürümünü 0.5.4 yapın. 0.5.3 haftalık paketleri yalnızca sürüm alanı değiştiyse ve dayanaklar hâlâ doğrulanıyorsa kullanıcı kararıyla sonuçlandırılabilir. Geçmiş rapor ve kararlar yeniden yazılmaz.
+
 ## 0.5.3 · 19 Aralık 2026
 
 - Otomatik sonuç dizini eski bir kaydı listeden çıkardığında, üstte kalan değişmemiş satır yeniden karar sayılmaz. Yeni kayıtlar denetlenmeye devam eder.

@@ -1,4 +1,4 @@
-"""Rüya 0.5.3. No scheduling, model calls or source edits at import or invocation."""
+"""Rüya 0.5.4. No scheduling, model calls or source edits at import or invocation."""
 from __future__ import annotations
 import argparse
 from datetime import date
@@ -18,7 +18,7 @@ import review
 import strategy
 import weekly
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 
 
 def parse():
@@ -96,9 +96,13 @@ def _automatic(a, packet, view):
         raise PermissionError("Missing automation settings")
     cfg = load(config)
     private = weekly._directory(cfg["private"])
-    if (cfg.get("version") != VERSION or meta["version"] != VERSION
+    # 0.5.4 changed report counts only. Compare the entire permission
+    # snapshot at the original version, and still revalidate live evidence.
+    release = meta["version"]
+    compatible = release == VERSION or (VERSION, release) == ("0.5.4", "0.5.3")
+    if (cfg.get("version") != VERSION or not compatible
             or cfg.get("weekly") is not True or cfg.get("astra") is not True
-            or review.digest(cfg) != meta["settings"]
+            or review.digest(dict(cfg, version=release)) != meta["settings"]
             or Path(cfg["skill"]) != Path(__file__).resolve().parent
             or a.state != private/"history" or a.project != Path(cfg["project"])
             or (private/"DUR").exists() or (Path(cfg["auto_dir"])/"DUR").exists()
@@ -108,7 +112,7 @@ def _automatic(a, packet, view):
     due = date.fromisoformat(status["scheduled_for"]).isoformat()
     counts = status["counts"]
     if (status["status"] != "ok" or status["mode"] != "weekly"
-            or status["version"] != VERSION or path.parent.name != "weekly-" + due
+            or status["version"] != release or path.parent.name != "weekly-" + due
             or status["start"] != meta["at"] or status["period_end"] != due
             or counts["selected_messages"] != len(meta["messages"])
             or counts["selected_notes"] != len(meta["notes"])

@@ -197,6 +197,7 @@ def run_review(mode,end,now,dest,*,probe=False):
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
         summary=dict(proposals=len(checked["proposals"]),open=len(checked["open"]),
                      uncertain=len(checked["uncertain"]),selected_messages=scope["messages_used"],
+                     audit_total=checked["audit"]["total"],audit_uncertain=checked["audit"]["uncertain"],
                      selected_notes=scope["notes_used"],chat_status=scope["chat_status"])
         aliases={"msg"+str(i+1):r["id"] for i,r in enumerate(raw)}
         for item in packet["candidates"]+packet["audit"]:

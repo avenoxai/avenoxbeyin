@@ -72,6 +72,36 @@ class CenterTests(unittest.TestCase):
             pages = center.render(**self.args)
             self.assertEqual("Saksı" in pages["Bekleyen Öneriler"], bool(marker and marker != "0"*64))
 
+    def test_weekly_distinguishes_unclear_tasks_from_low_confidence_proposals(self):
+        path = self.weekly()
+        packet = json.loads((path/"packet.json").read_text())
+        packet["audit"] = [dict(disposition=state) for state in ("uncertain", "tracked", "uncertain")]
+        save(path/"packet.json", packet)
+        status = json.loads((path/"status.json").read_text())
+        status["version"] = "0.5.3"
+        status["counts"].update(selected_messages=0, packet_sha256=sha256((path/"packet.json").read_bytes()).hexdigest())
+        save(path/"status.json", status)
+        save(path/"coverage.json", dict(scope=dict(chat_status="ok", messages_seen=0), usage=[]))
+        page = center.render(**self.args)[center.WEEK]
+        self.assertIn("0 belirsiz öneri", page)
+        self.assertIn("Belirsiz iş satırı 2/3", page)
+        self.assertIn("İncelemeye uygun sohbet iletisi yok", page)
+        save(path/"packet.json", dict(packet, audit=[]))
+        self.assertNotIn("Belirsiz iş satırı", center.render(**self.args)[center.WEEK])
+
+    def test_notes_only_does_not_imply_empty_chat_window(self):
+        path = self.weekly()
+        save(path/"coverage.json", dict(scope=dict(chat_status="PrivateError", messages_seen=0), usage=[]))
+        status = json.loads((path/"status.json").read_text())
+        status["counts"].update(audit_total=4, audit_uncertain=1)
+        save(path/"status.json", status)
+        (path/"packet.json").unlink()
+        page = center.render(**self.args)[center.WEEK]
+        self.assertIn("Sohbet kapsamı eksik", page)
+        self.assertIn("Belirsiz iş satırı 1/4", page)
+        self.assertNotIn("PrivateError", page)
+        self.assertNotIn("ileti yok", page)
+
     def test_disabled_jev_and_partial_usage(self):
         row = dict(status="disabled",eligible=7,scored=0,flagged=0,astra=2,caught=0,missed=0,
                    unmeasured=2, usage={}, requests=0)
@@ -142,7 +172,7 @@ class CenterTests(unittest.TestCase):
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
         self.assertEqual(before, db.read_bytes())
-        self.assertIn("Rüya 0.5.3", pages["Rüya Merkezi"])
+        self.assertIn("Rüya 0.5.4", pages["Rüya Merkezi"])
         for i in (2,3):
             self.assertIn(f"{i:016x}", pages["Bekleyen Öneriler"])
         self.assertIn("**2** kaynak kontrolü bekleyen", pages["Rüya Merkezi"])
