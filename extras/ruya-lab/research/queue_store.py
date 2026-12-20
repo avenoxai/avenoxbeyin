@@ -6,7 +6,7 @@ from delivery import _ruya3_guard,_ruya3_inventory,_ruya3_policy,_ruya3_read,_ru
 
 OPEN=('ready','small','hold','offered')
 TYPES={'skill':'Beceri taslağı','link':'Bağlantı','finding':'Bulgu','dependency':'Bağlı plan',
-       'repeat':'Tekrar','outcome':'Sonuç','transfer':'Yöntem','conflict':'Çelişki'}
+       'repeat':'Tekrar','outcome':'Sonuç','transfer':'Yöntem','conflict':'Hatırlatma · Plan çelişkisi'}
 STATUS={'ready':'Özet bekliyor','small':'Yalnız inceleme sayfası','hold':'Beklemede','offered':'Özete eklendi, yanıt yok'}
 def enc(v):return json.dumps(v,sort_keys=True,ensure_ascii=False,separators=(',',':'))
 def digest(s):return hashlib.sha256(s if isinstance(s,bytes) else s.encode()).hexdigest()
@@ -250,6 +250,21 @@ def method(item,k,links):
         '## Adımlar',*['- '+render(t) for t in skill['steps']],'','## İstisna',render(skill['exception']),
         '','## Sonraki sınama',render(skill['test']),'','## Kanıt',*links,''])
 
+def record_review(c,vault,home,key,token,reason,group=''):
+    """Store a local routing result against exact evidence. Never update a decision."""
+    vault,home,state=_active(c,vault,home)
+    row=c.execute("SELECT body,snapshot,state FROM cards WHERE id=?",(key,)).fetchone()
+    if not row or row[2] not in OPEN:raise ValueError('not open')
+    result=_ruya3_guard(c,vault,state).inspect(key,json.loads(row[0]),row[1])
+    if not token or result.get('token')!=token:raise ValueError('review changed')
+    if reason not in ('unrelated','scope','distant','uncertain','conflict','recorded','duplicate'):
+        raise ValueError('review reason')
+    if (group or reason=='duplicate') and (not re.fullmatch('[0-9a-f]{16}',group) or group==key or
+            not c.execute("SELECT 1 FROM cards WHERE id=?",(group,)).fetchone()):
+        raise ValueError('review group')
+    log(c,'review_only',id=key,reason=reason,token=token,group=group)
+
+
 def display(c,vault,home):
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
@@ -258,16 +273,28 @@ def display(c,vault,home):
     from ruya_settings import VERSION as release
     page=['# Rüya incelemesi','',time.strftime('%Y-%m-%d %H.%M')+' · '+release,'',
           'Kart koduyla Uygula, Düzenle, Beklet veya Reddet diyebilirsin. Bu kararlar yalnız deney kaydına yazılır. Not düzenleme ve beceri etkinleştirme ayrı bir karar gerektirir.','']
-    visible=[]; blocked=[]
+    from delivery import _ruya3_labels
+    visible=[]; blocked=[]; reviews=[]
     for k,status,body,snap,due in rows:
         item=json.loads(body)
         if not re.fullmatch('[0-9a-f]{16}',k):continue
-        try:fresh=check(item,snap)
-        except (OSError,ValueError,TypeError,KeyError,IndexError,sqlite3.Error):fresh=False
+        try:detail=check.inspect(k,item,snap)
+        except (OSError,ValueError,TypeError,KeyError,IndexError,sqlite3.Error):detail=dict(reason='source')
+        reason=detail['reason']
+        fresh=reason=='fresh'
+        if reason not in ('source','refusal','fresh','overflow'):
+            group=detail.get('group')
+            label=(' · '+group) if group and re.fullmatch('[0-9a-f]{16}',group) else ''
+            title=item.get('title','')
+            if re.fullmatch(r"[\w .,()'’+/-]{1,85}",title):
+                try:label+=' · '+render(clean(title))
+                except ValueError:pass
+            reviews.append('- '+k+label+' · '+_ruya3_labels()[reason])
+            continue
         if not fresh:
             # Evidence can be unavailable or no longer shareable. Preserve the
             # open decision and its due date without displaying unverified text.
-            blocked.append('- '+k+' · '+STATUS.get(status,'Yanıt yok'))
+            blocked.append('- '+k+' · '+STATUS.get(status,'Yanıt yok')+' · '+_ruya3_labels()[reason])
             continue
         if status=='stale':
             shown=c.execute("SELECT shown FROM cards WHERE id=?",(k,)).fetchone()[0]
@@ -305,7 +332,8 @@ def display(c,vault,home):
                      'Bu kartlar silinmedi. Kaynakları tekrar doğrulamadan uygulama yapılamaz. '
                      'Kart kimliğiyle kaynağı yeniden inceleyebilir veya gerekçeyle kapatabilirsin.',
                      '',*blocked,''])
-    elif not visible:page.append('İnceleme bekleyen güncel öneri yok.')
+    if reviews:page.extend(['## Karar ve kapsam incelemesi','',*reviews,''])
+    elif not visible and not blocked:page.append('İnceleme bekleyen güncel öneri yok.')
     write(home/'INCELEME.md','\n'.join(page)+'\n')
     c.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('render_pending','false')")
     return visible

@@ -5,6 +5,27 @@ from unittest.mock import patch
 from tempfile import TemporaryDirectory
 import trial,engine,unittest
 class TransportGate(unittest.TestCase):
+    def test_existing_decision_and_independent_plan_conflict(self):
+        refs={i:dict(doc_id=i,path=i,start=1,end=1,text=i) for i in 'abc'}
+        card=dict(source_ids=['a','b'],target_id='a',counter_ids=['c'],target='Panel',
+                  action='Planı karşılaştır',kind='link')
+        review=dict(verdict='recorded',supporting_ids=['a'],counter_ids=['c'])
+        cand=dict(card=card,status='accepted',candidate_id='d',success_ids=[],reviews=[review],
+                  sufficiency=dict(sufficient_for_card=True))
+        def ready():
+            return engine.eligible(dict(candidates=[cand]),refs)[0]
+        self.assertFalse(ready())
+        review.update(verdict='plan_conflict')
+        self.assertEqual(ready()[0][1]['kind'],'conflict')
+        card['action']='https://example.invalid/'
+        self.assertFalse(ready())
+        card['action']='Planı karşılaştır'
+        refs['c']['derived']=True
+        self.assertFalse(ready())
+        refs['c']['derived']=False
+        review['counter_ids']=['a']
+        self.assertFalse(ready())
+
     def test_separate_thread_stop_expiry_missing(self):
         with TemporaryDirectory() as d,ThreadPoolExecutor(1) as pool:
             h=Path(d).resolve()

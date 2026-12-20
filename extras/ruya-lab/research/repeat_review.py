@@ -111,7 +111,10 @@ def relation(c,item,feedback):
                               for r in card['refs'])
             same = refs(old)==refs(item)
         if state in ('small','ready') and not old.get('related'):
-            continue
+            # Never merge a changed action just because it shares the same evidence.
+            # For open cards require identical normalized objects and verbs.
+            if current!=profile(old) or item.get("skill")!=old.get("skill"):
+                continue
         # A skill draft and an ordinary link have different deliverables.
         # Keep topic-wide closure feedback but honour the scope of ordinary answers.
         if old['kind']!=item['kind'] and state!='closed':
