@@ -360,6 +360,20 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_every_doppler_token_type_is_redacted(self):
+        # Doppler writes the token type after dp.: personal (pt), service (st), service account
+        # (sa), CLI (ct), SCIM and audit tokens; a CI pipeline usually holds a service token.
+        for kind in ('pt', 'st', 'sa', 'ct', 'scim', 'audit'):
+            value = f'dp.{kind}.' + 'Ab3' * 14 + 'x'
+            for text in (value, f'DOPPLER_TOKEN: {value} (sentetik).', f'"{value}"'):
+                with self.subTest(text=text[:16]):
+                    filtered, count = redact(text, self.state)
+                    self.assertGreaterEqual(count, 1)
+                    self.assertNotIn(value[6:], filtered)
+        for text in ('dp.st. önekli servis anahtarı', 'dp.xx.' + 'Ab3' * 14 + 'x', 'dp.st.' + 'Ab3' * 10):
+            with self.subTest(text=text[:16]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
