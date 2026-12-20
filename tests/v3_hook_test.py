@@ -2936,7 +2936,7 @@ runpy.run_path({str(HOOK)!r}, run_name='__main__')
         self.assertNotIn('failed or conflicted', context)
         self.assertFalse((self.state / 'hook-error.json').exists())
 
-    def assert_sync_budget(self, startup, expected_wait):
+    def assert_sync_budget(self, startup, expected_wait, expected_search=2.5):
         # #1534: measure what the hook grants the worker and the real lookup.
         # Sleeping through 3.5 of the 3.8 seconds left CI only 300 ms of jitter.
         # The lock test above still exercises the real wall-clock bound.
@@ -2982,8 +2982,11 @@ hook.run_installed()
                    'cwd': str(self.vault), 'prompt': 'Nebula calibration owner'}
         context = self.invoke(payload, 'claude', script=wrapper)['hookSpecificOutput']['additionalContext']
         timing = json.loads(trace.read_text(encoding='utf-8'))
-        self.assertAlmostEqual(timing['wait'], expected_wait, places=5)
-        self.assertAlmostEqual(timing['search'], 2.5, places=5)
+        if expected_wait == 0.0:
+            self.assertEqual(timing['wait'], 0.0)
+        else:
+            self.assertAlmostEqual(timing['wait'], expected_wait, places=5)
+        self.assertAlmostEqual(timing['search'], expected_search, places=5)
         self.assertIn('Synthetic Reviewer', context)
         self.assertNotIn('süre sınırı', context)
 
@@ -2992,6 +2995,10 @@ hook.run_installed()
 
     def test_slow_hook_start_shortens_the_sync_wait_instead_of_the_search(self):
         self.assert_sync_budget(startup=1.0, expected_wait=0.3)
+
+    def test_exhausted_sync_wait_does_not_extend_the_hook_budget(self):
+        # Startup has already used part of the search reserve. Keep the original deadline.
+        self.assert_sync_budget(startup=1.8, expected_wait=0.0, expected_search=2.0)
 
     def test_user_prompt_submit_without_index_keeps_pending_notice(self):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'first-sync', 'event_id': 'first-sync-1',
