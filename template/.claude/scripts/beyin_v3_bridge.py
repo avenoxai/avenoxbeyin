@@ -1944,31 +1944,45 @@ def _main(argv=None):
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
-        text = (head
-                + (receipt_header(session) if gate else '') +
-                f'harness={args.harness}.\n'
-                + review_notice(vault, state) +
-                f'Beyin CLI: {command}\n'
-                'Prefix commands with that CLI.\n'
-                f'{lookup}'
-                + ('After meaningful authorized work: 1) note-create with stdin JSON '
-                '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
-                f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
-                'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
-                'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
-                if gate else 'Follow the vault owner workflow for handoff. ')
-                + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
-                'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
+        prefix = (head
+                  + (receipt_header(session) if gate else '') +
+                  f'harness={args.harness}.\n'
+                  + review_notice(vault, state) +
+                  f'Beyin CLI: {command}\n'
+                  'Prefix commands with that CLI.\n'
+                  f'{lookup}')
+        if gate:
+            prefix += 'After meaningful authorized work: 1) note-create '
+            note = ('(set metadata.project to the linked name for project notes), ' if link else
+                    'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
+                    'keeps the result or lasting learning, ')
+            suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
+                      'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
+                      'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. ')
+        else:
+            note = ''
+            suffix = 'Follow the vault owner workflow for handoff. '
+        suffix += ('Read vault sources before claiming facts. Do not infer completion from checkpoints. '
+                   'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
         if link:
             try:
                 # Only what the grant includes, rendered once at its fixed cap; whole or not at all.
                 from beyin_v3_kapi import project_block
                 extra = project_block(vault, state, link)
-                if extra and len(text) + 2 + len(extra) <= args.context_chars:
-                    text = text + '\n\n' + extra
+                if extra and len(prefix + note + suffix) + 2 + len(extra) <= args.context_chars:
+                    suffix += '\n\n' + extra
             except Exception:
                 pass
-        elif read_project_context(state):
+            if gate:
+                # Keep the short hint if the full example would displace the approved summary.
+                example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
+                           'metadata': {'project': link['project']}}
+                scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
+                          + ' for project notes, ')
+                if len(prefix + scoped + suffix) <= args.context_chars:
+                    note = scoped
+        text = prefix + note + suffix
+        if not link and read_project_context(state):
             try:
                 proj_info = grant_origin or origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))
