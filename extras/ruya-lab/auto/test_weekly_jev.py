@@ -193,6 +193,64 @@ class WeeklyMeter(unittest.TestCase):
         self.assertEqual((info["eligible"],info["attempted"],info["failed"]), (2,1,0))
         self.assertEqual([r["state"]["messages"] for r in self.client.sent], [{"u0":"B"}])
 
+    def test_oversize_in_middle_keeps_one_batch_and_correct_score_aliases(self):
+        messages = [msg("a", "A"), msg("b", "B" * 2000), msg("c", "C")]
+        body = j._body(self.client.cfg["model"], [("a", "A"), ("c", "C")])
+        self.client.cfg["max_input_chars"] = len(json.dumps(body, ensure_ascii=False))
+        with patch.object(j, "MAX_REQUESTS", 1):
+            info = j.compare(messages, response("c")["candidates"], self.meter)
+        self.assertEqual((info["oversize"], info["requests"], info["scored"]), (1, 1, 2))
+        self.assertEqual((info["missed"], info["unmeasured"]), (1, 0))
+        self.assertEqual([r["state"]["messages"] for r in self.client.sent], [{"u0":"A", "u1":"C"}])
+
+    def test_oversize_is_counted_even_after_an_early_stop(self):
+        self.client.cfg.update(max_questions=1, max_input_chars=600)
+        self.guard.return_value = False
+        messages = [msg("a","A"), msg("b","B"), msg("long","C" * 2000)]
+        for order in (messages, messages[::-1]):
+            info = j.compare(order, [], self.meter)
+            self.assertEqual((info["status"], info["requests"], info["oversize"]), ("stopped", 0, 1))
+
+    def test_caller_timeout_does_not_overlap_an_inflight_request(self):
+        self.client.cfg["max_questions"] = 1
+        for error in (ValueError("deadline_exceeded"), TimeoutError()):
+            with self.subTest(error=type(error)):
+                entered, release = threading.Event(), threading.Event()
+                workers = []
+                def blocked(*args):
+                    entered.set()
+                    release.wait(5)
+                def timeout(send, *args):
+                    worker = threading.Thread(target=send, args=args)
+                    workers.append(worker)
+                    worker.start()
+                    entered.wait(5)
+                    raise error
+                self.client._transport = blocked
+                self.client._bounded_transport = timeout
+                try:
+                    info = self.run_week()
+                    self.assertTrue(entered.is_set())
+                    self.assertEqual(len(workers), 1)
+                    self.assertEqual((info["requests"], info["attempted"], info["failed"]), (1, 1, 1))
+                    self.assertEqual((info["unmeasured"], info["missed"]), (2, 0))
+                finally:
+                    release.set()
+                    for worker in workers:
+                        worker.join(5)
+                        self.assertFalse(worker.is_alive())
+
+    def test_completed_failure_keeps_later_batches_eligible(self):
+        self.client.cfg["max_questions"] = 1
+        transport = self.client._transport
+        def first_fails(*args):
+            self.client._transport = transport
+            raise ValueError("invalid_response")
+        self.client._transport = first_fails
+        info = self.run_week()
+        self.assertEqual((info["status"], info["requests"], info["scored"]), ("partial", 2, 1))
+        self.assertEqual((info["failed"], info["unmeasured"]), (1, 1))
+
     def test_send_rechecks_guard_and_permission(self):
         for check, values in [(self.guard, [True, False]), (self.guard, [True, 1]),
                               (self.guard, [True, ValueError()]), (self.opt, [True, True, False])]:

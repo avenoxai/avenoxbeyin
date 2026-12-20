@@ -42,18 +42,20 @@ def _body(model, batch):
 
 def _batches(config, messages, stats):
     limit = min(8, config["max_questions"], config["max_candidates"])
+    def fits(rows):
+        body = _body(config["model"], rows)
+        return len(rows) <= limit and len(json.dumps(body,ensure_ascii=False)) <= config["max_input_chars"]
+
+    # Count the entire selection before the first yield, even if the caller
+    # stops early. A skipped message must not flush a partially filled batch.
+    eligible = [pair for pair in messages.items() if fits([pair])]
+    stats["oversize"] = len(messages) - len(eligible)
     group = []
-    for pair in messages.items():
-        def fits(rows):
-            body = _body(config["model"], rows)
-            return len(rows) <= limit and len(json.dumps(body,ensure_ascii=False)) <= config["max_input_chars"]
+    for pair in eligible:
         if group and not fits(group + [pair]):
             yield group
             group = []
-        if fits([pair]):
-            group.append(pair)
-        else:
-            stats["oversize"] += 1
+        group.append(pair)
     if group:
         yield group
 
@@ -144,10 +146,14 @@ class Meter:
                 return client._transport(endpoint, payload, key, remaining)
 
             raw = None
+            timed_out = False
             try:
                 raw = client._bounded_transport(send, target, body, env["TYPESAFE_API_KEY"], timeout)
-            except Exception:
-                pass  # No retries or provider diagnostics containing user input.
+            except Exception as exc:
+                # The V3 client reports a caller deadline as a ValueError. Its
+                # worker can still be sending, so do not start another request.
+                timed_out = isinstance(exc, TimeoutError) or (
+                    isinstance(exc, ValueError) and exc.args == ("deadline_exceeded",))
             finally:
                 outcome = dispatch.close()
             if outcome == "stopped":
@@ -156,6 +162,8 @@ class Meter:
                 break  # Timeout before dispatch: no attempt, no permission failure.
             stats["attempted"] += len(batch)
             stats["requests"] += 1
+            if timed_out:
+                break
             if raw is None:
                 continue
             usage = raw.get("usage") if isinstance(raw,dict) else None
