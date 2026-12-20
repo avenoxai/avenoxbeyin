@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import codecs
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -226,10 +227,20 @@ def _yaml_sequence(value):
     return items
 
 
+def _non_finite(text):
+    # YAML reads NaN, Infinity and 1e999 as text; JSON output could not hold them as numbers.
+    raise json.JSONDecodeError('non-finite number', text, 0)
+
+
+def _finite_float(text):
+    value = float(text)
+    return value if math.isfinite(value) else _non_finite(text)
+
+
 def _json_value(text):
     """json.loads where nesting too deep for the parser is an ordinary per-note ValueError."""
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_non_finite, parse_float=_finite_float)
     except RecursionError:
         raise ValueError(FRONTMATTER_TOO_DEEP) from None
 
