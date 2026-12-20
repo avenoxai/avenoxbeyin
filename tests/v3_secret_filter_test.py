@@ -1,4 +1,5 @@
 """Opt-in write-path secret filtering; all fixtures are synthetic."""
+import base64
 import json
 from pathlib import Path
 import re
@@ -261,6 +262,22 @@ class SecretFilterTest(unittest.TestCase):
                      'https://discord.com/api/webhooks/123/abc',
                      'shpat_' + 'f'*31, 'lin_api_ anahtarı', 'dop_v1_' + 'g'*64,
                      'saat 12:30:AA', 'build 1234567:Abc', 'ntn_' + '3'*5):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_sentry_organization_token_is_redacted(self):
+        # Sentry organization auth tokens (SENTRY_AUTH_TOKEN in CI): sntrys_, a base64 JSON
+        # claim that opens with eyJ, an underscore and a 43-character secret.
+        claim = base64.b64encode(json.dumps({'iat': 1766000000.0, 'url': 'https://sentry.io',
+                                             'region_url': 'https://us.sentry.io', 'org': 'acme'}).encode()).decode()
+        value = 'sntrys_' + claim + '_' + 'k' * 43
+        for text in (value, f'Anahtar: {value} (sentetik).', f'"{value}"', f'key={value}&x=1'):
+            with self.subTest(text=text[:12]):
+                filtered, count = redact(text, self.state)
+                self.assertGreaterEqual(count, 1)
+                self.assertNotIn(claim, filtered)
+                self.assertNotIn('k' * 43, filtered)
+        for text in ('sntrys_ önekiyle başlar', 'sntrys_' + claim, 'sntrys_eyJ_' + 'k' * 43):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
