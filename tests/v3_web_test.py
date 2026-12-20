@@ -1228,6 +1228,14 @@ class WebReviewTest(WebFixture):
         self.assertEqual(response.status, 200)
         self.assertIn(b'/api/gozden-gecir', js)
 
+    def test_review_drafts_read_the_turkish_durum_field(self):
+        # The core reads `durum` when `status` is missing (_status_value); the draft list must too.
+        self.write('notes/durum-taslak.md', '---\ntitle: Durum taslağı\ndurum: Taslak\n---\nGövde\n')
+        self.write('notes/durum-aktif.md', '---\ntitle: Aktif not\nstatus: active\ndurum: taslak\n---\nGövde\n')
+        self.core.run('sync')
+        taslaklar = self.core.review()['taslaklar']
+        self.assertEqual([(t['baslik'], t['durum']) for t in taslaklar], [('Durum taslağı', 'Taslak')])
+
 
 class WebTaskSummaryTest(unittest.TestCase):
     def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
