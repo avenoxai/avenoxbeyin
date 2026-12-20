@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
-VERSION = "0.5.5"
+VERSION = "0.5.6"
 
 
 def read():

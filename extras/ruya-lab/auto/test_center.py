@@ -205,6 +205,33 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Kökler hazır", pages["Kabul Edilenler"])
         self.assertIn("Alan dar", pages["Reddedilenler"])
 
+    def test_group_requires_two_exact_ranges_and_retains_different_actions(self):
+        t=dict(path="note",source_hash="x",span="t",role="Hedef",start=1,end=1)
+        p=dict(path="memo",source_hash="y",span="p",role="Dayanak",start=2,end=3)
+        def entry(label,target=t,proof=p):
+            return dict(title="Aynı konu",action=label,refs=[target,proof]),label
+        result=center._review_groups([entry("Aç"),entry("Kapat"),entry("Farklı",proof=dict(p,start=1)),
+                                      entry("Karşı",proof=dict(p,role="Karşı örnek")),
+                                      entry("Eski",target=dict(t,source_hash="other"))])
+        self.assertEqual(len(result),4)
+        self.assertIn("Aç",result[0])
+        self.assertIn("Kapat",result[0])
+        self.assertEqual(result[1:],["Farklı","Karşı","Eski"])
+
+    def test_readonly_comparison_shows_only_fixed_markers(self):
+        from unittest.mock import Mock
+        item=dict(target="Pano",action="Bak")
+        hits=[("private.md",("","Saklı metin artık ayrıldı.",""))]
+        model=Mock()
+        model.encode.return_value=[[1.,0.],[0.,1.]]
+        reason=center._overlap_reason(item,hits,model)
+        self.assertIn("artık",reason)
+        self.assertIn("benzerliği düşük",reason)
+        self.assertNotIn("Saklı",reason)
+        self.assertNotIn("private",reason)
+        model.encode.side_effect=RuntimeError()
+        self.assertIn("elle karşılaştır",center._overlap_reason(item,hits,model))
+
     def test_research_read_only_outcomes_and_freshness(self):
         db = self.trial / "trial.db"
         when = self.now.timestamp() - 3600
@@ -240,7 +267,7 @@ class CenterTests(unittest.TestCase):
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
         self.assertEqual(before, db.read_bytes())
-        self.assertIn("Rüya 0.5.5", pages["Rüya Merkezi"])
+        self.assertIn("Rüya 0.5.6", pages["Rüya Merkezi"])
         for i in (2,3):
             self.assertIn(f"{i:016x}", pages["Bekleyen Öneriler"])
         self.assertIn("**2** kaynak kontrolü bekleyen", pages["Rüya Merkezi"])

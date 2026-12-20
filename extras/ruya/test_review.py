@@ -200,7 +200,7 @@ class AutomaticReview(unittest.TestCase):
 
     def test_previous_packets_require_unchanged_chat_settings_and_status(self):
         import json
-        for old in ("0.5.3", "0.5.4"):
+        for old in ("0.5.3", "0.5.4", "0.5.5"):
             with self.subTest(release=old):
                 self.previous_packet(old)
                 self.invoke()
@@ -232,7 +232,7 @@ class AutomaticReview(unittest.TestCase):
                     self.invoke()
                 self.file.write_bytes(initial)
                 self.assertFalse(weekly.history(self.project,self.state,enabled=True))
-        for other in ("0.5.2", "0.5.6"):
+        for other in ("0.5.2", "0.5.7"):
             self.previous_packet(other)
             with self.assertRaises(PermissionError):
                 self.invoke()
