@@ -763,13 +763,15 @@ class AgyPathTest(Base):
 
     def test_hanging_job_times_out_and_the_rest_finish(self):
         started = time.monotonic()
-        with mock.patch.object(uret, "AGY_PAYI", 1):  # real grace is 30 s on top of agy's own timeout
+        # Allow 5 s for healthy processes on busy Windows runners. The hanging fake sleeps 60 s.
+        with mock.patch.object(uret, "AGY_PAYI", 4):
             code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", FAKE_AGY_HANG="top-down")
         self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(code, 1)
         rows = self.rows(self.tmp / "o")
         self.assertIn("zaman aşımı", rows["v02"]["hata"])
-        self.assertEqual((rows["v01"]["durum"], rows["v03"]["durum"]), ("tamam", "tamam"))
+        for job in ("v01", "v03"):
+            self.assertEqual(rows[job]["durum"], "tamam", f"{job}: {rows[job].get('hata')}")
 
     def test_references_are_refused_and_cmd_wrapper_is_refused(self):
         ref = self.tmp / "ref.png"; ref.write_bytes(png_bytes(32, 32))
