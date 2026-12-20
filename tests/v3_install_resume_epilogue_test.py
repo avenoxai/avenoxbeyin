@@ -125,6 +125,17 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertEqual(stamp.read_text(encoding='utf-8').strip(), '3.0.0')
         self.assertNotIn('ruya_notice', result)
 
+    def test_v2_runner_without_either_marker_still_gets_the_first_install_notice(self):
+        runner = self.vault / '.claude/scripts/compile.py'
+        runner.parent.mkdir(parents=True)
+        fixture = ROOT / 'tests/fixtures/v3/legacy-v2/2026-08-29/compile.py'
+        runner.write_bytes(fixture.read_bytes())
+        result = self.run_installer()
+        self.assertEqual(result['status'], 'installed')
+        self.assertIn(b'BEYIN_V3_LEGACY_RETIRED', runner.read_bytes())
+        self.assertIn('ruya_notice', result)
+        self.assertNotIn('ruya_notice', self.run_installer())
+
     def test_unversioned_v1_migration_is_a_first_v3_install(self):
         # V1 (3961c0cb) had a Claude hook registration, but neither V3 marker.
         config = self.vault / '.claude/settings.json'

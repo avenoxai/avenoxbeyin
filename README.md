@@ -123,7 +123,7 @@ Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs
 
 [Rüya](extras/ruya/README.md) isteğe bağlıdır ve varsayılan olarak kapalıdır. Şimdilik yalnız Claude Code oturum dökümlerini notlarınla karşılaştırır. Model kullanımı için veri paylaşımını ve olası maliyetleri ayrıca değerlendirirsin.
 
-Yeni bir kasada ilk kurulumda veya sürüm işareti olmayan V1 kasasından geçişte kısa bir tanıtım görünür. V2'den geçişte, güncellemede ve sürüm işareti eşitlenmiş bir kasada görünmez. Tam kaldırma iki kurulum kaydını da silerse yeni kurulumda tekrar görünebilir.
+Kurulumdan önce kasada `.beyin-version` ve yerel durum klasöründe `v3-install.json` yoksa başarılı V3 kurulumunun sonunda kısa bir tanıtım görünür. Bu kural, V1 veya V2 dosyaları kalmış kasalar için de geçerlidir. Sürüm işaretli V2 kasasından geçişte ve güncellemede görünmez. Tam kaldırma iki kaydı da silerse yeni kurulumda tekrar görünebilir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
 
