@@ -10876,8 +10876,10 @@ def _agent_codex_permissions():
 def _agent_codex_named_profile():
     """An existing POSIX profile the user vouches for, e.g. one allowed by managed requirements."""
     name = os.environ.get('BEYIN_CODEX_PROFILE_RO', '')
-    if name and not re.fullmatch(r':?[A-Za-z0-9_.-]+', name):
-        raise ValueError('BEYIN_CODEX_PROFILE_RO gecersiz izin profili adi; ajan baslatilmadi.')
+    # ':' names are Codex built-ins; only :read-only (not :workspace/:danger-full-access) is read-only.
+    if name and not re.fullmatch(r':read-only|[A-Za-z0-9_.-]+', name):
+        raise ValueError('BEYIN_CODEX_PROFILE_RO gecersiz izin profili adi (yerlesik adlardan '
+                         'yalniz :read-only); ajan baslatilmadi.')
     return name
 
 
@@ -10978,12 +10980,6 @@ def _agent_codex_profile_preflight(vault):
         data = read(path)
         if data is not None:
             check_toml(data, managed)
-
-    # shortcut: with a named profile the opaque cloud cache and macOS MDM layers are not
-    # refused or inspected, so a cloud or MDM default/allowlist is not checked against the
-    # name; parse them if Codex documents their schema.
-    if named:
-        return
 
     # Cloud-managed requirements are another config layer. The local CLI probes
     # can refresh this cache; preflight checks it again after those probes.

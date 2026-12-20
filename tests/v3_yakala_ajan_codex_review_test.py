@@ -291,8 +291,6 @@ class CodexPermissionReviewTest(AgentFiles):
         self.write_config(requirements, 'allowed_permission_profiles = ["sec-ro", ":workspace"]\n'
                                         'allowed_sandbox_modes = ["read-only"]')
         self.write_config(managed, 'default_permissions = "sec-ro"')
-        # The opaque cloud cache is refused without a name; with one it is not inspected.
-        (self.home / 'cloud-config-bundle-cache.json').write_text('{"bundle": 1}', encoding='utf-8')
         with named:
             self.assertEqual(self.preflight(), ())
             self.configure('codex')
@@ -305,10 +303,36 @@ class CodexPermissionReviewTest(AgentFiles):
         self.assertNotIn('--sandbox', argv)
         with self.assertRaisesRegex(ValueError, 'izin profili'):
             self.preflight()
-        for name in ('sec ro', 'sec"ro', 'a=b', ':'):
-            with self.subTest(name=name), patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': name}), \
-                    self.assertRaisesRegex(ValueError, 'BEYIN_CODEX_PROFILE_RO'):
-                self.preflight()
+
+    def test_named_profile_does_not_skip_cloud_cache_or_macos_managed_layers(self):
+        self.write_config(self.sources[5][0], 'allowed_permission_profiles = ["corp_ro"]')
+        cache = self.home / 'cloud-config-bundle-cache.json'
+        with patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': 'corp_ro'}):
+            # The cache schema is opaque, so even an allowlist naming the profile is refused.
+            for data in ('{"requirements_toml": "allowed_permission_profiles = [\\"corp_rw\\"]"}',
+                         '{"requirements_toml": "allowed_permission_profiles = [\\"corp_ro\\"]"}'):
+                with self.subTest(data=data):
+                    cache.write_text(data, encoding='utf-8')
+                    with self.assertRaisesRegex(ValueError, 'bulut config onbellegi'):
+                        self.preflight()
+            cache.unlink()
+            with self.posix('darwin'), patch.object(yakala, '_agent_codex_mdm_preflight',
+                                                    side_effect=ValueError('MDM ajan baslatilmadi')) as mdm:
+                with self.assertRaisesRegex(ValueError, 'MDM'):
+                    CodexFeatureReviewTest.preflight(self)
+            mdm.assert_called_once_with()
+
+    def test_invalid_or_writable_builtin_profile_names_are_refused_without_any_allowlist(self):
+        for name in ('sec ro', 'sec"ro', 'a=b', ':', ':workspace', ':danger-full-access', ':sec-ro'):
+            with self.subTest(name=name), patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': name}):
+                with self.assertRaisesRegex(ValueError, 'BEYIN_CODEX_PROFILE_RO'):
+                    self.preflight()
+                with self.posix(), self.assertRaisesRegex(ValueError, 'BEYIN_CODEX_PROFILE_RO'):
+                    yakala._agent_codex_permissions()
+        with patch.dict(yakala.os.environ, {'BEYIN_CODEX_PROFILE_RO': ':read-only'}):
+            self.assertEqual(self.preflight(), ())
+            with self.posix():
+                self.assertEqual(yakala._agent_codex_permissions(), ['-c', 'default_permissions=":read-only"'])
 
     def test_missing_and_unrestricted_configs_preserve_the_existing_command_policy(self):
         self.assertEqual(self.preflight(), ())
