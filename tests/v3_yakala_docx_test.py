@@ -251,6 +251,13 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['state'], 'ready')
         self.assertEqual(result['text'], 'Şifre, Müşteri, Arşiv, İstanbul\n\nGün')
 
+    def test_no_break_hyphen_keeps_numbers_and_codes_apart(self):
+        # Word stores Ctrl+Shift+_ as an element between runs of text, not as a character.
+        text = '<w:r><w:t>Sayfa 5</w:t><w:noBreakHyphen/><w:t>10</w:t></w:r>'
+        result = extract_docx(document(
+            f'<w:p>{text}</w:p><w:tbl><w:tr><w:tc><w:p>{text}</w:p></w:tc></w:tr></w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'text': 'Sayfa 5-10\n\nSayfa 5-10', 'issues': []})
+
     def test_table_rows_keep_columns_aligned_across_empty_cells(self):
         def cell(*paragraphs):
             return '<w:tc>' + ''.join('<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>'
