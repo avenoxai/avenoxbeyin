@@ -385,7 +385,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         if not title and body_text:
             for line in _unfenced_thread_lines(body_text.splitlines()):
                 sline = line.strip()
-                if sline.startswith('#'):
+                # A heading needs a space after its #s; #etiket is an Obsidian tag.
+                if re.match(r'#{1,6}[ \t]', sline):
                     title = sline.lstrip('#').strip()
                     break
         if not title:
