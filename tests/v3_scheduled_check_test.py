@@ -264,6 +264,20 @@ class NotifyTest(unittest.TestCase):
                 (self.state / 'scheduled-notice.json').write_text(json.dumps({'text': text}), encoding='utf-8')
                 self.assertEqual(scheduled.session_notice(self.state), '')
 
+    def test_managed_file_changes_report_only_the_count(self):
+        changes = [{'path': PRIVATE, 'reason': 'deleted'}, {'path': 'example.py', 'reason': 'content differs'}]
+        doctor = {'status': 'needs_attention', 'katman': {'degisen_yonetilen': changes}}
+        record, code = self.step({'sync': HEALTHY['sync'], 'doctor': doctor})
+        self.assertEqual(code, 4)
+        self.assertEqual(record['issues'], {'managed_files': 2})
+        self.assertEqual(scheduled.doctor(self.state)['issues'], record['issues'])
+        self.assertEqual(self.shown, ['Beyin: yonetilen dosya farki (2) - ayrinti: beyin.py doctor'])
+        line = scheduled.session_notice(self.state)
+        self.assertIn(self.shown[0], line)
+        for text in [line, json.dumps(record), (self.state / scheduled.RECORD_FILE).read_text(encoding='utf-8')]:
+            self.assertNotIn(PRIVATE, text)
+            self.assertNotIn('example.py', text)
+
     def test_a_secret_looking_note_name_reaches_no_text_and_no_file(self):
         troubled = {'sync': {'status': 'conflict', 'warnings': [{'source': 'notes/' + SECRET + '.md'}],
                              'conflicts': [{'id': SECRET, 'reason': 'diverged ' + SECRET,
