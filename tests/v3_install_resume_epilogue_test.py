@@ -76,7 +76,9 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
         self.assertNotIn('ruya_notice', self.run_installer('--plan'))
         first = self.run_installer()
         self.assertEqual(first['status'], 'installed')
-        self.assertIn('kapalı', first['ruya_notice'])
+        self.assertTrue(first['ruya_notice'].isascii())
+        self.assertIn('kapali', first['ruya_notice'])
+        self.assertIn('Claude Code', first['ruya_notice'])
         self.assertIn('izin', first['ruya_notice'])
         self.assertIn('kota', first['ruya_notice'])
         self.assertFalse(self.skill_files('ruya'))
@@ -103,6 +105,24 @@ class ResumedInstallEpilogueTest(unittest.TestCase):
             dict(scope='state', name='v3-install.json', old='e30='),
             dict(scope='vault', name='.beyin-version', old=None),
         ]))
+        self.assertNotIn('ruya_notice', result)
+
+    def test_recovered_rollback_of_first_install_does_not_introduce_ruya(self):
+        # Both markers were absent before the interrupted install. Recovery undoes it.
+        notice = runpy.run_path(str(INSTALLER))['_ruya_intro']
+        result = dict(status='recovered')
+        notice(result, dict(direction='rollback', operations=[
+            dict(scope='state', name='v3-install.json', old=None),
+            dict(scope='vault', name='.beyin-version', old=None),
+        ]))
+        self.assertNotIn('ruya_notice', result)
+
+    def test_versioned_v2_migration_does_not_introduce_ruya(self):
+        stamp = self.vault / '.beyin-version'
+        stamp.write_text('2.0.0\n', encoding='utf-8')
+        result = self.run_installer()
+        self.assertEqual(result['status'], 'installed')
+        self.assertEqual(stamp.read_text(encoding='utf-8').strip(), '3.0.0')
         self.assertNotIn('ruya_notice', result)
 
     def test_unversioned_v1_migration_is_a_first_v3_install(self):
@@ -163,7 +183,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.interrupted(*flags)
         resumed = self.run_installer(*flags)
         self.assertEqual((resumed['status'], resumed['install_resumed']), ('recovered', True))
-        self.assertIn('kapalı', resumed['ruya_notice'])
+        self.assertIn('kapali', resumed['ruya_notice'])
         self.assertFalse((self.state / 'update-journal.json').exists())
         self.assertEqual(self.stored(), ['agents_block', 'skills/beyin-doktor'])
         self.assertEqual(resumed['excluded_components'], ['agents_block', 'skills/beyin-doktor'])

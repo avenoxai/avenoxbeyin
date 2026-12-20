@@ -96,10 +96,6 @@ Buldugun ayni Python yorumlayicisiyla:
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
-Kurulum sonucunda `ruya_notice` varsa bu kisa oneriyi kullaniciya ilet.
-Rüya istege baglidir. Kullanici ayrica istemeden kurma, etkinlestirme veya veri gonderme.
-Bu adim kurulumun diger kontrollerini bekletmez.
-
 Eski V1/V2 kurulumunda once ayni komutu sonuna `--plan` ekleyerek calistir; bu hicbir sey
 degistirmez, nelerin yazilacagini ve emekli edilecegini gosterir. Kullanici eski bir
 runner'i elle degistirmisse installer `Customized legacy runner requires review <yol>`
@@ -228,6 +224,23 @@ Varsayilan tuketim profili Normal'dir. Kullanici isterse beyin skill'i uzerinden
 "ekonomik moda gec", "kontrol araligini 30 dakika yap" veya "otomatik kontrolleri
 kapat" diyebilir. Yerel kontroller model cagirmaz ve kapali uygulamayi uyandiran bir
 zamanlayici kurulmaz.
+
+## İsteğe bağlı Rüya
+
+Kurulum sonucunda `ruya_notice` varsa tanıtımı kullanıcıya ilet. Bu adım diğer kurulum
+kontrollerini bekletmez. Rüya şimdilik yalnız Claude Code dökümlerini okur.
+
+Kullanıcı plan isterse önce kaynağı kontrol et. Sürüm ZIP'inde `extras/` yoktur.
+2. adımda doğruladığın sürüm etiketine ait yerel bir depo kopyası varsa onu kullan.
+Yoksa [resmî GitHub deposundan](https://github.com/avenoxai/avenoxbeyin) aynı etiketteki
+`extras/ruya` klasörünü kasa dışında geçici bir dizine al. `<depo>` yerine `extras`
+klasörünün bulunduğu dizinin tam yolunu yaz. Kasa kökünde yalnızca planı göster.
+
+```text
+<python> beyin.py skill-import --source "<depo>/extras/ruya" --plan
+```
+
+Plan kurulum izni vermez. Kullanıcı ayrıca izin vermeden paketi kurma, çalıştırma veya veri gönderme.
 
 ## Opsiyonel Jev danismani
 

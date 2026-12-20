@@ -2246,9 +2246,11 @@ def _ruya_intro(result, journal):
             and previous.get(('state', 'v3-install.json'), 'unknown') is None
             and previous.get(('vault', '.beyin-version'), 'unknown') is None):
         result['ruya_notice'] = (
-            'Rüya isteğe bağlı ve kapalı. İzin verdiğin notlar ve sohbetlerden bağlantılar bulup '
-            'öneriler sunabilir. Model kullanımı verileri seçtiğin hizmete iletebilir ve kota '
-            'veya ücret gerektirebilir. Ayrı kurulum ve açık izin gerekir. İstersen ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin.')
+            'Ruya istege bagli ve kapali. Simdilik yalniz Claude Code oturum dokumlerini '
+            'notlarinla karsilastirip oneriler sunar. Ayri kurulum ve acik izin gerekir. '
+            'Model kullanimi verileri sectigin hizmete iletebilir, kota veya ucret gerektirebilir. '
+            'Bir saha olcumunde ajan 31 oturumluk bir hafta icin yaklasik 270 bin token kullandi. '
+            'Istersen ajanina "Ruya icin once yerel kurulum planini goster" diyebilirsin.')
 
 
 def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
