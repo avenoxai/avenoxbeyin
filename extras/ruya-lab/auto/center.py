@@ -41,10 +41,13 @@ def _plain_file(path):
         return False
 
 
-def _load(path):
+def _load(path, *, digest=None):
     if not _plain_file(path) or path.stat().st_size > 8_000_000:
         raise ValueError("Unsafe metadata")
-    data = json.loads(path.read_text("utf-8-sig"))
+    raw = path.read_bytes()
+    if digest is not None and digest != sha256(raw).hexdigest():
+        raise ValueError("Changed packet")
+    data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("Invalid metadata")
     return data
@@ -89,13 +92,14 @@ def _jev(data):
     state = {"disabled": "kapalı", "empty": "uygun ileti yok", "partial": "kısmi",
              "ok": "tamamlandı", "stopped": "durduruldu", "unavailable": "sonuç alınamadı"}
     label = state.get(data.get("status"), "bilinmiyor")
+    reports = data.get("usage_reports")
     usage = {field: value for field, value in (data.get("usage") or {}).items()
-             if data.get("usage_reports", {}).get(field) == n("requests")}
+             if isinstance(reports, dict) and reports.get(field) == n("requests")}
     caught, missed = n("caught"), n("missed")
     comparable = caught + missed if UNKNOWN not in (caught, missed) else None
     return (f"{label} · uygun {n('eligible')} · denenen {n('attempted')} · puanlanan {n('scored')} · "
             f"başarısız {n('failed')} · işaretlenen {n('flagged')} · istek {n('requests')}\n"
-            f"  - Astra dayanağı {n('astra')} · yakalanan {caught} · kaçan {missed} · "
+            f"  - Tek başına sınıra sığmayan {n('oversize')} · Astra kullanıcı dayanağı {n('astra')} · yakalanan {caught} · kaçan {missed} · "
             f"ölçülemeyen {n('unmeasured')}\n"
             f"  - Kapsama {rate(n('scored'), n('eligible'))} · "
             f"işaretleme {rate(n('flagged'), n('scored'))} · yakalama {rate(caught, comparable)}\n"
@@ -257,6 +261,42 @@ def _history(project, private, now, rows):
     return closed, latest
 
 
+def _chat_summary(scope, counts):
+    status = scope.get("chat_status") or counts.get("chat_status")
+    if not status:
+        return "Sohbet kapsamı bilinmiyor"
+    if status != "ok" or counts.get("chat_status") not in ("ok", None, ""):
+        return "Sohbet kapsamı eksik"
+    seen, used = _num(scope.get("messages_seen")), _num(counts.get("selected_messages"))
+    if UNKNOWN in (seen, used) or used > seen:
+        return "Sohbet kapsamı bilinmiyor"
+    skipped = scope.get("skipped") or {}
+    eligible = _num(scope.get("eligible_messages", seen))
+    if eligible == UNKNOWN or not used <= eligible <= seen or not isinstance(skipped, dict):
+        return "Sohbet kapsamı bilinmiyor"
+    filtered = skipped.get("messages_filtered", 0)
+    if _num(filtered) == UNKNOWN:
+        return "Sohbet kapsamı bilinmiyor"
+    reasons = [("Filtrelenen", seen - eligible + filtered),
+               ("Gizlilik nedeniyle atlanan", scope.get("skipped_private", 0)),
+               ("Atlanan bağlantı", scope.get("skipped_links", 0)),
+               ("Geçersiz ileti", skipped.get("messages_invalid", 0)),
+               ("Bütçe dışında", skipped.get("messages_budget", 0)),
+               ("Yalnız asistan", skipped.get("messages_assistant_only", 0))]
+    parts = [f"{label} {_num(value)}" for label, value in reasons if value]
+    if parts or scope.get("chat_partial") or used < seen:
+        parts.insert(0, "Sohbet kapsamı eksik")
+    if seen:
+        parts.insert(0, f"Seçilen ileti {used}/{seen}")
+    return " · ".join(parts) or "İncelemeye uygun sohbet iletisi yok"
+
+
+def _audit_summary(uncertain, total):
+    if UNKNOWN in (_num(uncertain), _num(total)) or uncertain > total:
+        return None
+    return f"Belirsiz iş satırı {uncertain}/{total}" if total else "Denetlenecek iş satırı yok"
+
+
 def _reports(private, project, now, rows):
     closed, latest = _history(project, private, now, rows)
     seen = set()
@@ -289,53 +329,51 @@ def _reports(private, project, now, rows):
         rows[title].append(f"{link} · {info}")
         coverage = _load(folder / "coverage.json")
         version = status.get("version", "0.4.0")
-        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
             version = "?"
         tag = f"{label} · {version}"
         rows["usage"].append(f"{tag} · Astra tokenları {_tokens(coverage['usage'])}")
         if mode == "monthly":
             continue
-        scope = coverage["scope"]
-        if scope.get("chat_status") == "ok":
-            seen_count = _num(scope.get("messages_seen"))
-            if seen_count == 0:
-                rows[title][-1] += " · İncelemeye uygun sohbet iletisi yok"
-            elif seen_count != UNKNOWN:
-                rows[title][-1] += f" · Seçilen ileti {_num(counts.get('selected_messages'))}/{seen_count}"
-        elif scope.get("chat_status"):
-            rows[title][-1] += " · Sohbet kapsamı eksik"
-        # A notes-only report may have no decision packet at all.
-        if "audit_total" in counts:
-            rows[title][-1] += (f" · Belirsiz iş satırı {_num(counts.get('audit_uncertain'))}"
-                                f"/{_num(counts['audit_total'])}")
+        scope = coverage.get("scope")
+        if not isinstance(scope, dict):
+            scope = {}
+        rows[title][-1] += " · " + _chat_summary(scope, counts)
+        audit_summary = _audit_summary(counts.get("audit_uncertain"), counts.get("audit_total"))
+        if audit_summary:
+            rows[title][-1] += " · " + audit_summary
         if data := scope.get("jev"):
             rows["jev"].append(f"{tag} · {_jev(data)}")
         packet = folder / "packet.json"
         if not _plain_file(packet):
             rows["no_packet"].append(f"{link} · karar paketine bağlanmadı.")
             continue
-        if "version" in status:
-            digest = counts.get("packet_sha256")
-            if not digest or digest != sha256(packet.read_bytes()).hexdigest():
-                rows["no_packet"].append(f"{link} · bu koşunun karar paketi doğrulanamadı.")
-                continue
-        data = _load(packet)
+        try:
+            digest = counts.get("packet_sha256") if "version" in status else None
+            if "version" in status and (version == "?" or not digest):
+                raise ValueError("Missing packet metadata")
+            data = _load(packet, digest=digest)
+            if not isinstance(data.get("batch"), str) or not isinstance(data.get("candidates"), list):
+                raise ValueError("Incomplete packet")
+        except (OSError, ValueError):
+            rows["no_packet"].append(f"{link} · bu koşunun karar paketi doğrulanamadı.")
+            continue
         # Older summaries count low-confidence proposals only. Recover the
         # task counts from the matching packet without copying evidence.
         audit = data.get("audit")
-        if ("audit_total" not in counts and "version" in status and isinstance(audit, list)
+        if (not audit_summary and "version" in status and isinstance(audit, list)
                 and all(isinstance(row, dict) and row.get("disposition") in
                         ("tracked", "closed", "parked", "missing", "uncertain") for row in audit)):
             uncertain = sum(row["disposition"] == "uncertain" for row in audit)
-            rows[title][-1] += f" · Belirsiz iş satırı {uncertain}/{len(audit)}"
+            rows[title][-1] += " · " + _audit_summary(uncertain, len(audit))
         if data["batch"] in closed:
             continue
         for item in data["candidates"]:
             key = weekly._topic(item["topic"])
             if key in seen or (key in latest and latest[key][0] >= started):
                 continue
-            seen.add(key)
             if item["confidence"] != "low":
+                seen.add(key)
                 rows["candidates"].append(f"{link} · {_label(item['topic'])}")
 
 

@@ -40,7 +40,7 @@ def _body(model, batch):
     return dict(model=model, state=dict(messages=texts), questions=questions)
 
 
-def _batches(config, messages):
+def _batches(config, messages, stats):
     limit = min(8, config["max_questions"], config["max_candidates"])
     group = []
     for pair in messages.items():
@@ -52,8 +52,42 @@ def _batches(config, messages):
             group = []
         if fits([pair]):
             group.append(pair)
+        else:
+            stats["oversize"] += 1
     if group:
         yield group
+
+
+class _Dispatch:
+    """Exactly one of caller cancellation or worker dispatch can win per request."""
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.lock = threading.Lock()
+        self.state = "pending"
+
+    def pending(self):
+        with self.lock:
+            return self.state == "pending" and time.monotonic() < self.deadline
+
+    def claim(self, allowed, timeout):
+        with self.lock:
+            if self.state != "pending":
+                raise PermissionError
+            if not allowed:
+                self.state = "stopped"
+                raise PermissionError
+            remaining = min(timeout, self.deadline - time.monotonic())
+            if remaining <= 0:
+                raise TimeoutError
+            self.state = "sent"
+            return remaining
+
+    def close(self):
+        with self.lock:
+            if self.state == "pending":
+                self.state = "cancelled"
+            return self.state
 
 
 class Meter:
@@ -66,6 +100,8 @@ class Meter:
     def measure(self, messages, stats, scores):
         if self.enabled() is not True:
             return "disabled"
+        if not messages:
+            return "empty"
         client = _client(self.vault)
         policy = client.inspect_config(self.state)
         config = client.load_config(self.state)
@@ -79,46 +115,49 @@ class Meter:
             return "unavailable"
 
         deadline = time.monotonic() + MAX_SECONDS
-        for batch in _batches(config, messages):
+        for batch in _batches(config, messages, stats):
             if stats["requests"] >= MAX_REQUESTS or time.monotonic() >= deadline:
                 break
-            if self.enabled() is not True or self.guard() is not True:
+            try:
+                if self.enabled() is not True or self.guard() is not True:
+                    return "stopped"
+            except Exception:
                 return "stopped"
             timeout = min(config["timeout"], deadline - time.monotonic())
             if timeout <= 0:
                 break
             body = _body(config["model"], batch)
-            dispatched = threading.Event()
-            finished = threading.Event()
-            expires = time.monotonic() + timeout
+            dispatch = _Dispatch(min(deadline, time.monotonic() + timeout))
 
-            # Bind each worker to its own deadline and cancellation event. A worker
-            # scheduled too late may not start a transmission after caller timeout.
-            def send(endpoint, payload, key, seconds, *, sent=dispatched, done=finished, end=expires):
-                if (endpoint != ENDPOINT or self.enabled() is not True or client.killed(self.state)
-                        or client.inspect_config(self.state) != policy):
+            # Revalidate in the worker. Never hold the cancellation lock during
+            # source checks or I/O. A claimed request is in flight, never retried.
+            def send(endpoint, payload, key, seconds, *, gate=dispatch):
+                if not gate.pending():
                     raise PermissionError
-                remaining = min(seconds, end - time.monotonic())
-                if remaining <= 0 or done.is_set():
-                    raise PermissionError
-                sent.set()
+                try:
+                    allowed = (endpoint == ENDPOINT and self.guard() is True
+                               and self.enabled() is True and not client.killed(self.state)
+                               and client.inspect_config(self.state) == policy)
+                except Exception:
+                    allowed = False
+                remaining = gate.claim(allowed, seconds)
                 return client._transport(endpoint, payload, key, remaining)
 
+            raw = None
             try:
                 raw = client._bounded_transport(send, target, body, env["TYPESAFE_API_KEY"], timeout)
             except Exception:
-                # No retries or provider diagnostics containing user input.
-                if not dispatched.is_set():
-                    return "stopped"
-                continue
+                pass  # No retries or provider diagnostics containing user input.
             finally:
-                finished.set()
-                if dispatched.is_set():
-                    stats["attempted"] += len(batch)
-                    stats["requests"] += 1
-
-            if not dispatched.is_set():
+                outcome = dispatch.close()
+            if outcome == "stopped":
                 return "stopped"
+            if outcome != "sent":
+                break  # Timeout before dispatch: no attempt, no permission failure.
+            stats["attempted"] += len(batch)
+            stats["requests"] += 1
+            if raw is None:
+                continue
             usage = raw.get("usage") if isinstance(raw,dict) else None
             if isinstance(usage,dict):
                 for field in ("input_tokens","output_tokens"):
@@ -141,11 +180,11 @@ def compare(messages, candidates, meter):
     """Compare distinct, selected user aliases before the caller rebinds IDs."""
     users = {m["id"]:m["text"] for m in messages if m["role"] == "user"}
     cited = {ref for item in candidates for ref in item["source_ids"] if ref in users}
-    stats = dict(eligible=len(users), attempted=0, requests=0, usage={},
+    stats = dict(eligible=len(users), oversize=0, attempted=0, requests=0, usage={},
                  usage_reports=dict(input_tokens=0,output_tokens=0), threshold=THRESHOLD)
     scores = {}
-    status = "disabled" if users else "empty"
-    if users and meter is not None:
+    status = "disabled"
+    if meter is not None:
         try:
             status = meter.measure(users,stats,scores)
         except Exception:
@@ -167,7 +206,8 @@ def render(row):
              "stopped":"durduruldu","unavailable":"sonuç alınamadı"}[row["status"]]
     return (
         "\n\n## Haftalık Jev ölçümü\n\n"
-        f"Durum {state}. Uygun kullanıcı iletisi {row['eligible']}, denenen {row['attempted']}, "
+        f"Durum {state}. Uygun kullanıcı iletisi {row['eligible']}, istek sınırını aşan {row.get('oversize',0)}, "
+        f"denenen {row['attempted']}, "
         f"puanlanan {row['scored']}, başarısız {row['failed']}, işaretlenen {row['flagged']} "
         f"(eşik {row['threshold']}).\n\n"
         f"Astra önerilerinin benzersiz kullanıcı dayanakları {row['astra']}. "

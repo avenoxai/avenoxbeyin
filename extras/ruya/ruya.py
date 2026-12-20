@@ -1,4 +1,4 @@
-"""Rüya 0.5.4. No scheduling, model calls or source edits at import or invocation."""
+"""Rüya 0.5.5. No scheduling, model calls or source edits at import or invocation."""
 from __future__ import annotations
 import argparse
 from datetime import date
@@ -18,7 +18,7 @@ import review
 import strategy
 import weekly
 
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 
 
 def parse():
@@ -96,10 +96,10 @@ def _automatic(a, packet, view):
         raise PermissionError("Missing automation settings")
     cfg = load(config)
     private = weekly._directory(cfg["private"])
-    # 0.5.4 changed report counts only. Compare the entire permission
-    # snapshot at the original version, and still revalidate live evidence.
+    # Only these releases share the same packet and evidence contract.
+    # Pin the reader too, so a subsequent release needs a fresh decision.
     release = meta["version"]
-    compatible = release == VERSION or (VERSION, release) == ("0.5.4", "0.5.3")
+    compatible = release == VERSION or (VERSION == "0.5.5" and release in ("0.5.3", "0.5.4"))
     if (cfg.get("version") != VERSION or not compatible
             or cfg.get("weekly") is not True or cfg.get("astra") is not True
             or review.digest(dict(cfg, version=release)) != meta["settings"]

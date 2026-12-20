@@ -1,5 +1,12 @@
 # Rüya sürüm geçmişi
 
+## 0.5.5 · 20 Aralık 2026
+
+- Haftalık inceleme, ileti bütçesi dolduğunda daha eski iletilere geri dönmez. Yalnız asistan iletileri model çağrısı başlatmaz. Eksik sohbet kapsamı incelemede belirtilir. Filtrelenen içerik ve atlama nedenleri yerel kalır.
+- Merkez, eksik veya bilinmeyen kapsamı boş taramadan ayırır. Denetlenecek satır bulunmamasıyla doğrulanamayan paket farklı gösterilir. Daha yeni düşük güvenli aday, önceki bekleyen öneriyi gizlemez.
+- Haftalık Jev, iletim öncesinde kaynakları ve izni yeniden kontrol eder. Süre dolmadan iletime başlamamış istekler iptal edilebilir. Kapalı ölçüm, boş kullanıcı seçimi ve tek başına istek sınırını aşan iletiler ayrılır.
+- Beceri, araştırma ve otomasyonu birlikte güncelleyin. Ayarlarda yalnız sürüm 0.5.5 olduğunda ve bütün kaynak kontrolleri geçtiğinde 0.5.3 ve 0.5.4 haftalık paketleri yeniden incelenebilir. Karar, dönem ve izinler değişmez.
+
 ## 0.5.4 · 20 Aralık 2026
 
 - Haftalık İncelemeler, düşük güvenli önerilerle durumu belirsiz iş satırlarını ayrı gösterir. Yeni rapor özetleri iş sayılarını karar paketi oluşmadığında da saklar. Eski raporlarda doğrulanmış paketin denetim satırları kullanılır.

@@ -170,25 +170,21 @@ class AutomaticReview(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.invoke()
 
-    def test_previous_release_revalidates_all_settings_and_evidence(self):
+    def previous_packet(self, old):
         import hashlib
         import json
-        import ruya
-        old = "0.5.3"
-        self.enterContext(patch.object(ruya, "VERSION", "0.5.4"))
-        self.settings["version"] = ruya.VERSION
-        self.config.write_text(json.dumps(self.settings), encoding="utf8")
         meta = self.packet["automation"]
         meta.update(version=old, settings=review.digest(dict(self.settings, version=old)))
         self.args.input.write_text(json.dumps(self.packet), encoding="utf8")
         path = self.folder/"status.json"
         status = json.loads(path.read_text())
         status["counts"]["packet_sha256"] = hashlib.sha256(self.args.input.read_bytes()).hexdigest()
-        path.write_text(json.dumps(status), encoding="utf8")
-        with self.assertRaises(ValueError):
-            self.invoke()
         status["version"] = old
         path.write_text(json.dumps(status), encoding="utf8")
+
+    def test_previous_release_revalidates_all_settings_and_evidence(self):
+        import json
+        self.previous_packet("0.5.3")
         self.prepare_close()
         self.assertFalse(weekly.history(self.project,self.state,enabled=True))
         self.config.write_text(json.dumps(dict(self.settings, expanded_astra=True)), encoding="utf8")
@@ -201,6 +197,45 @@ class AutomaticReview(unittest.TestCase):
         self.assertFalse(weekly.history(self.project,self.state,enabled=True))
         self.check.guard.return_value = True
         self.assertEqual(self.invoke()["messages"], 1)
+
+    def test_previous_packets_require_unchanged_chat_settings_and_status(self):
+        import json
+        for old in ("0.5.3", "0.5.4"):
+            with self.subTest(release=old):
+                self.previous_packet(old)
+                self.invoke()
+                path = self.folder/"status.json"
+                original = path.read_bytes()
+                status = json.loads(original)
+                status["version"] = self.settings["version"]
+                path.write_text(json.dumps(status), encoding="utf8")
+                with self.assertRaises(ValueError):
+                    self.invoke()
+                path.write_bytes(original)
+                self.config.write_text(json.dumps(dict(self.settings,version=old)), encoding="utf8")
+                with self.assertRaises(PermissionError):
+                    self.invoke()
+                self.config.write_text(json.dumps(self.settings), encoding="utf8")
+                stop = self.folder.parent/"DUR"
+                stop.touch()
+                with self.assertRaises(PermissionError):
+                    self.invoke()
+                stop.unlink()
+                raw = self.args.input.read_bytes()
+                self.args.input.write_bytes(raw + b" ")
+                with self.assertRaises(ValueError):
+                    self.invoke()
+                self.args.input.write_bytes(raw)
+                initial = self.file.read_bytes()
+                self.file.write_bytes(initial.replace(b"Test", b"Other"))
+                with self.assertRaisesRegex(ValueError, "Changed automatic review"):
+                    self.invoke()
+                self.file.write_bytes(initial)
+                self.assertFalse(weekly.history(self.project,self.state,enabled=True))
+        for other in ("0.5.2", "0.5.6"):
+            self.previous_packet(other)
+            with self.assertRaises(PermissionError):
+                self.invoke()
 
     def test_revoked_settings(self):
         import json

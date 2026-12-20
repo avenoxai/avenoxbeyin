@@ -112,6 +112,8 @@ def summary_weekly(check, scope):
               "Sayılar seçili kanıtları gösterir. Bir satırda birden çok iş olabilir."]
     if scope.get("chat_status") != "ok":
         result.append("Sohbet kapsamı eksik. Yalnız izinli notlar değerlendirildi.")
+    elif scope.get("chat_partial"):
+        result.append("Sohbet kapsamı eksik. Seçim dışında kalan iletiler veya dökümler var.")
     for group,name in (("proposals","Öneriler"),("open","Açık işler"),("uncertain","Emin değilim")):
         result.extend(["","## "+name,""])
         if not check[group]: result.append("Bu bölümde doğrulanmış yeni öneri yok.")
@@ -143,7 +145,8 @@ def inputs(mode, end, now):
             view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
             if not stamp==snapshot(): raise RuntimeError("project changed")
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
-                         skipped_private=view["skipped_private"],sessions=view["sessions"])
+                         skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
+                         sessions=view["sessions"])
             raw=notes_auto.filter_messages(VAULT,STATE,PRIVATE,view["messages"])
             if any(not re.fullmatch("[a-f0-9]{64}",r["id"]) for r in raw): raise ValueError("message ID")
             scope["eligible_messages"]=len(raw)
@@ -191,7 +194,9 @@ def run_review(mode,end,now,dest,*,probe=False):
     commit_packet=None
     if mode=="weekly":
         meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:config.allowed("weekly_jev"))
-        packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ)
+        partial=(scope["chat_status"]!="ok" or bool(scope.get("skipped_private") or scope.get("skipped_links"))
+                 or scope["messages_seen"]>scope["eligible_messages"])
+        packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ,chat_partial=partial)
         scope.update(checked["coverage"])
         if not elapsed: raise RuntimeError("no weekly sources")
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
@@ -242,6 +247,7 @@ def run_review(mode,end,now,dest,*,probe=False):
            f"Tarihi olmayan belgeler {scan.get('undated_documents',0)}. Okuma hatası {scan['source_read_errors']}.\n")
     if mode == "weekly":
         text+=(f"İlk taramada gizlilik nedeniyle atlanan {scope.get('skipped_private',0)}. "
+               f"Atlanan bağlantı {scope.get('skipped_links',0)}. "
                f"Sonraki elemede ayrılan {scope['messages_seen']-scope['eligible_messages']}. "
                f"Kapsam dışında kalan {scope['eligible_messages']-summary['selected_messages']}.\n")
         # Notes use the scheduled date. Conversation preview and revalidation

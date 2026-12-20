@@ -1,4 +1,4 @@
-# Rüya 0.5.4 · Araştırma ve inceleme
+# Rüya 0.5.5 · Araştırma ve inceleme
 
 **Kapalı başlar.** [Elle inceleme](../ruya/README.md) için model, ek Python paketi veya görev gerekmez. Bu klasör zamanlayıcı kurmaz. Bir özelliğin ayarını açmak izin verir, çalıştırmak için ilgili komut gerekir. Temel V3 aramasını ve sohbet kancasını değiştirmez.
 
@@ -6,7 +6,7 @@
 
 Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
 
-[0.5.4 değişiklikleri ve yükseltme notları](CHANGELOG.md)
+[0.5.5 değişiklikleri ve yükseltme notları](CHANGELOG.md)
 
 ## Kurulum
 
@@ -54,7 +54,7 @@ python -I -B -X utf8 auto/runner.py view
 
 `probe` yerel seçimi ve güncelliği dener, özel indeks yazabilir. `run` için hem astra hem ilgili dönem etkin olmalıdır. Dönem başına ilk başarılı sonuç korunur. Başarısız model denemesi en fazla bir kez tekrar edilebilir ve ücret doğurabilir. `view` için `center` izni gerekir. Bu komut yalnız görünümü yeniler. Özel rapor oluşmadıysa boş takvimi gösterir. Kaynak not, erişim kuralı veya yönetilen metin değiştiğinde işlemin durma nedenini araştırın. Merkezi yeniden kurmak için ücretli akışı tekrarlamayın.
 
-Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.5.4, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
+Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.5.5, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3 ve 0.5.4 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
 
 ## Yedi günlük araştırma
 

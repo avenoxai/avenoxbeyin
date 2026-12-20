@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -135,11 +136,21 @@ class WeeklyMeter(unittest.TestCase):
         self.view["messages"]=[]
         self.ask.return_value=response("n1")
         info=self.run_week()
-        self.assertEqual(info["eligible"],0)
+        self.assertEqual((info["eligible"],info["status"]), (0,"empty"))
         for field in ("coverage","flag_rate","recall"):
             self.assertIsNone(info[field])
         self.assertFalse(self.client.sent)
 
+
+    def test_no_users_distinguishes_weekly_opt_in_without_reading_sources_or_client(self):
+        with patch.object(j, "_client") as load:
+            for messages in ([], [msg("m1", "Asistan", "assistant")]):
+                self.assertEqual(j.compare(messages, [], None)["status"], "disabled")
+                for permission, expected in [(True, "empty"), (False, "disabled"), (1, "disabled")]:
+                    self.opt.return_value = permission
+                    self.assertEqual(j.compare(messages, [], self.meter)["status"], expected)
+            load.assert_not_called()
+            self.guard.assert_not_called()
 
     def test_crlf_and_tamper(self):
         raw = (Path(weekly_auto.weekly.__file__).with_name("SKILL.md")
@@ -158,7 +169,7 @@ class WeeklyMeter(unittest.TestCase):
 
     def test_partial_and_freshness(self):
         self.client.cfg["max_questions"] = 1
-        self.guard.side_effect = [True,False]
+        self.guard.side_effect = [True,True,True,False]
         info = self.run_week()
         self.assertEqual((info["attempted"],info["scored"],info["failed"]), (1,1,0))
         self.assertEqual((info["caught"],info["missed"],info["unmeasured"]), (1,0,1))
@@ -171,6 +182,55 @@ class WeeklyMeter(unittest.TestCase):
         self.client.cfg["max_input_chars"] = 10
         info = self.run_week()
         self.assertEqual((info["attempted"],info["unmeasured"]), (0,2))
+        self.assertEqual(info["oversize"], 2)
+        self.assertIn("istek sınırını aşan 2", j.render(info))
+        self.client._transport.assert_called_once()
+
+    def test_oversize_does_not_hide_or_split_other_messages(self):
+        self.client.cfg["max_input_chars"] = 600
+        info = j.compare([msg("a","A" * 1000), msg("b","B")], [], self.meter)
+        self.assertEqual((info["status"],info["oversize"],info["scored"]), ("partial",1,1))
+        self.assertEqual((info["eligible"],info["attempted"],info["failed"]), (2,1,0))
+        self.assertEqual([r["state"]["messages"] for r in self.client.sent], [{"u0":"B"}])
+
+    def test_send_rechecks_guard_and_permission(self):
+        for check, values in [(self.guard, [True, False]), (self.guard, [True, 1]),
+                              (self.guard, [True, ValueError()]), (self.opt, [True, True, False])]:
+            with self.subTest(values=values):
+                check.side_effect = values
+                info = self.run_week()
+                check.side_effect = None
+                self.assertEqual((info["status"],info["requests"],info["attempted"]), ("stopped",0,0))
+                self.assertFalse(self.client.sent)
+
+    def test_caller_timeout_while_worker_validates_cancels_dispatch(self):
+        entered, release = threading.Event(), threading.Event()
+        worker = []
+        def paused():
+            entered.set()
+            return release.wait(5)
+        self.guard.side_effect = lambda: True if self.guard.call_count == 1 else paused()
+        def timeout(send, *args):
+            def run():
+                try:
+                    send(*args)
+                except PermissionError:
+                    pass
+            worker.append(threading.Thread(target=run))
+            worker[0].start()
+            entered.wait(5)
+            raise TimeoutError
+
+        self.client._bounded_transport = timeout
+        try:
+            info = self.run_week()
+            self.assertTrue(entered.is_set())
+            self.assertEqual((info["status"],info["attempted"]), ("unavailable",0))
+        finally:
+            release.set()
+            worker[0].join(5)
+        self.assertFalse(worker[0].is_alive())
+        self.assertFalse(self.client.sent)
 
     def test_late_worker_cannot_send(self):
         delayed = []
@@ -179,11 +239,24 @@ class WeeklyMeter(unittest.TestCase):
             raise TimeoutError
         self.client._bounded_transport = delay
         info = self.run_week()
+        self.assertEqual(info["status"],"unavailable")
         send,args = delayed[0]
         with self.assertRaises(PermissionError):
             send(*args)
         self.assertEqual(info["attempted"],0)
+        self.guard.assert_called_once()
         self.assertFalse(self.client.sent)
+
+    def test_timeout_after_one_batch_retains_partial_scores(self):
+        self.client.cfg["max_questions"] = 1
+        def timeout(send, *args):
+            if self.client.sent:
+                raise TimeoutError
+            return send(*args)
+        self.client._bounded_transport = timeout
+        info = self.run_week()
+        self.assertEqual((info["status"], info["requests"], info["scored"]), ("partial",1,1))
+        self.assertEqual((info["failed"], info["unmeasured"]), (0,1))
 
     def test_bad_chronology(self):
         self.notes[0].update(date="2026-11-12",text="- [ ] Sarı boya al.")
