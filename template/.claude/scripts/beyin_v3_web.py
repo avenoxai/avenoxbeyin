@@ -142,12 +142,19 @@ def _slug(text):
     return re.sub(r'[^a-z0-9]+', '-', folded).strip('-')[:48].strip('-') or 'gorev'
 
 
+_HEADING = re.compile(r'#{1,6}(?:[ \t]+|$)')
+_TAG_LINE = re.compile(r'#[^\s#]+(?:\s+#[^\s#]+)*')
+
+
 def _title(record):
     title = record.get('title')
     if isinstance(title, str) and title.strip():
         return title.strip()[:200]
     for line in str(record.get('text') or '').splitlines():
-        line = line.strip().lstrip('#').strip()
+        line = line.strip()
+        if _TAG_LINE.fullmatch(line):
+            continue  # #gorev #acil tags the note; a heading has a space after its #
+        line = _HEADING.sub('', line, count=1).strip()
         if line:
             return line[:200]
     return Path(str(record.get('source') or '')).stem[:200]
