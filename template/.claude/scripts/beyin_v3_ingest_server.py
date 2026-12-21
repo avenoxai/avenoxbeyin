@@ -57,6 +57,16 @@ def _find_inbox_dir(vault: Path) -> Path:
     return target
 
 
+# An ATX heading opener. A tag line (#alisveris) has no space after the #, so it is text.
+_HEADING_RE = re.compile(r'#{1,6}(?:[ \t]|$)')
+
+
+def _first_line_title(text: str) -> str:
+    first_line = text.splitlines()[0][:60] if text else "Mobil Not"
+    heading = _HEADING_RE.match(first_line)
+    return first_line[heading.end():].strip() if heading else first_line
+
+
 # Every character str.splitlines() treats as a line boundary; frontmatter readers split with it.
 _LINE_BREAKS_RE = re.compile('[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]+')
 
@@ -85,8 +95,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
 
     if isinstance(data, str):
         text = data.strip()
-        first_line = text.splitlines()[0][:60] if text else "Mobil Not"
-        title = first_line.lstrip("# \t")
+        title = _first_line_title(text)
         url = None
         tags = ["mobil", "yakalama"]
         source = "mobile-ingest"
@@ -95,8 +104,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
         text = str(data.get("text") if data.get("text") is not None else "").strip()
         title = str(data.get("title") if data.get("title") is not None else "").strip()
         if not title:
-            first_line = text.splitlines()[0][:60] if text else "Mobil Not"
-            title = first_line.lstrip("# \t")
+            title = _first_line_title(text)
         title = _LINE_BREAKS_RE.sub(' ', title)
         url = data.get("url")
         tags = data.get("tags") or ["mobil", "yakalama"]
@@ -127,7 +135,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
             if clean_tag:
                 lines.append(f"tags: [{clean_tag}]")
     lines.append("---\n")
-    if title and not text.startswith("#"):
+    if title and not _HEADING_RE.match(text):
         lines.append(f"# {title}\n")
     if url and str(url) not in text:
         lines.append(f"Kaynak: {url}\n")

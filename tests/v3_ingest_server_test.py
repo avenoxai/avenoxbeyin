@@ -439,6 +439,22 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn(b'201', response.split(b'\r\n')[0])
         self.assertEqual(len(list(self.vault.rglob('*.md'))), 1)
 
+    def test_a_tag_line_is_not_a_heading(self):
+        # An Obsidian tag (#alisveris) is not an ATX heading: a heading needs a space after its #.
+        for text, heading in (('#alisveris süt al', '# #alisveris süt al'), ('#1 öncelik: fatura', '# #1 öncelik: fatura')):
+            with self.subTest(text=text):
+                target, _ = ingest_server.save_capture(self.vault, text)
+                body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+                self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
+                target, _ = ingest_server.save_capture(self.vault, {'text': text})
+                body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+                self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
+        # A real heading still names the capture and is not repeated.
+        target, _ = ingest_server.save_capture(self.vault, '## Başlık\nmetin')
+        self.assertIn('-baslık', target.name)
+        body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+        self.assertEqual([line for line in body.splitlines() if line], ['## Başlık', 'metin'])
+
     def test_plain_text_that_also_reads_as_json_is_saved_as_written(self):
         server = ingest_server.create_server(self.vault, port=0)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
