@@ -197,12 +197,13 @@ def _research(vault, trial, now, rows, encoder=None):
         c.execute("PRAGMA query_only=ON")
         c.execute("BEGIN")
         meta = {k: json.loads(v) for k, v in c.execute(
-            "SELECT k,v FROM meta WHERE k IN ('bind','version','start','end','mode','render_pending')")}
+            "SELECT k,v FROM meta WHERE k IN ('bind','version','start','end','mode','render_pending','interval_hours')")}
         if Path(meta["bind"][0]) != vault:
             raise ValueError("Wrong trial vault")
         start, end = meta["start"], meta["end"]
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
-        next_time = start + max(0, math.floor((now.timestamp() - start) / 43200) + 1) * 43200
+        period = meta.get("interval_hours", 12) * 3600
+        next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period
         upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))

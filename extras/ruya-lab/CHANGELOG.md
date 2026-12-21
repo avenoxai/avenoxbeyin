@@ -1,5 +1,11 @@
 # Rüya sürüm geçmişi
 
+## 0.5.7 · 21 Aralık 2026
+
+- Yeni araştırmalar ve sohbet önerileri 48 saat arayla çalışır. Son 24 saat de rapora girer.
+- Önceki deneylerin takvimi korunur. Haftalık ve aylık incelemeler değişmedi.
+- Beceri, araştırma, otomasyon ve ayar sürümünü birlikte güncelleyin.
+
 ## 0.5.6 · 20 Aralık 2026
 
 - Kaynak ve izin engelleri, açık ret ve sözcük eşleşmesi ayrı gösterilir. Yerel E5 yalnız incelemeye yardımcı olur. Yeni servis veya izin eklenmedi.

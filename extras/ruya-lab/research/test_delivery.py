@@ -39,6 +39,13 @@ class Delivery(unittest.TestCase):
     def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
     def answer(self,*args,**kwargs):
         with self.c:return q.respond(self.c,self.v,self.h,'answer',self.k[:8],*args,**kwargs)
+    def test_new_offer_waits_two_days(self):
+        self.put('interval_hours',48)
+        self.put('previous_offer',time.time()-47*3600)
+        self.assertFalse(self.call())
+        self.put('previous_offer',time.time()-48*3600-1)
+        self.assertTrue(self.call())
+
     def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
         import delivery
         path = "knowledge/v3/outcomes.md"

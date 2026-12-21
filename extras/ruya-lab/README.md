@@ -1,4 +1,4 @@
-# Rüya 0.5.6 · Araştırma ve inceleme
+# Rüya 0.5.7 · Araştırma ve inceleme
 
 **Kapalı başlar.** [Elle inceleme](../ruya/README.md) için model, ek Python paketi veya görev gerekmez. Bu klasör zamanlayıcı kurmaz. Bir özelliğin ayarını açmak izin verir, çalıştırmak için ilgili komut gerekir. Temel V3 aramasını ve sohbet kancasını değiştirmez.
 
@@ -6,7 +6,7 @@
 
 Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
 
-[0.5.6 değişiklikleri ve yükseltme notları](CHANGELOG.md)
+[0.5.7 değişiklikleri ve yükseltme notları](CHANGELOG.md)
 
 ## Kurulum
 
@@ -54,7 +54,7 @@ python -I -B -X utf8 auto/runner.py view
 
 `probe` yerel seçimi ve güncelliği dener, özel indeks yazabilir. `run` için hem astra hem ilgili dönem etkin olmalıdır. Dönem başına ilk başarılı sonuç korunur. Başarısız model denemesi en fazla bir kez tekrar edilebilir ve ücret doğurabilir. `view` için `center` izni gerekir. Bu komut yalnız görünümü yeniler. Özel rapor oluşmadıysa boş takvimi gösterir. Kaynak not, erişim kuralı veya yönetilen metin değiştiğinde işlemin durma nedenini araştırın. Merkezi yeniden kurmak için ücretli akışı tekrarlamayın.
 
-Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.5.6, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3, 0.5.4 ve 0.5.5 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
+Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.5.7, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3, 0.5.4, 0.5.5 ve 0.5.6 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
 
 ## Yedi günlük araştırma
 
@@ -69,7 +69,7 @@ python -E -s -B -X utf8 research/evaluate.py --home TRIAL
 python -E -s -B -X utf8 research/queue_store.py --vault KASA --home TRIAL show
 ~~~
 
-Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. 168 saatte 14 fırsat vardır. İlk cycle hemen, sonraki çağrılar 12 saatte bir yapılabilir. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
+Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. Yeni deneyde ilk cycle hemen, sonraki çağrılar 48 saatte bir yapılabilir. 168 saatte dört fırsat vardır. Son aralık 24 saat sürer. Öneri sunumları arasında da 48 saat beklenir. Eski deneyler 12 saatlik araştırma ve 24 saatlik sunum aralığını korur. Harici zamanlayıcıyı ayrıca ayarlayın. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
 
 Karar için show yerine kullanıcının açık seçimiyle `answer KART beklet --hours 24`, `answer KART reddet --note GEREKÇE` veya `answer KART uygula` kullanın. Ayrı sonuç örneği `outcome KART faydali --note KANIT`. Kaynak düzenlemesi ve beceri etkinleştirmesi ayrıca onay gerektirir.
 

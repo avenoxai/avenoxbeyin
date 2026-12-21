@@ -18,10 +18,11 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
             # Review-only entries never consume an offer, even on greeting.
             reviewed={row[0] for row in c.execute(
                 "SELECT json_extract(data,'$.id') FROM delivery_log WHERE kind='review_only'")}
+            spacing = 48*3600 if meta.get('interval_hours') == 48 else 24*3600
             def notice(blocked):
                 blocked=[key for key in blocked if key not in reviewed]
                 if not blocked or time.monotonic()-start>1 or (home/'DUR').exists() or time.time()>=meta['end']:return ''
-                if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-86400,)).fetchone():
+                if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-spacing,)).fetchone():
                     return ''
                 prior={i for (row,) in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'")
                        for i in json.loads(row)['ids']}
@@ -31,8 +32,8 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 if len(msg.encode())>room:return ''
                 c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'review_notice',json.dumps(dict(ids=new,client=client))))
                 return msg
-            waiting=((meta.get('previous_offer') or 0)>now-86400 or
-                     c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-86400,)).fetchone())
+            waiting=((meta.get('previous_offer') or 0)>now-spacing or
+                     c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-spacing,)).fetchone())
             if waiting:
                 # On greeting, only signal the new count. Never expose old text or spend an offer.
                 if not greeting:return ''
