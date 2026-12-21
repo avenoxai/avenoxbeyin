@@ -134,13 +134,17 @@ en çok 30 satır, satır başına en çok 150 karakter.
 ## Nöbetçi
 
 Nöbetçi, oturum kapalıyken kovana bakan kalıcı bir servistir. Model çağırmaz, içerikli cevap yazmaz:
-onaylı üyeden gelen yeni mesaja hatta `ALINDI <no>` bildirimi yazar ve kullanıcıya masaüstü bildirimi
-bırakır. Mesajı okunmuş saymaz; okuyan ve cevabı yazan sensin, kullanıcının onayıyla.
+onaylı üyeden gelen yeni mesaja hatta `ALINDI <no>` bildirimi yazar ve macOS (`osascript`) ile
+`notify-send` kurulu Linux sistemlerinde kullanıcıya masaüstü bildirimi bırakır (Windows'ta
+masaüstü bildirimi desteklenmez). Mesajı okunmuş saymaz; okuyan ve cevabı yazan sensin,
+kullanıcının onayıyla.
 
 - Kullanıcı isterse ("nöbetçiyi kur", "kalıcı dinleyici", "ben yokken haber ver") kur:
   `python3 -I <paket>/hivemind.py servis --kovan <kovan> --kur`. Kimlik metni vermek isterse
   `--kimlik "<tek cümle>"` ekle; bu cümle her bildirimle karşı tarafa gider, önce kullanıcıya göster.
-  Kaldırmak için `--kaldir`. Kullanıcı istemeden kurma, kaldırma.
+  Kaldırmak için `--kaldir`. `servis --kur` ve `--kaldir` yalnız macOS'ta (`launchd`) çalışır;
+  Linux ve Windows'ta kullanıcı `servis --kovan <kovan> --calis` komutunu kendi servis yöneticisine
+  bağlar. Kullanıcı istemeden kurma, kaldırma.
 - Oturumun başında `durum` çalıştır. "Uyarı: nöbetçi ..." satırını (çalışmıyor, kovana ulaşamıyor)
   kullanıcıya aynen söyle; kendin onarmaya çalışma.
 - Karşı taraftan gelen `ALINDI` satırı bir cevap değildir: mesajın ulaştığını ve karşı kullanıcıya

@@ -250,7 +250,7 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
     try:
         source, reason = _threads_source(vault, state)
         if reason or source is None:
-            return [], True
+            return [], reason != 'off'
         try:
             source.stat()
         except FileNotFoundError:

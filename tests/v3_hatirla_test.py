@@ -519,6 +519,32 @@ class ClipboardTest(unittest.TestCase):
             self.run_copy('linux', {}, {})
         self.assertIn('xclip', str(raised.exception))
 
+    def test_which_ignores_relative_path_and_cwd(self):
+        tmp = tempfile.TemporaryDirectory(prefix='hatirla-which-')
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        cwd = root / 'vault'
+        relbin = cwd / 'relbin'
+        absbin = root / 'trusted-bin'
+        exe_name = 'xclip.exe' if os.name == 'nt' else 'xclip'
+        for folder in (cwd, relbin, absbin):
+            folder.mkdir(parents=True, exist_ok=True)
+            tool = folder / exe_name
+            tool.write_text('stub', encoding='utf-8')
+            if os.name != 'nt':
+                tool.chmod(0o755)
+        here = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, here)
+        rel_only = os.pathsep.join(['', '.', 'relbin'])
+        with patch.dict(os.environ, {'PATH': rel_only}):
+            self.assertIsNone(hatirla._which('xclip'))
+        mixed = os.pathsep.join(['', '.', 'relbin', str(absbin)])
+        with patch.dict(os.environ, {'PATH': mixed}):
+            found = hatirla._which('xclip')
+        self.assertIsNotNone(found)
+        self.assertEqual(Path(found).resolve(), (absbin / exe_name).resolve())
+
 
 def windows_clipboard_read():
     """CF_UNICODETEXT and the registered format names on the real Windows clipboard."""

@@ -298,7 +298,8 @@ def _scan_front_values(path, keys):
     """
     from beyin_v3_sync import parse
     limit = 1024 * 1024
-    with path.open(encoding='utf-8', errors='replace') as handle:
+    # Keep small header probes independent of the platform's default file buffer.
+    with path.open(encoding='utf-8', errors='replace', buffering=8192) as handle:
         lines, size = [], 0
         while size <= limit:
             chunk = handle.readline(limit - size + 1)
@@ -539,7 +540,9 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
 
 def _threads_source(vault, state):
     """Choose the configured identity or the same unambiguous bootstrap discovery."""
-    from beyin_v3_companion import directory
+    from beyin_v3_companion import directory, enabled
+    if not enabled(vault):
+        return None, 'off'
     marker = Path(state) / 'companion-bootstrap.json' if state is not None else None
     try:
         if marker is not None and (marker.exists() or marker.is_symlink()):
@@ -683,6 +686,8 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
               'stale_days_threshold': stale_days, 'date_basis': 'latest_iso_mention',
               'stale_threads': [], 'undated_threads': []}
     source, reason = _threads_source(vault, state)
+    if reason == 'off':
+        return dict(report, status='off')
     if reason:
         return dict(report, status='unavailable', reason=reason)
     try:
@@ -852,6 +857,9 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
             unreadable.add(path.name)
         return stat.S_ISREG(mode)
 
+    from beyin_v3_companion import enabled
+    if not enabled(vault):
+        return dict(info, status='off')
     comp_dir = None
     companions = companion_names(vault, state)
 
@@ -872,7 +880,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         rules_file = comp_dir / 'Kurallar.md'
         if eligible(rules_file):
             try:
-                text = rules_file.read_text(encoding='utf-8')
+                text = rules_file.read_text(encoding='utf-8-sig')
                 info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
@@ -880,7 +888,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         threads_file = comp_dir / 'Threads.md'
         if eligible(threads_file):
             try:
-                text = threads_file.read_text(encoding='utf-8')
+                text = threads_file.read_text(encoding='utf-8-sig')
                 lines = list(_unfenced_thread_lines(text.splitlines()))
                 text = '\n'.join(lines)
                 in_active = False
@@ -928,7 +936,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         session_file = comp_dir / 'Last-Session.md'
         if eligible(session_file):
             try:
-                text = session_file.read_text(encoding='utf-8')
+                text = session_file.read_text(encoding='utf-8-sig')
                 m = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', text)
                 if m:
                     info['last_session'] = m.group(1)
@@ -1115,7 +1123,7 @@ def format_human(report: dict) -> str:
         lines.append(f"  (Not: {undated_count} gorevde frontmatter tarih alani yok; mtime yerine tarihsiz sayildi)")
     lines.append('')
 
-    if 'threads' in report:
+    if 'threads' in report and report['threads'].get('status') != 'off':
         threads = report['threads']
         lines.append('[Acik Konular / Threads]')
         lines.append(f"  Acik: {threads.get('open_count', 0)}, Hareketsiz: {threads.get('stale_count', 0)}, "
@@ -1169,25 +1177,26 @@ def format_human(report: dict) -> str:
     lines.append('')
 
     comp = report.get('companion', {})
-    lines.append('[Eslikci ve Akis]')
-    unreadable = comp.get('unreadable_sources', [])
-    if comp.get('status') == 'partial':
-        lines.append('  Eslikci taramasi eksik; okunamayan kaynaklar sayilmadi.')
-    if 'Kurallar.md' in unreadable:
-        lines.append('  Kurallar: taranamadi')
-    else:
-        lines.append(f"  Kurallar: {comp.get('rules_count', 0)} kural")
-    if 'Threads.md' in unreadable:
-        lines.append('  Acik is parcaciklari: taranamadi')
-    else:
-        lines.append(f"  Acik is parcaciklari: {comp.get('active_threads', 0)} thread")
-    if 'Last-Session.md' in unreadable:
-        lines.append('  Son oturum: taranamadi')
-    elif comp.get('last_session'):
-        lines.append(f"  Son oturum: {comp.get('last_session')}")
-    if comp.get('active_presence', 0) > 0:
-        lines.append(f"  Aktif diger cihaz oturumlari: {comp.get('active_presence')}")
-    lines.append('')
+    if comp.get('status') != 'off':
+        lines.append('[Eslikci ve Akis]')
+        unreadable = comp.get('unreadable_sources', [])
+        if comp.get('status') == 'partial':
+            lines.append('  Eslikci taramasi eksik; okunamayan kaynaklar sayilmadi.')
+        if 'Kurallar.md' in unreadable:
+            lines.append('  Kurallar: taranamadi')
+        else:
+            lines.append(f"  Kurallar: {comp.get('rules_count', 0)} kural")
+        if 'Threads.md' in unreadable:
+            lines.append('  Acik is parcaciklari: taranamadi')
+        else:
+            lines.append(f"  Acik is parcaciklari: {comp.get('active_threads', 0)} thread")
+        if 'Last-Session.md' in unreadable:
+            lines.append('  Son oturum: taranamadi')
+        elif comp.get('last_session'):
+            lines.append(f"  Son oturum: {comp.get('last_session')}")
+        if comp.get('active_presence', 0) > 0:
+            lines.append(f"  Aktif diger cihaz oturumlari: {comp.get('active_presence')}")
+        lines.append('')
 
     recs = report.get('recommendations', [])
     if recs:

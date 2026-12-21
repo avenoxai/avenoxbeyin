@@ -195,6 +195,25 @@ class InstalledSupersedesDiagnosticsTest(unittest.TestCase):
                     self.assertNotIn('Supersedes uyarısı', self.run_cli(command, '--human'))
                 self.assertEqual(snapshot(self.vault), sources)
 
+    def test_turkish_folder_spelling_is_named_in_sync_and_doctor_instead_of_guessed(self):
+        self.note('a/İş/plan.md', 'n-old')
+        self.note('notes/plan-v2.md', 'n-new', supersedes=['iş/plan'])
+        result = self.cli('sync')
+        issue = {'id': 'n-new', 'source': 'notes/plan-v2.md', 'value': 'iş/plan',
+                 'reason': 'unresolved supersedes reference'}
+        self.assertEqual(result['status'], 'succeeded')
+        self.assertEqual(result['supersedes_issues'], [issue])
+        self.assertEqual(self.cli('doctor')['supersedes']['dead'], [issue])
+        self.assertEqual(self.active(), {'n-old', 'n-new'})
+        for command in ('sync', 'doctor'):
+            text = self.run_cli(command, '--human')
+            self.assertIn('1 ' + NOTICE, text)
+            self.assertIn('notes/plan-v2.md -> iş/plan', text)
+            self.assertIn('hedef bulunamadı', text)
+        self.note('notes/plan-v2.md', 'n-new', supersedes=['İş/plan'])
+        self.assertNotIn('supersedes_issues', self.cli('sync'))
+        self.assertEqual(self.active(), {'n-new'})
+
     def test_unresolved_and_self_references_remain_informational(self):
         self.note('notes/self.md', 'n-self', supersedes=['[[self]]'])
         self.note('notes/missing.md', 'n-missing', supersedes=['missing-target'])

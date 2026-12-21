@@ -926,8 +926,12 @@ class WebLifecycleTest(unittest.TestCase):
             serving.start()
             self.addCleanup(serving.join, 10)  # runs after tearDown has stopped the server
             deadline = time.monotonic() + 30
-            while serving.is_alive() and web.read_running(self.state) is None and time.monotonic() < deadline:
+            # The running record appears before the server prints its first JSON line.
+            # Keep stdout here until that line is complete, or self.call can capture both replies.
+            while (serving.is_alive() and time.monotonic() < deadline
+                   and (web.read_running(self.state) is None or not output.getvalue().endswith('\n'))):
                 time.sleep(0.05)
+            self.assertTrue(output.getvalue().endswith('\n'), 'server did not finish its startup message')
         running = web.read_running(self.state)
         self.assertFalse(running['read_only'])
         with patch.object(web.webbrowser, 'open') as opened:
@@ -1252,13 +1256,18 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
 
+# A hang guard, not a speed check: the scripts finish in well under a second, but the first Node
+# start on a busy Windows runner has taken longer than 15 seconds.
+NODE_TIMEOUT = 60
+
+
 class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=NODE_TIMEOUT,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
@@ -1267,7 +1276,7 @@ class WebReviewNavigationTest(unittest.TestCase):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=NODE_TIMEOUT,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 

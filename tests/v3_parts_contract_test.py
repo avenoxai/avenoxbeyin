@@ -62,8 +62,9 @@ class RegistryTest(unittest.TestCase):
                 self.assertIn(part['switch'], parts.SWITCHES)
                 self.assertTrue(part['paths'])
                 self.assertIn(part['group'], (None, *parts.GROUPS))
-                self.assertEqual(part['switch'] == 'none', part['kind'] == 'core' or part['id'] in (
-                    'hooks/claude', 'hooks/codex', 'seed/companion', 'jobs/skill-mirror', 'legacy/v2-runners'))
+                self.assertEqual(part['switch'] == 'none', part['kind'] == 'core' or part['id'] == 'legacy/v2-runners')
+        self.assertEqual(parts.FILE_SWITCHED, ('hooks/claude', 'hooks/codex', 'seed/person-template',
+                                               'seed/companion', 'jobs/skill-mirror', 'jobs/receipt-gate'))
         entries = [entry for part in parts.PARTS for entry in part['paths']]
         self.assertEqual(len(entries), len(set(entries)), 'two parts declare the same path')
 
@@ -123,6 +124,8 @@ class RegistryTest(unittest.TestCase):
                  'beyin.py-notlar.md': None, 'AGENTS.md.bak': None, 'Beyni Guncelle notlari.md': None,
                  '.claude/scripts/beyin_v3_hook.py.bak': None, '.claude/scripts/kendi/beyin_v3.py': None,
                  '.claude/hooks/session-start.sh': 'legacy/v2-runners'}
+        cases.update({'daily/v3/2026-12-13.md': 'jobs/receipt-gate', 'knowledge/v3/outcomes.md': 'jobs/receipt-gate',
+                      'daily/2026-12-13.md': None, 'receipts/manual.md': None})
         for path, expected in cases.items():
             self.assertEqual(parts.part_for(path), expected, path)
 
@@ -240,7 +243,7 @@ class InstalledVaultTest(unittest.TestCase):
         self.assertIn('.agents/skills/kendi-skill/SKILL.md', after)
         self.assertIn('# Kurallarım', (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
         owned = {part for path in after for part in parts.owners(path)}
-        self.assertEqual(owned, set(BY_ID) - {'legacy/v2-runners'})
+        self.assertEqual(owned, set(BY_ID) - {'legacy/v2-runners', 'jobs/receipt-gate'})
 
     def test_copy_mode_mirror_writes_only_its_own_area(self):
         # Windows always copies; elsewhere a copy replaces a link that cannot be made. A copy parks
@@ -284,7 +287,7 @@ class InstalledVaultTest(unittest.TestCase):
         present = {part for path in after for part in parts.owners(path)}
         self.assertEqual(present & off, set())
         # With no skill of the user's, the mirror has nothing of its own to write.
-        self.assertEqual(set(BY_ID) - off - present, {'jobs/skill-mirror', 'legacy/v2-runners'})
+        self.assertEqual(set(BY_ID) - off - present, {'jobs/skill-mirror', 'legacy/v2-runners', 'jobs/receipt-gate'})
         self.assertRegex(human, r'kapalı +launchers ')
         self.assertIn('pending_exclusions', human)
 

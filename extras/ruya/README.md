@@ -82,7 +82,7 @@ Sonra ajanına **"rüyaya başla"** de. Bir projenin ilk koşusu son 7 güne bak
   çekirdek motoru bulunamazsa gönderim yapılmaz. State klasörü kasanın `.beyin-runtime.json` dosyasından
   beyin.py'nin okuduğu gibi okunur (BOM'lu dosya da); dosya var ama okunamıyorsa varsayılan state
   tahmin edilmez, gönderim yapılmaz. Örüntü taraması garanti değildir; önizlemeyi oku.
-  Açmadan önce [JEV.md](../../docs/v3/JEV.md) gizlilik bölümünü oku.
+  Açmadan önce [JEV.md](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md) gizlilik bölümünü oku.
 - Paket içe aktarıldıktan sonra senindir. Güncelleme onu ezmez.
 
 ## Saha ölçümü

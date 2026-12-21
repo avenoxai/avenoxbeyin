@@ -356,4 +356,20 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(second['diagnostics'], ['configuration_changed'])
                 self.assertNotIn('cache_unavailable', second['diagnostics'])
 
+    def test_transport_names_a_client_user_agent(self):
+        # #1548: Cloudflare in front of OpenCode Go answers 403 (error 1010) to urllib's default
+        # User-Agent. The request carries a fixed product name, never a key or vault detail.
+        seen=[]
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self,*exc): return False
+            def read(self,limit): return b'{"answers":{}}'
+        class Opener:
+            def open(self,request,timeout): seen.append(request); return Response()
+        with patch.object(j,'_opener',lambda endpoint: Opener()):
+            self.assertEqual(j._transport('https://bridge.invalid/v1/systemone',{'q':1},'test-key',3),{'answers':{}})
+        headers={k.lower():v for k,v in seen[0].header_items()}
+        self.assertEqual(headers['user-agent'],'beyin-v3-jev/1.0')
+        self.assertEqual(headers['authorization'],'Bearer test-key')
+        self.assertNotIn('test-key',headers['user-agent'])
 if __name__=='__main__': unittest.main()

@@ -167,7 +167,7 @@ def _evaluate_condition(condition, vault, state, result):
         return False
     return False
 
-def _filter_after_update_steps(steps, vault, state, result):
+def _filter_after_update_steps(steps, vault, state, result, excluded=()):
     if not isinstance(steps, list):
         return []
     filtered = []
@@ -177,6 +177,12 @@ def _filter_after_update_steps(steps, vault, state, result):
         step_id = step.get('id')
         text = step.get('text') or step.get('summary')
         if not step_id or not isinstance(step_id, str) or not text or not isinstance(text, str):
+            continue
+        # A step about one component is moot when that component or its group is excluded.
+        # A key, not a condition: older updaters ignore it and keep showing the step.
+        component = step.get('component')
+        if isinstance(component, str) and any(component == name or component.startswith(name + '/')
+                                               for name in excluded if isinstance(name, str)):
             continue
         cond = step.get('condition')
         try:
@@ -614,8 +620,39 @@ def _planned_mode(new_mode, old_mode):
     return (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
 
 
+def previous_release(vault, state, installed, target):
+    """Only carry a real upgrade forward, never a fresh install or another vault's paths."""
+    path = state / 'last-update.json'
+    if installed != target or not path.exists():
+        return None
+    record = json.loads(path.read_bytes())
+    if (record.get('direction') == 'update' and record.get('vault') == str(vault)
+            and record.get('to_version') == target and record.get('from_version') not in (None, '0.0.0', target)):
+        return record
+
+
+def _reinstall_backup(record, journal):
+    # Keep the original preimages, modes and timestamps. Only advance a baseline
+    # we still own: adopting user edits here would let rollback silently erase them.
+    changes = {(op['scope'], op['name']): op for op in journal['operations']}
+    for item in record['operations']:
+        change = changes.pop((item['scope'], item['name']), None)
+        if change and unchanged(decode(change['old']), decode(item['new'])):
+            item['new'] = change['new']
+            if 'new_mode' in change:
+                item['new_mode'] = change['new_mode']
+    # A newly included component also needs undoing. Keep verification last.
+    record['operations'][-1:-1] = changes.values()
+    if 'migration_result' in journal and journal['migration_backup'] == record.get('migration_result'):
+        record['migration_result'] = journal['migration_result']
+    return record
+
+
 def _apply(vault, state, journal, migration=None):
     finalized_bytes = None
+    previous = None
+    if journal['direction'] == 'update':
+        previous = previous_release(vault, state, journal['from_version'], journal['to_version'])
     _sweep_update_temps(vault, state, journal)
     if journal['direction'] == 'uninstall':
         _unlink_skill_mirrors(vault, journal)
@@ -674,6 +711,9 @@ def _apply(vault, state, journal, migration=None):
         transaction_hook('after_replace', index)
     _prune_emptied_skill_folders(vault, state, journal)
     if journal['direction'] == 'update':
+        # Keep the pending journal separate so a stopped reinstall can still be cancelled.
+        if previous is not None:
+            finalized_bytes = jbytes(_reinstall_backup(previous, journal))
         atomic(state / 'last-update.json', finalized_bytes if finalized_bytes is not None else jbytes(journal))
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
@@ -718,11 +758,74 @@ def _migration_guard(vault, state, directory, original=None):
         sys.path.remove(str(directory))
 
 
+def hook_ownership(vault):
+    """({part: state} for the hook registrations not left `on`, {part: paths}) from this release's
+    reader next to this module; None when it cannot be loaded (a half-applied older runtime)."""
+    directory = Path(__file__).resolve().parent
+    sys.path.insert(0, str(directory))
+    try:
+        spec = importlib.util.spec_from_file_location('beyin_update_parts', directory / 'beyin_v3_parts.py')
+        parts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parts)
+        return parts.hook_states(parts.read_switches(vault)), parts.HOOK_PARTS
+    except Exception:
+        return None
+    finally:
+        sys.path.remove(str(directory))
+
+
+def _without_moved_hooks(vault, state, journal):
+    """A stopped journal without the hook-file writes its own decision no longer allows.
+
+    The journal records the registration decision it was planned under (`hook_ownership`; a
+    journal without it comes from a release that registered every client). When another machine
+    synced a different decision since, the hook files of that client are not written: one already
+    at its planned bytes stays, one still at its old bytes keeps them, and the install record keeps
+    the entry the record on disk has for it, so record and file agree for the next run. An uninstall
+    still takes its registration out of a client now `on` or `off`: the runner it starts is going."""
+    found = hook_ownership(vault)
+    if found is None:
+        return journal
+    now, paths = found
+    planned = journal.get('hook_ownership') or {}
+    moved = set()
+    for part, names in paths.items():
+        before, after = planned.get(part, 'on'), now.get(part, 'on')
+        if before != after and not (journal['direction'] == 'uninstall' and after in ('on', 'off')):
+            moved.update(names)
+    operations, dropped = [], []
+    for operation in journal['operations']:
+        if operation['scope'] == 'vault' and operation['name'] in moved:
+            path = _destination(vault, state, operation)
+            if (path.read_bytes() if path.exists() else None) != decode(operation['new']):
+                dropped.append(operation['name'])
+                continue
+        operations.append(operation)
+    if not dropped:
+        return journal
+    for index, operation in enumerate(operations):
+        if operation['scope'] == 'state' and operation['name'] == 'v3-install.json' and operation['new'] is not None:
+            record = json.loads(decode(operation['new']))
+            on_disk = json.loads(decode(operation['old'])) if operation['old'] is not None else {}
+            for name in dropped:
+                if name in on_disk.get('files', {}):
+                    record['files'][name] = on_disk['files'][name]
+                    record['commands'] = list(dict.fromkeys(record.get('commands', []) + on_disk.get('commands', [])))
+                else:
+                    record['files'].pop(name, None)
+            operations[index] = dict(operation, new=encode(jbytes(record)))
+    return dict(journal, operations=operations, hook_ownership=now)
+
+
 def _recover_locked(vault, state):
     path = state / 'update-journal.json'
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = json.loads(path.read_text(encoding='utf-8'))
     if journal.get('vault') != str(vault): raise ValueError('journal belongs to another vault')
+    resumed = _without_moved_hooks(vault, state, journal)
+    if resumed is not journal:
+        journal = resumed
+        atomic(path, jbytes(journal))  # a second stop resumes the same reduced journal
     with tempfile.TemporaryDirectory(prefix='beyin-recover-') as temporary:
         directory = Path(temporary)
         for operation in journal['operations']:
@@ -827,6 +930,8 @@ def update(vault, state, package=None, check=False, *, preview=False):
             if old == new:
                 return dict(report, status='noop')
             plan, trust_review = _installation_plan(stage, vault, state, manifest)
+            if 'hook_ownership' in plan:
+                report['hook_ownership'] = plan['hook_ownership']
             for name, content in sorted(plan['planned'].items()):
                 path = vault / name
                 previous = path.read_bytes() if path.exists() else None
@@ -880,6 +985,10 @@ def update(vault, state, package=None, check=False, *, preview=False):
                                         new_mode=plan.get('modes', {}).get(stamp_name, 0o644))
                 operations.append(stamp_op)
                 journal = {'schema': 1, 'vault': str(vault), 'direction': 'update', 'from_version': old, 'to_version': new, 'operations': operations, 'migration_plan': migration[1] if migration else None, 'migration_backup': encode((state/'v2-migration.json').read_bytes() if (state/'v2-migration.json').exists() else None)}
+                if 'hook_ownership' in plan:
+                    # The decision this plan honoured: a resumed journal must not write past a newer one.
+                    journal['hook_ownership'] = {part: entry['state'] for part, entry in plan['hook_ownership'].items()
+                                                 if entry['state'] != 'on'}
                 atomic(state / 'update-journal.json', jbytes(journal))
                 _apply(vault, state, journal, migration)
                 try:
@@ -902,7 +1011,8 @@ def update(vault, state, package=None, check=False, *, preview=False):
         result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}
         raw_steps = manifest.get('after_update_steps')
         if raw_steps:
-            matching_steps = _filter_after_update_steps(raw_steps, vault, state, result)
+            matching_steps = _filter_after_update_steps(raw_steps, vault, state, result,
+                                                        plan.get('manifest', {}).get('excluded_components') or ())
             if matching_steps:
                 result['after_update_steps'] = matching_steps
         if trust_review:
@@ -1003,10 +1113,25 @@ def rollback(vault, state):
             if operations != original['operations']:
                 original = dict(original, operations=operations)
                 atomic(pending, jbytes(original))
+            resumed = _without_moved_hooks(vault, state, original)
+            if resumed is not original:
+                original = resumed
+                atomic(pending, jbytes(original))
             _apply(vault, state, original)
             return _rolled_back(vault, kept, aside)
+        # Registration ownership follows the vault, even across an older backup.
+        # Offline callers also load this module directly by file path.
+        directory = str(Path(__file__).resolve().parent)
+        sys.path.insert(0, directory)
+        try:
+            from beyin_v3_parts import unmanaged_hooks
+            skipped = unmanaged_hooks(vault)
+        finally:
+            sys.path.remove(directory)
         operations = []
         for item in original['operations']:
+            if item['scope'] == 'vault' and item['name'] in skipped:
+                continue
             path = _destination(vault, state, item)
             actual = path.read_bytes() if path.exists() else None
             restore = decode(item['old'])
@@ -1026,6 +1151,22 @@ def rollback(vault, state):
                         raise
                     kept.append(item['name'])
                     continue
+            if skipped and restore and item['scope'] == 'state' and item['name'] == 'v3-install.json':
+                # A pre-parts uninstall must not claim the registrations we left to the user. The
+                # evidence a later `off` needs moves aside (retained_hooks, which an older release
+                # ignores), taken from the record that describes the file as rollback leaves it.
+                record, now = json.loads(restore), json.loads(actual) if actual else {}
+                changed = bool(skipped.intersection(record['files']))
+                for name in sorted(skipped):
+                    record['files'].pop(name, None)
+                    evidence = now.get('files', {}).get(name) or (now.get('retained_hooks') or {}).get(name)
+                    if evidence is not None and (record.get('retained_hooks') or {}).get(name) != evidence:
+                        record.setdefault('retained_hooks', {})[name] = evidence
+                        changed = True
+                if changed:
+                    if record.get('retained_hooks'):
+                        record['commands'] = list(dict.fromkeys(record.get('commands', []) + now.get('commands', [])))
+                    restore = jbytes(record)
             operations.append(dict(item, old=encode(actual), new=encode(restore), old_mode=item.get('new_mode'), new_mode=item.get('old_mode'),
                                    # A merged settings file holds edits made after the update: keep its new mtime.
                                    new_mtime=item.get('old_mtime') if restore == decode(item['old']) else None))
@@ -1049,6 +1190,9 @@ def rollback(vault, state):
         operations.sort(key=lambda item: item['name'] == '.beyin-version')
         journal = {'schema': 1, 'vault': str(vault), 'direction': 'rollback', 'operations': operations,
                    'source': 'pending' if from_pending and not _same_backup(state, original) else 'last-update'}
+        found = hook_ownership(vault)
+        if found is not None:
+            journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))

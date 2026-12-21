@@ -184,6 +184,17 @@ class WriteLogTest(unittest.TestCase):
         self.assertEqual(captured, ['antigravity'])
         self.assertEqual(scoped, json.dumps([str(project.resolve()), 'ag-raw']))
 
+    def test_scoped_session_infers_codex_when_harness_omitted(self):
+        from unittest.mock import patch
+        import beyin_v3_writelog as write_log
+        project = Path(self.temp.name) / 'codex-project'
+        project.mkdir()
+        with patch.dict(os.environ, {'CODEX_THREAD_ID': 'thread'}), \
+                patch('beyin_v3_kapi.read_links', return_value=[]) as links:
+            scoped = write_log.scoped_session('thread', self.vault, cwd=project, state=self.state)
+        links.assert_called_once_with(self.state, self.vault, 'codex')
+        self.assertEqual(scoped, json.dumps([str(project.resolve()), 'thread']))
+
     def test_a_keyed_replay_into_a_fresh_state_claims_nothing(self):
         create = {'source': 'notes/k1.md', 'text': 'keyed body', 'idempotency_key': 'create-key'}
         self.run_cli('note-create', create, session='session-first')
@@ -271,7 +282,7 @@ class WriteLogTest(unittest.TestCase):
         request.write_text(json.dumps({'source': source, 'expected_sha256': None, 'content': 'replacement'}),
                            encoding='utf-8')
         with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'partial-s', 'PI_SESSION_ID': '',
-                                     'ANTIGRAVITY_CONVERSATION_ID': ''}), \
+                                     'ANTIGRAVITY_CONVERSATION_ID': '', 'CODEX_THREAD_ID': ''}), \
                 patch.object(beyin_v3_notes, '_fsync_parent', side_effect=OSError('after replace')):
             result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
                                      'note-edit', '--file', str(request)], return_result=True)
@@ -976,6 +987,38 @@ log.apply_restore(engine, log.session_key('crash-session'), 'claude', 'internal'
         self.assertEqual(notes['notes/e.md']['action'], 'already_at_target')
         self.assertEqual((notes['tasks/t.md']['action'], notes['tasks/t.md']['reason']),
                          ('skip', 'no byte-exact backup of the bytes before the session that the audience may see'))
+
+    def test_session_flag_accepts_24hex_hook_key_and_keeps_matching_env_id_raw(self):
+        self.run_cli('note-create', {'source': 'notes/h.md', 'text': 'before'}, session='seed')
+        self.edit_as('notes/h.md', 'before', 'after', 'raw-hook-session')
+        hook_key = session_key('raw-hook-session')
+        by_key = self.plan('--session-key', hook_key)
+        by_session = self.plan('--session', hook_key)
+        self.assertEqual(by_session, by_key)
+        self.assertEqual([n['source'] for n in by_session['notes']], ['notes/h.md'])
+        self.assertIn('plan_id', by_session)
+        applied = self.plan('--session', hook_key, '--apply', by_session['plan_id'])
+        self.assertEqual((applied['status'], applied['restored']), ('committed', ['notes/h.md']))
+        self.assertTrue((self.vault / 'notes/h.md').read_bytes().rstrip().endswith(b'before'))
+
+        # A raw 24-hex client session matching the active environment variable is still hashed as raw.
+        raw_hex = '2b' * 12
+        self.run_cli('note-create', {'source': 'notes/rawhex.md', 'text': 'initial'}, session='seed')
+        self.edit_as('notes/rawhex.md', 'initial', 'edited', raw_hex)
+        env = inherited_env()
+        for name in ('CLAUDE_CODE_SESSION_ID', 'PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'CODEX_THREAD_ID'):
+            env.pop(name, None)
+        env['CLAUDE_CODE_SESSION_ID'] = raw_hex
+        for client in ((), ('--client', 'claude')):
+            with self.subTest(client=client):
+                done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                       '--state', str(self.state), 'session-undo', '--session', raw_hex, *client,
+                                       '--plan'], text=True, encoding='utf-8', capture_output=True, timeout=60,
+                                      env=env, cwd=str(self.vault))
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                raw_plan = json.loads(done.stdout)
+                self.assertEqual([n['source'] for n in raw_plan['notes']], ['notes/rawhex.md'])
+                self.assertEqual(raw_plan['session'], session_key(raw_hex))
 
 
 class ReceiptEvidenceTest(unittest.TestCase):

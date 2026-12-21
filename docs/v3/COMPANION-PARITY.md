@@ -44,6 +44,9 @@ sildiği notlar yeniden yaratılmaz. Başlatma işareti yalnız dış yerel runt
 
 Normal 5.000, Ekonomik 2.000 karakter sınırı ve kayıtlı tercihler korunur. Daha az
 bağlamda bütün dosyanın sığacağı iddia edilmez: kırpılan kaynağa okuma işareti eklenir.
+Açılış, `Journal.md` içinde son kaydı ve `Last-Session.md` içinde geçmiş bölümünün
+başlangıcını seçerken kod bloklarındaki örnek başlıkları atlar. Geçmiş bölümündeki
+kod örnekleri arşiv bağlantısı olarak da kullanılmaz.
 Private/untrusted ve indekslendikten sonra değişmiş kayıtlar otomatik bağlamdan dışlanır.
 `no_memory` olayları bağlam enjekte etmez ve kuyruğa yazılmaz.
 
@@ -127,21 +130,25 @@ başı ve sonuyla tutulur; `Journal.md` en yeni kayıtlar altta olduğu için so
 devam eder.
 
 Kapsamlı kurallar (#333, [#375](https://github.com/avenoxai/avenoxbeyin/issues/375)): tek bir
-projeye ya da alana ait düzeltme `projects/<proje>/Kurallar.md` dosyasına yazılır; global
-`Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık işaretçi kalır. Etiket
+projeye ya da alana ait düzeltme mevcut proje klasöründeki `Kurallar.md` dosyasına yazılır (resmî
+şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski düzenlerde `projects/<proje>/Kurallar.md`);
+global `Kurallar.md` içinde en çok `[kapsam: <proje>]` etiketli tek satırlık işaretçi kalır. Etiket
 `[kapsam: ...]` ya da `[scope: ...]` biçimindedir (köşeli parantezsiz `kapsam: ad` da tanınır;
 bu biçimde ad Türkçe harf, rakam, `-`, `_` ve iç nokta taşıyabilir, boşluklu ad köşeli parantez ister),
 virgülle birden çok ad alır; `genel`, `global`, `all` ve `herkes` etiketsiz kuralla aynıdır. Etiket, satır başında `-`, `*`, `+`,
 `1.` ya da `1)` ile açılan liste maddesinin herhangi bir satırında durabilir; madde boş satıra
 ya da başlığa kadar sürer. Ad karşılaştırması büyük/küçük harf ve Türkçe karakter farkını yok
-sayar. Hook başka projelerin etiketli maddelerini yalnız kanca girdisinde etkin bir `project`
-adı geldiğinde eler; o zaman vault kökündeki `projects/`, `Projeler/` ve `projeler/` altında
-bu adı birebir taşıyan klasörden ilk bulunan `Kurallar.md` (yoksa `rules.md`) dosyasını da
-ekler. Sembolik bağ ve vault dışına çıkan yol okunmaz; dosya indekslenmiş ve `private`
-olmayan bir kaynak olmalıdır. Claude Code kanca girdisinde `project` alanı göndermez: orada
-etiketli kurallar da açılışa girer ve proje dosyası otomatik gelmez. Bu yüzden işaretçi satırı
-ajana dosyayı ne zaman açacağını söyler. Etkin projeyi `cwd` üzerinden bulma ayrı bir iştir
-([#288](https://github.com/avenoxai/avenoxbeyin/issues/288)).
+sayar. Hook etkin projeyi kanca girdisindeki `project` alanından, yoksa çalışma klasöründen
+(`cwd`), o da yoksa sorgudan bulur. Etkin proje bulunduğunda başka projelerin etiketli maddelerini
+eler; o zaman önce `.beyin-projects.json` içindeki eşleşen klasörlere, ardından
+vault kökündeki `projects/`, `Projeler/`, `projeler/`, `Projects/`, `🏰 300-Projects/`,
+`300-Projects/` ve `-projects` / `-projeler` / `_projects` / `_projeler` ile biten üst klasörler
+altında bu adı taşıyan klasörlere bakar ve ilk bulunan `Kurallar.md` (yoksa `.rules.md` veya
+`rules.md`) dosyasını da ekler. Sembolik bağ ve vault dışına çıkan yol okunmaz; dosya indekslenmiş
+ve `private` olmayan bir kaynak olmalıdır. Claude Code ve Antigravity kanca girdisinde `project` alanı
+göndermez, çalışma klasörünü gönderir ([#288](https://github.com/avenoxai/avenoxbeyin/issues/288)).
+Klasör ya da sorgu tek bir projeye çözülmezse etiketli kurallar da açılışa girer ve proje dosyası
+otomatik gelmez; bu yüzden işaretçi satırı ajana dosyayı ne zaman açacağını söyler.
 
 ## Bilgi haritası ve isteğe bağlı `INDEKS.md` (#595)
 
@@ -400,6 +407,17 @@ işaret o metnin yerinde, sabitlenen maddelerin önünde durur. Bu iki düzende 
 dosyalarında aynı çalışır. Sabitlenenler kural payının en fazla yarısını kullanır
 (dosyadaki sırayla, sığanlar); sığmayan işaretli maddeler normal kırpılır ve
 `doctor` bunları `pinned_omitted` alanında ve `--human` çıktısında bildirir.
+
+Aynı işaret açılan kimlik dosyasında da çalışır (#1239): `Core.md`, yalnız `Soul.md`
+tutan kasada `Soul.md`. `Core.md` yanındaki `Soul.md` üslup notu olarak kalır; oradaki
+işaret sabitlemez. Kural ve konu sayısı arttığında kimlik açılışta kısa bir baş ya da
+yalnız okuma işareti olarak gelebilir; işaretli kimlik maddeleri ise kurallardan sonra,
+en yeni devir kartı ve konu özetinden önce korunan çekirdeğe girer. Açılışta önce
+işaretli maddeler, ardından sığdığı kadar dosyanın başı gelir. Sabitlenen kimlik
+maddeleri bütçenin en fazla %10'unu kullanır (dosyadaki sırayla, sığanlar). Kurallar
+kimlik sabitlemesi yüzünden kırpılmaz. Sığmayan işaretli maddeleri `doctor`
+`companion_opening.files[<kimlik>].pinned_omitted` alanında sayar. İşaret yoksa açılış
+bugünkü gibidir.
 
 `doctor`, proje klasörlerindeki (`projects/`, `Projects/`, `Projeler/`, `projeler/`,
 `🏰 300-Projects/`, `300-Projects/` ve adı `-projects`, `-projeler`, `_projects` ya da

@@ -162,24 +162,28 @@ yeniden başlat, PATH yenilensin.
 
 ### 4b. Model CLI oturum açmış mı
 
-Varlık yetmez. Arka plan özetleyici ve derleyici `claude -p` ile çalışır; CLI kurulu ama
-oturum kapalıysa her flush `Not logged in` alıp ölür ve **hiçbir yerde günlük oluşmaz**.
-Masaüstü uygulamasında oturum açık olması CLI'yi kapsamaz, ikisinin kimlik deposu ayrıdır.
-`auth status` token harcamaz.
+Varlık yetmez. Arka plan özetleyici ve derleyici `claude -p` (veya Antigravity oturumlarında
+`agy -p`) ile çalışır; Claude CLI kurulu ama oturum kapalıysa her flush `Not logged in` alıp
+ölür ve **hiçbir yerde günlük oluşmaz**. Masaüstü uygulamasında oturum açık olması CLI'yi
+kapsamaz, ikisinin kimlik deposu ayrıdır. `auth status` token harcamaz.
 
 ```powershell
 $cli = Get-Command claude -ErrorAction SilentlyContinue
-if (-not $cli) { 'claude: YOK' }
-else {
+$agy = Get-Command agy -ErrorAction SilentlyContinue
+if ($cli) {
   $raw = & $cli.Source auth status 2>$null
   try {
     $j = $raw | ConvertFrom-Json
     if ($j.loggedIn) { "oturum: acik (yontem: $($j.authMethod))" } else { 'oturum: KAPALI' }
   } catch { 'oturum: OKUNAMADI' }
 }
+elseif ($agy) {
+  "agy kullaniliyor, bu kontrol claude'a ozgu"
+}
+else { 'model CLI: YOK' }
 ```
 
-🟢 `oturum: acik`. 🔴 `oturum: KAPALI` veya `OKUNAMADI`: motor çalışır görünür ama hafıza
+🟢 `oturum: acik` (veya yalnız Antigravity kullanılıyorsa `agy kullaniliyor, bu kontrol claude'a ozgu`). 🔴 `oturum: KAPALI`, `OKUNAMADI` veya `model CLI: YOK`: motor çalışır görünür ama hafıza
 yazılmaz, en sinsi arıza budur.
 Düzeltme: **kullanıcı kendisi** bir terminalde `claude auth login` çalıştırsın (tarayıcıda
 OAuth açar). Bu adımı ajan olarak sen yapamazsın ve yapmaya çalışma. Giriş bittikten sonra
@@ -188,8 +192,11 @@ OAuth açar). Bu adımı ajan olarak sen yapamazsın ve yapmaya çalışma. Giri
 ### 5. python3-missing işareti
 
 ```powershell
-if (Test-Path .claude\scripts\.state\python3-missing) {
-  "isaret VAR, tarih: " + (Get-Content .claude\scripts\.state\python3-missing -TotalCount 1)
+$f = '.claude\scripts\.state\python3-missing'
+if (Test-Path -LiteralPath $f) {
+  $first = (Get-Content -LiteralPath $f -TotalCount 1 -ErrorAction SilentlyContinue)
+  $tarih = if (-not [string]::IsNullOrWhiteSpace($first)) { $first } else { (Get-Item -LiteralPath $f).LastWriteTime.ToString('yyyy-MM-dd HH:mm') }
+  "isaret VAR, tarih: $tarih"
 } else { 'isaret yok' }
 ```
 
@@ -231,7 +238,9 @@ Düzeltme: elle bir tur çalıştır ve hatayı gör (`$py` için 4 numaralı ko
 
 ### 8. Sağlık kayıtlarındaki son hatalar
 
-`health.json` satır başına bir JSON kaydı tutar (JSONL). Kayıtların hepsi arıza değildir:
+`health.json` normalde son kaydı tek bir JSON nesnesi olarak tutar (`compile.py` çok satırlı
+girintili JSON, `flush.py` tek satırlı JSON yazar); eski sürümlerden kalma satır başına JSON
+(JSONL) dosyaları da desteklenir. Kayıtların hepsi arıza değildir:
 `error` alanı `warn:` ile başlıyorsa motor sorunu **kendi çözmüştür** (örneğin
 `warn:summary-schema-retried` — özetin ilk çıktısı şemaya uymadı, yeniden denendi, tuttu).
 Uyarıyı hata sayan bir kontrol kalıcı kırmızı üretir ve kullanıcıyı doktoru görmezden gelmeye
@@ -239,19 +248,42 @@ alıştırır; ikisini ayır.
 
 ```powershell
 $f = '.claude\scripts\.state\health.json'
-if (-not (Test-Path $f)) { 'health: kayit yok' }
+if (-not (Test-Path -LiteralPath $f)) { 'health: kayit yok' }
 else {
-  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  $err = 0; $warn = 0
-  foreach ($line in Get-Content $f) {
-    if (-not "$line".Trim()) { continue }
-    try { $r = "$line" | ConvertFrom-Json } catch { continue }
-    $yas = [int]((($now - $r.ts) / 3600))
-    if ("$($r.error)" -like 'warn:*') { $tur = 'UYARI'; if ($yas -lt 48) { $warn++ } }
-    else { $tur = 'HATA'; if ($yas -lt 48) { $err++ } }
-    "$tur | $($r.component) | $($r.error) | $yas saat once"
+  $raw = (Get-Content -LiteralPath $f -Raw -Encoding UTF8)
+  if ([string]::IsNullOrWhiteSpace($raw)) { 'health: kayit yok' }
+  else {
+    $records = @()
+    try {
+      $parsed = $raw | ConvertFrom-Json -ErrorAction Stop
+      if ($parsed -is [System.Array]) { $records = @($parsed | Where-Object { $_ -is [pscustomobject] }) }
+      elseif ($parsed -is [pscustomobject]) { $records = @($parsed) }
+    } catch {
+      foreach ($line in ($raw -split "`r?`n")) {
+        if (-not "$line".Trim()) { continue }
+        try {
+          $r = "$line" | ConvertFrom-Json -ErrorAction Stop
+          if ($r -is [pscustomobject]) { $records += ,$r }
+        } catch { continue }
+      }
+    }
+    if ($records.Count -eq 0) {
+      'HATA | health | okunamayan-json | 0 saat once'
+      'ozet: son 48 saatte 1 hata, 0 uyari'
+    } else {
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+      $err = 0; $warn = 0
+      foreach ($r in $records) {
+        $tsVal = if ($null -ne $r.ts) { [double]$r.ts } else { [double]$now }
+        $yas = [int](($now - $tsVal) / 3600)
+        $e = "$($r.error)"
+        if ($e -like 'warn:*') { $tur = 'UYARI'; if ($yas -lt 48) { $warn++ } }
+        else { $tur = 'HATA'; if ($yas -lt 48) { $err++ } }
+        "$tur | $($r.component) | $e | $yas saat once"
+      }
+      "ozet: son 48 saatte $err hata, $warn uyari"
+    }
   }
-  "ozet: son 48 saatte $err hata, $warn uyari"
 }
 ```
 

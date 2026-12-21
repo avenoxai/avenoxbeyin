@@ -50,6 +50,34 @@ class OfflineUpdateTest(unittest.TestCase):
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
 
+    def test_extracted_reinstall_keeps_previous_release_rollback(self):
+        core = self.vault / '.claude/scripts/beyin_v3.py'
+        original = core.read_bytes()
+        self.module.update(self.vault, self.state, self.package)
+        self.assertNotEqual(core.read_bytes(), original)
+        package = self.base / 'extracted'
+        with zipfile.ZipFile(self.package) as archive:
+            archive.extractall(package)
+
+        def reinstall(*options):
+            result = run_python(package / 'scripts/install_v3.py',
+                                ['--vault', self.vault, '--state', self.state, *options], package, self.env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        before = snapshot(self.vault), snapshot(self.state)
+        plan = reinstall('--plan')
+        self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+        reinstall()
+        reinstall('--exclude-component', 'launchers')
+        backup = json.loads((self.state / 'last-update.json').read_bytes())
+        self.assertEqual((backup['from_version'], backup['to_version']), ('3.0.0', '3.0.1'))
+        self.assertEqual(plan['preserved_rollback_version'], '3.0.0')
+        self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.version(), '3.0.0')
+        self.assertEqual(core.read_bytes(), original)
+        self.assertTrue(self.note.exists())
+
     def test_retry_interrupted_rollback_finishes_original_rollback(self):
         core = self.vault / '.claude/scripts/beyin_v3.py'
         original = core.read_bytes()

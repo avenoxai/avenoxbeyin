@@ -151,9 +151,16 @@ def _frontmatter(head):
                 block = b'\n'.join(lines[1:end]).decode('utf-8')
             except UnicodeDecodeError:
                 return False, False
-            rows = [row.partition(':') for row in block.splitlines() if row[:1].isalpha()]
-            filled = {key.strip() for key, _, value in rows if value.strip()}
-            return {'name', 'description'} <= filled, bool({key.strip() for key, _, _ in rows} & CAPABILITY_KEYS)
+            body = block.splitlines()
+            rows = [row.partition(':') for row in body if row[:1].isalpha() or row[:1] in '"\'']
+            filled = {key.strip().strip('"\'') for key, _, value in rows if value.strip()}  # "name": is a key too
+            for at, row in enumerate(body):  # `key:` with only an indented continuation is a filled value too
+                key, _, value = row.partition(':')
+                if (row[:1].isalpha() or row[:1] in '"\'') and not value.strip() and at + 1 < len(body) \
+                        and body[at + 1][:1] in (' ', '\t') and body[at + 1].strip()[:1] not in ('', '#'):
+                    filled.add(key.strip().strip('"\''))
+            return ({'name', 'description'} <= filled,
+                    bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
     return False, False
 
 

@@ -102,7 +102,7 @@ açıp kapat ve 6 numaralı kontrolü tekrarla.
 ### 5. python3-missing işareti
 
 ```bash
-if [ -f .claude/scripts/.state/python3-missing ]; then echo "isaret VAR, tarih: $(head -1 .claude/scripts/.state/python3-missing 2>/dev/null)"; else echo "isaret yok"; fi
+f=".claude/scripts/.state/python3-missing"; if [ -f "$f" ]; then t=$(head -1 "$f" 2>/dev/null); [ -n "$t" ] || t=$(stat -c '%y' "$f" 2>/dev/null | cut -d. -f1); [ -n "$t" ] || t=$(stat -f '%Sm' -t '%Y-%m-%d %H:%M' "$f" 2>/dev/null); [ -n "$t" ] || t="dosya mevcut"; echo "isaret VAR, tarih: $t"; else echo "isaret yok"; fi
 ```
 
 🟢 işaret yok. 🔴 işaret var: hook'lar python3 bulamadığı için JSON kaçışını yapamamış.
@@ -131,7 +131,9 @@ sonra `python3 .claude/scripts/compile.py`.
 
 ### 8. Sağlık kayıtlarındaki son hatalar
 
-`health.json` satır başına bir JSON kaydı tutar (JSONL). Kayıtların hepsi arıza değildir:
+`health.json` normalde son kaydı tek bir JSON nesnesi olarak tutar (`compile.py` çok satırlı
+girintili JSON, `flush.py` tek satırlı JSON yazar); eski sürümlerden kalma satır başına JSON
+(JSONL) dosyaları da desteklenir. Kayıtların hepsi arıza değildir:
 `error` alanı `warn:` ile başlıyorsa motor sorunu **kendi çözmüştür** (örneğin
 `warn:summary-schema-retried` — özetin ilk çıktısı şemaya uymadı, yeniden denendi, tuttu; günlük
 log eksiksiz yazıldı). Uyarıyı hata sayan bir kontrol sağlıklı bir vault'ta kalıcı kırmızı üretir
@@ -143,12 +145,33 @@ import json, os, time
 p = ".claude/scripts/.state/health.json"
 if not os.path.exists(p):
     print("health: kayit yok"); raise SystemExit(0)
+raw = open(p, encoding="utf-8").read().strip()
+if not raw:
+    print("health: kayit yok"); raise SystemExit(0)
+records = []
+try:
+    parsed = json.loads(raw)
+    if isinstance(parsed, dict):
+        records = [parsed]
+    elif isinstance(parsed, list):
+        records = [r for r in parsed if isinstance(r, dict)]
+    else:
+        raise ValueError("unexpected json type")
+except ValueError:
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line: continue
+        try:
+            r = json.loads(line)
+            if isinstance(r, dict): records.append(r)
+        except ValueError:
+            continue
+if not records:
+    print("HATA | health | okunamayan-json | 0 saat once")
+    print("ozet: son 48 saatte 1 hata, 0 uyari")
+    raise SystemExit(0)
 now = time.time(); err = warn = 0
-for line in open(p, encoding="utf-8"):
-    line = line.strip()
-    if not line: continue
-    try: r = json.loads(line)
-    except ValueError: continue
+for r in records:
     yas = int((now - r.get("ts", now)) / 3600)
     e = str(r.get("error", ""))
     if e.startswith("warn:"):

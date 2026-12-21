@@ -13,6 +13,10 @@ if _MODULE_DIR not in sys.path:
 
 import beyin_v3 as runtime
 from beyin_v3_notes import vault_locked
+try:
+    from beyin_v3_preferences import read_context_share
+except ImportError:
+    read_context_share = None
 from beyin_v3_sync import atomic
 
 
@@ -110,10 +114,17 @@ def run_selftest(vault, state, questions_path=None, limit=5, audience="internal"
     passed = 0
     missed = []
 
+    share = "top"
+    if mode == "context" and read_context_share is not None:
+        share_pref = state / "context-share.json"
+        if share_pref.exists() or share_pref.is_symlink():
+            share = read_context_share(state)[0]
+
     def retrieve(query):
         if mode == "context":
             context = store.context_for("codex", query, project=runtime.context_project(vault, query),
-                                        audience=audience, limit=limit, budget_chars=budget, explicit=True)
+                                        audience=audience, limit=limit, budget_chars=budget,
+                                        explicit=True, share=share, term_dictionary=True)
             return context["records"], context.sources
         return store.candidates(query, audience=audience, limit=limit), ()
 

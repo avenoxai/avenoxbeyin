@@ -58,6 +58,89 @@ class RetentionTest(unittest.TestCase):
     def run_compact(self, now=NOW):
         return compact.compact(self.vault, self.state, now=now)
 
+    def test_last_session_headroom(self):
+        name = 'Last-Session.md'
+        cards = [f'## 2026-10-{day:02} 08:00 · Test / Codex · abcdef{day:02}\n'
+                 + 'a' * 250 + '\n' for day in range(14, 0, -1)]
+        text = '# Last Session\n' + ''.join(cards)
+        threads = self.write('Threads.md', '# Threads\n## Active Threads\n')
+        before = threads.read_bytes()
+        limits = self.state / 'companion-limits.json'
+        limits.write_text(json.dumps({'schema': 1, name: 5000, 'Threads.md': 8000}), encoding='utf8')
+        for size in (4700, 5000):
+            live = self.write(name, text.ljust(size, 'x'))
+            self.assertEqual(self.run_compact()['status'], 'within_limit')
+            self.assertEqual(len(live.read_bytes().decode()), size)
+        live = self.write(name, text.ljust(5001, 'x'))
+        with patch('beyin_v3_parallel.active_session_keys', return_value={'abcdef01'}):
+            self.assertEqual(self.run_compact()['status'], 'compacted')
+        kept = live.read_bytes().decode()
+        self.assertLessEqual(len(kept), 3500)
+        self.assertGreater(len(kept), 3100)
+        self.assertIn(cards[0], kept)
+        self.assertIn(cards[-1], kept)
+        archive = self.archive('Last-Session').read_bytes().decode()
+        for card in cards:
+            self.assertEqual((kept + archive).count(card), 1)
+        self.assertEqual(threads.read_bytes(), before)
+        self.assertEqual(self.run_compact()['status'], 'within_limit')
+
+    def test_last_session_headroom_scales_with_limit(self):
+        name = 'Last-Session.md'
+        (self.state / 'companion-limits.json').write_text(
+            json.dumps({'schema': 1, name: 4900, 'Threads.md': 8000}), encoding='utf8')
+        cards = [f'## 2026-10-{day:02} 08:00\n' + 'a' * 350 + '\n' for day in range(14, 0, -1)]
+        live = self.write(name, '# Last Session\n' + ''.join(cards))
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertTrue(3050 < len(live.read_bytes().decode()) <= 3430)
+
+    def test_last_session_protected_card_can_exceed_soft_target(self):
+        name = 'Last-Session.md'
+        (self.state / 'companion-limits.json').write_text(
+            json.dumps({'schema': 1, name: 2000, 'Threads.md': 8000}), encoding='utf8')
+        latest = '## 2026-10-04 10:00\n' + 'x' * 1500 + '\n'
+        live = self.write(name, '# Last Session\n' + latest + '## 2026-10-03 10:00\n' + 'y' * 600)
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertIn(latest, live.read_bytes().decode())
+        self.assertEqual(self.run_compact()['status'], 'within_limit')
+
+    def test_last_session_headroom_crash_retry_across_months_reuses_the_archive(self):
+        # The retry replans with the moved payload of the first run: a replan with the full limit
+        # moved fewer cards, missed the committed archive and wrote a second copy next month.
+        name = 'Last-Session.md'
+        limits = json.dumps({'schema': 1, name: 5000, 'Threads.md': 8000})
+        (self.state / 'companion-limits.json').write_text(limits, encoding='utf8')
+        cards = [f'## 2026-10-{day:02} 08:00\nCARD_{day:02} ' + 'a' * 340 + '\n' for day in range(20, 0, -1)]
+        live = self.write(name, '# Last Session\n' + ''.join(cards))
+        original = compact._write
+        def fail(path, text):
+            if Path(path) == live:
+                raise OSError('interruption')
+            original(path, text)
+        with patch.object(compact, '_write', fail), self.assertRaises(OSError):
+            self.run_compact()
+        before = self.archive('Last-Session').read_bytes()
+        self.state = self.root / 'fresh-state'
+        self.state.mkdir()
+        (self.state / 'companion-limits.json').write_text(limits, encoding='utf8')
+        self.assertEqual(self.run_compact(NEXT)['status'], 'compacted')
+        self.assertEqual(self.archive('Last-Session').read_bytes(), before)
+        self.assertFalse(self.archive('Last-Session', '2026-11').exists())
+        kept = live.read_bytes().decode('utf-8')
+        self.assertIn('Last-Session-2026-10.md', kept)
+        for card in cards:
+            self.assertEqual((kept + before.decode('utf-8')).count(card), 1)
+
+    def test_threads_over_its_limit_keeps_the_full_limit_as_target(self):
+        # The headroom is for Last-Session cards only; Threads.md still stops at its own limit.
+        (self.state / 'companion-limits.json').write_text(
+            json.dumps({'schema': 1, 'Last-Session.md': 5000, 'Threads.md': 5000}), encoding='utf8')
+        updates = ''.join(f'#### 2026-10-{day:02} 08:00\nUPDATE_{day:02} ' + 'b' * 340 + '\n'
+                          for day in range(1, 21))
+        live = self.write('Threads.md', '# Threads\n## Active Threads\n### Thread: A\n' + updates)
+        self.assertEqual(self.run_compact()['status'], 'compacted')
+        self.assertTrue(3500 < len(live.read_bytes().decode('utf-8')) <= 5000)
+
     def archive(self, name='Threads', month='2026-10'):
         return self.target / 'Arşiv' / f'{name}-{month}.md'
 

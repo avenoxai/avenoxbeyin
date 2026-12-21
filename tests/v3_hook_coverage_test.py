@@ -306,6 +306,26 @@ class HookAbstainThresholdTest(HookVault):
         self.assertEqual(self.invoke('recommend a recipe for lentil soup', BEYIN_V3_ABSTAIN_COVERAGE='0.6'), '')
 
 
+class HookLinkCoverageTest(HookVault):
+    notes = {
+        'knowledge/media.md': 'Projector maintenance https://www.example.com/watch?v=other',
+    }
+
+    def test_different_link_cannot_satisfy_the_opt_in_coverage_threshold(self):
+        prompt = 'Projector bulb lifespan replacement https://www.example.com/watch?v=clip'
+        context = self.invoke(prompt, BEYIN_V3_ABSTAIN_COVERAGE='0.75')
+        body = envelope(context)
+        self.assertTrue(body['abstained'])
+        self.assertEqual(body['unmatched_terms'], ['bulb', 'lifespan', 'replacement'])
+        self.assertIn('1 of 4 prompt terms', body['note'])
+        self.assertNotIn('Projector maintenance', context)
+
+    def test_standalone_link_keeps_its_resource_words(self):
+        body = envelope(self.invoke('https://www.example.com/watch?v=other', BEYIN_V3_ABSTAIN_COVERAGE='0.75'))
+        self.assertFalse(body['abstained'])
+        self.assertEqual([r['source'] for r in body['records']], ['knowledge/media.md'])
+
+
 class HookHyphenatedNameTest(HookVault):
     """A hyphenated prompt name matched by its joined spelling is covered (#430 with #909)."""
     notes = {

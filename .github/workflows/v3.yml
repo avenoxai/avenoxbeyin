@@ -43,7 +43,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Allow the complete test suite and downstream checks on slower native runners.
     # The 15-minute Linux budget timed out during the suite in run 43239032499.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 30 }}
+    # Windows measured 38-58 min (issue #1276: runs 47535132693..47575971839, 316 test
+    # modules, no single hot spot), so 60 was one slow runner away from a false cancel.
+    # macOS and Linux get 45 min, the same budget release.yml uses: in the 40 runs of
+    # 13-14 Dec 2026 passing macOS jobs took 13.6-30.0 min (median 27.6) and 32 macOS
+    # jobs were cancelled at the 30-minute limit; the slowest passing Linux job took 27.8.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:

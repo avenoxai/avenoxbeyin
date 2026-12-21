@@ -5,10 +5,15 @@ video üretir ve her işte senin markanı, düzeltmelerini ve çalışan sahnele
 deftere yazar. İlk videoda hiçbir şey bilmez. Onuncu videoda renklerini, tempoyu, neyi sevmediğini
 ve hangi sahneyi yeniden kullanabileceğini bilir.
 
-Hazır bir stil, marka, ses ya da görsel içermez. Paketin içinde yalnız yönergeler ve boş şablonlar var:
+Hazır bir stil, marka, ses ya da görsel içermez. Paketin içinde yönergeler, boş şablonlar ve tek bir
+ön kontrol betiği var:
 
 - `SKILL.md`: ajanın ne zaman okuyacağını, ne zaman yazacağını ve nasıl not alacağını anlatır.
 - `KURULUM.md`: ajan için kurulum notları (Node.js, FFmpeg, HyperFrames, skill paketi, telemetri).
+- `on-kontrol.py`: Node.js, FFmpeg ve HyperFrames ön koşullarını tek turda kontrol eden, yalnızca
+  Python standart kütüphanesiyle çalışan yürütülebilir betik (`skill-import --plan` bunu
+  `executable` olarak bildirir). Kurulum yapmaz, paket indirmez; `--vault` verilirse kasa köküne
+  yazma iznini tek bir geçici dosya oluşturup silerek dener.
 - `REFERANS.md`: beğendiğin bir videodan öğrenme standardı. Ajan videoya kare kare bakar, onu iyi
   yapan mekanizmaları adlandırır, karesini saklar ve onayladıklarını kurala çevirir.
 - `KUTUPHANE.md`: ses, müzik, üretilmiş video, görsel ve logo için etiketli kütüphane. Ajan her

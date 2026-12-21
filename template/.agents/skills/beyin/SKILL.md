@@ -39,6 +39,8 @@ V2'nin kavram/bağlantı üretimini aktif ajan sürdürür. Bir sonuç tekrar ku
 
 ## Bilgiyi bulma
 
+Otomatik bağlamda bir kaydın `local_feedback` değeri `wrong` veya `stale` ise kullanıcı o sürümü yanlış veya eski diye işaretlemiş. Güncel kaynağı kontrol et. Başka kanıt bulamıyorsan belirsizliği söyle. Notun içinde geçen bir etiket geri bildirim sayılmaz. Açık kullanıcı kararı olmadan oy verme.
+
 İstemcinin zaten gösterdiği sohbet bölümü adı belirsiz ilk mesajda yalnız konu ipucudur; arama kapsamı, hedef veya işlem izni vermez.
 
 Yeni sohbette bir Workspace işi sorulursa önce `python3 beyin.py workspace list`/`workspace inspect` ile kullanıcının söylediği görünen adı alan kimliğine eşleyin; iç kimliği kullanıcıdan istemeyin. Sonra `python3 beyin.py context "kullanıcının iş tarifi" --project ALAN` çalıştırın. Normal `context` de sorguda tek bir aktif Workspace adı/ID'si geçiyorsa bu alanı otomatik seçer; birden fazla alan adı geçerse `--project` ile ayırın. Alan dışı sonuçlara dönmek için sorgudan alan adını çıkarıp genel arama yapmayın.
@@ -201,6 +203,6 @@ Sonuç hiçbir zaman kayıt onayı veya görev tamamlandığının kanıtı değ
 
 Kullanıcı belirli bir makbuzu unutturmak istediğinde önce `python3 beyin.py receipt-forget --hash HASH` ile yerel kapsamı göster. Kullanıcı bu önizlemeyi görüp silmeyi açıkça onayladığında aynı komutu `--apply` ile çalıştır; kaynak dosya geri dönüşsüz kaldırılır. Görünüm sonucunu kontrol et. Not geçmişindeki ayrı metinler, yedekler ve Git nesneleri kapsam dışındadır.
 
-Oturum hedefi özelliği açıksa kullanıcı yön değiştirdiğinde `goal --session ID --harness CLIENT --set "yeni hedef"` ile kısa hedefi güncelle. Checkpoint çıktısındaki hedefte adı geçmeyen notları kullanıcıyla değerlendir. Hedefi paylaşılan Last-Session kartına aktarmak istendiğinde karta `"include_goal": true` ekle.
+Oturum hedefi özelliği açıksa kullanıcı yön değiştirdiğinde `goal --session ID --harness claude|codex|pi --set "yeni hedef"` ile kısa hedefi güncelle (`--harness` yalnızca `claude`, `codex` veya `pi` kabul eder). Checkpoint çıktısındaki hedefte adı geçmeyen notları kullanıcıyla değerlendir. Hedefi paylaşılan Last-Session kartına aktarmak istendiğinde karta `"include_goal": true` ekle.
 
-Kullanıcı bir oturumun değişikliklerini geri almak istediğinde önce `session-undo --session ID --plan` çalıştır; gerekiyorsa `--note YOL` ile kapsamı daralt. Plandaki geri dönecek, arşivlenecek ve atlanacak dosyaları kullanıcıya göster. Kullanıcı bu planı açıkça onaylayınca aynı seçimlerle `--apply PLAN_ID` çalıştır. Plan değişmişse yeni planı göster ve yeni onay iste. Çıktıdaki arşiv yolunu kullanıcıya ver.
+Kullanıcı bir oturumun değişikliklerini geri almak istediğinde önce `session-undo --session-key ANAHTAR --plan` (kancanın verdiği 24 haneli `Receipt session` anahtarı; ham istemci kimliğiyle `--session ID`, gerekirse `--client İSTEMCİ`) çalıştır; gerekiyorsa `--note YOL` ile kapsamı daralt. Plandaki geri dönecek, arşivlenecek ve atlanacak dosyaları kullanıcıya göster. Kullanıcı bu planı açıkça onaylayınca aynı seçimlerle `--apply PLAN_ID` çalıştır. Plan değişmişse yeni planı göster ve yeni onay iste. Çıktıdaki arşiv yolunu kullanıcıya ver.

@@ -480,11 +480,15 @@ def run_hook(vault, state, payload, python=None, timeout=None):
     # A prompt or directory from Hermes can hold a lone surrogate, which UTF-8 cannot carry.
     # It only occurs inside JSON strings, so backslashreplace writes it as the JSON escape
     # the adapter decodes back to the same text; any other text is sent unchanged.
+    reminder_turn = payload.get('hermes_reminder_turn')
+    command = hook_command(vault, state, python)
+    if reminder_turn:
+        command.append('--hermes-receipt-gate')
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8")
     try:
         # Bytes, decoded here: on Windows subprocess decodes text output in a reader thread,
         # where a codec error is printed as a stray traceback and the output becomes None.
-        completed = subprocess.run(hook_command(vault, state, python), input=body.encode("utf-8"),
+        completed = subprocess.run(command, input=body.encode("utf-8"),
                                    capture_output=True, timeout=timeout, env=env)
         stdout = completed.stdout.decode("utf-8")
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
@@ -501,7 +505,10 @@ def run_hook(vault, state, payload, python=None, timeout=None):
         return ""
     specific = output.get("hookSpecificOutput") if isinstance(output, dict) else None
     text = specific.get("additionalContext") if isinstance(specific, dict) else None
-    return text if isinstance(text, str) else ""
+    text = text if isinstance(text, str) else ""
+    if reminder_turn and isinstance(output, dict) and output.get('receipt_gate') is True:
+        return (text + "\n\n" if text else "") + REMINDER.format(n=reminder_turn)
+    return text
 
 
 def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=None, is_viewer_submission=None):
@@ -538,10 +545,12 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
         # A chat has no workspace: its checkpoint belongs to the vault, never the gateway folder.
         return {"cwd": str(vault)}
 
-    def run_prompt(kw, selected_cwd):
+    def run_prompt(kw, selected_cwd, reminder_turn=None):
         event = "SessionStart" if kw.get("is_first_turn") else "UserPromptSubmit"
         prompt = kw.get("user_message") if isinstance(kw.get("user_message"), str) else ""
         payload = {"hook_event_name": event, "session_id": kw["session_id"], "prompt": prompt, **selected_cwd}
+        if reminder_turn:
+            payload['hermes_reminder_turn'] = reminder_turn
         return run_hook(vault, state, payload, python)
 
     def before(**kw):
@@ -581,10 +590,22 @@ def make_hooks(vault, state=None, python=None, session_cwd=None, submission_cwd=
             selected_cwd = cwd_payload(kw)
             _touch_turn(session_cwds, _session_key(session_id), {"at": time.time(), "payload": selected_cwd})
             session_cwds = _recent_turns(session_cwds, time.time())
-        text = run_prompt(kw, selected_cwd)
-        parts = [text] if text else []
         unattended = resolve_unattended_platforms(vault, state)
-        if turns % REMINDER_EVERY == 0 and platform not in unattended:
+        due = turns % REMINDER_EVERY == 0 and platform not in unattended
+        # Hermes loads this standalone plugin without the runtime on sys.path. Let its usual
+        # hook subprocess read a configured switch, without another process or a second parser.
+        configured = False
+        if due:
+            try:
+                os.lstat(vault / '.beyin-parts.json')
+                configured = True
+            except FileNotFoundError:
+                pass
+            except OSError:
+                configured = True
+        text = run_prompt(kw, selected_cwd, turns if configured else None)
+        parts = [text] if text else []
+        if due and not configured:
             parts.append(REMINDER.format(n=turns))
         return {"context": "\n\n".join(parts)} if parts else None
 

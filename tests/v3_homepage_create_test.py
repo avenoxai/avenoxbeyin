@@ -107,6 +107,17 @@ class HomepageCreateTest(unittest.TestCase):
         path = self.vault / 'notes' / (name + '.md')
         path.write_text(path.read_text(encoding='utf-8').replace(old, new, 1), encoding='utf-8')
 
+    def test_missing_fact_name_is_a_clear_value_error(self):
+        selection = [{'source': 'notes/aksam.md', 'fields': [
+            {'field': 'facts.yok', 'label': 'Yok', 'editable': True}]}]
+        req = Path(self.tmp.name) / 'missing.json'
+        req.write_text(json.dumps(self.request(selection)), encoding='utf-8')
+        run = self.run_cli('homepage-create', '--file', str(req))
+        self.assertNotEqual(run.returncode, 0)
+        error = json.loads(run.stdout)
+        self.assertEqual(error['error'], 'ValueError')
+        self.assertIn('select an existing facts.<name> field', error['message'])
+
     def test_new_page_two_similar_notes_forward_reverse_and_no_write_repeat(self):
         result = self.create(self.request())
         self.assertEqual(result['status'], 'written')
