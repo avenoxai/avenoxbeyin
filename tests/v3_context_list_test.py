@@ -210,6 +210,20 @@ class ContextListModeTest(unittest.TestCase):
         self.assertLessEqual(len(title_only['text']), 206)
         self.assertTrue(title_only['text'].endswith('...'))
 
+    def test_title_fallback_skips_a_tag_line_above_the_h1(self):
+        # Obsidian notes often open with a tag line (#orchard #garden); it is not the H1 and not a title.
+        (self.vault / 'notes/tagged-h1.md').write_text(
+            '#orchard #garden\n\n# Tagged Orchard Tip\n\nOrchard pruning tree tip under a tag line.\n',
+            encoding='utf-8',
+        )
+        (self.vault / 'notes/tag-only.md').write_text(
+            '#orchard\nOrchard pruning tree tip without any heading.\n', encoding='utf-8')
+        proc = self.run_cli('context', 'orchard pruning tree', '--list', '--limit', '10')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        by_src = {r['source']: r for r in json.loads(proc.stdout)['records']}
+        self.assertEqual(by_src['notes/tagged-h1.md']['title'], 'Tagged Orchard Tip')
+        self.assertEqual(by_src['notes/tag-only.md']['title'], 'tag-only')
+
     def test_privacy_visibility_untrusted_rejected_superseded_project_and_stale_gates_enforced(self):
         (self.vault / 'notes/public-ok.md').write_text(
             _orchard_note(1, extra_meta={'id': 'pub-1', 'visibility': 'public', 'project': 'alpha'}), encoding='utf-8'
