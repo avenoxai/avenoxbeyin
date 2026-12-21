@@ -789,7 +789,10 @@ def _note_title(stem, metadata, body, content):
         if not header.startswith("{"):
             for line in header.splitlines():
                 if line.startswith("title:"):
-                    title = line.partition(":")[2].strip().strip('"').strip("'")
+                    raw = line.partition(":")[2].strip()
+                    # A quoted label is a YAML string: the parser already removed its quotes and escapes.
+                    if not (raw[:1] in ('"', "'") and isinstance(title, str)):
+                        title = raw.strip('"').strip("'")
                     break
     if isinstance(title, (int, float)) and not isinstance(title, bool):
         title = str(title)
