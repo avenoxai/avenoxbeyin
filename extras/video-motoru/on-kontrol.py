@@ -8,7 +8,7 @@ Kullanım:
 
 Çıkış kodu: zorunlu bir araç eksikse 1, hepsi hazırsa 0. Uyarılar çıkış kodunu değiştirmez.
 
-Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --no-install`
+Yalnız standart kütüphane kullanır. Kurulum yapmaz ve paket indirmez (`npx --offline --no-install`
 yalnız kurulu olanı çalıştırır). Araçları kasa dışındaki bir klasörden yoklar; kasada duran
 bir `node_modules` ya da komut kopyası çalışmaz. `--vault` verildiğinde kasa kökünde tek bir
 geçici dosya oluşturup siler; klasör oluşturmaz, başka dosyaya dokunmaz.
@@ -156,13 +156,13 @@ def check_hyperframes(report, folder=None):
                        "detail": f"npx şu dosyayı kullanırdı, kontrol atlandı: {found}",
                        "fix": "Bu dosyayı sen koymadıysan sil; sonra betiği yeniden çalıştır."})
         return
-    code, output = run([npx, "--no-install", "hyperframes", "--version"], timeout=45)
+    code, output = run([npx, "--offline", "--no-install", "hyperframes", "--version"], timeout=45)
     if code == 0 and first_line(output):
         report.append({"name": "hyperframes", "status": "ok", "required": False,
                        "detail": first_line(output), "fix": ""})
         return
     report.append({"name": "hyperframes", "status": "missing", "required": False,
-                   "detail": "kurulu bulunamadı (npx --no-install; genel kurulum ya da npx önbelleği)",
+                   "detail": "kurulu bulunamadı (npx --offline --no-install; genel kurulum ya da npx önbelleği)",
                    "fix": "npm install -g hyperframes  (ya da ilk `npx hyperframes` çağrısı indirir)"})
 
 

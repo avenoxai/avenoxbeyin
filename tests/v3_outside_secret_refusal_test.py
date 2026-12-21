@@ -37,6 +37,7 @@ NOT_COVERED = {
     # Forget locates an existing receipt by identity and writes only an empty hash marker.
     'receipt-forget',
     'init', 'sync', 'recover-views', 'skill-sync', 'doctor', 'scheduled-check', 'hook-reconcile',
+    'hook',  # Read-only prompt context, never persists caller input.
     'parts',  # Read-only listing of the part registry and today's switches.
     'journey',  # Counts and optional fixed-format publication take no caller-supplied content.
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',

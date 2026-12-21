@@ -229,6 +229,80 @@ class PublishedIntentTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), written)
         self.assertEqual(list(self.engine.journal.iterdir()), [])
 
+    def test_renamed_ref_does_not_strand_a_published_receipt(self):
+        entry = self.killed(kind='receipt')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        path = self.vault / intent['source']
+        original = path.read_bytes()
+        (self.vault / 'notes/ref.md').rename(self.vault / 'notes/moved.md')
+
+        reports = [self.engine.sync(), self.engine.sync()]
+        self.assertEqual([report['status'] for report in reports], ['succeeded', 'succeeded'],
+                         [report['conflicts'] for report in reports])
+        self.assertFalse(entry.exists())
+        self.assertEqual(path.read_bytes(), original)
+        from beyin_v3_projections import latest_receipts
+        with self.engine.store._connect() as db:
+            rows = db.execute('SELECT payload FROM receipts').fetchall()
+            self.assertEqual([json.loads(row[0]) for row in rows], [intent['event']])
+            self.assertEqual(list(latest_receipts(db, self.vault)), [])  # missing refs stay withheld
+        with self.assertRaises(ValueError):
+            self.engine.receipt('new-event', 'Not a historical ref.', ['notes/ref.md'], 'codex')
+
+    def test_recovery_keeps_a_receipt_journal_whose_refs_disagree_with_the_source(self):
+        entry = self.killed(kind='receipt')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        source = self.vault / intent['source']
+        original = source.read_bytes()
+        expected = intent['event'].copy()
+        intent['event']['refs'] = ['notes/never.md']
+        entry.write_text(json.dumps(intent), encoding='utf-8')
+
+        for full in (False, True):
+            result = self.engine.sync(full=full)
+            self.assertEqual(result['status'], 'conflict')
+            self.assertTrue(entry.exists())
+            self.assertTrue(any(item.get('journal') == entry.name for item in result['conflicts']))
+            self.assertEqual(source.read_bytes(), original)
+            with self.engine.store._connect() as db:
+                rows = db.execute('SELECT payload FROM receipts').fetchall()
+                self.assertEqual([json.loads(row[0]) for row in rows], [expected])
+
+    def test_recovery_does_not_publish_a_receipt_with_inconsistent_journal_refs(self):
+        original = sync._safe_replace
+
+        def interrupted(src, dst):
+            if Path(dst).parent.resolve() == (self.vault / 'receipts').resolve():
+                raise OSError('synthetic interrupted receipt')
+            return original(src, dst)
+
+        with patch.object(sync, '_safe_replace', side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, 'synthetic interrupted receipt'):
+                self.engine.receipt('synthetic-event', 'Reviewed.', ['notes/ref.md'], 'codex')
+        entry, = self.engine.journal.glob('*.json')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        intent['event']['refs'] = ['notes/never.md']
+        entry.write_text(json.dumps(intent), encoding='utf-8')
+        source = self.vault / intent['source']
+        self.assertFalse(source.exists())
+
+        self.assertEqual(self.engine.sync()['status'], 'conflict')
+        self.assertFalse(source.exists())
+        self.assertTrue(entry.exists())
+        with self.engine.store._connect() as db:
+            self.assertIsNone(db.execute('SELECT id FROM receipts').fetchone())
+
+    def test_recovery_still_rejects_a_parent_path_in_journal_refs(self):
+        entry = self.killed(kind='receipt')
+        intent = json.loads(entry.read_text(encoding='utf-8'))
+        intent['event']['refs'] = ['../outside.md']
+        entry.write_text(json.dumps(intent), encoding='utf-8')
+
+        result = self.engine.sync()
+        self.assertEqual(result['status'], 'conflict')
+        self.assertTrue(any(item.get('journal') == entry.name for item in result['conflicts']))
+        self.assertTrue(entry.exists())
+
     def test_published_receipt_without_undo_completes_quietly(self):
         entry = self.killed(kind='receipt')
         event_id = json.loads(entry.read_text(encoding='utf-8'))['event']['event_id']

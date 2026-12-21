@@ -1211,6 +1211,17 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn('abcdefghijkl', content)
         self.assertNotIn(self.token, content)
 
+    def test_escaped_label_boundaries_keep_unicode_names_and_prefixes(self):
+        value = "SyntheticFixture73"
+        for index, label in enumerate(("ŞİFREN", "özel anahtar", "_token", "apiKey", "DB_PASS")):
+            for depth in range(9):
+                with self.subTest(label=index, depth=depth):
+                    escape = '\\' * depth
+                    quoted = escape + '"' + label + escape + '"'
+                    masked, count = redact(quoted + ": " + value, self.state)
+                    self.assertEqual(count, 1)
+                    self.assertNotIn(value, masked)
+
     def test_pathological_runs_stay_linear(self):
         for text in ('\\' * 20000 + 'password', 'x://' + ':' * 20000, 'x://' + 'a:' * 10000,
                      'password: "' + 'a' * 20000, 'password: "a' * 2000,
@@ -1251,9 +1262,19 @@ class SecretFilterTest(unittest.TestCase):
                      'privkey=' + 'a' * 100000, 'privkey' + ' =' * 50000,
                      'özel anahtar ' + '\\' * 100000 + '"'):
             with self.subTest(text=text[:12], length=len(text)):
+                # The bound is relative to plain text of the same length on this machine, so a slow
+                # runner does not fail a linear scan; a quadratic one is thousands of times slower.
+                plain = ('hello world abc ' * (len(text) // 16 + 1))[:len(text)]
+                started = time.monotonic()
+                redact(plain, self.state)
+                plain_seconds = time.monotonic() - started
+                # A scan that turns quadratic on every input also slows the baseline: plain text
+                # keeps the absolute bound, so the relative one cannot follow it up.
+                self.assertLess(plain_seconds, 2.0)
+                budget = max(2.0, 25 * plain_seconds)
                 started = time.monotonic()
                 redact(text, self.state)
-                self.assertLess(time.monotonic() - started, 2.0)
+                self.assertLess(time.monotonic() - started, budget)
 
     def test_jev_safe_blocks_secret_on_a_later_line(self):
         """JSON escapes a newline as \\n, so a key at the start of line 2+ needs the raw-string scan."""

@@ -92,6 +92,38 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertEqual(ids[0], 'task-a')
         self.assertIn('task-z', ids)
 
+    def test_scoped_and_automatic_queries_rank_relevance_before_due_date(self):
+        import beyin_v3_passage as passage
+        self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
+        self.record('shipment', kind='task', due_at='2020-01-01', project='A',
+                    text='Kamera sensör siparişi bugün yola çıktı.')
+        self.record('other', text='Kamera sensör temizliği', project='B')
+        self.record('hidden', text='Kamera sensör temizliği', title='Kamera sensör temizliği',
+                    project='A', visibility='private')
+        query = 'Kamera sensör temizliği'
+        for method, options in ((self.store.retrieve, {'explicit': True}),
+                                (self.store.retrieve, {'explicit': True, 'list_mode': True}),
+                                (self.store.retrieve, {'strict': True}),
+                                (lambda q, **kw: passage.context_for(self.store, 'claude', q, **kw), {})):
+            with self.subTest(method=method, options=options):
+                result = method(query, project='A', **options)
+                self.assertEqual([r['id'] for r in result['records']], ['handbook', 'shipment'])
+        self.assertEqual(passage.loose_ranking(self.store, query, project='A'), ['handbook', 'shipment'])
+        # Without a topic, due tasks still come first. Generic consumers retain #503.
+        for result in (self.store.retrieve('A', project='A', explicit=True),
+                       self.store.retrieve(query, project='A'), self.store.snapshot_context(project='A')):
+            self.assertEqual(result['records'][0]['id'], 'shipment')
+
+    def test_no_reserved_slot_for_incidental_overdue_match(self):
+        for index in range(7):
+            self.record(f'm{index}', text='Conservatory humidity measurements by greenhouse.')
+        self.record('late', text='Conservatory invoice pending.', kind='task', due_at='2020-01-01')
+        result = self.store.retrieve('conservatory humidity', explicit=True, limit=5)
+        self.assertEqual(len(result['records']), 5)
+        self.assertNotIn('late', [r['id'] for r in result['records']])
+        result = self.store.retrieve('conservatory invoice', explicit=True, limit=1)
+        self.assertEqual(result['records'][0]['id'], 'late')
+
     def test_snapshot_context_includes_inbox_tasks(self):
         today = '2026-10-21'
         self.record('inbox-task', source='tasks/inbox-task.md', text='New inbox item',

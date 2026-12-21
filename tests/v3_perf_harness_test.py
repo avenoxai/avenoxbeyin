@@ -73,6 +73,15 @@ class PerfHarnessTest(unittest.TestCase):
         self.assertEqual(error.exception.errno, 5)
         kernel.CloseHandle.assert_not_called()
 
+    def test_mixed_prompt_latency_sample_includes_delivery(self):
+        with tempfile.TemporaryDirectory(prefix='v3-mixed-') as temporary:
+            output = Path(temporary) / 'result.json'
+            self.invoke('run', '--profile', 'mixed', '--scale', '0.005', '--repeat', 1,
+                        '--scenario', 'hook_user_prompt_nospawn', '--out', output)
+            row = json.loads(output.read_text(encoding='utf-8'))['scenarios']['hook_user_prompt_nospawn']
+            self.assertGreater(row['median_ms'], 0)
+            self.assertTrue(row['details'][0]['anchor_delivered'], row)
+
     def test_generate_run_and_report(self):
         with tempfile.TemporaryDirectory(prefix='v3-perf-smoke-') as temporary:
             root = Path(temporary)

@@ -1,0 +1,22 @@
+{
+  "kurallar": [
+    {
+      "ad": "posta-uc-kutu",
+      "niyet": [
+        "(mail|e-?posta)\\w*\\s.{0,30}(var m[ıi]|geldi mi|kontrol|bak|getir)",
+        "gelen (kutu|mail)",
+        "her şeyi kontrol et"
+      ],
+      "haric": [
+        "gönder",
+        "mail at\\b",
+        "yaz(ar m[ıi]s[ıi]n)?\\b",
+        "sadece|yalnız",
+        "spam"
+      ],
+      "kanit": "posta-kontrol",
+      "mod": "rapor",
+      "mesaj": "Mail kontrolü istendi ama posta-kontrol aracı bu turda çalışmadı; üç kutunun hepsine bakılmadan 'yeni mail yok' deme."
+    }
+  ]
+}

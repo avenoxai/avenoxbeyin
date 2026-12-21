@@ -23,10 +23,11 @@ amacını, kararlarını, bağlantılarını, mevcut durumunu ve sonraki işini 
 - İş bittiğinde vault'taki proje notuna yalnız kalıcı sonucu yaz: commit/PR bağlantısı, alınan
   karar, doğrulanan durum ve sıradaki adım. Kaynak kodu vault'a kopyalama.
 
-Bu ayrım sandbox değildir. Avenox Beyin'in derleyicisi model değişikliklerini vault dışında geçici
-bir sahnede üretip yalnız `knowledge/` altındaki izinli Markdown dosyalarını geri taşır. Etkileşimli
-agent'ın kod reposunda ne okuyup yazabileceğini ise Claude Code, Codex veya Antigravity'nin kendi
-izin/sandbox ayarları belirler.
+Bu ayrım sandbox değildir. Emekliye ayrılan V2 arka plan derleyicisi model değişikliklerini vault
+dışında geçici bir sahnede üretip yalnız `knowledge/` altındaki izinli Markdown dosyalarını geri
+taşıyordu; V3'te arka plan derleyicisi yoktur ve bilgi notlarını aktif ajan doğrudan yazar.
+Etkileşimli agent'ın kod reposunda ne okuyup yazabileceğini ise Claude Code, Codex veya
+Antigravity'nin kendi izin/sandbox ayarları belirler.
 
 ## Video ve diğer içerik projeleri
 
@@ -37,11 +38,14 @@ nerede olduğunu ve hangi kararın alındığını hatırlar.
 
 ## OpenCode durumu
 
-v2.3'ün otomatik başlangıç/flush adaptörleri Claude Code, Codex ve Google Antigravity içindir.
-OpenCode için resmi bir hook adaptörü şu anda yoktur. OpenCode vault Markdown'ını normal dosya gibi
-okuyabilir; fakat bir OpenCode oturumunun kendiliğinden `daily/` loguna yazıldığını veya başlangıçta
-hafızayı otomatik aldığını varsayma. Böyle bir destek eklenene kadar OpenCode çıktısının kalıcı
-özetini proje notuna elle ya da desteklenen bir harness oturumundan geçirerek kaydet.
+v2.3'te otomatik başlangıç/flush adaptörleri Claude Code, Codex ve Google Antigravity içindi.
+Güncel v3 kurucusu ise kasa içine yönetilen bir OpenCode eklentisi de yerleştirir.
+Desteklenen OpenCode sürümünü kasa klasöründe açtığında eklenti oturum başlangıcında
+ve sonraki istemlerde bağlam sağlar. Kasa dışındaki projeler için global köprü
+isteğe bağlıdır ve yalnız seçtiğin proje köklerinde çalışır.
+
+Bu destek, sohbetin tamamının kendiliğinden `daily/` günlüğüne yazılması anlamına gelmez.
+Desteklenen sürümler ve kurulum ayrıntıları için [OpenCode rehberine](v3/OPENCODE.md) bak.
 
 ## Kısa kural
 

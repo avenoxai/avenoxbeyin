@@ -290,6 +290,99 @@ class CheckpointTest(unittest.TestCase):
         self.assertIn("Güncel kart.", content)
         self.assertNotIn("Eski kartın sonucu.", content)
 
+    def _archive_checkpoint_card(self):
+        old = {
+            "card": {"label": "previous", "body": "Synthetic previous card. " * 35},
+            "receipt": {"event_id": "checkpoint-previous", "summary": "Synthetic result",
+                        "refs": ["knowledge/test.md"]},
+            "now": "2026-11-18T12:00:00",
+        }
+        first = run_checkpoint(self.sync, self.vault, self.state, old, "claude", "archive-owner")
+        self.assertEqual(first["steps"]["card"], "written")
+        self.assertEqual(first["steps"]["receipt"], "succeeded")
+        newer = {"card": {"body": "Synthetic filler. " * 128}, "now": "2026-11-18T12:46:00"}
+        moved = run_checkpoint(self.sync, self.vault, self.state, newer, "claude", "other-owner")
+        self.assertEqual(moved["steps"]["compact"], "compacted")
+        archive = self.comp / "Ar\u015fiv" / "Last-Session-2026-11.md"
+        self.assertIn("Synthetic previous card.", archive.read_text(encoding="utf-8"))
+        self.assertNotIn("Synthetic previous card.", (self.comp / "Last-Session.md").read_text(encoding="utf-8"))
+        return old, archive
+
+    def test_checkpoint_reports_its_different_archived_revision_without_card_text(self):
+        old, archive = self._archive_checkpoint_card()
+        retry = run_checkpoint(self.sync, self.vault, self.state, old, "claude", "archive-owner")
+        self.assertEqual(retry["steps"]["card"], "unchanged")
+        self.assertEqual(retry["steps"]["receipt"], "succeeded")
+        self.assertNotIn("previous_card_archived", retry)
+
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        other = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "unrelated-owner")
+        self.assertNotIn("previous_card_archived", other)
+
+        before_archive = archive.read_bytes()
+        resumed = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+        self.assertEqual(resumed["steps"]["card"], "written")
+        self.assertIs(resumed.get("previous_card_archived"), True)
+        self.assertNotIn("Synthetic previous card.", json.dumps(resumed))
+        self.assertNotIn(archive.name, json.dumps(resumed))
+        self.assertEqual(archive.read_bytes(), before_archive)
+
+        script = Path(__file__).resolve().parents[1] / "scripts" / "beyin_entry.py"
+        with patch.object(sys, "dont_write_bytecode", True):
+            entry = runpy.run_path(str(script))
+        rendered = entry["human_result"](resumed, "checkpoint")
+        self.assertIn("Bu oturumun \u00f6nceki devir kart\u0131 ar\u015fivde.", rendered)
+        self.assertNotIn("Synthetic previous card.", rendered)
+        repeated = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+        self.assertEqual(repeated["steps"]["card"], "unchanged")
+        self.assertNotIn("previous_card_archived", repeated)
+
+    def test_checkpoint_archive_notice_reads_a_leading_bom_before_a_card_or_fence(self):
+        from beyin_v3_checkpoint import _prepare_card
+        from beyin_v3_compact import _record
+
+        old, archive = self._archive_checkpoint_card()
+        path = self.comp / "Last-Session.md"
+        source = path.relative_to(self.vault).as_posix()
+        card, *_ = _prepare_card("", old["card"], "archive-owner", datetime.fromisoformat(old["now"]))
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        for fenced in (False, True):
+            with self.subTest(fenced=fenced):
+                path.write_bytes(b"# Last-Session\r\n")
+                payload = "~~~md\n" + card + "~~~\n" if fenced else card
+                record = _record("move", source, "example", "\ufeff" + payload, "\n")
+                archive.write_bytes(record.encode())
+                result = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+                self.assertEqual(result["steps"]["card"], "written")
+                self.assertIs(result.get("previous_card_archived"), None if fenced else True)
+                self.assertEqual(archive.read_bytes(), record.encode())
+
+    def test_checkpoint_archive_notice_requires_verified_move_and_shareable_live_note(self):
+        from beyin_v3_checkpoint import _prepare_card
+        from beyin_v3_compact import _record
+
+        old, archive = self._archive_checkpoint_card()
+        card_path = self.comp / "Last-Session.md"
+        live = card_path.read_text(encoding="utf-8")
+        saved = archive.read_text(encoding="utf-8")
+        source = card_path.relative_to(self.vault).as_posix()
+        archived_card, *_ = _prepare_card("", old["card"], "archive-owner", datetime.fromisoformat(old["now"]))
+        fenced = _record("move", source, "example", "```md\n" + archived_card + "```\n", "\n")
+        corrupt = saved.replace("Synthetic previous card.", "Synthetic altered card.")
+        new = {"card": {"body": "Synthetic returned card."}, "now": "2026-11-18T12:47:00"}
+        for label, prefix, content in (
+            ("private", "---\nvisibility: private\n---\n", saved),
+            ("remote disallowed", "---\nremote_allowed: false\n---\n", saved),
+            ("corrupt move", "", corrupt),
+            ("fenced example", "", fenced),
+        ):
+            with self.subTest(label=label):
+                card_path.write_text(prefix + live, encoding="utf-8", newline="\n")
+                archive.write_text(content, encoding="utf-8", newline="\n")
+                result = run_checkpoint(self.sync, self.vault, self.state, new, "claude", "archive-owner")
+                self.assertEqual(result["steps"]["card"], "written")
+                self.assertNotIn("previous_card_archived", result)
+
     def test_disabled_compaction_limit_uses_characters_and_stays_off(self):
         limits = self.state / "companion-limits.json"
         limits.write_text(json.dumps({"Last-Session.md": 0, "Threads.md": 1000}),
@@ -655,6 +748,21 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn("KORUNAN_İÇERİK", json.dumps(result, ensure_ascii=False))
                 self.assertFalse((self.state / "learning-state.jsonl").exists())
 
+    def test_checkpoint_uses_the_same_live_gate_for_indirect_and_hidden_learning_sources(self):
+        (self.vault / 'private-note.md').write_text('---\nvisibility: private\n---\n# Hidden', encoding='utf-8')
+        receipt = self.sync.receipt('restricted', 'Synthetic', ['private-note.md'], 'claude')
+        (self.vault / '.hidden').mkdir()
+        (self.vault / '.hidden/topic.md').write_text('# Hidden', encoding='utf-8')
+        (self.vault / 'private-note.txt').write_text('---\nvisibility: private\n---\n# Hidden', encoding='utf-8')
+        for source in (receipt['source'], '.hidden/topic.md', 'private-note.txt'):
+            with self.subTest(source=source):
+                result = run_checkpoint(self.sync, self.vault, self.state, {
+                    'learn': [{'candidate': 'SENTINEL', 'source': source}],
+                }, harness='claude', session='check')
+                self.assertEqual(result['steps']['learn']['status'], 'error')
+                self.assertNotIn('SENTINEL', json.dumps(result))
+                self.assertFalse((self.state / 'learning-state.jsonl').exists())
+
     def test_quickstart_checkpoint_example(self):
         quickstart = Path(__file__).resolve().parents[1] / "docs" / "v3" / "QUICKSTART.md"
         section = quickstart.read_text(encoding="utf-8").split("### Oturum kontrol noktası", 1)[1]
@@ -705,6 +813,66 @@ class CheckpointTest(unittest.TestCase):
         )
         self.assertEqual(later.get("candidates_resolved"), 1)
         self.assertEqual(list_candidates(self.state, status="candidate"), [])
+
+    def test_later_checkpoint_receipt_distills_learning_for_invalid_short_session(self):
+        source = "knowledge/test.md"
+        for raw in ("a:b", " ab "):
+            with self.subTest(session=raw):
+                candidate = f"Lesson for {raw!r}"
+                learn = {"learn": [{"candidate": candidate, "source": source}]}
+                result = run_checkpoint(self.sync, self.vault, self.state, learn, "hermes", raw)
+                self.assertEqual(result["steps"]["learn"], {"status": "recorded", "count": 1})
+                row = next(r for r in list_candidates(self.state, status="candidate")
+                           if r["candidate"] == candidate)
+
+                receipt = {"receipt": {"event_id": f"cp-learn-{raw!r}",
+                                       "summary": "Lesson recorded in the note.", "refs": [source]}}
+                result = run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", raw)
+                self.assertEqual(result["steps"]["receipt"], "succeeded")
+                updated = next(r for r in list_candidates(self.state, status=None) if r["id"] == row["id"])
+                self.assertEqual(updated["status"], "distilled")
+
+    def test_legacy_invalid_learning_key_matches_raw_lookup_and_checkpoint_receipt(self):
+        from beyin_v3_learning import LEARNING_STATE_FILE, has_candidates
+
+        raw, source, candidate = "a:b", "knowledge/test.md", "Legacy lesson"
+        key = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        identity = json.dumps(["checkpoint-learn", raw, candidate, source, "global"], ensure_ascii=False)
+        row = {"id": hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16],
+               "created_at": datetime.now(timezone.utc).isoformat(), "session": raw,
+               "candidate": candidate, "source": source, "scope": "global", "status": "candidate"}
+        ledger = self.state / LEARNING_STATE_FILE
+        ledger.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+        learn = {"learn": [{"candidate": candidate, "source": source}]}
+        retry = run_checkpoint(self.sync, self.vault, self.state, learn, "hermes", raw)
+        self.assertEqual(retry["steps"]["learn"], {"status": "unchanged", "count": 0})
+        self.assertEqual(list_candidates(self.state), [row])
+        for lookup in (raw, key):
+            with self.subTest(lookup=lookup):
+                self.assertEqual(list_candidates(self.state, lookup, include_cli_fallback=False), [row])
+                self.assertTrue(has_candidates(self.state, lookup))
+
+        receipt = {"receipt": {"event_id": "cp-learn-legacy", "summary": "Legacy lesson distilled.",
+                               "refs": [source]}}
+        result = run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", raw)
+        self.assertEqual(result["steps"]["receipt"], "succeeded")
+        updated, = list_candidates(self.state, status=None)
+        self.assertEqual((updated["id"], updated["session"], updated["status"]), (row["id"], raw, "distilled"))
+        before_retry = ledger.read_bytes()
+        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", raw)
+                         ["steps"]["receipt"], "succeeded")
+        self.assertEqual(ledger.read_bytes(), before_retry)
+
+    def test_padded_learning_lookup_does_not_alias_valid_stripped_key(self):
+        row = stage_candidate(self.state, "ab", "Valid-session lesson", source="knowledge/test.md")
+        self.assertEqual(list_candidates(self.state, "ab", include_cli_fallback=False), [row])
+        self.assertEqual(list_candidates(self.state, " ab ", include_cli_fallback=False), [])
+        receipt = {"receipt": {"event_id": "cp-learn-padded", "summary": "Separate session.",
+                               "refs": ["knowledge/test.md"]}}
+        result = run_checkpoint(self.sync, self.vault, self.state, receipt, "hermes", " ab ")
+        self.assertEqual(result["steps"]["receipt"], "succeeded")
+        self.assertEqual(list_candidates(self.state, "ab", include_cli_fallback=False), [row])
 
     def test_long_raw_session_receipt_takes_the_card_and_hook_key(self):
         # Hermes Desktop passes `local-` + 64 hex (#1415): the card took the hook's key but the

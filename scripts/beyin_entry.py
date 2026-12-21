@@ -105,7 +105,8 @@ def jev_lines(result):
     laya = result.get('provider') == 'laya'
     if result.get('automatic_model_calls'):
         lines.append('Otomatik baglam acik: her turda istemin ve en fazla 8 aday ic/kamu notunun basligi ile'
-                     ' ilk 600 karakteri ' + ('yerel Laya sunucusuna' if laya else 'saglayiciya') +
+                     ' sorguya gore notun herhangi bir bolumunden secilen en fazla 600 karakterlik pasaj gorunumu '
+                     + ('yerel Laya sunucusuna' if laya else 'saglayiciya') +
                      ' gider. Ozel notlar gonderilmez.')
         if result.get('context_mode_notice'):
             lines.append("Uyari: otomatik baglam yalniz 'context_mode: turn' ile calisir; su anki ayar '" +
@@ -293,6 +294,17 @@ def sync_copy_lines(result):
     return lines
 
 
+def passage_cache_lines(passages):
+    """The sync --passages line: whether prompt-context jobs now find a complete cache."""
+    status = passages.get('status')
+    if status == 'complete':
+        return ['Pasaj önbelleği hazır: ' + str(passages.get('records', 0)) + ' kayıt, ' +
+                str(passages.get('seconds', 0)) + ' sn.']
+    if status == 'pending':
+        return ['Pasaj önbelleği tamamlanamadı: durum klasörüne yazılamıyor ya da önbellek sınırı aşıldı.']
+    return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
+
+
 def privacy_frontmatter_lines(result):
     """Sync lines for non-standard privacy frontmatter warnings (#963)."""
     items = [w for w in result.get('warnings') or []
@@ -348,9 +360,56 @@ def index_exclusion_lines(report, pruned=False):
                      ', '.join(plain_text(name) for name in report['excluded_dirs']) +
                      (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if pruned else '') + '.')
     if report.get('error'):
+        kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
         lines.append('index.json geçersiz (' + plain_text(report['error']) +
-                     '); klasör hariç tutma listesi uygulanmıyor, her şey indeksleniyor.')
+                     '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu klasörler (' +
+                                                     ', '.join(kept) + ')' if kept else '') +
+                     ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
     return lines
+
+
+def index_exclude_arguments(names, windows=None):
+    """`--index-exclude-dir=NAME` arguments that pass every name exactly as it is when pasted.
+
+    One quoted word per name, value attached with "=" so a leading dash is never an option:
+    POSIX shells get shlex quoting (no $, backtick, quote or glob expansion), PowerShell (Windows,
+    where doctor suggests `py -3`) single quotes with every kind of single quote doubled. A name
+    index.json cannot hold (a control character, a slash, `.`/`..`, surrounding spaces) is left
+    out: no command can list it."""
+    import re
+    import shlex
+    windows = sys.platform == 'win32' if windows is None else windows
+    words = []
+    for name in names:
+        if (not isinstance(name, str) or not name.strip() or name != name.strip() or len(name) > 255
+                or '/' in name or '\\' in name or name in ('.', '..')
+                or any(unicodedata.category(ch) == 'Cc' or ch in _BIDI_CONTROLS for ch in name)):
+            continue
+        word = '--index-exclude-dir=' + name
+        if not windows:
+            words.append(shlex.quote(word))
+        elif re.fullmatch(r'[A-Za-z0-9_@%+=:,./-]+', word):
+            words.append(word)
+        else:
+            words.append("'" + re.sub('[\'\u2018\u2019\u201a\u201b]', lambda match: match.group(0) * 2, word) + "'")
+    return ' '.join(words)
+
+
+def sensitive_review_lines(report, py_cmd):
+    """Doctor line for top-level folders whose name looks private and that sync still indexes."""
+    review = report.get('sensitive_review') if isinstance(report, dict) else None
+    dirs = [entry for entry in (review or {}).get('dirs') or [] if isinstance(entry, dict) and entry.get('dir')]
+    if not dirs:
+        return []
+    shown = ', '.join(plain_text(entry['dir']) + (' (' + str(entry['notes']) + ' not)' if entry.get('notes') else '')
+                      for entry in dirs[:5])
+    arguments = index_exclude_arguments([entry['dir'] for entry in dirs])
+    line = ('Gizlilik (bilgi): adı özel ya da finansal içerik gibi görünen bu üst klasörler indekslenir: ' + shown +
+            (' ve başka klasörler' if len(dirs) > 5 or review.get('truncated') else '') + '.')
+    if arguments:
+        line += (' Aramada ve bağlamda görünmesini istemiyorsanız indeks dışında tutun: ' + py_cmd +
+                 ' beyin.py preferences ' + arguments + ', ardından ' + py_cmd + ' beyin.py sync')
+    return [line]
 
 
 def env_override_lines(overrides):
@@ -416,6 +475,15 @@ def companion_opening_lines(opening):
                          f'(bütçe {opening.get("budget")} karakter). Açılış payını önce Kurallar.md, '
                          'Last-Session.md ve Threads.md alıyor; bunları ya da dosyayı kısaltın veya açılış '
                          'bütçesini gözden geçirin.')
+    identity_name = opening.get('identity') or 'Core.md'
+    identity_entry = files.get(identity_name)
+    pinned = identity_entry.get('pinned_omitted') if isinstance(identity_entry, dict) else None
+    if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
+        # Information, like the rules' pin overflow (#890): the opening still shows the rules first.
+        lines.append(f'Sabitlenmiş (beyin:pin) {pinned} kimlik maddesi açılışa sığmıyor '
+                     f'({plain_text(identity_name)}, bilgi): sabitlenen kimlik maddeleri açılış bütçesinin '
+                     'en fazla %10\'unu kullanır. İşaretli maddeyi kısaltın, işareti en önemli birkaç '
+                     'maddeye indirin ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):
@@ -445,6 +513,17 @@ def damaged_file_lines(result):
             lines.append('Bozuk dosya: ' + where + plain_text(item['file']) + ' okunamadi (' +
                          plain_text(str(item.get('reason') or 'bilinmeyen hata')) + '). ' +
                          plain_text(str(item.get('repair') or '')))
+    return lines
+
+
+def parts_held_lines(result):
+    """One doctor line per part .beyin-parts.json holds with a value this release cannot apply."""
+    lines = []
+    for entry in result.get('parts_held') or []:
+        if isinstance(entry, dict) and isinstance(entry.get('name'), str):
+            lines.append('Parca ayari: .beyin-parts.json icinde ' + plain_text(entry['name'])[:60] +
+                         ' icin bu surumun bilmedigi deger (' + plain_text(str(entry.get('value', '?')))[:60] +
+                         '); parca deger "on" ya da "off" olana kadar calismaz.')
     return lines
 
 
@@ -496,6 +575,7 @@ def doctor_attention_count(result):
     if result.get('exclusions_error'):
         count += 1
     count += len(damaged_file_lines(result))
+    count += len(parts_held_lines(result))
     hygiene = result.get('companion_hygiene') if isinstance(result.get('companion_hygiene'), dict) else {}
     over_limit = _companion_hygiene_entries(hygiene)  # one printed line each
     if over_limit:
@@ -934,6 +1014,12 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def learning_review_line(review):
+    return (f"Son 7 günden {review['reviewed']} iş kaydı incelendi. "
+            f"Öğrenilen satırı {review['missing_label']} kayıtta eksik, {review['empty_label']} kayıtta boş. "
+            f"Kavram notuna bağlanmamış {review['pending']} farklı öğrenim beyanı var.")
+
+
 def human_result(result, command, installed_version=None):
     status = result.get('status', '')
     if command == 'scheduled-check' and 'status' in result:
@@ -957,6 +1043,18 @@ def human_result(result, command, installed_version=None):
         result = with_recovery_hint(result)
         return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
                 ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
+    if command == 'learn' and 'pending' in result:
+        lines = [learning_review_line(result)]
+        for item in result['items']:
+            lines.append(f"{item['occurrences']} kayıt, {item['session_count']} bilinen oturum. "
+                         + plain_text(item['source']))
+        for source in result['missing_sources']:
+            lines.append('Etiketsiz kayıt. ' + plain_text(source))
+        if result['truncated']:
+            lines.append('İnceleme veya gösterilen liste sınırlı.')
+        if result.get('next_step'):
+            lines.append(plain_text(result['next_step']))
+        return '\n'.join(lines)
     if command == 'devices':
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'hook-reconcile':
@@ -1064,6 +1162,8 @@ def human_result(result, command, installed_version=None):
             layout = result['daily_layout']
             lines.append('Daily duzeni: ' + layout + ' (' +
                          ('daily/YYYY-MM-DD.md' if layout == 'flat' else 'daily/v3/YYYY-MM-DD.md') + ')')
+        if result.get('person_template') in ('seed', 'off'):
+            lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
         opening = (result.get('companion_context') or {}).get('context_chars')
         if opening is not None:
             lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else 'baglam ust siniri kadar'))
@@ -1100,6 +1200,18 @@ def human_result(result, command, installed_version=None):
             lines.append('Baglam butce paylasimi: ' + ascii_text(result['context_share']))
         if result.get('context_share_notice'):
             lines.append(result['context_share_notice'])
+        if result.get('session_goal'):
+            lines.append('Oturum hedefi: ' + ('acik' if result['session_goal'] == 'on' else 'kapali'))
+        if result.get('receipt_notice'):
+            lines.append('Receipt hatirlatma bildirimi: ' + ('acik' if result['receipt_notice'] == 'on' else 'kapali'))
+        ctx_fill = result.get('context_fill')
+        if isinstance(ctx_fill, dict):
+            lines.append('Baglam doluluk hatirlatmasi: ' +
+                         ('acik (ilk esik ' + str(ctx_fill.get('first_threshold', 150000)) +
+                          ', tekrar ' + str(ctx_fill.get('repeat_threshold', 75000)) + ' token)'
+                          if ctx_fill.get('enabled') else 'kapali'))
+        if result.get('context_fill_notice'):
+            lines.append(result['context_fill_notice'])
         hermes_p = result.get('hermes_platforms') or {}
         if hermes_p.get('attended') or hermes_p.get('unattended'):
             h_parts = []
@@ -1164,6 +1276,8 @@ def human_result(result, command, installed_version=None):
         from beyin_v3_imports import format_human
         return format_human(result)
     if command == 'companion-compact':
+        if result.get('status') == 'off':
+            return 'seed/companion kapalı veya beklemede. Hiçbir şey taşınmadı.'
         lines = []
         for name, entry in result.get('files', {}).items():
             if entry.get('status') in ('compacted', 'planned'):
@@ -1231,6 +1345,8 @@ def human_result(result, command, installed_version=None):
         parts = [f"{k}={v.get('status') if isinstance(v, dict) else v}" for k, v in steps.items()]
         summary = ', '.join(parts) if parts else 'adim yok'
         lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
+        if result.get('previous_card_archived') is True:
+            lines.append('Bu oturumun önceki devir kartı arşivde.')
         if isinstance(result.get('evidence'), dict):
             evidence_status = result['evidence'].get('status', 'unknown')
             label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
@@ -1287,6 +1403,16 @@ def human_result(result, command, installed_version=None):
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
         ]
         lines += damaged_file_lines(result)
+        lines += parts_held_lines(result)
+        for name, policy in result.get('hook_ownership', {}).items():
+            label = {'off': 'kapalı', 'replaced': 'devralındı', 'held': 'beklemede'}[policy]
+            lines.append(f'Kanca kaydı {name} ({label})')
+        for row in result.get('hook_registrations_left', []):
+            lines.append(f"Bilgi: {row['file']} hala Beyin kancasını çağırıyor ({', '.join(row['events'])}); "
+                         'kendi dağıtıcınız da çalışıyorsa iki motor birlikte çalışır. Girdiyi kaldırın '
+                         'ya da kaydı off yapıp güncelleyin.')
+        if 'jobs/receipt-gate' in result.get('parts_off', ()):
+            lines.append('Bilgi: jobs/receipt-gate kapalı. Eksik receipt sayılmıyor.')
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         elif result.get('note_language_notice'):
@@ -1386,6 +1512,9 @@ def human_result(result, command, installed_version=None):
         if hermes_without_terminal > 0:
             lines.append('Hermes: ' + str(hermes_without_terminal) +
                          ' oturumda son tur için kapanış sinyali gözlenmedi (oturum kaydı kapsamı dışında).')
+        review = result.get('learning_review') or {}
+        if review.get('pending') or review.get('missing_label') or review.get('empty_label'):
+            lines.append(learning_review_line(review) + ' İncelemek için ' + py_cmd + ' beyin.py learn --review')
         kf = result.get('knowledge_freshness')
         if isinstance(kf, dict) and kf.get('status') == 'unavailable':
             lines.append('Son bilgi damıtması: ölçülemedi (' + plain_text(kf.get('error') or 'hata') + '); daha sonra tekrar deneyin.')
@@ -1422,6 +1551,11 @@ def human_result(result, command, installed_version=None):
         if additions:
             lines.append('Yerel beceri ekleri (.agents/skills-local/): ' + ', '.join(
                 plain_text(row['skill']) + (' (beceri bulunamadı)' if row['yetim'] else '') for row in additions))
+        other_hooks = result.get('katman', {}).get('diger_hooklar', [])
+        if other_hooks:
+            lines.append('Başka kancalar (bilgi): ' + ', '.join(
+                plain_text(row['file']) + ' ' + plain_text(row['event']) + ' (' + plain_text(row['handler']) + ')'
+                for row in other_hooks) + '. ' + plain_text(result['katman'].get('diger_hooklar_notu', '')))
         if result.get('skill_conflicts'):
             lines.append('Beceri (skill) kopyaları ayrıştı: ' + ', '.join(plain_text(x) for x in result['skill_conflicts']) +
                          '. İki sürüm de korundu; hangisini tutacağınıza karar verin.')
@@ -1666,19 +1800,18 @@ def human_result(result, command, installed_version=None):
                                                        for entry in (hint.get('dirs') or [])[:3]) +
                          (' ve başka klasörler' if more > 0 or hint.get('truncated') else '') +
                          '). Sizin notunuz değilse indeks dışında tutun: ' + py_cmd +
-                         ' beyin.py preferences ' + ' '.join('--index-exclude-dir ' + plain_text(name)
-                                                            for name in hint.get('names') or []))
+                         ' beyin.py preferences ' + index_exclude_arguments(hint.get('names') or []))
         arch_hint = index_scope.get('archive_hint') or {}
         if arch_hint.get('notes'):
             more = len(arch_hint.get('dirs') or []) - 3
-            exclude_args = ' '.join('--index-exclude-dir ' + (('"' + plain_text(name) + '"') if ' ' in name else plain_text(name))
-                                    for name in arch_hint.get('names') or [])
+            exclude_args = index_exclude_arguments(arch_hint.get('names') or [])
             lines.append('Arşiv kapsamı (bilgi): arşiv klasörlerinde emekli edilmemiş (canlı sayılan) ' + str(arch_hint['notes']) +
                          ' not indeksli (' + ', '.join(plain_text(entry['dir']) + ': ' + str(entry['notes'])
                                                        for entry in (arch_hint.get('dirs') or [])[:3]) +
                          (' ve başka klasörler' if more > 0 or arch_hint.get('truncated') else '') +
                          '). Bağlamdan uzak tutmak için notlara "status: archived" yazın veya klasörü indeks dışında tutun: ' +
                          py_cmd + ' beyin.py preferences ' + exclude_args)
+        lines += sensitive_review_lines(index_scope, py_cmd)
         lines += state_location_lines(result.get('state_location'))
         lines += receipt_line_endings_lines(result.get('receipt_line_endings'))
         backup = result.get('backup') or {}
@@ -1771,6 +1904,15 @@ def human_result(result, command, installed_version=None):
         for name, action in result['files'].items():
             if action in labels:
                 lines.append(labels[action] + ': ' + name)
+        actions = {'register': 'kancaları kaydet', 'enable': 'kancaları etkinleştir',
+                   'clean_legacy': 'eski kayıtları temizle', 'skip': 'dokunma', 'retire': 'ürün kaydını kaldır'}
+        for part, entry in result.get('hook_ownership', {}).items():
+            if entry['state'] == 'on':
+                continue  # the default: the preview reads as the previous release's did
+            for name, action in entry['files'].items():
+                lines.append(f"{part} ({entry['state']}) {name} — {actions.get(action, action)}")
+            for name, events in entry.get('registered', {}).items():
+                lines.append(f"{part} ({entry['state']}) {name} — Beyin kaydı hala çalışıyor ({', '.join(events)})")
         if result.get('trust_review_files'):
             lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
         return '\n'.join(lines)
@@ -1928,12 +2070,18 @@ def human_result(result, command, installed_version=None):
             message = '\n'.join([message] + index_exclusion_lines(result.get('index_exclusions'), pruned=True) +
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
-                                supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')))
+                                supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
+                                (passage_cache_lines(result['passages']) if command == 'sync' and
+                                 isinstance(result.get('passages'), dict) else []))
+    if command == 'skill-sync' and status == 'off' and result.get('note'):
+        message += '\n' + plain_text(result['note'])
     if isinstance(result.get('evidence'), dict):
         # Receipt evidence (#967): the status word, so a terminal does not hide a partial or claim-only receipt.
         evidence_status = result['evidence'].get('status', 'unknown')
         label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
         message += '\n' + label + plain_text(str(evidence_status))
+    if command == 'receipt' and (result.get('learning') or {}).get('hint'):
+        message += '\n' + plain_text(result['learning']['hint'])
     if result.get('trust_review_required'):
         message += '\n' + trust_review_line(result.get('trust_review_files'))
     if result.get('view_conflicts'):
@@ -2068,7 +2216,7 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
-_ALWAYS_JSON_COMMANDS = frozenset(('note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
+_ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
                                    'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
 

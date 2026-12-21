@@ -113,6 +113,20 @@ class HookOwnershipTest(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertEqual((self.vault / name).read_bytes(), self.original)
 
+    def test_codex_opening_limit_survives_reinstall_only_on_session_start(self):
+        self.cli()
+        path = self.vault / '.codex/hooks.json'
+        data = json.loads(path.read_text(encoding='utf-8'))
+        handler = data['hooks']['SessionStart'][-1]['hooks'][0]
+        self.assertNotIn('additionalContextLimit', handler)
+        handler['additionalContextLimit'] = 4500
+        path.write_text(json.dumps(data), encoding='utf-8')
+        self.cli()
+        hooks = json.loads(path.read_text(encoding='utf-8'))['hooks']
+        self.assertEqual([(event, h['additionalContextLimit']) for event, groups in hooks.items()
+                          for group in groups for h in group['hooks'] if 'additionalContextLimit' in h],
+                         [('SessionStart', 4500)])
+
     def test_edit_to_a_kept_user_handler_is_no_reinstall_conflict(self):
         self.cli()
         path = self.vault / '.claude/settings.local.json'

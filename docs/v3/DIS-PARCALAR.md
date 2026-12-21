@@ -109,7 +109,9 @@ değildir.
 kök arasında eşitler (başka skill'lerin eksik aynaları da yazılır, eski yedekler `.skill-backups/`
 altına taşınır, orada `.gitignore` oluşur) ve durum klasöründeki `skills.sqlite3` kaydını
 günceller. `writes` yalnız bu skill'in yollarını ve köklerin yanındaki `.skill-backups/` klasörlerini
-gösterir; bu klasörler eşitleme kopyaladığında (Windows'ta her zaman) açılır.
+gösterir; bu klasörler eşitleme kopyaladığında (Windows'ta her zaman) açılır. `.beyin-parts.json`
+`jobs/skill-mirror` parçasını kapattıysa ya da bekletiyorsa `skill-import` hiçbir şey yazmadan
+hata verir ([PARTS.md](PARTS.md#beyin-partsjson)).
 
 **Eşzamanlı değişiklik.** İnceleme bir dosyayı açınca listelediği dosyayla aynı olduğunu denetler
 ve sembolik bağı izlemez. Bu, kaynak klasörü aynı anda değiştiren yerel bir saldırgana karşı tam

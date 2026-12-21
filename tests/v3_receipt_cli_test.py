@@ -89,6 +89,31 @@ class ReceiptCliTest(unittest.TestCase):
         self.assertEqual(self.saved(payload['event_id']), saved)
         self.assertEqual(source.read_bytes(), original)
 
+    def test_long_raw_session_uses_the_checkpoint_key_in_flags_and_json(self):
+        raw = 'local-' + 'ab' * 32
+        key = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+        payload = {'event_id': 'long-session', 'summary': 'Synthetic result',
+                   'refs': ['notes/ilk.md'], 'session': raw}
+        result = self.submit('--harness', 'hermes', '--session', raw,
+                             '--event-id', payload['event_id'], '--summary', payload['summary'],
+                             '--ref', payload['refs'][0])
+        self.assertEqual(self.saved(payload['event_id'])['session'], key)
+        self.assertEqual(self.submit('--harness', 'hermes', '--file', '-', payload=payload), result)
+        self.assertEqual(self.submit('--harness', 'hermes', '--file', '-', payload=dict(payload, session=key)),
+                         result)
+
+        accepted = 'a_b-' * 16
+        self.submit('--harness', 'hermes', '--file', '-',
+                    payload=dict(payload, event_id='session-at-limit', session=accepted))
+        self.assertEqual(self.saved('session-at-limit')['session'], accepted)
+
+        # One character past the stored limit is the first raw ID that takes the key.
+        over = accepted + 'z'
+        self.submit('--harness', 'hermes', '--file', '-',
+                    payload=dict(payload, event_id='session-over-limit', session=over))
+        self.assertEqual(self.saved('session-over-limit')['session'],
+                         hashlib.sha256(over.encode('utf-8')).hexdigest()[:24])
+
     def test_multiline_turkish_summary_is_preserved(self):
         summary = 'İş tamamlandı; çığ ve şüphe kontrol edildi.\nDoğrulama: geçti.\nÖğrenilen: yok'
         result = self.submit('--event-id', 'turkish', '--summary', summary, '--ref', 'notes/ilk.md')
@@ -132,6 +157,45 @@ class ReceiptCliTest(unittest.TestCase):
         saved = self.saved('optional-session')
         self.assertNotIn('session', saved)
         self.assertEqual(saved['harness'], 'codex')
+
+    def test_codex_receipt_does_not_borrow_claude_environment_session(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID='outer-claude-session')
+        for mode, harness_args in (('default', ()), ('explicit', ('--harness', 'codex'))):
+            with self.subTest(mode=mode):
+                event_id = 'codex-in-claude-' + mode
+                result = run_python(
+                    self.vault / 'beyin.py',
+                    ['receipt', *harness_args, '--event-id', event_id,
+                     '--summary', 'Test result', '--ref', 'notes/ilk.md'],
+                    self.vault, env,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8'))
+                saved = self.saved(event_id)
+                if mode == 'default':
+                    # A bare receipt in a Claude-only shell is that session's receipt (#212, #368).
+                    self.assertEqual((saved['harness'], saved['session']),
+                                     ('claude', hashlib.sha256(b'outer-claude-session').hexdigest()[:24]))
+                else:
+                    self.assertEqual(saved['harness'], 'codex')
+                    self.assertNotIn('session', saved)
+
+    def test_implicit_receipt_uses_sole_claude_session_but_explicit_codex_never_borrows_it(self):
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'synthetic-claude'
+        payload = {'summary': 'Öğrenilen: yok', 'refs': ['notes/ilk.md']}
+        self.submit('--file', '-', payload=dict(payload, event_id='implicit'))
+        saved = self.saved('implicit')
+        self.assertEqual(saved['harness'], 'claude')
+        self.assertEqual(saved['session'], hashlib.sha256(b'synthetic-claude').hexdigest()[:24])
+
+        self.submit('--harness', 'codex', '--file', '-', payload=dict(payload, event_id='cli-codex'))
+        self.submit('--file', '-', payload=dict(payload, harness='codex', event_id='json-codex'))
+        for event in ('cli-codex', 'json-codex'):
+            self.assertEqual(self.saved(event)['harness'], 'codex')
+            self.assertNotIn('session', self.saved(event))
+
+        self.submit('--file', '-', payload=dict(payload, event_id='explicit-session', session='manual'))
+        saved = self.saved('explicit-session')
+        self.assertEqual((saved['harness'], saved['session']), ('codex', 'manual'))
 
     def test_missing_event_id_exits_two(self):
         self.assert_parse_error(['--summary', 'Summary', '--ref', 'notes/ilk.md'],

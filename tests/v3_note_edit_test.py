@@ -327,6 +327,36 @@ class NoteEditTest(unittest.TestCase):
         self.assertEqual(res['rule_change'], [{'old': old, 'new': new}])
         self.assertEqual(path.read_bytes(), ('\ufeff' + new + '\r\n').encode())
 
+    def test_similar_rule_and_repeat_counts_work_at_the_start_of_a_bom_note(self):
+        source = 'companion/Kurallar.md'
+        first = '- Dosya adlarını İngilizce yaz'
+        similar = '- Dosya isimleri İngilizce olsun'
+        replaced = '- Dosya adlarını İngilizce yaz.'
+        path = self.write(source, ('\ufeff' + first + '\r\n').encode())
+
+        # Similar rule appended after line-1 BOM rule returns similar_rule hint without changing count.
+        hinted = self.note_edit_cli(source, (first, first + '\n' + similar))
+        self.assertEqual(hinted.get('similar_rule', {}).get('existing'), first)
+        self.assertEqual(hinted['similar_rule']['count'], 1)
+        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
+
+        # Exact repeat of line-1 BOM rule increments repeated_rules and is read back via repeated_rules().
+        repeated = self.note_edit_cli(source, (first + '\r\n' + similar, first + '\n' + first))
+        self.assertEqual(repeated.get('similar_rule', {}).get('existing'), first)
+        self.assertEqual(repeated['similar_rule']['count'], 2)
+        self.assertEqual(self.rule_counts(), {first: 2})
+        self.assertTrue(path.read_bytes().startswith(b'\xef\xbb\xbf'))
+
+        # Remove duplicate, then replace counted line-1 BOM rule with similar wording: count moves.
+        self.note_edit_cli(source, (first + '\r\n' + first, first))
+        self.assertEqual(self.rule_counts(), {first: 2})
+        moved = self.note_edit_cli(source, (first, replaced))
+        self.assertEqual(moved.get('similar_rule', {}).get('existing'), first)
+        self.assertEqual(moved['similar_rule']['count'], 2)
+        self.assertEqual(moved.get('rule_change'), [{'old': first, 'new': replaced}])
+        self.assertEqual(self.rule_counts(), {replaced: 2})
+        self.assertEqual(path.read_bytes(), ('\ufeff' + replaced + '\r\n').encode())
+
     def test_rule_changes_follow_the_order_of_rules_rather_than_prose_quotes(self):
         source = 'companion/Kurallar.md'
         first, second = '- Şablon A kullan.', '- Dosyaları aç.'
@@ -504,6 +534,35 @@ class NoteEditTest(unittest.TestCase):
         self.assertTrue(set(self.vault.glob('.beyin-note-*')) <= {self.vault / LOCAL_DIRECTORY})
 
     @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_note_edit_accepts_google_drive_attributes_without_copying_them(self):
+        path = self.write()
+        drive = 'com.google.drivefs.item-id#S'
+        for key in (drive, 'com.apple.lastuseddate#PS'):
+            result = subprocess.run(['/usr/bin/xattr', '-w', key, 'beyin-synthetic', path], capture_output=True)
+            if result.returncode:
+                self.skipTest('fixture filesystem refused synthetic Google Drive attributes')
+        self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+        self.assertNotIn(drive, subprocess.check_output(['/usr/bin/xattr', path], text=True).splitlines())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
+    def test_staged_note_with_its_own_drive_id_is_not_published(self):
+        from beyin_v3_note_metadata import NoteReplacementRefused, staged_note
+
+        path = self.write()
+        original = path.stat().st_ino
+        with staged_note(path, b'ALPHA\n', expected_exists=True) as publish:
+            staged, = self.vault.glob('.beyin-note-*/beyin-note-*.tmp')
+            result = subprocess.run(['/usr/bin/xattr', '-w', 'com.google.drivefs.item-id#S', 'synthetic', staged],
+                                    capture_output=True)
+            if result.returncode:
+                self.skipTest('fixture filesystem refused synthetic Google Drive attributes')
+            with self.assertRaisesRegex(NoteReplacementRefused, 'own Google Drive item id'):
+                publish()
+        self.assertEqual((path.stat().st_ino, path.read_bytes()), (original, b'alpha\nbeta\n'))
+        self.assertEqual(list(self.vault.glob('.beyin-note-*/*.tmp')), [])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'real Darwin extended attributes')
     def test_note_edit_refuses_oversized_darwin_access_label(self):
         from beyin_v3_note_metadata import _DarwinAttributes
 
@@ -606,6 +665,114 @@ class NoteEditTest(unittest.TestCase):
             self.engine.note_edit(self.request())
         self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
 
+    def test_staging_directory_may_not_be_more_open_than_the_note(self):
+        from beyin_v3_note_metadata import _staging_is_private
+
+        # A private staging directory next to an ordinary note.
+        self.assertTrue(_staging_is_private(0o40700, 0o100644))
+        # A filesystem that reports every entry as 0777: as open as the note itself.
+        self.assertTrue(_staging_is_private(0o40777, 0o100777))
+        # More open than the note: still refused.
+        self.assertFalse(_staging_is_private(0o40755, 0o100644))
+        self.assertFalse(_staging_is_private(0o40777, 0o100600))
+        self.assertFalse(_staging_is_private(0o40777, 0o100644))
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_staging_directory_as_open_as_the_note_is_accepted(self):
+        """WSL drvfs without the metadata option reports every entry as 0777 (#1124)."""
+        import tempfile
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write()
+        path.chmod(0o777)
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp_with_open_mode(*args, **kwargs):
+            directory = real_mkdtemp(*args, **kwargs)
+            os.chmod(directory, 0o777)
+            return directory
+
+        with patch.object(metadata.tempfile, 'mkdtemp', side_effect=mkdtemp_with_open_mode):
+            with metadata.staged_note(path, b'ALPHA\n', expected_exists=True) as publish:
+                publish()
+        self.assertEqual(path.read_bytes(), b'ALPHA\n')
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_staging_directory_more_open_than_the_note_is_refused(self):
+        import tempfile
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write()
+        path.chmod(0o600)
+        real_mkdtemp = tempfile.mkdtemp
+
+        def mkdtemp_with_open_mode(*args, **kwargs):
+            directory = real_mkdtemp(*args, **kwargs)
+            os.chmod(directory, 0o777)
+            return directory
+
+        with patch.object(metadata.tempfile, 'mkdtemp', side_effect=mkdtemp_with_open_mode):
+            with self.assertRaisesRegex(OSError, 'private staging directory'):
+                with metadata.staged_note(path, b'ALPHA\n', expected_exists=True):
+                    pass
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX private staging directory')
+    def test_open_staging_directory_owned_by_someone_else_is_refused(self):
+        """The drvfs exception (#1124) covers the mode only; the directory must still be ours."""
+        import beyin_v3_note_metadata as metadata
+
+        path = self.write()
+        path.chmod(0o777)
+        with patch.object(metadata.os, 'geteuid', return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(OSError, 'private staging directory'):
+                with metadata.staged_note(path, b'ALPHA\n', expected_exists=True):
+                    pass
+        self.assertEqual(path.read_bytes(), b'alpha\nbeta\n')
+
+    def without_links(self, info):
+        """The stat a virtual filesystem reports for a file it serves: no link count."""
+        from types import SimpleNamespace
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+        fields['st_nlink'] = 0
+        return SimpleNamespace(**fields)
+
+    def test_zero_link_count_counts_as_a_single_link_only_on_windows(self):
+        """Google Drive for desktop serves every file without a link count (#1163)."""
+        from beyin_v3_note_metadata import _snapshot
+
+        path = self.write()
+        without_links = self.without_links(path.lstat())
+        with patch.object(os, 'name', 'nt'), patch.object(Path, 'lstat', return_value=without_links):
+            self.assertIsNotNone(_snapshot(path))
+        with patch.object(os, 'name', 'posix'), patch.object(Path, 'lstat', return_value=without_links):
+            with self.assertRaisesRegex(OSError, 'single-link'):
+                _snapshot(path)
+
+    def test_a_second_link_is_refused_on_windows_too(self):
+        from beyin_v3_note_metadata import _snapshot
+
+        path = self.write()
+        alias = self.vault / 'alias.md'
+        os.link(path, alias)
+        with patch.object(os, 'name', 'nt'):
+            with self.assertRaisesRegex(OSError, 'single-link'):
+                _snapshot(path)
+        alias.unlink()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows virtual filesystem without a link count')
+    def test_note_edit_writes_a_note_the_filesystem_reports_without_links(self):
+        path = self.write()
+        real_lstat = Path.lstat
+
+        def lstat_without_links(self_path, *args, **kwargs):
+            info = real_lstat(self_path, *args, **kwargs)
+            return self.without_links(info) if self_path == path else info
+
+        with patch.object(Path, 'lstat', lstat_without_links):
+            self.engine.note_edit(self.request())
+        self.assertEqual(path.read_bytes(), b'ALPHA\nbeta\n')
+
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin file flags')
     def test_note_edit_ignores_only_the_icloud_tracked_flag(self):
         path = self.write()
@@ -643,6 +810,7 @@ class NoteEditTest(unittest.TestCase):
             class Fake:
                 system_managed = getattr(kind, 'system_managed', frozenset())
                 system_restamped = getattr(kind, 'system_restamped', frozenset())
+                provider_identity = getattr(kind, 'provider_identity', frozenset())
                 names = staticmethod(lambda fd: set(files[fd]))
                 get = staticmethod(lambda fd, name: files[fd][name])
                 set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
@@ -686,6 +854,25 @@ class NoteEditTest(unittest.TestCase):
                 _apply_permissions_and_attributes(api(_DarwinAttributes, {macl: b'L', other: b'1'}, {}), 1, 2, 0o600)
             with self.assertRaisesRegex(OSError, 'non-user'):
                 _apply_permissions_and_attributes(api(_LinuxAttributes, {macl: b'L'}, {}), 1, 2, 0o600)
+            # Google Drive's item id and macOS's last-used date are absent from the staged copy (#1411).
+            # Neither may be copied: a staged file carrying the note's Drive id is a second claimant to it.
+            drive, used = b'com.google.drivefs.item-id#S', b'com.apple.lastuseddate#PS'
+            staged = {provenance: b'B'}
+            _apply_permissions_and_attributes(
+                api(_DarwinAttributes, {provenance: b'A', drive: b'I', used: b'D'}, staged), 1, 2, 0o600)
+            self.assertEqual(staged, {provenance: b'B'})
+            with self.assertRaisesRegex(OSError, 'own Google Drive item id'):
+                _apply_permissions_and_attributes(api(_DarwinAttributes, {drive: b'I'}, {drive: b'J'}), 1, 2, 0o600)
+            for name in (drive, used, b'com.google.drivefs.other'):
+                with self.subTest(name=name):
+                    # Not the original's: a staged note may not gain it. Other Drive names and Linux stay strict.
+                    with self.assertRaisesRegex(OSError, 'inherited different'):
+                        _apply_permissions_and_attributes(api(_DarwinAttributes, {}, {name: b'X'}), 1, 2, 0o600)
+                    with self.assertRaisesRegex(OSError, 'non-user'):
+                        _apply_permissions_and_attributes(api(_LinuxAttributes, {name: b'X'}, {}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(
+                    api(_DarwinAttributes, {drive: b'I', b'com.google.drivefs.other': b'X'}, {}), 1, 2, 0o600)
             # The exception is Darwin's alone.
             with self.assertRaisesRegex(OSError, r'permissions: com\.apple\.provenance$'):
                 _apply_permissions_and_attributes(
@@ -698,6 +885,37 @@ class NoteEditTest(unittest.TestCase):
                         api(_DarwinAttributes, {provenance: b'A'}, staged), 1, 2, 0o600)
                 self.assertEqual(str(refused.exception),
                                  'could not verify note extended attributes after applying permissions')
+
+    def test_linux_ntfs3_permission_attributes_may_differ_on_the_staged_note(self):
+        """ntfs3 stamps $LX* on files Linux creates, not on notes Windows wrote (#1601)."""
+        from beyin_v3_note_metadata import _LinuxAttributes, _apply_permissions_and_attributes
+
+        def api(source, staged):
+            files = {1: source, 2: staged}
+
+            class Fake:
+                system_managed = getattr(_LinuxAttributes, 'system_managed', frozenset())
+                names = staticmethod(lambda fd: set(files[fd]))
+                get = staticmethod(lambda fd, name: files[fd][name])
+                set = staticmethod(lambda fd, name, value: files[fd].__setitem__(name, value))
+
+            return Fake()
+
+        lx = {b'$LXUID': b'\xe8\x03\x00\x00', b'$LXGID': b'\xe8\x03\x00\x00', b'$LXMOD': b'\x80\x81\x00\x00'}
+        with patch.object(os, 'fchmod', create=True):
+            # A note Windows wrote has none; the staged file has them; owner, group and mode are checked apart.
+            _apply_permissions_and_attributes(api({}, dict(lx)), 1, 2, 0o600)
+            staged = dict(lx)
+            _apply_permissions_and_attributes(api({b'user.tag': b'x', b'$LXDEV': b'0'}, staged), 1, 2, 0o600)
+            self.assertEqual(staged, {**lx, b'user.tag': b'x'})
+            # Any other name ntfs3 or anything else adds is still refused.
+            with self.assertRaisesRegex(OSError, 'inherited different'):
+                _apply_permissions_and_attributes(api({}, {**lx, b'$LXOTHER': b'1'}), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'non-user'):
+                _apply_permissions_and_attributes(api({b'trusted.x': b'1'}, dict(lx)), 1, 2, 0o600)
+            with self.assertRaisesRegex(OSError, 'extended ACL'):
+                _apply_permissions_and_attributes(
+                    api({}, {**lx, b'system.posix_acl_access': b'A'}), 1, 2, 0o600)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows named stream')
     def test_note_edit_refuses_windows_named_stream(self):

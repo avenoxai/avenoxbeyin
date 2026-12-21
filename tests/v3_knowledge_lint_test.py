@@ -567,6 +567,46 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertNotIn('a.md', result['orphans'])
         self.assertNotIn('knowledge/kavramlar/temel.md', result['orphans'])
 
+    def test_ambiguous_wikilinks_warn_without_changing_the_selected_edge(self):
+        for name in ('a/plans/Plan.md', 'b/plans/Plan.md', 'c/plans/Plan.md'):
+            note = self.vault / name
+            note.parent.mkdir(parents=True)
+            note.write_text('---\nvisibility: private\n---\n' if name.startswith('c/') else '# Plan', encoding='utf-8')
+        (self.vault / 'start.md').write_text('[[Plan|next]]\n[[plans/Plan]]', encoding='utf-8')
+        report = linter.lint_vault(self.vault)
+        self.assertEqual(report['ambiguous_links_count'], 2)
+        self.assertEqual(report['ambiguous_links'], [
+            {'source': 'start.md', 'line': 1, 'target': 'Plan', 'candidate_count': 2},
+            {'source': 'start.md', 'line': 2, 'target': 'plans/Plan', 'candidate_count': 2},
+        ])
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual(report['broken_links_count'], 0)
+        chosen = {linter.resolve_wikilink(self.vault, target, 'start.md')['resolved_path']
+                  for target in ('Plan', 'plans/Plan')}
+        self.assertEqual(set(report['orphans']), {'a/plans/Plan.md', 'b/plans/Plan.md'} - chosen)
+        self.assertEqual(report['unlinked'], ['start.md'])
+
+    def test_ambiguous_wikilinks_respect_exact_paths_and_visibility(self):
+        for name in ('a/Guide.md', 'b/Guide.md', 'a/Only.md', 'b/Only.md'):
+            note = self.vault / name
+            note.parent.mkdir(exist_ok=True)
+            note.write_text('---\nvisibility: private\n---\n' if name == 'b/Only.md' else '# Guide', encoding='utf-8')
+        (self.vault / 'a/start.md').write_text('[[Guide]] [[b/Guide]] [[../b/Guide]] [[Only]]', encoding='utf-8')
+        report = linter.lint_vault(self.vault)
+        self.assertEqual(report['ambiguous_links_count'], 0)
+        self.assertEqual(report['broken_links_count'], 0)
+
+    def test_ambiguous_wikilinks_are_scoped_and_bounded(self):
+        for name in ('a/Card.md', 'b/Card.md', 'outside.md', 'notes/start.md'):
+            note = self.vault / name
+            note.parent.mkdir(exist_ok=True)
+            note.write_text('[[Card]]\n' * (linter.LINT_REPORT_LIMIT + 1), encoding='utf-8')
+        report = linter.lint_vault(self.vault, 'notes')
+        self.assertEqual(report['ambiguous_links_count'], linter.LINT_REPORT_LIMIT + 1)
+        self.assertEqual(len(report['ambiguous_links']), linter.LINT_REPORT_LIMIT)
+        self.assertEqual(report['truncated']['ambiguous_links'], 1)
+        self.assertEqual(report['folder_counts'][0]['ambiguous_links'], linter.LINT_REPORT_LIMIT + 1)
+
     def test_attachments_resolve_by_name_and_dotted_note_names_stay_notes(self):
         for source, text in [('notlar/rapor.md', '![[diyagram.png]] [[belge.pdf]] ![[yok.png]] [[Sürüm v1.2]] '
                                                   '![[../ekler/diyagram.png]] [[diagram.png]]'),
@@ -1197,6 +1237,42 @@ And another link on line 8: [[Components/Auth]].
         self.assertIn("- [[knowledge/long-fm.md|Uzun Frontmatter Başlığı]]", moc)
         self.assertIn("- [[knowledge/code-first.md|`beyin.py` Kılavuzu]]", moc)
         self.assertNotIn("kurulum yorumu", moc)
+
+    def test_moc_title_ignores_indented_code_and_strips_closing_hashes(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "indented.md").write_text("Giriş\n\n    # Kod yorumu\n\n\t# Sekme yorumu\n\n# Gerçek Başlık\n",
+                                            encoding="utf-8")
+        (folder / "closed.md").write_text("# Kapalı Başlık ##\n", encoding="utf-8")
+        (folder / "sharp.md").write_text("# C#\n", encoding="utf-8")
+        (folder / "only-code.md").write_text("    # Yalnız kod\n", encoding="utf-8")
+
+        expected = {"indented.md": "Gerçek Başlık", "closed.md": "Kapalı Başlık",
+                    "sharp.md": "C#", "only-code.md": "only-code"}
+        for name, title in expected.items():
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(folder / name), title)
+        linter.generate_moc(self.vault, "knowledge")
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("- [[knowledge/indented.md|Gerçek Başlık]]", moc)
+        self.assertIn("- [[knowledge/closed.md|Kapalı Başlık]]", moc)
+        self.assertNotIn("Kod yorumu", moc)
+
+    def test_moc_title_skips_h1_made_only_of_closing_hashes(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "empty-h1.md").write_text("# ##\n", encoding="utf-8")
+        (folder / "empty-then-real.md").write_text("# #\n\n# Arşiv Başlığı\n", encoding="utf-8")
+        self.assertEqual(linter.extract_note_title(folder / "empty-h1.md"), "empty-h1")
+        self.assertEqual(linter.extract_note_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
+
+    def test_moc_title_takes_only_h1_and_strips_hashes_before_trailing_space(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "h2-first.md").write_text("## Alt Başlık\n\n# Müşteri Notu\n", encoding="utf-8")
+        (folder / "trailing.md").write_text("# Şifre Politikası ##  \n", encoding="utf-8")
+        self.assertEqual(linter.extract_note_title(folder / "h2-first.md"), "Müşteri Notu")
+        self.assertEqual(linter.extract_note_title(folder / "trailing.md"), "Şifre Politikası")
 
     def test_moc_title_uses_the_same_snapshot_as_visibility(self):
         folder = self.vault / "knowledge"

@@ -245,6 +245,14 @@ class TermDictionaryTest(unittest.TestCase):
         self.assertIn('task', ids)
         self.assertLess(ids.index('note'), ids.index('task'))
 
+    def test_overdue_synonym_match_cannot_outrank_a_more_relevant_synonym_match(self):
+        self.ingest('dict', DICTIONARY, 'knowledge/Sozluk.md')
+        self.ingest('task', 'Kimlik belgesini yazdir.', 'tasks/renew-passport.md', kind='task',
+                    status='waiting', due_at='2020-11-01')
+        ids = self.ids('auth', limit=32, today='2026-12-11')
+        self.assertLess(ids.index('direct'), ids.index('note'))
+        self.assertLess(ids.index('note'), ids.index('task'))
+
     def test_automatic_paths_never_parse_the_dictionary(self):
         # Not only the same results: without the opt-in the dictionary text is not parsed at all,
         # so its size cannot add work to a hook, Jev, candidates() or a plain retrieve().

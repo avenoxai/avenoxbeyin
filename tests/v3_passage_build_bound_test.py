@@ -30,7 +30,7 @@ PASSAGE_TOKENS = 700
 RECORD_PASSAGES = 4096
 # Serialized size of one record's cache entry. A bounded worst case is a few MB, so many hostile
 # notes still fit CACHE_MAX_BYTES together; an unbounded heading or metadata word took 40-180 MB.
-ENTRY_BYTES = passage.CACHE_MAX_BYTES // 8
+ENTRY_BYTES = 8 * 1024 * 1024  # unchanged per-record bound as the total cache grows
 
 
 def _words(rng, count):
@@ -230,6 +230,19 @@ class PassageBuildBoundTest(unittest.TestCase):
         self.assertEqual(len(blob['records']), len(notes))
         index = passage.build(state, notes, write=True, deadline=time.monotonic() - 1)
         self.assertEqual(index.sources, len(notes))
+
+    def test_large_cache_avoids_wide_json_and_keeps_dense_unicode_when_needed(self):
+        path = self.store.state_dir / passage.CACHE_NAME
+        blob = dict(version=passage.CACHE_VERSION, params=passage._PARAMS,
+                    records={str(i): 'Çalışma 🧭' for i in range(2000)})
+        passage._write_cache(path, blob)
+        self.assertTrue(path.read_bytes().isascii())
+        self.assertEqual(passage._read_cache(path), blob)
+        path.unlink()
+        cap = len(json.dumps(blob, ensure_ascii=False, separators=(',', ':')).encode())
+        with mock.patch.object(passage, 'CACHE_MAX_BYTES', cap):
+            passage._write_cache(path, blob)
+            self.assertEqual(passage._read_cache(path), blob)
 
     def test_written_cache_is_always_readable(self):
         # The write side compares the cache with the same byte cap as the read side: a cache under

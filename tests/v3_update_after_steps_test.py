@@ -59,6 +59,22 @@ class UpdateAfterStepsTest(unittest.TestCase):
             for path in ('PI.md', 'OPENBOT.md', 'PREFERENCES.md'):
                 self.assertNotIn(f'`docs/v3/{path}`', skill)
 
+    def test_shipped_hermes_step_follows_the_hermes_exclusion(self):
+        # The group excludes Hermes too; another adapter's exclusion does not.
+        for patch, excluded in enumerate((['adapters/hermes'], ['adapters'], ['adapters/kiro']), start=2):
+            with self.subTest(excluded=excluded):
+                (self.vault / '.beyin-exclusions.json').write_text(
+                    json.dumps({'excluded_components': excluded}), encoding='utf-8')
+                version = f'3.0.{patch}'
+                package = build_package(self.base / f'release-{version}.zip', version, self.env)
+                proc = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, self.env)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                result = json.loads(proc.stdout)
+                self.assertEqual(result['status'], 'updated')
+                ids = [row['id'] for row in result.get('after_update_steps', [])]
+                self.assertIn('local-skill-additions', ids)
+                self.assertEqual('restart-hermes-backend' in ids, excluded == ['adapters/kiro'])
+
     def test_after_update_steps_filtered_by_conditions(self):
         steps = [
             {'id': 'step-always', 'text': 'Always run step', 'condition': 'always'},

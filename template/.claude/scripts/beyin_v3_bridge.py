@@ -266,7 +266,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
 
     - Latest receipt of this project_id (receipt_checkpoints session match) by created_at;
       skipped when its source file is gone or it or any ref is private/untrusted. The gate is
-      beyin_v3_projections.latest_receipts, shared with the vault SessionStart hook.
+      beyin_v3_projections.current_receipt, shared with the vault SessionStart hook.
     - Due tasks (due_at <= local today, normalized active/waiting/inbox) of this project, after the retrieval
       visibility/trust, supersession and source-freshness gates; sorted by due date, title.
     - Other due tasks: count only, never titles; none at all with other_count=False (a linked folder).
@@ -276,7 +276,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
         return ''
     import sqlite3
     from datetime import date
-    from beyin_v3_projections import latest_receipts
+    import beyin_v3_projections as projections
     vault = Path(vault).resolve()
     today = str(today_iso or date.today().isoformat())[:10]
     database = Path(state) / 'memory.sqlite3'
@@ -292,7 +292,8 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
             cols = {row[1] for row in db.execute('PRAGMA table_info(receipt_checkpoints)')}
             sessions = ({row[0] for row in db.execute('SELECT session FROM receipt_checkpoints WHERE project_id=?', (project_id,))}
                         if 'project_id' in cols else set())
-            found = next(latest_receipts(db, vault, sessions), None) if sessions else None
+            found = (projections.current_receipt(db, vault, state, sessions)
+                     if sessions and hasattr(projections, 'current_receipt') else None)
             if found:
                 summary = _one_line(found[1]['summary'], 600)
         current, other_due = [], 0
@@ -621,6 +622,12 @@ def _backup_file(path, *, source=None):
         return backup
 
 
+# The auto-inherited flag says how a DACL came to be, not who may use the file. Windows drops it
+# when a descriptor is applied to another file and Set-Acl adds it back, so two descriptors with
+# the same access rules would differ because of it alone (#1518).
+_SE_DACL_AUTO_INHERITED = 0x0400
+
+
 def _windows_security_descriptor(path, parts):
     """Self-relative security descriptor of path restricted to parts (owner 0x1, group 0x2, DACL 0x4)."""
     import ctypes
@@ -634,7 +641,37 @@ def _windows_security_descriptor(path, parts):
     buffer = ctypes.create_string_buffer(size.value)
     if not security(name, parts, buffer, len(buffer), ctypes.byref(size)):
         raise ctypes.WinError(ctypes.get_last_error())
-    return buffer.raw
+    raw = buffer.raw
+    control = int.from_bytes(raw[2:4], 'little')
+    if control & _SE_DACL_AUTO_INHERITED:
+        raw = raw[:2] + (control & ~_SE_DACL_AUTO_INHERITED).to_bytes(2, 'little') + raw[4:]
+    return raw
+
+
+def _copy_windows_security_metadata(source, staged):
+    """Give the staged file the note's own primary group and DACL.
+
+    A note that another session wrote keeps that session's primary group (#1518): Remote Control
+    (S4U) and Remote-SSH hand out different groups on the same machine, so a note written by one
+    path cannot be edited from the other. The primary group does not take part in Windows access
+    control, but the security descriptors would still differ and the replacement would drop the
+    note's group. Copying the note's group and DACL makes the replacement keep the note's own
+    access metadata; the comparison that follows still verifies it.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
+    # Write nothing when the staged file already matches. A volume without Windows ACLs
+    # (FAT, exFAT, some virtual drives) can refuse SetFileSecurityW, and its notes passed
+    # the comparison before this copy existed.
+    if descriptor == _windows_security_descriptor(staged, 0x06):
+        return
+    set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
+    set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
+    set_security.restype = wintypes.BOOL
+    if not set_security(str(staged), 0x06, descriptor):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _check_windows_replacement_metadata(source, staged):
@@ -1861,10 +1898,12 @@ def _main(argv=None):
         else:
             command = shlex.join(cli)
         from beyin_v3_hook import main as hook_main, output_context, receipt_reminder
+        from beyin_v3_preferences import receipt_gate_enabled
+        gate = receipt_gate_enabled(vault)
         if event == EDIT_EVENT:
             # Opens this session's receipt edit window, like the vault's own PostToolUse hook, but
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
-            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin)
+            receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
             print(quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1872,7 +1911,7 @@ def _main(argv=None):
                         '--harness', args.harness, '--metadata-only']
             sys.stdin = io.StringIO(json.dumps(payload))
             with contextlib.redirect_stdout(io.StringIO()):
-                hook_main(grant_origin=grant_origin)
+                hook_main(grant_origin=grant_origin, gate=gate)
         finally:
             sys.argv, sys.stdin = previous_argv, previous_stdin
         if args.harness == 'claude' and (state / 'context-fill').is_dir() and (
@@ -1882,8 +1921,8 @@ def _main(argv=None):
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
-                                        grant_origin=grant_origin)
-            if not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
+                                        grant_origin=grant_origin, gate=gate)
+            if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
             if reminder:
@@ -1906,18 +1945,19 @@ def _main(argv=None):
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
         text = (head
-                + receipt_header(session) +
+                + (receipt_header(session) if gate else '') +
                 f'harness={args.harness}.\n'
                 + review_notice(vault, state) +
                 f'Beyin CLI: {command}\n'
                 'Prefix commands with that CLI.\n'
                 f'{lookup}'
-                'After meaningful authorized work: 1) note-create with stdin JSON '
+                + ('After meaningful authorized work: 1) note-create with stdin JSON '
                 '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
                 f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
                 'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
                 'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
-                'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
+                if gate else 'Follow the vault owner workflow for handoff. ')
+                + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                 'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
         if link:
             try:
