@@ -542,13 +542,20 @@ def _collect_open_tasks(
         if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES:
             included.pop()
             continue
-        title = str(rec.get("title") or p.stem).strip()
-        for line in body.splitlines():
+        # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
+        # shell block is not a heading); else the file name.
+        title = str(rec.get("title") or "").strip()
+        fence = ""
+        for line in body.splitlines() if not title else ():
             s = line.strip()
-            if s.startswith("# "):
+            if s.startswith(("```", "~~~")):
+                fence = "" if fence and s.startswith(fence) else (fence or s[:3])
+            elif not fence and s.startswith("# "):
                 title = s[2:].strip()
                 break
-        status_label = str(rec.get("status") or "open").strip()
+        title = title or p.stem
+        # The core reads the Turkish `durum` when `status` is missing; so does the label.
+        status_label = str(core["beyin_v3"]._status_value(rec) or "open").strip()
         rel = p.relative_to(vault).as_posix()
         line_out = f"- [{status_label}] {title} (`{rel}`)"
         _, sec_c = core["beyin_v3_secrets"].redact(line_out, state_dir)
