@@ -25,6 +25,12 @@ class TransportGate(unittest.TestCase):
         refs['c']['derived']=False
         review['counter_ids']=['a']
         self.assertFalse(ready())
+        # Two real successes would pass as a skill. A plan conflict is a reminder, never a method.
+        review['counter_ids']=['c']
+        cand['success_ids']=['a','b']
+        self.assertTrue(ready())
+        card['kind']='skill'
+        self.assertFalse(ready())
 
     def test_separate_thread_stop_expiry_missing(self):
         with TemporaryDirectory() as d,ThreadPoolExecutor(1) as pool:

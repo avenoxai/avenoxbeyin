@@ -40,6 +40,16 @@ class Boundary(unittest.TestCase):
                     self.assertTrue(trial.claim(c,h,t+i*43200))
                 self.assertIsNone(trial.claim(c,h,t+trial.WEEK))
 
+    def test_unknown_interval_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            h=Path(d).resolve()
+            trial.init(h)
+            with closing(trial.db(h)) as c:
+                t=1797423500.5
+                trial.begin(c,h,now=t)
+                with c:trial.put(c,'interval_hours',0)
+                with self.assertRaisesRegex(ValueError,'interval'):trial.claim(c,h,t)
+
     def test_budget(self):
         for val in (70,69,10,1,0):
             with patch('modelio.remaining',return_value=val):

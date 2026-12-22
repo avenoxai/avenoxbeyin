@@ -261,6 +261,29 @@ class WeeklyMeter(unittest.TestCase):
                 self.assertEqual((info["status"],info["requests"],info["attempted"]), ("stopped",0,0))
                 self.assertFalse(self.client.sent)
 
+    def test_send_rechecks_client_policy_and_destination(self):
+        policy = self.client.inspect_config(None)
+        with patch.object(self.client, "inspect_config", side_effect=[policy, dict(policy, mode="on")]):
+            self.assertEqual(self.run_week()["status"], "stopped")
+        with patch.object(self.client, "_bounded_transport",
+                          side_effect=lambda send, target, *rest: send("https://example.invalid", *rest)):
+            self.assertEqual(self.run_week()["status"], "stopped")
+        with patch.dict(self.client.cfg, base_url="https://example.invalid"):
+            self.assertEqual(self.run_week()["status"], "unavailable")
+        self.assertFalse(self.client.sent)
+
+    def test_expired_dispatch_cannot_be_claimed(self):
+        gate = j._Dispatch(j.time.monotonic() - 1)
+        with self.assertRaises(TimeoutError):
+            gate.claim(True, 5)
+        self.assertEqual(gate.close(), "cancelled")
+
+    def test_request_cap(self):
+        self.client.cfg["max_questions"] = 1
+        with patch.object(j, "MAX_REQUESTS", 1):
+            info = self.run_week()
+        self.assertEqual((info["requests"], info["status"]), (1, "partial"))
+
     def test_caller_timeout_while_worker_validates_cancels_dispatch(self):
         entered, release = threading.Event(), threading.Event()
         worker = []

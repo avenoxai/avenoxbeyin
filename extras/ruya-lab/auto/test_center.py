@@ -1,4 +1,5 @@
 """Synthetic read-only source and compare-and-swap tests for the local dashboard."""
+from contextlib import closing
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
@@ -217,6 +218,8 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Aç",result[0])
         self.assertIn("Kapat",result[0])
         self.assertEqual(result[1:],["Farklı","Karşı","Eski"])
+        # Two ranges of one note are a single source, not independent support.
+        self.assertFalse(center._shared_evidence(dict(refs=[t,dict(p,path=t["path"])])))
 
     def test_readonly_comparison_shows_only_fixed_markers(self):
         from unittest.mock import Mock
@@ -231,6 +234,71 @@ class CenterTests(unittest.TestCase):
         self.assertNotIn("private",reason)
         model.encode.side_effect=RuntimeError()
         self.assertIn("elle karşılaştır",center._overlap_reason(item,hits,model))
+
+    def trial_db(self, cards, **meta):
+        """cards are (state, title, kind) rows. Without an interval the window is a pre-0.5.7 one."""
+        start = self.now.timestamp() - 3600
+        meta = dict(mode="live", version="0.3.0", bind=[str(self.vault), str(self.trial)],
+                    start=start, end=start + 604800) | meta
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            c.executescript("""
+                CREATE TABLE meta(k TEXT,v TEXT);
+                CREATE TABLE runs(id TEXT,started REAL,status TEXT,summary TEXT);
+                CREATE TABLE cards(id TEXT,created REAL,state TEXT,body TEXT,snapshot TEXT,due REAL);
+                CREATE TABLE delivery_log(at REAL,kind TEXT,data TEXT);
+                CREATE TABLE events(at REAL,run TEXT,event TEXT,data TEXT);
+            """)
+            c.executemany("INSERT INTO meta VALUES(?,?)", [(k, json.dumps(v)) for k, v in meta.items()])
+            c.executemany("INSERT INTO cards VALUES(?,?,?,?,'s',NULL)",
+                          [(f"{i:016x}", start, state, json.dumps(dict(title=title, kind=kind, refs=[{}],
+                            target="Vana", action="Bak"))) for i, (state, title, kind) in enumerate(cards)])
+
+    def guard(self, reasons):
+        """A freshness guard whose verdict for each card is keyed by its title."""
+        def check(item, snap):
+            return reasons[item["title"]] == "fresh"
+        hits = [("Gizli.md", ("", "Saklı satır iptal edildi.", ""))]
+        check.inspect = lambda key, item, snap: dict(reason=reasons[item["title"]], hits=hits, group="b" * 16)
+        return patch.object(center.delivery, "_ruya3_guard", return_value=check)
+
+    def test_blocked_cards_never_show_their_title(self):
+        blocked = dict(Kasımpatı="source", İncir="refusal", Yıldız="overflow")
+        reviewed = dict(Örtüşme="overlap", Şerh="recorded")
+        reasons = blocked | reviewed | dict(Güncel="fresh", Çelişki="fresh")
+        self.trial_db([("ready", title, "conflict" if title == "Çelişki" else "link") for title in reasons])
+        with self.guard(reasons):
+            pages = center.render(**self.args)
+        page, merged = pages[center.PENDING], "\n".join(pages.values())
+        for i, title in enumerate(blocked):
+            self.assertNotIn(title, merged)
+            self.assertIn(f"{i:016x} · " + center.delivery._ruya3_labels()[blocked[title]], page)
+        for title in reviewed:
+            self.assertIn(f"{'b' * 16} · {title} · ", page)
+        self.assertIn("1 eşleşme · iptal · Sözcük ortaklığı", page)
+        self.assertNotIn("Saklı", merged)
+        self.assertNotIn("Gizli", merged)
+        self.assertIn("Hatırlatma · Plan çelişkisi · " + f"{6:016x} · Çelişki", page)
+        self.assertNotIn("Plan çelişkisi · " + f"{5:016x}", page)
+        self.assertIn("**2** güncel araştırma kartı · **3** kaynak kontrolü bekleyen kart · "
+                      "**2** karar ve kapsam incelemesi", page)
+
+    def test_local_comparison_is_capped_at_twelve_cards(self):
+        from unittest.mock import Mock
+        titles = [f"Kart {i}" for i in range(14)]
+        self.trial_db([("ready", title, "link") for title in titles])
+        model = Mock()
+        model.encode.return_value = [[1., 0.], [0., 1.]]
+        with self.guard(dict.fromkeys(titles, "overlap")):
+            page = center.render(**self.args, encoder=model)[center.PENDING]
+        self.assertEqual(model.encode.call_count, 12)
+        self.assertEqual((page.count("benzerliği düşük"), page.count("Anlamı doğrulanamadı")), (12, 2))
+
+    def test_next_research_time_follows_the_cadence_of_the_window(self):
+        for hours, expected in ((None, "2029-01-01 04.00"), (48, "2029-01-02 16.00")):
+            with self.subTest(hours=hours):
+                (self.trial / "trial.db").unlink(missing_ok=True)
+                self.trial_db([], **({"interval_hours": hours} if hours else {}))
+                self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
 
     def test_research_read_only_outcomes_and_freshness(self):
         db = self.trial / "trial.db"

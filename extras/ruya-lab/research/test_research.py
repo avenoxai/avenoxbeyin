@@ -579,6 +579,25 @@ class ResearchLibraryTests(unittest.TestCase):
         self.assertEqual(draft["status"], "rejected")
         self.assertEqual(repeated["status"], "rejected")
 
+    def test_recorded_and_plan_conflict_verdicts(self) -> None:
+        seed, tool, _ = _greenhouse_fixture()
+        for verdict, status in (("approve", "accepted"), ("plan_conflict", "accepted"), ("recorded", "rejected")):
+            with self.subTest(verdict=verdict):
+                replies = {
+                    research.RESEARCHER_A: [
+                        {"decision": "finalize", "summary": "Aday.", "tool_requests": [],
+                         "candidates": [_candidate("aday", "link", ["ev_s1", "ev_s2"], target_id="ev_s2")]},
+                    ],
+                    research.RESEARCHER_B: [
+                        {"decision": "finalize", "summary": "Yok.", "tool_requests": [], "candidates": []},
+                        {"decision": "finalize", "summary": "Denetlendi.", "tool_requests": [],
+                         "verdicts": [_verdict("researcher_a:aday", verdict, "Kayıt karşılaştırıldı.")]},
+                    ],
+                }
+                res = research.run(seed=seed, tool=tool, work={}, log=lambda e, **k: None,
+                                   session_factory=lambda role, work: ScriptedSession(role, work, replies[role]))
+                self.assertEqual([c["status"] for c in res["candidates"]], [status])
+
     def test_same_document_inclusive_ranges_count_as_one_event(self) -> None:
         state = research._ArchiveState(
             log=lambda event, **data: None, stop=lambda: False, budgets=research._resolve_budgets({}),

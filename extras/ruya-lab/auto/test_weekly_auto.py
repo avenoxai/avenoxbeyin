@@ -100,6 +100,13 @@ class WeeklyAuto(unittest.TestCase):
         self.assertEqual(out["coverage"]["evidence_dates"],{})
         ask.assert_not_called()
 
+    def test_empty_week_keeps_the_state_of_the_measurement(self):
+        self.view["messages"]=[]
+        meter=Mock()
+        meter.measure.return_value="empty"
+        _,out=w.build(self.view,[],Mock(side_effect=AssertionError("no call")),jev=meter)
+        self.assertEqual(out["coverage"]["jev"]["status"],"empty")
+
     def test_partial_chat_reports_gap_without_sending_excluded_data(self):
         self.view["messages"]=[msg("m1","password=mock_key")]
         notes=[note("n1","Sarı boya kaldı.")]
