@@ -124,6 +124,31 @@ class ProviderCommandTest(unittest.TestCase):
             for command, shown in (('jev', status), ('doctor', {'jev': status})):
                 self.assertIn('bir anahtar var', entry.human_result(shown, command))
 
+    def test_a_key_typed_as_the_model_is_never_repeated(self):
+        known = 'ab/cdefgh12-ijkl3456'  # the shape of a model name, but the value of a key variable
+        for model in ('sk-' + 'abcdefghijklmnopqrstuvwxyz', 'Zq81LmPx77TtVw20', 'org/Zq81LmPx77TtVw20', 'gpt-4o', known):
+            for provider in ('openai', 'google', 'openrouter', 'typesafe', 'laya'):
+                with self.subTest(model=model, provider=provider):
+                    result = run_python(ROOT / 'scripts/beyin_v3.py', [
+                        '--vault', self.vault, '--state', self.state, 'jev', 'shadow', '--provider', provider, '--model', model],
+                        ROOT, dict(self.env, GEMINI_API_KEY=known))
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertNotIn(model.encode(), result.stdout + result.stderr)
+                    self.assertIn(b"invalid choice: (value not repeated) (choose from 'multilingual', 'english')", result.stderr)
+        self.assertFalse((self.state / 'jev.json').exists())
+        # The same for every other place of the command: --key does not exist, but people try it.
+        key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        for arguments, said in ((('shadow', '--key', key), '--key'), (('shadow', '--api-key=' + key), '--api-key'), (('shadow', key), 'unrecognized'),
+                                (('shadow', '--provider', key), '--provider'), ((key,), 'argument mode'), (('shadow', '--check=' + key), '--check'),
+                                (('shadow', '--enable', key), '--enable'), (('--json', 'shadow', '--key', key), '--key')):
+            with self.subTest(arguments=arguments):
+                result = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state, *(
+                    ('--json', 'jev', *arguments[1:]) if arguments[0] == '--json' else ('jev', *arguments))], ROOT, self.env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(key.encode(), result.stdout + result.stderr)
+                self.assertIn(said.encode(), result.stdout + result.stderr)
+        self.assertIn(b"'openai/gpt-5'", self.cli('shadow', '--provider', 'google', '--model', 'openai/gpt-5', code=2).stderr)
+
     def test_compatible_service_saves_model_and_never_uses_openai_credentials(self):
         provider = 'openai-compatible'
         base = 'https://example.invalid/v1'

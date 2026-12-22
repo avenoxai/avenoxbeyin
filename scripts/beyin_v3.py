@@ -684,6 +684,9 @@ GOOGLE_MODEL = re.compile(r"gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?")
 OPENAI_MODEL = re.compile(r"gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
 
 
+VENDOR_MODEL = re.compile(r"[a-z]{1,16}/[a-z0-9.]{1,8}(?:-[a-z0-9.]{1,8}){0,3}")
+
+
 class JevModels(tuple):
     """`jev --model` choices: a Laya checkpoint, a Jev model id for OpenRouter, a Gemini Decisions
     model id for Google or a Luna model id for OpenAI. Any other value is refused by argparse as
@@ -2126,7 +2129,20 @@ OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction
                      "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT")
 
 
-def parser(note_namespace=None, is_json=False, embedded=True):
+def without_typed_values(message, typed):
+    """A usage error for `jev` without the values from the command line.
+
+    argparse repeats what it rejects, and a key can end up after any option (`--key` does not
+    exist, but people try it). A plain lower-case word or a short vendor/model name is no key.
+    """
+    for token in typed:
+        value = token.partition("=")[2] if token.startswith("-") else token
+        if value and not re.fullmatch(r"[a-z_-]{1,24}", value) and not VENDOR_MODEL.fullmatch(value):
+            message = message.replace(repr(value), "(value not repeated)").replace(value, "(value not repeated)")
+    return message
+
+
+def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
             # argparse assigns the root command before parsing the subparser.
@@ -2137,6 +2153,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
             if self.prog.endswith(" observation") or getattr(note_namespace, "command", None) == "observation":
                 # Fixed text: the message never repeats an argument, which can hold the user's words.
                 raise ArgumentParsingError(OBSERVATION_USAGE)
+            if self.prog.endswith(" jev") or getattr(note_namespace, "command", None) == "jev":
+                message = without_typed_values(message, typed)
             if getattr(note_namespace, 'command', None) in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
             if is_json:
@@ -2599,7 +2617,8 @@ def main(argv=None, return_result=False, outside_check=True):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
     args = argparse.Namespace()
-    argument_parser = parser(note_namespace=args, is_json="--json" in args_list, embedded=return_result)
+    argument_parser = parser(note_namespace=args, is_json="--json" in args_list, embedded=return_result,
+                             typed=args_list)
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
         receipt_flags = args.command == "receipt" and any(
@@ -3104,7 +3123,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     if (args.model is not None and args.model not in JevModels(LAYA_MODELS)
                             and str(exc) in ("openrouter_model_invalid", "google_model_invalid", "openai_model_invalid",
                                              "laya_option_invalid", "laya_option_requires_laya_provider")):
-                        argument_parser.error(f"argument --model: invalid choice: {args.model!r} "
+                        shown = "(value not repeated)" if jev_client().is_known_key(state, args.model) else repr(args.model)
+                        argument_parser.error(f"argument --model: invalid choice: {shown} "
                                               "(choose from 'multilingual', 'english')")
                     raise
                 result["context_mode"] = jev_context_mode(vault)

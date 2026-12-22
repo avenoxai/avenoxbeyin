@@ -528,6 +528,13 @@ def _holds_known_key(config, *texts):
     return False
 
 
+def is_known_key(vault, text):
+    """For the command line: may this rejected argument be repeated in an error message?"""
+    try: config = _supplied(vault)
+    except (OSError, ValueError): config = {}
+    return _holds_known_key(config, text)
+
+
 def _reported_name(value, pattern, key, config):
     """A provider or model name from an answer, for the result, cache and log; None if unusable.
 
