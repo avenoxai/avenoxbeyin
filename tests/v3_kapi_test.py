@@ -13,7 +13,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, install, snapshot
+from v3_package_helpers import HANG_GUARD, clean_environ, install, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -497,7 +497,7 @@ class BridgeKapiTest(Base):
     def run_hook(self, command, payload, cwd):
         # The command exactly as the client stores it, through a shell (PowerShell's encoded form on Windows).
         result = subprocess.run(command, shell=True, input=json.dumps(payload), env=self.env, capture_output=True,
-                                text=True, encoding='utf-8', cwd=cwd, timeout=60)
+                                text=True, encoding='utf-8', cwd=cwd, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -683,7 +683,7 @@ class BridgeKapiTest(Base):
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         run = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
                               str(bridge.global_opencode_plugin_path()), str(self.app), str(self.other)],
-                             capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=60)
+                             capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=HANG_GUARD)
         self.assertEqual(run.returncode, 0, run.stderr)
         output = json.loads(run.stdout.strip().splitlines()[-1])
         self.assertIn('Linked folder', output['allowed'][0]['text'])
@@ -981,7 +981,7 @@ class BridgeKapiTest(Base):
         result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'), '--vault',
                                  str(self.vault), '--state', str(self.state), '--harness', 'pi'],
                                 input=json.dumps(payload), env=self.env, capture_output=True, text=True,
-                                encoding='utf-8', cwd=self.app, timeout=60)
+                                encoding='utf-8', cwd=self.app, timeout=HANG_GUARD)
         self.assertEqual((result.returncode, json.loads(result.stdout)), (0, {}))
 
     def test_ayir_and_durum_say_when_a_bridge_root_still_serves_the_folder(self):

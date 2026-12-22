@@ -130,10 +130,15 @@ def isolate_user_state(module):
     return default_state
 
 
+# Seconds before a child process counts as hung. This is a guard, never a measurement: Windows CI
+# runners have stalled a healthy installer past 60 s, so a test that measures time sets its own limit.
+HANG_GUARD = 300
+
+
 def run_python(script, args, cwd, env, payload=None):
     return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd, env=env,
                           input=json.dumps(payload).encode('utf-8') if payload is not None else None,
-                          capture_output=True, timeout=60)
+                          capture_output=True, timeout=HANG_GUARD)
 
 
 def install(vault, state, env):
