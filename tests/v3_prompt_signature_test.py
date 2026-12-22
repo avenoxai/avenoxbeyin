@@ -18,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 import beyin_v3 as runtime
 import beyin_v3_passage as passage
 import beyin_v3_sync as sync
+from v3_package_helpers import temp_has_change_time
 
 _time_ns = time.time_ns
 QUERY = 'nebula kalibrasyon planı'
@@ -216,6 +217,52 @@ class PromptSignatureTest(unittest.TestCase):
 class FilesystemSignatureTest(PromptSignatureTest):
     """The same cases with the signature this filesystem really gives."""
     signature = staticmethod(runtime._stat_signature)
+
+    def crowd(self):
+        """A rare word that only 'rare' keeps once the notes that repeat it are private."""
+        paths = [self.write(f'crowd-{number}', 'zorblax başka konu listesi mercek filtre.') for number in range(6)]
+        self.write('rare', '# x\nzorblax kurulum adımı mercek.')
+        self.sync()
+        self.sync()
+        for path in paths:
+            self.rewrite(path, 'visibility: internal', 'visibility: private ')
+
+    def rare(self):
+        return self.store.context_for('claude', 'zorblax', strict=True)
+
+    @unittest.skipUnless(temp_has_change_time(), 'the temporary folder is on a filesystem without a change time')
+    def test_undelivered_rewrite_no_longer_affects_ranking(self):
+        self.crowd()
+        result = self.rare()
+        self.assertEqual(self.ids(result), {'rare'})
+        self.assertEqual(result['stale_count'], 6)
+        self.sync()
+        with self.store._connect() as db:
+            payload, = db.execute("SELECT payload FROM records WHERE id='crowd-0'").fetchone()
+        self.assertEqual(json.loads(payload)['visibility'], 'private')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows reads the change time itself')
+    def test_without_a_change_time_the_creation_time_is_used(self):
+        for reader in (lambda: lambda path, follow_symlinks: 0, unittest.mock.Mock(side_effect=OSError)):
+            with patch.object(runtime, '_windows_change_time', reader):
+                self.assertEqual(runtime._stat_signature(runtime.source_stat(self.note)),
+                                 runtime._stat_signature(os.stat(self.note)))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows reads the change time itself')
+    def test_an_unreadable_change_time_is_never_settled(self):
+        read = runtime._windows_change_time()
+        before = time.time_ns()
+        self.assertGreaterEqual(read(self.vault / 'missing.md'), before)
+
+    def test_a_link_is_not_followed_when_the_scan_asks_not_to(self):
+        link = self.vault / 'link.md'
+        try:
+            link.symlink_to(self.note)
+        except OSError as exc:
+            self.skipTest(f'symlinks unavailable: {exc.errno}')
+        before = runtime.source_stat(link, follow_symlinks=False).st_ctime_ns
+        self.note.write_bytes(self.note.read_bytes() + b'more')
+        self.assertEqual(runtime.source_stat(link, follow_symlinks=False).st_ctime_ns, before)
 
 
 if __name__ == '__main__':

@@ -20,6 +20,7 @@ import stat
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 
@@ -2055,7 +2056,49 @@ def _check_record_depth(record, label="record"):
         stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
 
 
-SIGNATURE_SCHEMA = 'source-signatures/3'
+SIGNATURE_SCHEMA = 'source-signatures/4'
+
+
+@functools.lru_cache(maxsize=1)
+def _windows_change_time():
+    """A function that gives a path's NTFS/ReFS change time in ns, 0 where the filesystem has none."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def read(path, follow_symlinks=True):
+        # FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS: no data is read.
+        flags = 0x02000000 if follow_symlinks else 0x02200000  # FILE_FLAG_OPEN_REPARSE_POINT
+        handle = kernel.CreateFileW(str(path), 0x80, 7, None, 3, flags, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return time.time_ns()  # unknown: a time that never matches or settles, so the source is read
+        try:
+            info = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO: creation, access, write, change, attributes
+            if not kernel.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)) or info[3] <= 0:
+                return 0
+            return (info[3] - 116444736000000000) * 100  # 1601 to 1970, in 100 ns ticks
+        finally:
+            kernel.CloseHandle(handle)
+    return read
+
+
+def source_stat(path, follow_symlinks=True):
+    """os.stat for a signature. Windows reports the creation time as st_ctime; here it is the
+    change time, which also moves when an edit puts size and mtime back."""
+    st = os.stat(path, follow_symlinks=follow_symlinks)
+    if os.name != 'nt':
+        return st
+    try:
+        changed = _windows_change_time()(path, follow_symlinks)
+    except (ImportError, OSError, AttributeError, ValueError):
+        changed = 0
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+                           st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0))
 
 
 def _stat_signature(st):
@@ -2857,7 +2900,7 @@ class MemoryStore:
 
         def unchanged(record, path):
             known = signatures.get(record['id'])
-            return known is not None and known == (record['source'], _stat_signature(os.stat(path)))
+            return known is not None and known == (record['source'], _stat_signature(source_stat(path)))
         return records, unchanged
 
     @staticmethod
