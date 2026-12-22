@@ -737,8 +737,7 @@ OPENAI_CALIBRATION = {
 }
 VERCEL_SAVED_NOTICE = ("provider vercel was saved by 3.29.0 or an older version and works as it did there: it reads "
                        "TYPESAFE_API_KEY and TYPESAFE_BASE_URL (or the saved base_url) and uses api.typesafe.ai when no address "
-                       "is set. VERCEL_* variables are read only after choosing it again with --provider vercel.")
-VERCEL_ADDRESS_WARNING = "No usable Vercel address; nothing is sent. Set VERCEL_BASE_URL together with VERCEL_API_KEY."
+                       "is set. Choosing it again with --provider vercel needs VERCEL_API_KEY and VERCEL_BASE_URL.")
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
@@ -956,8 +955,9 @@ def jev_advice(result):
         result["warning"] = f"{key} is not set; calls degrade to local results."
     block = result.get(provider)
     if provider == "vercel" and isinstance(block, dict) and not block.get("endpoint"):
-        if result.get("key_checked"):
-            result["warning"] = " ".join(filter(None, (result.get("warning"), VERCEL_ADDRESS_WARNING)))
+        if block.get("missing"):
+            result["warning"] = (f"Missing or not usable: {', '.join(block['missing'])}. Nothing is sent: "
+                                 "Vercel needs VERCEL_API_KEY and VERCEL_BASE_URL together.")
     elif not laya and isinstance(block, dict):
         notice, calibration = {
             "openrouter": (OPENROUTER_NOTICE, OPENROUTER_CALIBRATION),

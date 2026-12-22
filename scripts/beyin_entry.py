@@ -145,8 +145,9 @@ def jev_lines(result):
                          '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
         lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
-    if result.get('vercel') and result.get('key_checked') and not result['vercel'].get('endpoint'):
-        lines.append('Vercel adresi yok ya da gecersiz: VERCEL_BASE_URL verilmeden istek gonderilmez.')
+    if (result.get('vercel') or {}).get('missing'):
+        lines.append('Vercel icin eksik ya da kullanilamaz: ' + ascii_text(', '.join(result['vercel']['missing'])) +
+                     '. VERCEL_API_KEY ve VERCEL_BASE_URL birlikte verilmeden istek gonderilmez.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
     if result.get('provider') == 'google' and result.get('mode', 'off') != 'off':
@@ -1553,6 +1554,9 @@ def human_result(result, command, installed_version=None):
                           else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')
+            if (jev.get('vercel') or {}).get('missing'):
+                lines.append('Akıllı bağlam desteği (Jev) istek göndermiyor. Vercel için eksik ya da kullanılamaz: ' +
+                             plain_text(', '.join(jev['vercel']['missing'])) + '. İkisi birlikte gerekir: VERCEL_API_KEY ve VERCEL_BASE_URL.')
             if jev.get('context_mode_notice'):
                 cm = plain_text(jev.get('context_mode', (result.get('preferences') or {}).get('context_mode', '?')))
                 lines.append("Akıllı bağlam desteği (Jev) yalnızca 'context_mode: turn' ile çalışır; şu an '" +

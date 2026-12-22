@@ -83,7 +83,9 @@ class ProviderCommandTest(unittest.TestCase):
         missing = json.loads(self.cli('shadow', '--provider', 'vercel', keys=['VERCEL_API_KEY', 'TYPESAFE_API_KEY']).stdout)
         self.assertIn('VERCEL_BASE_URL', missing['warning'])
         self.assertNotIn('provider_notice', missing)
-        self.assertIn('Vercel adresi yok', human(missing, 'jev'))
+        self.assertNotIn('VERCEL_API_KEY,', missing['warning'])
+        for command, shown in (('jev', missing), ('doctor', {'jev': missing})):
+            self.assertIn('kullanilamaz: VERCEL_BASE_URL.', human(shown, command).replace('ı', 'i'))
         self.env['VERCEL_BASE_URL'] = 'https://bridge.invalid/private-path'
         ready = json.loads(self.cli('status', keys=['VERCEL_API_KEY']).stdout)
         self.assertNotIn('warning', ready)
@@ -96,6 +98,14 @@ class ProviderCommandTest(unittest.TestCase):
         self.assertEqual((saved['key_variable'], saved['key_present']), ('TYPESAFE_API_KEY', True))
         self.assertIn('api.typesafe.ai', saved['provider_notice'])
         self.assertIn('Anahtar (TYPESAFE_API_KEY): var', human(saved, 'jev'))
+        # Choosing Vercel again without its pair changes nothing and says what is missing.
+        before = (self.state / 'jev.json').read_bytes()
+        del self.env['VERCEL_BASE_URL']
+        refused = json.loads(self.cli('on', '--provider', 'vercel', keys=['TYPESAFE_API_KEY', 'VERCEL_API_KEY'], code=1).stderr)
+        self.assertEqual(refused['message'], 'vercel_pair_missing')
+        self.assertIn('kullanilamaz: VERCEL_BASE_URL.', refused['hint'])
+        self.assertIn('Hicbir sey degismedi', refused['hint'])
+        self.assertEqual((self.state / 'jev.json').read_bytes(), before)
 
     def test_a_name_from_an_older_file_is_explained_with_the_next_step(self):
         self.state.mkdir()

@@ -19,11 +19,9 @@ Seçim, `jev.json` içindeki sağlayıcı bloğudur (`google`, `openai`, `anthro
 | `anthropic` | `ANTHROPIC_API_KEY` | [Messages](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), yalnız gölge |
 | `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), yalnız gölge |
 
-**Vercel.** Vercel kendi çiftini kullanır: `VERCEL_API_KEY` ve `VERCEL_BASE_URL`. İkisi de her çağrıda gerekir. Biri eksikse istek gitmez (`credentials_missing` ya da `endpoint_invalid`) ve `jev status` eksik olanı söyler. TypeSafe'in anahtarı, `TYPESAFE_BASE_URL` ve kayıtlı `base_url` Vercel için kullanılmaz, `api.typesafe.ai` Vercel adresi sayılmaz. `jev status` kullanılan anahtar değişkenini ve adresin sunucu kısmını gösterir.
+**Vercel.** `VERCEL_API_KEY` ve `VERCEL_BASE_URL` birlikte gerekir. Biri eksikse istek gitmez; komut, `jev status` ve `doctor` eksik olanı söyler. TypeSafe'in değişkenleri ve kayıtlı `base_url` Vercel için okunmaz.
 
-Vercel'i `TYPESAFE_API_KEY` ve bir köprü adresiyle (`TYPESAFE_BASE_URL` ya da kayıtlı `base_url`) kurduysanız `--provider vercel` komutunu yeniden verebilirsiniz. Kendi çifti tam değilse köprü adresi o anda `vercel` bloğuna yazılır ve `TYPESAFE_API_KEY` yalnız bu adrese gider; sonradan değişen ortam değişkenleri onu başka bir adresle eşleştirmez. Adresi değiştirmek için `VERCEL_*` çiftini tanımlayıp komutu yeniden verin. Bu kolaylık 3.29.0'dan kalan `vercel` dosyaları ve hiç ayar yokken yapılan ilk seçim içindir. TypeSafe kurulu bir dosyada Vercel seçilirse TypeSafe'in adresi Vercel'e geçmez. Eski `vercel` dosyasından başka bir sağlayıcıya geçince de köprü adresi TypeSafe'e kalmaz, blokta saklanır.
-
-3.29.0 veya öncesinde kaydedilmiş bir `vercel` ayarı (dosyada `vercel` bloğu yoktur) aynen çalışmaya devam eder: `TYPESAFE_API_KEY` ile `TYPESAFE_BASE_URL` ya da kayıtlı `base_url` kullanılır, adres yoksa istek `api.typesafe.ai` adresine gider, `VERCEL_*` değişkenleri okunmaz. `jev off` ve `jev on` bunu değiştirmez. Yukarıdaki kural `--provider vercel` yeniden verilince başlar.
+3.29.0 veya öncesinde kaydedilmiş bir `vercel` ayarı (dosyada `vercel` bloğu yoktur) olduğu gibi çalışır: `TYPESAFE_API_KEY` ile `TYPESAFE_BASE_URL` ya da kayıtlı `base_url`, adres yoksa `api.typesafe.ai`. `--provider` vermeden `jev off` ve `jev on` bunu değiştirmez. Bu dosyada `--provider vercel` yeniden verilirse `VERCEL_*` çifti istenir; çift tam değilse komut hiçbir şeyi değiştirmeden durur. Başka bir sağlayıcıya geçerseniz eski köprü adresi silinir ve Vercel'e dönmek için yine çift gerekir.
 
 ```sh
 python beyin.py jev shadow --provider anthropic --model claude-sonnet-4-6
