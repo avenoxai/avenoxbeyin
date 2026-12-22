@@ -13305,6 +13305,8 @@ def _agent_publish_file(source, target, identity):
     unsupported = {errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EXDEV,
                    errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)}
     try:
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
         os.link(source, target, follow_symlinks=False)
     except (OSError, NotImplementedError) as exc:
         if isinstance(exc, OSError) and exc.errno not in unsupported and getattr(exc, 'winerror', None) not in (1, 50):
