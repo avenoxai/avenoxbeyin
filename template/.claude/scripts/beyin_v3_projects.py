@@ -648,20 +648,23 @@ def resolve_project_from_query(vault, query, *, store=None, require_trigger=Fals
 
 
 def diagnose_project_query(vault, query, *, store=None):
-    """Read-only breakdown of opening vs normal-turn project matching for a query (#1489)."""
+    """Read-only breakdown of resolve_project_from_query for one query (#1489).
+
+    'mention' is the default lookup (project name or trigger), 'trigger' the require_trigger one.
+    Which of them a prompt uses, and the working-directory check, is the caller's decision."""
     empty = {'status': 'no_match', 'project': None}
     if not vault or not query or not isinstance(query, str) or not query.strip():
-        return {'opening': dict(empty), 'turn': dict(empty)}
+        return {'mention': dict(empty), 'trigger': dict(empty)}
     try:
         vault_root = Path(vault).resolve(strict=True)
     except (RuntimeError, OSError, TypeError, ValueError):
-        return {'opening': dict(empty), 'turn': dict(empty)}
+        return {'mention': dict(empty), 'trigger': dict(empty)}
 
     q_folded = _scope_key(query)
     trigger_folders = _query_trigger_folders(store, q_folded)
     known, folders = _collect_known_projects(vault_root)
     if not known:
-        return {'opening': dict(empty), 'turn': dict(empty)}
+        return {'mention': dict(empty), 'trigger': dict(empty)}
 
     triggers = {folders[folder] for folder in trigger_folders if folder in folders}
     name_matches = set()
@@ -671,23 +674,23 @@ def diagnose_project_query(vault, query, *, store=None):
     all_matches = triggers | name_matches
 
     if not all_matches:
-        return {'opening': dict(empty), 'turn': dict(empty)}
+        return {'mention': dict(empty), 'trigger': dict(empty)}
 
     if len(all_matches) == 1:
         proj = next(iter(all_matches))
         via = ('name_and_trigger' if proj in name_matches and proj in triggers
                else 'trigger' if proj in triggers else 'name')
-        opening = {'status': 'matched', 'project': proj, 'matched_via': via}
+        mention = {'status': 'matched', 'project': proj, 'matched_via': via}
     else:
-        opening = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
+        mention = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
 
     if not triggers:
-        turn = {'status': 'not_triggered', 'project': None, 'name_matched_count': len(name_matches)}
+        trigger = {'status': 'not_triggered', 'project': None, 'name_matched_count': len(name_matches)}
     elif len(all_matches) == 1:
         proj = next(iter(all_matches))
         via = 'name_and_trigger' if proj in name_matches and proj in triggers else 'trigger'
-        turn = {'status': 'matched', 'project': proj, 'matched_via': via}
+        trigger = {'status': 'matched', 'project': proj, 'matched_via': via}
     else:
-        turn = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
+        trigger = {'status': 'ambiguous', 'project': None, 'conflict_count': len(all_matches)}
 
-    return {'opening': opening, 'turn': turn}
+    return {'mention': mention, 'trigger': trigger}

@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot
+from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -24,8 +24,41 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         installed = install(self.vault, self.state, self.env)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
 
-    def _run_cli(self, *args):
-        return run_python(CLI, ['--vault', self.vault, '--state', self.state, '--json', *args], ROOT, self.env)
+        self.hook = patient_hook(base, self.vault / '.claude/scripts/beyin_v3_hook.py')
+
+    def _run_cli(self, *args, cwd=ROOT):
+        return run_python(CLI, ['--vault', self.vault, '--state', self.state, '--json', *args], cwd, self.env)
+
+    def _diagnose(self, query, harness='codex', cwd=None):
+        res = self._run_cli('doctor', '--harness', harness, '--query', query, cwd=cwd or self.vault)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        return json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
+
+    def _hook_projects(self, event, query, harness, cwd):
+        """Projects whose rules the installed hook really delivers for this event."""
+        payload = {'hook_event_name': event, 'session_id': f'parity-{event}', 'cwd': str(cwd)}
+        if event == 'UserPromptSubmit' or harness in ('hermes', 'opencode'):
+            payload['prompt'] = query
+        res = run_python(self.hook, ['--vault', self.vault, '--state', self.state, '--harness', harness],
+                         cwd, self.env, payload)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        output = json.loads(res.stdout.decode('utf-8'))
+        text = output.get('hookSpecificOutput', {}).get('additionalContext', '')
+        # A failed hook must not pass as "no rule": an opening always carries the receipt line, and a
+        # prompt gets {} (nothing for it), its project rules, or retrieved context with that line.
+        if event == 'SessionStart' or output and not text.startswith('Project rules ['):
+            self.assertIn('Receipt session=', text)
+        return {path.name for path in (self.vault / 'projects').iterdir()
+                if f'[projects/{path.name}/Kurallar.md]\n' in text}
+
+    def _assert_matches_hook(self, query, harness='codex', cwd=None):
+        """The diagnosis names exactly the project rules the real hook delivers."""
+        cwd = cwd or self.vault
+        diag = self._diagnose(query, harness, cwd)
+        for key, event in (('opening', 'SessionStart'), ('turn', 'UserPromptSubmit')):
+            claimed = {diag[key]['project']} if diag[key]['status'] == 'matched' else set()
+            self.assertEqual(claimed, self._hook_projects(event, query, harness, cwd), (key, harness, query))
+        return diag
 
     def _run_wrapper(self, *args):
         return run_python(self.vault / 'beyin.py', list(args), self.vault, self.env)
@@ -55,78 +88,127 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         err = res.stderr.decode('utf-8', errors='replace')
         self.assertIn('--query', err)
 
-    def test_project_without_tetikler_opens_but_not_triggered_in_turn(self):
+    def test_project_without_tetikler_is_not_loaded_from_the_vault_root(self):
         self._seed_project('Atlas', '# Atlas Kuralları\n- Atlas için her zaman sade tut.\n')
+        for harness in ('codex', 'claude'):
+            diag = self._assert_matches_hook('Atlas geliştirme', harness)
+            self.assertEqual(diag['measurement'], 'reference_only')
+            self.assertEqual(diag['harness'], harness)
+            self.assertIsNone(diag['active_project'])
+            self.assertEqual(diag['opening'], {'status': 'no_active_project', 'project': None})
+            self.assertEqual(diag['turn']['status'], 'not_triggered')
+            self.assertIsNone(diag['turn']['project'])
 
-        res = self._run_cli('doctor', '--harness', 'codex', '--query', 'Atlas geliştirme')
-        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-        data = json.loads(res.stdout.decode('utf-8'))
+    def test_opening_follows_the_working_directory(self):
+        self._seed_project('Atlas', '# Atlas Kuralları\n- Atlas için her zaman sade tut.\n')
+        for harness in ('codex', 'claude'):
+            diag = self._assert_matches_hook('tamamen alakasiz soru', harness, self.vault / 'projects/Atlas')
+            self.assertEqual(diag['active_project'], 'Atlas')
+            self.assertEqual(diag['opening']['matched_via'], 'folder')
+            self.assertEqual(diag['opening']['rule_status'], 'fits')
+            self.assertEqual(diag['turn']['status'], 'no_match')
 
-        diag = data.get('project_rule_diagnosis')
-        self.assertIsInstance(diag, dict)
-        self.assertEqual(diag['measurement'], 'reference_only')
-        self.assertEqual(diag['harness'], 'codex')
+    def test_continuity_question_uses_the_opening_path(self):
+        self._seed_project('Atlas', '# Atlas Kuralları\n- Atlas için her zaman sade tut.\n')
+        self._seed_project('Beta', '# Beta\n- Beta kuralı.\n')
+        for harness in ('codex', 'claude'):
+            diag = self._assert_matches_hook('Atlas nerede kaldık?', harness)
+            self.assertEqual(diag['turn']['project'], 'Atlas')
+            self.assertEqual(diag['turn']['path'], 'opening')
+            self.assertEqual(diag['turn']['rule_status'], 'fits')
+            self.assertEqual(diag['turn_budget'], diag['opening_budget'])
+        # On this path the working directory wins over the project the question names.
+        diag = self._assert_matches_hook('Atlas nerede kaldık?', cwd=self.vault / 'projects/Beta')
+        self.assertEqual(diag['turn']['project'], 'Beta')
 
-        opening = diag['opening']
-        self.assertEqual(opening['status'], 'matched')
-        self.assertEqual(opening['project'], 'Atlas')
-        self.assertEqual(opening['rule_status'], 'fits')
-        self.assertIs(opening['clipped'], False)
+    def test_another_active_project_drops_the_trigger(self):
+        for name in ('Atlas', 'Beta'):
+            self._seed_project(name, f'---\n{{"tetikler": ["{name}"]}}\n---\n# {name}\n- {name} kuralı.\n')
+        folder = self.vault / 'projects/Atlas'
+        for harness in ('codex', 'claude'):
+            diag = self._assert_matches_hook('Beta geliştirme', harness, folder)
+            self.assertEqual(diag['opening']['project'], 'Atlas')
+            self.assertEqual(diag['turn']['status'], 'other_active_project')
+            self.assertEqual(diag['turn']['triggered_project'], 'Beta')
+        diag = self._assert_matches_hook('Atlas geliştirme', cwd=folder)
+        self.assertEqual(diag['turn']['project'], 'Atlas')
+        wrap = run_python(self.vault / 'beyin.py', ['doctor', '--human', '--query', 'Beta geliştirme'], folder, self.env)
+        self.assertEqual(wrap.returncode, 0, wrap.stderr.decode('utf-8', errors='replace'))
+        self.assertIn('Beta tetiklendi, ancak çalışma klasörü Atlas', wrap.stdout.decode('utf-8'))
 
-        turn = diag['turn']
-        self.assertEqual(turn['status'], 'not_triggered')
-        self.assertIsNone(turn['project'])
+    def test_clients_that_open_with_the_first_prompt(self):
+        self._seed_project('Atlas', '# Atlas\n- Atlas kuralı.\n')
+        for harness in ('hermes', 'opencode'):
+            diag = self._assert_matches_hook('Atlas geliştirme', harness)
+            self.assertEqual(diag['opening']['project'], 'Atlas')
+            self.assertEqual(diag['opening']['matched_via'], 'name')
 
-    def test_project_with_tetikler_matches_both_opening_and_turn(self):
+    def test_project_rules_still_open_with_the_companion_off(self):
+        self._seed_project('Atlas', '# Atlas\n- Atlas kuralı.\n')
+        (self.vault / '.beyin-parts.json').write_text(
+            json.dumps({'version': 1, 'parts': {'seed/companion': 'off'}}), encoding='utf-8')
+        diag = self._assert_matches_hook('Atlas nerede kaldık?', cwd=self.vault / 'projects/Atlas')
+        for key in ('opening', 'turn'):
+            self.assertEqual(diag[key]['project'], 'Atlas')
+            self.assertEqual(diag[key]['rule_status'], 'fits')
+
+    def test_project_with_tetikler_matches_in_turn(self):
         self._seed_project(
             'Atlas',
             '---\n{"tetikler": ["Atlas", "gelistirme"]}\n---\n# Atlas Kuralları\n- Atlas geliştirme kuralı.\n',
         )
-
-        res = self._run_cli('doctor', '--harness', 'codex', '--query', 'Atlas geliştirme')
-        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-        diag = json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
-
-        self.assertEqual(diag['opening']['status'], 'matched')
-        self.assertEqual(diag['opening']['project'], 'Atlas')
+        diag = self._assert_matches_hook('Atlas geliştirme')
+        self.assertEqual(diag['opening']['status'], 'no_active_project')
         self.assertEqual(diag['turn']['status'], 'matched')
+        self.assertEqual(diag['turn']['path'], 'trigger')
         self.assertEqual(diag['turn']['project'], 'Atlas')
         self.assertEqual(diag['turn']['rule_status'], 'fits')
 
     def test_ambiguous_projects_and_turn_trigger_interaction(self):
         self._seed_project('Atlas', '# Atlas\n- Atlas kuralı.\n')
         self._seed_project('Beta', '# Beta\n- Beta kuralı.\n')
-
-        res = self._run_cli('doctor', '--harness', 'codex', '--query', 'Atlas ve Beta')
-        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-        diag = json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
-        self.assertEqual(diag['opening']['status'], 'ambiguous')
-        self.assertEqual(diag['opening']['conflict_count'], 2)
-        self.assertEqual(diag['turn']['status'], 'not_triggered')
+        self.assertEqual(self._assert_matches_hook('Atlas ve Beta')['turn']['status'], 'not_triggered')
+        diag = self._assert_matches_hook('Atlas ve Beta nerede kaldık?')
+        self.assertEqual(diag['turn']['status'], 'ambiguous')
+        self.assertEqual(diag['turn']['conflict_count'], 2)
 
         # Once one project adds tetikler, both projects still match query -> ambiguous in turn too
-        self._seed_project(
-            'Atlas',
-            '---\n{"tetikler": ["Atlas"]}\n---\n# Atlas\n- Atlas kuralı.\n',
-        )
-        res2 = self._run_cli('doctor', '--harness', 'codex', '--query', 'Atlas ve Beta')
-        self.assertEqual(res2.returncode, 0, res2.stderr.decode('utf-8', errors='replace'))
-        diag2 = json.loads(res2.stdout.decode('utf-8'))['project_rule_diagnosis']
-        self.assertEqual(diag2['opening']['status'], 'ambiguous')
-        self.assertEqual(diag2['opening']['conflict_count'], 2)
-        self.assertEqual(diag2['turn']['status'], 'ambiguous')
-        self.assertEqual(diag2['turn']['conflict_count'], 2)
+        self._seed_project('Atlas', '---\n{"tetikler": ["Atlas"]}\n---\n# Atlas\n- Atlas kuralı.\n')
+        diag = self._assert_matches_hook('Atlas ve Beta')
+        self.assertEqual(diag['turn']['status'], 'ambiguous')
+        self.assertEqual(diag['turn']['conflict_count'], 2)
 
     def test_unrelated_query_reports_no_match(self):
         self._seed_project('Atlas', '# Atlas\n- Atlas kuralı.\n')
-
-        res = self._run_cli('doctor', '--harness', 'claude', '--query', 'tamamen alakasiz soru')
-        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-        diag = json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
-        self.assertEqual(diag['opening']['status'], 'no_match')
-        self.assertIsNone(diag['opening']['project'])
+        diag = self._assert_matches_hook('tamamen alakasiz soru', 'claude')
+        self.assertEqual(diag['opening']['status'], 'no_active_project')
         self.assertEqual(diag['turn']['status'], 'no_match')
         self.assertIsNone(diag['turn']['project'])
+
+    def test_failed_diagnosis_keeps_the_completed_opening_results(self):
+        self._seed_project('Atlas', '# Atlas\n- Atlas kuralı.\n')
+        plain = json.loads(self._run_cli('doctor').stdout.decode('utf-8'))
+        launcher = Path(self.tmp.name) / 'broken_diagnosis.py'
+        launcher.write_text(f'''import sys
+import runpy
+sys.path.insert(0, {str(ROOT / 'template/.claude/scripts')!r})
+import beyin_v3_companion
+def broken(*args, **kwargs):
+    raise RuntimeError('SECRET_DETAIL')
+beyin_v3_companion.diagnose_project_rule_query = broken
+sys.argv[0] = {str(CLI)!r}
+runpy.run_path({str(CLI)!r}, run_name='__main__')
+''', encoding='utf-8')
+        res = run_python(launcher, ['--vault', self.vault, '--state', self.state, '--json', 'doctor',
+                                    '--query', 'Atlas'], self.vault, self.env)
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        self.assertNotIn(b'SECRET_DETAIL', res.stdout)
+        data = json.loads(res.stdout.decode('utf-8'))
+        self.assertEqual(data['project_rule_diagnosis'], {
+            'status': 'unavailable', 'error': 'RuntimeError', 'harness': 'claude', 'measurement': 'reference_only'})
+        self.assertNotEqual(plain['companion_rules_opening']['status'], 'unavailable')
+        for key in ('companion_rules_opening', 'companion_opening'):
+            self.assertEqual(data[key], plain[key])
 
     def test_clipping_detected_in_turn_and_tight_opening(self):
         long_rules = '---\n{"tetikler": ["Atlas"]}\n---\n# Atlas\n' + '\n'.join(
@@ -139,9 +221,7 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         pref_res = self._run_cli('preferences', '--context-chars', '2000')
         self.assertEqual(pref_res.returncode, 0, pref_res.stderr.decode('utf-8', errors='replace'))
 
-        res = self._run_cli('doctor', '--harness', 'codex', '--query', 'Atlas')
-        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-        diag = json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
+        diag = self._assert_matches_hook('Atlas', cwd=self.vault / 'projects/Atlas')
 
         self.assertEqual(diag['opening']['status'], 'matched')
         self.assertEqual(diag['opening']['rule_status'], 'clipped')
@@ -163,7 +243,8 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         )
 
         # Check private project does not leak body or source, nor match turn trigger
-        res_priv = self._run_cli('doctor', '--harness', 'codex', '--query', 'GizliProje gizlianahtar')
+        res_priv = self._run_cli('doctor', '--harness', 'codex', '--query', 'GizliProje gizlianahtar',
+                                 cwd=self.vault / 'projects/GizliProje')
         self.assertEqual(res_priv.returncode, 0, res_priv.stderr.decode('utf-8', errors='replace'))
         raw_priv = res_priv.stdout.decode('utf-8')
         self.assertNotIn('PRIVATE_SECRET_RULE', raw_priv)
@@ -203,7 +284,7 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         self.assertIn('Proje kuralı sorgu teşhisi', human)
         self.assertIn('codex', human)
         self.assertIn('gerçek istemci teslimatı', human)
-        self.assertIn('Atlas', human)
+        self.assertIn('komutun çalıştığı klasör bir projeye ait değil', human)
         self.assertIn('tetikler', human)
 
     def test_session_context_mode_explains_turn_skipped(self):
@@ -214,9 +295,7 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         pref_res = self._run_cli('preferences', '--context-mode', 'session')
         self.assertEqual(pref_res.returncode, 0, pref_res.stderr.decode('utf-8', errors='replace'))
 
-        res = self._run_cli('doctor', '--harness', 'codex', '--query', 'Atlas')
-        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
-        diag = json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
+        diag = self._diagnose('Atlas', cwd=self.vault / 'projects/Atlas')
         self.assertEqual(diag['opening']['status'], 'matched')
         self.assertEqual(diag['turn']['status'], 'context_mode_session')
         self.assertIsNone(diag['turn']['project'])

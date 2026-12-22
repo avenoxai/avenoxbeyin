@@ -3402,28 +3402,27 @@ def main(argv=None, return_result=False, outside_check=True):
                         # Past the per-call cap the rest are not measured; say how many.
                         result['companion_rules_opening'].update(project_rules_checked=scanned['checked'],
                                                                  project_rules_total=scanned['total'])
-                if args.query is not None:
-                    diag_harness = args.harness or 'claude'
-                    if prefs is None:
-                        result['project_rule_diagnosis'] = {'status': 'preferences_invalid', 'harness': diag_harness,
-                                                            'measurement': 'reference_only'}
-                    elif prefs['context_mode'] == 'off':
-                        result['project_rule_diagnosis'] = {'status': 'context_off', 'harness': diag_harness,
-                                                            'measurement': 'reference_only'}
-                    else:
-                        from beyin_v3_hook import receipt_context
-                        ro_store = engine.MemoryStore(state, vault, read_only=True)
-                        opening_receipt = receipt_context(vault, state)
-                        result['project_rule_diagnosis'] = companion.diagnose_project_rule_query(
-                            ro_store, diag_harness, args.query, prefs['context_chars'], opening_receipt,
-                            context_mode=prefs['context_mode'])
             except Exception as exc:  # never hides the rest of doctor
                 result['companion_rules_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
                 result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
-                if args.query is not None:
-                    result['project_rule_diagnosis'] = {'status': 'unavailable', 'error': type(exc).__name__,
-                                                        'harness': args.harness or 'claude',
-                                                        'measurement': 'reference_only'}
+            if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
+                diagnosis = {'harness': args.harness or 'claude', 'measurement': 'reference_only'}
+                try:
+                    import beyin_v3_companion as companion
+                    prefs = result['preferences']
+                    if prefs is None:
+                        diagnosis['status'] = 'preferences_invalid'
+                    elif prefs['context_mode'] == 'off':
+                        diagnosis['status'] = 'context_off'
+                    else:
+                        from beyin_v3_hook import receipt_context
+                        diagnosis = companion.diagnose_project_rule_query(
+                            engine.MemoryStore(state, vault, read_only=True), diagnosis['harness'], args.query,
+                            prefs['context_chars'], receipt_context(vault, state),
+                            context_mode=prefs['context_mode'], cwd=os.getcwd())
+                except Exception as exc:  # never hides the rest of doctor
+                    diagnosis.update(status='unavailable', error=type(exc).__name__)
+                result['project_rule_diagnosis'] = diagnosis
             try:
                 import beyin_v3_references as references
                 result['instruction_references'] = references.check(vault)

@@ -430,6 +430,16 @@ ve tek çağrıda en fazla 50 proje dosyasına bakar. Bulunan ve ölçülen dosy
 `project_rules_total` ve `project_rules_checked` alanlarındadır; sınır aşılırsa `--human`
 çıktısı ölçülmeyen dosya sayısını tek satırla bildirir.
 
+`doctor --query "<örnek istem>" [--harness <istemci>]` bir istemde hangi proje kuralının
+geleceğini `project_rule_diagnosis` altında açıklar. `opening`, komutun çalıştığı klasörden
+çözülen projeyi gösterir; bu yüzden komutu oturumu açtığınız klasörde çalıştırın. `turn`,
+örnek istemi hook'un seçtiği yoldan geçirir: "nerede kaldık?" gibi süreklilik sorularında
+açılış yolu (`path: opening`), diğerlerinde `tetikler` eşleşmesi (`path: trigger`) kullanılır.
+Çalışma klasörü başka bir projeye aitse tetiklenen kural eklenmez (`other_active_project`).
+İlk istemi açılışla birlikte gönderen Hermes ve OpenCode'da klasör bir proje göstermiyorsa
+açılış da istemdeki proje adına bakar. İstem kaydedilmez; sonuç referans ölçümdür, istemciye
+teslim kanıtı değildir.
+
 Doctor, kaynak doğrulamasından geçmeyen Kurallar.md için açılış ölçümünü `stale` olarak bildirir; `beyin.py sync` sonrasında yeniden kontrol edin. Bu tanı salt okunurdur, dışlanan kural metnini göstermez ve kuralları arşive taşımaz.
 
 ### Koşulu ve istisnayı koruyarak kuralı kısaltma
