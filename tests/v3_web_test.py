@@ -1264,6 +1264,16 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
 
+class WebTitleTest(unittest.TestCase):
+    def test_a_tag_line_is_not_the_title(self):
+        # An Obsidian tag line (#gorev #acil) is not a heading: a heading needs a space after its #.
+        for text, title in (('#gorev #acil\n\n# Faturayı öde\n', 'Faturayı öde'), ('#etiket\nDüz metin\n', 'Düz metin'),
+                            ('## Başlık\nmetin\n', 'Başlık'), ('Düz satır\n', 'Düz satır'),
+                            ('#1 öncelik: fatura\n', '#1 öncelik: fatura'), ('#yalniz-etiket\n', 'fatura')):
+            with self.subTest(text=text):
+                self.assertEqual(web._title({'text': text, 'source': 'tasks/fatura.md'}), title)
+
+
 # A hang guard, not a speed check: the scripts finish in well under a second, but the first Node
 # start on a busy Windows runner has taken longer than 15 seconds.
 NODE_TIMEOUT = 60
