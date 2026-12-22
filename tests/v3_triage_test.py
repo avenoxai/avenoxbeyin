@@ -615,6 +615,22 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(open_titles, ['j_t_active.md', 't_active.md', 't_nested.md'])
         self.assertEqual((report['open_count'], report['stale_count']), (3, 3))
 
+    def test_untitled_note_falls_back_to_the_file_stem(self):
+        # Sync reads Fatura.MD as a note; the title drops only the extension, not every .md in the name.
+        tasks = self.vault / 'tasks'
+        tasks.mkdir(parents=True)
+        for name in ('Fatura.MD', 'readme.md-notlari.md'):
+            (tasks / name).write_text('---\nstatus: active\nupdated_at: 2026-09-17\n---\nmetin\n', encoding='utf-8')
+        report = triage_module.scan_stale_tasks(self.vault, self.now, stale_days=14)
+        self.assertEqual(sorted(task['title'] for task in report['stale_tasks']), ['Fatura', 'readme.md-notlari'])
+        knowledge = self.vault / 'knowledge'
+        knowledge.mkdir()
+        note = knowledge / 'Kavram.MD'
+        note.write_text('metin\n', encoding='utf-8')
+        self.set_age(note, 1)
+        digest = triage_module.scan_knowledge_digest(self.vault, self.now, digest_days=7)
+        self.assertEqual([item['title'] for item in digest['items']], ['Kavram'])
+
     def test_body_status_is_only_a_legacy_fallback(self):
         tasks = self.vault / 'tasks'
         tasks.mkdir()

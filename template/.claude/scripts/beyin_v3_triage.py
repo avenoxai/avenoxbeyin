@@ -485,7 +485,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                             title = line.lstrip('#').strip()
                             break
                 if not title:
-                    title = f.replace('.md', '')
+                    title = Path(f).stem
 
                 # Date priority: frontmatter ONLY (sync immunity).
                 # Follow core invariant (beyin_v3.py:639): "file mtime is not a date: synced vaults rewrite it".
@@ -806,7 +806,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                         pass
 
                     if not title:
-                        title = f.replace('.md', '')
+                        title = Path(f).stem
 
                     recent_items.append({
                         'path': rel,
