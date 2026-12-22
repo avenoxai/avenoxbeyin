@@ -139,6 +139,26 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertIn("Acik urun ozeti.", text)
         self.assertFalse((PACK / "__pycache__").exists())
 
+    def test_ozet_task_line_title_and_status_follow_the_core(self):
+        # A shell comment in a code block is not the task's heading, and an explicit title wins.
+        (self.vault / "tasks" / "kurulum.md").write_text(
+            "---\nstatus: open\n---\nAdimlar:\n```bash\n# paketleri kur\nnpm ci\n```\n", encoding="utf-8")
+        (self.vault / "tasks" / "fatura.md").write_text(
+            "---\ntitle: Fatura odemesi\nstatus: open\n---\n# Notlar\nSon gun cuma.\n", encoding="utf-8")
+        (self.vault / "tasks" / "bekleyen.md").write_text(
+            "---\ndurum: bekliyor\n---\n# Onay Bekleyen\n", encoding="utf-8")
+        (self.vault / "tasks" / "sonra.md").write_text(
+            "---\nstatus: open\n---\n~~~\n# yorum\n~~~\n# Gercek Baslik\n", encoding="utf-8")
+        out = self.base / "out" / "BEYIN-OZET.md"
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
+        lines = out.read_text(encoding="utf-8").splitlines()
+        self.assertIn("- [open] kurulum (`tasks/kurulum.md`)", lines)
+        self.assertIn("- [open] Fatura odemesi (`tasks/fatura.md`)", lines)
+        self.assertIn("- [open] Gercek Baslik (`tasks/sonra.md`)", lines)
+        self.assertIn("- [open] Acik Gorev (`tasks/t-open.md`)", lines)
+        # The Turkish durum field is the task's status when status is missing, as the core reads it.
+        self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
+
     def test_ozet_core_privacy_trust_and_secret_rejection(self):
         concepts = self.vault / "knowledge" / "concepts"
         (concepts / "yaml-comment.md").write_text("---\nvisibility: private # ozel\n---\nYAML_GIZLI\n", encoding="utf-8")
