@@ -258,18 +258,30 @@ Document'e ulasilinca icine inilmez; iframe ana sayfa yerine gecmez. Iki gorunur
 URL'de olsa, ikinci URL bos/yerel olsa veya belge BUSY olsa sonuc reddedilir. Iki secimde
 rol, URL, baslik ve `accLocation` dikdortgeni ayni olmalidir; ilk secimin elde tutulan dugumu
 de ikinci secimden sonra yeniden okunur ve hala ayni, gorunur, BUSY olmayan belge olmalidir.
+Donen adres ve baslik karsilastirilan okumanin kendisinden alinir, ayrica okunmaz.
 Pencere kimligi (HWND, PID, sinif, exe yolu) okumanin basinda ve sonunda eslesir. IUnknown
 esitligi aranmaz: Firefox 162 ayni belge icin her gezintide yeni bir COM nesnesi verir
 ([#1667](https://github.com/avenoxai/avenoxbeyin/issues/1667)). Bu kural, iki okuma arasinda ayni
 adres, baslik ve konumda yeniden yuklenmis bir belgeyi, eski dugum hala okunabiliyorsa ayirt
 etmez; adres o durumda da aynidir. Canli Firefox/Windows olcumu bu degisiklikle yapilmadi.
 
+Belge okunmadan once pencere basligina bakilir: son parca Firefox ya da Zen'in tam marka adi
+olmalidir (`Sayfa - Mozilla Firefox`, profil adi araya girebilir). Ozel pencere kendi dilinde
+baska bir ifadeyle biter (`Mozilla Firefox Gizli Gezinti`, `Navigation privée de Mozilla Firefox`),
+Tor Browser da `firefox.exe` adini kullanir; boyle ya da taninmayan bir baslikta sayfa ve imlec
+baglantisi hic okunmaz. `browser.privatebrowsing.autostart` (surekli ozel gezinti) baslikta
+gorunmez, bu kipteki pencere siradan pencere gibi okunur. Kaynak: Firefox `browser.ftl` ve
+firefox-l10n tr/de/fr cevirileri (22.12.2026); ozel pencere canli denenmedi.
+
 Hover, `AccessibleObjectFromPoint` gercek hit'inden baslar. Fiziksel imlec noktasi
 `WindowFromPhysicalPoint` ve `GetAncestor(GA_ROOT)` ile kaynak pencereye baglanir. En fazla
-64 ust nesne boyunca gercek `ROLE_SYSTEM_LINK=30`, linkin fiziksel siniri ve secilen
-Document'e ulasan soy zinciri aranir. Toolbar linki, baska belge, busy link/iframe, iki nested
+64 ust nesne boyunca gercek `ROLE_SYSTEM_LINK=30`, linkin fiziksel siniri ve ilk secimde
+okunan adres, baslik ve dikdortgeni tasiyan Document'e ulasan soy zinciri aranir. Toolbar linki, baska belge, busy link/iframe, iki nested
 link, dongu veya eksik deger reddedilir. Iki hover okumasinda URL, ad ve linkin
-dikdortgeni eslesmelidir; dikdortgen IPC sonucuna yazilmaz. Windows
+dikdortgeni eslesmelidir; dikdortgen IPC sonucuna yazilmaz. Zincir belge nesnesiyle degil bu uc
+degerle dogrulanir: ucu de ayni olan ikinci bir belge ayirt edilmez. Arka plan sekmesi nokta testinde
+cikmaz, baska pencere GA_ROOT ile elenir, yan yana iki gorunur belge zaten reddedilir; kalan durum
+sayfanin kendini tam boy iframe olarak gostermesidir ve link yine gorunen sayfanindir. Windows
 hotkey'i kaydedilmis fiziksel noktayi kullanir; imlec sonradan hareket ettiyse yeni noktayi
 yakalanan nokta sanmaz. Bu, butun masaustunun atomik snapshot'i degildir.
 

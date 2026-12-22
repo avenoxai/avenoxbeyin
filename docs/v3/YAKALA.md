@@ -349,6 +349,8 @@ gercek exe adi dogrulanir. MSAA agacinda tek gorunur ust Document'in tam degeri 
 iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e (rol, URL,
 baslik, dikdortgen) ulasan ust zinciriyle dogrulanir. Iki link okumasinin URL, ad ve dikdortgeni
 de ayni olmalidir. COM nesne kimligi karsilastirilmaz: Firefox 162 her okumada yeni nesne verir.
+Pencere basligi tam marka adiyla (`Mozilla Firefox`, `Zen Browser`) bitmiyorsa, ornegin ozel
+pencerede, sayfa adresi ve imlec baglantisi okunmaz.
 Yandex `browser.exe` adi ancak gercek yol `\\YandexBrowser\\Application\\browser.exe` ile
 bitiyorsa kabul edilir; mevcut Opera renderer/MSAA yolu kullanilir. Ozel portable/beta yolu
 bu kurala uymuyorsa destek verilmez. Arc/Samsung'in Windows okuyucusu henuz etkin degildir.
@@ -1807,6 +1809,10 @@ elde olanla devam edilir.
 ## Gizlilik
 
 - Yakalama ağa çıkmaz; yalnız vault'a bir dosya yazar.
+- Tarayıcının özel (gizli) penceresi: Windows'ta Firefox ve Zen'in özel penceresinde sayfa adresi ve
+  imleç altındaki bağlantı okunmaz. Diğer tarayıcılarda ve macOS/Linux'ta Yakala özel pencereyi
+  ayırt etmez, adres normal pencerede olduğu gibi gelir. Pencere görüntüsü Windows'ta her pencerede
+  kapalı bir seçenek olarak durur, sen seçmeden karta eklenmez.
 - Ağ yalnız `isle` adımında ve yalnız yakaladığın kaynaklar için kullanılır. Defuddle,
   X gönderisi sayfada yoksa gönderi adresini FxTwitter API'sine sorar.
 - Mail, pano metni ve dosya kartları `visibility: private` ile yazılır. Seçilen ek

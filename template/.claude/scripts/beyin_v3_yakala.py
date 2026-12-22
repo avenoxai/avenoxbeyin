@@ -4524,8 +4524,35 @@ class _WindowsMSAA:
         return tuple(value.value for value in values)
 
 
+# The brand that ends an ordinary window's title: "<page> - [<profile> -] <brand>". A private window ends in its own
+# phrase instead ("Mozilla Firefox Gizli Gezinti", "Navigation privée de Mozilla Firefox"); every language differs.
+GECKO_BRANDS = {'firefox': r'Mozilla Firefox|Firefox Developer Edition|Firefox Nightly|Nightly',
+                'zen': r'Zen(?: Browser| Twilight)?|Twilight'}
+
+
+def _gecko_ordinary_window(title, app):
+    """Whether the title is that of an ordinary window. A private or unrecognised window's page is never read."""
+    title = re.sub('[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', title or '').strip()  # direction marks
+    return bool(re.search(r'(?:^|\s[-–—]\s+)(?:' + GECKO_BRANDS[app] + ')$', title))
+
+
+def _gecko_sight(provider, node):
+    """One read of a visible document: (address, title, rectangle), or None.
+
+    Firefox 162 answers every tree walk with a new COM object, so two reads of one document no longer
+    share an IUnknown (#1667). What the document says about itself, and where it stands, still match.
+    """
+    if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
+        return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
+    left, top, width, height = provider.rectangle(node)
+    value = _opera_url(provider.text(node, 11))
+    if not value or not (width > 0 and height > 0):
+        return None
+    return value, re.sub(r'\s+', ' ', provider.text(node, 10)).strip(), (left, top, width, height)
+
+
 def _gecko_document(provider, root, limit=512):
-    """Exactly one visible top-level document; stop before iframe/content descendants."""
+    """Exactly one visible top-level document, (node, sight); stop before iframe/content descendants."""
     # Firefox DocAccessible typeChrome -> CHROME_WINDOW -> MSAA APPLICATION (14).
     # Do not special-case chrome:// strings if an unexpected provider reports DOCUMENT instead.
     pending, seen, found = [(root, 0)], set(), []
@@ -4539,12 +4566,10 @@ def _gecko_document(provider, root, limit=512):
         if state & (0x8000 | 0x10000):  # INVISIBLE or OFFSCREEN: hidden tabs are never visited.
             continue
         if role == 15:  # DOCUMENT: count even an internal/unsupported one, never descend into it.
-            if state & 0x800:  # BUSY
+            sight = _gecko_sight(provider, node)
+            if not sight or found:
                 return None
-            value = _opera_url(provider.text(node, 11))
-            if not value or found:
-                return None
-            found.append((node, {'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip()}))
+            found.append((node, sight))
             continue
         pending.extend((child, depth + 1) for child in provider.children(node, limit - len(seen) - len(pending)))
     return found[0] if len(found) == 1 else None
@@ -4567,26 +4592,9 @@ def _win_pointer_in_window(window, at=None):
     return (point.x, point.y) if under and user.GetAncestor(under, 2) == window else None
 
 
-def _gecko_sight(provider, node):
-    """A visible document as it reads now: (role, address, name, rectangle), or None.
-
-    Firefox 162 answers every tree walk with a new COM object, so two reads of one document no longer
-    share an IUnknown (#1667). What the document says about itself, and where it stands, still match.
-    """
-    if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
-        return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
-    left, top, width, height = provider.rectangle(node)
-    if not (width > 0 and height > 0):
-        return None
-    return 15, provider.text(node, 11), provider.text(node, 10), (left, top, width, height)
-
-
-def _gecko_hover(provider, document, at):
-    """A real MSAA link under the point, whose ancestor chain reaches the selected document."""
+def _gecko_hover(provider, target, at):
+    """A real MSAA link under the point, whose ancestor chain reaches a document with the selected one's sight."""
     if at is None:
-        return {}
-    target = _gecko_sight(provider, document)
-    if not target:
         return {}
     node = provider.at_point(at)
     seen, found = set(), []
@@ -4618,19 +4626,19 @@ def _gecko_hover(provider, document, at):
 def _gecko_snapshot(window, app, at=None):
     """Two document selections bracket two hit-tests, all inside the existing reader deadline."""
     identity = _win_document_identity(window, app)
-    if app not in WIN_GECKO or not identity:
+    if app not in WIN_GECKO or not identity or not _gecko_ordinary_window(_win_title(window), app):
         return {}
     provider = _WindowsMSAA()
     try:
         first = _gecko_document(provider, provider.root(window))
-        seen = _gecko_sight(provider, first[0]) if first else None
-        if not seen:
+        if not first:
             return {}
+        held, seen = first
         point = _win_pointer_in_window(window, at)
         hovered = {}
         try:
-            hovered = _gecko_hover(provider, first[0], point)
-            if hovered and (_gecko_hover(provider, first[0], point) != hovered
+            hovered = _gecko_hover(provider, seen, point)
+            if hovered and (_gecko_hover(provider, seen, point) != hovered
                             or _win_pointer_in_window(window, point) != point):
                 hovered = {}
         except Exception:
@@ -4638,10 +4646,10 @@ def _gecko_snapshot(window, app, at=None):
         second = _gecko_document(provider, provider.root(window))
         # The first node is still held: after a navigation or a tab switch it is gone, hidden or changed,
         # even where the new document has the same address, title and place.
-        if not second or first[1] != second[1] or _gecko_sight(provider, second[0]) != seen \
-                or _gecko_sight(provider, first[0]) != seen or _win_document_identity(window, app) != identity:
+        if not second or second[1] != seen or _gecko_sight(provider, held) != seen \
+                or _win_document_identity(window, app) != identity:
             return {}
-        result = dict(first[1])
+        result = {'value': seen[0], 'name': seen[1]}
         if hovered:
             result.update(hover_value=hovered['value'], hover_name=hovered['name'])
         return result
