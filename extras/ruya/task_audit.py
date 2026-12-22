@@ -3,6 +3,9 @@ import hashlib
 import re
 
 MARK = re.compile(r"(?i)(?:^\s*(?:[-*+]|\d+[.)])?\s*\[\s\]|\b(?:açık(?:\s+iş(?:ler)?)?|sıradaki|bekliyor|next|todo|open|pending)(?=\s|[.:]|$)|\bstatus:\s*(?:active|in_progress)\b)")
+DONE = re.compile(r"(?i)(?:(?:[-*+]|\d+[.)])\s*)?\[x\]")
+# A backtick fence has no backtick after its run: a ```code``` line is inline code.
+FENCE = re.compile(r"(`{3,}(?=[^`]*$)|~{3,})(.*)")
 STATES = ("tracked", "closed", "parked", "missing", "uncertain")
 
 
@@ -12,10 +15,11 @@ def inventory(notes):
         fence = ""
         for n, raw in enumerate(text.splitlines(),1):
             line = raw.strip()
-            if line.startswith(("\x60\x60\x60","~~~")):
-                fence = "" if fence == line[:3] else fence or line[:3]
+            mark = FENCE.match(line)
+            if mark and (not fence or mark[1].startswith(fence) and not mark[2].strip()):
+                fence = "" if fence else mark[1]
                 continue
-            if fence or not MARK.search(line) or re.match(r"(?i)^(?:[-*+]\s*)?\[x\]",line):
+            if fence or not MARK.search(line) or DONE.match(line):
                 continue
             tag = hashlib.sha256(f"{key}\0{n}\0{line}".encode()).hexdigest()[:16]
             items.append(dict(id=tag,source=key,line=n))
