@@ -648,6 +648,14 @@ def _windows_security_descriptor(path, parts):
     return raw
 
 
+def _windows_label(path):
+    """The mandatory integrity label entries of path, b'' without one."""
+    raw = _windows_security_descriptor(path, 0x10)  # LABEL_SECURITY_INFORMATION
+    # Only the entries: header flags can differ between two files that carry no label.
+    start = int.from_bytes(raw[12:16], 'little')
+    return raw[start + 8:start + int.from_bytes(raw[start + 2:start + 4], 'little')] if start else b''
+
+
 def _windows_owner_name(path):
     r"""Best-effort Windows account name (DOMAIN\Name or SID string) for path's owner."""
     try:
@@ -761,7 +769,10 @@ def _copy_windows_security_metadata(source, staged):
     owner = _windows_security_descriptor(source, 0x01)  # owner
     if owner != _windows_security_descriptor(staged, 0x01):
         try:
-            _apply(0x01, owner)
+            # The gate does not see integrity labels. A note with its own label keeps the owner
+            # refusal: the replacement would drop the label and with it a client's access.
+            if _windows_label(source) == _windows_label(staged):
+                _apply(0x01, owner)
         except OSError:
             pass
 

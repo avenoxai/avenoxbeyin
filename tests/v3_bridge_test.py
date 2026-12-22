@@ -2550,7 +2550,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
               patch.object(ctypes, 'WinDLL', create=True, side_effect=OSError('advapi32 unavailable'))):
             bridge._copy_windows_security_metadata('source', 'staged')
 
-    def copy_then_check(self, *, owner_assignable):
+    def copy_then_check(self, *, owner_assignable, labels=(b'', b'')):
         """Copy, then run the real gate, against one stateful fake advapi32 and kernel32 (#1600)."""
         import ctypes
 
@@ -2559,6 +2559,13 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
                  'staged': {0x01: b'O:session', 0x02: b'G:session', 0x04: b'D:session'}}
 
         def descriptor(path, parts):
+            if parts == 0x10:
+                entries = dict(zip(('source', 'staged'), labels))[str(path)]
+                if isinstance(entries, OSError):
+                    raise entries
+                # Self-relative: a 20 byte header whose SACL offset leads to an 8 byte ACL header.
+                acl = b'\x02\0' + (8 + len(entries)).to_bytes(2, 'little') + b'\x01\0\0\0' + entries
+                return b'\x01\0' + b'\x10\x80' + bytes(8) + (20).to_bytes(4, 'little') + bytes(4) + acl
             return b'|'.join(state[str(path)][part] for part in components if parts & part)
 
         def set_file_security(path, parts, value):
@@ -2588,6 +2595,27 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
     def test_an_assignable_owner_is_copied_and_passes_the_gate(self):
         state = self.copy_then_check(owner_assignable=True)
         self.assertEqual(state['staged'], state['source'])
+
+    def test_an_integrity_label_the_replacement_would_drop_keeps_the_refusal(self):
+        # The gate compares owner, group and DACL only; before the owner copy the owner refused this.
+        unreadable = OSError('label not available')
+        for labels in ((b'low label', b''), (b'', b'low label'), (b'low label', b'high label'), (unreadable, b'')):
+            with self.subTest(labels=labels), self.assertRaisesRegex(OSError, 'different owner'):
+                self.copy_then_check(owner_assignable=True, labels=labels)
+        state = self.copy_then_check(owner_assignable=True, labels=(b'same label', b'same label'))
+        self.assertEqual(state['staged'], state['source'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_windows_label_on_a_real_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain, low = Path(tmp) / 'plain.md', Path(tmp) / 'low.md'
+            plain.write_text('a', encoding='utf-8')
+            low.write_text('b', encoding='utf-8')
+            self.assertEqual(bridge._windows_label(plain), b'')
+            done = subprocess.run(['icacls', str(low), '/setintegritylevel', 'Low'], capture_output=True, timeout=60)
+            if done.returncode:
+                self.skipTest('icacls could not set an integrity level here')
+            self.assertNotEqual(bridge._windows_label(low), b'')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows only')
     def test_windows_owner_name_and_copy_on_real_files(self):
