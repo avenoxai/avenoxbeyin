@@ -248,8 +248,8 @@ def _int(value, default, low, high):
 
 
 def _hour(value):
-    # isdecimal: '²' isdigit() içinde rakamdır ama int() onu okuyamaz.
-    return int(value) if value.isdecimal() and int(value) < 24 else None
+    # isdecimal: '²' isdigit() içinde rakamdır ama int() onu okuyamaz. int() 4300 basamağı da aşamaz.
+    return int(value) if value.isdecimal() and len(value) < 19 and int(value) < 24 else None
 
 
 class PanelCore:

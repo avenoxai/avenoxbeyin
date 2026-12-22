@@ -135,8 +135,8 @@ class HostileTranscriptTest(unittest.TestCase):
     def test_non_ascii_digit_hour_is_ignored_like_any_bad_hour(self):
         # '²' str.isdigit() içinde rakamdır ama int() onu okuyamaz; panel 500 yerine süzgeci bırakır.
         core = panel.PanelCore(self.tmp / 'state', projects_dir=self.projects)
-        for hour in ('²', '25', 'x', ''):
-            with self.subTest(hour=hour):
+        for hour in ('²', '25', 'x', '', '1' * 5000):
+            with self.subTest(hour=hour[:5]):
                 self.assertIsNone(core.usage_summary({'saat': [hour]})['suzgec']['saat'])
                 self.assertIsNone(core.jev_summary({'saat': [hour]})['suzgec']['saat'])
 
