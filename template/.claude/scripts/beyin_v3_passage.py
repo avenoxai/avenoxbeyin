@@ -610,8 +610,9 @@ def _valid(entry, text):
 # _tokens must rebuild the cache instead of mixing old and new stems. The probe needs a
 # word every new rule changes; the #430 verb and vowel-loss rules left the 3.11 probe alone,
 # and the later active verb, devir and hyphenated name rules left the 3.12 probe alone.
+# No earlier probe word has the Azerbaijani ə, so its folding needs məktəb.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem")
+          " çalışıyor devri claude-mem məktəb")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
