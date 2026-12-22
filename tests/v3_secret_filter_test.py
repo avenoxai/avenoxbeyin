@@ -766,6 +766,98 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def assert_flag_value_masked(self, text, value):
+        """The value is gone in the note, in its JSON form and in a card's JSON inside JSON, and a
+        masked text is clean, or every later edit and Jev query of the note would be refused."""
+        nested = json.dumps(text, ensure_ascii=False)
+        for form in (text, nested, json.dumps(nested, ensure_ascii=False)):
+            with self.subTest(text=form):
+                filtered, count = redact(form, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(value, filtered)
+                self.assertEqual(redact(filtered, self.state), (filtered, 0))
+
+    def assert_flag_text_kept(self, text):
+        nested = json.dumps(text, ensure_ascii=False)
+        for form in (text, nested, json.dumps(nested, ensure_ascii=False)):
+            with self.subTest(text=form):
+                self.assertEqual(redact(form, self.state), (form, 0))
+
+    def test_short_password_flag_is_found_among_its_tools_own_arguments(self):
+        value = 'Synth3ticValue99xyz'
+        for text in ('sshpass -v -P word -p %s ssh h', 'sshpass -Pword: -p %s ssh h',
+                     'sshpass -p %s rsync -e "ssh -p 2222" a b', 'mysql app -uroot -p%s',
+                     'mysqldump app users -u root -p%s > x.sql', 'mysqldump -u root app -p%s > x.sql',
+                     'mysql -h "db host" -P 3307 --protocol tcp -e \'select 1;\' -p%s app',
+                     'docker exec mysql mysqldump -uroot -p%s app', 'bash -c "mysql -uroot -p%s"',
+                     'mysql.exe -uroot -p%s', 'mysqlcheck -p%s app', 'mariadb-import -p%s app',
+                     'mysql_upgrade -p%s', 'mysql -u root \\\n  -p%s app', 'mysql -u root \\\r\n  -p%s app',
+                     'mysql -u root\\\n  -p%s app',
+                     'docker --config x login ghcr.io -u ci -p %s', 'docker login -u ci -p%s',
+                     'docker login -u ci -p=%s', 'docker login \\\n  -u ci \\\n  -p %s ghcr.io',
+                     'podman login -u ci -p %s quay.io', 'redis-cli --tls -h h -p 6380 -n 1 -a %s info',
+                     'valkey-cli -a %s ping'):
+            if '\r' not in text:
+                self.assert_flag_value_masked(text % value, value)
+            else:
+                self.assertEqual(redact(text % value, self.state), (text % '[REDACTED]', 1))
+                self.assertEqual(redact(json.dumps(text % value), self.state)[1], 1)
+
+    def test_short_password_flag_value_is_masked_whole(self):
+        value = 'Synth3ticValue99xyz'
+        for text in ("mysql -p'ab c;%s' db", 'mysql -p"ab c&%s" db', 'mysql -pab\\;%s db', 'mysql -pab\\&%s db',
+                     'sshpass -p ab\\ %s ssh h', "mysql -pab'%s' db", 'mysql -pab"%s"cd db', "mysql -p'$x%s' db",
+                     'mysql -p#%s db', 'mysql -p,%s db', 'mysql -p",%s" db', 'mysql -p%s<x.sql', "mysql -p'%s'>x.sql", '(mysql -p%s)',
+                     'mysql -p%s, sonra', "mysql -p%s'yi dene", '`mysql -p%s`', 'docker login -u ci -p "%s"',
+                     "docker login -u ci -p '%s'", 'docker login -u ci -p %s.'):
+            self.assert_flag_value_masked(text % value, value)
+        # A weak value attached to the flag or in quotes is still a password.
+        for text, weak in (('mysql -uroot -proot db', '-proot'), ('mysql -uroot -p1234 db', '1234'),
+                           ("sshpass -p 'gizlim' ssh h", 'gizlim'), ('sshpass -pgizlim ssh h', 'gizlim'),
+                           ('redis-cli -a foobared9 ping', 'foobared9'), ('sshpass -p MyPass ssh h', 'MyPass'),
+                           ('sshpass -p kedi!kopek ssh h', 'kopek'),
+                           ('docker login -u a -p abcdefghijklmnop r', 'abcdefghijklmnop')):
+            self.assert_flag_value_masked(text, weak)
+
+    def test_short_flag_of_another_command_or_in_prose_stays_text(self):
+        for text in (
+                # The flag belongs to another command on the same line or on the next one.
+                'sshpass -e ssh -p 2222 deploy@host', 'sshpass -f pw.txt scp -p dosya9 h:',
+                'sshpass -p "$SSHPASS" ssh -p 2222 h', 'sshpass kur, sonra ssh -p 2222 h',
+                'docker run -d --name mysql -p3306:3306 mysql:8', 'docker run --name mysql -p127.0.0.1:3306:3306 x',
+                'docker run --name mariadb -p3300-3306:3300-3306/tcp x', 'mysql için mkdir -pv /var/lib/x',
+                'mysql verisi cp -pr a b', 'mysql ve psql -p5432', 'mysql -h x yerine ssh -p2222 h',
+                'mysql -u root -p ardından mkdir -pv /x', 'mysql -u root -p app; ssh -p2222 h',
+                'mysql -u root; ssh -p2222 h', 'mysql -u root | nc -p2222 h',
+                'mysql -u root\nssh -p2222 h', 'docker login then docker run -p 8080:80 nginx',
+                'docker login sonrası -p 8080:80 ile', 'docker login\ndocker run -p 80801 x', 'docker ps -p x99yz',
+                'redis-cli get x -a dosya99', 'redis-cli yoksa apt list -a redis7', 'redis-cli -h h -p 6379 ping',
+                'my-mysql -p99x', 'mysqld -p99x', 'tar -xpf a9.tar', 'mkdir -p a9/b', 'cp -p a9 b', 'psql -p 5432',
+                # The flag is named in a sentence.
+                'mysql -u root -p, sonra parola', 'mysql -u root -p.', '(mysql -u root -p)', '**mysql -u root -p**',
+                'mysql -u root -p<dump9.sql', "mysql -p'yi kullan", "mysql -p'yi kullan, Docker'da çalışır",
+                'mysql -p\u2019yi kullan', "'mysql -p' ile 'mysql -P' farklı", 'mysql -p/--password bayrağı',
+                'mysql -password', 'mysql -port 3306', 'sshpass -p kullanma, parola geçmişte kalır',
+                'sshpass -p kullanmamalısınız', 'Use sshpass -p only in tests', 'docker login -p yerine başka yol',
+                'docker login -p 80 kez', 'docker login -password-stdin', 'redis-cli -a parolayı açık yazar'):
+            self.assert_flag_text_kept(text)
+
+    def test_short_flag_placeholders_and_code_stay_text(self):
+        for text in (
+                'mysql -uroot -p<parola> db', 'mysql -uroot -p[parola9] db', 'mysql -uroot -pPASSWORD db',
+                'mysql -uroot -pparola db', 'mysql -uroot -pŞİFRE, sonra', 'mysql -uroot -pSifre db',
+                'mysql -uroot -pPASSWORD\nshow tables9', 'sshpass -p "$(cat pw9 x)" ssh h', 'docker login -p=$HUB9 r',
+                'mysql -uroot -pDB_PASSWORD db', 'mysql -uroot -p***** db', 'mysql -uroot -p%MYSQL_PWD% db',
+                'mysql -uroot -p{{ db_pass9 }} db',
+                'sshpass -p "<parolanız 9>" ssh h', 'docker login -u ci -p "{{ hub_pass9 }}"',
+                'docker login -u ci -p ${{ secrets.HUB9 }}', 'docker login -u ci -p "${HUB9}"',
+                "mysql -uroot -p'$PASS9' db", "mysql -uroot -p'$pass' db", 'mysql -uroot -p$PASS9 db',
+                'f"sshpass -p {pw9} ssh {host}"', '"mysql -u%s -p%s %s" % x', '"mysql -p%(pw9)s" % x',
+                '"docker login -p " + token9 + " r"', "'mysql -p'.$pass9.' db'", "'mysql -p'+pass9+' db'",
+                '{"command":"mysql -u root -p","x9":true,"y":1}', '["sshpass -p","x9","y"]',
+                'mysql -uroot -p[REDACTED]>x.sql', 'sshpass -p "[REDACTED]" ssh h'):
+            self.assert_flag_text_kept(text)
+
     def test_long_cli_flags_with_a_space_are_redacted(self):
         value = 'Synth3ticValue99xyz'
         for text in ('mysql --password %s -u root', 'docker login --password "%s"',
@@ -1325,7 +1417,12 @@ class SecretFilterTest(unittest.TestCase):
                      'curl -u "' + 'a' * 100000,
                      'privkey' + ' ' * 100000 + 'x', 'private key ' * 20000,
                      'privkey=' + 'a' * 100000, 'privkey' + ' =' * 50000,
-                     'özel anahtar ' + '\\' * 100000 + '"'):
+                     'özel anahtar ' + '\\' * 100000 + '"',
+                     'mysql ' * 20000, 'mysql -a ' * 15000, 'mysql -a b c ' * 10000, 'mysql -a"' * 15000,
+                     'mysql -a "' * 12000, 'mysql -p"a ' * 12000, 'mysql \\\n' * 15000, 'mysql -' + 'a' * 100000,
+                     'mysql -p' + '\\a' * 50000, 'mysql -p' + "a'b" * 40000, 'mysql' + ' ' * 100000 + 'x',
+                     'docker login ' * 10000, 'docker -a login -a ' * 6000, 'sshpass -P a -v ' * 8000,
+                     'redis-cli -h a ' * 8000):
             with self.subTest(text=text[:12], length=len(text)):
                 # The bound is relative to plain text of the same length on this machine, so a slow
                 # runner does not fail a linear scan; a quadratic one is thousands of times slower.
