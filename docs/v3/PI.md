@@ -101,6 +101,9 @@ an absent or `unknown` ID queues nothing. Pi supplies `PI_SESSION_ID` to its sta
 shell tools, so successful `beyin.py note-create/task-create/task-update` shell
 writes also open the matching receipt reminder window. Shell tools that do not
 expose the session ID cannot provide this automatic association.
+When one client runs inside another's shell, both session IDs are present and
+nothing tells the inner one apart. The write opens the window of each, so the
+other client can ask once more than needed, but neither misses its reminder.
 
 The agent submits `receipt --harness pi --session SESSION ...`, using the receipt
 session from injected context (the shared runtime's hash, not a guessed ID). Without
