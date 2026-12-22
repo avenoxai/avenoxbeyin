@@ -13255,7 +13255,7 @@ def _agent_create_binary(path):
 def _agent_rename_noreplace(source, target):
     """OS-exclusive, same-directory rename; no check-then-replace or copy fallback.
 
-    Windows os.rename refuses every existing destination. Linux renameat2 uses
+    Windows os.rename refuses every existing destination. Linux and Android renameat2 use
     RENAME_NOREPLACE; macOS renamex_np uses RENAME_EXCL. A kernel/filesystem lacking
     this operation must report failure, leaving the staged bytes unpublished.
     """
@@ -13265,7 +13265,7 @@ def _agent_rename_noreplace(source, target):
         return
     import ctypes as C
     libc = C.CDLL(None, use_errno=True)
-    if sys.platform.startswith('linux'):
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         rename = getattr(libc, 'renameat2', None)
         if rename is not None:
             rename.argtypes = [C.c_int, C.c_char_p, C.c_int, C.c_char_p, C.c_uint]
