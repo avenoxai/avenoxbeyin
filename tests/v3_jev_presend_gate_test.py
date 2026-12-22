@@ -412,7 +412,8 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
     def test_a_permission_changed_only_in_the_index_is_honoured(self):
         # update_task leaves the Markdown file, and so its hash, as it was.
         for path in self.paths():
-            for change in (dict(remote_allowed=False), dict(sensitivity='sensitive'), dict(visibility='private')):
+            for change in (dict(remote_allowed=False), dict(sensitivity='sensitive'), dict(visibility='private'),
+                           dict(project='elsewhere')):  # still sendable, but no longer in the scope that was asked
                 with self.subTest(path=path, change=change):
                     client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
                     row = next(r for r in self.store._records() if r['id'] == 'server')

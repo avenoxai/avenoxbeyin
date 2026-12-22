@@ -34,6 +34,8 @@ class RegistryTest(unittest.TestCase):
         for name in client.PROVIDERS:
             # The block is what set_mode saves for a chosen provider.
             self.assertEqual(set(client._environment({'provider': name, name: {}})), {client.key_variable(name)})
+        bound = dict(provider='vercel', vercel=dict(key='TYPESAFE_API_KEY', base_url='https://old.invalid'))
+        self.assertEqual(set(client._environment(bound)), {'TYPESAFE_API_KEY'})
 
     def test_explicit_unknown_provider_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'provider_unknown'):
@@ -180,6 +182,10 @@ class RegistryTest(unittest.TestCase):
                 client.set_mode(self.state, 'off')
                 self.assertEqual(client.set_mode(self.state, 'on', provider='typesafe')['mode'], 'on')
                 self.assertEqual(self.sent()[0], [('https://api.typesafe.ai/v1/systemone', 'old')])
+        # An older file that names TypeSafe's own address has no bridge to bind.
+        written, status = self.choose_vercel(dict(mode='on', provider='vercel', base_url='https://api.typesafe.ai/'),
+                                             dict(TYPESAFE_API_KEY='old'))
+        self.assertEqual((written['vercel'], status['vercel']['endpoint']), ({}, None))
 
     def test_no_spelling_of_the_typesafe_host_gets_the_vercel_key(self):
         # urllib or the name lookup turns each of these into api.typesafe.ai.
@@ -197,6 +203,7 @@ class RegistryTest(unittest.TestCase):
                     mode='shadow', provider='vercel', vercel=dict(key='TYPESAFE_API_KEY', base_url=base))))
                 calls, result = self.sent()
                 self.assertEqual((calls, result['diagnostics']), ([], ['endpoint_invalid']))
+                self.assertFalse(client.inspect_config(self.state)['valid'])
 
     def test_a_vercel_file_saved_by_3_29_0_keeps_its_destination(self):
         other_app = dict(VERCEL_API_KEY='other-app', VERCEL_BASE_URL='https://other-app.invalid')

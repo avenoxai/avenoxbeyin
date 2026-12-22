@@ -208,6 +208,7 @@ class RemotePolicyTest(unittest.TestCase):
                     self.assertEqual(answer['claims'][0]['diagnostics'], ['source_local_only'])
                 self.assertNotIn('MARKERLOCALONLY a', self.payload())
                 self.assertNotIn('MARKERLOCALONLY b', self.payload())
+        self.assertFalse(advisor.advisor_gate(self.store)(dict(source='../disari.md')))  # with a policy, as before
         (self.vault / POLICY).unlink()
         allowed = advisor.advisor_gate(self.store)
         page = dict(source='Acik/home.md', homepage_dependencies=[dict(source='daily/2026-01-01.md')])
