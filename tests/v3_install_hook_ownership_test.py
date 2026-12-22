@@ -6,17 +6,21 @@ hook handlers; a handler that only looks similar (a personal ~/.claude/hooks/ses
 script whose name merely contains beyin_v3_hook.py) is the user's and stays wired.
 """
 import base64
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
-from v3_package_helpers import ROOT, isolated_env
+from v3_hook_previous_release_test import previous_release
+from v3_package_helpers import ROOT, build_package, isolated_env, run_python
 
 FILES = ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json')
 
@@ -179,12 +183,6 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertFalse(set(mine) & set(commands), commands)
         self.assertTrue(set(theirs) <= set(commands), commands)
         self.assertEqual(result.get('kept_other_state_hooks'), [{'file': '.claude/settings.json', 'event': 'PreCompact'}])
-        from unittest import mock
-        with mock.patch.object(self.installer.os.path, 'realpath', side_effect=os.path.realpath) as spy:
-            for command in theirs:
-                handler = {'type': 'command', 'command': command}
-                self.assertTrue(self.installer.other_state_runner(handler, self.vault, self.state, resolve=False))
-            self.assertEqual(spy.call_count, 0)
         self.cli('--uninstall')
         self.assertEqual(path.read_bytes(), written)
 
@@ -275,22 +273,6 @@ class HookOwnershipTest(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), before)
                     self.assertIn(cloud, all_commands(path))
                 path.write_bytes(installed)  # the next file starts from the installed state
-
-    def test_resolve_false_reads_no_disk_for_other_state_check(self):
-        # Uninstall and client off ask with resolve=False: no link is followed, no path is resolved.
-        from unittest import mock
-        link = self.base / 'vault-link'
-        link.symlink_to(self.vault, target_is_directory=True)  # a spelling only a resolve would match
-        other = self.installer.commands([sys.executable, link / '.claude/scripts/beyin_v3_hook.py', '--vault', link,
-                                         '--state', self.base / 'cloud-state', '--harness', 'claude'])[0]
-        handler = {'type': 'command', 'command': other}
-        real = os.path.realpath
-        with mock.patch.object(self.installer.os.path, 'realpath', side_effect=real) as spy:
-            self.assertFalse(self.installer.other_state_runner(handler, self.vault, self.state, resolve=False))
-            self.assertTrue(self.installer.managed_handler(handler, [], (), self.vault, resolve=False, state=self.state))
-            self.assertEqual(spy.call_count, 0)
-            self.assertTrue(self.installer.other_state_runner(handler, self.vault, self.state, resolve=True))
-            self.assertGreater(spy.call_count, 0)
 
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
@@ -400,6 +382,17 @@ class SharedSettingsTest(unittest.TestCase):
         return sorted((event, handler['command']) for event, groups in data.get('hooks', {}).items()
                       for group in groups for handler in group['hooks'])
 
+    def off(self):
+        (self.vault / '.beyin-parts.json').write_bytes(json.dumps({'parts': {'hooks/claude': 'off'}}).encode())
+
+    def link(self, name, target):
+        path = self.base / name
+        try:
+            os.symlink(target, path, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        return path
+
     def test_a_state_path_is_read_as_the_shell_and_the_hook_read_it(self):
         # `--state="/tmp/state cloud"` was split again into `--state=/tmp/state` and `cloud`, so a cloud
         # registration next to this install's folder read as this install's and was deleted.
@@ -438,6 +431,291 @@ class SharedSettingsTest(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def record_of_3_29_0(self, cloud):
+        """The record and file 3.29.0 left: it retired another state's runner too and kept no list."""
+        self.cli()
+        self.drop(cloud)
+        self.edit(lambda data: data.update(hooks={event: [g for g in groups if g['hooks']]
+                                                  for event, groups in data['hooks'].items()}))
+        manifest = self.state / 'v3-install.json'
+        record = json.loads(manifest.read_bytes())
+        item, raw = record['files'][FILES[1]], self.shared.read_bytes()
+        item.pop('retired', None)
+        item.update(installed_hash=hashlib.sha256(raw).hexdigest(), installed_content=base64.b64encode(raw).decode())
+        manifest.write_bytes(json.dumps(record).encode())
+
+    def test_a_runner_3_29_0_retired_comes_back(self):
+        # The same command on two events, as one client's registration reads. The user may put it back
+        # by hand: `again` on a third event, where it stays next to the two retired ones, and
+        # `again, deleted` on Stop, where taking it out later is their decision.
+        for step in ('uninstall', 'update twice', 'edit', 'again', 'again, deleted', 'off', 'edit, off'):
+            with self.subTest(step=step):
+                self.fresh()
+                cloud = self.runner(self.base / 'cloud')
+                written = self.write({'SessionStart': [['mine', self.V2, cloud]], 'Stop': [[cloud]]})
+                self.record_of_3_29_0(cloud)
+                self.assertEqual(self.rows(), [('SessionStart', 'mine')])
+                expected = [('SessionStart', 'mine'), ('SessionStart', cloud), ('Stop', cloud)]
+                if step == 'again':
+                    self.add('PreCompact', cloud)
+                    expected.append(('PreCompact', cloud))
+                if step == 'again, deleted':
+                    self.add('Stop', cloud)
+                    expected.remove(('Stop', cloud))
+                if step not in ('uninstall', 'off'):
+                    self.cli()
+                if step == 'again, deleted':
+                    self.drop(cloud)
+                if step in ('update twice', 'again, deleted'):
+                    self.cli()
+                if step.startswith('edit'):
+                    self.add('SessionStart', 'later')
+                    expected.append(('SessionStart', 'later'))
+                if step.endswith('off'):
+                    self.off()
+                    self.cli()
+                    self.assertEqual(self.rows(), sorted(expected))  # V2 stays out under `off`
+                    continue
+                self.cli('--uninstall')
+                self.assertEqual(self.rows(), sorted(expected + [('SessionStart', self.V2)]))
+                if step.startswith('u'):
+                    self.assertEqual(self.shared.read_bytes(), written)
+
+    def test_the_previous_release_upgrades_and_rolls_back(self):
+        old = previous_release(self.base / 'previous', 'v3.29.0')
+        package = build_package(self.base / 'next.zip', '9.9.9', self.env)
+        cloud = self.runner(self.base / 'cloud')
+        written = self.write({'SessionStart': [['mine', self.V2, cloud]], 'Stop': [[cloud]]})
+        manifest = self.state / 'v3-install.json'
+
+        def beyin(*args):
+            done = run_python(self.vault / 'beyin.py', ['--json', *args], self.vault, self.env)
+            self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+
+        self.cli('--version', '3.29.0', root=old)
+        self.assertNotIn(('Stop', cloud), self.rows())
+        before = manifest.read_bytes(), self.shared.read_bytes()
+        beyin('update', '--package', str(package))
+        self.assertEqual(len(json.loads(manifest.read_bytes())['files'][FILES[1]]['retired']), 3)
+        later = self.runner(str(self.state) + ' cloud')
+        self.add('Stop', later)
+        beyin('rollback')
+        self.assertEqual(manifest.read_bytes(), before[0])
+        self.assertIn(('Stop', later), self.rows())
+        self.shared.write_bytes(before[1])
+        beyin('update', '--package', str(package))
+        # The older installer reads the new record: the list is one more key it does not look at.
+        self.cli('--uninstall', root=old)
+        self.assertEqual(self.shared.read_bytes(), written)
+
+    def test_another_states_runner_through_a_link_to_the_vault_stays(self):
+        # `off` and uninstall read the path without following the link, took the runner for one of
+        # another vault and removed it.
+        for step in ('off', 'uninstall', 'link removed'):
+            with self.subTest(step=step):
+                self.fresh()
+                alias = self.link('alias', self.vault)
+                before, after = (self.runner(self.base / name, alias) for name in ('cloud', 'cloud-2'))
+                self.write({'Stop': [['mine', before]]})
+                self.cli()
+                self.add('Stop', after)
+                self.cli()
+                if step == 'link removed':
+                    alias.unlink()
+                if step == 'off':
+                    self.off()
+                self.cli(*(() if step == 'off' else ('--uninstall',)))
+                self.assertEqual(self.rows(), sorted([('Stop', 'mine'), ('Stop', before), ('Stop', after)]))
+
+    def test_no_edit_of_the_shared_settings_stops_uninstall(self):
+        # Beyin has no registration of its own in this file, so there is nothing an edit could break.
+        # What install retired comes back next to the edit; a runner of this install goes with it.
+        cloud, foreign = (self.runner(self.base / name, vault) for name, vault in
+                          (('cloud', None), ('other-state', self.base / 'other vault')))
+        own = self.runner(self.state)
+        start = [('SessionStart', 'mine'), ('SessionStart', self.V2), ('SessionStart', cloud), ('SessionStart', foreign)]
+        edits = {
+            'another key': (lambda: self.edit(lambda data: data.update(model='opus')), [], []),
+            'other state deleted': (lambda: self.drop(cloud), [('SessionStart', cloud)], []),
+            'handler added to the event': (lambda: self.add('SessionStart', 'later'), [], [('SessionStart', 'later')]),
+            'all hooks deleted': (lambda: self.edit(lambda data: data.pop('hooks')),
+                                  [('SessionStart', 'mine'), ('SessionStart', cloud)], []),
+            'own runner added': (lambda: self.add('Stop', own, self.RUNNER + '--harness claude'), [], []),
+            'V2 and foreign runners added': (lambda: self.add('Stop', self.V2, foreign), [],
+                                             [('Stop', self.V2), ('Stop', foreign)]),
+        }
+        for name, (change, gone, added) in edits.items():
+            with self.subTest(edit=name):
+                self.fresh_same()
+                hooks = json.loads(self.write({'SessionStart': [['mine', self.V2, cloud, foreign]]}))['hooks']
+                self.cli()
+                self.assertEqual(self.rows(), sorted([('SessionStart', 'mine'), ('SessionStart', cloud)]))
+                change()
+                if name == 'other state deleted':  # an update records the edit
+                    self.cli()
+                result = self.cli('--uninstall')
+                self.assertEqual(self.rows(), sorted([row for row in start if row not in gone] + added))
+                self.assertNotIn('unrestored_settings', result)
+                if name == 'another key':
+                    self.assertEqual(json.loads(self.shared.read_bytes())['hooks'], hooks)
+
+    def fresh_same(self):
+        """A clean vault and state on the same paths, so the commands of the test stay valid."""
+        for folder in (self.vault, self.state):
+            if folder.exists():
+                shutil.rmtree(folder)
+        self.count -= 1
+        self.fresh()
+
+    def test_off_leaves_what_the_user_put_into_the_shared_settings(self):
+        # `off` takes out this install's own runner and nothing else, also over an edited file.
+        foreign, own = self.runner(self.base / 'other-state', self.base / 'other vault'), self.runner(self.state)
+        for added in ((), (own,)):
+            with self.subTest(own=bool(added)):
+                self.fresh_same()
+                self.write({'Stop': [['mine', self.V2, foreign]]})
+                self.cli()
+                self.edit(lambda data: data['hooks'].pop('Stop'))
+                self.add('Stop', 'mine', self.V2, foreign, *added)
+                edited = json.dumps(json.loads(self.shared.read_bytes()), indent=7).encode()
+                self.shared.write_bytes(edited)
+                self.off()
+                result = self.cli()
+                self.assertEqual(self.rows(), sorted([('Stop', 'mine'), ('Stop', self.V2), ('Stop', foreign)]))
+                self.assertIn(FILES[1], result['removed' if added else 'preserved_excluded'])
+                if not added:
+                    self.assertEqual(self.shared.read_bytes(), edited)
+
+    def test_uninstall_from_off_reports_no_handler_as_unrestored(self):
+        # A client switched off gets no V2 registration back, by design: nothing went missing.
+        self.write({'Stop': [['mine', self.V2]]})
+        self.cli()
+        self.off()
+        self.assertNotIn('unrestored_settings', self.cli('--uninstall'))
+        self.assertEqual(self.rows(), [('Stop', 'mine')])
+
+    def test_off_takes_a_retired_encoded_runner_out_of_the_local_file_again(self):
+        # settings.local.json is the machine's own: a stale registration synced back in is not the user's.
+        stale = encoded("& 'python3' '" + str(self.base / 'old vault/.claude/scripts/beyin_v3_hook.py') +
+                        "' '--harness' 'claude'; exit $LASTEXITCODE")
+        self.write({'Stop': [['mine', stale]]}, self.local)
+        self.cli()
+        self.assertNotIn(('Stop', stale), self.rows(self.local))
+        self.add('Stop', stale, path=self.local)
+        self.off()
+        self.cli()
+        self.assertEqual(self.rows(self.local), [('Stop', 'mine')])
+
+    def test_the_recorded_command_goes_with_uninstall_in_either_form(self):
+        # The record names both forms of the registration; the encoded one shows no runner path.
+        self.write({'Stop': [['mine']]})
+        self.cli()
+        recorded = json.loads((self.state / 'v3-install.json').read_bytes())['commands']
+        self.assertTrue([command for command in recorded if 'EncodedCommand' in command])
+        self.add('Stop', *recorded)
+        self.cli('--uninstall')
+        self.assertEqual(self.rows(), [('Stop', 'mine')])
+
+    def test_a_runner_the_state_moved_to_is_this_installs(self):
+        # Added after install, so no original holds it: retired for good, and nothing to report.
+        moved = self.base / 'moved'
+        self.write({'Stop': [['mine']]})
+        self.cli()
+        self.add('Stop', self.runner(moved))
+        self.cli()
+        self.state.rename(moved)
+        self.state = moved
+        self.cli()
+        self.assertEqual(self.rows(), [('Stop', 'mine')])
+        self.assertNotIn('unrestored_settings', self.cli('--uninstall'))
+        self.assertEqual(self.rows(), [('Stop', 'mine')])
+
+    def test_a_command_that_wraps_the_own_runner_stays_and_is_named(self):
+        # Taking it out would take the user's part with it. Its runner is gone, so the result says so.
+        wrapped = ['log.sh; ' + self.runner(self.state), 'log.sh ' + self.runner(self.state),
+                   self.runner(self.state) + ' && log.sh']
+        self.write({'Stop': [['mine']]})
+        self.cli()
+        self.add('Stop', *wrapped)
+        result = self.cli('--uninstall')
+        self.assertEqual(self.rows(), sorted([('Stop', command) for command in ['mine', *wrapped]]))
+        self.assertEqual(result['hook_registrations_left'], [{'file': FILES[1], 'events': ['Stop']}])
+
+    def test_another_spelling_of_the_state_folder_is_this_installs(self):
+        # By file identity, as the installer reads the vault: letter case and Unicode form differ
+        # only on a volume that tells them apart.
+        self.fresh('Müşteri')
+        spelled = [self.base / name for name in ('MÜŞTERİ'.replace('İ', 'I'), unicodedata.normalize('NFD', 'Müşteri'))]
+        self.write({'Stop': [['mine']]})
+        self.cli()
+        others = [path for path in spelled if not path.exists()]
+        self.add('Stop', *map(self.runner, spelled))
+        self.cli('--uninstall')
+        self.assertEqual(self.rows(), sorted([('Stop', 'mine')] + [('Stop', self.runner(path)) for path in others]))
+
+    def test_own_runner_through_links_goes_with_uninstall(self):
+        self.write({'Stop': [['mine']]})
+        self.cli()
+        self.add('Stop', self.runner(self.state, self.link('alias', self.vault)), self.runner(self.link('states', self.state)))
+        self.cli('--uninstall')
+        self.assertEqual(self.rows(), [('Stop', 'mine')])
+
+    def test_an_edited_event_of_the_local_hook_files_gets_its_retired_handler_back(self):
+        # The merge by whole events refused the uninstall when the user had touched the same event.
+        for name in (FILES[0], FILES[2]):
+            path = self.vault / name
+            self.write({'SessionStart': [['mine', self.V2]]}, path)
+        agents = self.vault / '.agents/hooks.json'
+        agents.parent.mkdir()
+        legacy = {'avenox-beyin': {'Stop': [{'type': 'command', 'command': 'old'}]}, 'mine': {'Stop': []}}
+        agents.write_bytes(json.dumps(legacy).encode())
+        self.cli()
+        for name in (FILES[0], FILES[2]):
+            self.add('SessionStart', 'later', path=self.vault / name)
+        self.edit(lambda data: data.update(later={'Stop': []}), agents)
+        self.cli('--uninstall')
+        self.assertEqual(json.loads(agents.read_bytes()), dict(legacy, later={'Stop': []}))
+        for name in (FILES[0], FILES[2]):
+            with self.subTest(file=name):
+                self.assertEqual(self.rows(self.vault / name),
+                                 sorted([('SessionStart', 'mine'), ('SessionStart', self.V2), ('SessionStart', 'later')]))
+
+    def test_an_encoded_runner_of_another_state_the_user_deleted_stays_deleted(self):
+        # The Windows form shows no path, so install never retires it here; missing means deleted.
+        kept, deleted = (encoded("& 'python3' '" + str(self.vault / '.claude/scripts/beyin_v3_hook.py') + "' '--state' '" +
+                                 str(self.base / name) + "'; exit $LASTEXITCODE") for name in ('cloud', 'cloud-2'))
+        self.write({'Stop': [['mine', kept]], 'PreCompact': [[deleted]]})
+        self.cli()
+        self.assertEqual(len(self.rows()), 3)
+        self.drop(deleted)
+        self.cli()
+        self.cli('--uninstall')
+        self.assertEqual(self.rows(), sorted([('Stop', 'mine'), ('Stop', kept)]))
+
+    def test_shared_settings_that_cannot_be_read_stay_and_the_original_is_kept(self):
+        broken = b'<<<<<<< HEAD\n{}\n'
+        for name, change, off in (('merge conflict', broken, False), ('odd shape', b'{"hooks": {"Stop": [null]}}', False),
+                                  ('deleted', None, False), ('off', broken, True)):
+            with self.subTest(name=name):
+                self.fresh()
+                written = self.write({'Stop': [['mine', self.V2]]})
+                self.cli()
+                if change is None:
+                    self.shared.unlink()
+                else:
+                    self.shared.write_bytes(change)
+                if off:
+                    self.off()
+                    self.cli()  # the unreadable file does not stop the install either
+                result = self.cli('--uninstall')
+                self.assertEqual(self.shared.read_bytes() if self.shared.exists() else None, change)
+                kept = self.state / 'settings.json.before-beyin'
+                if off or change is None:
+                    self.assertFalse(kept.exists())
+                else:
+                    self.assertEqual(result['unrestored_settings'], str(kept))
+                    self.assertEqual(kept.read_bytes(), written)
 
 
 class UninstallReadsTheRecordTest(unittest.TestCase):

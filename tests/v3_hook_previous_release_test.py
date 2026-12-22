@@ -36,14 +36,14 @@ NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
 RUNNER = '.claude/scripts/beyin_v3_hook.py'
 
 
-def previous_release(target):
+def previous_release(target, tag=PREVIOUS):
     git = shutil.which('git')
     if git is None:
         raise unittest.SkipTest('git is not available')
-    done = subprocess.run([git, '-C', str(ROOT), 'archive', '--format=tar', PREVIOUS, 'scripts', 'template', 'VERSION'],
+    done = subprocess.run([git, '-C', str(ROOT), 'archive', '--format=tar', tag, 'scripts', 'template', 'VERSION'],
                           capture_output=True, timeout=120)
     if done.returncode:
-        raise unittest.SkipTest(PREVIOUS + ' is not in this checkout (fetch its tag to run this comparison)')
+        raise unittest.SkipTest(tag + ' is not in this checkout (fetch its tag to run this comparison)')
     with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
         archive.extractall(target, filter='data') if hasattr(tarfile, 'data_filter') else archive.extractall(target)
     return Path(target)

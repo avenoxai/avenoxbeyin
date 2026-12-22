@@ -142,6 +142,14 @@ install's (for example a registration you wrote for a cloud copy of the vault,
 with its own `$HOME/...` state) is yours: it stays in place and is listed as
 `kept_other_state_hooks`. Uninstall puts back the handlers install retired as the install record
 shows them, so a disk mounted or a link removed in between changes nothing.
+Releases up to 3.29.0 retired such a registration too: an update keeps it in the record, and
+uninstall or `off` puts it back.
+
+Beyin adds nothing to `.claude/settings.json`, so no edit of that file stops an uninstall. It takes
+out a runner of this vault and this `--state`, and puts what it had retired back next to your edit.
+A file that is not valid JSON by then (a merge left half done) stays as it is; the content from
+before the install is kept in the state folder as `settings.json.before-beyin`, named in the
+result as `unrestored_settings`.
 
 The choice is recorded as `kept_legacy` in the install manifest, so a later
 `update`, which takes no flags, or a reinstall without the flag does not ask for

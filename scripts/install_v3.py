@@ -475,6 +475,7 @@ mı? Varsa konu başına tek satır yaz, yoksa "yok" yaz.
 EMBEDDED_SKILLS = ((AUDIT_SKILL, AUDIT_SKILL_TEXT), (DATA_PULL_SKILL, DATA_PULL_SKILL_TEXT))
 
 V3_HOOK_RUNNER = ".claude/scripts/beyin_v3_hook.py"
+SHARED_SETTINGS = ".claude/settings.json"  # checked in; install registers Beyin in settings.local.json
 
 
 def hook_lines(text):
@@ -550,12 +551,6 @@ def beyin_runner(text, vault, kept=(), legacy=True, resolve=True):
     return None
 
 
-def settings_state(name, state):
-    """The --state the other-state exemption compares with: only the shared .claude/settings.json
-    has one (ee3e2880). The machine's own settings.local.json and .codex/hooks.json do not."""
-    return state if name == ".claude/settings.json" else None
-
-
 def runner_states(text):
     """The --state of each V3 runner a hook command starts; none for one without. Read as the hook's
     argparse does ("--state X" or "--state=X", the last one wins) and only from the argument list
@@ -575,7 +570,7 @@ def runner_states(text):
             return
 
 
-def other_state_runner(handler, vault, state, resolve=True):
+def other_state_runner(handler, vault, state):
     """True for a V3 runner of this vault that names a --state other than this install's.
 
     `.claude/settings.json` is checked in and shared, while install registers Beyin in the
@@ -584,22 +579,28 @@ def other_state_runner(handler, vault, state, resolve=True):
     copy of the vault, a container): it runs its own Beyin install and is not this one's to
     retire. A runner of another location (a moved vault) stays Beyin's, as before."""
     text = handler_text(handler)
-    found = beyin_runner(text, vault, legacy=False, resolve=resolve)
-    if not found or not found[1]:
-        return False
-    def other(named):
-        if named.startswith(("~", "$", "%")):
-            return True  # resolved by the shell of that environment: not this install's folder
-        try:
-            # The hook runs in the project folder, so a relative --state is read from the vault, as a
-            # relative runner path is (_names_vault), not from the installer's working folder.
-            named = os.path.join(vault, named)
-            # Without resolve no link is followed: the comparison must not read the disk.
-            same = os.path.realpath if resolve else os.path.abspath
-            return os.path.normcase(same(named)) != os.path.normcase(same(state))
-        except (OSError, ValueError):
-            return True
-    return any(map(other, runner_states(text)))
+    found = beyin_runner(text, vault, legacy=False)
+    # The hook runs in the project folder, so a relative --state is read from the vault, as a relative
+    # runner path is (_names_vault), not from the installer's working folder. One that only the shell
+    # of that environment resolves ("$HOME/...", "~/...", "%APPDATA%/...") is no folder here.
+    return bool(found and found[1]) and any(not _same_directory(os.path.join(vault, named), state)
+                                            for named in runner_states(text))
+
+
+def takes_out(name, handler, previous, kept, vault, state):
+    """True for a handler uninstall and `off` take out of a hook file, next to the retired ones.
+
+    Install writes no registration into the shared settings.json, so all there is the user's but
+    a V3 runner of this vault and this --state: that one starts the install that is going. A command
+    that does more than start it (a wrapper, a chain) stays, as a wrapped registration does."""
+    if name != SHARED_SETTINGS:
+        return managed_handler(handler, previous, kept, vault, resolve=False)
+    if handler.get("command", "") in previous:
+        return True
+    text = handler_text(handler)
+    found, words = beyin_runner(text, vault, legacy=False), hook_lines(text)[0]
+    return (bool(found and found[1]) and found[0] in words[:2] and not re.search(r"[;&|]", " ".join(words))
+            and not other_state_runner(handler, vault, state))
 
 
 def handler_text(handler):
@@ -613,7 +614,7 @@ def managed_handler(handler, previous, kept=(), vault=None, foreign=None, resolv
     command = handler.get("command", "")
     if command in previous:
         return True
-    if state is not None and other_state_runner(handler, vault, state, resolve):
+    if state is not None and other_state_runner(handler, vault, state):
         return False
     found = beyin_runner(handler_text(handler), vault, kept, resolve=resolve)
     if found and not found[1] and foreign is not None:
@@ -630,29 +631,59 @@ def encoded_beyin_hook(handler, vault=None, foreign=None, resolve=True):
 
 
 def _hook_handlers(raw):
+    """(event, handler) for every handler of a hook file; none for one that cannot be read."""
     try:
         data = json.loads(raw)
-        return [h for groups in data.get("hooks", {}).values() for group in groups for h in group.get("hooks", [])]
+        return [(event, h) for event, groups in data.get("hooks", {}).items() for group in groups
+                for h in group.get("hooks", []) if isinstance(h, dict)]
     except (ValueError, UnicodeError, TypeError, AttributeError):
         return []
 
 
-def retired_handlers(original, installed, vault=None, state=None):
-    """The handlers install took out of the original hook file, as recorded: Beyin runners of the
-    original that the installed file no longer holds. Uninstall reads this instead of asking the
-    file system again, so a volume mounted, a file restored or a link removed in between cannot
-    turn a retired handler into a user deletion (or a kept one into Beyin's). With `state`, another
-    state's runner (other_state_runner) is one install kept: gone from the installed file, the user
-    deleted it, and uninstall must not bring it back."""
+def handler_key(event, handler):
+    """One registration in a record. The event is part of it: a client's handler reads the same on each."""
+    return json.dumps([event, handler], sort_keys=True)
+
+
+def hook_keys(raw):
+    return {handler_key(event, h) for event, h in _hook_handlers(raw)}
+
+
+def retired_handlers(item, current):
+    """The handlers install took out of the original hook file (handler_key), as recorded. Uninstall
+    reads this instead of asking the file system again, so a volume mounted, a file restored or a
+    link removed in between cannot turn a retired handler into a user deletion (or a kept one into
+    Beyin's). The shared settings.json lists them (`retired`): install leaves another state's runner
+    there, so one that is missing was deleted by the user. Without the list they are the Beyin
+    runners of the original that the installed file no longer holds: every record up to 3.29.0,
+    which retired another state's runner too, and the files where install still does."""
+    if "retired" in item:
+        return set(item["retired"])
+    original = base64.b64decode(item["original"]) if item.get("original") is not None else b"{}"
+    installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
     runners = [V3_HOOK_RUNNER] + [root + name for root in (".claude/hooks/", ".codex/hooks/", ".agents/hooks/")
                                   for name in LEGACY_HOOK_FILES]
     def runner(handler):
         words = hook_words(handler_text(handler)) + hook_words(encoded_script(handler.get("command", "")))
         return any(word == path or word.endswith("/" + path) for word in words for path in runners)
-    key = lambda handler: json.dumps(handler, sort_keys=True)
-    still = {key(h) for h in _hook_handlers(installed) if isinstance(h, dict)}
-    return {key(h) for h in _hook_handlers(original) if isinstance(h, dict) and key(h) not in still and runner(h)
-            and not (state is not None and other_state_runner(h, vault, state, resolve=False))}
+    return {handler_key(event, h) for event, h in _hook_handlers(original) if runner(h)} - hook_keys(installed)
+
+
+def put_back(rest, before, original, retired):
+    """A hook file with the retired handlers of `original` registered again. `rest` is the file
+    without them, `before` the original without them: an event the user left alone is again
+    exactly the original's, and in any other the handlers come back next to the user's edit, in
+    groups of their own."""
+    hooks = dict(rest.get("hooks", {}))
+    for event, groups in original.get("hooks", {}).items():
+        if hooks.get(event) == before.get("hooks", {}).get(event):
+            hooks[event] = groups
+            continue
+        back = [dict(group, hooks=handlers) for group in groups
+                if (handlers := [h for h in group.get("hooks", []) if handler_key(event, h) in retired])]
+        if back:
+            hooks[event] = hooks.get(event, []) + back
+    return dict(rest, hooks=hooks) if hooks else rest
 
 
 def encoded_script(command):
@@ -887,21 +918,20 @@ def hook_identity(handler, previous):
     return handler
 
 
-def can_retire_hook(name, item, current, previous, kept, vault, state=None):
-    """Require a recorded install. Keep a deleted, wrapped or otherwise customized registration."""
-    state = settings_state(name, state)
+def can_retire_hook(name, item, current, previous, kept, vault):
+    """Require a recorded install. Keep a deleted, wrapped or otherwise customized registration.
+    The shared settings.json has none of ours to customize."""
     if current is None:
         return False
-    if digest(current) == item["installed_hash"]:
+    if digest(current) == item["installed_hash"] or name == SHARED_SETTINGS:
         return True
     if name not in (".claude/settings.local.json", ".codex/hooks.json"):
         return False
     baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
-    return semantic_unchanged(name, baseline, current, previous, kept, vault=vault, resolve=False, state=state)
+    return semantic_unchanged(name, baseline, current, previous, kept, vault=vault, resolve=False)
 
 
 def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded=(), vault=None, resolve=True, state=None):
-    state = settings_state(name, state)
     if baseline is None or current is None: return False
     if line_endings_only(baseline, current): return True
     # The owned-region comparisons below must not see line endings either: a CRLF rewrite
@@ -923,7 +953,8 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
                             limit = handler.get("additionalContextLimit")
                             if type(limit) is int and 2500 < limit <= 4500:
                                 handler.pop("additionalContextLimit")
-                managed = lambda h: managed_handler(h, previous, kept, vault, resolve=resolve, state=state)
+                managed = lambda h: managed_handler(h, previous, kept, vault, resolve=resolve,
+                                                    state=state if name == SHARED_SETTINGS else None)
                 result = {}
                 for event, groups in data.get("hooks", {}).items():
                     for group in groups:
@@ -973,12 +1004,11 @@ def without_block(text, name="AGENTS.md"):
 def unmanaged_json(name, data, previous, kept, vault=None, retired=(), state=None):
     """A hook file without the entries install adds or retires; containers left empty are dropped.
 
-    The handlers install recorded as retired count as Beyin's and nothing on disk is read, so both
-    sides of the uninstall comparison classify alike. Only what semantic_unchanged verified is
-    taken out: a recorded command or a visible runner (managed_handler), or a retired one. An
-    -EncodedCommand handler names no file, so one install did not record is the user's own
-    dispatcher, even when it starts Beyin's runner, and stays."""
-    state = settings_state(name, state)
+    The handlers install recorded as retired count as Beyin's, so both sides of the uninstall
+    comparison classify alike. Only what semantic_unchanged verified is taken out: a recorded
+    command or a visible runner (takes_out), or a retired one. An -EncodedCommand handler names
+    no file, so one install did not record is the user's own dispatcher, even when it starts
+    Beyin's runner, and stays."""
     data = dict(data)
     if name == ".agents/hooks.json":
         data.pop("beyin-v3", None)
@@ -987,8 +1017,8 @@ def unmanaged_json(name, data, previous, kept, vault=None, retired=(), state=Non
     hooks = {}
     for event, groups in data.pop("hooks", {}).items():
         rest = [dict(group, hooks=handlers) for group in groups
-                if (handlers := [h for h in group.get("hooks", []) if not managed_handler(h, previous, kept, vault, resolve=False, state=state)
-                                 and json.dumps(h, sort_keys=True) not in retired])]
+                if (handlers := [h for h in group.get("hooks", []) if not takes_out(name, h, previous, kept, vault, state)
+                                 and handler_key(event, h) not in retired])]
         if rest:
             hooks[event] = rest
     if hooks:
@@ -1092,7 +1122,6 @@ def uninstalled_content(name, item, current, previous, kept, vault=None, state=N
     A reinstall or update over such an edit stores it in installed_content while `original` stays
     as it was (absent for a file V3 created), so neither the hash nor the record separates the
     user's bytes from V3's. Deriving the answer from the file itself works for older records too."""
-    state = settings_state(name, state)
     original = base64.b64decode(item["original"]) if item.get("original") is not None else None
     if name not in USER_REGION_FILES:
         return original
@@ -1115,20 +1144,24 @@ def uninstalled_content(name, item, current, previous, kept, vault=None, state=N
                 raise ValueError("managed line missing")
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
             return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
-        installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
-        retired = retired_handlers(original, installed, vault, state) if original is not None else set()
-        rest = unmanaged_json(name, json.loads(current), previous, kept, vault, retired, state)
+        retired = retired_handlers(item, current)
+        data = json.loads(current)
+        rest = unmanaged_json(name, data, previous, kept, vault, retired, state)
         if original is None:
             return jbytes(rest) if rest else None
-        before = unmanaged_json(name, json.loads(original), previous, kept, vault, retired, state)
+        source = json.loads(original)
+        before = unmanaged_json(name, source, previous, kept, vault, retired, state)
         if rest == before:
             return original
-        # Put back what install retired from the original (legacy entries) next to the user's later
-        # edits: the same three-way merge rollback applies to these files.
-        spec = importlib.util.spec_from_file_location("beyin_uninstall_merge", ROOT / "template/.claude/scripts/beyin_v3_update.py")
-        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
-        return updater._merge_json(jbytes(before), jbytes(rest), original)
+        # Put back what install retired from the original (legacy entries) next to the user's later edits.
+        if name == ".agents/hooks.json":
+            result = dict({key: value for key, value in source.items() if key not in before}, **rest)
+        else:
+            result = put_back(rest, before, source, retired)
+        return current if result == data else jbytes(result)
     except (ValueError, UnicodeError, TypeError, AttributeError):
+        if name == SHARED_SETTINGS:
+            return current  # deleted, or not a hook file any more (a merge left half done): it stays so
         raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                          " (content differs)") from None
 
@@ -1137,22 +1170,19 @@ def switched_off_content(name, item, current, previous, kept, vault=None, state=
     """What `off` leaves at a hook file: uninstall's answer, unless the recorded original itself
     holds Beyin handlers. A vault synced from another machine, or reinstalled after its record was
     lost, has the old registration in the bytes install saved as original; restoring them would
-    register a runner again under `off`. Then the file is the current one without Beyin's handlers,
-    the user's later edits included (the formatting may change, as uninstall's JSON merge does)."""
-    state = settings_state(name, state)
-    if name not in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json") \
+    register a runner again under `off`. Then uninstall answers for an original without them (the
+    formatting may change). Another state's runner in the shared settings.json is not Beyin's to
+    hold back: an install up to 3.29.0 retired it, and `off` puts it back."""
+    if name not in (".claude/settings.local.json", SHARED_SETTINGS, ".codex/hooks.json") \
             or item.get("original") is None:
         return uninstalled_content(name, item, current, previous, kept, vault, state)
-    original = base64.b64decode(item["original"])
-    installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
-    retired = retired_handlers(original, installed, vault, state)
-    if not any(managed_handler(h, previous, kept, vault, resolve=False, state=state) or json.dumps(h, sort_keys=True) in retired
-               for h in _hook_handlers(original) if isinstance(h, dict)):
-        return uninstalled_content(name, item, current, previous, kept, vault, state)
-    try:
-        return jbytes(unmanaged_json(name, json.loads(current), previous, kept, vault, retired, state))
-    except (ValueError, UnicodeError, TypeError, AttributeError):
-        raise ValueError("Hook file changed; preserve and reconcile " + name + " (content differs)") from None
+    retired, original = retired_handlers(item, current), base64.b64decode(item["original"])
+    back = {key for key in retired if other_state_runner(json.loads(key)[1], vault, state)}
+    if any(takes_out(name, h, previous, kept, vault, state) or handler_key(event, h) in retired - back
+           for event, h in _hook_handlers(original)):
+        without = unmanaged_json(name, json.loads(original), previous, kept, vault, retired - back, state)
+        item = dict(item, original=encode(jbytes(without)), retired=sorted(back if name == SHARED_SETTINGS else retired))
+    return uninstalled_content(name, item, current, previous, kept, vault, state)
 
 
 def recorded_vault(state):
@@ -1453,13 +1483,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 if not updater._contained(vault, path):
                     raise ValueError("Uninstall conflict: managed destination escapes vault: " + name)
                 current = currents[name] = path.read_bytes() if path.exists() else None
-                if name in inactive and not can_retire_hook(name, item, current, previous, user_owned, vault, state):
+                if name in inactive and not can_retire_hook(name, item, current, previous, user_owned, vault):
                     continue
-                if current is None or digest(current) != item["installed_hash"]:
+                # Nothing in the shared settings.json is ours to verify, so no edit of it is a conflict.
+                if name != SHARED_SETTINGS and (current is None or digest(current) != item["installed_hash"]):
                     baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
                     # Text added outside the managed part is the user's, as on reinstall; it stays below.
                     outside_only = name in USER_REGION_FILES and semantic_unchanged(
-                        name, baseline, current, previous, user_owned, manifest.get("excluded_components", []), vault, False, state)
+                        name, baseline, current, previous, user_owned, manifest.get("excluded_components", []), vault, False)
                     if not line_endings_only(baseline, current) and not outside_only:
                         if name in ("AGENTS.md", "CLAUDE.md") and current is not None:
                             unpaired_block_refusal(name, current.decode("utf-8", errors="replace"))
@@ -1492,6 +1523,15 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # and a rerun (or recover) finishes it instead of reading each restored file as a conflict.
             operations = [{"scope": "vault", "name": name, "old": encode(currents[name]), "new": encode(content)}
                           for name, content in restore.items()]
+            shared = restore.get(SHARED_SETTINGS)
+            if (shared is not None and SHARED_SETTINGS not in inactive
+                    and retired_handlers(records[SHARED_SETTINGS], shared) - hook_keys(shared)):
+                # Left as it is because it cannot be read. The record goes with this uninstall, so the
+                # original, with the handlers that could not go back, is kept beside the state.
+                aside = state / "settings.json.before-beyin"
+                operations.append({"scope": "state", "name": aside.name, "new": records[SHARED_SETTINGS]["original"],
+                                   "old": encode(aside.read_bytes() if aside.exists() else None)})
+                result["unrestored_settings"] = str(aside)
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})
             journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
@@ -1683,6 +1723,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Beyin hook handlers that named another location (a moved or copied vault): retired, and named in the result.
     retired_foreign = []
     kept_other_state = []
+    retired_shared = set()  # what this run takes out of the shared settings.json
     def foreign(name, event):
         return lambda path: retired_foreign.append({"file": name, "event": event, "path": path})
 
@@ -1775,7 +1816,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 if note not in kept_other_state:
                     kept_other_state.append(note)
                 return False
-            return managed_handler(handler, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))
+            gone = managed_handler(handler, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))
+            if gone:
+                retired_shared.add(handler_key(event, handler))
+            return gone
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not retire(h, event)])]
@@ -1981,7 +2025,7 @@ On an empty local context search, use a configured note-language hint to retry w
         if path.resolve() != path:
             raise ValueError("Cannot retire a linked hook file: " + name)
         current = path.read_bytes() if path.exists() else None
-        if not can_retire_hook(name, item, current, manifest.get("commands", []), user_owned, vault, state):
+        if not can_retire_hook(name, item, current, manifest.get("commands", []), user_owned, vault):
             if current is not None:
                 preserved_excluded.append(name)
             if still_registered(name):
@@ -1993,6 +2037,8 @@ On an empty local context search, use a configured note-language hint to retry w
             preimage_hashes[name] = digest(current)
             seen[name] = current
             removed.append(name)
+        elif digest(current) != item["installed_hash"]:
+            preserved_excluded.append(name)
     if "agents_block" in user_excluded:
         for name in ("AGENTS.md", "CLAUDE.md"):
             next_manifest["files"].pop(name, None)
@@ -2028,6 +2074,11 @@ On an empty local context search, use a configured note-language hint to retry w
             path = vault / name
             original = encode(path.read_bytes() if path.exists() else None)
         next_manifest["files"][name] = {"original": original, "installed_hash": digest(content), "installed_content": encode(content)}
+        if name == SHARED_SETTINGS:
+            # An earlier run's too, but not one the user has registered again since.
+            earlier = retired_handlers(record, seen[name]) if record else set()
+            next_manifest["files"][name]["retired"] = sorted(
+                (earlier | retired_shared) & hook_keys(base64.b64decode(original or "")) - hook_keys(content))
     # An in-vault link to a managed skill carries the target's bytes; renew its record with the target's so
     # the mirror never keeps the previous release's hash (#1101).
     for name in skill_mirror_links(vault, next_manifest["files"]):
