@@ -3369,7 +3369,16 @@ def _dominant_top_score(s0, s1):
     return (s1 > 0 and s0 >= 2.0 * s1) or (s0 > 0 and s1 <= 0)
 
 
+# A line of Obsidian tags (#gorev #acil) is not a heading, which has a space after its #s.
 _TAG_LINE = re.compile(r"#[^\s#]+(?:\s+#[^\s#]+)*")
+
+
+def _naming_lines(text):
+    """Stripped lines of a note body that can name it: not blank, not only tags."""
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not _TAG_LINE.fullmatch(line):
+            yield line
 
 
 def _list_title(record):
@@ -3379,15 +3388,10 @@ def _list_title(record):
         return title.strip()
     text = record.get("text")
     if isinstance(text, str):
-        for line in text.splitlines():
-            stripped = line.strip()
-            if not stripped or _TAG_LINE.fullmatch(stripped):
-                continue  # an Obsidian tag line (#gorev #acil) may sit above the H1
-            if stripped.startswith("# "):
-                heading = stripped[2:].strip().rstrip("#").strip()
-                if heading:
-                    return heading[:160]
-            break
+        from beyin_v3_passage import _heading
+        heading = _heading(next(_naming_lines(text), ""))
+        if heading and heading[0] == 1 and heading[1]:
+            return heading[1][:160]
     source = record.get("source")
     if isinstance(source, str) and source:
         return Path(source).stem

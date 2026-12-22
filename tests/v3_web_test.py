@@ -1269,7 +1269,10 @@ class WebTitleTest(unittest.TestCase):
         # An Obsidian tag line (#gorev #acil) is not a heading: a heading needs a space after its #.
         for text, title in (('#gorev #acil\n\n# Faturayı öde\n', 'Faturayı öde'), ('#etiket\nDüz metin\n', 'Düz metin'),
                             ('## Başlık\nmetin\n', 'Başlık'), ('Düz satır\n', 'Düz satır'),
-                            ('#1 öncelik: fatura\n', '#1 öncelik: fatura'), ('#yalniz-etiket\n', 'fatura')):
+                            ('#1 öncelik: fatura\n', '#1 öncelik: fatura'), ('#yalniz-etiket\n', 'fatura'),
+                            # Only an opening marker is syntax: a # inside the line is the user's text.
+                            ('C# notları\n', 'C# notları'), ('Süt al # not\n', 'Süt al # not'),
+                            ('# C# ve F#\n', 'C# ve F#'), ('## Kural ##\n', 'Kural'), ('#\nmetin\n', 'metin')):
             with self.subTest(text=text):
                 self.assertEqual(web._title({'text': text, 'source': 'tasks/fatura.md'}), title)
 

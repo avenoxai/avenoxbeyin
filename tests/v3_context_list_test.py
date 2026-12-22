@@ -218,11 +218,15 @@ class ContextListModeTest(unittest.TestCase):
         )
         (self.vault / 'notes/tag-only.md').write_text(
             '#orchard\nOrchard pruning tree tip without any heading.\n', encoding='utf-8')
+        # Only a closing # sequence is syntax; the # of a name stays.
+        (self.vault / 'notes/named-hash.md').write_text(
+            '# Orchard in C#\n\nOrchard pruning tree tip about a program.\n', encoding='utf-8')
         proc = self.run_cli('context', 'orchard pruning tree', '--list', '--limit', '10')
         self.assertEqual(proc.returncode, 0, proc.stderr)
         by_src = {r['source']: r for r in json.loads(proc.stdout)['records']}
         self.assertEqual(by_src['notes/tagged-h1.md']['title'], 'Tagged Orchard Tip')
         self.assertEqual(by_src['notes/tag-only.md']['title'], 'tag-only')
+        self.assertEqual(by_src['notes/named-hash.md']['title'], 'Orchard in C#')
 
     def test_privacy_visibility_untrusted_rejected_superseded_project_and_stale_gates_enforced(self):
         (self.vault / 'notes/public-ok.md').write_text(
