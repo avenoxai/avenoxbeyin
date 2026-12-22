@@ -11,6 +11,7 @@ Synthetic local fixtures only.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -208,6 +209,20 @@ class RootExclusionTest(unittest.TestCase):
             with self.subTest(protected=protected):
                 with self.assertRaisesRegex(ValueError, 'read back through the index'):
                     index_settings.save(self.state, self.vault, root_add=(protected,))
+
+    def test_an_interrupted_root_write_leaves_a_temp_name_the_sweep_removes(self):
+        import beyin_v3_retention as retention
+        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        before = (self.state / 'index-root.json').read_bytes()
+        # Killed between the write and the rename: neither the rename nor the cleanup ran.
+        with patch.object(index_settings.os, 'replace', side_effect=OSError('killed')), \
+                patch.object(index_settings.os, 'unlink'), self.assertRaises(OSError):
+            index_settings.save(self.state, self.vault, root_add=('target',))
+        self.assertEqual((self.state / 'index-root.json').read_bytes(), before)
+        left = [path for path in self.state.iterdir() if path.name.startswith('.index-')]
+        self.assertEqual(len(left), 1)
+        os.utime(left[0], (1_700_000_000, 1_700_000_000))
+        self.assertEqual(retention.stale_temp_files(self.state), left)
 
     def test_note_create_and_task_create_refuse_root_excluded_paths(self):
         self.note('notes/kaynak.md')

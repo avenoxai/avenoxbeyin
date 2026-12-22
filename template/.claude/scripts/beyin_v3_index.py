@@ -380,10 +380,11 @@ def plan(state, vault, add=(), remove=(), root_add=(), root_remove=()):
     return plan_lists(state, vault, add, remove, root_add, root_remove)[0]
 
 
-def _write_json(state, filename, prefix, document):
+def _write_json(state, filename, document):
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=prefix, dir=state)
+    # One prefix for both files: the temp sweep (beyin_v3_retention) knows this name in every release.
+    fd, temporary = tempfile.mkstemp(prefix='.index-', dir=state)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='') as out:
             json.dump(document, out, ensure_ascii=False, indent=2)
@@ -413,9 +414,9 @@ def save(state, vault, add=(), remove=(), root_add=(), root_remove=()):
     write_depth = bool(add or remove or not (root_add or root_remove))
     write_root = bool(root_add or root_remove)
     if write_depth:
-        _write_json(state, CONFIG_NAME, '.index-', {'schema': 1, 'excluded_dirs': result})
+        _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
     if write_root:
-        _write_json(state, ROOT_CONFIG_NAME, '.index-root-', {'schema': 1, 'root_excluded_dirs': root_result})
+        _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': root_result})
     return result
 
 
