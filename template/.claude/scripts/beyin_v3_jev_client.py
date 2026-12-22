@@ -403,6 +403,10 @@ class _AnswerInvalid(ValueError):
         self.issue = issue
 
 
+class _NotSent(ValueError):
+    """Raised in the dispatch worker before any byte leaves: the request counters stay at zero."""
+
+
 def kill_source(vault):
     """'file': jev.disabled stops every process of this state; 'env': BEYIN_JEV_DISABLE=1 stops
     only the processes that inherit it (a hook started without it still calls); else None."""
@@ -1231,8 +1235,10 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 sender = functools.partial(_transport, anthropic=True)
         unguarded_sender=sender
         def sender(endpoint, body, key, timeout):
-            # Recheck in the dispatch worker, after serialization and queueing.
-            if source_guard is not None and not source_guard(): raise ValueError('source_or_dependency_changed')
+            # Recheck in the dispatch worker, after serialization and queueing. The setting comes last:
+            # the source checks take time, and `off` or another provider must stop this request.
+            if source_guard is not None and not source_guard(): raise _NotSent('source_or_dependency_changed')
+            if inspect_config(vault) != policy: raise _NotSent('configuration_changed')
             return unguarded_sender(endpoint, body, key, timeout)
         raw=_bounded_transport(sender,endpoint,wire,key,remaining)
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
@@ -1302,6 +1308,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         safe_codes={'config_invalid','env_file_invalid','endpoint_invalid','payload_invalid','budget_exceeded','answers_invalid','credentials_missing','deadline_exceeded','purpose_invalid','configuration_changed','credential_in_setting',
                     'laya_state_too_large','laya_state_truncated','laya_checkpoint_mismatch','source_or_dependency_changed'}
         code=str(exc) if isinstance(exc,ValueError) and str(exc) in safe_codes else 'request_failed'
+        if isinstance(exc,_NotSent): result.update(network_requests=0,http_requests=0)
         issue=getattr(exc,'issue',None)
         if code=='answers_invalid' and isinstance(issue,str) and re.fullmatch(r'[a-z_]{1,64}',issue): result['answer_issue']=issue
         if isinstance(exc,urllib.error.HTTPError):

@@ -340,6 +340,40 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
                 self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), path))
                 self.assertFalse(self.calls)
 
+    def test_a_change_during_the_last_source_check_still_stops_the_request(self):
+        changes = dict(off=lambda: client.set_mode(self.state, 'off'),
+                       provider=lambda: client.set_mode(self.state, 'on', provider='google'),
+                       kill_switch=lambda: (self.state / 'jev.disabled').write_text(''))
+        real = advisor._source_guard
+        for path in self.paths():
+            for name, change in changes.items():
+                with self.subTest(path=path, change=name):
+                    (self.state / 'jev.disabled').unlink(missing_ok=True)
+                    client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                    self.calls.clear()
+                    checks, results = [], []
+
+                    def guard(*args, **kwargs):
+                        check = real(*args, **kwargs)
+
+                        def run():
+                            ready = check()
+                            checks.append(ready)
+                            if len(checks) == 2:  # the check in the dispatch worker
+                                change()
+                            return ready
+                        return run
+                    evaluate = client.evaluate
+                    with patch.object(advisor, '_source_guard', guard), \
+                            patch('beyin_v3_memory_assessment._source_guard', guard), \
+                            patch.object(client, 'evaluate', lambda *a, **k: results.append(evaluate(*a, **k)) or results[-1]):
+                        self.paths()[path]()
+                    self.assertEqual(checks, [True, True])
+                    self.assertFalse(self.calls)
+                    self.assertEqual([(r['diagnostics'], r['network_requests'], r['http_requests']) for r in results],
+                                     [(['configuration_changed'], 0, 0)])
+        (self.state / 'jev.disabled').unlink(missing_ok=True)
+
     def test_a_pool_split_into_several_requests_is_bound_too(self):
         for i in range(5):
             self.note('extra%d' % i, 'Quartz deploy rollback step %d. ' % i + 'Uzun metin. ' * 60, project='quartz')
