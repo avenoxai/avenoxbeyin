@@ -150,6 +150,17 @@ class Flow(unittest.TestCase):
 
     def test_monthly(self): self.example("monthly")
 
+    def test_monthly_report_counts_decisions_in_the_runner_timezone(self):
+        # Closed on 1 January 00:30 at UTC+3, still 31 December at UTC.
+        closed=dict(project="P",batch="b",closed_at="2026-12-31T21:30:00+00:00",
+                    decisions=[dict(topic="Vana",decision="accept",reason="Uygun")])
+        (self.dest/"project").mkdir()
+        with patch.object(r,"PROJECT",self.dest/"project"),patch.object(r.weekly,"history",return_value=[closed]):
+            for hours,count in ((3,0),(0,1)):
+                with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
+                    self.example("monthly")
+                self.assertIn(f"Haftalık · {count} kapanış",(self.dest/"REPORT.md").read_text("utf8"))
+
 
 if __name__=="__main__":
     if sys.argv[1:]==["--synthetic-astra"]:

@@ -229,7 +229,7 @@ def run_review(mode,end,now,dest,*,probe=False):
         if PROJECT.is_dir():
             data["weeks"]=weekly.history(PROJECT,PRIVATE/"history",enabled=True)
         trial=TRIAL
-        report=strategy.build_report(data,as_of=end.isoformat(),enabled=True,
+        report=strategy.build_report(data,as_of=end.isoformat(),enabled=True,tz=TZ,
                                      trial_home=trial if (trial/"trial.db").is_file() else None)
         text=strategy.render(report)
         sources=dict(notes=mapping)

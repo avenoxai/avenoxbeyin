@@ -3,7 +3,7 @@
 Use monthly-example.json with as_of='2026-12-16'. Goals and events are selected,
 sanitized evidence supplied by the reviewer. The reviewer must check citations,
 relation keys, the knowledge search and gaps before accepting any suggestion.
-All dates describe local calendar days. At equal dates input order is authoritative.
+All dates describe calendar days in tz, the host's local time when tz is None. At equal dates input order is authoritative.
 weeks may be the concatenated results of weekly.history() for selected projects.
 """
 from __future__ import annotations
@@ -79,14 +79,14 @@ def _rates(answers, refs, **other):
                 reject_pct=round(100 * counts["reject"] / final, 1) if final else None, **other)
 
 
-def _weeks(weeks, start, end):
+def _weeks(weeks, start, end, tz=None):
     # Never return topic, source IDs, rejection text, project names or transcripts.
     answers, seen, refs, older = {}, set(), [], {}
     for week in weeks:
         stamp = datetime.fromisoformat(week["closed_at"])
         if stamp.tzinfo is None:
             raise ValueError("Haftalık kapanışın saat dilimi eksik.")
-        local_day = stamp.astimezone().date()
+        local_day = stamp.astimezone(tz).date()
         if local_day > end:
             continue
         project = week["project"]
@@ -113,17 +113,17 @@ def _weeks(weeks, start, end):
                 raise ValueError("Çelişkili hafta kararı.")
     closed = len(refs)
     carry = [stamp for key, (stamp, choice) in older.items() if key not in answers and choice == "defer"]
-    refs.extend(f"weekly.history · {stamp.astimezone().date()}" for stamp in carry)
+    refs.extend(f"weekly.history · {stamp.astimezone(tz).date()}" for stamp in carry)
     return _rates([v[1:] for v in answers.values()], refs, batches=closed, pending_earlier=len(carry))
 
 
-def _trial(home, start, end):
+def _trial(home, start, end, tz=None):
     """Read scalar answer metadata only. No card body, user text or queue operations."""
     path = weekly._directory(Path(home).absolute()) / "trial.db"
     if path.is_symlink() or path.resolve(strict=True) != path or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("Geçersiz deney yolu.")
-    lo = datetime.combine(start, time.min).timestamp()
-    hi = datetime.combine(end + timedelta(days=1), time.min).timestamp()
+    lo = datetime.combine(start, time.min, tz).timestamp()
+    hi = datetime.combine(end + timedelta(days=1), time.min, tz).timestamp()
     answers, outcomes, refs = {}, {}, []
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
@@ -140,26 +140,26 @@ def _trial(home, start, end):
             if not re.fullmatch(r"[a-f0-9]{16}", str(key)) or choice not in ANSWERS:
                 raise ValueError("Deney karar kaydı doğrulanamadı.")
             answers[key] = (ANSWERS[choice], bool(reason))
-            refs.append(f"trial.db/delivery_log · {datetime.fromtimestamp(stamp).date()}")
+            refs.append(f"trial.db/delivery_log · {datetime.fromtimestamp(stamp, tz).date()}")
         for stamp, key, choice in db.execute("""
                 SELECT at, json_extract(data,'$.id'), json_extract(data,'$.choice')
                 FROM delivery_log WHERE kind='outcome' AND at>=? AND at<? ORDER BY at,rowid
                 """, (lo, hi)):
             if choice in ("faydali", "gereksiz", "yanlis", "belirsiz"):
                 outcomes[key] = choice
-                refs.append(f"trial.db/delivery_log · {datetime.fromtimestamp(stamp).date()}")
+                refs.append(f"trial.db/delivery_log · {datetime.fromtimestamp(stamp, tz).date()}")
     refs.append(f"trial.db/cards · {start} / {end}")
     return _rates(list(answers.values()), refs, created=total, outcomes=dict(Counter(outcomes.values())))
 
 
-def build_report(data, *, as_of=None, trial_home=None, enabled=False):
+def build_report(data, *, as_of=None, trial_home=None, enabled=False, tz=None):
     """Explicit opt-in. The current calendar month through as_of, including both dates."""
     if enabled is not True:
         raise PermissionError("Stratejik Rüya isteğe bağlıdır.")
     if (not isinstance(data, dict) or set(data) - {"goals", "events", "patterns", "weeks"}
             or any(not isinstance(rows, list) for rows in data.values())):
         raise ValueError("Yalnız goals, events, patterns, weeks alanları işlenir.")
-    end = date.today() if as_of is None else _day(as_of)
+    end = datetime.now(tz).date() if as_of is None else _day(as_of)
     start = end.replace(day=1)
     goals, patterns = _index(data.get("goals", [])), _index(data.get("patterns", []))
     by_goal = {key: [] for key in goals}
@@ -247,8 +247,8 @@ def build_report(data, *, as_of=None, trial_home=None, enabled=False):
             continue
         links.append(dict(id=key, relation=_text(relation), evidence=rows))
 
-    weeks = _weeks(data.get("weeks", []), start, end)
-    trial = _trial(trial_home, start, end) if trial_home is not None else None
+    weeks = _weeks(data.get("weeks", []), start, end, tz)
+    trial = _trial(trial_home, start, end, tz) if trial_home is not None else None
     metrics = dict(weekly=weeks, trial=trial)
     signals.sort(key=lambda r: r["ref"][-10:])
     answer = _recommend(metrics, signals, stalled, links)

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 if __package__:
@@ -177,6 +177,40 @@ class StrategyTests(unittest.TestCase):
             self.assertNotIn("do-not-echo", json.dumps(result))
             self.assertEqual(snapshot, path.read_bytes())
             self.assertEqual(list(home.iterdir()), [path])
+
+    def test_configured_timezone_decides_the_month(self):
+        # 21:30 UTC on 30 November is already 1 December at UTC+3. No host timezone can match both.
+        at = datetime(2026, 11, 30, 21, 30, tzinfo=timezone.utc)
+        weeks = [dict(week("2026-11-30", "defer"), closed_at=at.isoformat())]
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            with closing(sqlite3.connect(home / "trial.db")) as db, db:
+                db.executescript("""
+                    CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT);
+                    INSERT INTO meta VALUES ('version','"0.3.0"');
+                    CREATE TABLE delivery_log(at REAL,kind TEXT,data TEXT);
+                    CREATE TABLE cards(created REAL,body TEXT);
+                """)
+                db.execute("INSERT INTO cards VALUES (?, '')", (at.timestamp(),))
+                for kind, choice in (("answer", "uygula"), ("outcome", "faydali")):
+                    db.execute("INSERT INTO delivery_log VALUES (?,?,?)",
+                               (at.timestamp(), kind, json.dumps(dict(id="a"*16, choice=choice, note="ok"))))
+            for hours, as_of, counted, day in ((3, "2026-12-16", 1, "2026-12-01"), (0, "2026-12-16", 0, "2026-11-30"),
+                                               (3, "2026-11-30", 0, None), (0, "2026-11-30", 1, "2026-11-30")):
+                with self.subTest(hours=hours, as_of=as_of):
+                    metrics = strategy.build_report(dict(weeks=weeks), enabled=True, as_of=as_of, trial_home=home,
+                                                    tz=timezone(timedelta(hours=hours)))["memory"]["metrics"]
+                    weekly, trial = metrics["weekly"], metrics["trial"]
+                    self.assertEqual([weekly["batches"], weekly["defer"]], [counted]*2)
+                    self.assertEqual(weekly["pending_earlier"], int(as_of > "2026-12" and not counted))
+                    self.assertEqual([trial["created"], trial["accept"], len(trial["outcomes"])], [counted]*3)
+                    self.assertEqual(weekly["refs"], ["weekly.history · " + day] if day else [])
+                    self.assertEqual("trial.db/delivery_log · " + str(day) in trial["refs"], bool(counted))
+
+    def test_today_follows_the_configured_timezone(self):
+        # The two offsets are 26 hours apart, so their calendar days always differ.
+        ends = [strategy.build_report({}, enabled=True, tz=timezone(timedelta(hours=h)))["end"] for h in (14, -12)]
+        self.assertGreater(*ends)
 
 
 if __name__ == "__main__":
