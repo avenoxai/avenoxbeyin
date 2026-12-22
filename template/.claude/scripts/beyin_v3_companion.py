@@ -1302,7 +1302,8 @@ def without_reasons(text):
 
 
 RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
-FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
+# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
 # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
@@ -1379,7 +1380,8 @@ def rule_starts(text):
     for line in text.split('\n'):
         match = FENCE.match(line)
         if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence):
+            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                    and not line[match.end():].strip()):
                 fence = None
         elif match:
             fence = match[1]
