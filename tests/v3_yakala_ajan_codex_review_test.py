@@ -234,6 +234,9 @@ class CodexPermissionReviewTest(AgentFiles):
                          '[requirements]\nallowed_permission_profiles = [":workspace"]',
                          '[profiles.work]\nallowed_permission_profiles = [":workspace"]',
                          'allowed_sandbox_modes = ["workspace-write"]',
+                         '[allowed_permission_profiles]\n":read-only" = true',
+                         '[[remote_sandbox_config]]\nhostname_patterns = ["build-*"]\n'
+                         'allowed_sandbox_modes = ["read-only"]',
                          'remote_sandbox_config = {}'):
                 with self.subTest(source=path.name, text=text):
                     self.write_config(path, text)
@@ -244,6 +247,35 @@ class CodexPermissionReviewTest(AgentFiles):
                         self.assertEqual(len(self.calls), 1)  # --help only; no model/run commands
                     finally:
                         path.unlink()
+
+    def test_managed_mcp_env_names_are_not_policy_keys(self):
+        self.write_config(self.sources[1][0], '[mcp_servers.example]\ncommand = "example"\n'
+                                             '[mcp_servers.example.env]\n'
+                                             'default_permissions = ":read-only"\n'
+                                             'sandbox_mode = "read-only"\n'
+                                             'allowed_permission_profiles = "value"\n'
+                                             'allowed_sandbox_modes = "value"\n'
+                                             'remote_sandbox_config = "value"\n')
+        self.assertEqual(self.preflight(), ())
+
+    def test_mcp_env_exception_keeps_uncertain_locations_and_types_closed(self):
+        for path, text in (
+                (self.sources[1][0], '[mcp_servers.example.env]\ndefault_permissions = [":read-only"]'),
+                (self.sources[1][0], '[mcp_servers.example]\nsandbox_mode = "workspace-write"\n'
+                                     '[mcp_servers.example.env]\ndefault_permissions = ":read-only"'),
+                (self.sources[1][0], '[mcp_servers.example.env]\ndefault_permissions = ":read-only"\n'
+                                     'port = 1'),
+                (self.sources[1][0], '[[mcp_servers.example]]\nenv.default_permissions = ":read-only"'),
+                (self.sources[1][0], '[unknown.mcp_servers.example.env]\ndefault_permissions = ":read-only"'),
+                (self.sources[2][0], '[mcp_servers.example.env]\ndefault_permissions = ":read-only"'),
+                (self.sources[1][0], '[profiles.work]\nsandbox_mode = "workspace-write"')):
+            with self.subTest(source=path.name, text=text):
+                self.write_config(path, text)
+                try:
+                    with self.assertRaisesRegex(ValueError, 'ajan baslatilmadi'):
+                        self.preflight()
+                finally:
+                    path.unlink()
 
     def test_managed_default_selectors_are_refused_but_user_legacy_defaults_still_work(self):
         for key, value in (('default_permissions', '":workspace"'), ('sandbox_mode', '"workspace-write"')):
