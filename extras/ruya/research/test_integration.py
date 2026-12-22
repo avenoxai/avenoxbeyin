@@ -4,6 +4,23 @@ import unittest,tempfile,sqlite3,json
 import trial,engine,research,modelio
 from unittest.mock import patch
 class Boundary(unittest.TestCase):
+    def test_opt_in_keeps_first_report_bounded(self):
+        from evaluate import evaluate
+        with tempfile.TemporaryDirectory() as folder:
+            home=Path(folder).resolve()
+            trial.init(home)
+            start=1797423500
+            with closing(trial.db(home)) as c:
+                trial.begin(c,home,now=start,continuous=True)
+                for i in (0,1,2,3,4,9):
+                    stamp=start+i*172800
+                    self.assertTrue(trial.claim(c,home,stamp))
+                    self.assertIsNone(trial.claim(c,home,stamp+1))
+                self.assertEqual(c.execute("SELECT count(*) FROM runs").fetchone()[0],6)
+                self.assertEqual(len(evaluate(home,now=stamp)["runs"]),4)
+                (home/"DUR").touch()
+                self.assertFalse(trial.gate(c,home,stamp+172800))
+
     def test_week(self):
         with tempfile.TemporaryDirectory() as d:
             h=Path(d).resolve()

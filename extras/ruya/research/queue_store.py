@@ -354,7 +354,8 @@ def _active(c,vault,home):
     vault,home,state=bounds(c,vault,home)
     if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
     m=meta(c)
-    if m['mode']!='live' or not m['start']<=time.time()<m['end'] or (home/'DUR').exists():raise ValueError('inactive')
+    persistent = m.get('continuous') is True and m.get('interval_hours') == 48 and m['end']-m['start']==604800
+    if m['mode']!='live' or not m['start']<=time.time()<(float('inf') if persistent else m['end']) or (home/'DUR').exists():raise ValueError('inactive')
     return vault,home,state
 
 

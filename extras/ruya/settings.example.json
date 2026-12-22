@@ -1,11 +1,11 @@
 {
-  "version": "0.5.7",
+  "version": "0.6.0",
   "vault": "/local/vault",
   "state": "/local/state",
   "project": "/local/claude/projects/one",
   "skill": "/local/vault/.agents/skills/ruya",
-  "auto_dir": "/local/source/extras/ruya-lab/auto",
-  "research_dir": "/local/source/extras/ruya-lab/research",
+  "auto_dir": "/local/vault/.agents/skills/ruya/auto",
+  "research_dir": "/local/vault/.agents/skills/ruya/research",
   "trial": "/local/private/trial",
   "private": "/local/private/reviews",
   "cli": "/local/bin/codex",
@@ -21,6 +21,8 @@
   "monthly": false,
   "expanded_astra": false,
   "research": false,
+  "continuous": false,
+  "chat": false,
   "research_jev": false,
   "weekly_jev": false,
   "center": false

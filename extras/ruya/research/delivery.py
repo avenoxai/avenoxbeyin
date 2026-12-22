@@ -13,6 +13,8 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
             c.execute('BEGIN IMMEDIATE')
             meta={k:json.loads(v) for k,v in c.execute('SELECT k,v FROM meta')}
             now=time.time()
+            if meta.get('continuous') is True and meta.get('interval_hours') == 48 and meta['end']-meta['start']==604800:
+                meta['end']=float('inf')
             if (meta.get('render_pending') or meta.get('mode')!='live' or meta.get('version')!='0.3.0'
                 or not meta['start']<=now<meta['end'] or meta['bind']!=[str(vault),str(state)]):return ''
             # Review-only entries never consume an offer, even on greeting.

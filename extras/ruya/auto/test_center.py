@@ -236,7 +236,7 @@ class CenterTests(unittest.TestCase):
         self.assertIn("elle karşılaştır",center._overlap_reason(item,hits,model))
 
     def trial_db(self, cards, **meta):
-        """cards are (state, title, kind) rows. Without an interval the window is a pre-0.5.7 one."""
+        """cards are (state, title, kind) rows. Without an interval the window is a pre-0.6.0 one."""
         start = self.now.timestamp() - 3600
         meta = dict(mode="live", version="0.3.0", bind=[str(self.vault), str(self.trial)],
                     start=start, end=start + 604800) | meta
@@ -335,7 +335,7 @@ class CenterTests(unittest.TestCase):
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
         self.assertEqual(before, db.read_bytes())
-        self.assertIn("Rüya 0.5.7", pages["Rüya Merkezi"])
+        self.assertIn("Rüya 0.6.0", pages["Rüya Merkezi"])
         for i in (2,3):
             self.assertIn(f"{i:016x}", pages["Bekleyen Öneriler"])
         self.assertIn("**2** kaynak kontrolü bekleyen", pages["Rüya Merkezi"])

@@ -1,4 +1,4 @@
-"""Versioned, bounded local trial. No scheduling side effects on import."""
+"""Local research with a bounded first report. No scheduling side effects on import."""
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
@@ -51,7 +51,9 @@ def gate(c,home=HOME,now=None):
     t=time.time() if now is None else now
     return (get(c,'mode')=='live' and get(c,'version')==VERSION and not (home/'DUR').exists()
             and get(c,'bind')==[str(VAULT.resolve()),str(STATE.resolve())]
-            and get(c,'start',0)<=t<get(c,'end',0) and get(c,'end')-get(c,'start')==WEEK)
+            and get(c,'end',0)-get(c,'start',0)==WEEK
+            and get(c,'start',0)<=t
+            and (t<get(c,'end',0) or (get(c,'continuous') is True and get(c,'interval_hours')==48)))
 def init(home=HOME):
     import queue_store
     home.mkdir(parents=True,exist_ok=True)
@@ -67,11 +69,11 @@ def init(home=HOME):
         for k,v in dict(version=VERSION,bind=[str(VAULT.resolve()),str(STATE.resolve())],mode='quiet',
                         previous_offer=0,start=0,end=0).items():put(c,k,v)
         log(c,'trial','init',version=VERSION)
-def begin(c,home=HOME,previous=0,now=None):
+def begin(c,home=HOME,previous=0,now=None,*,continuous=False):
     c.execute('BEGIN IMMEDIATE')
     if get(c,'start') or get(c,'mode')!='quiet' or (home/'DUR').exists():raise ValueError('already started or closed')
     start=time.time() if now is None else now
-    win=dict(version=VERSION,interval_hours=INTERVAL//3600,start=start,end=start+WEEK,local_start=local(start).isoformat(),
+    win=dict(continuous=continuous,version=VERSION,interval_hours=INTERVAL//3600,start=start,end=start+WEEK,local_start=local(start).isoformat(),
              local_end=local(start+WEEK).isoformat(),previous_offer=previous,mode='live',
              code={p.name:sha(p) for p in sorted(ROOT.iterdir()) if p.suffix in ('.py','.ps1')})
     for k,v in win.items():put(c,k,v)
@@ -103,7 +105,7 @@ def start():
     if not settings.allowed("research") or not settings.allowed("astra"):
         raise PermissionError("research disabled")
     with closing(db()) as c:
-        win=begin(c)
+        win=begin(c,continuous=settings.allowed('continuous'))
         print(win['local_start'],win['local_end'])
 def stop():
     (HOME/'DUR').touch(exist_ok=True)
@@ -111,7 +113,7 @@ def stop():
         put(c,'mode','off');log(c,'trial','stopped')
 def status():
     with closing(db(HOME,'ro')) as c:
-        print(dumps(dict(version=VERSION,mode=get(c,'mode'),active=gate(c),start=get(c,'start'),end=get(c,'end'),
+        print(dumps(dict(version=VERSION,mode=get(c,'mode'),active=gate(c),continuous=get(c,"continuous",False),start=get(c,'start'),end=get(c,'end'),
                          runs=[dict(x) for x in c.execute('SELECT id,day,status,started,ended FROM runs')])))
 if __name__=='__main__':
     import sys

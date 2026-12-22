@@ -50,6 +50,32 @@ class Delivery(unittest.TestCase):
         with self.c:q.display(self.c,self.v,self.h)
         return (self.h/'INCELEME.md').read_text('utf8')
 
+    def test_chat_checks_client_scope_and_consent_before_offering(self):
+        import chat
+        from unittest.mock import patch
+        import ruya_settings as cfg
+        paths = {"vault":self.v,"state":self.s,"trial":self.h}
+        payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
+        with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
+             patch.object(cfg,"path",side_effect=paths.__getitem__), \
+             patch.object(cfg,"allowed",return_value=False) as allow:
+            self.assertFalse(chat.context(payload,"codex"))
+            allow.return_value=True
+            self.assertFalse(chat.context(dict(payload,cwd=str(self.s)),"codex"))
+            self.assertFalse(chat.context(dict(payload,hook_event_name="Stop"),"codex"))
+            self.assertTrue(chat.context(payload,"codex"))
+            self.assertFalse(chat.context(payload,"codex"))
+
+    def test_continuous_delivery_after_the_first_week(self):
+        start=time.time()-8*86400
+        self.put("start",start)
+        self.put("end",start+7*86400)
+        self.put("interval_hours",48)
+        self.assertFalse(self.call())
+        self.put("continuous",True)
+        self.assertTrue(self.call())
+        self.answer("beklet",hours=3)
+
     def test_sharing_interval_belongs_to_the_window(self):
         # Trials started before 0.5.7 store no interval and keep one offer a day.
         for hours,ago,due in ((None,23,False),(None,25,True),(48,30,False),(48,49,True)):
