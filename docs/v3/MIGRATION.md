@@ -266,7 +266,9 @@ python .claude/scripts/beyin_v3_cli.py --vault . doctor
 
 Receipt input includes `event_id`, `summary`, `refs`, and optionally `session` from
 the injected `Receipt session=...` identity. Set the current client with `--harness`
-or the JSON `harness` field. The option takes precedence, and omitting both uses `codex`.
+or the JSON `harness` field. The option takes precedence. Omitting both uses `codex`,
+except that a request without `session` from a shell whose only client ID is
+`CLAUDE_CODE_SESSION_ID` uses `claude`.
 Reusing an event ID retries the same outcome; it must not change the summary or
 references. A receipt source is written and checked before success.
 
@@ -358,7 +360,7 @@ count can therefore be smaller than `potential_missing_receipts`, which counts
 every finished checkpoint. Checkpoints recorded before this field existed have
 no prompt marker, so the ratio starts with sessions after the upgrade and stays
 `null` until one is observed. A receipt whose `created_at` cannot be read never
-covers a session. The global bridge installs no UserPromptSubmit, so sessions
+covers a session. By default the global bridge installs no UserPromptSubmit, so sessions
 outside the vault never count. `without_prompt` reports how many finished
 sessions were left out for lacking a prompt marker, wherever they ran: sessions
 outside the vault, and vault sessions recorded before the marker existed or

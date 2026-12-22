@@ -14,7 +14,7 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import isolated_env, run_python
+from v3_package_helpers import isolated_env, run_python, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -43,6 +43,7 @@ class RemotePolicyTest(unittest.TestCase):
         self.env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        unhurried_advisor(self, advisor)
         self.note('open', 'Acik/open.md')
         self.note('hidden', 'Yerel/hidden.md', TEXT + ' ' + MARKER + ' hidden.')
 
@@ -177,6 +178,50 @@ class RemotePolicyTest(unittest.TestCase):
                                                                    dict(source='yerel/hidden.md')])
         self.assertFalse(allowed(home))
         self.assertTrue(allowed(dict(home, homepage_dependencies=[dict(source='Acik/open.md')])))
+
+    def test_session_logs_never_leave_on_any_path(self):
+        # JEV.md promises it for every path; search used to drop daily/ only from strict matches.
+        text = 'Use short notes for Quartz. Quartz deploy steps: the site server pulls. ' + MARKER
+        logs = [self.note('log', 'daily/2026-01-01.md', text + ' a'), self.note('log-v3', 'daily/v3/2026-01-02.md', text + ' b')]
+        self.note('dailyplan', 'daily-plan/open.md', 'Quartz project prefers short notes in daily plans.')
+        (self.state / 'retrieval.json').write_text(json.dumps({'strict_keep': ['daily/']}), encoding='utf-8')
+        for policy in (None, {'local_only_folders': ['Baska']}):
+            with self.subTest(policy=policy):
+                if policy:
+                    self.policy(policy)
+                self.config('shadow')
+                self.calls.clear()
+                manual = self.manual()
+                self.assertIn('dailyplan', self.sent_ids())
+                self.assertIn('log', {r['id'] for r in manual['records']})  # still a local result
+                self.assertIn('log', {r['id'] for r in self.store.context_for(
+                    'claude', AUTO_QUERY, project='quartz', strict=True)['records']})
+                self.auto()
+                for log in logs:
+                    proposal = dict(self.proposal(log), evidence=[dict(self.evidence(log)[0], quote=text)])
+                    review = advisor.review_candidate(self.store, proposal, project='quartz', transport=self.refuse)
+                    self.assertEqual(review['jev']['diagnostics'], ['source_local_only'])
+                    memory = assess_memory(self.store, proposal, project='quartz', transport=self.refuse)
+                    self.assertEqual(memory['diagnostics'], ['source_local_only'])
+                    answer = advisor.verify_answer(self.store, [dict(text='Use short notes.', citations=proposal['evidence'])],
+                                                   project='quartz', transport=self.refuse)
+                    self.assertEqual(answer['claims'][0]['diagnostics'], ['source_local_only'])
+                self.assertNotIn('MARKERLOCALONLY a', self.payload())
+                self.assertNotIn('MARKERLOCALONLY b', self.payload())
+        self.assertFalse(advisor.advisor_gate(self.store)(dict(source='../disari.md')))  # with a policy, as before
+        (self.vault / POLICY).unlink()
+        allowed = advisor.advisor_gate(self.store)
+        page = dict(source='Acik/home.md', homepage_dependencies=[dict(source='daily/2026-01-01.md')])
+        self.assertFalse(allowed(page))
+        for source, expected in (('Daily/x.md', False), ('Acik/daily/x.md', True), ('daily.md', True), ('../disari.md', True)):
+            with self.subTest(source=source):
+                self.assertEqual(allowed(dict(source=source)), expected)
+
+    @unittest.skipUnless(os.name == 'posix', 'directory links need a privilege on Windows')
+    def test_a_link_to_the_session_logs_stays_local(self):
+        self.note('log', 'daily/2026-01-01.md')
+        (self.vault / 'Takma').symlink_to(self.vault / 'daily', target_is_directory=True)
+        self.assertFalse(advisor.advisor_gate(self.store)(dict(source='Takma/2026-01-01.md')))
 
     def test_policy_never_widens_existing_gates(self):
         self.note('private', 'Acik/private.md', visibility='private')

@@ -44,6 +44,8 @@ import uuid
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
+SEARCH_RESERVE = 2.5  # seconds of HOOK_BUDGET the sync wait leaves for retrieval (#1534)
+ANTIGRAVITY_MARKER_REFRESH_SECONDS = 3600  # a message refreshes its conversation marker at most hourly
 UNMATCHED_SHOWN = 8  # prompt words listed as unmatched (#909); each at most 64 characters
 COVERAGE_NOTICE_KEY = 'receipt_coverage_gap'  # once-per-session key (#960), independent of N
 HOOK_HEALTH_MAX_BYTES = 8 * 1024 * 1024
@@ -269,6 +271,31 @@ def record_error(state, exc):
         pass
 
 
+TIMEOUT_LOG = "context-timeouts.json"
+TIMEOUT_LOG_DAYS = 7
+TIMEOUT_LOG_LIMIT = 200  # times kept; the count doctor shows stops here
+
+
+def recent_timeouts(state, now=None):
+    """Times of the last week's prompts that got no automatic context, oldest first; never raises."""
+    now = time.time() if now is None else now
+    try:
+        saved = json.loads((Path(state) / TIMEOUT_LOG).read_bytes().decode("utf-8"))["at"]
+        return sorted(at for at in saved if isinstance(at, (int, float)) and now - TIMEOUT_LOG_DAYS * 86400 < at <= now)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+
+
+def record_timeout(state):
+    """Outlive hook-error.json (#1534). The notice sends the user to doctor, but that file holds one
+    error and the next good sync removes it, so doctor had nothing left to show."""
+    try:
+        now = time.time()
+        atomic(Path(state) / TIMEOUT_LOG, {"at": (recent_timeouts(state, now) + [now])[-TIMEOUT_LOG_LIMIT:]})
+    except OSError:
+        pass  # a diagnostic, like record_error
+
+
 def failure_notice(exc):
     """The fail-open notice names a damaged settings file or index instead of blaming sync."""
     name = getattr(exc, "beyin_settings_file", None)
@@ -353,6 +380,37 @@ def prompt_text(payload):
         parts = [part if isinstance(part, str) else part.get("text") if isinstance(part, dict) else None for part in prompt]
         return _strip_voice_note("\n".join(part for part in parts if isinstance(part, str)))
     return ""
+
+
+def _retrieval_query(harness, payload):
+    """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
+    text = prompt_text(payload)
+    if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
+        return text
+    header, marker, body = text.partition('<response-annotations>')
+    if not marker or 'Each item contains text selected from an earlier Codex response' not in header:
+        return text
+    # A quoted selection can itself contain a closing tag. Decode the array first.
+    body = body.lstrip()
+    try:
+        items, end = json.JSONDecoder().raw_decode(body)
+    except (ValueError, RecursionError):
+        return text
+    closing, sep, request = body[end:].partition('## My request:')
+    if not sep or closing.strip() != '</response-annotations>' or not isinstance(items, list) or not items:
+        return text
+    comments, selections = [], []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('text'), str):
+            return text
+        comment = item.get('annotation', '')
+        if not isinstance(comment, str):
+            return text
+        comments.append(comment.strip())
+        selections.append(item['text'].strip())
+    # Prefer the user's own words over the earlier answer. A selection can have no comment.
+    query = '\n'.join(filter(None, [*comments, request.strip()]))
+    return query or '\n'.join(selections)
 
 
 def goal_context(vault, state, harness, event, payload):
@@ -923,11 +981,16 @@ def _editor_writes(vault, state, payload):
     try:
         from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
-        from beyin_v3_index import applied_keys, dir_key, exclusions
+        from beyin_v3_index import applied_keys, dir_key, exclusions, root_applied_keys, root_keys
         from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file, stamped_copy
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=20)
-        excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
+        if paths:
+            excluded_raw, report = exclusions(state, root)
+            excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
+            root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+        else:
+            excluded = root_excluded = frozenset()
     except Exception:
         return []
     writes = []
@@ -942,7 +1005,9 @@ def _editor_writes(vault, state, payload):
                 continue
             if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
                 continue
-            if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
+            if (scan_skips_file(name) or stamped_copy(name)
+                    or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders)
+                    or (folders and dir_key(folders[0]) in root_excluded)):
                 continue
             relative = path.relative_to(anchor)
             if not _exact_editor_path(anchor, relative.parts):
@@ -1593,6 +1658,18 @@ def _antigravity_turn_event(marker, last_input, latest_checkpoint=None):
         except OSError:
             pass
         return None, False
+    # Retention sweeps a marker by its file time, as an idle conversation's (RUNTIME.md). A message
+    # keeps it in use: refresh the time at most once an hour, so a long conversation keeps its marker.
+    # A marker already past the retention age belongs to a conversation that was idle for a day; it
+    # stays expired, so the daily sweep still gives that conversation its opening once more.
+    try:
+        age = time.time() - marker.stat().st_mtime
+        if age > ANTIGRAVITY_MARKER_REFRESH_SECONDS:
+            from beyin_v3_retention import SESSION_MARKER_MAX_AGE_SECONDS
+            if age < SESSION_MARKER_MAX_AGE_SECONDS:
+                os.utime(marker)
+    except OSError:
+        pass  # An unrefreshed marker only means the opening again after a day.
     return 'UserPromptSubmit', False
 
 
@@ -1704,6 +1781,7 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
                 # the standalone job (cache=False) writes nothing to the state folder.
                 if cache:
                     record_error(state, exc)
+                    record_timeout(state)
                     if warnings is not None and _first_warning(state, harness, topic_session, 'context-timeout'):
                         message = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. '
                                    'Tekrarlanırsa beyin.py doctor ile kontrol edin.')
@@ -1727,7 +1805,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     """
     from beyin_v3_companion import client_rebudget, receipt_header
     state = store.state_dir
-    query = prompt_text(payload)
+    query = _retrieval_query(harness, payload)
     topic_session = payload.get('session_id', 'unknown')
     if lookup is None:
         if not store.read_only:
@@ -2270,7 +2348,10 @@ def main(*, grant_origin=None, gate=None):
             pending = False
             try:
                 if process is not None:
-                    process.wait(timeout=SYNC_WAIT)
+                    # The wait and the search share one budget. A sync still running after the wait
+                    # leaves only the previous index to read, so the wait never takes the search's share.
+                    process.wait(timeout=min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
+                                                             - (time.monotonic() - started))))
             except subprocess.TimeoutExpired:
                 pending = True
             if process is not None and not pending and process.returncode:
@@ -2341,7 +2422,7 @@ def main(*, grant_origin=None, gate=None):
                                                     if isinstance(raw, str) else None)
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
-            query = "" if native_start else prompt_text(payload)
+            query = "" if native_start else _retrieval_query(args.harness, payload)
             project = payload.get('project')
             project = project if isinstance(project, str) and project.strip() else None
             session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]

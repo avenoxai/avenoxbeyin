@@ -479,9 +479,31 @@ def _windows_set_clipboard(text, tries=40):
     return 'windows'
 
 
-def _which(name):
+def _which(*names):
+    """The first of `names` found in an absolute PATH folder, as a full path; None without one.
+
+    Hatırla may run with the vault as its working folder, so a program planted in the current
+    folder or reachable only through an empty or relative PATH entry must never be chosen.
+    """
     import shutil
-    return shutil.which(name)
+    windows = sys.platform == 'win32'
+    folders = []
+    for folder in os.environ.get('PATH', os.defpath).split(os.pathsep):
+        folder = folder.strip().strip('"') if windows else folder
+        if folder and os.path.isabs(folder) and folder not in folders:
+            folders.append(folder)
+    suffixes = [ext for ext in (os.environ.get('PATHEXT') or '.COM;.EXE;.BAT;.CMD').split(os.pathsep) if ext]
+    for name in names:
+        if windows and not any(name.lower().endswith(ext.lower()) for ext in suffixes):
+            candidates = [name + ext for ext in suffixes]  # 3.11's which() skips PATHEXT for a full path
+        else:
+            candidates = [name]
+        for folder in folders:
+            for candidate in candidates:
+                found = shutil.which(os.path.join(folder, candidate))
+                if found:
+                    return found
+    return None
 
 
 OSASCRIPT = '/usr/bin/osascript'
@@ -588,8 +610,8 @@ def command(vault):
     return None
 
 
-def launch(vault, state, popen=None):
-    """Start the Hatırla window as its own process; the capture window closes as on Esc.
+def launch(vault, state, popen=None, env=None, return_process=False):
+    """Start the Hatırla window as its own process; by default the capture window closes as on Esc.
 
     A process of its own keeps the Windows warm-window protocol untouched: the capture window
     finishes exactly as a cancel. On Windows the foreground capture window first lets any process
@@ -597,13 +619,17 @@ def launch(vault, state, popen=None):
     """
     argv = command(vault)
     if not argv:
-        return False
+        return None if return_process else False
     options = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
                'close_fds': True}
     # The user's home, never the vault (a process standing there blocks moves and renames) and never
     # the state pin: a synced pin can name another user's folder this user cannot enter. The
     # installed entry resolves the state itself.
     options['cwd'] = str(Path.home())
+    if env:
+        child_env = dict(os.environ)
+        child_env.update(env)
+        options['env'] = child_env
     if os.name == 'nt' and sys.platform == 'win32':
         try:
             import ctypes
@@ -614,10 +640,10 @@ def launch(vault, state, popen=None):
     else:
         options['start_new_session'] = True
     try:
-        (popen or subprocess.Popen)(argv, **options)
+        proc = (popen or subprocess.Popen)(argv, **options)
     except OSError:
-        return False
-    return True
+        return None if return_process else False
+    return (proc if proc is not None else True) if return_process else True
 
 
 def tell(message):
@@ -639,6 +665,75 @@ def tell(message):
 
 
 # ---------------------------------------------------------------- window (thin; logic above)
+
+def _parse_side_anchor(raw):
+    """Parse `x,y,width,height` passed via BEYIN_HATIRLA_YANINDA, or None if invalid."""
+    if not raw:
+        return None
+    parts = str(raw).split(',')
+    if len(parts) != 4:
+        return None
+    try:
+        x, y, width, height = (int(part) for part in parts)
+    except ValueError:
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return x, y, width, height
+
+
+def _parse_owner_hwnd(raw):
+    """Parse a positive Windows HWND passed via BEYIN_HATIRLA_YAKALA_HWND, or None."""
+    if not raw:
+        return None
+    try:
+        hwnd = int(str(raw).strip())
+    except ValueError:
+        return None
+    return hwnd if hwnd > 0 else None
+
+
+def _side_position(anchor, work, width, height=460, gap=16):
+    """Place Hatırla to the right of Yakala, else to its left, else None (keep default)."""
+    left, top, right, bottom = work
+    ax, ay, aw, _ah = anchor
+    y = max(top, min(ay, max(top, bottom - height)))
+    right_x = ax + aw + gap
+    if right_x + width <= right and right_x >= left:
+        return right_x, y
+    left_x = ax - gap - width
+    if left_x >= left and left_x + width <= right:
+        return left_x, y
+    return None
+
+
+def _focus_window_if_visible(hwnd, ui, owner_pid=None):
+    """Return foreground focus to a still-visible Yakala window owned by `owner_pid` on Windows."""
+    if not hwnd or type(owner_pid) is not int or owner_pid <= 0:
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        handle = ctypes.c_void_p
+        user32.IsWindow.argtypes, user32.IsWindow.restype = [handle], ctypes.c_int
+        user32.IsWindowVisible.argtypes, user32.IsWindowVisible.restype = [handle], ctypes.c_int
+        user32.IsIconic.argtypes, user32.IsIconic.restype = [handle], ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [handle, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user32.GetClassNameW.argtypes, user32.GetClassNameW.restype = [handle, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int
+        if not (user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd)) or user32.IsIconic(hwnd):
+            return False
+        actual_pid = ctypes.c_uint32()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(actual_pid))
+        if actual_pid.value != owner_pid:
+            return False
+        class_buf = ctypes.create_unicode_buffer(64)
+        if not user32.GetClassNameW(hwnd, class_buf, len(class_buf)) or class_buf.value != 'TkTopLevel':
+            return False
+        return bool(ui._win_focus(hwnd))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
 
 def unavailable(message, graphical):
     """No window here: say so on the terminal, and in a native dialog for a launch from a window."""
@@ -665,13 +760,55 @@ def window(vault, state, ui, graphical=False):
     P = ui.PALETTE
     root.configure(bg=P['bg'])
     root.resizable(False, False)
-    work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    side_anchor = _parse_side_anchor(os.environ.pop('BEYIN_HATIRLA_YANINDA', '')) if windows else None
+    owner_hwnd = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_HWND', '')) if windows else None
+    owner_pid = _parse_owner_hwnd(os.environ.pop('BEYIN_HATIRLA_YAKALA_PID', '')) if windows else None
+    side_mode = bool(windows and (side_anchor or owner_hwnd))
+    work = None
+    if windows and owner_hwnd and hasattr(ui, '_win_monitor'):
+        try:
+            candidate = ui._win_monitor(owner_hwnd)
+            if isinstance(candidate, tuple) and len(candidate) == 4 and all(type(v) is int for v in candidate):
+                work = candidate
+        except Exception:
+            work = None
+    if not work:
+        work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     W, _height = ui._popup_bounds(work)
     pad = 24
     frame = tk.Frame(root, bg=P['bg'], highlightthickness=1, highlightbackground=P['line'])
     frame.pack(fill='both', expand=True)
-    tk.Label(frame, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w').pack(
-        fill='x', padx=pad, pady=(18, 10))
+    if windows:
+        # Match Yakala on Windows: custom title row with drag and close; native frame is stripped below.
+        header = tk.Frame(frame, bg=P['bg'], cursor='fleur')
+        header.pack(fill='x', padx=pad, pady=(18, 10))
+        title = tk.Label(header, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w',
+                         cursor='fleur')
+        title.pack(side='left')
+        close = tk.Label(header, text='×', bg=P['bg'], fg=P['muted'], font=ui._font(20), cursor='hand2')
+        close.pack(side='right')
+        close.bind('<Button-1>', lambda _e: close_escape())
+        close.bind('<Enter>', lambda _e: close.configure(fg=P['text']))
+        close.bind('<Leave>', lambda _e: close.configure(fg=P['muted']))
+        drag = {}
+
+        def drag_start(event):
+            drag.update(x=event.x_root - root.winfo_x(), y=event.y_root - root.winfo_y())
+
+        def drag_move(event):
+            if drag:
+                ui._win_place(root, event.x_root - drag['x'], event.y_root - drag['y'])
+
+        def drag_end(_event=None):
+            drag.clear()
+
+        for part in (header, title):
+            part.bind('<ButtonPress-1>', drag_start)
+            part.bind('<B1-Motion>', drag_move)
+            part.bind('<ButtonRelease-1>', drag_end)
+    else:
+        tk.Label(frame, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w').pack(
+            fill='x', padx=pad, pady=(18, 10))
     entry = tk.Entry(frame, font=ui._font(15), fg=P['text'], bg=P['field'], insertbackground=P['accent'],
                      relief='flat', bd=8, highlightthickness=1, highlightbackground=P['card_line'],
                      highlightcolor=P['accent'], selectbackground=P['selected'], selectforeground=P['text'],
@@ -904,7 +1041,7 @@ def window(vault, state, ui, graphical=False):
             say('Panoda · kayıt tamamlanamadı', P['accent'])
         else:
             say('✓  Panoya kopyalandı', P['ok'])
-        root.after(700, root.destroy)
+        root.after(700, close_escape)  # as on Esc: beside Yakala, focus returns to its note field
         return 'break'
 
     def on_enter(_event=None):
@@ -945,14 +1082,34 @@ def window(vault, state, ui, graphical=False):
     # fire <<ListboxSelect>>), so one press never moves two rows.
     entry.bind('<Down>', move(1))
     entry.bind('<Up>', move(-1))
-    root.bind('<Escape>', lambda _e: root.destroy())
+    def close_escape(_event=None):
+        if windows and owner_hwnd and owner_pid:
+            _focus_window_if_visible(owner_hwnd, ui, owner_pid)
+        root.destroy()
+    root.bind('<Escape>', close_escape)
+    if side_mode:
+        def focus_search(event):
+            if getattr(event, 'widget', None) is root:
+                try:
+                    entry.focus_set()
+                except tk.TclError:
+                    pass
+        root.bind('<Activate>', focus_search, add='+')
     listing.bind('<<ListboxSelect>>', show)
     listing.bind('<Double-Button-1>', do_copy)
     button.bind('<Button-1>', do_copy)
-    root.protocol('WM_DELETE_WINDOW', root.destroy)
+    # Beside Yakala every way out returns to its note field: Esc, Kopyala, the drawn × and Alt+F4.
+    root.protocol('WM_DELETE_WINDOW', close_escape if side_mode else root.destroy)
     root.minsize(W, 1)
     x, top = ui._popup_position(work, W, 460)
-    root.geometry('+%d+%d' % (x, top))
+    if side_anchor:
+        placed = _side_position(side_anchor, work, W, 460)
+        if placed is not None:
+            x, top = placed
+    if windows and (x < 0 or top < 0):
+        root.geometry('+0+0')
+    else:
+        root.geometry('+%d+%d' % (x, top))
     try:
         root.attributes('-topmost', True)
     except tk.TclError:
@@ -960,7 +1117,9 @@ def window(vault, state, ui, graphical=False):
     root.deiconify()
     if windows:
         try:
-            ui._win_dwm(ui._win_hwnd(root))  # rounded corners and, in the dark theme, a dark caption
+            if x < 0 or top < 0:
+                ui._win_place(root, x, top)
+            ui._win_managed_chrome(root)  # managed borderless frame (keeps WS_SYSMENU/Alt+F4) and DWM rounded corners
         except Exception:
             pass
     if sys.platform == 'darwin':

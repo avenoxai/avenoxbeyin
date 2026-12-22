@@ -19,7 +19,7 @@ import unittest
 import unicodedata
 from unittest import mock
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import HANG_GUARD, inherited_env
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -150,7 +150,7 @@ class HygieneCliTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / script), *map(str, prefix + list(args))],
                                 input=json.dumps(payload) if payload is not None else None,
                                 capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.vault, timeout=60)
+                                cwd=self.vault, timeout=HANG_GUARD)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
@@ -605,7 +605,7 @@ class HygieneCliTest(unittest.TestCase):
         drained = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
                                   '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
                                   '--drain-queue'], capture_output=True, text=True, encoding='utf-8',
-                                 env=self.env, cwd=self.vault, timeout=60)
+                                 env=self.env, cwd=self.vault, timeout=HANG_GUARD)
         self.assertEqual(drained.returncode, 0, drained.stderr)
         self.assertFalse((self.state / 'parallel-sessions.json').exists())
         self.assertFalse((self.state / 'session-markers').exists())

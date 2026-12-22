@@ -57,6 +57,21 @@ def _find_inbox_dir(vault: Path) -> Path:
     return target
 
 
+# An ATX heading opener. A tag line (#alisveris) has no space after the #, so it is text.
+_HEADING_RE = re.compile(r'#{1,6}(?:[ \t]|$)')
+
+
+def _text_title(text: str) -> tuple[str, bool]:
+    """The title a capture's text gives itself, and whether the text already shows it as a heading.
+
+    Lines of tags above it name nothing, unless the capture holds only tags.
+    """
+    from beyin_v3 import _naming_lines
+    line = next(_naming_lines(text), text.splitlines()[0] if text else "Mobil Not")[:60]
+    heading = _HEADING_RE.match(line)
+    return (line[heading.end():].strip(), True) if heading else (line, False)
+
+
 # Every character str.splitlines() treats as a line boundary; frontmatter readers split with it.
 _LINE_BREAKS_RE = re.compile('[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]+')
 
@@ -85,17 +100,17 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
 
     if isinstance(data, str):
         text = data.strip()
-        first_line = text.splitlines()[0][:60] if text else "Mobil Not"
-        title = first_line.lstrip("# \t")
+        title, titled = _text_title(text)
         url = None
         tags = ["mobil", "yakalama"]
         source = "mobile-ingest"
     else:
-        text = str(data.get("text", "")).strip()
-        title = str(data.get("title", "")).strip()
+        # JSON null (an empty Shortcuts field) is no text: str(None) would save the word "None".
+        text = str(data.get("text") if data.get("text") is not None else "").strip()
+        title = str(data.get("title") if data.get("title") is not None else "").strip()
+        titled = bool(_HEADING_RE.match(text))
         if not title:
-            first_line = text.splitlines()[0][:60] if text else "Mobil Not"
-            title = first_line.lstrip("# \t")
+            title, titled = _text_title(text)
         title = _LINE_BREAKS_RE.sub(' ', title)
         url = data.get("url")
         tags = data.get("tags") or ["mobil", "yakalama"]
@@ -126,7 +141,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
             if clean_tag:
                 lines.append(f"tags: [{clean_tag}]")
     lines.append("---\n")
-    if title and not text.startswith("#"):
+    if title and not titled:
         lines.append(f"# {title}\n")
     if url and str(url) not in text:
         lines.append(f"Kaynak: {url}\n")

@@ -42,13 +42,14 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unicodedata
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlsplit
 
 sys.dont_write_bytecode = True
 
@@ -58,6 +59,8 @@ STARTER, CARDS = DEFAULT_INBOX.split('/')
 RAW = '.ham'
 FILES = 'dosyalar'
 STATE_FILE = 'yakala.json'
+RECALL_SIDE_STATE_FILE = 'yakala-hatirla.json'
+RECALL_SIDE_SCHEMA = 1
 DEFUDDLE = 'defuddle@0.19.4'  # pinned: npx runs exactly this release
 LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
@@ -512,7 +515,7 @@ class _EgressGuard:
             raise ValueError('Yakala proxy yalniz CONNECT ve HTTP GET/HEAD iletir.')
         try:
             _safe_source_url(url)
-            parsed = urlparse(url)
+            parsed = urlsplit(url)  # urlparse would cut `;params` off the path
             host, port = parsed.hostname, parsed.port or 80
             proxy = self._upstream(parsed.scheme, host)
             if proxy is None:
@@ -2049,7 +2052,54 @@ def youtube_tracks(url, found, workdir):
     tracks = []
     for keys, automatic in ((manual, False), (recognised, True), ([key for key in auto if key not in recognised], True)):
         tracks += [(key, automatic) for key in sorted(keys, key=order) if not spoken or _base(key) == _base(spoken)]
-    return {'dil': spoken, 'dublaj': dubbed, 'adaylar': tracks[:3]}
+    result = {'dil': spoken, 'dublaj': dubbed, 'adaylar': tracks[:3]}
+    duration = data.get('duration')
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0:
+        result['sure'] = duration  # seconds; lets bozuk_altyazi compare a transcript with the video's length
+    return result
+
+
+ETIKET = re.compile(r'\[[^\]]{1,30}\]|\([^)]{1,30}\)|♪+')
+DAMGA = re.compile(r'\*\*(?:(\d+):)?(\d+):(\d+)\*\*')
+
+
+def bozuk_altyazi(text, duration=None):
+    """Why a transcript looks unusable, or None. Cheap checks only; a false alarm costs a Whisper run.
+
+    Catches what YouTube really serves now and then: captions that are mostly [Music] tags, one
+    phrase looping, a track that stops a few minutes in, or a handful of letters for a long talk.
+    `duration` (seconds, from yt-dlp) enables the last two checks; without it they are skipped.
+    """
+    stamps = [int(h or 0) * 3600 + int(m) * 60 + int(s) for h, m, s in DAMGA.findall(text or '')]
+    body = DAMGA.sub(' ', text or '')
+    # A ♪ wraps each sung line of ordinary lyrics captions, so only bracketed tags are counted;
+    # captions of notes alone still have no words.
+    tags = len(ETIKET.findall(body.replace('♪', ' ')))
+    words = re.findall(r'[^\W\d_]{2,}', ETIKET.sub(' ', body))
+    if not words:
+        return 'altyazida konusma yok'
+    if tags >= 5 and tags > len(words) / 4:
+        return 'altyazinin cogu [Music] gibi etiket'
+    letters = sum(ch.isalpha() for ch in body)
+    if letters < 0.6 * sum(not ch.isspace() for ch in body):
+        return 'altyazi anlamsiz karakterlerle dolu'
+    if len(words) >= 60:
+        lowered = [w.lower() for w in words]
+        grams = list(zip(lowered, lowered[1:], lowered[2:], lowered[3:]))
+        top = max(grams.count(g) for g in set(grams[:400]))
+        # The share of distinct words falls as any talk grows (an hour of speech can drop under 12%),
+        # so it is judged in windows of 500 words and a loop must fill most of them.
+        windows = [lowered[i:i + 500] for i in range(0, len(lowered), 500)]
+        looping = sum(len(set(part)) < 0.12 * len(part) for part in windows)
+        if looping * 2 > len(windows) or top >= 8 and top > 0.1 * len(grams):
+            return 'altyazida ayni sozler tekrar tekrar geciyor'
+    if duration and duration >= 180:
+        # Letters, not words: Chinese or Japanese captions have no spaces, so a word count would be tiny.
+        if letters / (duration / 60) < 40:
+            return 'video %d dk, altyazida yalniz %d harf var' % (duration // 60, letters)
+        if stamps and max(stamps) < 0.4 * duration:
+            return "altyazi videonun yalniz ilk %%%d kismini kapsiyor" % (100 * max(stamps) // duration)
+    return None
 
 
 def via_subtitles(found, workdir, track, automatic):
@@ -2188,7 +2238,13 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
         text = via_defuddle(url, found, info, spoken, state)
         section = re.search(r'^## Transcript', text or '', re.M)
         took = info.get('language', '')[:20] if section else None
-        if section and (not spoken or _base(took) == _base(spoken)):
+        duration = tracks.get('sure') if tracks else None
+        broken = None  # (text, method, reason, language, track): a transcript that looked unusable, kept as a last resort
+        matched = section and (not spoken or _base(took) == _base(spoken))
+        reason = bozuk_altyazi(text[section.end():], duration) if matched else None
+        if reason:
+            broken = (text, 'defuddle', reason, took, None)
+        elif matched:
             info['dil'] = took
             if unsure:
                 info['uyari'] = unsure + 'transkript dili: ' + (took or 'bilinmiyor') + '.'
@@ -2197,20 +2253,32 @@ def via_youtube(url, found, allow_audio=True, info=None, state=None):
         lead += '\n\n## Transcript\n\n' if lead else ''
         for track, automatic in (tracks['adaylar'] if tracks else ()):
             subtitles = via_subtitles(found, workdir, track, automatic)
+            reason = bozuk_altyazi(subtitles, duration) if subtitles else None
+            if reason:
+                broken = broken or (lead + subtitles, 'yt-dlp-altyazi', reason, track.removesuffix('-orig'),
+                                    track + (' (otomatik)' if automatic else ' (elle)'))
+                continue
             if subtitles:
                 info.update(dil=track.removesuffix('-orig'), altyazi=track + (' (otomatik)' if automatic else ' (elle)'))
                 if unsure:
                     info['uyari'] = unsure + 'kullanilan altyazi izi: ' + info['altyazi'] + '.'
                 return lead + subtitles, 'yt-dlp-altyazi', info['uyari']
         problems = []
-        if allow_audio and not section:
+        if allow_audio and (not section or broken):
             words = via_audio(url, found, workdir, spoken, problems)
             if words:
                 info['dil'] = spoken
                 notes = ([unsure + 'yaziya dokulen ses asil dilde olmayabilir.'] if unsure else []) + problems
+                notes = (['Altyazi bozuk gorunuyordu (' + broken[2] + '); ses Whisper ile yaziya dokuldu.'] if broken else []) + notes
                 info['uyari'] = ' '.join(notes) or None
                 return lead + words, 'ses-whisper', info['uyari']
     whisper_failed = (' ' + problems[0]) if problems else ''
+    if broken:  # Whisper could not run: a doubtful transcript still beats none, the card says why
+        text, method, reason, language, track = broken
+        info.update(dil=language, altyazi=track)
+        info['uyari'] = ('Altyazi bozuk gorunuyor (' + reason + '); Whisper ile yeniden yazilamadi.' + whisper_failed +
+                         ' Sonra `yakala isle <kart>` ile yeniden dene.')
+        return text, method, info['uyari']
     if section:  # only a transcript in another language could be had: keep it and say so on the card
         info['dil'] = took
         info['uyari'] = ('Transkript konusma dilinde olmayabilir: video ' + spoken + ', transkript ' + (took or 'bilinmiyor') +
@@ -4227,7 +4295,7 @@ def _windows_opera_snapshot(window, at=None, timeout=OPERA_TIMEOUT, cancel=None)
     request = {'hwnd': int(window)}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('opera', request, timeout, cancel)
+    return _windows_read('opera', request, OPERA_TIMEOUT if timeout is None else timeout, cancel)
 
 
 def _win_document_identity(window, app):
@@ -4456,8 +4524,35 @@ class _WindowsMSAA:
         return tuple(value.value for value in values)
 
 
+# The brand that ends an ordinary window's title: "<page> - [<profile> -] <brand>". A private window ends in its own
+# phrase instead ("Mozilla Firefox Gizli Gezinti", "Navigation privée de Mozilla Firefox"); every language differs.
+GECKO_BRANDS = {'firefox': r'Mozilla Firefox|Firefox Developer Edition|Firefox Nightly|Nightly',
+                'zen': r'Zen(?: Browser| Twilight)?|Twilight'}
+
+
+def _gecko_ordinary_window(title, app):
+    """Whether the title is that of an ordinary window. A private or unrecognised window's page is never read."""
+    title = re.sub('[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', title or '').strip()  # direction marks
+    return bool(re.search(r'(?:^|\s[-–—]\s+)(?:' + GECKO_BRANDS[app] + ')$', title))
+
+
+def _gecko_sight(provider, node):
+    """One read of a visible document: (address, title, rectangle), or None.
+
+    Firefox 162 answers every tree walk with a new COM object, so two reads of one document no longer
+    share an IUnknown (#1667). What the document says about itself, and where it stands, still match.
+    """
+    if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
+        return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
+    left, top, width, height = provider.rectangle(node)
+    value = _opera_url(provider.text(node, 11))
+    if not value or not (width > 0 and height > 0):
+        return None
+    return value, re.sub(r'\s+', ' ', provider.text(node, 10)).strip(), (left, top, width, height)
+
+
 def _gecko_document(provider, root, limit=512):
-    """Exactly one visible top-level document; stop before iframe/content descendants."""
+    """Exactly one visible top-level document, (node, sight); stop before iframe/content descendants."""
     # Firefox DocAccessible typeChrome -> CHROME_WINDOW -> MSAA APPLICATION (14).
     # Do not special-case chrome:// strings if an unexpected provider reports DOCUMENT instead.
     pending, seen, found = [(root, 0)], set(), []
@@ -4471,12 +4566,10 @@ def _gecko_document(provider, root, limit=512):
         if state & (0x8000 | 0x10000):  # INVISIBLE or OFFSCREEN: hidden tabs are never visited.
             continue
         if role == 15:  # DOCUMENT: count even an internal/unsupported one, never descend into it.
-            if state & 0x800:  # BUSY
+            sight = _gecko_sight(provider, node)
+            if not sight or found:
                 return None
-            value = _opera_url(provider.text(node, 11))
-            if not value or found:
-                return None
-            found.append((node, {'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip()}))
+            found.append((node, sight))
             continue
         pending.extend((child, depth + 1) for child in provider.children(node, limit - len(seen) - len(pending)))
     return found[0] if len(found) == 1 else None
@@ -4499,22 +4592,22 @@ def _win_pointer_in_window(window, at=None):
     return (point.x, point.y) if under and user.GetAncestor(under, 2) == window else None
 
 
-def _gecko_hover(provider, document, at):
-    """A real MSAA link under the point, whose ancestor chain reaches the selected document."""
+def _gecko_hover(provider, target, at):
+    """A real MSAA link under the point, whose ancestor chain reaches a document with the selected one's sight."""
     if at is None:
         return {}
-    target, node = provider.identity(document), provider.at_point(at)
+    node = provider.at_point(at)
     seen, found = set(), []
     for _ in range(64):
         identity = provider.identity(node)
         if identity in seen:
             return {}
         seen.add(identity)
-        if identity == target:
-            return found[0] if len(found) == 1 else {}
         state, role = provider.integer(node, 14), provider.integer(node, 13)
         if state & (0x800 | 0x8000 | 0x10000):  # BUSY (including loading iframes), INVISIBLE, OFFSCREEN.
             return {}
+        if role == 15 and _gecko_sight(provider, node) == target:
+            return found[0] if len(found) == 1 else {}
         if role == 30:  # ROLE_SYSTEM_LINK
             left, top, width, height = provider.rectangle(node)
             if not (width > 0 and height > 0 and left <= at[0] < left + width and top <= at[1] < top + height):
@@ -4522,10 +4615,10 @@ def _gecko_hover(provider, document, at):
             value = _opera_url(provider.text(node, 11))
             if not value or found:
                 return {}
-            # Keep COM identity private but part of equality between the two reads. A new link
-            # node may reuse the same href/name; retained IUnknown refs prevent pointer reuse.
+            # The place stays private but is part of equality between the two reads: a page that moved
+            # under the pointer is read as moved, even where the next link has the same href and name.
             found.append({'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip(),
-                          '_identity': identity})
+                          '_place': (left, top, width, height)})
         node = provider.parent(node)
     return {}
 
@@ -4533,27 +4626,30 @@ def _gecko_hover(provider, document, at):
 def _gecko_snapshot(window, app, at=None):
     """Two document selections bracket two hit-tests, all inside the existing reader deadline."""
     identity = _win_document_identity(window, app)
-    if app not in WIN_GECKO or not identity:
+    if app not in WIN_GECKO or not identity or not _gecko_ordinary_window(_win_title(window), app):
         return {}
     provider = _WindowsMSAA()
     try:
         first = _gecko_document(provider, provider.root(window))
         if not first:
             return {}
+        held, seen = first
         point = _win_pointer_in_window(window, at)
         hovered = {}
         try:
-            hovered = _gecko_hover(provider, first[0], point)
-            if hovered and (_gecko_hover(provider, first[0], point) != hovered
+            hovered = _gecko_hover(provider, seen, point)
+            if hovered and (_gecko_hover(provider, seen, point) != hovered
                             or _win_pointer_in_window(window, point) != point):
                 hovered = {}
         except Exception:
             hovered = {}
         second = _gecko_document(provider, provider.root(window))
-        if not second or first[1] != second[1] or provider.identity(first[0]) != provider.identity(second[0]) \
+        # The first node is still held: after a navigation or a tab switch it is gone, hidden or changed,
+        # even where the new document has the same address, title and place.
+        if not second or second[1] != seen or _gecko_sight(provider, held) != seen \
                 or _win_document_identity(window, app) != identity:
             return {}
-        result = dict(first[1])
+        result = {'value': seen[0], 'name': seen[1]}
         if hovered:
             result.update(hover_value=hovered['value'], hover_name=hovered['name'])
         return result
@@ -4567,19 +4663,20 @@ def _document_browser_snapshot(window, app, at=None):
     identity = _win_document_identity(window, app)
     if app not in WIN_DOCUMENT_CHROMIUM or not identity:
         return {}
-    # This uses the same strict renderer contract as Opera. It does not add the separate
-    # Opera accessibility-wake change or rely on guessed Chromium omnibox values.
+    # This uses the same strict renderer contract as Opera (including _opera_snapshot's
+    # single UIA accessibility wake) and never relies on guessed Chromium omnibox values.
     result = _opera_snapshot(window, at)
     return result if _win_document_identity(window, app) == identity else {}
 
 
-def _windows_document_snapshot(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=None):
+def _windows_document_snapshot(window, app, at=None, timeout=None, cancel=None):
     if not window or app not in WIN_GECKO | WIN_DOCUMENT_CHROMIUM:
         return {}
     request = {'hwnd': int(window), 'app': app}
     if at is not None:
         request['at'] = [int(at[0]), int(at[1])]
-    return _windows_read('browser_document', request, timeout, cancel)
+    budget = (OPERA_TIMEOUT if app in WIN_DOCUMENT_CHROMIUM else ADDRESS_TIMEOUT) if timeout is None else timeout
+    return _windows_read('browser_document', request, budget, cancel)
 
 
 def _chromium_committed_url(window, class_name):
@@ -4632,7 +4729,7 @@ def tab_url(value):
     return _opera_url(value.strip()) if isinstance(value, str) else None
 
 
-def windows_browser_url(window, app, timeout=ADDRESS_TIMEOUT, cancel=None):
+def windows_browser_url(window, app, timeout=None, cancel=None):
     """A committed page URL from an existing omnibox or an explicitly allowlisted document."""
     app = (app or '').lower()
     name = WIN_CHROMIUM.get(app)
@@ -4650,11 +4747,13 @@ def windows_browser_url(window, app, timeout=ADDRESS_TIMEOUT, cancel=None):
         return _opera_url(_windows_document_snapshot(window, app, timeout=timeout, cancel=cancel).get('value'))
     if app == 'opera':
         return _opera_url(_windows_opera_snapshot(window, timeout=timeout, cancel=cancel).get('value'))
-    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, timeout, cancel)
+    # Scheme-omitted Chromium omnibox values fall back to _opera_snapshot() (OPERA_WARMUP = 0.8s).
+    budget = OPERA_TIMEOUT if timeout is None else timeout
+    result = _windows_read('uia', {'hwnd': int(window), 'class': name}, budget, cancel)
     return tab_url(result.get('value'))
 
 
-def windows_hovered_link(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=None, extra=None, posts=False):
+def windows_hovered_link(window, app, at=None, timeout=None, cancel=None, extra=None, posts=False):
     """(url, text) of a real browser link under the pointer, e.g. a video card on a home page.
 
     `at` is the pointer position recorded at the key press (physical pixels); without it the current one.
@@ -4677,7 +4776,8 @@ def windows_hovered_link(window, app, at=None, timeout=ADDRESS_TIMEOUT, cancel=N
             request['at'] = [int(at[0]), int(at[1])]
         if posts:
             request['posts'] = True
-        result = _windows_read('uia_link', request, timeout, cancel)
+        budget = ADDRESS_TIMEOUT if timeout is None else timeout
+        result = _windows_read('uia_link', request, budget, cancel)
     check = _opera_url if document_reader else tab_url
     url = check(result.get('value'))
     text = re.sub(r'\s+', ' ', str(result.get('name') or '')).strip()
@@ -5253,10 +5353,140 @@ def _escape_scope(front, source, popup, own=()):
     window), 'consume' (the source page is in front: close the popup, keep Esc from the page) or
     'pass' (another window was clicked: close the popup and let that window see Esc too).
 
-    `own` holds the popup's other windows (an image preview): their Esc is theirs, not the popup's."""
+    `own` holds the popup's other windows (an image preview, a Hatırla window opened beside it):
+    their Esc is theirs, not the popup's."""
     if not front or front == popup or front in own:
         return None
     return 'consume' if source and front == source else 'pass'
+
+
+RECALL_STARTUP_GRACE = 10.0  # seconds a launched Hatırla may take to show its window before Ctrl+F opens another
+RECALL_WATCH_MS = 200
+
+
+def _recall_process_alive(proc):
+    """Whether a launched Hatırla child process is still running."""
+    poll = getattr(proc, 'poll', None)
+    if not callable(poll):
+        return False
+    try:
+        return poll() is None
+    except OSError:
+        return False
+
+
+def _recall_starting(data, now=None):
+    """Whether the side-by-side Hatırla launched last is still coming up: alive, window never seen, in grace.
+
+    The window's life, not the process's, decides a second Ctrl+F. Hatırla's Esc destroys the window while
+    the process may still finish a sync; once its window was seen and is gone, Ctrl+F opens a new one.
+    """
+    started = data.get('_recall_started')
+    if data.get('_recall_seen') or not isinstance(started, (int, float)):
+        return False
+    if not _recall_process_alive(data.get('_recall_process')):
+        return False
+    return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
+
+
+def _find_recall_window(pid, user32=None, *, configure=True):
+    """Return the HWND of our visible Hatırla Tk window owned by `pid` on Windows, or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        import ctypes
+        if user32 is None:
+            user32 = ctypes.WinDLL('user32')
+        find_ex = getattr(user32, 'FindWindowExW', None)
+        is_visible = getattr(user32, 'IsWindowVisible', None)
+        get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+        if find_ex is None or is_visible is None or get_pid is None:
+            return None
+        if configure:
+            handle = ctypes.c_void_p
+            find_ex.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
+            find_ex.restype = handle
+            is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+            get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
+        prev, seen = None, set()
+        for _ in range(64):
+            hwnd = find_ex(None, prev, 'TkTopLevel', 'Hatırla')
+            if type(hwnd) is not int or not hwnd or hwnd in seen:
+                return None
+            seen.add(hwnd)
+            prev = hwnd
+            if not is_visible(hwnd):
+                continue
+            actual = ctypes.c_uint32()
+            get_pid(hwnd, ctypes.byref(actual))
+            if actual.value == pid:
+                return hwnd
+        return None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _focus_existing_recall(pid):
+    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
+
+    None means there is no such window. Windows may refuse the focus change (SetForegroundWindow returns 0);
+    the window is still open then, so its HWND is returned and the caller does not launch another one.
+    """
+    if type(pid) is not int or pid <= 0:
+        return None
+    hwnd = None
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        hwnd = _find_recall_window(pid, user32)
+        if not hwnd:
+            return None
+        is_iconic = getattr(user32, 'IsIconic', None)
+        if is_iconic is not None:
+            is_iconic.argtypes, is_iconic.restype = [ctypes.c_void_p], ctypes.c_int
+            if is_iconic(hwnd):
+                user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
+        user32.SetForegroundWindow(hwnd)
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass  # whatever failed after the lookup, a found window stays found
+    return hwnd
+
+
+def _escape_own_windows(root, user32=None, *, configure=True):
+    """Companion window HWNDs whose Esc belongs to them, not the capture popup."""
+    data = getattr(root, '__dict__', {})
+    handles = set(data.get('_preview_windows') or ())
+    if data.get('_recall_side_active'):
+        pid = data.get('_recall_pid')
+        recall = _find_recall_window(pid, user32, configure=configure) if type(pid) is int and pid > 0 else None
+        if recall:
+            handles.add(recall)
+    return handles
+
+
+def _recall_side_env(root, tcl_error=()):
+    """Geometry, window handle and PID of the open capture popup for a side-by-side Hatırla window."""
+    env = {}
+    errors = (AttributeError, OSError, TypeError, ValueError) + (
+        (tcl_error,) if isinstance(tcl_error, type) else tuple(tcl_error))
+    try:
+        vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
+        if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
+            env['BEYIN_HATIRLA_YANINDA'] = '%d,%d,%d,%d' % vals
+    except errors:
+        pass
+    try:
+        hwnd = _win_hwnd(root)
+        if type(hwnd) is int and hwnd > 0:
+            env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
+            pid = os.getpid()
+            if type(pid) is int and pid > 0:
+                env['BEYIN_HATIRLA_YAKALA_PID'] = str(pid)
+    except errors:
+        pass
+    return env
 
 
 def _win_escape_modified(event):
@@ -5292,6 +5522,15 @@ def _win_escape_guard(root, popup, source, dismiss):
     user32.UnhookWindowsHookEx.argtypes = [handle]
     user32.GetForegroundWindow.restype = handle
     user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
+    find_ex = getattr(user32, 'FindWindowExW', None)
+    if find_ex is not None:
+        find_ex.argtypes, find_ex.restype = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p], handle
+    is_visible = getattr(user32, 'IsWindowVisible', None)
+    if is_visible is not None:
+        is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+    get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+    if get_pid is not None:
+        get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -5316,7 +5555,8 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, getattr(root, '__dict__', {}).get('_preview_windows', ()))
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup,
+                                      _escape_own_windows(root, user32, configure=False))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
@@ -7301,17 +7541,81 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
 
+    recall_activate_bound = {'on': False}
+
+    def enable_recall_side_focus():
+        vars(root)['_recall_side_active'] = True
+        if not recall_activate_bound['on']:
+            recall_activate_bound['on'] = True
+
+            def restore_entry_focus(event):
+                if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
+                    try:
+                        entry.focus_set()
+                    except tk.TclError:
+                        pass
+            root.bind('<Activate>', restore_entry_focus, add='+')
+
+    def watch_recall_window(proc, pid):
+        """Note once the launched Hatırla's window is visible, so its later closing is told from startup."""
+        deadline = time.monotonic() + RECALL_STARTUP_GRACE
+
+        def check():
+            data = vars(root)
+            if data.get('_recall_process') is not proc or data.get('_recall_seen'):
+                return
+            if _find_recall_window(pid):
+                data['_recall_seen'] = True
+            elif _recall_process_alive(proc) and time.monotonic() < deadline:
+                try:
+                    root.after(RECALL_WATCH_MS, check)
+                except tk.TclError:
+                    pass
+        try:
+            root.after(RECALL_WATCH_MS, check)
+        except tk.TclError:
+            pass
+
     def recall(_event=None):
-        # Hatırla runs as its own process; this window then closes exactly as on Esc.
+        # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
             return 'break'
+        active_state = state or resolve_state(vault)
+        side_by_side = windows and read_recall_side(active_state)
+        if side_by_side:
+            pid = vars(root).get('_recall_pid')
+            if pid and _focus_existing_recall(pid):
+                vars(root)['_recall_seen'] = True
+                enable_recall_side_focus()
+                return 'break'
+            if _recall_starting(vars(root)):
+                enable_recall_side_focus()
+                return 'break'
+            # No window: closed (its process may still be finishing a sync) or never came up. A new one opens;
+            # the old process ends on its own.
+            for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
+                vars(root).pop(key, None)
+        launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
         try:
             import beyin_v3_hatirla as hatirla
-            opened = hatirla.launch(vault, state or resolve_state(vault))
+            if side_by_side:
+                opened = (hatirla.launch(vault, active_state, env=launch_env, return_process=True) if launch_env
+                          else hatirla.launch(vault, active_state, return_process=True))
+            else:
+                opened = hatirla.launch(vault, active_state)
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
             canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
+            return 'break'
+        if side_by_side:
+            vars(root)['_recall_process'] = opened
+            vars(root)['_recall_started'] = time.monotonic()
+            pid = getattr(opened, 'pid', None)
+            if type(pid) is int and pid > 0:
+                vars(root)['_recall_pid'] = pid
+                watch_recall_window(opened, pid)
+            enable_recall_side_focus()
             return 'break'
         result['status'] = 'hatirla'
         if windows:
@@ -7435,6 +7739,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
             root.mainloop()
     finally:
         stop_escape()
+        if windows:
+            for key in ('_recall_side_active', '_recall_process', '_recall_pid'):
+                vars(root).pop(key, None)
         if session:
             session.focus = session.dismiss = None
         _image_done(image)
@@ -9242,9 +9549,9 @@ kendisi secilir. `ajan-gonder`, `ajan-toplu --gonder --plan`, `--ses-isle` ve `-
 kullanicinin o is icin verdigi acik izinlerdir: kullanici istemeden bunlari calistirma veya ekleme,
 `onay-bekliyor` kartindaki onerilen komutu da once kullaniciya sor. Toplu gonderimden once
 onizlemeyi kullaniciya goster.
-Ajani kullanici icin kurarken (Windows + Claude) gorunumu kullaniciya sor ve cevabini
+Ajani kullanici icin kurarken (Windows + Claude veya Codex) gorunumu kullaniciya sor ve cevabini
 `--ajan-gorunum` ile ver: `gizli` arka planda calisir ve bildirimle haber verir; `pencere`
-ekranda Claude Code penceresi acar, kullanici canli izler ve araya girebilir.
+ekranda Claude Code veya Codex penceresi acar, kullanici canli izler ve araya girebilir.
 '''
 
 
@@ -9281,6 +9588,48 @@ def _links_skills(skills):
 
 def _state_path(state):
     return Path(state) / STATE_FILE
+
+
+def _recall_side_path(state):
+    return Path(state) / RECALL_SIDE_STATE_FILE
+
+
+def read_recall_side(state):
+    """Whether Ctrl+F keeps Yakala open and opens Hatırla beside it (Windows-only setting).
+
+    Missing, unreadable, malformed or non-boolean values fall back to False (default off).
+    """
+    if state is None:
+        return False
+    path = _recall_side_path(state)
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return False
+        with path.open('rb') as handle:
+            raw = handle.read(4097)
+        if len(raw) > 4096:
+            return False
+        data = json.loads(raw.decode('utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(data, dict) and type(data.get('schema')) is int
+            and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True)
+
+
+def configure_recall_side(state, mode=None):
+    """Show or update state/yakala-hatirla.json without touching yakala.json or the listener."""
+    state = Path(state).resolve()
+    if mode is not None:
+        if mode not in ('acik', 'kapali'):
+            raise ValueError('Gecersiz deger: acik ya da kapali beklenir.')
+        enabled = mode == 'acik'
+        state.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
+        _atomic_text(_recall_side_path(state), payload, prefix='.yakala-hatirla-')
+        return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
+    return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
+            'etkili': os.name == 'nt'}
 
 
 def _mac_path():
@@ -9928,7 +10277,11 @@ def uninstall(vault, state):
     if owns_state and _state_path(state).exists():
         _state_path(state).unlink()
         removed.append(STATE_FILE)
-    if not owns_state and _state_path(state).exists():
+    recall_side = _recall_side_path(state)
+    if owns_state and (recall_side.is_symlink() or recall_side.is_file()):
+        recall_side.unlink(missing_ok=True)
+        removed.append(RECALL_SIDE_STATE_FILE)
+    if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
     return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
@@ -10007,7 +10360,8 @@ def _agent_process_identity(pid):
             return {'pid': pid, 'kind': 'windows-filetime', 'birth': str(created.value)}
         finally:
             kernel.CloseHandle(handle)
-    if sys.platform.startswith('linux'):
+    # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         try:
             # comm can itself contain spaces, parentheses and line breaks. Field 22
             # is index 19 only after the final closing parenthesis of field 2.
@@ -12242,7 +12596,7 @@ $notifier.Show($toast)
             script = 'on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\nend run'
             command = [executable, '-e', script, title, body]
         else:
-            executable = shutil.which('notify-send')
+            executable = _which('notify-send')
             if not executable:
                 log('notification=log-only reason=notify-send-unavailable event=' + event)
                 return False
@@ -13185,7 +13539,7 @@ def _agent_create_binary(path):
 def _agent_rename_noreplace(source, target):
     """OS-exclusive, same-directory rename; no check-then-replace or copy fallback.
 
-    Windows os.rename refuses every existing destination. Linux renameat2 uses
+    Windows os.rename refuses every existing destination. Linux and Android renameat2 use
     RENAME_NOREPLACE; macOS renamex_np uses RENAME_EXCL. A kernel/filesystem lacking
     this operation must report failure, leaving the staged bytes unpublished.
     """
@@ -13195,7 +13549,7 @@ def _agent_rename_noreplace(source, target):
         return
     import ctypes as C
     libc = C.CDLL(None, use_errno=True)
-    if sys.platform.startswith('linux'):
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         rename = getattr(libc, 'renameat2', None)
         if rename is not None:
             rename.argtypes = [C.c_int, C.c_char_p, C.c_int, C.c_char_p, C.c_uint]
@@ -13236,6 +13590,8 @@ def _agent_publish_file(source, target, identity):
     unsupported = {errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EXDEV,
                    errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)}
     try:
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
         os.link(source, target, follow_symlinks=False)
     except (OSError, NotImplementedError) as exc:
         if isinstance(exc, OSError) and exc.errno not in unsupported and getattr(exc, 'winerror', None) not in (1, 50):
@@ -13860,7 +14216,7 @@ def _agent_music_process_env():
 
 
 def _agent_music_executable(name, vault, state):
-    found = shutil.which(name)
+    found = _which(name)
     if not found:
         raise FileNotFoundError('Gerekli yerel arac yok: ' + name)
     path = Path(found).resolve(strict=True)
@@ -15405,6 +15761,8 @@ def main(argv=None, vault=None, state=None):
     add.add_argument('--arac', default='komut')
     recall = command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala')
     recall.add_argument('--grafik', action='store_true', help=argparse.SUPPRESS)  # started from a window, not a terminal
+    recall_side = command_parser('hatirla-yaninda', help='Ctrl+F\'de Yakala penceresini acik tut (yalniz Windows)')
+    recall_side.add_argument('mode', nargs='?', choices=('acik', 'kapali'))
     window = command_parser('pencere', help='Yakalama penceresini ac')
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
@@ -15429,11 +15787,12 @@ def main(argv=None, vault=None, state=None):
     setup.add_argument('--klasor', help='Kartlarin yazilacagi klasor, vault icinde (ornek: 000-Inbox/Yakala)')
     setup.add_argument('--ajan', choices=('claude', 'codex', 'kapali', 'otomatik'), help='Ctrl+Enter ajanini sec (varsayilan kapali)')
     setup.add_argument('--ajan-gorunum', choices=AGENT_VIEWS,
-                       help='gizli: arka planda, bildirimle; pencere: ekranda Claude Code penceresi (Windows)')
+                       help='gizli: arka planda, bildirimle; pencere: ekranda Claude Code veya Codex penceresi (Windows)')
     agent = command_parser('ajan', help='Arka plan ajanini goster veya sec')
     agent.add_argument('client', nargs='?', choices=('claude', 'codex', 'kapali', 'otomatik'))
     agent.add_argument('--ayar', type=Path, help='Ileri kullanici JSON ayarlari')
-    agent.add_argument('--gorunum', choices=AGENT_VIEWS, help='gizli (arka plan) ya da pencere (canli izlenen Claude Code)')
+    agent.add_argument('--gorunum', choices=AGENT_VIEWS,
+                       help='gizli (arka plan) ya da pencere (canli izlenen Claude Code veya Codex)')
     agent.add_argument('--ag', choices=AGENT_NETWORK,
                        help='kisitli (varsayilan: yalniz yakalanan URL ve ondan donen linkler) ya da acik (web aramasi)')
     send = command_parser('ajan-gonder', help='Kayitli tek karti acik istekle ajana ver')
@@ -15518,6 +15877,8 @@ def main(argv=None, vault=None, state=None):
     elif command == 'hatirla':
         import beyin_v3_hatirla as hatirla
         result = hatirla.window(vault, state, sys.modules[__name__], graphical=args.grafik)
+    elif command == 'hatirla-yaninda':
+        result = configure_recall_side(state, args.mode)
     elif command == 'pencere':
         if argv is None and sys.platform.startswith('linux'):
             _hand_over(vault, state)  # started by the hotkey from the state copy
@@ -15584,7 +15945,7 @@ def main(argv=None, vault=None, state=None):
         result = clipper_template(find_inbox(vault, state))
     if sys.stdout is None:
         return 0
-    if as_json or command == 'sablon':
+    if as_json or command in ('sablon', 'hatirla-yaninda'):
         # Keep the stream check: literal characters only for a UTF-8 stream, ASCII escapes for a
         # legacy code page, where printing them raw fails the command after it did its work (#268).
         print(_json_text(result, sys.stdout))

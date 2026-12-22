@@ -307,8 +307,9 @@ Windows'ta kısayol, tarayıcının (Chrome/Edge/Brave/Vivaldi) adres çubuğunu
 odaktaysa (yazılıp Enter'a basılmamış taslak) veya değer iki okumada değişiyorsa URL sayılmaz.
 Chromium semayi gizlerse ayni sure siniri icinde tek gorunur renderer'in acik MSAA belge
 URL'siyle dogrulama yapilir; gorunen metin ve ikinci odaksiz UIA okumasi uyusmalidir.
-`https://` tahmini yapilmaz. Yalniz kok adresin sondaki `/` farki kabul edilir; `www`, IDN
-ve percent-encoding gosterim farki veya soguk renderer bos sonuca yol acabilir.
+`https://` tahmini yapilmaz. Kok adresin sondaki `/` farki ve Chromium'un gizledigi bastaki
+tek `www.` etiketi (or. `youtube.com/...` ile `https://www.youtube.com/...`) belge URL'siyle
+eslenir; IDN ve percent-encoding gosterim farki veya soguk renderer bos sonuca yol acabilir.
 Kısayol anında fare bir linkin
 (ör. YouTube ana sayfasındaki bir video kartı) üstündeyse o link varsayılan kaynak olur; açık
 sayfa **Alt+S**, imlecin altındaki link **Alt+I** ile seçilir. Okuma sırasında pencere veya sekme
@@ -345,16 +346,19 @@ oturum açılmış YouTube/Instagram akışlarında kullanıcı kabul testi ayr�
 
 **Firefox / Zen / Yandex:** Firefox ve Zen icin `MozillaWindowClass`, foreground/PID ve
 gercek exe adi dogrulanir. MSAA agacinda tek gorunur ust Document'in tam degeri okunur;
-iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e ulasan
-IUnknown kimligiyle dogrulanir. Iki link okumasinin URL, ad ve nesne kimligi de ayni olmalidir.
+iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e (rol, URL,
+baslik, dikdortgen) ulasan ust zinciriyle dogrulanir. Iki link okumasinin URL, ad ve dikdortgeni
+de ayni olmalidir. COM nesne kimligi karsilastirilmaz: Firefox 162 her okumada yeni nesne verir.
+Pencere basligi tam marka adiyla (`Mozilla Firefox`, `Zen Browser`) bitmiyorsa, ornegin ozel
+pencerede, sayfa adresi ve imlec baglantisi okunmaz.
 Yandex `browser.exe` adi ancak gercek yol `\\YandexBrowser\\Application\\browser.exe` ile
 bitiyorsa kabul edilir; mevcut Opera renderer/MSAA yolu kullanilir. Ozel portable/beta yolu
 bu kurala uymuyorsa destek verilmez. Arc/Samsung'in Windows okuyucusu henuz etkin degildir.
 
-Opera Air soguk erisilebilirlik olcumu ve tek UIA uyandirma istegi ayri
-[#399](https://github.com/avenoxai/avenoxbeyin/pull/399) calismasidir; bu ekleme o PR'yi
-icermiyor. Yandex ortak renderer yolunu kullandigi icin soguk/sicak saglayici sonucu ve
-#399 oncesi/sonrasi ayrica olculmelidir. Eski Opera Air sonucu yeni tarayicilar icin kanit degildir.
+Opera Air soguk erisilebilirlik uyandirmasi ([#399](https://github.com/avenoxai/avenoxbeyin/pull/399))
+yukaridaki ortak `_opera_snapshot` yolunda etkindir. Yandex ortak renderer yolunu kullandigi icin
+soguk/sicak saglayici sonucu cihazda ayrica olculmelidir; eski Opera Air sonucu yeni tarayicilar icin
+tek basina kanit degildir.
 
 Tarayıcıdan okunan link (imlecin altındaki ya da açık sayfa) varsa varsayılan odur. Pano metni
 yalnız tazeliği doğrulanmışsa görünür; linkin yanında kapalı gelir. Eski pano metni gösterilmez.
@@ -569,7 +573,32 @@ bunu sistem iletişim kutusuyla söyler; Linux'ta bunun için kdialog ya da zeni
 yoksa hiçbir şey görünmez ve nedeni görmek için terminalde `beyin.py yakala hatirla` çalıştırmak
 gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
-kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır.
+kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır. Windows'ta Hatırla penceresi Yakala
+gibi yönetilen çerçevesiz pencere olarak açılır; üstteki özel başlık satırından sürüklenip
+taşınabilir, sağdaki **×**, **Esc** ya da **Alt+F4** ile kapanır.
+
+### İsteğe bağlı (Windows): Yakala açık kalsın, Hatırla yanında açılsın
+
+Varsayılan kapalıdır: **Ctrl+F** Yakala penceresini kapatıp Hatırla'yı açar. Windows'ta not taslağını
+kapatmadan Hatırla'ya bakmak istiyorsan:
+
+```sh
+py -3 beyin.py yakala hatirla-yaninda acik
+```
+
+- Argümansız `beyin.py yakala hatirla-yaninda` mevcut durumu JSON olarak gösterir; kapatmak için
+  `kapali` yaz. Dinleyiciyi yeniden kurman gerekmez; Yakala ayarı **Ctrl+F** anında okur.
+- Ayar bu makinenin durum klasöründe `yakala-hatirla.json` dosyasında tutulur (`yakala.json` ve
+  `.beyin-preferences.json`'a girmez); `beyin.py yakala kaldir` bu vault'a ait durum klasöründeki
+  bu dosyayı da siler. Windows'ta sahipliği doğrulanmayan paylaşılan `--state` klasöründe ayarlar korunur.
+- Açıkken **Ctrl+F** Yakala penceresini ve yazmakta olduğun taslağı açık bırakır; Hatırla'yı
+  Yakala'nın sağında, sığmazsa solunda, o da sığmazsa varsayılan konumda (çalışma alanına sığacak
+  biçimde) açar. Aynı Yakala oturumunda Hatırla zaten açıksa ya da henüz açılıyorsa ikinci
+  **Ctrl+F** yeni pencere açmaz, var olan Hatırla'yı öne getirip arama kutusuna odak verir.
+  Hatırla'da **Esc**, **×** ya da **Alt+F4** yalnız Hatırla'yı kapatır; onu açan Yakala penceresi hala
+  görünürse odağı not alanına döndürür (önceki Yakala kapatıldıysa yeni bir Yakala oturumuna otomatik bağlanmaz).
+  Yakala'da **Esc** yalnız Yakala'yı kapatır. Pencere davranışı yalnız Windows'ta değişir.
+  macOS ve Linux'ta komut ayarı gösterip kaydedebilir. Bu sistemlerde `etkili` alanı `false` döner.
 
 ## İsteğe bağlı: kaydet ve ajana ver
 
@@ -1360,8 +1389,8 @@ Ozet her sorguda gercek is kayitlarindan hesaplanir: hazirlanan, siradaki,
 calisan, tamamlanan, hata, onay bekleyen ve iptal edilmis uyeler ayri sayilir.
 Her uyenin sonuc ozeti, olusan not yolu ve receipt yolu varsa gosterilir.
 Modelin `complete` demesi veya kuyruga kabul edilmesi tek basina tamamlanma
-degildir; mevcut worker'in hafiza/receipt/Last-Session dogrulamasi sonrasi terminal
-sonucu kullanilir. `bitti`, tum uyelerin terminal durumda ve kart uzlastirmalarinin
+degildir; mevcut worker'in hafiza/receipt ve aylik ajan gunlugu (`Ajan/Gunluk-YYYY-MM.md`)
+dogrulamasi sonrasi terminal sonucu kullanilir. `bitti`, tum uyelerin terminal durumda ve kart uzlastirmalarinin
 tamamlanmis oldugunu; `hepsi_basarili`, hepsinin `completed` oldugunu belirtir.
 Iptal veya hata ile biten bir toplu is basarili sayilmaz.
 
@@ -1638,7 +1667,7 @@ browser cookie alma veya protokol izni genisletme onerilmez.
 | Kaynak | Yol |
 |---|---|
 | Web Clipper ile gelen sayfa | Yakalanan metin kullanılır, ağa çıkılmaz |
-| YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa ya da dili konuşma diliyle uyuşmazsa `yt-dlp` altyazısı; o da yoksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir |
+| YouTube | [Defuddle](https://github.com/kepano/defuddle) ile bölümlü transkript; olmazsa, dili konuşma diliyle uyuşmazsa ya da bozuk görünüyorsa `yt-dlp` altyazısı; o da yoksa ya da bozuksa yalnız ses indirilir, yerel Whisper ile yazıya dökülür, ses silinir. Bozuk sayılan: çoğu `[Music]` gibi etiket olan, aynı sözü döngüyle tekrarlayan, anlamsız karakterle dolu, videonun süresine göre çok kısa kalan ya da videonun yalnız başını kapsayan altyazı. Whisper çalışmazsa bozuk transkript saklanır, kartın `uyari` alanı nedenini söyler |
 | X, Reddit, GitHub, makale | Defuddle; yoksa düz HTTP ile metin |
 | Mail | Seçili metin; tamamı için ajanın Gmail/Outlook bağlantısı |
 | PDF, metin dosyası | `pdftotext` ya da doğrudan okuma; görselleri ajan açar |
@@ -1780,6 +1809,10 @@ elde olanla devam edilir.
 ## Gizlilik
 
 - Yakalama ağa çıkmaz; yalnız vault'a bir dosya yazar.
+- Tarayıcının özel (gizli) penceresi: Windows'ta Firefox ve Zen'in özel penceresinde sayfa adresi ve
+  imleç altındaki bağlantı okunmaz. Diğer tarayıcılarda ve macOS/Linux'ta Yakala özel pencereyi
+  ayırt etmez, adres normal pencerede olduğu gibi gelir. Pencere görüntüsü Windows'ta her pencerede
+  kapalı bir seçenek olarak durur, sen seçmeden karta eklenmez.
 - Ağ yalnız `isle` adımında ve yalnız yakaladığın kaynaklar için kullanılır. Defuddle,
   X gönderisi sayfada yoksa gönderi adresini FxTwitter API'sine sorar.
 - Mail, pano metni ve dosya kartları `visibility: private` ile yazılır. Seçilen ek
@@ -1791,11 +1824,18 @@ elde olanla devam edilir.
 ```text
 beyin.py yakala              yakalama penceresi
 beyin.py yakala hatirla      Hatırla penceresi: ara, tek alıntıyı panoya kopyala
-beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."]
-beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata]
+beyin.py yakala hatirla-yaninda [acik|kapali]  Ctrl+F'de Yakala açık kalsın (yalnız Windows)
+beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."] [--metin "..."] [--baslik "..."]
+beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata|ajanda|onay-bekliyor]
 beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]
 beyin.py yakala bitti ID --bilgi knowledge/concepts/x.md [--ozet "..."]
-beyin.py yakala kur [--kisayol-yok] [--tus 'ctrl+alt+b'] [--klasor "Notlar/Yakala"]
+beyin.py yakala kur [--kisayol-yok] [--tus 'ctrl+alt+b'] [--klasor "Notlar/Yakala"] [--ajan claude|codex|kapali|otomatik] [--ajan-gorunum gizli|pencere]
+beyin.py yakala ajan [claude|codex|kapali|otomatik] [--gorunum gizli|pencere] [--ag kisitli|acik] [--ayar YOL]
+beyin.py yakala ajan-gonder ID --istek "..." [--ses-isle] [--tani-servise-gonder]
+beyin.py yakala ajan-muzik [durum|audd|kapali] [--anahtar-dosyasi YOL]
+beyin.py yakala ajan-toplu [KART_ID ...] (--neden | --istek "...") [--tur TUR] [--alan ALAN] [--limit N] [--gonder --plan PLAN]
+beyin.py yakala ajan-toplu-durum TOPLU_ID | ajan-toplu-iptal TOPLU_ID
+beyin.py yakala ajan-devam | ajan-serbest ID
 beyin.py yakala kisayol ['cmd+"']
 beyin.py yakala kaldir | durum | sablon
 ```

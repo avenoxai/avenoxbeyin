@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import HANG_GUARD, ROOT, install, isolated_env, run_python, snapshot
 
 
 class GlobalBridgeDiagnosticsTest(unittest.TestCase):
@@ -144,7 +144,7 @@ class GlobalBridgeDiagnosticsTest(unittest.TestCase):
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
                                  str(plugin), str(self.project), str(self.home)],
                                 capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.root, timeout=60)
+                                cwd=self.root, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertTrue(data['allowed'])

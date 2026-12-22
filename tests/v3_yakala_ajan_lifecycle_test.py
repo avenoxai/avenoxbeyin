@@ -50,6 +50,22 @@ class AgentProcessIdentityTest(unittest.TestCase):
             identity = yakala._agent_process_identity(123)
         self.assertEqual(identity, {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot})
 
+    def test_android_reads_the_same_procfs_identity_as_linux(self):
+        # Termux reports 'android' since Python 3.13; its kernel serves the same procfs fields.
+        boot = '00000000-0000-0000-0000-000000000001'
+        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
+        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'android'})
+        for state, expected in (('S', {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot}),
+                                ('Z', None)):
+            raw = '123 (python3) ' + ' '.join([state] + ['0'] * 18 + ['998877'] + ['0'] * 3)
+
+            def read(path, **_):
+                return boot if Path(path).name == 'boot_id' else raw  # Windows paths use backslashes
+
+            with self.subTest(state=state), patch.object(yakala, 'os', system), \
+                    patch.object(yakala, 'sys', platform), patch.object(Path, 'read_text', read):
+                self.assertEqual(yakala._agent_process_identity(123), expected)
+
     def test_linux_zombie_is_not_a_live_owner(self):
         raw = '123 (dead) Z ' + ' '.join(['0'] * 22)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
@@ -586,7 +602,8 @@ class AgentPosixGuardianTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def wait_for(self, predicate, timeout=5):
+    # A hang guard: well under the 300 s the children sleep, so their own end never passes for a stop.
+    def wait_for(self, predicate, timeout=60):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if predicate():
@@ -597,8 +614,10 @@ class AgentPosixGuardianTest(unittest.TestCase):
     def child_command(self):
         ids = self.folder / 'child-pids.json'
         child = ('import os,sys,json,time,subprocess; from pathlib import Path; '
-                 'child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]); '
-                 'Path(sys.argv[1]).write_text(json.dumps([os.getpid(),child.pid])); time.sleep(60)')
+                 'child=subprocess.Popen([sys.executable,"-c","import time; time.sleep(300)"]); '
+                 # Renamed into place: a waiter that sees the file must never read half of it.
+                 'part=Path(sys.argv[1]+".part"); part.write_text(json.dumps([os.getpid(),child.pid])); '
+                 'os.replace(part, sys.argv[1]); time.sleep(300)')
         return [sys.executable, '-c', child, str(ids)], ids
 
     def assert_children_stopped(self, ids):
@@ -613,8 +632,8 @@ class AgentPosixGuardianTest(unittest.TestCase):
                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                           stderr=subprocess.DEVNULL, close_fds=True)
         self.addCleanup(owned.close)
-        self.wait_for(ids.is_file, timeout=10)
-        owned.process.wait(timeout=10)
+        self.wait_for(ids.is_file)
+        owned.process.wait(timeout=60)
         with self.assertRaises(TimeoutError):
             owned.result_code()
         self.assert_children_stopped(ids)
@@ -626,20 +645,20 @@ class AgentPosixGuardianTest(unittest.TestCase):
                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                           stderr=subprocess.DEVNULL, close_fds=True)
         self.addCleanup(owned.close)
-        owned.process.wait(timeout=5)
+        owned.process.wait(timeout=60)
         with self.assertRaises(TimeoutError):
             owned.result_code()
         self.assertFalse(marker.exists())
 
     def test_successful_cli_exit_code_is_preserved_and_group_is_reaped(self):
         command, ids = self.child_command()
-        command[2] = command[2].removesuffix('time.sleep(60)') + 'raise SystemExit(7)'
+        command[2] = command[2].removesuffix('time.sleep(300)') + 'raise SystemExit(7)'
         owned = yakala._AgentPosixProcess(command,
-                                          deadline_ns=time.monotonic_ns() + 5000000000,
+                                          deadline_ns=time.monotonic_ns() + 60000000000,
                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                           stderr=subprocess.DEVNULL, close_fds=True)
         self.addCleanup(owned.close)
-        owned.process.wait(timeout=5)
+        owned.process.wait(timeout=60)
         self.assertEqual(owned.result_code(), 7)
         self.assert_children_stopped(ids)
 
@@ -647,15 +666,18 @@ class AgentPosixGuardianTest(unittest.TestCase):
         command, ids = self.child_command()
         guardian = self.folder / 'guardian.json'
         worker_code = '''
-import json,sys,time
+import json,os,sys,time
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
 import beyin_v3_yakala as y
-owned=y._AgentPosixProcess(json.loads(sys.argv[2]),deadline_ns=time.monotonic_ns()+60000000000,
+# Past every wait below: only the worker's death may end the guardian.
+owned=y._AgentPosixProcess(json.loads(sys.argv[2]),deadline_ns=time.monotonic_ns()+300000000000,
                          stdin=y.subprocess.DEVNULL,stdout=y.subprocess.DEVNULL,
                          stderr=y.subprocess.DEVNULL,close_fds=True)
-Path(sys.argv[3]).write_text(json.dumps(y._agent_process_identity(owned.process.pid)))
-time.sleep(60)
+part=Path(sys.argv[3]+'.part')
+part.write_text(json.dumps(y._agent_process_identity(owned.process.pid)))
+os.replace(part,sys.argv[3])
+time.sleep(300)
 '''
         worker = subprocess.Popen([sys.executable, '-c', worker_code, str(fixtures.SCRIPTS),
                                    json.dumps(command), str(guardian)], stdin=subprocess.DEVNULL,

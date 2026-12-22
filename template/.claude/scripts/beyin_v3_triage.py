@@ -283,11 +283,12 @@ def scan_inbox(vault: Path, now: float, state: Path | None = None, *, include_no
         return _inbox_unavailable('inbox_scan_failed', type(exc).__name__)
 
 
-def _scan_keys(vault, state):
+def _scan_exclusion_keys(vault, state):
     if state is None:
-        return frozenset()
-    from beyin_v3_index import exclusions
-    return exclusions(state, vault)[0]
+        return frozenset(), frozenset()
+    from beyin_v3_index import exclusions, root_keys
+    keys, report = exclusions(state, vault)
+    return keys, root_keys(report)
 
 
 def _scan_front_values(path, keys):
@@ -331,13 +332,15 @@ def _scan_front_values(path, keys):
     return None
 
 
-def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=()):
+def _scan_allowed(path, vault, excluded, onerror=None, *, index_walk_skips=(), root_excluded=frozenset()):
     from beyin_v3_index import dir_key
     try:
         parts = path.relative_to(vault).parts[:-1]
         # The index walk casefolds built-in names, while configured exclusions also fold Turkish i.
         if any(sensitive_excluded(part) or (dir_key(part) in excluded and part.casefold() not in index_walk_skips)
                for part in parts):
+            return False
+        if parts and dir_key(parts[0]) in root_excluded and parts[0].casefold() not in index_walk_skips:
             return False
         if not _is_safe_file(path, onerror=onerror):
             return False
@@ -373,7 +376,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     from beyin_v3_index import dir_key
     from beyin_v3_sync import parse
     vault = Path(vault).resolve()
-    excluded = _scan_keys(vault, state)
+    excluded, root_excluded = _scan_exclusion_keys(vault, state)
     open_tasks = []
     stale_tasks = []
     undated_tasks = []
@@ -389,7 +392,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
         errors.append(type(exc).__name__)
 
     def is_task_dir(name: str, folded: str) -> bool:
-        return dir_key(name) not in excluded and ('task' in folded or 'gorev' in folded)
+        return (dir_key(name) not in excluded and dir_key(name) not in root_excluded
+                and ('task' in folded or 'gorev' in folded))
 
     for folder in _find_top_matching_dirs(vault, is_task_dir, onerror=scan_error):
         try:
@@ -402,7 +406,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
             scan_error(exc)
 
     for starter in ('tasks', '500-Tasks', 'Görevler', '✅ 500-Tasks'):
-        if dir_key(starter) in excluded:
+        if dir_key(starter) in excluded or dir_key(starter) in root_excluded:
             continue
         f = vault / starter
         try:
@@ -418,7 +422,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
             scan_error(exc)
 
     for folder in task_folders:
-        if dir_key(folder.name) in excluded:
+        if dir_key(folder.name) in excluded or dir_key(folder.name) in root_excluded:
             continue
         for root, dirs, files in os.walk(folder, onerror=scan_error):
             readable_dirs = []
@@ -435,7 +439,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
             for f in files:
                 file_path = Path(root) / f
                 if file_path.suffix.lower() != '.md' or not _scan_allowed(
-                        file_path, vault, excluded, onerror=scan_error):
+                        file_path, vault, excluded, onerror=scan_error, root_excluded=root_excluded):
                     continue
 
                 f_key = _path_key(file_path)
@@ -479,12 +483,9 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 raw_title_val = _front_values(text[:4096], ('title', 'baslik'), fold_values=False)
                 title = raw_title_val.get('title') or raw_title_val.get('baslik') or ''
                 if not title:
-                    for line in live_lines:
-                        if line.startswith('#'):
-                            title = line.lstrip('#').strip()
-                            break
+                    title = _heading_title(body.splitlines())
                 if not title:
-                    title = f.replace('.md', '')
+                    title = Path(f).stem
 
                 # Date priority: frontmatter ONLY (sync immunity).
                 # Follow core invariant (beyin_v3.py:639): "file mtime is not a date: synced vaults rewrite it".
@@ -586,6 +587,19 @@ def _unfenced_thread_lines(lines):
             fence = opened[1]
             continue
         yield line
+
+
+def _heading_title(lines, level=6):
+    """Text of the first heading down to `level` outside fences, '' without one.
+
+    #etiket is an Obsidian tag, not a heading: a heading has a space after its #s.
+    """
+    from beyin_v3_passage import _heading
+    for line in _unfenced_thread_lines(lines):
+        heading = _heading(line)
+        if heading and heading[0] <= level and heading[1]:
+            return heading[1]
+    return ''
 
 
 def _bullet_topics(lines):
@@ -693,7 +707,8 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
     try:
         if not source.exists():
             return dict(report, status='absent')
-        if not _scan_allowed(source, vault, _scan_keys(vault, state)):
+        excluded, root_excluded = _scan_exclusion_keys(vault, state)
+        if not _scan_allowed(source, vault, excluded, root_excluded=root_excluded):
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
         text = source.read_text(encoding='utf-8').lstrip('\ufeff')
         # The fast scanner reads 4096 chars. Recheck the full normalized header so
@@ -733,9 +748,10 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
         def is_distillation_path_excluded(relative):
             folded = relative.casefold()
             return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
+    from beyin_v3_compact import _frontmatter_end
 
     vault = Path(vault).resolve()
-    excluded = _scan_keys(vault, state)
+    excluded, root_excluded = _scan_exclusion_keys(vault, state)
     recent_items = []
     seen_dirs = set()
     knowledge_folders = []
@@ -775,7 +791,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                        and not sensitive_excluded(d) and not (Path(root) / d).is_symlink()]
             for f in files:
                 file_path = Path(root) / f
-                if not _scan_allowed(file_path, vault, excluded) or file_path.suffix.lower() != '.md':
+                if not _scan_allowed(file_path, vault, excluded, root_excluded=root_excluded) or file_path.suffix.lower() != '.md':
                     continue
 
                 rel = file_path.relative_to(vault).as_posix()
@@ -796,16 +812,13 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                         val = _front_values(head, ('title', 'baslik'), fold_values=False)
                         title = val.get('title') or val.get('baslik') or ''
                         if not title:
-                            for line in head.splitlines():
-                                sline = line.strip()
-                                if sline.startswith('#'):
-                                    title = sline.lstrip('#').strip()
-                                    break
+                            lines = head.splitlines()
+                            title = _heading_title(lines[_frontmatter_end(lines):])
                     except OSError:
                         pass
 
                     if not title:
-                        title = f.replace('.md', '')
+                        title = Path(f).stem
 
                     recent_items.append({
                         'path': rel,
@@ -815,7 +828,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                     })
 
     outcomes_file = vault / 'outcomes.md'
-    if _scan_allowed(outcomes_file, vault, excluded):
+    if _scan_allowed(outcomes_file, vault, excluded, root_excluded=root_excluded):
         age, date_source = _note_age_and_source(outcomes_file, now)
         if age <= digest_days:
             recent_items.append({
@@ -880,7 +893,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         rules_file = comp_dir / 'Kurallar.md'
         if eligible(rules_file):
             try:
-                text = rules_file.read_text(encoding='utf-8')
+                text = rules_file.read_text(encoding='utf-8-sig')
                 info['rules_count'] = sum(1 for line in text.splitlines() if re.match(r'^(?:[-*+]|\d+[.)])[ \t]', line.strip()))
             except (OSError, UnicodeDecodeError):
                 unreadable.add(rules_file.name)
@@ -888,7 +901,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         threads_file = comp_dir / 'Threads.md'
         if eligible(threads_file):
             try:
-                text = threads_file.read_text(encoding='utf-8')
+                text = threads_file.read_text(encoding='utf-8-sig')
                 lines = list(_unfenced_thread_lines(text.splitlines()))
                 text = '\n'.join(lines)
                 in_active = False
@@ -936,7 +949,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         session_file = comp_dir / 'Last-Session.md'
         if eligible(session_file):
             try:
-                text = session_file.read_text(encoding='utf-8')
+                text = session_file.read_text(encoding='utf-8-sig')
                 m = re.search(r'##\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})', text)
                 if m:
                     info['last_session'] = m.group(1)

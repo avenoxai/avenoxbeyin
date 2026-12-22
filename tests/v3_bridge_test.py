@@ -15,7 +15,7 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, inherited_env, install, snapshot, without_hook_clock
+from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, install, snapshot, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -213,7 +213,7 @@ class BridgeTest(unittest.TestCase):
                    '--project-root', str(self.root / 'Projects'), *extra]
         result = subprocess.run(command, input=json.dumps(self.payload if payload is None else payload),
                                 text=True, encoding='utf-8', capture_output=True, env=self.env,
-                                cwd=cwd or self.project, timeout=20)
+                                cwd=cwd or self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -250,7 +250,7 @@ class BridgeTest(unittest.TestCase):
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
                 process = subprocess.run([sys.executable, str(script), *arguments], env=self.env,
-                                         capture_output=True, text=True, encoding='utf-8', timeout=20)
+                                         capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
                 self.assertEqual(process.returncode, expected, process.stderr)
                 self.assertEqual(snapshot(self.root), before)
                 out, err = io.StringIO(), io.StringIO()
@@ -339,7 +339,7 @@ class BridgeTest(unittest.TestCase):
                    '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
                    '--project-root', str(self.root / 'Projects')]
         result = subprocess.run(command, input=bom_input, capture_output=True, env=self.env,
-                                cwd=self.project, timeout=20)
+                                cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertIn('hookSpecificOutput', data)
@@ -395,10 +395,36 @@ class BridgeTest(unittest.TestCase):
         self.create_cli_knowledge()
         self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude')['decision'], 'block')
 
-    def test_prompt_hook_is_installed_for_claude_only_and_silent_by_default(self):
-        self.assertIn('UserPromptSubmit', bridge.hook_groups('cmd', 'claude', bridge.EVENTS))
-        self.assertNotIn('UserPromptSubmit', bridge.hook_groups('cmd', 'codex', bridge.EVENTS))
-        self.assertNotIn('UserPromptSubmit', bridge.hook_groups('cmd', 'claude', ['SessionStart']))
+    def test_a_deferred_reminder_stays_with_its_own_open_session(self):
+        # Two sessions of one project are open: the other one must not take the first one's reminder.
+        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
+        self.invoke(harness='claude')
+        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
+        self.assertEqual(self.invoke(prompt, harness='claude'), {})
+        self.create_cli_knowledge()
+        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude'), {})
+        other = dict(prompt, session_id='another-open-session', prompt='Other work')
+        self.assertEqual(self.invoke(other, harness='claude'), {})
+        context = self.invoke(dict(prompt, prompt='Back again'), harness='claude')['hookSpecificOutput']['additionalContext']
+        self.assertIn('no receipt was written', context)
+
+    def test_prompt_hook_is_installed_only_when_asked_for(self):
+        optional = [*bridge.EVENTS, 'UserPromptSubmit']
+        self.assertEqual(bridge.selected_events('claude', ['UserPromptSubmit']), optional)
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        self.assertNotIn('UserPromptSubmit', self.installed_handlers('claude'))
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], optional, home=self.home)
+        handlers = self.installed_handlers('claude')
+        self.assertEqual(set(handlers), {*optional, 'PostToolUse'})
+        for groups in handlers.values():  # a bridge from before the option still parses this command line
+            self.assertNotIn('UserPromptSubmit', groups[0]['hooks'][0]['command'])
+        bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
+        self.assertNotIn('UserPromptSubmit', self.installed_handlers('claude'))
+        for harness, events in (('codex', ['UserPromptSubmit']), ('claude', ['SessionStart', 'UserPromptSubmit'])):
+            with self.subTest(harness=harness), self.assertRaises(ValueError):
+                bridge.selected_events(harness, events)
+
+    def test_an_installed_prompt_hook_is_silent_without_context_mode(self):
         self.invoke(harness='claude')
         self.create_cli_knowledge()
         prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
@@ -423,28 +449,6 @@ class BridgeTest(unittest.TestCase):
         self.assertIn('160', context.replace('.', '').replace(',', ''))
         self.assertEqual(self.invoke(dict(prompt, prompt='Third task'), harness='claude'), {})
 
-    def test_context_mode_carries_an_undelivered_receipt_reminder_to_the_next_session(self):
-        # The session ends after its Stop without another prompt: the next session gets the reminder once.
-        self.env['BEYIN_V3_RECEIPT_REMINDER'] = 'context'
-        self.invoke(harness='claude')
-        prompt = dict(self.payload, hook_event_name='UserPromptSubmit', prompt='Next task')
-        self.assertEqual(self.invoke(prompt, harness='claude'), {})
-        self.create_cli_knowledge()
-        self.assertEqual(self.invoke(dict(self.payload, hook_event_name='Stop'), harness='claude'), {})
-        self.assertEqual(len(list((self.state / 'receipt-reminders').glob('carry-*'))), 1)
-        later = dict(prompt, session_id='a-later-session', prompt='New session task')
-        context = self.invoke(later, harness='claude')['hookSpecificOutput']['additionalContext']
-        self.assertIn('Reminder from the previous session in this project', context)
-        self.assertNotIn('one-session', context)
-        self.assertEqual(self.invoke(dict(later, prompt='Second task'), harness='claude'), {})
-        self.assertEqual(list((self.state / 'receipt-reminders').glob('carry-*')), [])
-        # The ended session's own reminder is not delivered a second time.
-        self.assertNotIn('Reminder', json.dumps(self.invoke(dict(prompt, prompt='Late'), harness='claude')))
-
-    def test_bridge_start_asks_for_the_receipt_without_waiting_for_a_reminder(self):
-        text = self.invoke(harness='claude')['hookSpecificOutput']['additionalContext']
-        self.assertIn('do not wait for a Stop reminder', text)
-
     def create_cli_knowledge(self):
         env = dict(self.env, CLAUDE_CODE_SESSION_ID='one-session')
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
@@ -452,7 +456,7 @@ class BridgeTest(unittest.TestCase):
                                  'note-create', '--file', '-'],
                                 input=json.dumps({'source': 'knowledge/concepts/finding.md',
                                                   'text': '# Durable finding\n'}),
-                                text=True, capture_output=True, env=env, cwd=self.project, timeout=30)
+                                text=True, capture_output=True, env=env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_real_cli_write_does_not_mark_another_project(self):
@@ -490,7 +494,8 @@ class BridgeTest(unittest.TestCase):
                     self.assertNotIn(chat.name, text)
                 self.assertIn('Generic technical questions need no lookup.', text)
                 self.assertIn(str(self.vault / 'beyin.py'), text)
-                self.assertIn('note-create', text)
+                self.assertIn('note-create with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."}', text)
+                self.assertNotIn('metadata.project', text)
                 self.assertIn('receipt --harness claude', text)
                 self.assertLessEqual(len(text), 1500)
 
@@ -506,7 +511,7 @@ class BridgeTest(unittest.TestCase):
         """Run one installed handler the way the client does: its own shell, the project as cwd."""
         command = groups[0]['hooks'][0]['command']
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=30)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -514,7 +519,7 @@ class BridgeTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                  '--state', str(self.state), *args],
                                 input=json.dumps(request) if request is not None else None,
-                                text=True, encoding='utf-8', capture_output=True, timeout=30,
+                                text=True, encoding='utf-8', capture_output=True, timeout=HANG_GUARD,
                                 env=dict(self.env, CLAUDE_CODE_SESSION_ID=session), cwd=self.project)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
@@ -528,8 +533,7 @@ class BridgeTest(unittest.TestCase):
         bridge.install_bridge(self.vault, self.state, 'claude', roots,
                               ['SessionStart', 'Stop', 'PreCompact', 'SessionEnd'], home=self.home)
         handlers = self.installed_handlers('claude')
-        self.assertEqual(set(handlers), {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse',
-                                         'UserPromptSubmit'})
+        self.assertEqual(set(handlers), {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse'})
         self.assertEqual(handlers['PostToolUse'][0]['matcher'], bridge.EDIT_MATCHER)
         for event, groups in handlers.items():
             # Older bridges parse this command line too; they answer {} to the edit observer.
@@ -611,7 +615,7 @@ class BridgeTest(unittest.TestCase):
         target.write_text(json.dumps({'hooks': {'PostToolUse': [custom]}}), encoding='utf-8')
         bridge.install_bridge(self.vault, self.state, 'claude', [self.project], home=self.home)
         self.assertEqual(set(self.installed_handlers('claude')),
-                         {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse', 'UserPromptSubmit'})
+                         {'SessionStart', 'Stop', 'PreCompact', 'SessionEnd', 'PostToolUse'})
         bridge.install_bridge(self.vault, self.state, 'claude', [self.project], ['SessionStart'], home=self.home)
         hooks = json.loads(target.read_text(encoding='utf-8'))['hooks']
         self.assertEqual(set(hooks), {'PostToolUse', 'SessionStart'})
@@ -895,7 +899,7 @@ class BridgeTest(unittest.TestCase):
 
         def cli(script, *args):
             return subprocess.run([sys.executable, str(script), '--vault', str(copy), *args],
-                                  capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                                  capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=HANG_GUARD)
 
         engine = (ROOT / 'scripts/beyin_v3.py', '--state', str(self.state), 'bridge')
         for harness in ('claude', 'opencode'):
@@ -923,7 +927,7 @@ class BridgeTest(unittest.TestCase):
         moved = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                 '--state', str(self.state), 'bridge', '--harness', 'claude', '--install',
                                 '--project-root', str(self.project)],
-                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=HANG_GUARD)
         self.assertEqual(moved.returncode, 0, moved.stderr)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['vault'], str(self.vault))
 
@@ -936,7 +940,7 @@ class BridgeTest(unittest.TestCase):
         for encoding in ('utf-8', 'utf-8-sig'):
             pin.write_text(settings, encoding=encoding)
             result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
-                                    env=self.env, cwd=self.project, timeout=30)
+                                    env=self.env, cwd=self.project, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
             outputs.append(json.loads(result.stdout))
         self.assertIn('hooks', outputs[0])
@@ -951,7 +955,7 @@ class BridgeTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
                                  '--harness', 'claude', '--uninstall'],
                                 capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.project, timeout=30)
+                                env=self.env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreater(json.loads(result.stdout)['removed_count'], 0)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
@@ -964,7 +968,7 @@ class BridgeTest(unittest.TestCase):
         removal = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', '~/Tilde Brain',
                                   '--harness', 'claude', '--uninstall'],
                                  capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.project,
-                                 timeout=30)
+                                 timeout=HANG_GUARD)
         self.assertEqual(removal.returncode, 0, removal.stderr)
         self.assertGreater(json.loads(removal.stdout)['removed_count'], 0)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
@@ -1042,12 +1046,13 @@ class BridgeTest(unittest.TestCase):
     def test_cli_print_config_keeps_the_selected_events(self):
         base = [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
                 'bridge', '--harness', 'claude', '--project-root', str(self.project), '--print-config']
-        for extra, expected in (([], set(bridge.EVENTS) | {'PostToolUse', 'UserPromptSubmit'}),
+        for extra, expected in (([], set(bridge.EVENTS) | {'PostToolUse'}),
+                                (['--event', 'UserPromptSubmit'], set(bridge.EVENTS) | {'PostToolUse', 'UserPromptSubmit'}),
                                 (['--event', 'SessionStart'], {'SessionStart'}),
-                                (['--event', 'Stop'], {'Stop', 'PostToolUse', 'UserPromptSubmit'})):
+                                (['--event', 'Stop'], {'Stop', 'PostToolUse'})):
             with self.subTest(extra=extra):
                 result = subprocess.run(base + extra, capture_output=True, text=True, encoding='utf-8',
-                                        env=self.env, cwd=self.project, timeout=30)
+                                        env=self.env, cwd=self.project, timeout=HANG_GUARD)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(set(json.loads(result.stdout)['hooks']), expected)
 
@@ -1252,7 +1257,7 @@ class BridgeTest(unittest.TestCase):
         command = config['beyin-v3-bridge']['PreInvocation'][0]['command']
         payload = dict(conversationId='agy-config', invocationNum=0, workspacePaths=[str(self.project)])
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=20)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Receipt session=', json.loads(result.stdout)['injectSteps'][0]['ephemeralMessage'])
         narrowed = self.invoke(extra=['--print-config', '--event', 'SessionStart'], harness='antigravity')
@@ -1265,7 +1270,7 @@ class BridgeTest(unittest.TestCase):
 
     def agy_run(self, command, payload):
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=20)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -1393,7 +1398,7 @@ class BridgeTest(unittest.TestCase):
                      '--vault', str(self.vault), '--state', str(self.state),
                      '--harness', 'antigravity', '--project-root', str(self.root / 'Projects'), *extra],
                     input=json.dumps(payload), text=True, encoding='utf-8', capture_output=True,
-                    cwd=self.home, env=self.env, timeout=20)
+                    cwd=self.home, env=self.env, timeout=HANG_GUARD)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
                 self.assertEqual(report['code'], 0)
@@ -1616,7 +1621,7 @@ class BridgeTest(unittest.TestCase):
         for conversation, (fields, _) in cases.items():
             result = subprocess.run(local['PreInvocation'][0]['command'], shell=True, capture_output=True, text=True,
                                     input=json.dumps(dict(fields, conversationId=conversation, invocationNum=0)),
-                                    encoding='utf-8', env=self.env, cwd=hook_folder, timeout=20)
+                                    encoding='utf-8', env=self.env, cwd=hook_folder, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
         events = {event['session']: event for event in self.queued()}
         self.assertEqual(len(events), len(cases))
@@ -1661,7 +1666,7 @@ class BridgeTest(unittest.TestCase):
         package = self.root / 'candidate.zip'
         def run(*args):
             result = subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True,
-                                    encoding='utf-8', env=self.env, cwd=self.project, timeout=40)
+                                    encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result
         run(ROOT / 'scripts/build_v3_release.py', '--version', '3.1.1', '--output', package)
@@ -1676,12 +1681,11 @@ class BridgeTest(unittest.TestCase):
         bridge.save_project_context(self.state, True)
         for harness in ('codex', 'claude'):
             config = self.invoke(extra=['--print-config'], harness=harness, script=installed)
-            self.assertEqual(set(config['hooks']), set(bridge.EVENTS) | {'PostToolUse'} |
-                             ({'UserPromptSubmit'} if harness == 'claude' else set()))
+            self.assertEqual(set(config['hooks']), set(bridge.EVENTS) | {'PostToolUse'})
             self.assertEqual(config['hooks']['PostToolUse'][0]['matcher'], bridge.EDIT_MATCHER)
             command = config['hooks']['SessionStart'][0]['hooks'][0]['command']
             result = subprocess.run(command, shell=True, input=json.dumps(self.payload), capture_output=True,
-                                    text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=20)
+                                    text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
             text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
             self.assertIn('Receipt session=', text)
@@ -1967,7 +1971,7 @@ class BridgeTest(unittest.TestCase):
     def raw(self, data):
         command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault), '--state',
                    str(self.state), '--harness', 'claude', '--project-root', str(self.root / 'Projects')]
-        result = subprocess.run(command, input=data, capture_output=True, env=self.env, cwd=self.project, timeout=20)
+        result = subprocess.run(command, input=data, capture_output=True, env=self.env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -2287,7 +2291,7 @@ assert '-EncodedCommand ' in command
 assert bridge['hook_arguments'](command) == paths
 """
         result = subprocess.run([sys.executable, '-I', '-c', program, str(script)],
-                                capture_output=True, text=True, env=self.env, timeout=20)
+                                capture_output=True, text=True, env=self.env, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bridge_print_config_cli_and_human_mode(self):
@@ -2305,7 +2309,7 @@ assert bridge['hook_arguments'](command) == paths
         res_human = subprocess.run(
             [sys.executable, str(vault_entry), '--human', 'bridge', '--harness', 'claude',
              '--project-root', str(self.project), '--print-config'],
-            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=20,
+            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=HANG_GUARD,
         )
         self.assertEqual(res_human.returncode, 0, res_human.stderr)
         self.assertNotIn('cannot unpack non-iterable', res_human.stderr)
@@ -2317,7 +2321,7 @@ assert bridge['hook_arguments'](command) == paths
         res_ag = subprocess.run(
             [sys.executable, str(vault_entry), 'bridge', '--harness', 'antigravity',
              '--project-root', str(self.project), '--print-config'],
-            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=20,
+            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=HANG_GUARD,
         )
         self.assertEqual(res_ag.returncode, 0, res_ag.stderr)
         ag_data = json.loads(res_ag.stdout)
@@ -2404,7 +2408,7 @@ assert bridge['hook_arguments'](command) == paths
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
                                  str(target), str(self.project), str(elsewhere)],
                                 capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.root, timeout=60)
+                                cwd=self.root, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertEqual(data['id'], 'beyin-v3-bridge')
@@ -2428,7 +2432,7 @@ assert bridge['hook_arguments'](command) == paths
         # The service directory is inside a project root: falling back to it would bridge the session.
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_NO_FOLDER_DRIVER,
                                  str(target)], capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.project, timeout=60)
+                                cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), {'lost-1': [], 'lost-2': []})
         self.assertEqual(self.queued(), [])
@@ -2446,7 +2450,7 @@ assert bridge['hook_arguments'](command) == paths
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_RESCOPE_DRIVER,
                                  str(target), str(settings), str(narrowed), str(self.project), str(other)],
                                 capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.root, timeout=60)
+                                cwd=self.root, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         # a: installed root; b: same root after narrowing; c: the new root; d: after the settings are removed.
         self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), {'a': 1, 'b': 0, 'c': 1, 'd': 0})
@@ -2493,7 +2497,7 @@ assert bridge['hook_arguments'](command) == paths
 class WindowsOwnerMetadataTest(unittest.TestCase):
     """An elevated process may own settings.json; the staged copy is owned by this user (#1092)."""
 
-    def check(self, descriptors):
+    def check(self, descriptors, source='source', staged='staged'):
         """Run the real check against a fake GetFileSecurityW: descriptors[path] = (owner, group_and_dacl) bytes."""
         import ctypes
 
@@ -2508,7 +2512,7 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
 
         fake = type('Advapi', (), {'GetFileSecurityW': staticmethod(get_file_security)})
         with patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
-            bridge._check_windows_replacement_metadata('source', 'staged')
+            bridge._check_windows_replacement_metadata(source, staged)
 
     def test_owner_only_difference_names_the_cause_and_the_fix(self):
         with self.assertRaisesRegex(OSError, r'different owner.*icacls .*/setowner'):
@@ -2543,6 +2547,164 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
         with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor):
             with self.assertRaisesRegex(OSError, r'different primary group.*SetGroup'):
                 bridge._check_windows_replacement_metadata('source', 'staged')
+
+    def test_owner_only_difference_includes_path_and_both_owners(self):
+        owners = {'C:\\Vault\\Last-Session.md': 'BUILTIN\\Administrators', 'staged': 'PC\\alice'}
+        with (patch.object(bridge, '_windows_owner_name', side_effect=owners.get),
+              self.assertRaises(OSError) as ctx):
+            self.check({'C:\\Vault\\Last-Session.md': (b'admins', b'same'), 'staged': (b'user', b'same')}, source='C:\\Vault\\Last-Session.md')
+        msg = str(ctx.exception)
+        self.assertIn('C:\\Vault\\Last-Session.md', msg)
+        self.assertIn('BUILTIN\\Administrators', msg)
+        self.assertIn('PC\\alice', msg)
+        self.assertIn('icacls "C:\\Vault\\Last-Session.md" /setowner "PC\\alice"', msg)
+
+    def test_copy_windows_security_metadata_attempts_owner_copy_and_tolerates_refusal(self):
+        import ctypes
+
+        calls = []
+
+        def set_file_security(path, parts, descriptor):
+            calls.append((path, parts, descriptor))
+            # Refuse owner assignment (0x01) as Windows does in a non-elevated session.
+            return 0 if parts == 0x01 else 1
+
+        def descriptor(path, parts):
+            if parts == 0x06:
+                return b'same-group-dacl'
+            return b'admins-owner' if path == 'source' else b'user-owner'
+
+        fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(set_file_security)})
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(ctypes, 'WinDLL', create=True, return_value=fake)):
+            # Must not raise on owner refusal; _check_windows_replacement_metadata enforces the gate.
+            bridge._copy_windows_security_metadata('source', 'staged')
+
+        self.assertEqual(calls, [('staged', 0x01, b'admins-owner')])
+
+    def test_copy_windows_security_metadata_skips_write_when_all_match(self):
+        import ctypes
+
+        with (patch.object(bridge, '_windows_security_descriptor', return_value=b'same'),
+              patch.object(ctypes, 'WinDLL', create=True,
+                           side_effect=AssertionError('SetFileSecurityW must not run when metadata matches'))):
+            bridge._copy_windows_security_metadata('source', 'staged')
+
+    def test_an_unresolved_owner_is_named_by_sid_in_the_icacls_command(self):
+        owners = {'source': 'S-1-5-21-1-2-3-1001', 'staged': 'S-1-5-21-1-2-3-1002'}
+        with (patch.object(bridge, '_windows_owner_name', side_effect=owners.get),
+              self.assertRaisesRegex(OSError, r'/setowner "\*S-1-5-21-1-2-3-1002"')):
+            self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
+
+    def test_an_owner_that_cannot_be_named_leaves_a_placeholder_and_no_none(self):
+        for named in ({}, {'source': 'BUILTIN\\Administrators'}):
+            with (self.subTest(named=named), patch.object(bridge, '_windows_owner_name', side_effect=named.get),
+                  self.assertRaises(OSError) as ctx):
+                self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
+            self.assertIn('icacls "source" /setowner "<user>"', str(ctx.exception))
+            self.assertNotIn('None', str(ctx.exception))
+
+    def test_a_refused_group_and_dacl_copy_is_raised_before_the_owner_is_tried(self):
+        import ctypes
+
+        calls = []
+        fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(lambda *args: calls.append(args[1]) or 0)})
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=lambda path, parts: path.encode()),
+              patch.object(ctypes, 'WinDLL', create=True, return_value=fake),
+              patch.object(ctypes, 'get_last_error', create=True, return_value=5),
+              patch.object(ctypes, 'WinError', create=True, side_effect=lambda code: PermissionError(code, 'denied'))):
+            with self.assertRaises(PermissionError):
+                bridge._copy_windows_security_metadata('source', 'staged')
+        self.assertEqual(calls, [0x06])
+
+    def test_an_owner_copy_that_cannot_start_is_left_to_the_gate(self):
+        import ctypes
+
+        def descriptor(path, parts):
+            return b'same' if parts == 0x06 else path.encode()
+
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(ctypes, 'WinDLL', create=True, side_effect=OSError('advapi32 unavailable'))):
+            bridge._copy_windows_security_metadata('source', 'staged')
+
+    def copy_then_check(self, *, owner_assignable, labels=(b'', b'')):
+        """Copy, then run the real gate, against one stateful fake advapi32 and kernel32 (#1600)."""
+        import ctypes
+
+        components = (0x01, 0x02, 0x04)  # owner, group, DACL
+        state = {'source': {0x01: b'O:note', 0x02: b'G:note', 0x04: b'D:note'},
+                 'staged': {0x01: b'O:session', 0x02: b'G:session', 0x04: b'D:session'}}
+
+        def descriptor(path, parts):
+            if parts == 0x10:
+                entries = dict(zip(('source', 'staged'), labels))[str(path)]
+                if isinstance(entries, OSError):
+                    raise entries
+                # Self-relative: a 20 byte header whose SACL offset leads to an 8 byte ACL header.
+                acl = b'\x02\0' + (8 + len(entries)).to_bytes(2, 'little') + b'\x01\0\0\0' + entries
+                return b'\x01\0' + b'\x10\x80' + bytes(8) + (20).to_bytes(4, 'little') + bytes(4) + acl
+            return b'|'.join(state[str(path)][part] for part in components if parts & part)
+
+        def set_file_security(path, parts, value):
+            if parts & 0x01 and not owner_assignable:
+                return 0  # ERROR_INVALID_OWNER: this token cannot assign the note's owner.
+            self.assertEqual(value, descriptor('source', parts))
+            state[path].update({part: state['source'][part] for part in components if parts & part})
+            return 1
+
+        no_streams = ctypes.c_void_p(-1).value
+        fake = type('Win32', (), {'SetFileSecurityW': staticmethod(set_file_security),
+                                  'FindFirstStreamW': staticmethod(lambda *args: no_streams)})
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(bridge, '_windows_owner_name', return_value=None),
+              patch.object(ctypes, 'WinDLL', create=True, return_value=fake),
+              patch.object(ctypes, 'get_last_error', create=True, return_value=38)):  # ERROR_HANDLE_EOF
+            bridge._copy_windows_security_metadata('source', 'staged')
+            bridge._check_windows_replacement_metadata('source', 'staged')
+        return state
+
+    def test_a_refused_owner_copy_still_fails_closed(self):
+        # Another account or a deny-only group: Windows refuses the owner, the group and DACL are
+        # still copied, and the gate refuses the replacement because only the owner differs.
+        with self.assertRaisesRegex(OSError, 'different owner'):
+            self.copy_then_check(owner_assignable=False)
+
+    def test_an_assignable_owner_is_copied_and_passes_the_gate(self):
+        state = self.copy_then_check(owner_assignable=True)
+        self.assertEqual(state['staged'], state['source'])
+
+    def test_an_integrity_label_the_replacement_would_drop_keeps_the_refusal(self):
+        # The gate compares owner, group and DACL only; before the owner copy the owner refused this.
+        unreadable = OSError('label not available')
+        for labels in ((b'low label', b''), (b'', b'low label'), (b'low label', b'high label'), (unreadable, b'')):
+            with self.subTest(labels=labels), self.assertRaisesRegex(OSError, 'different owner'):
+                self.copy_then_check(owner_assignable=True, labels=labels)
+        state = self.copy_then_check(owner_assignable=True, labels=(b'same label', b'same label'))
+        self.assertEqual(state['staged'], state['source'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_windows_label_on_a_real_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain, low = Path(tmp) / 'plain.md', Path(tmp) / 'low.md'
+            plain.write_text('a', encoding='utf-8')
+            low.write_text('b', encoding='utf-8')
+            self.assertEqual(bridge._windows_label(plain), b'')
+            done = subprocess.run(['icacls', str(low), '/setintegritylevel', 'Low'], capture_output=True, timeout=60)
+            if done.returncode:
+                self.skipTest('icacls could not set an integrity level here')
+            self.assertNotEqual(bridge._windows_label(low), b'')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows only')
+    def test_windows_owner_name_and_copy_on_real_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'source.md'
+            dst = Path(tmp) / 'staged.tmp'
+            src.write_text('hello', encoding='utf-8')
+            dst.write_text('world', encoding='utf-8')
+            owner = bridge._windows_owner_name(src)
+            self.assertTrue(owner)
+            bridge._copy_windows_security_metadata(src, dst)
+            bridge._check_windows_replacement_metadata(src, dst)
 
 if __name__ == '__main__':
     unittest.main()

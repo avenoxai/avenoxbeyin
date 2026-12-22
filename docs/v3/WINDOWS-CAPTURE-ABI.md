@@ -231,7 +231,7 @@ MSAA belge/link sozlesmesini secer; Firefox UIA desteklemiyor iddiasinda bulunma
 | VariantClear | Donen role/state/children VARIANT'lari hata akisinda da temizlenir |
 
 IAccessible IID: `618736e0-3c3d-11cf-810c-00aa00389b71`.
-Kimlik karsilastirmasi icin IUnknown IID: `00000000-0000-0000-c000-000000000046`.
+Dugum kimligi (agac dongusu denetimi) icin IUnknown IID: `00000000-0000-0000-c000-000000000046`.
 Slotlar IUnknown + IDispatch mirasi dahil sifir tabanlidir. [B06-B09]
 
 | Slot | Metot | Kritik arguman / sonuc |
@@ -256,14 +256,32 @@ Dis UI agaci en fazla 512 dugum ve 32 seviye taranir. INVISIBLE/OFFSCREEN alt ag
 eksik role/state, dongu, kismi child enumeration veya sinir asimi adres verdirmez. Tek gorunur
 Document'e ulasilinca icine inilmez; iframe ana sayfa yerine gecmez. Iki gorunur belge ayni
 URL'de olsa, ikinci URL bos/yerel olsa veya belge BUSY olsa sonuc reddedilir. Iki secimde
-URL, baslik ve retained IUnknown belge kimligi ayni olmalidir.
+rol, URL, baslik ve `accLocation` dikdortgeni ayni olmalidir; ilk secimin elde tutulan dugumu
+de ikinci secimden sonra yeniden okunur ve hala ayni, gorunur, BUSY olmayan belge olmalidir.
+Donen adres ve baslik karsilastirilan okumanin kendisinden alinir, ayrica okunmaz.
+Pencere kimligi (HWND, PID, sinif, exe yolu) okumanin basinda ve sonunda eslesir. IUnknown
+esitligi aranmaz: Firefox 162 ayni belge icin her gezintide yeni bir COM nesnesi verir
+([#1667](https://github.com/avenoxai/avenoxbeyin/issues/1667)). Bu kural, iki okuma arasinda ayni
+adres, baslik ve konumda yeniden yuklenmis bir belgeyi, eski dugum hala okunabiliyorsa ayirt
+etmez; adres o durumda da aynidir. Canli Firefox/Windows olcumu bu degisiklikle yapilmadi.
+
+Belge okunmadan once pencere basligina bakilir: son parca Firefox ya da Zen'in tam marka adi
+olmalidir (`Sayfa - Mozilla Firefox`, profil adi araya girebilir). Ozel pencere kendi dilinde
+baska bir ifadeyle biter (`Mozilla Firefox Gizli Gezinti`, `Navigation privée de Mozilla Firefox`),
+Tor Browser da `firefox.exe` adini kullanir; boyle ya da taninmayan bir baslikta sayfa ve imlec
+baglantisi hic okunmaz. `browser.privatebrowsing.autostart` (surekli ozel gezinti) baslikta
+gorunmez, bu kipteki pencere siradan pencere gibi okunur. Kaynak: Firefox `browser.ftl` ve
+firefox-l10n tr/de/fr cevirileri (22.12.2026); ozel pencere canli denenmedi.
 
 Hover, `AccessibleObjectFromPoint` gercek hit'inden baslar. Fiziksel imlec noktasi
 `WindowFromPhysicalPoint` ve `GetAncestor(GA_ROOT)` ile kaynak pencereye baglanir. En fazla
-64 ust nesne boyunca gercek `ROLE_SYSTEM_LINK=30`, linkin fiziksel siniri ve secilen
-Document'e ulasan soy zinciri aranir. Toolbar linki, baska belge, busy link/iframe, iki nested
-link, dongu veya eksik deger reddedilir. Iki hover okumasinda URL, ad ve retained
-IUnknown/child kimligi eslesmelidir; private kimlik alanlari IPC sonucuna yazilmaz. Windows
+64 ust nesne boyunca gercek `ROLE_SYSTEM_LINK=30`, linkin fiziksel siniri ve ilk secimde
+okunan adres, baslik ve dikdortgeni tasiyan Document'e ulasan soy zinciri aranir. Toolbar linki, baska belge, busy link/iframe, iki nested
+link, dongu veya eksik deger reddedilir. Iki hover okumasinda URL, ad ve linkin
+dikdortgeni eslesmelidir; dikdortgen IPC sonucuna yazilmaz. Zincir belge nesnesiyle degil bu uc
+degerle dogrulanir: ucu de ayni olan ikinci bir belge ayirt edilmez. Arka plan sekmesi nokta testinde
+cikmaz, baska pencere GA_ROOT ile elenir, yan yana iki gorunur belge zaten reddedilir; kalan durum
+sayfanin kendini tam boy iframe olarak gostermesidir ve link yine gorunen sayfanindir. Windows
 hotkey'i kaydedilmis fiziksel noktayi kullanir; imlec sonradan hareket ettiyse yeni noktayi
 yakalanan nokta sanmaz. Bu, butun masaustunun atomik snapshot'i degildir.
 
@@ -272,8 +290,9 @@ yakalanan nokta sanmaz. Bu, butun masaustunun atomik snapshot'i degildir.
 `_chromium_committed_url`, mevcut `uia` cocuk isteginde calisir. Acik HTTP(S) omnibox degeri
 strict dogrulanir. Sema yoksa ayni cocuk/butcede `_opera_snapshot` ile gercek belge URL'si
 alinir; gorunen metinle uyum, ikinci odaksiz UIA okumasi ve foreground yeniden kontrol edilir.
-Odakli veya okunamaz kutuda fallback yoktur. Yalniz kok sondaki `/` farki esdeger sayilir;
-`www`, IDN ve percent-encoding gosterimi tahminle normalize edilmez. `tab_url` artik strict
+Odakli veya okunamaz kutuda fallback yoktur. Yalniz kok sondaki `/` farki ve Chromium'un
+gizledigi tek bas `www.` etiketi esdeger sayilir (belge URL'si `www.` ile basliyorsa);
+IDN ve percent-encoding gosterimi tahminle normalize edilmez. `tab_url` artik strict
 tam URL ister. Soguk renderer veya birebir gosterim uyusmazliginda sonuc bos olabilir.
 
 Yandex'in genel `browser.exe` adi tek basina guvenilir urun secimi degildir. Canli exe yolu
@@ -283,11 +302,11 @@ kurulum bu sozlesmeyi saglamiyorsa adres yoktur. Tek gorunur renderer, iki belge
 ve mevcut UIA hyperlink sinirlari korunur. Arc/Samsung Windows okuyuculari, exact process ve
 provider agaci cihazda olculmeden bu izin listesine eklenmedi. [B10]
 
-Opera Air'de soguk web erisilebilirligini tek UIA istegiyle uyandirma,
-[#399](https://github.com/avenoxai/avenoxbeyin/pull/399) ayri calismasidir. Bu yama o degisikligi
-icermez; `_opera_snapshot` tarafina wake/retry/bekleme eklenmemistir. Ortak yolu kullanan
-Yandex ve sema dogrulamasi gereken Chromium icin soguk/sicak saglayici olcumu ayrica gerekir.
-#399 daha sonra birlesirse ortak yardimcinin tum cagricilari tekrar olculmelidir.
+Opera Air'de soguk web erisilebilirligini tek UIA istegiyle uyandirma
+([#399](https://github.com/avenoxai/avenoxbeyin/pull/399)) birlestirilmis olup yukarida
+belgelendigi gibi `_opera_snapshot` icinde etkindir (`_uia_touch` + en fazla `0,8 s`
+`OPERA_WARMUP`). Ortak yardimciyi kullanan Yandex ve sema dogrulamasi gereken Chromium icin
+soguk/sicak saglayici olcumu cihazda ayrica dogrulanmalidir.
 
 ## Yeni tarayici okuyucularinin kabul olcumu
 

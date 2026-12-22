@@ -127,12 +127,13 @@ def _ensure_period(sentence: str) -> str:
 def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
     """Authorize live evidence against privacy and index exclusions, accounting for any supplied scan skips."""
     from beyin_v3 import sensitive_source
-    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_index import dir_key, exclusions, root_keys
     from beyin_v3_triage import _scan_allowed
 
     # Resolve the trusted root once, leaving each candidate component for lstat.
     vault = Path(vault).resolve()
     keys, report = exclusions(state, vault) if state is not None else (frozenset(), None)
+    rkeys = root_keys(report)
     if report and report.get('error'):
         raise ValueError('Dizin gizlilik ayarları okunamadı.')
 
@@ -147,7 +148,8 @@ def source_filter(vault: Path, state: Path | None, *, index_walk_skips=()):
         if reference and dir_key(relative.parts[0]) == 'receipts':
             return False
         path = vault / relative
-        return _safe_regular_file(path, vault) and _scan_allowed(path, vault, keys, index_walk_skips=index_walk_skips)
+        return _safe_regular_file(path, vault) and _scan_allowed(
+            path, vault, keys, index_walk_skips=index_walk_skips, root_excluded=rkeys)
 
     return allowed
 
@@ -242,7 +244,7 @@ def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
     """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards."""
     try:
-        from beyin_v3_triage import _scan_allowed, _scan_keys, _thread_topics, _threads_source
+        from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
         from beyin_v3_sync import parse
     except Exception:
         return [], True
@@ -258,7 +260,8 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
         if not _safe_regular_file(source, vault, max_bytes=MAX_THREADS_BYTES):
             return [], True
         read_errors = []
-        if not _scan_allowed(source, vault, _scan_keys(vault, state), onerror=read_errors.append):
+        excluded, root_excluded = _scan_exclusion_keys(vault, state)
+        if not _scan_allowed(source, vault, excluded, onerror=read_errors.append, root_excluded=root_excluded):
             return [], bool(read_errors)
         text = source.read_text(encoding='utf-8').lstrip('\ufeff')
         # Re-check full frontmatter so private/untrusted Threads.md never leaks.
@@ -319,7 +322,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     try:
         from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
-        from beyin_v3_triage import _unfenced_thread_lines
+        from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
         return [], [], True
 
@@ -383,11 +386,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         seen_sources.add(source)
         title = str(record.get('title') or '').strip()
         if not title and body_text:
-            for line in _unfenced_thread_lines(body_text.splitlines()):
-                sline = line.strip()
-                if sline.startswith('#'):
-                    title = sline.lstrip('#').strip()
-                    break
+            title = _heading_title(body_text.splitlines())
         if not title:
             title = Path(source).stem
         title = plain_text(title)

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 import shutil
 import sys
@@ -178,6 +179,23 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(snapshot(self.state), before_state)
         self.assertEqual(self.version(), '3.0.0')
         self.assertFalse((self.state / 'update-journal.json').exists())
+
+    def test_a_hanging_release_is_stopped_before_anything_is_installed(self):
+        def hang(files):
+            name = 'scripts/beyin_v3.py'
+            files[name] = b'import time\ntime.sleep(300)\n'
+            metadata = json.loads(files['manifest.json'])
+            metadata['files'][name] = hashlib.sha256(files[name]).hexdigest()
+            files['manifest.json'] = json.dumps(metadata).encode()
+        rewrite_zip(self.package, self.package, hang)
+        before = snapshot(self.vault), snapshot(self.state)
+        started = time.monotonic()
+        with patch.object(self.module, 'PREFLIGHT_TIMEOUT', 0.5), \
+                self.assertRaises(subprocess.TimeoutExpired) as stopped:
+            self.module.update(self.vault, self.state, self.package)
+        self.assertEqual(stopped.exception.timeout, 0.5)
+        self.assertLess(time.monotonic() - started, 240)
+        self.assertEqual((snapshot(self.vault), snapshot(self.state)), before)
 
     def test_update_keeps_edits_while_the_planner_merges_user_content(self):
         target = self.vault / 'AGENTS.md'

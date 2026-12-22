@@ -48,7 +48,8 @@ EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
 # Delivers a deferred receipt reminder (BEYIN_V3_RECEIPT_REMINDER=context) on the next prompt
-# (#1581). Like EDIT_EVENT it is not an --event choice, so older bridges answer {} for it.
+# (#1581). Installed only when asked for (--event UserPromptSubmit); the installed command line
+# does not name it, so an older bridge still parses that line and answers {} for the event.
 NEXT_PROMPT_EVENT = 'UserPromptSubmit'
 # Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
 # --native-event keeps the two values every bridge since 3.10 parses. SessionStart and PostToolUse
@@ -66,9 +67,19 @@ def _prompt_marker(state, payload, suffix):
     return Path(state) / 'receipt-reminders' / (digest + suffix)
 
 
-def _carry_marker(state, scope):
-    """One file per project scope naming the session whose deferred receipt reminder is undelivered."""
-    return Path(state) / 'receipt-reminders' / ('carry-' + hashlib.sha256(scope.encode('utf-8')).hexdigest())
+def selected_events(harness, chosen=None):
+    """The chosen lifecycle events (default all four), plus NEXT_PROMPT_EVENT only when it was asked for."""
+    chosen = list(dict.fromkeys(chosen or EVENTS))
+    lifecycle = [event for event in chosen if event != NEXT_PROMPT_EVENT] or list(EVENTS)
+    if NEXT_PROMPT_EVENT not in chosen:
+        return lifecycle
+    if harness != 'claude' or 'Stop' not in lifecycle:
+        raise ValueError(f'{NEXT_PROMPT_EVENT} needs --harness claude and the Stop event')
+    return lifecycle + [NEXT_PROMPT_EVENT]
+
+
+def event_arguments(events):
+    return [part for event in events if event != NEXT_PROMPT_EVENT for part in ('--event', event)]
 
 
 def handled_events(harness, events):
@@ -76,8 +87,6 @@ def handled_events(harness, events):
     events = list(events)
     if harness in ('claude', 'codex', 'antigravity') and 'Stop' in events:
         events.append(EDIT_EVENT)
-    if harness == 'claude' and 'Stop' in events:
-        events.append(NEXT_PROMPT_EVENT)
     return events
 
 
@@ -638,6 +647,12 @@ def _backup_file(path, *, source=None):
         return backup
 
 
+# The auto-inherited flag says how a DACL came to be, not who may use the file. Windows drops it
+# when a descriptor is applied to another file and Set-Acl adds it back, so two descriptors with
+# the same access rules would differ because of it alone (#1518).
+_SE_DACL_AUTO_INHERITED = 0x0400
+
+
 def _windows_security_descriptor(path, parts):
     """Self-relative security descriptor of path restricted to parts (owner 0x1, group 0x2, DACL 0x4)."""
     import ctypes
@@ -651,7 +666,140 @@ def _windows_security_descriptor(path, parts):
     buffer = ctypes.create_string_buffer(size.value)
     if not security(name, parts, buffer, len(buffer), ctypes.byref(size)):
         raise ctypes.WinError(ctypes.get_last_error())
-    return buffer.raw
+    raw = buffer.raw
+    control = int.from_bytes(raw[2:4], 'little')
+    if control & _SE_DACL_AUTO_INHERITED:
+        raw = raw[:2] + (control & ~_SE_DACL_AUTO_INHERITED).to_bytes(2, 'little') + raw[4:]
+    return raw
+
+
+def _windows_label(path):
+    """The mandatory integrity label entries of path, b'' without one."""
+    raw = _windows_security_descriptor(path, 0x10)  # LABEL_SECURITY_INFORMATION
+    # Only the entries: header flags can differ between two files that carry no label.
+    start = int.from_bytes(raw[12:16], 'little')
+    return raw[start + 8:start + int.from_bytes(raw[start + 2:start + 4], 'little')] if start else b''
+
+
+def _windows_owner_name(path):
+    r"""Best-effort Windows account name (DOMAIN\Name or SID string) for path's owner."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        raw = _windows_security_descriptor(path, 0x01)
+        advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+
+        get_owner = advapi.GetSecurityDescriptorOwner
+        get_owner.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        get_owner.restype = wintypes.BOOL
+
+        sid = ctypes.c_void_p()
+        defaulted = wintypes.BOOL()
+        if not get_owner(raw, ctypes.byref(sid), ctypes.byref(defaulted)) or not sid.value:
+            return None
+
+        lookup = advapi.LookupAccountSidW
+        lookup.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_wchar_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        lookup.restype = wintypes.BOOL
+
+        name_len = wintypes.DWORD(0)
+        domain_len = wintypes.DWORD(0)
+        sid_type = wintypes.DWORD(0)
+        lookup(
+            None,
+            sid,
+            None,
+            ctypes.byref(name_len),
+            None,
+            ctypes.byref(domain_len),
+            ctypes.byref(sid_type),
+        )
+        if name_len.value:
+            name_buf = ctypes.create_unicode_buffer(name_len.value)
+            domain_buf = ctypes.create_unicode_buffer(max(domain_len.value, 1))
+            if lookup(
+                None,
+                sid,
+                name_buf,
+                ctypes.byref(name_len),
+                domain_buf,
+                ctypes.byref(domain_len),
+                ctypes.byref(sid_type),
+            ):
+                return f'{domain_buf.value}\\{name_buf.value}' if domain_buf.value else name_buf.value
+
+        convert_sid = advapi.ConvertSidToStringSidW
+        convert_sid.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        convert_sid.restype = wintypes.BOOL
+        str_ptr = ctypes.c_void_p()
+        if convert_sid(sid, ctypes.byref(str_ptr)) and str_ptr.value:
+            try:
+                return ctypes.wstring_at(str_ptr.value)
+            finally:
+                kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+                local_free = kernel.LocalFree
+                local_free.argtypes = [ctypes.c_void_p]
+                local_free.restype = ctypes.c_void_p
+                local_free(str_ptr)
+    except Exception:
+        return None
+    return None
+
+
+def _copy_windows_security_metadata(source, staged):
+    r"""Give the staged file the note's own owner (when permitted), primary group and DACL.
+
+    A note that another session wrote keeps that session's primary group (#1518) and
+    possibly its default owner (#1600, e.g. BUILTIN\Administrators vs. the user in
+    elevated vs. non-elevated sessions). Copying the note's group and DACL makes the
+    replacement keep the note's own access metadata. Owner assignment is attempted
+    best-effort: Windows only permits setting owners allowed by the current token,
+    and the comparison that follows still refuses replacement if the owner remains
+    different.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    set_security = None
+
+    def _apply(parts, descriptor):
+        nonlocal set_security
+        if set_security is None:
+            set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
+            set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
+            set_security.restype = wintypes.BOOL
+        return bool(set_security(str(staged), parts, descriptor))
+
+    descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
+    # Write nothing when the staged file already matches. A volume without Windows ACLs
+    # (FAT, exFAT, some virtual drives) can refuse SetFileSecurityW, and its notes passed
+    # the comparison before this copy existed.
+    if descriptor != _windows_security_descriptor(staged, 0x06):
+        if not _apply(0x06, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    owner = _windows_security_descriptor(source, 0x01)  # owner
+    if owner != _windows_security_descriptor(staged, 0x01):
+        try:
+            # The gate does not see integrity labels. A note with its own label keeps the owner
+            # refusal: the replacement would drop the label and with it a client's access.
+            if _windows_label(source) == _windows_label(staged):
+                _apply(0x01, owner)
+        except OSError:
+            pass
 
 
 def _check_windows_replacement_metadata(source, staged):
@@ -669,8 +817,22 @@ def _check_windows_replacement_metadata(source, staged):
         except OSError:
             owner_only = False
         if owner_only:
-            raise OSError('Windows replacement has a different owner than the source; source preserved. '
-                          'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
+            source_owner = _windows_owner_name(source)
+            staged_owner = _windows_owner_name(staged)
+            target_owner = staged_owner or '<user>'
+            if target_owner.startswith('S-1-'):
+                # An account name that did not resolve; icacls takes a numeric SID only after '*'.
+                target_owner = '*' + target_owner
+            detail = (
+                f' (source: {source_owner}, staged: {staged_owner})'
+                if source_owner and staged_owner
+                else ''
+            )
+            raise OSError(
+                f'Windows replacement has a different owner than the source ({source}){detail}; '
+                f'source preserved. Set the owner to match the current session, then rerun: '
+                f'icacls "{source}" /setowner "{target_owner}"'
+            )
         try:
             group_only = (_windows_security_descriptor(source, 0x05) ==
                           _windows_security_descriptor(staged, 0x05))
@@ -1366,7 +1528,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         reason = refused_root(p, vault, home)
         if reason:
             raise ValueError(f'Project root is too broad ({reason}): {p}')
-    events = list(dict.fromkeys(events or EVENTS))
+    events = selected_events(harness, events)
 
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
@@ -1435,8 +1597,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
                '--state', str(state), '--harness', harness, '--context-chars', str(context_chars)]
     for root in roots:
         command.extend(['--project-root', str(root)])
-    for event in events:
-        command.extend(['--event', event])
+    command.extend(event_arguments(events))
 
     settings_file = snapshot[0]
     if harness != 'antigravity':
@@ -1627,7 +1788,9 @@ def _main(argv=None):
     parser.add_argument('--project-root', type=Path, action='append', help='Project root directory')
     parser.add_argument('--openbot-db', type=Path, help='Inspect an explicit offline, standalone OpenBot SQLite snapshot')
     parser.add_argument('--context-chars', type=int, default=1500, help='Startup instructions only; 0 disables injection')
-    parser.add_argument('--event', choices=EVENTS, action='append', help='Allowed events; default all four lifecycle boundaries')
+    parser.add_argument('--event', choices=(*EVENTS, NEXT_PROMPT_EVENT), action='append',
+                        help='Allowed events; default all four lifecycle boundaries. '
+                             f'{NEXT_PROMPT_EVENT} (Claude, optional) is added to them')
     parser.add_argument('--print-config', action='store_true', help='Print hook groups to merge into global JSON; changes nothing')
     parser.add_argument('--install', action='store_true', help='Install bridge into global hook settings')
     parser.add_argument('--uninstall', action='store_true', help='Uninstall bridge from global hook settings')
@@ -1730,7 +1893,7 @@ def _main(argv=None):
                 reason = refused_root(p, vault)
                 if reason:
                     raise ValueError(f'Project root is too broad ({reason}): {p}')
-        events = list(dict.fromkeys(args.event or EVENTS))
+        events = selected_events(args.harness, args.event)
         if args.harness == 'antigravity':
             events = [event for event in events if event in ANTIGRAVITY.values()]
             if not events:
@@ -1763,8 +1926,7 @@ def _main(argv=None):
                        '--state', str(state), '--harness', args.harness, '--context-chars', str(args.context_chars)]
             for root in roots:
                 command.extend(['--project-root', str(root)])
-            for event in events:
-                command.extend(['--event', event])
+            command.extend(event_arguments(events))
             if args.harness == 'antigravity':
                 # One named hook, as in the vault's .agents/hooks.json.
                 print(json.dumps({'beyin-v3-bridge': antigravity_groups(command, events)}, indent=2))
@@ -1815,7 +1977,9 @@ def _main(argv=None):
                 payload['stop_hook_active'] = True  # a Stop that ends work a Stop hook asked for
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
-        if event not in handled_events(args.harness, events) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
+        # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
+        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
+        if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
         if event == NEXT_PROMPT_EVENT and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') != 'context':
             print(quiet); return 0  # the default blocking Stop needs nothing on the prompt
@@ -1903,25 +2067,6 @@ def _main(argv=None):
                 if reason:
                     note = 'Reminder from the previous turn: ' + reason
                     context = context + '\n' + note if context else note
-            # A deferred receipt reminder of an earlier session that ended without another prompt
-            # reaches the next session of the same project once, instead of being lost.
-            carry = _carry_marker(state, scope)
-            if carry.is_file() and not is_synthetic_prompt(payload):
-                try:
-                    earlier = carry.read_text(encoding='utf-8').strip()
-                    current = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
-                    left = Path(state) / 'receipt-reminders' / (earlier + '.pending-receipt')
-                    if earlier != current and re.fullmatch(r'[0-9a-f]{64}', earlier) and left.is_file():
-                        left.unlink()
-                        carry.unlink()
-                        note = ('Reminder from the previous session in this project: it edited files and ended '
-                                'before its receipt was written. Write that receipt now from git log and the '
-                                'changed files, with the session value of this session.')
-                        context = context + '\n' + note if context else note
-                    elif not left.is_file():
-                        carry.unlink()
-                except (OSError, UnicodeError):
-                    pass
             print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
@@ -1940,12 +2085,6 @@ def _main(argv=None):
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
                                         grant_origin=grant_origin, gate=gate)
-            if not reminder and args.harness == 'claude' and _prompt_marker(state, payload, '.pending-receipt').is_file():
-                try:
-                    _carry_marker(state, scope).write_text(
-                        hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest(), encoding='utf-8')
-                except OSError:
-                    pass
             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
@@ -1976,32 +2115,45 @@ def _main(argv=None):
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
-        text = (head
-                + (receipt_header(session) if gate else '') +
-                f'harness={args.harness}.\n'
-                + review_notice(vault, state) +
-                f'Beyin CLI: {command}\n'
-                'Prefix commands with that CLI.\n'
-                f'{lookup}'
-                + ('After meaningful authorized work: 1) note-create with stdin JSON '
-                '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
-                f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
-                'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
-                'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
-                'Write the receipt as the work ends; do not wait for a Stop reminder. '
-                if gate else 'Follow the vault owner workflow for handoff. ')
-                + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
-                'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
+        prefix = (head
+                  + (receipt_header(session) if gate else '') +
+                  f'harness={args.harness}.\n'
+                  + review_notice(vault, state) +
+                  f'Beyin CLI: {command}\n'
+                  'Prefix commands with that CLI.\n'
+                  f'{lookup}')
+        if gate:
+            prefix += 'After meaningful authorized work: 1) note-create '
+            note = ('(set metadata.project to the linked name for project notes), ' if link else
+                    'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
+                    'keeps the result or lasting learning, ')
+            suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
+                      'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
+                      'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. ')
+        else:
+            note = ''
+            suffix = 'Follow the vault owner workflow for handoff. '
+        suffix += ('Read vault sources before claiming facts. Do not infer completion from checkpoints. '
+                   'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
         if link:
             try:
                 # Only what the grant includes, rendered once at its fixed cap; whole or not at all.
                 from beyin_v3_kapi import project_block
                 extra = project_block(vault, state, link)
-                if extra and len(text) + 2 + len(extra) <= args.context_chars:
-                    text = text + '\n\n' + extra
+                if extra and len(prefix + note + suffix) + 2 + len(extra) <= args.context_chars:
+                    suffix += '\n\n' + extra
             except Exception:
                 pass
-        elif read_project_context(state):
+            if gate:
+                # Keep the short hint if the full example would displace the approved summary.
+                example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
+                           'metadata': {'project': link['project']}}
+                scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
+                          + ' for project notes, ')
+                if len(prefix + scoped + suffix) <= args.context_chars:
+                    note = scoped
+        text = prefix + note + suffix
+        if not link and read_project_context(state):
             try:
                 proj_info = grant_origin or origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))

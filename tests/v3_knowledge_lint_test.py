@@ -1238,6 +1238,42 @@ And another link on line 8: [[Components/Auth]].
         self.assertIn("- [[knowledge/code-first.md|`beyin.py` Kılavuzu]]", moc)
         self.assertNotIn("kurulum yorumu", moc)
 
+    def test_moc_title_ignores_indented_code_and_strips_closing_hashes(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "indented.md").write_text("Giriş\n\n    # Kod yorumu\n\n\t# Sekme yorumu\n\n# Gerçek Başlık\n",
+                                            encoding="utf-8")
+        (folder / "closed.md").write_text("# Kapalı Başlık ##\n", encoding="utf-8")
+        (folder / "sharp.md").write_text("# C#\n", encoding="utf-8")
+        (folder / "only-code.md").write_text("    # Yalnız kod\n", encoding="utf-8")
+
+        expected = {"indented.md": "Gerçek Başlık", "closed.md": "Kapalı Başlık",
+                    "sharp.md": "C#", "only-code.md": "only-code"}
+        for name, title in expected.items():
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(folder / name), title)
+        linter.generate_moc(self.vault, "knowledge")
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn("- [[knowledge/indented.md|Gerçek Başlık]]", moc)
+        self.assertIn("- [[knowledge/closed.md|Kapalı Başlık]]", moc)
+        self.assertNotIn("Kod yorumu", moc)
+
+    def test_moc_title_skips_h1_made_only_of_closing_hashes(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "empty-h1.md").write_text("# ##\n", encoding="utf-8")
+        (folder / "empty-then-real.md").write_text("# #\n\n# Arşiv Başlığı\n", encoding="utf-8")
+        self.assertEqual(linter.extract_note_title(folder / "empty-h1.md"), "empty-h1")
+        self.assertEqual(linter.extract_note_title(folder / "empty-then-real.md"), "Arşiv Başlığı")
+
+    def test_moc_title_takes_only_h1_and_strips_hashes_before_trailing_space(self):
+        folder = self.vault / "knowledge"
+        folder.mkdir(exist_ok=True)
+        (folder / "h2-first.md").write_text("## Alt Başlık\n\n# Müşteri Notu\n", encoding="utf-8")
+        (folder / "trailing.md").write_text("# Şifre Politikası ##  \n", encoding="utf-8")
+        self.assertEqual(linter.extract_note_title(folder / "h2-first.md"), "Müşteri Notu")
+        self.assertEqual(linter.extract_note_title(folder / "trailing.md"), "Şifre Politikası")
+
     def test_moc_title_uses_the_same_snapshot_as_visibility(self):
         folder = self.vault / "knowledge"
         folder.mkdir()
@@ -1299,6 +1335,26 @@ And another link on line 8: [[Components/Auth]].
         for name, _, label in cases:
             with self.subTest(note=name):
                 self.assertIn(f"[[knowledge/{name}.md|{label}]]", moc)
+
+    def test_moc_title_reads_quoted_yaml_like_sync(self):
+        # A quoted label is a YAML string: its quotes and escapes are syntax, not part of the title.
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        cases = (
+            ("double", 'title: "Toplantı \\"önemli\\""', 'Toplantı "önemli"'),
+            ("single", "title: 'Ali''nin planı'", "Ali'nin planı"),
+            ("escape", 'title: "\\u00c7ay molası"', "Çay molası"),
+            ("comment", 'title: "Plan" # taslak', "Plan"),
+            ("plain", "title: Kılavuz # etiket", "Kılavuz # etiket"),
+        )
+        for name, line, title in cases:
+            note = folder / f"{name}.md"
+            note.write_text(f"---\n{line}\n---\nGövde.\n", encoding="utf-8", newline="\n")
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(note), title)
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn('[[knowledge/double.md|Toplantı "önemli"]]', moc)
 
     def test_moc_title_discards_unusable_labels_and_keeps_markers_unique(self):
         folder = self.vault / "knowledge"

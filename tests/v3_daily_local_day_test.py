@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""daily/v3 is named by the reader's local day while receipt stamps stay UTC (#149); synthetic fixtures only."""
-from datetime import timedelta, timezone
+"""daily/v3 is named by the reader's local day while receipt stamps stay as written (#149, #1546); synthetic fixtures only."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -76,7 +76,7 @@ class DailyLocalDayProjectionTest(unittest.TestCase):
         self.assertEqual(report['conflicts'], [])
         self.assertEqual(self.days(), ['2026-09-29.md'])
         view = (self.daily / '2026-09-29.md').read_text(encoding='utf-8')
-        self.assertIn('## ' + LATE_UTC, view)  # the stamp itself stays UTC
+        self.assertIn('## ' + LATE_UTC, view)  # the stamp itself stays as written
         outcomes = (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8')
         self.assertIn('- 2026-09-29: Late night outcome.', outcomes)
 
@@ -150,8 +150,7 @@ class DailyLocalDayProjectionTest(unittest.TestCase):
         self.assertEqual(self.days(), ['2026-09-29.md'])
         self.assertNotIn('Bad stamp.', (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8'))
 
-    @unittest.skipUnless(hasattr(time, 'tzset'), 'time.tzset is POSIX only')
-    def test_system_local_zone_is_used_by_default(self):
+    def system_zone(self, name):
         old = os.environ.get('TZ')
 
         def restore():
@@ -161,8 +160,46 @@ class DailyLocalDayProjectionTest(unittest.TestCase):
                 os.environ['TZ'] = old
             time.tzset()
         self.addCleanup(restore)
-        os.environ['TZ'] = 'Etc/GMT-3'  # POSIX sign: three hours east of UTC
+        os.environ['TZ'] = name
         time.tzset()
+
+    def written(self, event_id):
+        before = datetime.now(timezone.utc)
+        self.engine.receipt(event_id, 'Outcome of ' + event_id + '.', ['notes/task.md'], 'codex')
+        path = self.vault / 'receipts' / (sync_module._hash(event_id) + '.md')
+        stamp = sync_module.parse(path.read_text(encoding='utf-8'))[0]['created_at']
+        instant = datetime.fromisoformat(stamp)
+        self.assertLessEqual(before, instant)
+        self.assertLessEqual(instant, datetime.now(timezone.utc))
+        return stamp
+
+    def headings(self):
+        return [line[3:] for path in sorted(self.daily.glob('*.md'))
+                for line in path.read_text(encoding='utf-8').splitlines() if line.startswith('## ')]
+
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'time.tzset is POSIX only')
+    def test_receipt_keeps_the_hour_of_the_place_it_was_written_in(self):
+        old = '2026-09-28T09:00:00+00:00'
+        self.receipt_file('ev-old', old, 'Written before the offset was stored.')
+        self.system_zone('Etc/GMT-1')
+        first = self.written('ev-berlin')
+        self.assertTrue(first.endswith('+01:00'), first)
+        self.system_zone('Etc/GMT-3')
+        # Later instant, and a wall clock two hours ahead: order follows the instant.
+        second = self.written('ev-istanbul')
+        self.assertTrue(second.endswith('+03:00'), second)
+        self.assertEqual(sorted(self.headings()), sorted([old, first, second]))
+        # West of both, so the earlier receipt has the larger wall clock.
+        self.system_zone('Etc/GMT+9')
+        third = self.written('ev-alaska')
+        self.assertTrue(third.endswith('-09:00'), third)
+        report = self.engine.sync()
+        self.assertEqual((report['conflicts'], report['warnings']), ([], []))
+        self.assertEqual(self.headings(), [old, first, second, third])
+
+    @unittest.skipUnless(hasattr(time, 'tzset'), 'time.tzset is POSIX only')
+    def test_system_local_zone_is_used_by_default(self):
+        self.system_zone('Etc/GMT-3')  # POSIX sign: three hours east of UTC
         self.receipt_file('ev-late', LATE_UTC, 'Late night outcome.')
         self.assertEqual(self.engine.sync()['conflicts'], [])
         self.assertEqual(self.days(), ['2026-09-29.md'])

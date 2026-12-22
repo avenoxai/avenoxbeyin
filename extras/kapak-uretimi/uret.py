@@ -103,7 +103,7 @@ REF_EN_BUYUK = 50 * 1024 * 1024               # OpenAI görsel düzenleme sını
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504}
 BACKOFF = (5, 15, 45)
 CODEX_EN_COK = 3
-AGY_EN_COK = 3                             # denenmedi: Codex'in sınırı örnek alındı
+AGY_EN_COK = 3                             # Windows'ta 3 paralel denendi; fazlası denenmedi
 AGY_PAYI = 30                              # agy kendi --print-timeout'unu aşarsa betiğin beklediği ek süre, sn
 YUKLEME_SINIRI = 2 * 1024 * 1024
 KUCUK_PNG = 100 * 1024
@@ -1619,6 +1619,8 @@ def cmd_agy(args):
         for job in jobs:
             print(f"  {job['id']}: {len(job['prompt'])} karakter"
                   + (f" | {job['variation'][:90]}" if job.get('variation') else ''))
+            for line in kaynak_satirlari(job):
+                print(line)
         print('Hiçbir şey üretilmedi (--kuru).')
         return 0
     binary = agy_bul(args.agy_bin)

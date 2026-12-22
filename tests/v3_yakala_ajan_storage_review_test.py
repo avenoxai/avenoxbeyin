@@ -162,6 +162,7 @@ class PublicationFallbackTest(StorageFiles):
         source, target = self.vault / 'source', self.vault / 'target'
         for platform, symbol, expected in (
                 ('linux', 'renameat2', (-100, os.fsencode(source), -100, os.fsencode(target), 1)),
+                ('android', 'renameat2', (-100, os.fsencode(source), -100, os.fsencode(target), 1)),
                 ('darwin', 'renamex_np', (os.fsencode(source), os.fsencode(target), 4))):
             call = Mock(return_value=0)
             library = types.SimpleNamespace(**{symbol: call})

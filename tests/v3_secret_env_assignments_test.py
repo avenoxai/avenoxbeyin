@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, run_python, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -666,6 +666,19 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_rails_secret_key_base_redacts(self):
+        # Rails signs and encrypts sessions and credentials with secret_key_base (SECRET_KEY_BASE in
+        # the environment); unlike SECRET_KEY_ID it is the secret itself.
+        for text in (f'SECRET_KEY_BASE={VALUE}', f'export SECRET_KEY_BASE="{VALUE}"',
+                     f'  secret_key_base: {VALUE}', f'"secretKeyBase": "{VALUE}"'):
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(VALUE, filtered)
+        for text in (f'SECRET_KEY_ID={VALUE}', f'SECRET_KEY_BASENAME={VALUE}', 'SECRET_KEY_BASE=short'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_subscript_and_command_forms_redact(self):
         for text, expected in (
                 (f'os.environ["TYPESAFE_API_KEY"] = "{VALUE}"', 'os.environ[[REDACTED]'),
@@ -758,6 +771,7 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
     def test_auto_context_blocks_prefixed_assignments_before_transport(self):
         # The public control must actually reach the injected transport. No real
         # HTTP call is possible, even while reproducing the pre-fix leak.
+        unhurried_advisor(self, advisor)
         for name in (*NAMES, 'PUBLIC_API_KEY_NAME'):
             for location in ('prompt', 'note'):
                 with self.subTest(name=name, location=location), tempfile.TemporaryDirectory(

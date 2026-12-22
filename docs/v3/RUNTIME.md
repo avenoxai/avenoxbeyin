@@ -177,6 +177,11 @@ An opt-in threshold, `BEYIN_V3_ABSTAIN_COVERAGE` in (0, 1] (an environment value
 
 Supersession is stateless: the current trusted index determines each match, with no persisted target binding. A new same-basename note can therefore make a formerly unique name reference ambiguous and let its old target return to context; one added at the vault root matches a bare value as an exact path, so it is retired in the old target's place without any report. Prefer an explicit id or full vault-relative path to avoid this collision. Explicit `sync` and `doctor` human output shows a bounded warning for ineffective references; JSON fields, command statuses and per-turn hook behavior are unchanged. See [Supersedes references](MARKDOWN.md#supersedes-references) for the repair steps and limits.
 
+For Codex response annotations, both `UserPromptSubmit` and the read-only `hook run prompt-context`
+search the user's comments and trailing request. With neither, they search the selected text.
+The editor's instructions, message IDs and offsets do not become search terms. Unrecognized
+envelopes pass through unchanged. Opt-out checks still inspect the full prompt.
+
 The per-turn hook asks for strict context (`context_for(..., strict=True)`), which ranks Markdown passages instead of whole notes (`beyin_v3_passage.py`, #83). Each record's text is split into heading-aware blocks (oversized blocks become overlapping windows of about 900 characters), a block is admitted with the same relative-idf weight family scaled by query coverage, and the best block per source is delivered with its heading path through the same `pack_context` budget and citation contract. Admission uses block frequency, ranking among admitted sources uses source frequency, and the coverage denominator is capped at four terms so a long conversational prompt is not rejected for its length. Frontmatter is never read (records carry the Markdown body), `daily/` and `receipts/` are excluded by default. Supersession, visibility, trust, project and freshness gates are the same as on the note-level path, and explicit project words do not count as matches. The derived index lives in the runtime directory as JSON (`passages.json`, 0600), re-tokenised only for changed records; the cache is capped at 128 MiB. Cold builds tokenize in one-second steps. The prompt hook checkpoints frequencies for the exact completed subset and reuses the same verified sources for whole-note fallback. `beyin.py sync --passages` builds the same cache without a hook budget, for vaults whose client hooks are replaced (the standalone `hook run prompt-context` job only reads it); it works in five-second steps that each save their progress, and plain `sync` never touches the cache. Only a complete pool is ranked. Hook retrieval shares the absolute 3.8-second deadline measured from hook start. Expiry skips injection and records `ContextDeadlineExceeded` in the existing `hook-error.json` diagnostic when writable. SQLite waits and work loops respect the remaining budget. POSIX main-thread hooks also interrupt blocking calls when the real-time alarm is available. Other callers without a deadline retain the ordinary fallback. The steps are checked between records, so one record's work is bounded on its own: its metadata tokens (source, title, aliases, facts) are capped at 256 tokens and 2,048 characters, each heading title in a heading path at 160 characters, and only its first 1,000,000 characters are split into passages. Above 1,024 blocks, or when the heading path and the heading and metadata tokens copied into every passage would take more than 2,048 bytes plus eight times the text's UTF-8 size in the cache (measured as stored, JSON-escaped), adjacent short blocks are merged by length, a few at a time (a long paragraph stays its own passage). The allowance grows with the note, so many small notes cannot fill the cache with copies of their titles. Ordinary prose, meeting logs and FAQs stay below every limit; a note of many one-line blocks under a long title, aliases and tags may have two or three neighbouring lines in one passage. A read-only store (a hook turn while a sync is pending) still saves that progress, because `passages.json` is derived data written atomically and ignored when stale or unwritable; it never touches the SQLite database, and a failed write only costs speed. An empty passage result is an answer, not a fallback. `retrieval.json` in the runtime directory may set `strict_floor` (default 0.20), extra `strict_exclude` prefixes, and `strict_keep` paths. A strict match under a keep prefix survives strict path exclusion and Jev score elimination. `receipts/` remains excluded. See PREFERENCES.md. The same file can opt the unscoped explicit `context` command (no `--project`) into two-word admission (`unscoped_min_shared: 2`) and dominant-project demotion (`unscoped_dominant_weight`, BM25 part only); both are off by default because they cost recall on the frozen fixtures (#532). `scripts/evaluate_v3_passages.py` measures both paths on a deterministic synthetic corpus or, read-only, on your own vault.
 
 Both clients call `shared_context(store, harness, query, **kwargs)` or `store.context_for(harness, query, **kwargs)`. Codex and Claude use exactly the same retrieval implementation and normalized output. `codex_context` and `claude_context` are convenience wrappers.
@@ -188,7 +193,9 @@ Both clients call `shared_context(store, harness, query, **kwargs)` or `store.co
 İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
 [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).
 `beyin.py doctor` son `hook-error.json` kaydını gösterir. Başarılı bir işçi
-çalışması bu kaydı kaldırabilir. Bağımsız `hook run prompt-context` durum
+çalışması bu kaydı kaldırabilir. Aşımların zamanı ayrıca `context-timeouts.json` içinde
+kalır; doctor son yedi günün sayısını ve en sonuncusunu `context_timeouts` alanında ve
+`--human` çıktısında bilgi olarak verir (#1534). İstem metni saklanmaz. Bağımsız `hook run prompt-context` durum
 yazmadan `timed_out` döndürür. Önbelleği de kurmaz; kancaları devralınmış bir kasada
 onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve-indeksi-güncel-tutmak)).
 
@@ -252,8 +259,8 @@ V3 writes exclusively to its explicit managed vault files:
 - Entry point and metadata: `beyin.py`, `.beyin-runtime.json`, `.beyin-version`.
 - Scripts: `.claude/scripts/beyin_v3*.py`.
 - Managed starter skills: `.agents/skills/{beyin,beyin-doktor,beyin-guncelle,beyin-kontrol,veri-cek}/`, `.claude/skills/...`, and `.kiro/skills/...`. A same-named skill the user already has is left as it is; a rollback removes the folders of a skill the update added.
-- Platform launchers: `Beyni Guncelle.cmd`, `Beyni Güncelle.sh`, `Beyni Guncelle.command`, `Beyni Güncelle.desktop`.
-- Adapter shims: `.claude/hermes-plugin/`, `.claude/scripts/beyin_v3_kiro.py`, `.opencode/plugins/`, `.omp/hooks/`, `.pi/extensions/beyin-v3.ts`.
+- Platform launchers: `Beyni Guncelle.cmd`, `Beyni Güncelle.sh`, `Beyni Güncelle.command`, `Beyni Güncelle.desktop`.
+- Adapter shims: `.claude/hermes-plugin/`, `.claude/hermes-compat/`, `.claude/scripts/beyin_v3_hermes_compat.py`, `.claude/scripts/beyin_v3_kiro.py`, `.opencode/plugins/`, `.omp/hooks/`, `.pi/extensions/beyin-v3.ts`.
 - Harness hook declarations: `.claude/settings.local.json`, `.codex/hooks.json`, `.codex/config.toml`, `.agents/hooks.json`, `.kiro/hooks/beyin-v3.json`.
 - Companion instruction blocks: `AGENTS.md`, `CLAUDE.md`.
 
@@ -326,8 +333,9 @@ görmek için bayraksız `project-scope list` kullan.
   `[etiket] (açıklama)` düz metindir; içindeki ayrı wikilink yine sayılır. Kısmi yol
   (`[[klasör/not]]`) ve ekler Obsidian gibi ad ve yol
   sonuyla çözülür; kod blokları ve satır içi kod sayılmaz. Hassas, arşiv (`📦 900-Archive`,
-  `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; böyle bir nota
-  giden bağlantı da kırık görünür. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
+  `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; hedef dosya
+  diskte varsa böyle bir nota giden bağlantı `broken_links` yerine
+  `withheld_targets_count` içinde sayılır. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
   bulunan düz `.md` receipt dosyalarına tam vault yoluyla verilen bağlantı çözülür; receipt
   gövdesi okunmaz ve `#başlık` bölümü doğrulanmaz. Receipt dosyaları tarama/MOC listesine
   girmez; yalın ad veya olmayan receipt hâlâ kırık sayılır. Sayılar her zaman tam döner; listeler en fazla 100 kayıt
@@ -505,7 +513,7 @@ Tanılama, eski notta en fazla 1.000 farklı kural ve düzenlemede en fazla 20 e
 
 ### Onaylanan oturum geri alması
 
-`session-undo --session ID --plan` çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session ID --apply PLAN_ID` çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
+`session-undo --session-key ANAHTAR --plan` (kancanın ve makbuzların gösterdiği 24 haneli anahtar; ham istemci kimliğiyle `--session ID`, kancanın verdiği 24 haneli anahtar `--session` ile de doğrudan tanınır) çıktısındaki `apply_actions` değişecek dosyaları, `plan_id` ise o dosyaların iki sürümüne bağlanan onay kodunu gösterir. `--note notes/A.md` tek dosya seçer. Kullanıcı onayladığında aynı seçimlerle `session-undo --session-key ANAHTAR --apply PLAN_ID` (veya `--session ID`) çalıştırılır. Zinciri kesilmiş düzenlemeler ve yönetilen kaynaklar geri alınmaz. Gözlenen yazımlar dosya sahipliğini kesin olarak kanıtlamaz.
 
 Kasa yazım kilidi altında hedefler tekrar denetlenir. Her notun mevcut baytları işlemden önce yerel yedeğe alınır. Dosyalardan biri sonradan değişmişse eski plan geçerliliğini yitirir. Oturumda oluşturulan uygun notlar silinmek yerine özel işlem klasörüne arşivlenir. Çıktı arşiv yolunu gösterir. Eski metne dönüş geçmişte yeni bir sürümdür.
 

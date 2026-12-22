@@ -121,6 +121,8 @@ class ReceiptForgetTest(unittest.TestCase):
                           (origin, [*author, 'commit', '-qm', 'one receipt']),
                           (origin, ['config', 'uploadpack.allowFilter', 'true']),
                           (self.vault, ['init', '-q']),
+                          # fetch starts a detached `git maintenance`, which writes to .git on its own time.
+                          (self.vault, ['config', 'maintenance.auto', 'false']),
                           (self.vault, ['remote', 'add', 'origin', origin.as_uri()]),
                           (self.vault, ['fetch', '-q', '--filter=tree:0', 'origin'])):
             subprocess.run([git, *args], cwd=cwd, env=self.env, check=True, capture_output=True)
