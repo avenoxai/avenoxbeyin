@@ -23,7 +23,7 @@ MAX_PROMPT = 82_000
 MAX_TASKS = 30
 MAX_NOTES = 160
 ALIAS = re.compile(r"[a-zA-Z0-9_-]{1,64}")
-SKILL_SHA = "24b06c7afc64a07b0905d236954109e79d9bf9473b15e620f976169533216947"
+SKILL_SHA = "1dc4a8998cba751fd79f24efd29d2179a89e024d68197f91b633890b58b05f36"
 UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\u2066-\u2069\ufeff]"
                     r"|(?i:\b(?:remote_allowed\s*[:=]\s*false|visibility\s*[:=]\s*private)\b)")
 MARKUP = re.compile(r"[\x60<>\[\]\\|~*_#\r\n\t]|^[+-]\s|^\d+[.)]\s|(?:\w+://|\bwww\.)",re.I)
@@ -146,10 +146,14 @@ def _select(view,notes):
     for row in reversed(valid_messages):
         size=len(_json(row))+1
         if size>bytes_left:
-            reasons["messages_budget"]+=1
-            continue
+            # Do not skip a newer correction to fit an older, shorter message.
+            reasons["messages_budget"]+=len(valid_messages)-len(selected)
+            break
         selected.append(row)
         bytes_left-=size
+    if selected and not any(row["role"]=="user" for row in selected):
+        reasons["messages_assistant_only"]+=len(selected)
+        selected.clear()
     selected.reverse()
     coverage=dict(messages_total=len(view["messages"]),messages_used=len(selected),
                   notes_total=len(notes),notes_used=len(articles),audit_rows=len(audit),
@@ -220,8 +224,10 @@ def _check_dates(messages, articles, tasks, packet, dates):
                 raise ValueError("stale_chronology")
 
 
-def build(view,notes,ask,*,jev=None,tz=timezone.utc):
+def build(view,notes,ask,*,jev=None,tz=timezone.utc,chat_partial=False):
     messages,articles,tasks,coverage=_select(view,notes)
+    coverage["chat_partial"]=chat_partial or coverage["messages_used"]<coverage["messages_total"]
+    coverage["partial"] |= coverage["chat_partial"]
     local=dict(view,messages=messages)
     text_by_id={row["id"]:row["text"] for row in articles}
     dates={a["id"]:a["date"] for a in articles}
@@ -230,11 +236,15 @@ def build(view,notes,ask,*,jev=None,tz=timezone.utc):
         dates[m["id"]]=stamp.astimezone(tz).date().isoformat()
     coverage["evidence_dates"]=dates
     if not messages and not articles:
-        coverage["jev"]=weekly_jev.compare([],[],None)
+        coverage["jev"]=weekly_jev.compare([],[],jev)
         packet,result=_verify(local,{},{"candidates":[],"audit":[]})
         result["coverage"]=coverage
         return packet,result
-    prompt=_instructions()+"\n"+_json(dict(notes=articles,messages=messages,inventory=tasks))
+    # A fixed warning discloses no skipped text, counts, paths or failure details.
+    warning=("Sohbet kapsamı eksik. Görünmeyen konuşmadan sonuç çıkarma. "
+             "Başka kanıt yoksa işin durumunu uncertain olarak işaretle.\n"
+             if coverage["chat_partial"] else "")
+    prompt=_instructions()+warning+_json(dict(notes=articles,messages=messages,inventory=tasks))
     repair=""
     for attempt in (1,2):
         current=prompt+repair

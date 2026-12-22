@@ -91,6 +91,40 @@ class WeeklyAuto(unittest.TestCase):
         self.assertEqual(out["coverage"]["attempts"],0)
         self.assertEqual(out["coverage"]["messages_used"],0)
 
+    def test_assistant_only_has_no_evidence_or_model_call(self):
+        self.view["messages"]=[dict(msg("m1","Kule bitti."),role="assistant")]
+        ask=Mock(side_effect=AssertionError("no call"))
+        _,out=w.build(self.view,[],ask)
+        self.assertEqual(out["coverage"]["messages_used"],0)
+        self.assertEqual(out["coverage"]["skipped"],{"messages_assistant_only":1})
+        self.assertEqual(out["coverage"]["evidence_dates"],{})
+        ask.assert_not_called()
+
+    def test_empty_week_keeps_the_state_of_the_measurement(self):
+        self.view["messages"]=[]
+        meter=Mock()
+        meter.measure.return_value="empty"
+        _,out=w.build(self.view,[],Mock(side_effect=AssertionError("no call")),jev=meter)
+        self.assertEqual(out["coverage"]["jev"]["status"],"empty")
+
+    def test_partial_chat_reports_gap_without_sending_excluded_data(self):
+        self.view["messages"]=[msg("m1","password=mock_key")]
+        notes=[note("n1","Sarı boya kaldı.")]
+        ask=Mock(return_value=answer())
+        _,out=w.build(self.view,notes,ask)
+        self.assertIn("Sohbet kapsamı eksik",ask.call_args.args[0])
+        self.assertNotIn("mock_key",ask.call_args.args[0])
+        self.assertNotIn("messages_filtered",ask.call_args.args[0])
+        self.assertTrue(out["coverage"]["chat_partial"])
+        self.assertEqual(out["coverage"]["notes_used"],1)
+
+    def test_budget_keeps_a_contiguous_suffix_of_valid_messages(self):
+        self.view["messages"]=[msg("old","Sarı."),msg("middle","Mavi "*500+"olsun."),msg("new","Tamam.")]
+        with patch.object(w,"MAX_PROMPT",max(5000,len(w._instructions())+700)+550):
+            rows,_,_,scope=w._select(self.view,[])
+        self.assertEqual([m["id"] for m in rows],["new"])
+        self.assertEqual(scope["skipped"],{"messages_budget":2})
+
     def test_input_metadata(self):
         ask=Mock(return_value=answer())
         with self.assertRaises(ValueError):

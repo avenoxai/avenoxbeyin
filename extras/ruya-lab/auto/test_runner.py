@@ -68,7 +68,7 @@ class Flow(unittest.TestCase):
         (self.dest/"DUR").touch()
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
 
-    def example(self,mode,real=False):
+    def example(self,mode,real=False,**coverage):
         monthly=mode=="monthly"
         note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
         note2="Bahçenin ilk bölümünde vana denetimi tamamlandı."
@@ -80,6 +80,7 @@ class Flow(unittest.TestCase):
         view=dict(batch="c"*64,messages=[dict(raw[0],id="msg1")],rejected=[],accepted=[],pending=[],project="test")
         scope=dict(notes_scan=dict(eligible_passages=2,undated_documents=0,source_read_errors=0),
                    chat_status="ok",messages_seen=1,eligible_messages=1)
+        scope.update(coverage)
         sample=(notes,mapping,None if monthly else view,[] if monthly else raw,None,scope)
         def ask(prompt,schema):
             if monthly:
@@ -97,6 +98,7 @@ class Flow(unittest.TestCase):
             counts=r.run_review(mode,end,self.now,self.dest)
             if not real:
                 reader.ask.assert_called_once()
+                self.prompt=reader.ask.call_args.args[0]
             self.assertTrue((self.dest/"REPORT.md").is_file())
             if not monthly:
                 self.assertNotIn(raw[0]["text"],(self.dest/"packet.json").read_text("utf8"))
@@ -110,6 +112,41 @@ class Flow(unittest.TestCase):
             return counts
 
     def test_weekly(self): self.example("weekly")
+
+    def test_weekly_names_each_gap_in_the_chat_scan(self):
+        warning="Sohbet kapsamı eksik. Görünmeyen konuşmadan sonuç çıkarma."
+        note="Sohbet kapsamı eksik. Seçim dışında kalan iletiler veya dökümler var."
+        for gap in ({},dict(skipped_private=1),dict(skipped_links=1),dict(messages_seen=2)):
+            with self.subTest(gap=gap):
+                self.example("weekly",**gap)
+                self.assertEqual(warning in self.prompt,bool(gap))
+                self.assertEqual(note in (self.dest/"REPORT.md").read_text("utf8"),bool(gap))
+
+    def test_local_comparison_needs_the_research_grant_and_its_own_flag(self):
+        import embedding
+        trial=self.dest/"trial"
+        trial.mkdir()
+        grants={"center"}
+        with patch.object(r,"TRIAL",trial),patch.object(r.config,"allowed",side_effect=grants.__contains__), \
+             patch.object(embedding,"EmbeddingIndex") as index,patch.object(r,"refresh",return_value={}) as view:
+            with self.assertRaises(PermissionError):
+                r.execute(None,"view",self.now,local_compare=True)
+            grants.add("research")
+            (trial/"DUR").touch()
+            with self.assertRaises(PermissionError):
+                r.execute(None,"view",self.now,local_compare=True)
+            (trial/"DUR").unlink()
+            r.execute(None,"view",self.now)
+            index.assert_not_called()
+            self.assertIsNone(view.call_args.args[1])
+            r.execute(None,"view",self.now,local_compare=True)
+            index.assert_called_once()
+            self.assertIs(view.call_args.args[1],index.return_value.__enter__.return_value)
+
+    def test_local_comparison_is_only_an_option_of_view(self):
+        with patch.object(sys,"argv",["runner.py","status","weekly","--local-compare"]), \
+             patch.object(sys,"stderr"),self.assertRaises(SystemExit):
+            r.main()
 
     def test_late_weekly_report_distinguishes_note_and_chat_dates(self):
         self.now = datetime(2026,12,21,1,15,tzinfo=r.TZ)
@@ -130,10 +167,13 @@ class Flow(unittest.TestCase):
         with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},view,[],None,scope)), \
              patch.object(r.notes_auto,"guard",return_value=True), \
              patch.object(r.modelio,"Session",return_value=reader):
-            r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+            counts=r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+        self.assertEqual((counts["audit_uncertain"], counts["audit_total"]), (0, 0))
         report=(self.dest/"REPORT.md").read_text("utf8")
         self.assertIn("Notlar için dönem sonu 2026-12-20.", report)
         self.assertIn("Sohbet kapsamı eksik.", report)
+        self.assertIn("Sohbet kapsamı eksik", reader.ask.call_args.args[0])
+        self.assertNotIn("FileNotFoundError", reader.ask.call_args.args[0])
         self.assertNotIn("Sohbet taraması", report)
 
 
@@ -146,6 +186,17 @@ class Flow(unittest.TestCase):
 
 
     def test_monthly(self): self.example("monthly")
+
+    def test_monthly_report_counts_decisions_in_the_runner_timezone(self):
+        # Closed on 1 January 00:30 at UTC+3, still 31 December at UTC.
+        closed=dict(project="P",batch="b",closed_at="2026-12-31T21:30:00+00:00",
+                    decisions=[dict(topic="Vana",decision="accept",reason="Uygun")])
+        (self.dest/"project").mkdir()
+        with patch.object(r,"PROJECT",self.dest/"project"),patch.object(r.weekly,"history",return_value=[closed]):
+            for hours,count in ((3,0),(0,1)):
+                with patch.object(r,"TZ",r.timezone(r.timedelta(hours=hours))):
+                    self.example("monthly")
+                self.assertIn(f"Haftalık · {count} kapanış",(self.dest/"REPORT.md").read_text("utf8"))
 
 
 if __name__=="__main__":

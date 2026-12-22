@@ -1,4 +1,4 @@
-# Rüya 0.5.3 · Araştırma ve inceleme
+# Rüya 0.5.7 · Araştırma ve inceleme
 
 **Kapalı başlar.** [Elle inceleme](../ruya/README.md) için model, ek Python paketi veya görev gerekmez. Bu klasör zamanlayıcı kurmaz. Bir özelliğin ayarını açmak izin verir, çalıştırmak için ilgili komut gerekir. Temel V3 aramasını ve sohbet kancasını değiştirmez.
 
@@ -6,7 +6,7 @@
 
 Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
 
-[0.5.3 değişiklikleri ve yükseltme notları](CHANGELOG.md)
+[0.5.7 değişiklikleri ve yükseltme notları](CHANGELOG.md)
 
 ## Kurulum
 
@@ -54,7 +54,7 @@ python -I -B -X utf8 auto/runner.py view
 
 `probe` yerel seçimi ve güncelliği dener, özel indeks yazabilir. `run` için hem astra hem ilgili dönem etkin olmalıdır. Dönem başına ilk başarılı sonuç korunur. Başarısız model denemesi en fazla bir kez tekrar edilebilir ve ücret doğurabilir. `view` için `center` izni gerekir. Bu komut yalnız görünümü yeniler. Özel rapor oluşmadıysa boş takvimi gösterir. Kaynak not, erişim kuralı veya yönetilen metin değiştiğinde işlemin durma nedenini araştırın. Merkezi yeniden kurmak için ücretli akışı tekrarlamayın.
 
-Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet yoksa rapor tek başına karar paketi olmaz. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
+Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.5.7, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3, 0.5.4, 0.5.5 ve 0.5.6 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
 
 ## Yedi günlük araştırma
 
@@ -69,11 +69,17 @@ python -E -s -B -X utf8 research/evaluate.py --home TRIAL
 python -E -s -B -X utf8 research/queue_store.py --vault KASA --home TRIAL show
 ~~~
 
-Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. 168 saatte 14 fırsat vardır. İlk cycle hemen, sonraki çağrılar 12 saatte bir yapılabilir. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
+Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. Yeni deneyde ilk cycle hemen, sonraki çağrılar 48 saatte bir yapılabilir. 168 saatte dört fırsat vardır. Son aralık 24 saat sürer. Öneri sunumları arasında da 48 saat beklenir. Eski deneyler 12 saatlik araştırma ve 24 saatlik sunum aralığını korur. Harici zamanlayıcıyı ayrıca ayarlayın. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
 
 Karar için show yerine kullanıcının açık seçimiyle `answer KART beklet --hours 24`, `answer KART reddet --note GEREKÇE` veya `answer KART uygula` kullanın. Ayrı sonuç örneği `outcome KART faydali --note KANIT`. Kaynak düzenlemesi ve beceri etkinleştirmesi ayrıca onay gerektirir.
 
 ### Geri bildirim ve kaynak kontrolü
+
+Kaynak, izin, proje kuralı veya açık ret nedeniyle engellenen kartların içeriği gizlenir. Sadece sözcük eşleşmesinde doğrulanmış kartın kısa konusu ve inceleme nedeni ayrı görünür. Araştırma sırasında son 12 açık karttan en çok üçü için yerel E5, öneriyi değişen bölümlerle karşılaştırır. Kart başına en fazla sekiz satır, toplam 25 kısa parça alınır. En yüksek kosinüs benzerliği 0,83 altında ise düşük benzerlik işaretlenir. Bu deneysel eşik karar vermez. Eksik ölçüm, yakın anlam veya fazla uzun metin elle incelemeye kalır. İstem kancası model çağırmaz. Sonuçlar teslim veya uygulama yetkisi vermez.
+
+Elle çalıştırılan `runner.py view --local-compare`, araştırma izni varsa en çok 12 eşleşen kartı yerel E5 ile yeniden karşılaştırır. Görünümde tetikleyici sözcükler sabit bir listeden seçilir. Aynı hedef satırı ve aynı ikinci kaynak bölümünü paylaşan kartlar kimlikleri korunarak gruplandırılır. Bu komut araştırma kuyruğuna yazmaz.
+
+Akran denetimi aynı kapsam ve eylemdeki mevcut kararı yeni bulgu olarak sunmaz. Plan çelişkisi hatırlatması için önceki karar ve güncel plan iki bağımsız kanıtla gösterilmelidir. Açık kartın aynı kanıt ve işlemle tekrarı ikinci teklif oluşturmaz. Yeni eylem ayrı değerlendirilir. Yerel inceleyici, kaynakları denetledikten sonra açık kart için özel veritabanında `queue_store.record_review` ile gerekçe ve varsa önceki kartı bağlayabilir. Girdi olarak `delivery._ruya3_guard(...).inspect(...)` ile alınan belirli sürümün belirtecini kullanır. Bu sınıflandırma kullanıcı adına karar kaydetmez.
 
 Güncelliği doğrulanamayan kartın metni ve bağlantıları gizlenir. Kimliği bekleyenler sayfasında kalır. Kaynak tekrar doğrulanmadan uygulama yapılamaz. Yerel bağlayıcıda `delivery.take(..., notify_review=True)` seçeneği, günlük sunum sınırına uyarak bu kartlar için yalnızca sayıyı bir kez hatırlatır. Selamlama için `greeting=True` verilirse günlük sınırın içinde de yeni yanıtsız kayıtların yalnızca sayısı bir defa iletilir. Hatırlatma, gösterim veya karar sayılmaz.
 

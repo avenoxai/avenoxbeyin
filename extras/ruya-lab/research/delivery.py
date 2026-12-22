@@ -15,9 +15,14 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
             now=time.time()
             if (meta.get('render_pending') or meta.get('mode')!='live' or meta.get('version')!='0.3.0'
                 or not meta['start']<=now<meta['end'] or meta['bind']!=[str(vault),str(state)]):return ''
+            # Review-only entries never consume an offer, even on greeting.
+            reviewed={row[0] for row in c.execute(
+                "SELECT json_extract(data,'$.id') FROM delivery_log WHERE kind='review_only'")}
+            spacing = 48*3600 if meta.get('interval_hours') == 48 else 24*3600
             def notice(blocked):
+                blocked=[key for key in blocked if key not in reviewed]
                 if not blocked or time.monotonic()-start>1 or (home/'DUR').exists() or time.time()>=meta['end']:return ''
-                if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-86400,)).fetchone():
+                if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-spacing,)).fetchone():
                     return ''
                 prior={i for (row,) in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'")
                        for i in json.loads(row)['ids']}
@@ -27,8 +32,8 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 if len(msg.encode())>room:return ''
                 c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'review_notice',json.dumps(dict(ids=new,client=client))))
                 return msg
-            waiting=((meta.get('previous_offer') or 0)>now-86400 or
-                     c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-86400,)).fetchone())
+            waiting=((meta.get('previous_offer') or 0)>now-spacing or
+                     c.execute("SELECT 1 FROM delivery_log WHERE kind='offered' AND at>? LIMIT 1",(now-spacing,)).fetchone())
             if waiting:
                 # On greeting, only signal the new count. Never expose old text or spend an offer.
                 if not greeting:return ''
@@ -46,11 +51,12 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
             check=_ruya3_guard(c,vault,state)
             selected=[]
             labels={'skill':'Beceri taslağı','link':'Bağlantı','finding':'Bulgu','dependency':'Bağlı plan',
-                    'conflict':'Çelişki','repeat':'Tekrar','transfer':'Yöntem','outcome':'Sonuç'}
+                    'conflict':'Hatırlatma · Plan çelişkisi','repeat':'Tekrar','transfer':'Yöntem','outcome':'Sonuç'}
             for ident,raw,snap in rows:
                 p=json.loads(raw)
                 if not re.fullmatch('[0-9a-f]{16}',ident) or p['kind'] not in labels:continue
                 if time.monotonic()-start>.8:return ''
+                if ident in reviewed and check.inspect(ident,p,snap)['reason']!='fresh':continue
                 if not check(p,snap):
                     if notify_review or greeting:blocked.append(ident)
                     continue
@@ -253,7 +259,7 @@ def _ruya3_guard(c,vault,state):
         if snap not in cache:
             old=json.loads(c.execute('SELECT stamp FROM delivery_snapshots WHERE id=?',(snap,)).fetchone()[0])
             deltas=[]
-            for path in old.keys()|current.keys():
+            for path in sorted(old.keys()|current.keys()):
                 if current.get(path)==old.get(path):continue
                 text=''
                 if path in current:
@@ -262,7 +268,7 @@ def _ruya3_guard(c,vault,state):
                 deltas.append((path,_ruya3_changed(c,snap,path,text)))
             cache[snap]=deltas
         return cache[snap]
-    def check(item,snapshot):
+    def sources(item):
         if item['policy']!=policy:return False
         for ref in item['refs']:
             path=ref['path']
@@ -275,8 +281,81 @@ def _ruya3_guard(c,vault,state):
                 if not row:return False
                 canonical=json.dumps(json.loads(row[0]),ensure_ascii=False,sort_keys=True,separators=(',',':'))
                 if hashlib.sha256(canonical.encode()).hexdigest()!=ref['signature']:return False
+        return True
+
+    def collisions(item,snapshot):
         roots={str(Path(r['path']).parent) for r in item['refs']}
         for path,parts in changes(snapshot):
-            if _ruya3_conflict(item,path,parts,str(Path(path).parent) in roots):return False
-        return True
+            sibling=str(Path(path).parent) in roots
+            if sibling and Path(path).name.casefold() in ('kurallar.md','rules.md'):
+                yield 'source',path,None
+                continue
+            for part in parts:
+                if _ruya3_conflict(item,path,[part],sibling):
+                    heading,line,prior=part
+                    explicit=r'(?i)\b(?:yasak|reddet|redded|iptal|geçersiz|vazgeç|bırakıldı|durduruldu|uygulanma|yapılmasın|kullanılma|kullanma\b|yapma\b|no longer|do not|revoked|forbidden|prohibited|cancel|reject)'
+                    # A denial must concern this proposal. A different sentence
+                    # may report a cancellation for an entirely unrelated action.
+                    subject=_ruya3_words(item['target'])
+                    action=_ruya3_words(item.get('action',''))
+                    def refusal(sentence):
+                        if not re.search(explicit,sentence):return False
+                        words=_ruya3_words(sentence)
+                        return (bool(subject and subject<=words) or len(subject & words)>=2
+                                or len(action & words)>=2
+                                or bool(re.search(r'(?i)\b(?:tüm karar|önceki karar|all previous)',sentence)))
+                    sentences=re.split(r'[.!?]\s+',line)
+                    hard=refusal(heading) or any(refusal(s) for s in sentences)
+                    yield ('refusal' if hard else 'overlap'),path,part
+
+    def check(item,snapshot):
+        if not sources(item):return False
+        roots={str(Path(r['path']).parent) for r in item['refs']}
+        return not any(_ruya3_conflict(item,path,parts,str(Path(path).parent) in roots)
+                       for path,parts in changes(snapshot))
+
+    reviews={}
+    for raw, in c.execute("SELECT data FROM delivery_log WHERE kind='review_only' ORDER BY rowid"):
+        row=json.loads(raw)
+        reviews[row['id']]=row
+
+    def inspect(key,item,snapshot):
+        # No excerpt is persisted. A result authorizes neither delivery nor application.
+        if not sources(item):return dict(reason='source')
+        hits=[]
+        for kind,path,part in collisions(item,snapshot):
+            if kind!='overlap':return dict(reason=kind)
+            if len(hits)>=12:return dict(reason='overflow')
+            hits.append((path,part))
+        hits.sort()
+        token=hashlib.sha256(json.dumps([key,item,snapshot,hits],sort_keys=True).encode()).hexdigest()
+        reason='overlap' if hits else 'fresh'
+        group=''
+        if key in reviews:
+            row=reviews[key]
+            if row['token']!=token:
+                if not hits and row['reason'] in ('scope','recorded','duplicate','conflict'):
+                    reason='changed'
+            elif row['reason'] in _ruya3_labels():
+                reason=row['reason']
+                group=row.get('group','')
+        return dict(reason=reason,hits=hits,token=token,group=group)
+    check.inspect=inspect
     return check
+
+
+def _ruya3_labels():
+    return {
+        'source':'Kaynak, izin veya proje kuralı değişti. Yeniden doğrula.',
+        'refusal':'Ret veya iptal ifadesi bulundu. Uygulama kapalı.',
+        'overflow':'Çok sayıda eşleşme var. Elle karşılaştır.',
+        'overlap':'Sözcük ortaklığı var. Anlamı doğrulanamadı, elle karşılaştır.',
+        'changed':'İncelemeden sonra kanıt değişti. Yeniden karşılaştır.',
+        'uncertain':'Yerel karşılaştırma kararın yönünü doğrulamıyor. Kapsamı ve tarihi incele.',
+        'distant':'Yerel E5 benzerliği düşük. Farklı konular olabilir, elle karşılaştır.',
+        'unrelated':'Değişiklik farklı bir işle ilgili görünüyor. Yalnız inceleme.',
+        'scope':'Eşleşme önceki kararı geçersiz kılmıyor. Taslak kapsamı geniş, etkinleştirme yok.',
+        'conflict':'Hatırlatma · Güncel plan önceki kararla çelişebilir. İki kaynağı karşılaştır.',
+        'recorded':'Mevcut karar · Yeni öneri yok.',
+        'duplicate':'Aynı öneri · Önceki kartla birlikte incele.',
+    }

@@ -272,6 +272,20 @@ class DailyCycle(unittest.TestCase):
         self.assertEqual((len(self.model_calls), len(self.jev_calls)), previous)
         self.assertEqual(self.rows("SELECT status FROM runs"), [("ok",)])
 
+    def test_open_cards_are_compared_before_new_cards_are_published(self):
+        import semantic_review
+        with patch.object(semantic_review, "review_open",
+                          side_effect=lambda *a: self.assertEqual(self.rows("SELECT * FROM cards"), [])) as triage:
+            self.assertEqual(engine.cycle()["published"], 1)
+        self.assertEqual(triage.call_args.args[1:4], (self.vault, self.state, self.home))
+        self.assertIsInstance(triage.call_args.args[4], StubEmbedding)
+
+    def test_failed_comparison_does_not_discard_the_finished_research(self):
+        import semantic_review
+        with patch.object(semantic_review, "_ruya3_guard", side_effect=FileNotFoundError("moved note")):
+            summary = engine.cycle()
+        self.assertEqual((summary["status"], summary.get("published")), ("ok", 1), summary)
+
     def test_quiet_day(self):
         self.scenario = "quiet"
         summary = engine.cycle()

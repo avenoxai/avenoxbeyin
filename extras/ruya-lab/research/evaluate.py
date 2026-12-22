@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
-from trial import VERSION, WEEK, INTERVAL, SLOTS, slot_key, db, get, local
+from trial import VERSION, WEEK, interval_seconds, slot_key, db, get, local
 
 OPAQUE = re.compile(r"(?:[0-9a-f]{16}|[pred]_([0-9a-f]{32})|[abAB][_-]?[0-9]{1,5}|c[0-9]{1,5})")
 KINDS = {"skill", "link", "finding", "dependency", "repeat", "outcome", "transfer", "conflict"}
@@ -270,15 +270,16 @@ def evaluate(home, *, now=None):
             "SELECT id,day,started,ended,status,summary FROM runs WHERE started>=? AND started<? AND started<=?",
             (start, end, cutoff)) if _id(row["id"])}
         reports, calendar = [], []
-        for number in range(SLOTS):
-            scheduled = start + number * INTERVAL
-            day = slot_key(start, number)
+        interval = interval_seconds(connection)
+        for number in range((WEEK + interval - 1) // interval):
+            scheduled = start + number * interval
+            day = slot_key(start, number, interval)
             if (row := by_day.get(day)) is not None:
                 events = [(e["event"], _json(e["data"])) for e in connection.execute(
                     "SELECT event,data FROM events WHERE run=? AND at<=? ORDER BY at", (row["id"], cutoff))]
                 reports.append(_day(home / row["id"], row, events))
                 state = _label(row["status"], RUN_STATUS)
-            elif scheduled + INTERVAL <= now:
+            elif min(scheduled + interval, end) <= now:
                 state = "missing"
             elif scheduled <= now:
                 state = "pending_slot"
@@ -298,7 +299,7 @@ def evaluate(home, *, now=None):
         "version": VERSION, "assessment": "partial" if now < end else "complete_window",
         "partial": now < end, "mode": summary_mode, "start": local(start).isoformat(), "end": local(end).isoformat(),
         "elapsed_hours": round(elapsed / 3600, 3), "calendar": calendar,
-        "interval_hours": INTERVAL // 3600, "slots": dict(Counter(row["status"] for row in calendar)), "runs": reports,
+        "interval_hours": interval // 3600, "slots": dict(Counter(row["status"] for row in calendar)), "runs": reports,
         "duration_s": {"count": len(times), "median": statistics.median(times) if times else None,
                        "total": round(sum(times), 3)},
         "candidate_statuses": dict(total_statuses), "rejection_flags": dict(total_reasons),

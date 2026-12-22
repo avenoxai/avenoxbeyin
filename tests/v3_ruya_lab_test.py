@@ -9,6 +9,10 @@ from v3_package_helpers import inherited_env
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Only a hang guard. The research suite takes 5 s on a desktop Mac and minutes on a Windows runner: this
+# module passed there in 222 s on Python 3.11 (job 155848931129) and then hit the former 180 s
+# limit of one suite (job 156856868104), while 3.13 passed the same commit in 132 s.
+SUITE_TIMEOUT = 600
 
 
 class RuyaLab(unittest.TestCase):
@@ -19,7 +23,7 @@ class RuyaLab(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT/"tests"/"ruya_lab_discover.py"), "discover",
                  "-s", str(ROOT/"extras"/path), "-p", "test_*.py"],
-                env=env, cwd=tmp, capture_output=True, text=True, encoding="utf8", timeout=180)
+                env=env, cwd=tmp, capture_output=True, text=True, encoding="utf8", timeout=SUITE_TIMEOUT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertRegex(result.stderr, r"Ran [1-9]\d* tests")
 
