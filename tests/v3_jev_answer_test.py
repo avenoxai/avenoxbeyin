@@ -229,6 +229,26 @@ class AnswerTest(unittest.TestCase):
         self.verify(self.many(8))
         self.assertEqual(len(seen), 2)
 
+    def test_multiline_quote_from_a_crlf_source_is_verified(self):
+        # Windows editors save CRLF. The index keeps it, so context delivers it, and the
+        # same text quoted back must match the file as well as the index.
+        import beyin_v3_sync as sync_mod
+        self.config('on')
+        path = self.vault / 'crlf.md'
+        path.write_bytes(b'---\r\nid: crlf\r\nproject: quartz\r\n---\r\nFirst line.\r\nSecond line.\r\n')
+        self.assertEqual(sync_mod.SyncEngine(self.vault, self.store.state_dir).sync()['status'], 'succeeded')
+        row = next(r for r in self.store._records() if r['id'] == 'crlf')
+        quote = 'First line.\r\nSecond line.'
+        self.assertIn(quote, row['text'])
+
+        def check(text):
+            return self.verify([dict(text='Claim.', citations=[
+                dict(record_id='crlf', source_sha256=row['source_sha256'], quote=text)])])['claims'][0]
+        self.assertTrue(check(quote)['mechanical_verified'])
+        self.assertEqual(check('First line.\r\nInvented line.')['diagnostics'], ['citation_not_current_or_exact'])
+        # Still an exact match: a quote with other line endings is not the source text.
+        self.assertEqual(check('First line.\nSecond line.')['diagnostics'], ['citation_not_current_or_exact'])
+
 
 if __name__ == '__main__':
     unittest.main()
