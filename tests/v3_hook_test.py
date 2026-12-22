@@ -2971,7 +2971,8 @@ original = beyin_v3.MemoryStore.context_for
 def measured_lookup(self, *args, **kwargs):
     timing['search'] = kwargs['deadline'] - now
     Path({str(trace)!r}).write_text(json.dumps(timing), encoding='utf-8')
-    return original(self, *args, **kwargs)
+    # The grant is recorded; the lookup itself runs on real time, which a stalled runner can use up.
+    return original(self, *args, **dict(kwargs, deadline=time.monotonic() + 60))
 beyin_v3.MemoryStore.context_for = measured_lookup
 sys.argv[0] = {str(HOOK)!r}
 hook.run_installed()

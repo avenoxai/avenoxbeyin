@@ -17,7 +17,7 @@ import threading
 import time
 import unittest
 
-from v3_package_helpers import clean_environ, inherited_env, isolated_path
+from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -126,6 +126,7 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
                                  PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1', BEYIN_V3_NO_SPAWN='1')
         installed = self.run_python(INSTALLER, ['--vault', self.vault, '--state', self.state], cwd=ROOT)
         self.assertEqual(installed.returncode, 0, installed.stderr)
+        self.launcher = patient_hook(root, self.vault / '.claude/scripts/beyin_v3_hook.py')
         note = self.vault / 'notes/suggestion.md'
         note.parent.mkdir()
         note.write_text('# Suggested next message drafts\n\nThe suggested next user message flow is an '
@@ -136,7 +137,7 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
     def run_python(self, script, args, payload=None, cwd=None):
         return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd or self.vault, env=self.env,
                               input=json.dumps(payload) if payload is not None else None, text=True,
-                              encoding='utf-8', capture_output=True, timeout=60)
+                              encoding='utf-8', capture_output=True, timeout=HANG_GUARD)
 
     def cli(self, *args):
         result = self.run_python(self.vault / 'beyin.py', args)
@@ -145,7 +146,7 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
 
     def hook(self, harness, event, session, **fields):
         payload = dict({'hook_event_name': event, 'session_id': session, 'cwd': str(self.vault)}, **fields)
-        result = self.run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+        result = self.run_python(self.launcher,
                                  ['--vault', self.vault, '--state', self.state, '--harness', harness], payload)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = [line for line in result.stdout.splitlines() if line.strip()]

@@ -14,7 +14,7 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import isolated_env, run_python
+from v3_package_helpers import isolated_env, run_python, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -43,6 +43,7 @@ class RemotePolicyTest(unittest.TestCase):
         self.env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        unhurried_advisor(self, advisor)
         self.note('open', 'Acik/open.md')
         self.note('hidden', 'Yerel/hidden.md', TEXT + ' ' + MARKER + ' hidden.')
 

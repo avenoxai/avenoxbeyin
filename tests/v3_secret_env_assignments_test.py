@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, run_python, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -758,6 +758,7 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
     def test_auto_context_blocks_prefixed_assignments_before_transport(self):
         # The public control must actually reach the injected transport. No real
         # HTTP call is possible, even while reproducing the pre-fix leak.
+        unhurried_advisor(self, advisor)
         for name in (*NAMES, 'PUBLIC_API_KEY_NAME'):
             for location in ('prompt', 'note'):
                 with self.subTest(name=name, location=location), tempfile.TemporaryDirectory(

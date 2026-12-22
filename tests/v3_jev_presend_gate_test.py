@@ -13,6 +13,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from v3_package_helpers import unhurried_advisor
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
@@ -65,6 +67,7 @@ class _Base(unittest.TestCase):
         env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        unhurried_advisor(self, advisor)
 
     def note(self, ident, text, **extra):
         path = self.vault / (ident + '.md')
@@ -278,6 +281,7 @@ class HomepageStaysOnTheBudgetPathTest(unittest.TestCase):
         env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        unhurried_advisor(self, advisor)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name) / 'vault'
