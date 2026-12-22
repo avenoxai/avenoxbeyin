@@ -262,6 +262,10 @@ def state_location_lines(location):
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
     prefix = 'State konumu (bilgi): '  # docs/v3/UPDATE.md step 7 tells users to look for this prefix
     lines = []
+    if 'note_folder_refused' in codes:
+        lines.append(prefix + 'bu istemci kasadaki .beyin-note-write klasörünü açamıyor; not yazma komutları burada'
+                     ' çalışmaz. Klasör yalnız sizin hesabınıza açık oluşturulur, sandbox içindeki istemci bu erişimi'
+                     ' almayabilir. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
     if 'state_split' in codes:
         lines.append(prefix + 'bu kasa için paket yönlendirmesinin iki tarafında da kurulu bir state klasörü var (' +
                      ', '.join(plain_text(root) for root in location.get('sibling_state_roots') or []) +

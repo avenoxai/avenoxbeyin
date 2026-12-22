@@ -221,12 +221,28 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
   her platformda doldurulur, uyarı yalnız Windows'ta verilir; macOS ve Linux'ta bir
   symlink her süreç için aynı yere gider, bölünme doğurmaz.
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
+- `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
+  komutları burada çalışmaz (aşağıdaki sandbox notu).
 - `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
 Bunlar bilgi amaçlıdır; `doctor` durumunu yükseltmezler. Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.
+
+### Sandbox içindeki istemci state klasörünü listeleyemiyorsa (#1680)
+
+Beyin kişisel veri taşıyan klasörlerini (`state`, altındaki `markdown-journal`, kasadaki
+`.beyin-note-write`) yalnız sahibine açık oluşturur. Windows'ta Python 3.12.4 ve sonrası bu
+isteği gerçek bir erişim kuralına çevirir: klasör üst dizinin izinlerini devralmaz, yalnız
+sahibine, yöneticilere ve SYSTEM'e açıktır. Kısıtlı yetkiyle çalışan bir istemci (örneğin Codex'in
+Windows `workspace-write` ortamı) klasör yazılabilir kök olarak verilse bile içini
+listeleyemeyebilir. Bu, bozuk kurulum değildir.
+
+- `doctor` bu durumda sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
+- `note-read` yalnız `.beyin-note-write` kapalıysa çalışır; `state` kapalıysa çalışmaz.
+- Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
+  sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.
 
 ### Yönlendirme öncesi yolla sabitlenmiş eski kurulumlar
 

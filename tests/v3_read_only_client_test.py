@@ -2,7 +2,8 @@
 
 Codex's read-only sandbox refuses every create, chmod and open for writing, and a sandboxed
 client can also be refused the contents of Beyin's private folders. note-read must still answer
-with all its path and privacy checks.
+with all its path and privacy checks, and doctor must name the refusal instead of reporting a
+healthy state as missing.
 """
 import contextlib
 import errno
@@ -10,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -221,6 +223,66 @@ class SharedLockTest(_Case):
     def test_readers_do_not_exclude_each_other(self):
         with notes.vault_locked(self.vault, shared=True), notes.vault_locked(self.vault, timeout=0.1, shared=True):
             pass
+
+
+class DoctorRefusalTest(_Case):
+    def setUp(self):
+        super().setUp()
+        self.index()
+        self.engine.note_read('notes/ornek.md')
+
+    def doctor(self):
+        return cli.main(['--vault', str(self.vault), '--state', str(self.state), 'doctor'], return_result=True)
+
+    def refuse_listing(self, folder):
+        original = os.scandir
+
+        def scandir(path='.'):
+            if Path(path) == folder:
+                raise PermissionError(errno.EACCES, 'Access is denied', str(folder))
+            return original(path)
+
+        return patch.object(os, 'scandir', scandir)
+
+    def test_a_state_that_cannot_be_listed_is_not_reported_as_missing(self):
+        with self.refuse_listing(self.state):
+            result, status = self.doctor()
+        self.assertEqual((status, result['error']), (1, 'PermissionError'))
+        self.assertIn(str(self.state), result['message'])
+        self.assertIn('listeleyemiyor', result['hint'])
+        self.assertIn('Yeniden kurmayin', result['hint'])
+
+    @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
+    def test_the_same_refusal_from_the_file_system(self):
+        self.forbid(self.state)
+        result, status = self.doctor()
+        self.assertEqual((status, result['error']), (1, 'PermissionError'))
+        self.assertIn('listeleyemiyor', result.get('hint', ''))
+
+    def test_a_missing_state_is_not_called_a_refusal(self):
+        shutil.rmtree(self.root / 'yok', ignore_errors=True)
+        result, status = cli.main(['--vault', str(self.vault), '--state', str(self.root / 'yok'), 'doctor'],
+                                  return_result=True)
+        self.assertEqual(status, 0, result)
+        self.assertFalse((self.root / 'yok').exists())
+
+    def test_an_unlistable_note_folder_is_named(self):
+        entry_spec = importlib.util.spec_from_file_location('read_only_client_entry', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(entry_spec)
+        entry_spec.loader.exec_module(entry)
+        self.assertEqual(entry.state_location_lines(cli.state_location(self.vault, self.state)), [])
+        before = self.tree()
+        with self.refuse_listing(self.lock.parent):
+            result, status = self.doctor()
+        self.assertEqual(status, 0, result)
+        warnings = result['state_location']['warnings']
+        self.assertEqual([warning.split(':', 1)[0] for warning in warnings], ['note_folder_refused'])
+        self.assertIn(str(self.lock.parent), warnings[0])
+        line, = entry.state_location_lines(result['state_location'])
+        self.assertTrue(line.startswith('State konumu (bilgi): '))
+        self.assertIn('.beyin-note-write', line)
+        self.assertTrue(entry.turkish_to_ascii(line).isascii(), line)
+        self.assertEqual(self.tree(), before)
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and os.path.exists('/usr/bin/sandbox-exec'), 'macOS Seatbelt')
