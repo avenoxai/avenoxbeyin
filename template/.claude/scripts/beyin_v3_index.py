@@ -413,10 +413,19 @@ def save(state, vault, add=(), remove=(), root_add=(), root_remove=()):
     result, root_result = plan_lists(state, vault, add, remove, root_add, root_remove)
     write_depth = bool(add or remove or not (root_add or root_remove))
     write_root = bool(root_add or root_remove)
+    first = result
+    if remove and write_root:
+        # A name can move from this list to the root list. Two files cannot change in one step, so
+        # the depth list drops nothing until the root list is on disk: a failed write, or a sync
+        # between the two, must not find the name on neither list.
+        listed = {dir_key(name) for name in result}
+        first = result + [name for name in read(state, vault)[0] if dir_key(name) not in listed]
     if write_depth:
-        _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
+        _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': first})
     if write_root:
         _write_json(state, ROOT_CONFIG_NAME, {'schema': 1, 'root_excluded_dirs': root_result})
+    if first != result:
+        _write_json(state, CONFIG_NAME, {'schema': 1, 'excluded_dirs': result})
     return result
 
 

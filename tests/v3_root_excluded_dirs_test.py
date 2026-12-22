@@ -412,6 +412,43 @@ class ResilienceAndFallbackTest(unittest.TestCase):
         self.assertEqual(partial['index_exclusions']['root_excluded_dirs'], ['tmp'])
         self.assertEqual(partial['index_exclusions']['root_kept'], ['wallet'])
 
+    def test_a_failed_write_never_leaves_a_moved_name_on_neither_list(self):
+        moves = (  # (starting lists, change)
+            (dict(add=('Wallet',)), dict(root_add=('Wallet',), remove=('Wallet',))),
+            (dict(root_add=('Wallet',)), dict(add=('Wallet',), root_remove=('Wallet',))),
+            (dict(add=('Wallet',), root_add=('tmp',)),
+             dict(add=('tmp',), remove=('Wallet',), root_add=('Wallet',), root_remove=('tmp',))),
+        )
+        replace = os.replace
+        for start, change in moves:
+            wanted = {name for names in start.values() for name in names}
+            for failing in (1, 2, 3):
+                with self.subTest(change=change, failing=failing):
+                    for name in ('index.json', 'index-root.json'):
+                        (self.state / name).unlink(missing_ok=True)
+                    index_settings.save(self.state, self.vault, **start)
+                    calls = []
+
+                    def rename(source, target):
+                        calls.append(target)
+                        if len(calls) == failing:
+                            raise OSError('synthetic full disk')
+                        replace(source, target)
+
+                    with patch.object(index_settings.os, 'replace', rename):
+                        try:
+                            index_settings.save(self.state, self.vault, **change)
+                        except OSError:
+                            pass
+                    listed = {*index_settings.read(self.state, self.vault)[0],
+                              *index_settings.read_root(self.state, self.vault)[0]}
+                    self.assertEqual(listed, wanted)
+            # Without a failure each name ends on its new list only.
+            index_settings.save(self.state, self.vault, **start)
+            index_settings.save(self.state, self.vault, **change)
+            self.assertEqual(index_settings.read(self.state, self.vault)[0], list(change.get('add', ())))
+            self.assertEqual(index_settings.read_root(self.state, self.vault)[0], list(change.get('root_add', ())))
+
     def test_damaged_file_blocks_only_its_own_edits_not_the_other_file(self):
         (self.state / 'index-root.json').write_bytes(b'{not json')
         with self.assertRaisesRegex(ValueError, 'fix or remove it first'):
