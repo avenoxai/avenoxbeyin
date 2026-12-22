@@ -159,6 +159,26 @@ class WebKopruPackTest(unittest.TestCase):
         # The Turkish durum field is the task's status when status is missing, as the core reads it.
         self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
 
+    def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
+        notes = {
+            "satirici": ("```npm ci```\n# Satir Ici\n", "Satir Ici"),
+            "icice": ("````md\n```bash\n# yorum\n```\n# hala kod\n````\n# Ic Ice\n", "Ic Ice"),
+            "bilgili": ("```\n```js\n# kod\n```\n# Bilgi Metni\n", "Bilgi Metni"),
+            "karisik": ("~~~\n```\n# kod\n~~~\n# Karisik Cit\n", "Karisik Cit"),
+        }
+        for name, (body, _) in notes.items():
+            (self.vault / "tasks" / (name + ".md")).write_text("---\nstatus: open\n---\n" + body, encoding="utf-8")
+        json_titles = {"kirik": ("Bir\n# Iki", "Bir # Iki"), "liste": (["a"], "H1"), "sayi": (2027, "2027")}
+        for name, (value, _) in json_titles.items():
+            (self.vault / "tasks" / (name + ".md")).write_text(
+                "---\n" + json.dumps({"status": "open", "title": value}) + "\n---\n# H1\n", encoding="utf-8")
+        out = self.base / "out" / "BEYIN-OZET.md"
+        self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
+        lines = out.read_text(encoding="utf-8").splitlines()
+        for name, (_, title) in {**notes, **json_titles}.items():
+            with self.subTest(note=name):
+                self.assertIn(f"- [open] {title} (`tasks/{name}.md`)", lines)
+
     def test_ozet_core_privacy_trust_and_secret_rejection(self):
         concepts = self.vault / "knowledge" / "concepts"
         (concepts / "yaml-comment.md").write_text("---\nvisibility: private # ozel\n---\nYAML_GIZLI\n", encoding="utf-8")

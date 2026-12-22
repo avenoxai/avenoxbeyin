@@ -544,13 +544,21 @@ def _collect_open_tasks(
             continue
         # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
         # shell block is not a heading); else the file name.
-        title = str(rec.get("title") or "").strip()
+        explicit = rec.get("title")
+        # One line: a line break in a JSON title would end the list row it is written to.
+        title = " ".join(str(explicit).split()) if isinstance(explicit, (str, int, float)) else ""
         fence = ""
         for line in body.splitlines() if not title else ():
             s = line.strip()
-            if s.startswith(("```", "~~~")):
-                fence = "" if fence and s.startswith(fence) else (fence or s[:3])
-            elif not fence and s.startswith("# "):
+            # CommonMark: ```code``` on one line opens nothing; a fence closes with at least as many
+            # of its own marks and nothing after them.
+            mark = re.match(r"`{3,}(?=[^`]*$)|~{3,}", s)
+            if fence:
+                if mark and s.startswith(fence) and not s.strip(fence[0]):
+                    fence = ""
+            elif mark:
+                fence = mark.group(0)
+            elif s.startswith("# "):
                 title = s[2:].strip()
                 break
         title = title or p.stem
