@@ -346,6 +346,18 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(report['status'], 'active')
         self.assertEqual(report['sensitive_review'], {'dirs': [{'dir': 'Personal-Finance', 'notes': 1}]})
 
+    def test_plan_for_one_list_still_reports_the_other_damaged_file(self):
+        for damaged, option, kept in (('index.json', '--index-exclude-root-dir', 'root_excluded_dirs'),
+                                      ('index-root.json', '--index-exclude-dir', 'excluded_dirs')):
+            with self.subTest(damaged=damaged):
+                vault, state = self.vault('tmp', 'Projects')
+                state.mkdir(parents=True, exist_ok=True)
+                (state / damaged).write_bytes(b'{not json')
+                code, plan = self.installer(vault, state, '--plan', option, 'tmp')
+                self.assertEqual(code, 0, plan)
+                self.assertEqual(plan['index_scope'][kept], ['tmp'])
+                self.assertIn('not valid JSON', plan['index_scope']['error'])
+
     def test_a_refused_root_name_stops_the_install_before_anything_is_written(self):
         vault, state = self.vault('notes', 'Projects')
         before = sorted(path.relative_to(vault).as_posix() for path in vault.rglob('*'))

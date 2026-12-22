@@ -973,6 +973,34 @@ class InstalledCliAndCallersTest(unittest.TestCase):
         self.assertEqual((code, removed['index_exclusions']), (0, {'excluded_dirs': []}))
 
 
+    def test_saving_one_list_still_reports_the_other_damaged_file(self):
+        self.beyin('preferences', '--index-exclude-root-dir', 'tmp')
+        self.beyin('sync')
+        (self.state / 'index-root.json').write_bytes(b'{not json')
+        code, saved = self.beyin('preferences', '--index-exclude-dir', 'foo')
+        self.assertEqual((code, saved['index_exclusions']),
+                         (0, {'excluded_dirs': ['foo'], 'root_error': 'not valid JSON', 'root_kept': ['tmp'],
+                              'error': 'index-root.json: not valid JSON'}))
+        (self.state / 'index-root.json').unlink()
+        self.beyin('preferences', '--index-include-dir', 'foo')
+
+    def test_human_lines_name_each_file_and_count_skipped_folders_once(self):
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location('beyin_entry_root_probe', ROOT / 'scripts/beyin_entry.py')
+        entry = module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        lines = entry.index_exclusion_lines(
+            {'excluded_dirs': ['target'], 'root_excluded_dirs': ['tmp'], 'pruned': 3}, pruned=True)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(''.join(lines).count('3 klasör atlandı'), 1)
+        root_only = entry.index_exclusion_lines(
+            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'index-root.json: not valid JSON'})
+        self.assertEqual([line.split(' geçersiz')[0] for line in root_only], ['index-root.json'])
+        both = entry.index_exclusion_lines(
+            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'not valid JSON'})
+        self.assertEqual([line.split(' geçersiz')[0] for line in both], ['index.json', 'index-root.json'])
+
+
 class RootExclusionReadersTest(unittest.TestCase):
     """Every scanner that honours excluded_dirs also honours the root list, and only at the root."""
 
