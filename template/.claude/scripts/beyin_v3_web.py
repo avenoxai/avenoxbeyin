@@ -296,7 +296,7 @@ class Core:
         query = _line(query, 200)
         if len(query) < 2:
             return {'sonuclar': []}
-        found = self.store().candidates(query, audience='internal', limit=SEARCH_LIMIT)
+        found = self.store().candidates(query, audience='internal', limit=SEARCH_LIMIT, due_tiebreak=True)
         return {'sonuclar': [{'id': r['id'], 'baslik': _title(r), 'kaynak': r.get('source'),
                               'tur': _text(r.get('kind')), 'durum': _text(r.get('status')),
                               'ozet': _snippet(r.get('text'), query)} for r in found]}

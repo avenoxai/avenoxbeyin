@@ -2413,16 +2413,19 @@ class MemoryStore:
                               explicit=explicit, share=share, list_mode=list_mode, also=also, near_name=near_name,
                               term_dictionary=term_dictionary)
 
-    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None):
+    def candidates(self, query, project=None, audience="internal", statuses=None, limit=32, strict=False, today=None,
+                   *, due_tiebreak=False):
         """Bounded eligible candidates before any final context packing.
 
         Callers must build separately bounded provider cards and pack final output.
         A long leading source must not hide later candidates from a reranker.
+        due_tiebreak: rank a topic as the context command does, an overdue task first only on
+        equal relevance (#1705). Provider pools keep the fixed due bonus (#503).
         """
         if type(limit) is not int or not 0 <= limit <= 128:
             raise ValueError("candidate limit must be 0..128")
         return self._retrieve(query, project, audience, statuses, limit, 0,
-                              strict=strict, candidate_only=True, today=today)
+                              strict=strict, candidate_only=True, today=today, due_tiebreak=due_tiebreak)
 
     def snapshot_context(self, audience="internal", budget_chars=6000, limit=5, project=None, today=None):
         """Explicit bounded current-state snapshot; normal empty queries abstain."""
@@ -2891,7 +2894,7 @@ class MemoryStore:
             return set()
         return resolve_supersedes(records)[0]
 
-    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None):
+    def _retrieve(self, query, project=None, audience="internal", statuses=None, limit=5, budget_chars=8000, snapshot=False, strict=False, candidate_only=False, today=None, explicit=False, share="top", list_mode=False, also=None, near_name=False, term_dictionary=False, _verified=None, due_tiebreak=False):
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
         if (not isinstance(query, str) or type(limit) is not int or limit < 0
@@ -2968,7 +2971,8 @@ class MemoryStore:
         dictionary = _term_dictionary(eligible, superseded) if term_dictionary and not multi else []
         primary_query = query
         ranked, terms, cache, primary_typos = self._rank_query(query, project, eligible, scanned, allowed_statuses,
-                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary)
+                                                strict, snapshot, explicit, today, None, stable_sum=multi, near_name=near_name, dictation=dictation, dictionary=dictionary,
+                                                due_tiebreak=due_tiebreak)
         if multi:
             alternate, other_terms, cache, alternate_typos = self._rank_query(also, project, eligible, scanned, allowed_statuses,
                                                              strict, snapshot, explicit, today, cache, stable_sum=True, near_name=near_name, dictation=dictation, dictionary=dictionary)
@@ -3002,7 +3006,8 @@ class MemoryStore:
         return result
 
     def _rank_query(self, query, project, eligible, scanned, allowed_statuses, strict, snapshot,
-                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=()):
+                    explicit, today, count_cache, *, stable_sum, near_name=False, dictation=None, dictionary=(),
+                    due_tiebreak=False):
         names = set()
         if explicit and (near_name or dictation):
             for record in scanned:
@@ -3135,6 +3140,7 @@ class MemoryStore:
             factors = None
             min_shared = 1
             topic_search = explicit and not snapshot and bool(query_terms)
+            due_tiebreak = due_tiebreak or topic_search
             if topic_search and project is None:
                 min_shared, dominant_weight = self._unscoped_settings()
                 if min_shared > 1 or dominant_weight < 1:
@@ -3162,7 +3168,7 @@ class MemoryStore:
             ranked = self._weighted_rank(ranked, sorted(terms) if stable_sum else terms,
                                          term_counts, name_scores=rank_names,
                                          today=today, allowed_statuses=allowed_statuses, factors=factors,
-                                         task_field_matches_only=field_only, due_tiebreak=topic_search,
+                                         task_field_matches_only=field_only, due_tiebreak=due_tiebreak,
                                          link_terms=link_terms, dotted_scores=dotted_scores,
                                          guess_weights=guesses, day_hits=days)
             if expanded:
@@ -3183,7 +3189,7 @@ class MemoryStore:
                                     if not expanded.intersection(baseline)}
                 extra = self._weighted_rank(extra, sorted(expanded), term_counts, today=today,
                                             allowed_statuses=allowed_statuses,
-                                            task_field_matches_only=extra_field_only, due_tiebreak=topic_search)
+                                            task_field_matches_only=extra_field_only, due_tiebreak=due_tiebreak)
                 # Strictly below the last direct score, so no later tie-break can move one ahead of it.
                 ceiling = math.nextafter(ranked[-1][0], -math.inf) if ranked else math.inf
                 ranked += [(min(weight, ceiling), record) for weight, record in extra]
