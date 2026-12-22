@@ -720,7 +720,11 @@ class HookInstallerTest(unittest.TestCase):
         only_selection = header + json.dumps([{'text': 'Nebula'}]) + ending
         self.assertEqual(self.hook._retrieval_query('codex', {'prompt': only_selection}), 'Nebula')
         for raw in ('plain', 'example: ' + prompt, header + '[', header + '[null]' + ending,
-                    header + '[{"text":"x","annotation":7}]' + ending, prompt.split(ending)[0]):
+                    header + '[{"text":"x","annotation":7}]' + ending, prompt.split(ending)[0],
+                    header + '[]' + ending, header + '7' + ending, header + '[{"annotation":"süre"}]' + ending,
+                    # Another block between the annotations and the request belongs to the prompt.
+                    prompt.replace('</response-annotations>\n\n##', '</response-annotations>\n# Page context:\nX\n##'),
+                    prompt.split('## My request:')[0], prompt.replace('Each item contains', 'Items hold')):
             with self.subTest(raw=raw):
                 self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
 
