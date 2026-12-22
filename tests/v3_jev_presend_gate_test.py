@@ -337,6 +337,15 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
                 self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), path))
                 self.assertFalse(self.calls)
 
+    def test_a_pool_split_into_several_requests_is_bound_too(self):
+        for i in range(5):
+            self.note('extra%d' % i, 'Quartz deploy rollback step %d. ' % i + 'Uzun metin. ' * 60, project='quartz')
+        (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', max_input_chars=6000)), encoding='utf-8')
+        self.assertTrue(self.run_with(lambda: None, 'context'))
+        self.assertGreater(len(self.calls), 1)
+        self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), 'context'))
+        self.assertFalse(self.calls)
+
     def test_a_folder_rule_written_during_the_checks_is_honoured(self):
         policy = self.vault / '.beyin-remote.json'
         for path in self.paths():
