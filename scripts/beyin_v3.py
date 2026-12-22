@@ -4249,8 +4249,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 if 'session' not in payload and (session := env_session(harness)):
                     payload['session'] = session
             session = payload.get('session')
-            # Hermes Desktop raw IDs exceed the stored receipt limit (#1415).
-            if isinstance(session, str) and re.fullmatch(r'[a-zA-Z0-9_-]{65,}', session):
+            # A raw ID a receipt cannot store takes the checkpoint's and the hook's key (#1415): Hermes
+            # Desktop IDs are too long, channel IDs such as telegram:42 use characters it refuses.
+            if isinstance(session, str) and session.strip() and not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', session):
                 from beyin_v3_parallel import receipt_session
                 session = receipt_session(session)
             result = sync.receipt(payload["event_id"], payload["summary"],

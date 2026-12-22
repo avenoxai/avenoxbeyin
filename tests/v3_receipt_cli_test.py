@@ -114,6 +114,32 @@ class ReceiptCliTest(unittest.TestCase):
         self.assertEqual(self.saved('session-over-limit')['session'],
                          hashlib.sha256(over.encode('utf-8')).hexdigest()[:24])
 
+    def test_raw_channel_session_joins_its_checkpoint_and_learning_candidate(self):
+        # `checkpoint` accepted this ID; the bare receipt lost the record with 'invalid receipt session' (#1415).
+        raw = 'telegram:42'
+        key = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:24]
+        checkpoint = self.root / 'checkpoint.json'
+        checkpoint.write_text(json.dumps({'receipt': {'event_id': 'from-checkpoint', 'summary': 'Synthetic result',
+                                                      'refs': ['notes/ilk.md']}}), encoding='utf-8')
+        done = run_python(self.vault / 'beyin.py', ['checkpoint', '--file', checkpoint, '--harness', 'hermes',
+                                                    '--session', raw], self.vault, self.env)
+        self.assertEqual(json.loads(done.stdout)['steps']['receipt'], 'succeeded', done.stdout)
+        staged = run_python(self.vault / 'beyin.py', ['learn', '--candidate', 'Synthetic lesson', '--source',
+                                                      'notes/ikinci.md', '--session', raw], self.vault, self.env)
+        self.assertEqual(staged.returncode, 0, staged.stderr.decode('utf-8'))
+        result = self.submit('--harness', 'hermes', '--session', raw, '--event-id', 'bare',
+                             '--summary', 'Synthetic result', '--ref', 'notes/ikinci.md')
+        self.assertEqual(self.saved('bare')['session'], key)
+        self.assertEqual(self.saved('from-checkpoint')['session'], key)
+        self.assertEqual(result.get('candidates_resolved'), 1)
+
+        for blank in ('', '  ', 5):
+            with self.subTest(session=blank):
+                refused = self.cli('--harness', 'hermes', '--file', '-', payload={
+                    'event_id': 'blank', 'summary': 'Synthetic result', 'refs': ['notes/ilk.md'], 'session': blank})
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn('invalid receipt session', (refused.stdout + refused.stderr).decode('utf-8'))
+
     def test_multiline_turkish_summary_is_preserved(self):
         summary = 'İş tamamlandı; çığ ve şüphe kontrol edildi.\nDoğrulama: geçti.\nÖğrenilen: yok'
         result = self.submit('--event-id', 'turkish', '--summary', summary, '--ref', 'notes/ilk.md')
