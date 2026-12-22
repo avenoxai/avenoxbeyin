@@ -3,6 +3,7 @@
 Only facts explicitly selected on a trusted homepage are writable. Baselines live
 beside each cell, so a crash after a source write converges without repeating it.
 """
+import errno
 import html
 import hashlib
 import json
@@ -72,7 +73,8 @@ def _source_title(source, metadata, body):
     title = metadata.get('title')
     if isinstance(title, str) and title.strip() and not any(c in title for c in '\r\n'):
         return title.strip()
-    first = next((line.strip() for line in body.splitlines() if line.strip()), '')
+    from beyin_v3 import _naming_lines
+    first = next(_naming_lines(body), '')
     heading = re.fullmatch(r'# +(.+?)(?: +#+)?', first)
     return heading[1] if heading else source.rsplit('/', 1)[-1][:-3]
 
@@ -91,7 +93,10 @@ def _cell(binding, value):
 def _fact(metadata, field):
     if not isinstance(field, str) or not field.startswith('facts.') or not field[6:]:
         raise ValueError('select an existing facts.<name> field')
-    value = metadata.get('facts', {})[field[6:]]
+    facts = metadata.get('facts', {})
+    if not isinstance(facts, dict) or field[6:] not in facts:
+        raise ValueError('select an existing facts.<name> field')
+    value = facts[field[6:]]
     _display(value)
     return value
 
@@ -327,6 +332,8 @@ def adopt_existing(engine):
             handle.flush()
             os.fsync(handle.fileno())
         try:
+            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(temporary, path)  # Creates the complete file or fails; never replaces one.
         except FileExistsError:
             return None  # Another process adopted first, from the same pre-scan index.

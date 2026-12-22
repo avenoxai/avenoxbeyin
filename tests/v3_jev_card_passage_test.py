@@ -14,7 +14,7 @@ if str(SCRIPTS) not in sys.path:
 from beyin_v3 import MemoryStore
 import beyin_v3_jev as advisor
 import beyin_v3_jev_client as client
-from v3_package_helpers import clean_environ
+from v3_package_helpers import clean_environ, unhurried_advisor
 
 
 class JevCardPassageTest(unittest.TestCase):
@@ -32,6 +32,7 @@ class JevCardPassageTest(unittest.TestCase):
         self.env = clean_environ(TYPESAFE_API_KEY='synthetic-key')
         self.env.start()
         self.addCleanup(self.env.stop)
+        unhurried_advisor(self, advisor)
         self.calls = []
 
     def record(self, ident, text, **extra):

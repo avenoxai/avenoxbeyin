@@ -22,6 +22,7 @@ from v3_package_helpers import inherited_env
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
+import beyin_v3_note_metadata as note_metadata  # noqa: E402
 import beyin_v3_sync as sync  # noqa: E402
 
 # The writer is killed in the sync that follows its journaled rename, where a timeout lands.
@@ -269,14 +270,14 @@ class PublishedIntentTest(unittest.TestCase):
                 self.assertEqual([json.loads(row[0]) for row in rows], [expected])
 
     def test_recovery_does_not_publish_a_receipt_with_inconsistent_journal_refs(self):
-        original = sync._safe_replace
+        original = note_metadata.publish_new
 
         def interrupted(src, dst):
             if Path(dst).parent.resolve() == (self.vault / 'receipts').resolve():
                 raise OSError('synthetic interrupted receipt')
             return original(src, dst)
 
-        with patch.object(sync, '_safe_replace', side_effect=interrupted):
+        with patch.object(note_metadata, 'publish_new', side_effect=interrupted):
             with self.assertRaisesRegex(OSError, 'synthetic interrupted receipt'):
                 self.engine.receipt('synthetic-event', 'Reviewed.', ['notes/ref.md'], 'codex')
         entry, = self.engine.journal.glob('*.json')

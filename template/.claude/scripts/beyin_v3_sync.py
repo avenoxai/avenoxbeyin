@@ -6,6 +6,7 @@ from contextlib import ExitStack
 import codecs
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -25,14 +26,16 @@ from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_C
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
-from beyin_v3_index import applied_keys, dir_key, exclusions as index_exclusions, prune as prune_excluded
+from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
+                            prune as prune_excluded, root_applied_keys, root_keys)
 from beyin_v3_hygiene import sensitive_excluded, sensitive_source
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
                                   _receipt_view_contents, receipt_view_rows,
-                                  _record_excluded_dirs, _record_unreadable_sources, _stored_names,
+                                  _names_value, _record_excluded_dirs, _record_unreadable_sources, _stored_names,
+                                  EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW,
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
 from beyin_v3_secret_health import OutsideSecretRefused, record as record_redactions, refusal
@@ -113,7 +116,12 @@ def _read_only(path):
 
 
 def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation.
+    """os.replace with the retries of _retry_sharing."""
+    _retry_sharing(os.replace, source, destination)
+
+
+def _retry_sharing(operation, source, destination):
+    """A rename, retried briefly only for a Windows sharing violation.
 
     An antivirus scan, the search indexer or an editor can hold the target open for a few
     milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
@@ -123,7 +131,7 @@ def _safe_replace(source, destination):
     attempts = 5 if os.name == 'nt' else 1
     for attempt in range(attempts):
         try:
-            os.replace(source, destination)
+            operation(source, destination)
             return
         except PermissionError as exc:
             if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
@@ -226,10 +234,21 @@ def _yaml_sequence(value):
     return items
 
 
+def _finite_float(text):
+    value = float(text)
+    return value if math.isfinite(value) else text
+
+
+# NaN, Infinity and 1e999 stay the text the note holds, at any depth: JSON output could not hold
+# them as numbers. One decoder for every value; json.loads would build a new one per call.
+_FINITE_NUMBERS = {'parse_constant': str, 'parse_float': _finite_float}
+_JSON_VALUE = json.JSONDecoder(**_FINITE_NUMBERS)
+
+
 def _json_value(text):
-    """json.loads where nesting too deep for the parser is an ordinary per-note ValueError."""
+    """JSON decoding where nesting too deep for the parser is an ordinary per-note ValueError."""
     try:
-        return json.loads(text)
+        return _JSON_VALUE.decode(text)
     except RecursionError:
         raise ValueError(FRONTMATTER_TOO_DEEP) from None
 
@@ -315,7 +334,7 @@ def _parse_frontmatter(text):
             nonlocal top_pairs
             top_pairs = pairs
             return dict(pairs)
-        metadata = json.loads(header, object_pairs_hook=_capture_pairs)
+        metadata = json.loads(header, object_pairs_hook=_capture_pairs, **_FINITE_NUMBERS)
         if not isinstance(metadata, dict):
             raise ValueError('frontmatter must be an object')
         nested = _json_nested_gate_key(metadata)
@@ -602,8 +621,12 @@ class _SignatureCache:
         except (OSError, AttributeError, KeyError, TypeError):
             epoch = None
         self.enabled = epoch is not None
-        stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
-        if epoch is not None and stored is not None and stored[0] == epoch:
+        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?)",
+                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW)))
+        # What the last sync kept out of the index, read with the epoch so that the fast
+        # walk compares it without a statement of its own.
+        self.excluded = stored.get(EXCLUDED_DIRS_ROW), stored.get(EXCLUDED_ROOT_DIRS_ROW)
+        if epoch is not None and stored.get('source_signature_epoch') == epoch:
             try:
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
                 return
@@ -673,6 +696,7 @@ class SyncEngine:
     index_exclusions = None
     # Folded names that scan took out of the index; None until a scan has run on this engine.
     excluded_dir_keys = None
+    excluded_root_dir_keys = None
     # Sources that scan could not read or parse, so it indexed no record and no visibility for
     # them; None until a scan has run on this engine.
     unreadable_sources = None
@@ -1043,6 +1067,124 @@ class SyncEngine:
         dead = resolve_supersedes(records)[1]
         return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
 
+    @staticmethod
+    def _read_source(path, st):
+        """Bytes and frontmatter of one source, with the checks every source gets before indexing."""
+        _check_source_size(st.st_size)
+        raw = path.read_bytes()
+        _check_source_size(len(raw))  # grew after the stat
+        text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
+        if _has_conflict_markers(text):
+            raise ValueError('unresolved git conflict markers; resolve the merge before sync')
+        metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+        _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
+        if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
+            raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+        return raw, metadata, body, privacy_warnings
+
+    def _skipped_unindexed(self, path, relative, st):
+        """True when the ordinary scan reads this source and leaves it out without a warning."""
+        try:
+            _raw, metadata, _body, _warnings = self._read_source(path, st)
+        except (ValueError, OSError, UnicodeError, RecursionError):
+            return False
+        if metadata.get('kind') != 'receipt' and metadata.get('generated') is not True:
+            return False
+        # A receipt view found for the first time is registered by the ordinary scan.
+        return not (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index'
+                    and is_receipt_view_source(relative, proven=True))
+
+    def _fast_unchanged_scan(self, cache, view_paths, view_identities):
+        """Prove every indexed source is still present and settled, or request a normal scan.
+
+        One os.scandir walk replaces the per-file realpath proof of the ordinary scan: each
+        directory is checked once for a symlink or reparse point, every source must be a plain
+        file whose stat signature and payload hash match its settled row, and the source map
+        must carry sync's current learning_map_epoch generation. Anything else returns None.
+        """
+        if cache is None or cache.full or not cache.rows or len(cache.rows) != len(cache.sources):
+            return None
+        if any(not row[5] for row in cache.rows.values()):
+            return None
+        try:
+            from beyin_v3_learning import _verified_map
+            if not _verified_map(cache.db):
+                return None
+        except (ImportError, sqlite3.Error):
+            return None
+
+        # The map only certifies ownership. Keep the usual payload hash and stat
+        # checks, and leave all visibility decisions to the normal readers.
+        if any(_path_redirected(path) for path in (self.root, *self.root.parents)):
+            return None
+        excluded = self.excluded_dir_keys
+        root_excluded = self.excluded_root_dir_keys
+        if cache.excluded != (_names_value(excluded), _names_value(root_excluded)):
+            return None  # a list changed since the last sync
+        report = dict(self.index_exclusions, pruned_dirs=[]) if (excluded or root_excluded) else self.index_exclusions
+        sources = {}
+        stack = [(str(self.root), '')]
+        try:
+            while stack:
+                directory, prefix = stack.pop()
+                if _path_redirected(directory):
+                    return None
+                with os.scandir(directory) as listing:
+                    entries = sorted(listing, key=lambda entry: entry.name)
+                if prefix and any(entry.name == '.git' for entry in entries):
+                    continue
+                dirs = []
+                siblings = {entry.name.casefold(): entry.name for entry in entries if not entry.is_dir()}
+                for entry in entries:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if not scan_skips_dir(name, sensitive_excluded):
+                            if not _utf8_name(name):
+                                return None
+                            dirs.append(name)
+                        continue
+                    if scan_skips_file(name):
+                        continue
+                    # Names the ordinary scan warns about or lists as a possible copy.
+                    if not _utf8_name(name) or stamped_copy(name) or numbered_copy_of(name, siblings) is not None:
+                        return None
+                    relative = prefix + name
+                    if entry.is_symlink():
+                        return None
+                    if relative in view_paths:
+                        st = os.stat(entry.path, follow_symlinks=False)
+                        if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                            return None
+                        continue
+                    # Same order as the ordinary scan: the alias check first, then the stat
+                    # whose signature is looked up, so a replacement during the alias check
+                    # shows up as a changed signature.
+                    if view_identities and self._source_identity(Path(entry.path)) in view_identities:
+                        return None
+                    st = os.stat(entry.path, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
+                        return None
+                    key = cache.lookup(relative, st)
+                    if key is None:
+                        # Generated notes and receipts are read and left out on every
+                        # ordinary scan, so they never have a signature row. Read them
+                        # the same way here; anything else is a change.
+                        if not self._skipped_unindexed(Path(entry.path), relative, st):
+                            return None
+                        continue
+                    sources[relative] = key
+                if excluded or root_excluded:
+                    dirs = prune_excluded(self.root, directory, dirs, excluded, report, root_excluded)
+                for name in reversed(dirs):
+                    stack.append((os.path.join(directory, name), prefix + name + '/'))
+        except OSError:
+            return None
+        if len(sources) != len(cache.sources):
+            return None
+        self.index_exclusions = report
+        self.source_ids = sources
+        return dict.fromkeys(sources.values()), [], []
+
     def _scan(self, cache=None, receipt_views=(), alias_identities=()):
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
         and its value in the returned records is None: sync keeps that record as indexed."""
@@ -1071,8 +1213,16 @@ class SyncEngine:
         # project_receipts in this sync's transaction, so the receipt readers withhold exactly
         # what the list took out of the index.
         excluded = self.excluded_dir_keys = applied_keys(excluded, EXCLUDED_DIRS)
+        root_excluded = self.excluded_root_dir_keys = root_applied_keys(
+            root_keys(self.index_exclusions), EXCLUDED_DIRS)
         # os.walk passes over a directory it cannot list; sync decides what that means (#1367).
         unreadable_dirs = self.unreadable_dirs = []
+
+        fast = self._fast_unchanged_scan(cache, view_paths, view_identities)
+        if fast is not None:
+            return fast
+        if cache is not None:
+            cache.kept.clear()  # discard partial hits before the normal scan
 
         def unlisted(error):
             try:
@@ -1092,9 +1242,9 @@ class SyncEngine:
                 dirs.remove(name)
                 warnings.append({'source': _printable_source(Path(directory).relative_to(self.root), name),
                                  'reason': NAME_NOT_UTF8})
-            if excluded:
+            if excluded or root_excluded:
                 # Pruned here, so an excluded tree is never listed, read or hashed.
-                dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions)
+                dirs[:] = prune_excluded(self.root, directory, dirs, excluded, self.index_exclusions, root_excluded)
             siblings = {name.casefold(): name for name in files}
             relative_directory = None
             for name in sorted(files):
@@ -1143,16 +1293,7 @@ class SyncEngine:
                             source_ids[relative] = id
                             records[id] = None
                             continue
-                    _check_source_size(st.st_size)
-                    raw = path.read_bytes()
-                    _check_source_size(len(raw))  # grew after the stat
-                    text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
-                    if _has_conflict_markers(text):
-                        raise ValueError('unresolved git conflict markers; resolve the merge before sync')
-                    metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
-                    _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
-                    if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
-                        raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
+                    raw, metadata, body, privacy_warnings = self._read_source(path, st)
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
                         if (metadata.get('generated') is True and metadata.get('kind') == 'receipt-index' and
                                 is_receipt_view_source(relative, proven=True)):
@@ -1331,7 +1472,8 @@ class SyncEngine:
             event['links'] = links
         created_at, session = metadata.get('created_at'), metadata.get('session')
         if created_at is not None:
-            # The stamp stays as written (UTC); projections name daily/v3 by its local day (#149).
+            # The stamp stays as written: UTC up to 3.29.0, the writer's local time and offset since (#1546).
+            # Projections name daily/v3 by its local day (#149).
             if not isinstance(created_at, str) or datetime.fromisoformat(created_at).date().isoformat() != created_at[:10]:
                 raise ValueError('invalid receipt created_at')
             event['created_at'] = created_at
@@ -1785,9 +1927,12 @@ class SyncEngine:
         then fail its read-back; refuse it before anything is written, naming the setting."""
         if sensitive_source(source):
             raise ValueError('source is under a sensitive directory excluded from the memory index')
-        excluded = index_exclusions(self.state, self.root)[0]
+        excluded, report = index_exclusions(self.state, self.root)
+        root_excluded = root_keys(report)
         if excluded and any(dir_key(part) in excluded for part in Path(source).parts[:-1]):
             raise ValueError('source is under a directory excluded from the index (excluded_dirs in index.json)')
+        if root_excluded and len(Path(source).parts) > 1 and dir_key(Path(source).parts[0]) in root_excluded:
+            raise ValueError('source is under a directory excluded from the index (root_excluded_dirs in index-root.json)')
 
     def log_writes(self, rows):
         """Add (operation, ordinal, session, harness, at, kind, source, before_sha256, after_sha256) rows to `write_log`.
@@ -2304,11 +2449,13 @@ class SyncEngine:
         if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
             return
         from beyin_v3 import _untrusted, effective_visibility
-        excluded = applied_keys(index_exclusions(self.state, self.root)[0], EXCLUDED_DIRS)
+        excluded_raw, report = index_exclusions(self.state, self.root)
+        excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
+        root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
         origins = {}
         refs = () if external_work_reason(event) else event['refs']
         for index, ref in enumerate(refs):
-            if (any(dir_key(name) in excluded for name in Path(ref).parts[:-1])
+            if (path_excluded(ref, excluded, root_excluded)
                     or projections.unindexed_receipt_note(ref)):
                 # This receipt was submitted while reading this tree was forbidden.
                 # A future owner of the path cannot authorize the old summary.
@@ -2365,7 +2512,9 @@ class SyncEngine:
             raise ValueError('harness and refs required')
         summary, redacted = self._protect(_receipt_lf(summary))
         links = self._links(links)
-        created = datetime.now(timezone.utc)
+        # Local wall time with its own offset (#1546): still one exact instant, and daily/v3 keeps showing
+        # the hour it was where the work happened, whichever zone the vault is opened in later.
+        created = datetime.now(timezone.utc).astimezone()
         event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
         if links:
             event['links'] = links

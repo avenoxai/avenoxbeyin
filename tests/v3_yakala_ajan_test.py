@@ -2141,6 +2141,34 @@ class AgentPlatformTest(unittest.TestCase):
             self.assertFalse(yakala._agent_notify(self.root, 'card-123', 'started'))
             self.assertIn('notify-send-unavailable', log.call_args.args[2])
 
+    def test_linux_notification_ignores_relative_path_and_cwd(self):
+        relbin = self.root / 'relbin'
+        absbin = self.root / 'trusted-bin'
+        for folder in (self.root, relbin, absbin):
+            folder.mkdir(parents=True, exist_ok=True)
+            tool = folder / 'notify-send'
+            tool.write_text('#!/bin/sh\n', encoding='utf-8')
+            if os.name != 'nt':
+                tool.chmod(0o755)
+        here = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, here)
+        rel_only = os.pathsep.join(['', '.', 'relbin'])
+        with mock.patch.object(yakala.sys, 'platform', 'linux'), \
+                mock.patch.dict(os.environ, {'PATH': rel_only}), \
+                mock.patch.object(yakala.subprocess, 'run') as run, \
+                mock.patch.object(yakala, '_agent_log', create=True) as log:
+            self.assertFalse(yakala._agent_notify(self.root, 'card-123', 'started'))
+            run.assert_not_called()
+            self.assertIn('notify-send-unavailable', log.call_args.args[2])
+        mixed = os.pathsep.join(['', '.', 'relbin', str(absbin)])
+        with mock.patch.object(yakala.sys, 'platform', 'linux'), \
+                mock.patch.dict(os.environ, {'PATH': mixed}), \
+                mock.patch.object(yakala.subprocess, 'run') as run, \
+                mock.patch.object(yakala, '_agent_log', create=True):
+            self.assertTrue(yakala._agent_notify(self.root, 'card-123', 'completed'))
+            self.assertEqual(Path(run.call_args.args[0][0]).resolve(), (absbin / 'notify-send').resolve())
+
     def test_notification_exception_and_log_exception_never_propagate(self):
         with mock.patch.object(yakala.sys, 'platform', 'darwin'), \
                 mock.patch.object(yakala.subprocess, 'run', side_effect=subprocess.TimeoutExpired('x', 5)), \

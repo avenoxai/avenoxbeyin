@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from v3_package_helpers import ROOT, build_package, install, isolated_env, warm_installed_runtime, without_hook_clock
@@ -103,10 +104,10 @@ class PiHarnessTest(unittest.TestCase):
                               input=stdin, capture_output=True, text=True, encoding='utf-8',
                               cwd=self.vault, env=self.env, timeout=60)
 
-    def hook(self, event, harness='pi', **extra):
+    def hook(self, event, harness='pi', session_id='pi-1', **extra):
         return subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
                                '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
-                              input=json.dumps(dict(hook_event_name=event, session_id='pi-1', **extra)),
+                              input=json.dumps(dict(hook_event_name=event, session_id=session_id, **extra)),
                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
 
     def drive(self, steps, cwd=None, flags=None, **env):
@@ -249,6 +250,153 @@ class PiHarnessTest(unittest.TestCase):
         self.assertEqual(reminder['decision'], 'block')
         self.assertIn('--harness pi', reminder['reason'])
         self.assertIn(hashlib.sha256(b'pi-1').hexdigest()[:24], reminder['reason'])
+
+    def test_shell_cli_write_in_pi_started_from_claude_shell_marks_pi_session(self):
+        # Nested Pi + Claude shell exports both IDs; marking every present client session ensures
+        # neither Pi-inside-Claude nor Claude-inside-Pi loses its Stop reminder or Claude .cli flag.
+        self.env.update(PI_SESSION_ID='pi-1', CLAUDE_CODE_SESSION_ID='claude-outer')
+        payload = json.dumps({'source': 'notes/nested-shell.md', 'text': 'Synthetic nested write.',
+                              'metadata': {'kind': 'fact'}})
+        created = self.cli('note-create', '--file', '-', stdin=payload)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        for key in ('PI_SESSION_ID', 'CLAUDE_CODE_SESSION_ID'):
+            self.env.pop(key)
+        pi_hash = hashlib.sha256(b'pi-1').hexdigest()
+        claude_hash = hashlib.sha256(b'claude-outer').hexdigest()
+        reminders = self.state / 'receipt-reminders'
+        self.assertTrue((reminders / f'{pi_hash}.edited').is_file())
+        self.assertFalse((reminders / f'{pi_hash}.cli').exists())
+        self.assertTrue((reminders / f'{claude_hash}.edited').is_file())
+        self.assertTrue((reminders / f'{claude_hash}.cli').is_file())
+        pi_reminder = json.loads(self.hook('Stop', harness='pi', session_id='pi-1').stdout)
+        self.assertEqual(pi_reminder['decision'], 'block')
+        self.assertIn('--harness pi', pi_reminder['reason'])
+        self.assertIn(pi_hash[:24], pi_reminder['reason'])
+        claude_reminder = json.loads(self.hook('Stop', harness='claude', session_id='claude-outer').stdout)
+        self.assertEqual(claude_reminder['decision'], 'block')
+        self.assertIn('--harness claude', claude_reminder['reason'])
+        self.assertIn(claude_hash[:24], claude_reminder['reason'])
+        self.assertFalse((reminders / f'{claude_hash}.cli').exists())
+        cli_events = [e for e in self.queued() if e.get('observed') == 'cli' and e.get('session') == claude_hash[:24]]
+        self.assertEqual([(e['event'], e['harness'], e['observed']) for e in cli_events],
+                         [('PostToolUse', 'claude', 'cli')])
+
+    def test_shell_cli_write_in_claude_started_from_pi_shell_preserves_claude_reminder_and_receipt(self):
+        # Reverse nesting: Claude Code started from Pi's shell inherits PI_SESSION_ID='pi-outer'
+        # alongside CLAUDE_CODE_SESSION_ID='claude-inner'. Both edit windows and Claude's .cli
+        # flag stay intact, both Stop hooks fire, and each client's receipt clears its own marker.
+        self.env.update(PI_SESSION_ID='pi-outer', CLAUDE_CODE_SESSION_ID='claude-inner')
+        payload = json.dumps({'source': 'notes/reverse-nested.md', 'text': 'Synthetic reverse nested write.',
+                              'metadata': {'kind': 'fact'}})
+        created = self.cli('note-create', '--file', '-', stdin=payload)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        pi_hash = hashlib.sha256(b'pi-outer').hexdigest()
+        claude_hash = hashlib.sha256(b'claude-inner').hexdigest()
+        reminders = self.state / 'receipt-reminders'
+        self.assertTrue((reminders / f'{pi_hash}.edited').is_file())
+        self.assertFalse((reminders / f'{pi_hash}.cli').exists())
+        self.assertTrue((reminders / f'{claude_hash}.edited').is_file())
+        self.assertTrue((reminders / f'{claude_hash}.cli').is_file())
+        claude_reminder = json.loads(self.hook('Stop', harness='claude', session_id='claude-inner').stdout)
+        self.assertEqual(claude_reminder['decision'], 'block')
+        self.assertIn('--harness claude', claude_reminder['reason'])
+        self.assertIn(claude_hash[:24], claude_reminder['reason'])
+        self.assertFalse((reminders / f'{claude_hash}.cli').exists())
+        cli_events = [e for e in self.queued() if e.get('observed') == 'cli' and e.get('session') == claude_hash[:24]]
+        self.assertEqual([(e['event'], e['harness'], e['observed']) for e in cli_events],
+                         [('PostToolUse', 'claude', 'cli')])
+        pi_reminder = json.loads(self.hook('Stop', harness='pi', session_id='pi-outer').stdout)
+        self.assertEqual(pi_reminder['decision'], 'block')
+        self.assertIn('--harness pi', pi_reminder['reason'])
+        self.assertIn(pi_hash[:24], pi_reminder['reason'])
+        time.sleep(0.01)
+        # In a nested shell, an unlabelled receipt (no --harness) stays unbound rather than guessing
+        # between outer and inner clients; named receipts bind and clear their own marker cleanly.
+        unlabelled = self.cli('receipt', '--event-id', 'nested-unlabelled',
+                              '--summary', 'Etiketsiz kayıt.\nÖğrenilen: yok (sentetik test)',
+                              '--ref', 'notes/reverse-nested.md')
+        self.assertEqual(unlabelled.returncode, 0, unlabelled.stderr)
+        unlabelled_text = (self.vault / json.loads(unlabelled.stdout)['source']).read_text(encoding='utf-8')
+        self.assertNotIn(claude_hash[:24], unlabelled_text)
+        self.assertNotIn(pi_hash[:24], unlabelled_text)
+        self.assertEqual(json.loads(self.hook('Stop', harness='claude', session_id='claude-inner').stdout), {})
+        self.assertTrue((reminders / f'{claude_hash}.edited').is_file())
+        claude_receipt = self.cli('receipt', '--harness', 'claude', '--event-id', 'claude-reverse',
+                                  '--summary', 'Claude ters iç içe yazım.\nÖğrenilen: yok (sentetik test)',
+                                  '--ref', 'notes/reverse-nested.md')
+        self.assertEqual(claude_receipt.returncode, 0, claude_receipt.stderr)
+        claude_receipt_text = (self.vault / json.loads(claude_receipt.stdout)['source']).read_text(encoding='utf-8')
+        self.assertIn('"session": "' + claude_hash[:24] + '"', claude_receipt_text)
+        self.assertEqual(json.loads(self.hook('Stop', harness='claude', session_id='claude-inner').stdout), {})
+        self.assertFalse((reminders / f'{claude_hash}.edited').exists())
+        self.assertTrue((reminders / f'{pi_hash}.edited').is_file())
+        pi_receipt = self.cli('receipt', '--harness', 'pi', '--event-id', 'pi-reverse',
+                              '--summary', 'Pi ters iç içe yazım.\nÖğrenilen: yok (sentetik test)',
+                              '--ref', 'notes/reverse-nested.md')
+        self.assertEqual(pi_receipt.returncode, 0, pi_receipt.stderr)
+        pi_receipt_text = (self.vault / json.loads(pi_receipt.stdout)['source']).read_text(encoding='utf-8')
+        self.assertIn('"session": "' + pi_hash[:24] + '"', pi_receipt_text)
+        self.assertEqual(json.loads(self.hook('Stop', harness='pi', session_id='pi-outer').stdout), {})
+        self.assertFalse((reminders / f'{pi_hash}.edited').exists())
+        for key in ('PI_SESSION_ID', 'CLAUDE_CODE_SESSION_ID'):
+            self.env.pop(key)
+
+    def test_shell_cli_write_in_nested_pi_and_antigravity_marks_both_sessions(self):
+        # Nested Pi + Antigravity shell (in either direction) keeps both sessions' edit windows
+        # and Antigravity's .cli flag intact.
+        self.env.update(PI_SESSION_ID='pi-1', ANTIGRAVITY_CONVERSATION_ID='ag-nested')
+        payload = json.dumps({'source': 'notes/nested-ag.md', 'text': 'Synthetic nested AG write.',
+                              'metadata': {'kind': 'fact'}})
+        created = self.cli('note-create', '--file', '-', stdin=payload)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        pi_hash = hashlib.sha256(b'pi-1').hexdigest()
+        ag_hash = hashlib.sha256(b'ag-nested').hexdigest()
+        reminders = self.state / 'receipt-reminders'
+        self.assertTrue((reminders / f'{pi_hash}.edited').is_file())
+        self.assertFalse((reminders / f'{pi_hash}.cli').exists())
+        self.assertTrue((reminders / f'{ag_hash}.edited').is_file())
+        self.assertTrue((reminders / f'{ag_hash}.cli').is_file())
+        pi_reminder = json.loads(self.hook('Stop', harness='pi', session_id='pi-1').stdout)
+        self.assertEqual(pi_reminder['decision'], 'block')
+        self.assertIn('--harness pi', pi_reminder['reason'])
+        self.assertIn(pi_hash[:24], pi_reminder['reason'])
+
+        def agy_stop(event_id):
+            result = subprocess.run(
+                [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+                 '--vault', str(self.vault), '--state', str(self.state),
+                 '--harness', 'antigravity', '--event', 'Stop'],
+                input=json.dumps({'conversationId': 'ag-nested', 'hookEventName': 'Stop',
+                                  'fullyIdle': True, 'continuationActive': False,
+                                  'lastUserInput': 'not yaz', 'workspacePaths': [str(self.vault)],
+                                  'event_id': event_id}),
+                capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        ag_reminder = agy_stop('ag-nested-stop-1')
+        self.assertEqual(ag_reminder.get('decision'), 'continue')
+        self.assertIn('--harness antigravity', ag_reminder.get('reason', ''))
+        self.assertIn(ag_hash[:24], ag_reminder.get('reason', ''))
+        self.assertFalse((reminders / f'{ag_hash}.cli').exists())
+        ag_cli_events = [e for e in self.queued() if e.get('observed') == 'cli' and e.get('session') == ag_hash[:24]]
+        self.assertEqual([(e['event'], e['harness'], e['observed']) for e in ag_cli_events],
+                         [('PostToolUse', 'antigravity', 'cli')])
+        # One-shot reminder: second Stop finishes cleanly while .edited stays open until receipt.
+        self.assertEqual(agy_stop('ag-nested-stop-2'), {'decision': 'stop'})
+        self.assertTrue((reminders / f'{ag_hash}.edited').is_file())
+        time.sleep(0.01)
+        ag_receipt = self.cli('receipt', '--harness', 'antigravity', '--event-id', 'ag-nested-receipt',
+                              '--summary', 'Antigravity iç içe yazım.\nÖğrenilen: yok (sentetik test)',
+                              '--ref', 'notes/nested-ag.md')
+        self.assertEqual(ag_receipt.returncode, 0, ag_receipt.stderr)
+        ag_receipt_text = (self.vault / json.loads(ag_receipt.stdout)['source']).read_text(encoding='utf-8')
+        self.assertIn('"session": "' + ag_hash[:24] + '"', ag_receipt_text)
+        self.assertEqual(agy_stop('ag-nested-stop-3'), {'decision': 'stop'})
+        self.assertFalse((reminders / f'{ag_hash}.edited').exists())
+        self.assertTrue((reminders / f'{pi_hash}.edited').is_file())
+        for key in ('PI_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID'):
+            self.env.pop(key)
 
     def test_receipt_and_learning_from_pi_shell_use_pi_session(self):
         # Pi started from a Claude Code shell inherits the outer CLAUDE_CODE_SESSION_ID; a receipt

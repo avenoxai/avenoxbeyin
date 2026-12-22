@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.28.1** Beyin'in çalışma biçimini değiştirmez: her yeni sürümün duyurusu artık [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında da açılır. 3.28.0, kendi kancalarını ve kendi düzenini kurmuş kasaların Beyin'e bozulmadan bağlanmasını sağlamıştı. [Sürüm notu](docs/v3/releases/3.28.1.md) · [Önceki sürüm](docs/v3/releases/3.28.0.md).
+> **V3.30.0** Yeni sürüm hatırlatması sen kurana ya da susturana kadar günde en çok bir kez geliyor. Yalnız kökteki bir klasörü indeks dışında tutabiliyorsun; Yakala Firefox 162'de sayfa adresini yeniden okuyor; salt okunur istemciler ve Termux notlarla sorunsuz çalışıyor. Jev'i istersen Google, OpenAI, Anthropic ve OpenAI uyumlu hizmetlerle de kullanabilirsin; hepsi sen seçene kadar kapalı. [Sürüm notu](docs/v3/releases/3.30.0.md) · [Önceki sürüm](docs/v3/releases/3.29.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -117,6 +117,8 @@ Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-u
 
 Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
 
+Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
+
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
@@ -186,7 +188,7 @@ python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.
 
-**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar, yeni sürüm çıkınca oturum açılışında bir kez haber verir. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
+**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar. Yeni sürümü kurana veya `update --dismiss X.Y.Z` ile erteleyene kadar oturum açılışında 24 saatte en fazla bir kez hatırlatır. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
 
 **Yakala kullanıyorsan**, güncellemeden sonra `python3 beyin.py yakala kur` komutunu bir kez daha çalıştır; ayrı kopyalanan dinleyici ve skill de yenilensin. İstemcinde yeni oturum aç. Global köprü kullanıyorsan sürümün [yeniden kurulum notlarını](docs/v3/releases/3.13.0.md) da kontrol et.
 

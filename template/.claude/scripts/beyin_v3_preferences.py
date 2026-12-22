@@ -315,6 +315,8 @@ def _keep_beside(path):
     for attempt in range(100):
         kept = path.with_name(path.name + '.invalid-' + stamp + ('' if not attempt else '-' + str(attempt)))
         try:
+            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(path, kept)
             return kept
         except FileExistsError:

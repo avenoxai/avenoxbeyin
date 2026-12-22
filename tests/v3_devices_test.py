@@ -369,10 +369,28 @@ class CliTest(Base):
 
 @unittest.skipUnless(GIT, "git required")
 class ComputersSyncTest(Base):
+    cli = CLI
+
+    def patient_stash_probe(self):
+        """For tests that read the count: the 0.5 s probe gives up silently when Git starts slowly.
+        test_busy_sync_uses_short_timeouts_for_optional_stash_checks holds the limit itself."""
+        probe = mock.patch.object(devices, "STASH_PROBE_TIMEOUT", 60)
+        probe.start()
+        self.addCleanup(probe.stop)
+        self.cli = self.tmp / "patient_cli.py"
+        self.cli.write_text(f'''import runpy, sys
+sys.path.insert(0, {str(CLI.parent)!r})
+sys.path.insert(0, {str(Path(devices.__file__).parent)!r})
+import beyin_v3_devices
+beyin_v3_devices.STASH_PROBE_TIMEOUT = 60
+sys.argv[0] = {str(CLI)!r}
+runpy.run_path(sys.argv[0], run_name='__main__')
+''', encoding="utf-8")
+
     def run_cli(self, vault, state, *args):
         env = inherited_env(HOME=str(self.home), USERPROFILE=str(self.home), GIT_CONFIG_GLOBAL=os.devnull,
                             GIT_CONFIG_NOSYSTEM="1", PYTHONIOENCODING="utf-8")
-        done = subprocess.run([sys.executable, str(CLI), "--vault", str(vault), "--state", str(state), *args],
+        done = subprocess.run([sys.executable, str(self.cli), "--vault", str(vault), "--state", str(state), *args],
                               capture_output=True, encoding="utf-8", env=env)
         return done.returncode, done.stdout, done.stderr
 
@@ -755,6 +773,7 @@ class ComputersSyncTest(Base):
         self.assertEqual(blob, crlf)
 
     def test_pending_git_stash_is_warned_in_devices_sync_and_doctor_without_leaking_message(self):
+        self.patient_stash_probe()
         _, (vault_a, state_a), _ = self.setup_bare_pair()
         code, _, err = self.run_cli(vault_a, state_a, "devices", "--apply", "--level", "computers")
         self.assertEqual(code, 0, err)
@@ -807,6 +826,7 @@ class ComputersSyncTest(Base):
         self.assertNotIn("warnings", json.loads(doc_after)["devices"])
 
     def test_stash_count_ignores_git_log_signature_verification(self):
+        self.patient_stash_probe()
         _, (vault, state), _ = self.setup_bare_pair()
         devices.apply(vault, state, {"level": "computers"})
         (vault / "Last-Session.md").write_text("# Stashed work\n", encoding="utf-8", newline="\n")
@@ -842,6 +862,7 @@ class ComputersSyncTest(Base):
         self.assertNotIn("stash_count", result)
 
     def test_pending_stash_plan_and_early_sync_results_preserve_detect_shape(self):
+        self.patient_stash_probe()
         _, (vault, state), _ = self.setup_bare_pair()
         devices.apply(vault, state, {"level": "computers"})
         detect_before = devices.detect(vault, state)
@@ -893,6 +914,7 @@ class ComputersSyncTest(Base):
                 self.assertNotIn("stash_count", result)
 
     def test_stash_probe_disables_lazy_fetch_and_transport(self):
+        self.patient_stash_probe()
         _, (vault, state), _ = self.setup_bare_pair()
         devices.apply(vault, state, {"level": "computers"})
         (vault / "Last-Session.md").write_bytes(b"# Pending work\n")

@@ -893,6 +893,9 @@ def skill_text(vault):
             '  Özet yoksa bunu söyle; başka projelerde arama yapma.\n'
             '- Bu klasörün durumu: `' + cli + ' durum`\n'
             '- Bağı kaldır: `' + cli + ' ayir` (Beyin\'in kendiliğinden gönderdiğini durdurur)\n\n'
+            'Bu skill kasanın komutunu gösterir, yazma izni vermez. Klasör bağlı değilse ya da sohbetin klasörü '
+            'yoksa kasaya not, devir kartı veya receipt yazmadan önce kullanıcıya sor. Özet ya da devir notu '
+            'istemek kaydetme isteği değildir; metni sohbette ver. Kullanıcı açıkça "Beyin\'e kaydet" derse yaz.\n\n'
             'Açılış notunu almak için bu klasörde yeni bir oturum aç. Onaydan sonra zaten açık olan '
             'oturumlar da Beyin’e kayıt bırakabilir. '
             'Beyin proje klasörüne hiçbir dosya yazmaz; sen de bu iş için proje dosyası oluşturma.\n')

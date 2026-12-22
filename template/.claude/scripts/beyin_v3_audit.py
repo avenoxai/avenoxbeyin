@@ -27,6 +27,7 @@ if _MODULE_DIR not in sys.path:
 # report may print. The runtime modules always ship next to this file.
 from beyin_v3 import (
     _tokens,
+    _status_value,
     _status_word,
     _trusted_record,
     _link_fold,
@@ -40,6 +41,7 @@ from beyin_v3 import (
     sensitive_fold as fold,
 )
 from beyin_v3_sync import _hash, parse as _parse_note
+from beyin_v3_triage import _heading_title
 
 
 _WORD_RE = re.compile(r'\w+', re.UNICODE)
@@ -342,10 +344,7 @@ def _template_only_overlap(a: dict, b: dict, threshold: float) -> bool:
 def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
     explicit_title = str(meta.get('title') or '').strip()
     if not explicit_title:
-        for line in body.splitlines():
-            if line.startswith('# '):
-                explicit_title = line[2:].strip()
-                break
+        explicit_title = _heading_title(body.splitlines(), level=1)
     title = explicit_title or path.stem
     created_val = meta.get('created') or meta.get('created_at') or meta.get('date')
     created_ts = parse_date_to_timestamp(created_val)
@@ -375,7 +374,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         'title': title,
         'tokens': body_tokens | title_tokens,
         'template': template,
-        'status': str(meta.get('status', '')).lower().strip(),
+        # `durum` stands in for a missing status, as the core reads it.
+        'status': str(_status_value(meta) or '').lower().strip(),
         'created_ts': created_ts,
         'updated_ts': updated_ts,
         'words_count': sum(1 for _ in _WORD_RE.finditer(body)),
@@ -403,15 +403,16 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
 
 def _index_excluded_predicate(state: Path | None, vault: Path):
     if state is None:
-        return lambda name: False
+        return lambda name, at_root=False: False
     try:
-        from beyin_v3_index import dir_key, exclusions
-        keys = exclusions(state, vault)[0]
+        from beyin_v3_index import dir_key, exclusions, root_keys
+        keys, report = exclusions(state, vault)
+        rkeys = root_keys(report)
     except Exception:
-        keys = frozenset()
-    if not keys:
-        return lambda name: False
-    return lambda name: dir_key(name) in keys
+        keys, rkeys = frozenset(), frozenset()
+    if not keys and not rkeys:
+        return lambda name, at_root=False: False
+    return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
 
 
 def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: bool = False) -> list[dict]:
@@ -422,13 +423,14 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
 
     for root_str, dirs, files in os.walk(vault, onerror=_scan_error if strict else None):
         root_path = Path(root_str)
+        at_root = root_path == vault
         # Prune system/excluded directories
         pruned_dirs = []
         for d in dirs:
             dfold = fold(d)
             if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
                     or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
-                    or sensitive_excluded(d) or is_index_excluded(d)):
+                    or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)):
                 pruned_dirs.append(d)
         for d in pruned_dirs:
             dirs.remove(d)

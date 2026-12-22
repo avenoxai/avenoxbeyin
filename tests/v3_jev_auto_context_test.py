@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -20,6 +20,7 @@ import beyin_v3_jev_client as client
 import beyin_v3_passage as passage
 
 QUERY = 'how do we deploy the quartz site'
+DEFAULT_CAP = advisor.auto_context.__kwdefaults__['timeout_cap']
 SECRET = 'sk-' + 'a' * 40
 
 
@@ -37,6 +38,7 @@ class AutoContextTest(unittest.TestCase):
         self.env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        unhurried_advisor(self, advisor)
         self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.')
         self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls.')
         # One shared word only: below the strict matcher's bar, inside the loose pool.
@@ -183,7 +185,7 @@ class AutoContextTest(unittest.TestCase):
 
     def test_on_drops_off_topic_note_and_keeps_citations_in_step(self):
         self.config()
-        result = self.filtered()
+        result = self.filtered(timeout_cap=DEFAULT_CAP)
         self.assertEqual(self.ids(result), ['deploy'])
         self.assertEqual([c['id'] for c in result['citations']], ['deploy'])
         self.assertEqual(result['jev'], dict(dropped=1, added=0))
