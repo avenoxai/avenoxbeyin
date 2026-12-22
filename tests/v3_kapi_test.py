@@ -790,6 +790,16 @@ class BridgeKapiTest(Base):
         self.assertFalse(skill.exists())
         self.assertFalse((self.state / kapi.RECORD).exists())
 
+    def test_installed_skill_asks_before_an_unlinked_session_writes_to_the_vault(self):
+        # A session with no folder learned the vault command from this global skill and answered a
+        # request for a handoff note by writing cards, notes and a receipt into the vault (#1529).
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        text = kapi.skill_path('claude').read_text(encoding='utf-8')
+        self.assertIn('yazma izni vermez', text)
+        self.assertIn('Klasör bağlı değilse ya da sohbetin klasörü yoksa', text)
+        self.assertIn('yazmadan önce kullanıcıya sor', text)
+        self.assertIn('metni sohbette ver', text)
+
     def test_skill_refresh_can_retry_after_a_write_error(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
         path = kapi.skill_path('claude')
