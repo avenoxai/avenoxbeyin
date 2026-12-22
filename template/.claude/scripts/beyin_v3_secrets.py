@@ -404,7 +404,18 @@ _EVM_PRIVATE_KEY = re.compile(
     r"""(?:priv(?:ate)?[ _-]?key(?:[_-]?hex)?|[öo]zel[ _-]?anahtar(?:ı|ım|i|im)?)"""
     r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
     r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY)
+# A short password flag only names a password for its own tool: sshpass -p, the MySQL and MariaDB
+# clients' attached -pSECRET (a bare -p prompts), docker login -p and redis-cli -a. Elsewhere -p is a
+# port, a path or a profile, and a capital -P is the MySQL port. Only the value is masked, as for
+# curl -u; a $VARIABLE holds no value.
+_SHORT_PASSWORD_FLAG = re.compile(
+    r"""(?i)(?a:(?<![a-z0-9_-]))(?:"""
+    r"""sshpass(?:\.exe)?(?:[ \t]+[^\r\n;|&]{0,256}?)?[ \t]+(?-i:-p)[ \t]*"""
+    r"""|(?:mysql|mariadb)(?:-?(?:dump|admin))?(?:\.exe)?(?:[ \t]+[^\r\n;|&]{0,256}?)?[ \t]+(?-i:-p)"""
+    r"""|docker(?:\.exe)?[ \t]+login(?:[ \t]+[^\r\n;|&]{0,256}?)?[ \t]+(?-i:-p)[ \t]+"""
+    r"""|redis-cli(?:\.exe)?(?:[ \t]+[^\r\n;|&]{0,256}?)?[ \t]+(?-i:-a)[ \t]+)"""
+    r"""(?!["']?\$|-)(?P<redact>"[^"\r\n]+"|'[^'\r\n]+'|[^\s"'\x60;|&]+)""")
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG)
 
 
 def _prefixed(prefix, rest):
@@ -651,6 +662,7 @@ BUILTIN_PATTERNS = (
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
+    _SHORT_PASSWORD_FLAG,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
@@ -993,7 +1005,7 @@ def _match_span(pattern, text, match):
     if pattern is _CURL_USER:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
-    if pattern is _EVM_PRIVATE_KEY:
+    if pattern is _EVM_PRIVATE_KEY or pattern is _SHORT_PASSWORD_FLAG:
         return match.span('redact')
     return match.start(), match.end()
 

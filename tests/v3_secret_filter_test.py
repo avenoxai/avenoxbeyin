@@ -732,6 +732,26 @@ class SecretFilterTest(unittest.TestCase):
         self.assertEqual(result['facts'], {'Şifre': '[REDACTED]'})
         self.assertEqual(result['secrets_redacted'], 1)
 
+    def test_tool_short_password_flags_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text, kept in (('sshpass -p %s ssh deploy@host', 'ssh deploy@host'),
+                           ("sshpass -p '%s' scp a b", 'scp a b'), ('sshpass -p%s ssh h', 'ssh h'),
+                           ('mysql -u root -p%s app', 'mysql -u root'), ('mariadb-dump -p"%s" db', 'db'),
+                           ('mysqldump -uroot -p%s --all-databases', '--all-databases'),
+                           ('docker login -u ci -p %s registry.example.com', 'registry.example.com'),
+                           ('redis-cli -h cache -a %s ping', 'redis-cli -h cache')):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(value, filtered)
+                self.assertIn(kept, filtered)
+        # A bare -p prompts for the password; -P is a port; a variable holds no value.
+        for text in ('mysql -u root -p app', 'mysql -P 3306 -p app', 'mysql -P3306 app', 'sshpass -f pw.txt ssh h',
+                     'sshpass -p "$SSHPASS" ssh h', 'docker login -p', 'redis-cli -a $REDIS_PASS ping',
+                     'pip install -p 3.11 paket', 'cat -p dosya', 'ssh -p 2222 host'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_long_cli_flags_with_a_space_are_redacted(self):
         value = 'Synth3ticValue99xyz'
         for text in ('mysql --password %s -u root', 'docker login --password "%s"',
