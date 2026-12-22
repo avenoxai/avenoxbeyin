@@ -65,11 +65,16 @@ def _record_unreadable_sources(engine, db):
     _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
 
 
+def _names_value(names):
+    """The metadata value that stores these names; None for no row."""
+    return json.dumps(sorted(names), ensure_ascii=False) if names else None
+
+
 def _record_names(db, key, names):
     if names is None:
         return  # no scan ran on this engine; the stored row still describes the index
     stored = db.execute('SELECT value FROM metadata WHERE key=?', (key,)).fetchone()
-    value = json.dumps(sorted(names), ensure_ascii=False) if names else None
+    value = _names_value(names)
     if value is None:
         if stored:
             db.execute('DELETE FROM metadata WHERE key=?', (key,))

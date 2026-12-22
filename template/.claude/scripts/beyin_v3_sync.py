@@ -33,7 +33,7 @@ from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, exte
                                   is_informational_sync_warning,
                                   project_receipts, quarantine_receipt_view_history, archived_receipt_view_aliases,
                                   _receipt_view_contents, receipt_view_rows,
-                                  _record_excluded_dirs, _record_unreadable_sources, _stored_names,
+                                  _names_value, _record_excluded_dirs, _record_unreadable_sources, _stored_names,
                                   EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW,
                                   LAST_SYNC_WARNINGS_ROW, RECEIPT_VIEW_SOURCES_ROW, UNREADABLE_SOURCES_ROW)
 from beyin_v3_preferences import read as read_preferences
@@ -604,8 +604,12 @@ class _SignatureCache:
         except (OSError, AttributeError, KeyError, TypeError):
             epoch = None
         self.enabled = epoch is not None
-        stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
-        if epoch is not None and stored is not None and stored[0] == epoch:
+        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?)",
+                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW)))
+        # What the last sync kept out of the index, read with the epoch so that the fast
+        # walk compares it without a statement of its own.
+        self.excluded = stored.get(EXCLUDED_DIRS_ROW), stored.get(EXCLUDED_ROOT_DIRS_ROW)
+        if epoch is not None and stored.get('source_signature_epoch') == epoch:
             try:
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
                 return
@@ -1097,10 +1101,9 @@ class SyncEngine:
         if any(_path_redirected(path) for path in (self.root, *self.root.parents)):
             return None
         excluded = self.excluded_dir_keys
-        root_excluded = self.excluded_root_dir_keys or frozenset()
-        if (_stored_names(cache.db, EXCLUDED_DIRS_ROW) != (excluded or frozenset())
-                or _stored_names(cache.db, EXCLUDED_ROOT_DIRS_ROW) != root_excluded):
-            return None
+        root_excluded = self.excluded_root_dir_keys
+        if cache.excluded != (_names_value(excluded), _names_value(root_excluded)):
+            return None  # a list changed since the last sync
         report = dict(self.index_exclusions, pruned_dirs=[]) if (excluded or root_excluded) else self.index_exclusions
         sources = {}
         stack = [(str(self.root), '')]
