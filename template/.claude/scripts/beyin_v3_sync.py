@@ -116,7 +116,12 @@ def _read_only(path):
 
 
 def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation.
+    """os.replace with the retries of _retry_sharing."""
+    _retry_sharing(os.replace, source, destination)
+
+
+def _retry_sharing(operation, source, destination):
+    """A rename, retried briefly only for a Windows sharing violation.
 
     An antivirus scan, the search indexer or an editor can hold the target open for a few
     milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
@@ -126,7 +131,7 @@ def _safe_replace(source, destination):
     attempts = 5 if os.name == 'nt' else 1
     for attempt in range(attempts):
         try:
-            os.replace(source, destination)
+            operation(source, destination)
             return
         except PermissionError as exc:
             if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)

@@ -390,6 +390,17 @@ def _sibling_state_roots(pinned: Path) -> list:
     return found
 
 
+def _listing_refusal(folder):
+    """The PermissionError this process gets for the folder's contents, or None; a missing folder is no refusal."""
+    try:
+        with os.scandir(folder):
+            return None
+    except PermissionError as exc:
+        return exc
+    except OSError:
+        return None
+
+
 def state_location(vault: Path, state: Path, windows=None) -> dict:
     """Compare the pinned state root with the one this process actually reads.
 
@@ -399,7 +410,8 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     up holding half the memory. Information only: it writes nothing, makes no
     model call and does not raise the doctor status. A pin that resolves elsewhere
     is only warned about on Windows: a POSIX symlink resolves the same for every
-    process, so a relocated state behind one is not a split.
+    process, so a relocated state behind one is not a split. The note writer's folder is
+    named when this process may not list it (a sandboxed client, #1680): note writes fail there.
     """
     windows = sys.platform == "win32" if windows is None else windows
     report = {"effective_state": str(state),
@@ -407,6 +419,12 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
               "pin_status": "absent", "pinned_state": None, "pinned_resolves_here_to": None,
               "pinned_in_package_container": False, "pin_resolves_elsewhere": False,
               "installed_at_pinned_state": None, "sibling_state_roots": [], "warnings": []}
+    note_folder = vault / ".beyin-note-write"
+    if _listing_refusal(note_folder) is not None:
+        report["warnings"].append(
+            "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
+            "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
+            "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
     config = vault / ".beyin-runtime.json"
     pinned = None
     if config.is_file():
@@ -631,6 +649,20 @@ def load_sync():
     return SyncEngine
 
 
+def note_reader(vault, state):
+    """note-read's engine: with an initialized index nothing in state is created, chmodded or written (#1679).
+
+    Every other case (no index yet, another vault's binding, a damaged database) goes to the
+    ordinary engine, which initializes the runtime or names the problem as before.
+    """
+    SyncEngine = load_sync()
+    from beyin_v3 import MemoryStore
+    try:
+        return SyncEngine.reader(MemoryStore(state, vault, read_only=True))
+    except ValueError:
+        return SyncEngine(vault, state)
+
+
 class JevProviders:
     """Defer the optional client import until Jev is selected, including after registration."""
 
@@ -734,6 +766,11 @@ STATE_WRITE_REFUSED_HINT = (
     "State klasoru bu istemcide yazilamiyor (sandbox ya da izin); komutun state'e yazan adimi burada "
     "tamamlanamadi. Komutu state klasorune yazabilen bir istemciden ya da normal bir terminalden yeniden "
     "calistir. State konumu: beyin.py doctor -> state_location.")
+# Without the folder's contents every check reads "missing" or "damaged" (or raises, before Python 3.14),
+# and following that advice would reinstall or delete a healthy state (#1680).
+STATE_LISTING_REFUSED_HINT = (
+    "Bu istemci state klasorunu listeleyemiyor (sandbox ya da izin); saglik raporu burada cikarilamaz. Yeniden "
+    "kurmayin, dosya silmeyin, izinleri genisletmeyin; komutu sandbox disinda ya da normal bir terminalde calistirin.")
 # The hook's permission_refused: "this client may not write here", not a full disk or an I/O error.
 STATE_PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
 # An update or rollback replaces the runtime one file at a time. Until recover finishes an interrupted
@@ -2640,6 +2677,11 @@ def main(argv=None, return_result=False, outside_check=True):
         if context_selftest and args.add_question:
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
+        if read_only_doctor:
+            refusal = _listing_refusal(state)
+            if refusal is not None:
+                refusal.beyin_hint = STATE_LISTING_REFUSED_HINT
+                raise refusal
         read_only_review = args.command == "learn" and args.review
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
         skill_plan = args.command == "skill-import" and args.plan
@@ -2674,7 +2716,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        if args.command == "note-read":
+            sync = note_reader(vault, state)
         if sync is not None and policy:
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:
@@ -4508,7 +4552,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = exc.beyin_hint
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
-        elif args.command in ("sync", "receipt") and state is not None and state_write_refused(exc, state):
+        elif args.command in ("sync", "receipt", "note-read") and state is not None and state_write_refused(exc, state):
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
         elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
             for key, value in RECOVERY_REQUIRED.items():

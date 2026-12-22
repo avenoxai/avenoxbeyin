@@ -134,6 +134,7 @@ def _initialize(vault, state):
     target.mkdir(parents=True, exist_ok=True)
     if not target.resolve().is_relative_to(Path(vault).resolve()):
         raise ValueError('Companion directory escapes vault')
+    from beyin_v3_note_metadata import create_note
     created = []
     for name, text in STARTERS.items():
         path = target / name
@@ -141,8 +142,7 @@ def _initialize(vault, state):
         if name == 'Core.md' and (target / 'Soul.md').exists():
             continue
         try:
-            with path.open('x', encoding='utf-8') as output:
-                output.write(text)
+            create_note(path, text, newline=None)
             created.append(name)
         except FileExistsError:
             pass

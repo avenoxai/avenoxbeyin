@@ -50,6 +50,22 @@ class AgentProcessIdentityTest(unittest.TestCase):
             identity = yakala._agent_process_identity(123)
         self.assertEqual(identity, {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot})
 
+    def test_android_reads_the_same_procfs_identity_as_linux(self):
+        # Termux reports 'android' since Python 3.13; its kernel serves the same procfs fields.
+        boot = '00000000-0000-0000-0000-000000000001'
+        system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})
+        platform = types.SimpleNamespace(**{**vars(sys), 'platform': 'android'})
+        for state, expected in (('S', {'pid': 123, 'kind': 'linux-starttime', 'birth': '998877', 'boot': boot}),
+                                ('Z', None)):
+            raw = '123 (python3) ' + ' '.join([state] + ['0'] * 18 + ['998877'] + ['0'] * 3)
+
+            def read(path, **_):
+                return boot if Path(path).name == 'boot_id' else raw  # Windows paths use backslashes
+
+            with self.subTest(state=state), patch.object(yakala, 'os', system), \
+                    patch.object(yakala, 'sys', platform), patch.object(Path, 'read_text', read):
+                self.assertEqual(yakala._agent_process_identity(123), expected)
+
     def test_linux_zombie_is_not_a_live_owner(self):
         raw = '123 (dead) Z ' + ' '.join(['0'] * 22)
         system = types.SimpleNamespace(**{**vars(os), 'name': 'posix'})

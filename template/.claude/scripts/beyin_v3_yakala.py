@@ -10360,7 +10360,8 @@ def _agent_process_identity(pid):
             return {'pid': pid, 'kind': 'windows-filetime', 'birth': str(created.value)}
         finally:
             kernel.CloseHandle(handle)
-    if sys.platform.startswith('linux'):
+    # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         try:
             # comm can itself contain spaces, parentheses and line breaks. Field 22
             # is index 19 only after the final closing parenthesis of field 2.
@@ -13538,7 +13539,7 @@ def _agent_create_binary(path):
 def _agent_rename_noreplace(source, target):
     """OS-exclusive, same-directory rename; no check-then-replace or copy fallback.
 
-    Windows os.rename refuses every existing destination. Linux renameat2 uses
+    Windows os.rename refuses every existing destination. Linux and Android renameat2 use
     RENAME_NOREPLACE; macOS renamex_np uses RENAME_EXCL. A kernel/filesystem lacking
     this operation must report failure, leaving the staged bytes unpublished.
     """
@@ -13548,7 +13549,7 @@ def _agent_rename_noreplace(source, target):
         return
     import ctypes as C
     libc = C.CDLL(None, use_errno=True)
-    if sys.platform.startswith('linux'):
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         rename = getattr(libc, 'renameat2', None)
         if rename is not None:
             rename.argtypes = [C.c_int, C.c_char_p, C.c_int, C.c_char_p, C.c_uint]
@@ -13589,6 +13590,8 @@ def _agent_publish_file(source, target, identity):
     unsupported = {errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EXDEV,
                    errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)}
     try:
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
         os.link(source, target, follow_symlinks=False)
     except (OSError, NotImplementedError) as exc:
         if isinstance(exc, OSError) and exc.errno not in unsupported and getattr(exc, 'winerror', None) not in (1, 50):

@@ -1128,10 +1128,10 @@ Bu not, `{target_folder}` altındaki notların navigasyon ve içerik haritasıd�
 
 {generated_block}
 """
+        from beyin_v3_note_metadata import create_note
         try:
             # Exclusive create: a file an editor created after the absence check is never replaced.
-            with moc_path.open("x", encoding="utf-8", newline="") as output:
-                output.write(new_text)
+            create_note(moc_path, new_text)
         except FileExistsError:
             raise MocConflict("MOC file appeared during update; nothing was replaced, rerun moc") from None
         action_status = "created"
