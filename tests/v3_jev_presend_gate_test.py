@@ -409,6 +409,36 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
                     source.write_bytes(original)
                 self.assertFalse(self.calls)
 
+    def test_a_permission_changed_only_in_the_index_is_honoured(self):
+        # update_task leaves the Markdown file, and so its hash, as it was.
+        for path in self.paths():
+            for change in (dict(remote_allowed=False), dict(sensitivity='sensitive'), dict(visibility='private')):
+                with self.subTest(path=path, change=change):
+                    client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                    row = next(r for r in self.store._records() if r['id'] == 'server')
+                    before = {k: row.get(k) for k in change}
+                    try:
+                        self.assertTrue(self.run_with(lambda: self.store.update_task('server', row['revision'], change), path))
+                    finally:
+                        self.store.update_task('server', row['revision'] + 1, dict(dict(
+                            remote_allowed=True, sensitivity='internal', visibility='internal'), **{
+                                k: v for k, v in before.items() if v is not None}))
+                    self.assertFalse(self.calls)
+
+    def test_a_row_rewritten_under_the_same_revision_is_honoured(self):
+        def rewrite(**change):
+            with self.store._connect() as db:
+                [payload] = db.execute("SELECT payload FROM records WHERE id='server'").fetchone()
+                db.execute("UPDATE records SET payload=? WHERE id='server'", (json.dumps(dict(json.loads(payload), **change)),))
+        for path in self.paths():
+            with self.subTest(path=path):
+                client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                try:
+                    self.assertTrue(self.run_with(lambda: rewrite(remote_allowed=False), path))
+                finally:
+                    rewrite(remote_allowed=True)
+                self.assertFalse(self.calls)
+
     def test_a_local_only_neighbour_does_not_stop_the_notes_that_may_be_sent(self):
         self.note('home', 'Quartz deploy rollback at home.', project='quartz')
         (self.vault / '.beyin-remote.json').write_text('{"local_only_files": ["home.md"]}', encoding='utf-8')

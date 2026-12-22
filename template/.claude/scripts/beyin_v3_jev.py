@@ -988,19 +988,33 @@ def _eligible(store, project, ids=None, records=None):
     return {r['id']: r for r in eligible if not r.get('text_truncated')}
 
 
+def _index_rows(store, records):
+    with store._connect() as db:
+        rows = [db.execute('SELECT payload FROM records WHERE id=?', (r['id'],)).fetchone() for r in records]
+    return [json.loads(row[0]) if row else {} for row in rows]
+
+
 def _source_guard(store, records, project, sent=None):
-    """Rechecked right before dispatch: the sources are unchanged and .beyin-remote.json still allows
-    every record that is sent (`sent`, or all of them), also when it was edited after the first check."""
+    """Rechecked right before dispatch: the sources and their index rows are unchanged, and every
+    record that is sent (`sent`, or all of them) may still leave. The row counts on its own because
+    update_task can set remote_allowed there without touching the file."""
     sent = records if sent is None else sent
 
-    def allowed():
+    def allowed(rows=sent):
         try:
             gate = remote_gate(store)
         except ValueError:
             return False
-        return all(gate(r) for r in sent)
+        return all(gate(r) for r in rows)
     if not any('homepage_dependencies' in r or 'homepage_scope_sha256' in r for r in records):
-        return lambda: allowed() and _fresh(store, records)
+        ids = {r['id'] for r in sent}
+
+        def indexed():
+            # A sync can rewrite a row under the same revision, so its permission is read as well.
+            rows = _index_rows(store, records)
+            return (all(row.get('id') == r['id'] and row.get('revision') == r.get('revision') for r, row in zip(records, rows))
+                    and allowed([row for row in rows if row['id'] in ids]))
+        return lambda: indexed() and _fresh(store, records)
     versions = _signature(records)
 
     def ready():
