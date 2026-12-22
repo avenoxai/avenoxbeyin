@@ -412,6 +412,77 @@ class ResilienceAndFallbackTest(unittest.TestCase):
         self.assertEqual(partial['index_exclusions']['root_excluded_dirs'], ['tmp'])
         self.assertEqual(partial['index_exclusions']['root_kept'], ['wallet'])
 
+    def test_a_name_moved_after_the_last_sync_survives_a_damaged_file(self):
+        # In both directions and with either file damaged, the top-level folder the last sync kept
+        # out stays out; the list the user can still read decides about the nested one.
+        nested = self.vault / 'proje/Wallet/derin.md'
+        nested.parent.mkdir(parents=True)
+        nested.write_text('Nebula derin.\n', encoding='utf-8')
+        to_root = (dict(add=('Wallet',)), dict(root_add=('Wallet',), remove=('Wallet',)))
+        to_depth = (dict(root_add=('Wallet',)), dict(add=('Wallet',), root_remove=('Wallet',)))
+        for start, change in (to_root, to_depth):
+            for damaged in ('index.json', 'index-root.json'):
+                with self.subTest(change=change, damaged=damaged):
+                    for name in ('index.json', 'index-root.json'):
+                        (self.state / name).unlink(missing_ok=True)
+                    index_settings.save(self.state, self.vault, **start)
+                    self.engine.sync()
+                    index_settings.save(self.state, self.vault, **change)
+                    (self.state / damaged).write_bytes(b'{not json')
+                    report = index_settings.doctor(self.state, self.vault, ['Wallet/hesap.md'])
+                    self.assertNotIn('sensitive_review', report)
+                    self.assertNotIn('Wallet/hesap.md', self.synced())
+                    # Indexed only when nothing readable or applied names Wallet at every depth.
+                    self.assertEqual('proje/Wallet/derin.md' in self.sources(),
+                                     (change, damaged) in ((to_root[1], 'index-root.json'), (to_depth[1], 'index.json')))
+        # Neither file damaged: a name taken off both lists comes back, whatever the last sync kept out.
+        for name in ('index.json', 'index-root.json'):
+            (self.state / name).unlink(missing_ok=True)
+        index_settings.save(self.state, self.vault, root_add=('tmp',))
+        self.assertIn('Wallet/hesap.md', self.synced())
+        self.assertIn('proje/Wallet/derin.md', self.sources())
+
+    def synced(self):
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        return self.sources()
+
+    def test_a_failed_write_never_leaves_a_moved_name_on_neither_list(self):
+        moves = (  # (starting lists, change)
+            (dict(add=('Wallet',)), dict(root_add=('Wallet',), remove=('Wallet',))),
+            (dict(root_add=('Wallet',)), dict(add=('Wallet',), root_remove=('Wallet',))),
+            (dict(add=('Wallet',), root_add=('tmp',)),
+             dict(add=('tmp',), remove=('Wallet',), root_add=('Wallet',), root_remove=('tmp',))),
+        )
+        replace = os.replace
+        for start, change in moves:
+            wanted = {name for names in start.values() for name in names}
+            for failing in (1, 2, 3):
+                with self.subTest(change=change, failing=failing):
+                    for name in ('index.json', 'index-root.json'):
+                        (self.state / name).unlink(missing_ok=True)
+                    index_settings.save(self.state, self.vault, **start)
+                    calls = []
+
+                    def rename(source, target):
+                        calls.append(target)
+                        if len(calls) == failing:
+                            raise OSError('synthetic full disk')
+                        replace(source, target)
+
+                    with patch.object(index_settings.os, 'replace', rename):
+                        try:
+                            index_settings.save(self.state, self.vault, **change)
+                        except OSError:
+                            pass
+                    listed = {*index_settings.read(self.state, self.vault)[0],
+                              *index_settings.read_root(self.state, self.vault)[0]}
+                    self.assertEqual(listed, wanted)
+            # Without a failure each name ends on its new list only.
+            index_settings.save(self.state, self.vault, **start)
+            index_settings.save(self.state, self.vault, **change)
+            self.assertEqual(index_settings.read(self.state, self.vault)[0], list(change.get('add', ())))
+            self.assertEqual(index_settings.read_root(self.state, self.vault)[0], list(change.get('root_add', ())))
+
     def test_damaged_file_blocks_only_its_own_edits_not_the_other_file(self):
         (self.state / 'index-root.json').write_bytes(b'{not json')
         with self.assertRaisesRegex(ValueError, 'fix or remove it first'):
@@ -997,8 +1068,14 @@ class InstalledCliAndCallersTest(unittest.TestCase):
             {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'index-root.json: not valid JSON'})
         self.assertEqual([line.split(' geçersiz')[0] for line in root_only], ['index-root.json'])
         both = entry.index_exclusion_lines(
-            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'not valid JSON'})
+            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'not valid JSON', 'root_kept': ['tmp']})
         self.assertEqual([line.split(' geçersiz')[0] for line in both], ['index.json', 'index-root.json'])
+        self.assertEqual(['tmp' in line for line in both], [False, True])
+        # A root folder kept because index.json is the damaged file is named on that file's line.
+        moved = entry.index_exclusion_lines(
+            {'excluded_dirs': [], 'error': 'not valid JSON', 'kept': ['target'], 'root_kept': ['tmp']})
+        self.assertEqual(len(moved), 1)
+        self.assertIn('(target, tmp)', moved[0])
 
 
 class RootExclusionReadersTest(unittest.TestCase):

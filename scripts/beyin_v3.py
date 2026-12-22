@@ -3004,56 +3004,24 @@ def main(argv=None, return_result=False, outside_check=True):
             # Machine-local index settings (state/index.json and state/index-root.json);
             # a release before either file ignores it.
             if index_changes:
-                saved_names = index_settings.save(
-                    state, vault, args.index_exclude_dir, args.index_include_dir,
-                    args.index_exclude_root_dir, args.index_include_root_dir)
-                excluded_names, index_error, _ = index_settings.read(state, vault)
-                root_names, root_error, _ = index_settings.read_root(state, vault)
-                report = {'excluded_dirs': saved_names}
-                if root_names:
-                    report['root_excluded_dirs'] = root_names
-                if index_error is not None:
-                    report['error'] = index_error
-                    kept = sorted(index_settings.last_applied(state) - {index_settings.dir_key(name) for name in excluded_names})
-                    if kept:
-                        report['kept'] = kept
-                if root_error is not None:
-                    report['root_error'] = root_error
-                    if index_error is None:
-                        report['error'] = f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
-                    root_kept = sorted(index_settings.last_applied_root(state) - {index_settings.dir_key(name) for name in root_names})
-                    if root_kept:
-                        report['root_kept'] = root_kept
-                result['index_exclusions'] = report
+                index_settings.save(state, vault, args.index_exclude_dir, args.index_include_dir,
+                                    args.index_exclude_root_dir, args.index_include_root_dir)
+            index_report = index_settings.exclusions(state, vault)[1]
+            if index_report is not None:  # a vault that never set either keeps its exact output
+                result['index_exclusions'] = {key: value for key, value in index_report.items()
+                                              if key not in ('pruned', 'pruned_dirs')}
+            if index_changes:
                 result['index_exclusions_notice'] = 'Klasor haric tutma listesi kaydedildi; bir sonraki sync ile uygulanir.'
                 result['status'] = 'saved'
-            else:
-                excluded_names, index_error, index_present = index_settings.read(state, vault)
-                root_names, root_error, root_present = index_settings.read_root(state, vault)
-                if index_present or root_present:  # a vault that never set either keeps its exact output
-                    report = {'excluded_dirs': excluded_names}
-                    if root_names:
-                        report['root_excluded_dirs'] = root_names
-                    if index_error is not None:
-                        report['error'] = index_error
-                        kept = sorted(index_settings.last_applied(state) - {index_settings.dir_key(name) for name in excluded_names})
-                        if kept:
-                            report['kept'] = kept
-                    if root_error is not None:
-                        report['root_error'] = root_error
-                        if index_error is None:
-                            report['error'] = f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
-                        root_kept = sorted(index_settings.last_applied_root(state) - {index_settings.dir_key(name) for name in root_names})
-                        if root_kept:
-                            report['root_kept'] = root_kept
-                    result['index_exclusions'] = report
-                    if index_error is not None or root_error is not None:
-                        bad_file = (index_settings.CONFIG_NAME if root_error is None
-                                    else index_settings.ROOT_CONFIG_NAME if index_error is None
-                                    else f'{index_settings.CONFIG_NAME} / {index_settings.ROOT_CONFIG_NAME}')
-                        result['index_exclusions_notice'] = (
-                            bad_file + ' gecersiz; listede okunabilen adlar ve son taramanin '
-                            'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
+            elif index_report is not None and 'error' in index_report:
+                root_error, error = index_report.get('root_error'), index_report['error']
+                bad_file = (index_settings.CONFIG_NAME if root_error is None
+                            else index_settings.ROOT_CONFIG_NAME
+                            if error == f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
+                            else f'{index_settings.CONFIG_NAME} / {index_settings.ROOT_CONFIG_NAME}')
+                result['index_exclusions_notice'] = (
+                    bad_file + ' gecersiz; listede okunabilen adlar ve son taramanin '
+                    'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
             import beyin_v3_parallel as parallel
             if args.parallel_sessions is not None:
