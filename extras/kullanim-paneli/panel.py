@@ -247,6 +247,11 @@ def _int(value, default, low, high):
         return default
 
 
+def _hour(value):
+    # isdecimal: '²' isdigit() içinde rakamdır ama int() onu okuyamaz.
+    return int(value) if value.isdecimal() and int(value) < 24 else None
+
+
 class PanelCore:
     def __init__(self, state, vault=None, cli=None, projects_dir=None):
         self.state = Path(state)
@@ -266,16 +271,14 @@ class PanelCore:
         project = query.get('proje', [''])[0] or None
         day = query.get('tarih', [''])[0]
         day = day if re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) else None
-        hour = query.get('saat', [''])[0]
-        hour = int(hour) if hour.isdigit() and int(hour) < 24 else None
+        hour = _hour(query.get('saat', [''])[0])
         return usage.summary(self.state, days=days or None, project=project, day=day, hour=hour,
                              projects_dir=self.projects_dir)
 
     def jev_summary(self, query):
         day = query.get('tarih', [''])[0] or query.get('gun', [''])[0]
         day = day if re.fullmatch(r'\d{4}-\d{2}-\d{2}', day) else None
-        hour = query.get('saat', [''])[0]
-        hour = int(hour) if hour.isdigit() and int(hour) < 24 else None
+        hour = _hour(query.get('saat', [''])[0])
         return jev.summary(self.state, self.cli, day=day, hour=hour)
 
     def session_detail(self, session_id):

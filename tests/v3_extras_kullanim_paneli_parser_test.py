@@ -132,6 +132,14 @@ class HostileTranscriptTest(unittest.TestCase):
         files, _ = self._stored(self.tmp / 'state')
         self.assertIn('c-later.jsonl', files)
 
+    def test_non_ascii_digit_hour_is_ignored_like_any_bad_hour(self):
+        # '²' str.isdigit() içinde rakamdır ama int() onu okuyamaz; panel 500 yerine süzgeci bırakır.
+        core = panel.PanelCore(self.tmp / 'state', projects_dir=self.projects)
+        for hour in ('²', '25', 'x', ''):
+            with self.subTest(hour=hour):
+                self.assertIsNone(core.usage_summary({'saat': [hour]})['suzgec']['saat'])
+                self.assertIsNone(core.jev_summary({'saat': [hour]})['suzgec']['saat'])
+
     def test_one_unreadable_file_does_not_block_the_rest(self):
         (self.proj / 'a-good.jsonl').write_text(_assistant(1) + '\n', encoding='utf-8')
         (self.proj / 'b-bad.jsonl').write_text(_assistant(2) + '\n', encoding='utf-8')
