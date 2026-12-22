@@ -144,7 +144,7 @@ class NoteReadWithoutWritingTest(_Case):
 
         view = self.vault / 'Daily/2026-12-20.md'
         view.parent.mkdir()
-        view.write_text('Başlığı silinmiş görünüm.\n', encoding='utf-8')
+        view.write_text('Başlığı silinmiş görünüm.\n', encoding='utf-8', newline='\n')  # compared as text below
         with self.engine.store._connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS receipt_flat_views(path TEXT PRIMARY KEY, hash TEXT NOT NULL)')
             db.execute('INSERT INTO receipt_flat_views VALUES (?,?)', ('daily/2026-12-20.md', '0' * 64))
@@ -274,7 +274,8 @@ class DoctorRefusalTest(_Case):
         with self.refuse_listing(self.state):
             result, status = self.doctor()
         self.assertEqual((status, result['error']), (1, 'PermissionError'))
-        self.assertIn(str(self.state), result['message'])
+        # An OSError quotes its path as a literal: Windows separators are doubled in the text.
+        self.assertIn(str(self.state), result['message'].replace('\\\\', '\\'))
         self.assertIn('listeleyemiyor', result['hint'])
         self.assertIn('Yeniden kurmayin', result['hint'])
 
