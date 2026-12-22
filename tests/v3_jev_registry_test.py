@@ -274,6 +274,32 @@ class RegistryTest(unittest.TestCase):
                 self.assertEqual(result['network_requests'], 0)
                 (self.state / 'jev.json').unlink()
 
+    def test_a_key_in_the_address_or_model_is_neither_saved_nor_shown_nor_sent(self):
+        key = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        name = 'openai-compatible'
+        os.environ['OPENAI_COMPATIBLE_API_KEY'] = 'fixture'
+        good = dict(base_url='https://gateway.invalid/v1/0123456789abcdef0123456789abcdef/compat', model='org/test')
+        for form in (key, key.replace('sk-', '%73k%2d'), key.replace('sk-', '%2573k%252d')):
+            for block in (dict(good, base_url='https://gateway.invalid/' + form + '/v1'),
+                          dict(good, base_url='https://' + key + '.gateway.invalid/v1'), dict(good, model='org/' + key)):
+                with self.subTest(block=block):
+                    with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                        client.set_mode(self.state, 'shadow', provider=name, laya=block)
+                    self.assertFalse((self.state / 'jev.json').exists())
+                    (self.state / 'jev.json').write_text(json.dumps({'mode': 'shadow', 'provider': name, name: block}))
+                    calls, result = self.sent()
+                    self.assertEqual((calls, result['diagnostics']), ([], ['credential_in_setting']))
+                    self.assertNotIn(key[3:], json.dumps([result, client.status(self.state)]))
+                    (self.state / 'jev.json').unlink()
+        client.set_mode(self.state, 'shadow', provider=name, laya=good)
+        self.assertEqual(len(self.sent()[0]), 1)
+        # A Vercel address comes from the environment: refused the same way, before a request.
+        os.environ.update(VERCEL_API_KEY='own', VERCEL_BASE_URL='https://gateway.invalid/' + key)
+        status = client.set_mode(self.state, 'shadow', provider='vercel')
+        calls, result = self.sent()
+        self.assertEqual((calls, result['diagnostics'], status['vercel']['endpoint']), ([], ['credential_in_setting'], None))
+        self.assertNotIn(key, (self.state / 'jev-calls.jsonl').read_text())
+
     def test_custom_protocol_checks_translated_budget_before_reading_credentials(self):
         with patch.dict(client.PROVIDER_SPECS):
             spec = client.ProviderSpec('custom', 'CUSTOM_API_KEY', 'https://example.invalid/score',

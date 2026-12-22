@@ -482,9 +482,22 @@ def _model_block(spec, block):
     model = block.get('model', spec.default_model)
     if not isinstance(model, str) or not spec.model_pattern.fullmatch(model):
         raise ValueError('config_invalid')
+    if spec.shadow_only: _refuse_credential(model)  # the other patterns name one model family
     if spec.custom_base:
         return dict(model=model, base_url=_service_address(block.get('base_url')))
     return dict(model=model)
+
+
+def _refuse_credential(text):
+    """Model names and addresses are saved and shown by status: a key pasted into one is refused.
+
+    Only the forms the secret filter knows are recognized, also when percent-encoded.
+    """
+    from beyin_v3_secrets import _redact_secrets
+    for _ in range(3):
+        if _redact_secrets(text, [], False)[1]:
+            raise ValueError('credential_in_setting')
+        text = urllib.parse.unquote(text)
 
 
 def _service_address(base):
@@ -499,6 +512,7 @@ def _service_address(base):
     host = urllib.parse.urlsplit(base).netloc
     if '%' in host or not host.isascii():
         raise ValueError('endpoint_invalid')
+    _refuse_credential(base)
     return base.rstrip('/')
 
 
@@ -1235,7 +1249,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                     os.replace(temporary,path)
             except OSError: result['diagnostics'].append('cache_write_failed')
     except Exception as exc:
-        safe_codes={'config_invalid','env_file_invalid','endpoint_invalid','payload_invalid','budget_exceeded','answers_invalid','credentials_missing','deadline_exceeded','purpose_invalid','configuration_changed',
+        safe_codes={'config_invalid','env_file_invalid','endpoint_invalid','payload_invalid','budget_exceeded','answers_invalid','credentials_missing','deadline_exceeded','purpose_invalid','configuration_changed','credential_in_setting',
                     'laya_state_too_large','laya_state_truncated','laya_checkpoint_mismatch','source_or_dependency_changed'}
         code=str(exc) if isinstance(exc,ValueError) and str(exc) in safe_codes else 'request_failed'
         issue=getattr(exc,'issue',None)
@@ -1472,7 +1486,8 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
             raise ValueError('config_invalid')
         try:
             supplied[name] = _model_block(spec, dict(supplied.get(name, {}), **options))
-        except ValueError:
+        except ValueError as exc:
+            if str(exc) == 'credential_in_setting': raise
             raise ValueError(name + '_model_invalid' if set(options) == {'model'} else 'config_invalid') from None
         options = {}
     if options and supplied.get('provider',DEFAULTS['provider'])!='laya':

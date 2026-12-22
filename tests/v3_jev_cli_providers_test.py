@@ -129,6 +129,10 @@ class ProviderCommandTest(unittest.TestCase):
             self.assertIn(part, human)
         before = (self.state / 'jev.json').read_bytes()
         self.cli('shadow', '--provider', provider, '--base-url', 'https://user@example.invalid/v1', code=1)
+        secret = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        refused = self.cli('shadow', '--provider', provider, '--base-url', base + '/' + secret, code=1)
+        self.assertNotIn(secret.encode(), refused.stdout + refused.stderr)
+        self.assertIn('ortam degiskenine', json.loads(refused.stderr)['hint'])
         self.assertEqual((self.state / 'jev.json').read_bytes(), before)
 
 

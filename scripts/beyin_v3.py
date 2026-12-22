@@ -699,6 +699,8 @@ ERROR_HINTS = {
     "provider_not_chosen": ("jev.json icindeki saglayici adi eski surumde yalniz bir etiketti, bu servise veri gonderme secimi "
                             "degildi; Jev secim yapilana kadar kapali. Bu servis icin: jev shadow --provider <ad>. "
                             "TypeSafe icin: jev shadow --provider typesafe."),
+    "credential_in_setting": ("Adreste ya da model adinda bir anahtar gorunuyor; bu degerler jev.json'a yazilir ve durum "
+                              "ciktisinda gorunur. Anahtari saglayicinin ortam degiskenine koyun, adresi anahtarsiz verin."),
     "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmali: gemini-decision-2 (varsayilan, olculen), "
                              "gemini-decision-1 (olculen) ya da gemini-decision-N[-surum]."),
     "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmali: gpt-6-luna (varsayilan, olculmedi) "
