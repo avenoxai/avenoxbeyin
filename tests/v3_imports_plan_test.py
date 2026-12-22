@@ -395,11 +395,14 @@ class HostileTreeTest(Base):
     def test_empty_yaml_values_are_not_filled(self):
         # An empty string, null, a comment or a block indicator with no lines under it leaves the
         # description as empty as a bare `description:`, so the finding must stay.
-        for value in ('""', "''", '~', 'null', 'Null', '# sonra', '""  # sonra', '|', '>-'):
+        for value in ('""', "''", '~', 'null', 'Null', '# sonra', '""  # sonra', '|', '>-', '|\n\n',
+                      '|\nlicense: MIT', '# sonra\n  # yorum'):
             content = ('---\nname: x\ndescription: ' + value + '\n---\n').encode()
             source = write(self.base / ('bos' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
             self.assertEqual(self.review(source)[1], {'frontmatter'}, value)
-        for value in ('"#"', 'x # not', "'null'", '|\n  satir', 'nullable'):
+        # A block scalar may open with a blank line or a Markdown heading; both keep the text under them.
+        for value in ('"#"', 'x # not', "'null'", '|\n  satir', 'nullable', '|\n\n  satir', '>-\n  # Başlık\n  satir',
+                      '# sonra\n  # yorum\n  satir'):
             content = ('---\nname: x\ndescription: ' + value + '\n---\n').encode()
             source = write(self.base / ('dolu' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
             self.assertEqual(self.review(source)[1], set(), value)

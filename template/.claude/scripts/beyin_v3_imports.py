@@ -156,6 +156,17 @@ def _blank(value):
                                        and set(value[1:]) <= set('+-123456789'))
 
 
+def _continued(body, at, block):
+    """The indented lines under row `at` hold a value; a # line is text in a block scalar, else a comment."""
+    for row in range(at + 1, len(body)):
+        text = body[row].strip()
+        if text and body[row][:1] not in (' ', '\t'):
+            return False
+        if text and (block or text[0] != '#'):
+            return True
+    return False
+
+
 def _frontmatter(head):
     """(name and description are filled, a capability key is present). Values are never kept."""
     lines = head.removeprefix(b'\xef\xbb\xbf').split(b'\n')
@@ -172,8 +183,8 @@ def _frontmatter(head):
             filled = {key.strip().strip('"\'') for key, _, value in rows if not _blank(value)}  # "name": is a key too
             for at, row in enumerate(body):  # `key:` with only an indented continuation is a filled value too
                 key, _, value = row.partition(':')
-                if (row[:1].isalpha() or row[:1] in '"\'') and _blank(value) and at + 1 < len(body) \
-                        and body[at + 1][:1] in (' ', '\t') and body[at + 1].strip()[:1] not in ('', '#'):
+                if (row[:1].isalpha() or row[:1] in '"\'') and _blank(value) \
+                        and _continued(body, at, value.strip()[:1] in ('|', '>')):
                     filled.add(key.strip().strip('"\''))
             return ({'name', 'description'} <= filled,
                     bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
