@@ -38,6 +38,8 @@ Tamamlanmamış bir güncelleme veya geri alma varsa `doctor`, `update --check` 
 
 `update --check` resmi stable release'i inceler ve paketi geçici alanda doğrular. Vault ve mevcut runtime dosyalarını değiştirmez. Paket verilmezse ağ erişimi gerekir. `update` aynı doğrulamadan sonra yeni sürümü uygular. Aynı sürüme ikinci güncelleme no-op'tur; sayısal sürüm sırası kullanılır. Eski bir paketi yükleyerek downgrade yapılmaz; geri dönüş için `rollback` kullanılır.
 
+Beyin eklentisi etkin bir Hermes profili kullanıyorsan, başarılı güncellemeden sonra ilgili gateway veya Desktop arka ucunu yeniden başlat. [Hermes için güncelleme sonrası adımlar](HERMES.md#güncellemeden-sonra-yerel-oturumlar-ve-kanallar).
+
 Açılmış paketten `scripts/install_v3.py` ile aynı sürümü aynı kasa yoluna yeniden
 kurarsan son sürüm yükseltmesinin geri dönüş yedeği korunur. Kurucunun `--plan`
 çıktısında `preserved_rollback_version` hangi sürüme dönebileceğini gösterir.
@@ -219,12 +221,28 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
   her platformda doldurulur, uyarı yalnız Windows'ta verilir; macOS ve Linux'ta bir
   symlink her süreç için aynı yere gider, bölünme doğurmaz.
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
+- `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
+  komutları burada çalışmaz (aşağıdaki sandbox notu).
 - `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
 Bunlar bilgi amaçlıdır; `doctor` durumunu yükseltmezler. Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.
+
+### Sandbox içindeki istemci state klasörünü listeleyemiyorsa (#1680)
+
+Beyin kişisel veri taşıyan klasörlerini (`state`, altındaki `markdown-journal`, kasadaki
+`.beyin-note-write`) yalnız sahibine açık oluşturur. Windows'ta Python 3.12.4 ve sonrası bu
+isteği gerçek bir erişim kuralına çevirir: klasör üst dizinin izinlerini devralmaz, yalnız
+sahibine, yöneticilere ve SYSTEM'e açıktır. Kısıtlı yetkiyle çalışan bir istemci (örneğin Codex'in
+Windows `workspace-write` ortamı) klasör yazılabilir kök olarak verilse bile içini
+listeleyemeyebilir. Bu, bozuk kurulum değildir.
+
+- `doctor` bu durumda sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
+- `note-read` yalnız `.beyin-note-write` kapalıysa çalışır; `state` kapalıysa çalışmaz.
+- Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
+  sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.
 
 ### Yönlendirme öncesi yolla sabitlenmiş eski kurulumlar
 
@@ -301,7 +319,7 @@ kullanır; kullanıcı notları ve mevcut state dizini korunur.
 
 ## Neler değişir?
 
-Paket yalnız yönetilen motor dosyaları, kurulu giriş/başlatıcılar, üç çekirdek skill ve istemci bağlantılarını günceller. Aynı adlı özel skill veya değiştirilmiş yönetilen script sessizce ezilmez. İlgisiz kullanıcı ayarları desteklenen birleştirme kurallarıyla korunur. Markdown notlar, Companion metinleri ve eski günlük/bilgi kaynakları paket içeriğiyle değiştirilmez.
+Paket yalnız yönetilen motor dosyaları, kurulu giriş/başlatıcılar, beş resmi beceri (`beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`) ve istemci bağlantılarını günceller. Aynı adlı özel skill veya değiştirilmiş yönetilen script sessizce ezilmez. İlgisiz kullanıcı ayarları desteklenen birleştirme kurallarıyla korunur. Markdown notlar, Companion metinleri ve eski günlük/bilgi kaynakları paket içeriğiyle değiştirilmez.
 
 V2 geçişinde hash ile tanınan stok writer'lar geri alınabilir, etkisiz girişlerle değiştirilir. Böylece önceden açılmış istemcide kalan eski komut da model derleyicisini yeniden başlatmaz. Özelleştirilmiş runner'lar ve proje dışındaki zamanlayıcılar ayrıca değerlendirilir. [Geçiş rehberi](MIGRATION.md).
 
@@ -327,14 +345,14 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.28.1.zip" --version 3.28.1
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.30.0.zip" --version 3.30.0
 ```
 
-Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç skill'i içerir. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
+Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
 
 ## V3.1 sürüm bildirimleri
 
-V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı sürüm her prompt'ta tekrar gösterilmez. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
+V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı yerel durum dizinini paylaşan istemcilerde oturum bildirimi kasa ve sürüm başına 24 saatte en fazla bir kez gösterilir. Hedef sürümü veya daha yenisini kurduğunda ya da `update --dismiss X.Y.Z` ile o sürümü ertelediğinde hatırlatmalar durur. Eski sürümlerin gösterim ve erteleme kayıtları ayırt edilemediği için bu kayıtlardaki sürümler sessiz kalır. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
 
 `update --check --metadata-only` yalnız sürüm bilgisini okur: ZIP indirmez, paket kodu çalıştırmaz ve vault/runtime/cache yazmaz. Tam `update --check` mevcut paket doğrulamasını ve geçici sentetik kurulumu çalıştırmaya devam eder. Metadata sonucu paketin kurulabilirlik kanıtı değildir. Ağ hatası “güncelsin” anlamına gelmez; doctor son başarılı kontrol tarihini ve durumu gösterir.
 

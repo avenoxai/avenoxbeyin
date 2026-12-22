@@ -86,7 +86,7 @@ Anything but 0: stop, tell the user what the code means, do not improvise a fix.
 
 ## PHASE 3: Verify
 
-Run all three and report each result:
+Run all four and report each result:
 
 ```powershell
 Test-Path "<VAULT_PATH>\.claude\scripts\flush.py"
@@ -118,7 +118,7 @@ girdi/çıktı kapalı kalır, POSIX yeni oturum davranışı değişmez. Bu, no
 alt süreçlerin gereksiz konsol penceresi açmasını önlemeyi hedefler; açıkça
 yeni pencere isteyen harici araçları gizleme garantisi değildir.
 
-Bu iki yönetilen dosyayı eski sürümde elle değiştirdiysen güncelleyici yine
+Bu iki yönetilen dosyayı (`.claude/scripts/beyin_v3_hook.py` ve `.claude/scripts/beyin_v3_releases.py`) eski sürümde elle değiştirdiysen güncelleyici yine
 `content differs` ile durabilir. Düzeltme eski manifestteki hash'i değiştirmez
 ve yerel düzenlemeni otomatik ezmez. Önce değişikliği yedekleyip diff'i incele;
 yalnız bu workaround olduğundan eminsen dosyayı **kurulu sürümün** doğrulanmış

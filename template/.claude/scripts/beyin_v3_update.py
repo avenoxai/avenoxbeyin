@@ -845,6 +845,10 @@ def recover(vault, state):
     with locked(vault, state): return _recover_locked(vault, state)
 
 
+# Seconds per command, only to stop a hung release: healthy ones have needed more than 30 on Windows.
+PREFLIGHT_TIMEOUT = 120
+
+
 def _preflight(stage, files):
     for name, data in files.items():
         if name.endswith('.py'):
@@ -861,7 +865,8 @@ def _preflight(stage, files):
     environment['PYTHONDONTWRITEBYTECODE'] = '1'
     for command in (['init'], ['sync'], ['context','checksum'], ['receipt','--file',str(receipt)]):
         result = subprocess.run([sys.executable,str(stage/'scripts/beyin_v3.py'),'--vault',str(test_vault),'--state',str(test_state)]+command,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=environment)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=PREFLIGHT_TIMEOUT, env=environment)
         if result.returncode:
             raise ValueError('release synthetic runtime preflight failed: ' + command[0])
         try: payload = json.loads(result.stdout)

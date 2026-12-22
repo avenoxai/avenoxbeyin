@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_note_metadata as note_metadata
 import beyin_v3_notes as notes
 import beyin_v3_sync as sync
 
@@ -126,12 +127,12 @@ with open(sys.argv[1], 'a+b') as handle:
 
     def pending_creation(self):
         path = self.vault / 'notes/new.md'
-        original = sync._safe_replace
+        original = note_metadata.publish_new
         def fail(src, dst):
             if Path(dst) == path:
                 raise OSError('synthetic failure before source creation')
             return original(src, dst)
-        with patch.object(sync, '_safe_replace', side_effect=fail):
+        with patch.object(note_metadata, 'publish_new', side_effect=fail):
             with self.assertRaises(OSError):
                 self.engine.note_create('notes/new.md', 'pending creation')
         self.assertEqual(len(list(self.engine.journal.glob('*.json'))), 1)
@@ -152,7 +153,7 @@ except Exception as exc:
     result = {'error': type(exc).__name__}
 print(json.dumps(result))
 '''
-        original = sync._safe_replace
+        original = note_metadata.publish_new
         child_results = []
         def replace(src, dst):
             if Path(dst) == path:
@@ -163,7 +164,7 @@ print(json.dumps(result))
                 self.assertEqual(child.returncode, 0, child.stderr)
                 child_results.append(json.loads(child.stdout))
             return original(src, dst)
-        with patch.object(sync, '_safe_replace', side_effect=replace):
+        with patch.object(note_metadata, 'publish_new', side_effect=replace):
             self.assertEqual(self.engine.sync()['status'], 'succeeded')
         self.assertEqual(child_results, [{'error': 'NoteConflict'}])
         self.assertIn(b'pending creation', path.read_bytes())

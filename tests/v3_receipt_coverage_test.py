@@ -727,6 +727,52 @@ class ReceiptCoverageTest(unittest.TestCase):
         self.assertIs(edited_data.get("knowledge"), True)
         self.assertIn("at", cli_data)
 
+    def test_mark_session_edit_marks_all_present_nested_client_sessions(self):
+        """Nested client IDs mark every present session so reverse nesting never drops a reminder."""
+        concept = self.vault / "knowledge" / "concepts" / "nested.md"
+        concept.parent.mkdir(parents=True, exist_ok=True)
+        concept.write_text("# Nested\n", encoding="utf-8")
+        reminders_dir = self.state / "receipt-reminders"
+        claude_hash = hashlib.sha256(b"claude-inner").hexdigest()
+        ag_hash = hashlib.sha256(b"ag-inner").hexdigest()
+        pi_hash = hashlib.sha256(b"pi-outer").hexdigest()
+        # Corrupt one existing marker to verify per-session isolation does not block siblings.
+        reminders_dir.mkdir(parents=True, exist_ok=True)
+        (reminders_dir / f"{claude_hash}.edited").write_text("{corrupt", encoding="utf-8")
+        original_cwd = os.getcwd()
+        os.chdir(self.vault)
+        try:
+            with patch.dict(os.environ, {
+                "PI_SESSION_ID": "pi-outer",
+                "CLAUDE_CODE_SESSION_ID": "claude-inner",
+                "ANTIGRAVITY_CONVERSATION_ID": "ag-inner",
+            }, clear=False):
+                mark_session_edit(self.state, self.vault, "knowledge/concepts/nested.md")
+        finally:
+            os.chdir(original_cwd)
+        # Siblings must still be marked even though Claude's .edited file had invalid JSON.
+        self.assertTrue((reminders_dir / f"{claude_hash}.cli").is_file())
+        self.assertTrue((reminders_dir / f"{ag_hash}.cli").is_file())
+        self.assertFalse((reminders_dir / f"{pi_hash}.cli").exists())
+        for digest in (ag_hash, pi_hash):
+            data = json.loads((reminders_dir / f"{digest}.edited").read_text(encoding="utf-8"))
+            self.assertIn("at", data)
+            self.assertIs(data.get("knowledge"), True)
+        # Clean Claude marker and confirm reverse nesting marks Claude .edited + .cli and Pi .edited.
+        (reminders_dir / f"{claude_hash}.edited").unlink()
+        os.chdir(self.vault)
+        try:
+            with patch.dict(os.environ, {
+                "PI_SESSION_ID": "pi-outer",
+                "CLAUDE_CODE_SESSION_ID": "claude-inner",
+            }, clear=False):
+                mark_session_edit(self.state, self.vault, "knowledge/concepts/nested.md")
+        finally:
+            os.chdir(original_cwd)
+        claude_data = json.loads((reminders_dir / f"{claude_hash}.edited").read_text(encoding="utf-8"))
+        self.assertIs(claude_data.get("knowledge"), True)
+        self.assertTrue((reminders_dir / f"{claude_hash}.cli").is_file())
+
     def test_env_session_resolves_antigravity_and_isolates_harnesses(self):
         """env_session('antigravity') uses ANTIGRAVITY_CONVERSATION_ID even inside a Claude shell."""
         env_session = cli_beyin_v3.env_session

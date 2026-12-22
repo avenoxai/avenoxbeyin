@@ -1,4 +1,5 @@
 """Explicit forgetting of a single receipt. Durable intent contains only its filename hash."""
+import errno
 import hashlib
 import json
 import os
@@ -146,6 +147,8 @@ def _remove_checked(path, expected, pending):
     if not _file(info) or info.st_nlink != 1 or hashlib.sha256(parked.read_bytes()).digest() != expected:
         # Never replace a newer file. Leave an unresolved version for the owner.
         try:
+            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(parked, path, follow_symlinks=False)
         except (OSError, NotImplementedError):
             pass

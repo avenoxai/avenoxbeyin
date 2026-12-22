@@ -140,6 +140,33 @@ def _walk(source, unreadable):
     return found
 
 
+# YAML that leaves a key without a value: an empty string or null. A block indicator (| or >)
+# is filled only by the indented lines under it, as a bare `key:` is.
+_EMPTY_SCALARS = frozenset(('', '""', "''", '~', 'null', 'Null', 'NULL'))
+
+
+def _blank(value):
+    for at, char in enumerate(value):
+        if char == '#' and (at == 0 or value[at - 1] in ' \t'):
+            value = value[:at]  # a comment is no value
+            break
+    value = value.strip()
+    # A block indicator with its chomping and indentation marks: |, >-, |2, >+1.
+    return value in _EMPTY_SCALARS or (value[:1] in ('|', '>') and len(value) <= 3
+                                       and set(value[1:]) <= set('+-123456789'))
+
+
+def _continued(body, at, block):
+    """The indented lines under row `at` hold a value; a # line is text in a block scalar, else a comment."""
+    for row in range(at + 1, len(body)):
+        text = body[row].strip()
+        if text and body[row][:1] not in (' ', '\t'):
+            return False
+        if text and (block or text[0] != '#'):
+            return True
+    return False
+
+
 def _frontmatter(head):
     """(name and description are filled, a capability key is present). Values are never kept."""
     lines = head.removeprefix(b'\xef\xbb\xbf').split(b'\n')
@@ -151,9 +178,16 @@ def _frontmatter(head):
                 block = b'\n'.join(lines[1:end]).decode('utf-8')
             except UnicodeDecodeError:
                 return False, False
-            rows = [row.partition(':') for row in block.splitlines() if row[:1].isalpha()]
-            filled = {key.strip() for key, _, value in rows if value.strip()}
-            return {'name', 'description'} <= filled, bool({key.strip() for key, _, _ in rows} & CAPABILITY_KEYS)
+            body = block.splitlines()
+            rows = [row.partition(':') for row in body if row[:1].isalpha() or row[:1] in '"\'']
+            filled = {key.strip().strip('"\'') for key, _, value in rows if not _blank(value)}  # "name": is a key too
+            for at, row in enumerate(body):  # `key:` with only an indented continuation is a filled value too
+                key, _, value = row.partition(':')
+                if (row[:1].isalpha() or row[:1] in '"\'') and _blank(value) \
+                        and _continued(body, at, value.strip()[:1] in ('|', '>')):
+                    filled.add(key.strip().strip('"\''))
+            return ({'name', 'description'} <= filled,
+                    bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
     return False, False
 
 

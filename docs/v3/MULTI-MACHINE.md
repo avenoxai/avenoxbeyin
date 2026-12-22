@@ -34,7 +34,7 @@ kopyalama talimatı değildir.
 | Notlar ve companion dosyaları | evet | Markdown kaynak gerçektir. |
 | `.beyin-daily-layout.json` | evet | `preferences --daily-layout flat\|v3\|off` vault'un ortak görünüm yolunu seçer. Aynı vault'a yazan makineler aynı tercihi ve bu seçeneği destekleyen motor sürümünü kullanmalıdır. |
 | `.beyin-exclusions.json` | evet | `--exclude-component` ve `--include-component` seçimleri kurucuda da `preferences` komutunda da bu dosyada saklanır ve vault'u paylaşan her makinede geçerlidir. Değişiklik öbür makineye pull ile geçip orada bir sonraki kurulumda ya da yeni sürüme güncellemede uygulanır. O zamana kadar `doctor` farkı `pending_exclusions` alanında gösterir. |
-| `.beyin-parts.json` | evet | `seed/person-template`, `seed/companion` ve `jobs/skill-mirror` kararı kasanındır; dosyayı tanıyan her makine bir sonraki kurulumda ve kanca işçisi turunda uygular. Dosyayı tanımayan eski sürümlü makine bu kararları uygulamaz. Git çakışması ya da bozuk dosya üç parçayı her makinede bekletir (çalışmazlar, `doctor` bildirir); daha yeni bir sürümün yazdığı bilinmeyen değer de o parçayı bekletir ([PARTS.md](PARTS.md#beyin-partsjson)). |
+| `.beyin-parts.json` | evet | `hooks/claude`, `hooks/codex`, `seed/person-template`, `seed/companion`, `jobs/skill-mirror` ve `jobs/receipt-gate` kararları kasanındır; dosyayı tanıyan her makine bir sonraki kurulumda ve kanca işçisi turunda uygular. Dosyayı tanımayan eski sürümlü makine bu kararları uygulamaz. Git çakışması ya da bozuk dosya bu altı parçayı her makinede bekletir (bekleyen tohum ve iş parçaları çalışmaz, mevcut kanca kayıtları bulunduğu gibi korunur; `doctor` bildirir); daha yeni bir sürümün yazdığı bilinmeyen değer de o parçayı bekletir ([PARTS.md](PARTS.md#beyin-partsjson)). |
 | `.beyin-workspaces.json` | evet | `workspace` komutlarının üstverisidir (ad, tür, yaşam döngüsü, provision durumu). Klasör bağlantıları `.beyin-projects.json` içinde kalır; ikisi birlikte eşitlenmelidir. |
 | `🔮 850-Companion/Arşiv/` | evet | `companion-compact` metni canlı dosyadan çıkarıp arşive taşır ve yerine tek bir işaret satırı bırakır. Arşiv tek makinede kalırsa öbür makine içi boş bir işaret görür. Arşivdeki `visibility: private` otomatik bağlama girmez demektir, git dışı demek değildir. |
 | `receipts/` | evet | Receipt dosyası yazıldıktan sonra değişmez ve adı `event_id` özetidir (`beyin_v3_sync.py` `receipt()`). Öbür makine yeni receipt'i bir sonraki `sync`'te kendi veritabanına alır (`_scan_receipts()`). |
@@ -305,6 +305,19 @@ göre sıralar, en yenisini korur.
   kalır; `sync` uyarı vermez ve iki makinenin görünümleri sessizce ayrışır. Bunu önlemek için
   `event_id`'nin sonuna kart başlığındaki gibi `Receipt session=` değerinin ilk 8 karakterini
   ekle: `ortak-konu-2026-09-27-3f9a1c2b`.
+
+### İkinci kopyadan elle bağlam okumak
+
+[#1604](https://github.com/avenoxai/avenoxbeyin/issues/1604) için geçici bir yol: İkinci kopya ayrı, eşitlenmeyen yerel state ile zaten kurulmuşsa ve bu kopyaya bağlı istemci kancaları ya da başka Beyin yazıcıları çalışmıyorsa, eşitlemenin bitmesini bekle. Sonra ikinci kopyanın kökünden çalıştır:
+
+```sh
+python3 beyin.py recap --human
+python3 beyin.py context --no-sync "aranacak konu"
+```
+
+İlk komut (`--json` eklemeden) yerel indeksi yeniler; `daily/v3/` veya `knowledge/v3/` görünümlerini üretmez. İkinci komut mevcut indeksi okur; yeni notlar geldikten sonra önce ilk komutu yinele. Yenileme bekleyen bir kaynak işlemi veya çakışma nedeniyle durursa, durumu ana kasada incele; ikinci kopyada normal `sync` veya `recover-views` çalıştırarak devam etme.
+
+Bu yalnızca bu iki komut için elle okuma yoludur; dosya sistemi yazma koruması, Hermes kancaları için bir kopya modu veya Syncthing desteği değildir. Mevcut eşitleme uyarılarını temizlemez.
 
 ### Last-Session kartlarını başka bir araçla birleştirme
 

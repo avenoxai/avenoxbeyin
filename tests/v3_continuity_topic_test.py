@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as runtime
 import beyin_v3_continuity as continuity
 import beyin_v3_sync as sync_mod
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, patient_hook
 
 
 class ContinuityTopicTest(unittest.TestCase):
@@ -120,7 +120,7 @@ class ContinuityTopicTest(unittest.TestCase):
             for n in range(12):
                 (vault / f'other{n}.md').write_text(f'Yeşil bahçe serası ve kargo teslimi {n}.', encoding='utf-8')
             self.assertEqual(sync_mod.SyncEngine(vault, state).sync()['status'], 'succeeded')
-            hook = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
+            hook = patient_hook(root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')
 
             def send(query, turn, session='main'):
                 event = dict(hook_event_name='UserPromptSubmit', session_id=session, event_id=turn,
@@ -248,11 +248,12 @@ class ContinuityTopicTest(unittest.TestCase):
             (vault / 'guide.md').write_text('Winter plum calendar. GLOBALPROOF', encoding='utf-8')
             self.assertEqual(sync_mod.SyncEngine(vault, state).sync()['status'], 'succeeded')
 
+            script = patient_hook(root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')
+
             def ask(session, folder, prompt, project=None):
                 event = dict(hook_event_name='UserPromptSubmit', session_id=session,
                              event_id=session + prompt, prompt=prompt, project=project,
                              cwd=str(vault / 'Projects' / folder))
-                script = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
                 result = run_python(script, ['--vault', vault, '--state', state, '--harness', 'codex'],
                                     vault, env, payload=event)
                 self.assertEqual(result.returncode, 0)
@@ -344,7 +345,7 @@ class ContinuityTopicTest(unittest.TestCase):
             (vault / 'deploy.md').write_text('# Deploy\n\n' + self.deployment + '\n', encoding='utf-8')
             self.assertEqual(sync_mod.SyncEngine(vault, state).sync()['status'], 'succeeded')
 
-            hook = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
+            hook = patient_hook(root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')
             cmd = [sys.executable, str(hook), '--vault', str(vault), '--state', str(state),
                    '--harness', 'claude', '--event', 'UserPromptSubmit']
             env = inherited_env(HOME=str(home), USERPROFILE=str(home))

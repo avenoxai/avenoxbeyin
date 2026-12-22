@@ -261,10 +261,18 @@ class PerfBudgetTest(unittest.TestCase):
         import unicodedata
         _, vault, _, env = self.fixtures[0]
         with clean_environ(**env), installed_runtime(vault) as modules:
-            for text in ('ASCII', 'İğne ı 🧭 列車 Café ᄒ ᅡ ᆫ', ''.join(map(chr, range(768, 880)))):
-                normalized = unicodedata.normalize('NFKD', (text * 100).casefold())
-                expected = ''.join(c for c in normalized if not unicodedata.combining(c)).replace('ı', 'i')
-                self.assertEqual(modules[0]._fold(text * 100), expected)
+            ascii_controls = ''.join(map(chr, range(128)))
+            samples = (
+                '', ascii_controls, 'PLAN-2026	I' * 100, None,
+                'İğne ı 🧭 列車 Café ᄒ ᅡ ᆫ' * 100,
+                'Ａ K Straße İ é â ‐',
+                ''.join(map(chr, range(768, 880))) * 100,
+            )
+            for text in samples:
+                with self.subTest(text_type=type(text).__name__, length=len(str(text))):
+                    normalized = unicodedata.normalize('NFKD', str(text).casefold())
+                    expected = ''.join(c for c in normalized if not unicodedata.combining(c)).replace('ı', 'i')
+                    self.assertEqual(modules[0]._fold(text), expected)
 
     def test_concrete_followup_reads_each_source_once_without_continuity(self):
         reads = []

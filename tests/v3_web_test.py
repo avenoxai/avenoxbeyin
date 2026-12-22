@@ -1228,6 +1228,14 @@ class WebReviewTest(WebFixture):
         self.assertEqual(response.status, 200)
         self.assertIn(b'/api/gozden-gecir', js)
 
+    def test_review_drafts_read_the_turkish_durum_field(self):
+        # The core reads `durum` when `status` is missing (_status_value); the draft list must too.
+        self.write('notes/durum-taslak.md', '---\ntitle: Durum taslağı\ndurum: Taslak\n---\nGövde\n')
+        self.write('notes/durum-aktif.md', '---\ntitle: Aktif not\nstatus: active\ndurum: taslak\n---\nGövde\n')
+        self.core.run('sync')
+        taslaklar = self.core.review()['taslaklar']
+        self.assertEqual([(t['baslik'], t['durum']) for t in taslaklar], [('Durum taslağı', 'Taslak')])
+
 
 class WebTaskSummaryTest(unittest.TestCase):
     def test_task_summary_counts_all_visible_open_tasks_before_truncation(self):
@@ -1256,13 +1264,31 @@ class WebTaskSummaryTest(unittest.TestCase):
             self.assertEqual(data['acik_sayilari'], {'toplam': 3, 'aktif': 1, 'engellenmis': 1})
 
 
+class WebTitleTest(unittest.TestCase):
+    def test_a_tag_line_is_not_the_title(self):
+        # An Obsidian tag line (#gorev #acil) is not a heading: a heading needs a space after its #.
+        for text, title in (('#gorev #acil\n\n# Faturayı öde\n', 'Faturayı öde'), ('#etiket\nDüz metin\n', 'Düz metin'),
+                            ('## Başlık\nmetin\n', 'Başlık'), ('Düz satır\n', 'Düz satır'),
+                            ('#1 öncelik: fatura\n', '#1 öncelik: fatura'), ('#yalniz-etiket\n', 'fatura'),
+                            # Only an opening marker is syntax: a # inside the line is the user's text.
+                            ('C# notları\n', 'C# notları'), ('Süt al # not\n', 'Süt al # not'),
+                            ('# C# ve F#\n', 'C# ve F#'), ('## Kural ##\n', 'Kural'), ('#\nmetin\n', 'metin')):
+            with self.subTest(text=text):
+                self.assertEqual(web._title({'text': text, 'source': 'tasks/fatura.md'}), title)
+
+
+# A hang guard, not a speed check: the scripts finish in well under a second, but the first Node
+# start on a busy Windows runner has taken longer than 15 seconds.
+NODE_TIMEOUT = 60
+
+
 class WebReviewNavigationTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_review_panel_ignores_obsolete_navigation_responses(self):
         script = Path(__file__).with_name('v3_web_review_navigation_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=NODE_TIMEOUT,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
@@ -1271,7 +1297,7 @@ class WebReviewNavigationTest(unittest.TestCase):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
             ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
-            capture_output=True, timeout=15,
+            capture_output=True, timeout=NODE_TIMEOUT,
         )
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 

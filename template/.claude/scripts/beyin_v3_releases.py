@@ -301,6 +301,7 @@ def coordination(state):
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS claims (name TEXT PRIMARY KEY, at REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS notices (vault TEXT, version TEXT, PRIMARY KEY(vault,version))')
+            db.execute('CREATE TABLE IF NOT EXISTS reminders (vault TEXT, version TEXT, shown_at REAL, PRIMARY KEY(vault,version))')
             yield db
     finally:
         db.close()
@@ -362,8 +363,16 @@ def notification(vault, state, now=None):
     if result['status'] != 'available': return ''
     try:
         with coordination(state) as db:
+            db.execute('BEGIN IMMEDIATE')
+            key = (vault_key(vault), result['version'])
+            if db.execute('SELECT 1 FROM notices WHERE vault=? AND version=?', key).fetchone(): return ''
+            # Sample after locking so concurrent clients cannot look like a clock reversal.
+            shown_at = time.time() if now is None else now
             before = db.total_changes  # rowcount is -1 for INSERT under a Turkish locale on Python 3.12
-            db.execute('INSERT OR IGNORE INTO notices VALUES (?,?)', (vault_key(vault), result['version']))
+            db.execute('''INSERT INTO reminders (vault, version, shown_at) VALUES (?,?,?)
+                          ON CONFLICT(vault,version) DO UPDATE SET shown_at=excluded.shown_at
+                          WHERE excluded.shown_at < reminders.shown_at
+                             OR excluded.shown_at - reminders.shown_at >= ?''', (*key, shown_at, DAY))
             changed = db.total_changes != before
         if not changed: return ''
         command = 'py -3' if os.name == 'nt' else 'python3'

@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import HANG_GUARD, inherited_env, patient_hook, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -41,13 +41,14 @@ class ParallelSessionsTest(unittest.TestCase):
         # A real install: the hook under test is the installed copy, not the template.
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
                                  '--state', str(self.state)], capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, timeout=120)
+                                env=self.env, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.launcher = patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')
 
     def cli(self, *args):
         result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_cli.py'), '--vault',
                                  str(self.vault), '--state', str(self.state), *args], capture_output=True, text=True,
-                                encoding='utf-8', env=self.env, cwd=self.vault, timeout=60)
+                                encoding='utf-8', env=self.env, cwd=self.vault, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -57,10 +58,10 @@ class ParallelSessionsTest(unittest.TestCase):
                         'cwd': str(self.vault)}, **fields)
         if prompt is not None:
             payload['prompt'] = prompt
-        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault',
+        result = subprocess.run([sys.executable, str(self.launcher), '--vault',
                                  str(self.vault), '--state', str(self.state), '--harness', harness],
                                 input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.vault, timeout=60)
+                                env=self.env, cwd=self.vault, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = [line for line in result.stdout.splitlines() if line.strip()]
         self.assertEqual(len(lines), 1, result.stdout)
@@ -277,7 +278,7 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertEqual({path.name: path.read_bytes() for path in self.markers.iterdir()}, before)
         human = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--human'],
                                capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.vault,
-                               timeout=60)
+                               timeout=HANG_GUARD)
         self.assertEqual(human.returncode, 0, human.stderr)
         self.assertIn('Paralel oturum bildirimi: acik', human.stdout)
 
@@ -316,10 +317,10 @@ class ParallelSessionsTest(unittest.TestCase):
             'event_id': 'win-prompt-1', 'cwd': str(self.vault), 'prompt': 'test prompt'
         }
         res_b = subprocess.run(
-            [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+            [sys.executable, str(self.launcher),
              '--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
             input=json.dumps(payload_b), capture_output=True, text=True, encoding='utf-8',
-            env=self.env, cwd=self.vault, timeout=60
+            env=self.env, cwd=self.vault, timeout=HANG_GUARD
         )
         self.assertEqual(res_b.returncode, 0, res_b.stderr)
         lines_b = self.notice(json.loads(res_b.stdout.strip()))
@@ -336,10 +337,10 @@ class ParallelSessionsTest(unittest.TestCase):
             'event_id': 'win-prompt-2', 'cwd': str(self.vault), 'prompt': 'test prompt 2'
         }
         res_b2 = subprocess.run(
-            [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+            [sys.executable, str(self.launcher),
              '--vault', str(self.vault), '--state', str(state_b), '--harness', 'codex'],
             input=json.dumps(payload_b2), capture_output=True, text=True, encoding='utf-8',
-            env=self.env, cwd=self.vault, timeout=60
+            env=self.env, cwd=self.vault, timeout=HANG_GUARD
         )
         self.assertEqual(res_b2.returncode, 0, res_b2.stderr)
         lines_b2 = self.notice(json.loads(res_b2.stdout.strip()))

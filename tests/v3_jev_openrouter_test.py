@@ -15,7 +15,7 @@ import unittest
 import urllib.error
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, isolated_env, run_python, windows_runtime_env
+from v3_package_helpers import ROOT, isolated_env, run_python, unhurried_advisor, windows_runtime_env
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -578,7 +578,8 @@ class ProviderPinTest(Case):
         self.environ(TYPESAFE_API_KEY=TS_KEY)
         for provider in ('typesafe', 'vercel'):
             with self.subTest(provider=provider):
-                client.set_mode(self.state, 'on', provider=provider)
+                # The file 3.29.0 saved for either name; choosing vercel now asks for a bridge address.
+                self.write(dict(mode='on', provider=provider))
                 fake = Fake(model='jev-1.13.0')
                 result = self.evaluate(transport=fake, source_versions={'p': provider})
                 self.assertNotIn('provider', fake.calls[0]['body'])
@@ -641,6 +642,7 @@ class EngineTest(Case):
 
     def setUp(self):
         super().setUp()
+        unhurried_advisor(self, advisor)
         self.vault = self.root / 'vault'
         self.vault.mkdir()
         self.store = runtime.MemoryStore(self.state, self.vault)
@@ -715,6 +717,13 @@ class EngineTest(Case):
         self.assertEqual(memory['jev']['relations']['support']['choice'], 'supports')
         self.assertNotIn('shadow_not_applied', memory['diagnostics'])
         self.assertTrue(all(c['endpoint'] == client.OPENROUTER_ENDPOINT and c['key'] == OR_KEY for c in fake.calls))
+
+    def test_memory_uses_reported_model_for_alias(self):
+        client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))
+        memory = assess_memory(self.store, self.proposal(), project='quartz', transport=self.scored({}))
+        self.assertEqual(memory['jev']['reported_model'], MEASURED)
+        self.assertEqual(memory['route'], 'candidate_for_agent_review')
+        self.assertFalse(memory['memory_written'])
 
     def test_manual_context_answer_and_memory_never_apply_another_model(self):
         client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))
