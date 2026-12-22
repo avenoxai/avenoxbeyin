@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, patient_hook, run_python
 
 
 NOTES = {
@@ -42,14 +42,15 @@ def _measure(notes, cases, folders=None):
             (vault / path).parent.mkdir(parents=True, exist_ok=True)
             (vault / path).write_text(body, encoding='utf-8')
         run_python(vault / 'beyin.py', ['sync'], vault, env).check_returncode()
+        # These rows measure content, so a slow runner must not empty them (HOOK_BUDGET).
+        hook = patient_hook(root, vault / '.claude/scripts/beyin_v3_hook.py')
         rows = []
         for number, (group, prompt, expected, project) in enumerate(cases):
             payload = dict(hook_event_name='UserPromptSubmit', session_id=f'case-{number}', prompt=prompt,
                            cwd=str(vault))
             if project:
                 payload['project'] = project
-            process = run_python(vault / '.claude/scripts/beyin_v3_hook.py',
-                                 ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env, payload)
+            process = run_python(hook, ['--vault', vault, '--state', state, '--harness', 'claude'], vault, env, payload)
             process.check_returncode()
             output = json.loads(process.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
             rows.append(dict(group=group, prompt=prompt, expected=expected,
