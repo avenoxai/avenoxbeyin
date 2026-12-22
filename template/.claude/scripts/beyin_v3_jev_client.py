@@ -483,12 +483,23 @@ def _model_block(spec, block):
     if not isinstance(model, str) or not spec.model_pattern.fullmatch(model):
         raise ValueError('config_invalid')
     if spec.custom_base:
-        base = block.get('base_url')
-        if not isinstance(base, str) or any(c.isspace() or ord(c) < 32 or c in '@?#\\' for c in base):
-            raise ValueError('endpoint_invalid')
-        _endpoint(base)
-        return dict(model=model, base_url=base.rstrip('/'))
+        return dict(model=model, base_url=_service_address(block.get('base_url')))
     return dict(model=model)
+
+
+def _service_address(base):
+    """An address the user gives for one service (openai-compatible, Vercel), without a trailing slash.
+
+    The host must read as it is dialed: urllib decodes %2e or %3a in it and name lookup folds
+    full-width letters and dots, so a checked host could differ from the one that gets the key.
+    """
+    if not isinstance(base, str) or any(c.isspace() or ord(c) < 32 or c in '@?#\\' for c in base):
+        raise ValueError('endpoint_invalid')
+    _endpoint(base)
+    host = urllib.parse.urlsplit(base).netloc
+    if '%' in host or not host.isascii():
+        raise ValueError('endpoint_invalid')
+    return base.rstrip('/')
 
 
 def _service_url(spec, config):
@@ -772,12 +783,13 @@ def _vercel_address(config, env):
     base = env.get('VERCEL_BASE_URL', env.get('TYPESAFE_BASE_URL', config['base_url']))
     if _typesafe_host(base):  # also the default base_url: no Vercel address was given
         raise ValueError('endpoint_invalid')
-    return base
+    return _service_address(base)
 
 
 def _typesafe_host(url):
     try:
-        return urllib.parse.urlsplit(url).hostname == 'api.typesafe.ai'
+        # A trailing dot names the same host.
+        return (urllib.parse.urlsplit(url).hostname or '').rstrip('.') == 'api.typesafe.ai'
     except ValueError:
         return False  # _endpoint refuses it
 

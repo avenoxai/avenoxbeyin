@@ -113,6 +113,21 @@ class RegistryTest(unittest.TestCase):
                 self.assertEqual(status['key_variable'], 'VERCEL_API_KEY' if expected[1] == 'own' else 'TYPESAFE_API_KEY')
                 self.assertEqual(status['vercel']['endpoint'] + '/v1/systemone', expected[0])
 
+    def test_no_spelling_of_the_typesafe_host_gets_the_vercel_key(self):
+        # urllib or the name lookup turns each of these into api.typesafe.ai.
+        for base in ('https://api.typesafe.ai', 'https://API.TypeSafe.ai/v1', 'https://api.typesafe.ai.', 'https://api.typesafe.ai:443',
+                     'https://api%2etypesafe.ai', 'https://api.typesafe.ai%3a443', 'https://%61pi.typesafe.ai',
+                     'https://\uff41pi.typesafe.ai', 'https://api\u3002typesafe\u3002ai'):
+            for config, env in (({}, dict(VERCEL_API_KEY='own', VERCEL_BASE_URL=base)),
+                                (dict(base_url=base), dict(VERCEL_API_KEY='own')),
+                                ({}, dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL=base))):
+                with self.subTest(base=ascii(base), env=sorted(env)), patch.dict(os.environ, env, clear=True):
+                    (self.state / 'jev.json').write_text(json.dumps(dict(config, mode='shadow', provider='vercel', vercel={})))
+                    calls, result = self.sent()
+                    self.assertEqual(calls, [])
+                    self.assertIn('endpoint_invalid', result['diagnostics'])
+                    self.assertIsNone(client.status(self.state)['vercel']['endpoint'])
+
     def test_a_vercel_file_saved_by_3_29_0_keeps_its_destination(self):
         other_app = dict(VERCEL_API_KEY='other-app', VERCEL_BASE_URL='https://other-app.invalid')
         for config, env, expected in (
@@ -242,7 +257,8 @@ class RegistryTest(unittest.TestCase):
         # The key goes to this address: plain http only to loopback, never another scheme.
         os.environ['OPENAI_COMPATIBLE_API_KEY'] = 'fixture'
         for base in ('http://example.invalid/v1', 'http://sub.localhost:8123/v1',
-                     'ftp://example.invalid/v1', 'file:///tmp/v1'):
+                     'ftp://example.invalid/v1', 'file:///tmp/v1',
+                     'https://example%2einvalid/v1', 'https://\uff45xample.invalid/v1'):
             with self.subTest(base=base):
                 with self.assertRaises(ValueError):
                     client.set_mode(self.state, 'shadow', provider='openai-compatible',
