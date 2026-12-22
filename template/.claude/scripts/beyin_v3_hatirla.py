@@ -787,7 +787,7 @@ def window(vault, state, ui, graphical=False):
         title.pack(side='left')
         close = tk.Label(header, text='×', bg=P['bg'], fg=P['muted'], font=ui._font(20), cursor='hand2')
         close.pack(side='right')
-        close.bind('<Button-1>', lambda _e: root.destroy())
+        close.bind('<Button-1>', lambda _e: close_escape())
         close.bind('<Enter>', lambda _e: close.configure(fg=P['text']))
         close.bind('<Leave>', lambda _e: close.configure(fg=P['muted']))
         drag = {}
@@ -1098,7 +1098,8 @@ def window(vault, state, ui, graphical=False):
     listing.bind('<<ListboxSelect>>', show)
     listing.bind('<Double-Button-1>', do_copy)
     button.bind('<Button-1>', do_copy)
-    root.protocol('WM_DELETE_WINDOW', root.destroy)
+    # Beside Yakala every way out returns to its note field: Esc, Kopyala, the drawn × and Alt+F4.
+    root.protocol('WM_DELETE_WINDOW', close_escape if side_mode else root.destroy)
     root.minsize(W, 1)
     x, top = ui._popup_position(work, W, 460)
     if side_anchor:

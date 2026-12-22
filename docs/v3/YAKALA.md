@@ -593,8 +593,8 @@ py -3 beyin.py yakala hatirla-yaninda acik
   Yakala'nın sağında, sığmazsa solunda, o da sığmazsa varsayılan konumda (çalışma alanına sığacak
   biçimde) açar. Aynı Yakala oturumunda Hatırla zaten açıksa ya da henüz açılıyorsa ikinci
   **Ctrl+F** yeni pencere açmaz, var olan Hatırla'yı öne getirip arama kutusuna odak verir.
-  Hatırla'da **Esc** yalnız Hatırla'yı kapatır; onu açan Yakala penceresi hâlâ görünürse odağı not
-  alanına döndürür (önceki Yakala kapatıldıysa yeni bir Yakala oturumuna otomatik bağlanmaz).
+  Hatırla'da **Esc**, **×** ya da **Alt+F4** yalnız Hatırla'yı kapatır; onu açan Yakala penceresi hala
+  görünürse odağı not alanına döndürür (önceki Yakala kapatıldıysa yeni bir Yakala oturumuna otomatik bağlanmaz).
   Yakala'da **Esc** yalnız Yakala'yı kapatır. Pencere davranışı yalnız Windows'ta değişir.
   macOS ve Linux'ta komut ayarı gösterip kaydedebilir. Bu sistemlerde `etkili` alanı `false` döner.
 

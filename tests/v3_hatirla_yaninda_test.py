@@ -655,7 +655,7 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
                 patch.object(hatirla, 'refresh', return_value={'status': 'guncel'}), \
                 patch.object(yakala, '_style_mac'), \
                 patch.object(yakala, '_win_dpi'), \
-                patch.object(yakala, '_win_dwm'), \
+                patch.object(yakala, '_win_managed_chrome') as self.chrome, \
                 patch.object(yakala, '_win_hwnd', return_value=777), \
                 patch.object(yakala, '_win_monitor', return_value=work), \
                 patch.object(yakala, '_win_place') as win_place:
@@ -765,6 +765,38 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
                     patch.object(yakala, '_win_focus', return_value=True) as focus:
                 self.run_hatirla(lambda w: w.key('<Escape>'), env=env)
             focus.assert_not_called()
+
+    def test_drawn_close_button_and_alt_f4_return_focus_to_yakala_like_esc(self):
+        side_env = {'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555',
+                    'BEYIN_HATIRLA_YAKALA_PID': '1234'}
+        user = Mock()
+        user.IsWindow.return_value, user.IsWindowVisible.return_value, user.IsIconic.return_value = 1, 1, 0
+        user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({555: 1234})
+        user.GetClassNameW.side_effect = _fake_class_setter({555: 'TkTopLevel'})
+        ways = {'close button': lambda w: w.label('×').handlers['<Button-1>'](None),
+                'Alt+F4': lambda w: w.root.protocols['WM_DELETE_WINDOW']()}
+        for way, close in ways.items():
+            for mode, env, expected in (('beside Yakala', side_env, [555]), ('standalone', {}, [])):
+                with self.subTest(way=way, mode=mode), \
+                        patch.object(ctypes, 'WinDLL', return_value=user, create=True), \
+                        patch.object(yakala, '_win_focus', return_value=True) as focus:
+                    scripted, _, _, _ = self.run_hatirla(close, env=env)
+                self.assertFalse(scripted.alive)
+                self.assertEqual([c.args[0] for c in focus.call_args_list], expected)
+
+    def test_side_window_keeps_the_custom_title_row_and_frame_on_every_monitor(self):
+        for anchor, work in (('200,180,600,320', (0, 0, 1920, 1040)), ('-1700,180,600,320', (-1920, 0, 0, 1040))):
+            seen = {}
+
+            def look(w):
+                seen['title'] = w.label('✻  Hatırla').master
+                seen['close'] = w.label('×').master
+                w.root.destroy()
+            with self.subTest(anchor=anchor):
+                scripted, _, _, _ = self.run_hatirla(
+                    look, env={'BEYIN_HATIRLA_YANINDA': anchor, 'BEYIN_HATIRLA_YAKALA_HWND': '555'}, work=work)
+                self.chrome.assert_called_once_with(scripted.root)
+                self.assertIs(seen['title'], seen['close'])
 
     def test_copy_returns_focus_to_yakala_like_esc(self):
         side_env = {'BEYIN_HATIRLA_YANINDA': '200,180,600,320', 'BEYIN_HATIRLA_YAKALA_HWND': '555',
