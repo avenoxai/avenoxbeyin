@@ -480,7 +480,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 title = raw_title_val.get('title') or raw_title_val.get('baslik') or ''
                 if not title:
                     for line in live_lines:
-                        if line.startswith('#'):
+                        # A heading needs a space after its #s; #etiket is an Obsidian tag.
+                        if re.match(r'#{1,6}[ \t]', line):
                             title = line.lstrip('#').strip()
                             break
                 if not title:
@@ -798,7 +799,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                         if not title:
                             for line in head.splitlines():
                                 sline = line.strip()
-                                if sline.startswith('#'):
+                                if re.match(r'#{1,6}[ \t]', sline):
                                     title = sline.lstrip('#').strip()
                                     break
                     except OSError:
