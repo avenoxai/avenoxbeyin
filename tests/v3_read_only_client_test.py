@@ -1,0 +1,251 @@
+"""A client that may read the vault and the state but not write them (#1679, #1680).
+
+Codex's read-only sandbox refuses every create, chmod and open for writing, and a sandboxed
+client can also be refused the contents of Beyin's private folders. note-read must still answer
+with all its path and privacy checks.
+"""
+import contextlib
+import errno
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from v3_package_helpers import install, isolated_env, run_python
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_notes as notes
+from beyin_v3_sync import SyncEngine
+
+SPEC = importlib.util.spec_from_file_location('read_only_client_cli', ROOT / 'scripts/beyin_v3.py')
+cli = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(cli)
+ROOTED = os.name == 'nt' or (hasattr(os, 'geteuid') and os.geteuid() == 0)
+HOLDER = '''import sys
+from types import SimpleNamespace
+from pathlib import Path
+from beyin_v3_notes import locked
+with locked(SimpleNamespace(root=Path(sys.argv[1]))):
+    print('locked', flush=True)
+    sys.stdin.read()
+'''
+
+
+@contextlib.contextmanager
+def writes_refused(code=errno.EACCES):
+    """What the operating system answers a read-only client, on every platform."""
+    original = Path.open
+
+    def refuse(path, *args, **kwargs):
+        raise OSError(code, os.strerror(code), str(path))
+
+    def opened(path, mode='r', *args, **kwargs):
+        if set(mode) & set('wax+'):
+            refuse(path)
+        return original(path, mode, *args, **kwargs)
+
+    with patch.object(Path, 'mkdir', refuse), patch.object(Path, 'chmod', refuse), \
+            patch.object(Path, 'open', opened):
+        yield
+
+
+class _Case(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='v3-read-only-client-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.vault, self.state = self.root / 'vault', self.root / 'state'
+        (self.vault / 'notes').mkdir(parents=True)
+        self.note = self.vault / 'notes/ornek.md'
+        self.note.write_bytes('Yerel örnek.\n'.encode())
+        self.lock = self.vault / notes.LOCAL_DIRECTORY / 'writer.lock'
+
+    def index(self):
+        self.engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(self.engine.store.close)
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+
+    def read(self, source='notes/ornek.md', state=None):
+        return cli.main(['--vault', str(self.vault), '--state', str(state or self.state), 'note-read', source],
+                        return_result=True)
+
+    def tree(self):
+        found = {}
+        for base in (self.vault, self.state):
+            for path in [base, *sorted(base.rglob('*'))]:
+                info = path.lstat()
+                found[path.relative_to(self.root).as_posix()] = (info.st_mode, info.st_mtime_ns, info.st_size)
+        return found
+
+    def forbid(self, folder):
+        """Take the folder's contents away, as a sandbox without its access rule sees it."""
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+
+
+class NoteReadWithoutWritingTest(_Case):
+    def test_a_refused_client_reads_the_note_and_changes_nothing(self):
+        self.index()
+        for prepared in (False, True):  # before any writer made the lock folder, and after
+            if prepared:
+                self.engine.note_read('notes/ornek.md')
+            self.assertEqual(self.lock.exists(), prepared)
+            before = self.tree()
+            for code in (errno.EACCES, errno.EPERM, errno.EROFS):
+                with self.subTest(prepared=prepared, errno=errno.errorcode[code]), writes_refused(code):
+                    result, status = self.read()
+                    self.assertEqual((status, result.get('content')), (0, 'Yerel örnek.\n'), result)
+            self.assertEqual(self.tree(), before)
+
+    @unittest.skipIf(os.name == 'nt', 'Windows chmod has no folder modes')
+    def test_an_allowed_client_leaves_the_state_as_it_is_too(self):
+        self.index()
+        self.state.chmod(0o750)
+        before = {name: value for name, value in self.tree().items() if name.startswith('state')}
+        self.assertEqual(self.read()[1], 0)
+        self.assertEqual({name: value for name, value in self.tree().items() if name.startswith('state')}, before)
+
+    def test_the_checks_of_a_read_stay(self):
+        self.index()
+        view = self.vault / 'daily/2026-12-20.md'
+        view.parent.mkdir()
+        view.write_text('Üretilmiş görünüm, başlığı silinmiş.\n', encoding='utf-8')
+        with self.engine.store._connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipt_views(path TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+            db.execute('INSERT INTO receipt_views VALUES (?,?)', ('daily/2026-12-20.md', '0' * 64))
+        for folder in ('Passwords', 'tasks'):
+            (self.vault / folder).mkdir()
+            (self.vault / folder / 'x.md').write_text('gizli\n', encoding='utf-8')
+        (self.vault / 'notes/uretilmis.md').write_text('---\ngenerated: true\n---\nx\n', encoding='utf-8')
+        with writes_refused():
+            for source, reason in (('daily/2026-12-20.md', 'managed source'), ('tasks/x.md', 'managed source'),
+                                   ('notes/uretilmis.md', 'managed source'), ('Passwords/x.md', 'sensitive directory'),
+                                   ('.beyin-preferences.json', 'visible vault-relative'),
+                                   ('../state/v3-install.json', 'visible vault-relative')):
+                with self.subTest(source=source):
+                    result, status = self.read(source)
+                    self.assertEqual(status, 1, result)
+                    self.assertIn(reason, result['message'])
+
+    def test_another_vaults_index_is_refused(self):
+        self.index()
+        other = self.root / 'baska'
+        (other / 'notes').mkdir(parents=True)
+        (other / 'notes/ornek.md').write_text('Başka kasa.\n', encoding='utf-8')
+        result, status = cli.main(['--vault', str(other), '--state', str(self.state), 'note-read', 'notes/ornek.md'],
+                                  return_result=True)
+        self.assertEqual((status, result['message']), (1, 'runtime belongs to another vault'))
+
+    def test_the_first_read_still_initializes_the_index(self):
+        self.assertEqual(self.read()[1], 0)
+        self.assertTrue((self.state / 'memory.sqlite3').is_file())
+
+    def test_a_refused_client_without_an_index_is_told_why(self):
+        with writes_refused():
+            result, status = self.read()
+        self.assertEqual((status, result['error'], result['status']), (1, 'PermissionError', 'error'))
+        self.assertIn('state klasorune yazabilen bir istemciden', result.get('hint', ''))
+
+    @unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
+    def test_an_unlistable_lock_folder_does_not_hide_the_note(self):
+        self.index()
+        self.engine.note_read('notes/ornek.md')
+        self.forbid(self.lock.parent)
+        result, status = self.read()
+        self.assertEqual((status, result.get('content')), (0, 'Yerel örnek.\n'), result)
+
+    def test_other_lock_failures_are_not_read_around(self):
+        self.index()
+        with writes_refused(errno.ENOSPC), self.assertRaises(OSError) as raised:
+            self.engine.note_read('notes/ornek.md')
+        self.assertEqual(raised.exception.errno, errno.ENOSPC)
+
+    def test_a_linked_lock_is_refused(self):
+        self.index()
+        self.engine.note_read('notes/ornek.md')
+        outside = self.root / 'disarida.lock'
+        outside.write_bytes(b'')
+        self.lock.unlink()
+        try:
+            self.lock.symlink_to(outside)
+        except OSError as exc:
+            self.skipTest('symlink creation unavailable: ' + str(exc))
+        with writes_refused(), self.assertRaisesRegex(ValueError, 'symlink or junction'):
+            self.engine.note_read('notes/ornek.md')
+
+
+class SharedLockTest(_Case):
+    def setUp(self):
+        super().setUp()
+        self.index()
+        self.engine.note_read('notes/ornek.md')  # an allowed client has created the lock
+
+    @contextlib.contextmanager
+    def writer(self):
+        env = dict(isolated_env(self.root / 'home'), PYTHONPATH=str(ROOT / 'template/.claude/scripts'))
+        child = subprocess.Popen([sys.executable, '-c', HOLDER, str(self.vault)], env=env, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), 'locked')
+            yield
+        finally:
+            child.communicate('', timeout=30)
+
+    def test_a_refused_reader_still_waits_for_a_running_writer(self):
+        original = notes.vault_locked
+
+        def bounded(vault, timeout=15, **options):
+            return original(vault, timeout=0.1, **options)
+
+        with self.writer(), writes_refused(), patch.object(notes, 'vault_locked', bounded):
+            with self.assertRaisesRegex(notes.NoteConflict, 'writer busy'):
+                self.engine.note_read('notes/ornek.md')
+        with writes_refused():
+            self.assertEqual(self.engine.note_read('notes/ornek.md')['content'], 'Yerel örnek.\n')
+
+    def test_a_shared_hold_keeps_writers_out_and_is_never_reused_as_theirs(self):
+        with notes.vault_locked(self.vault, shared=True):
+            with self.assertRaisesRegex(notes.NoteConflict, 'writer busy'):
+                with notes.vault_locked(self.vault, timeout=0.1):
+                    self.fail('a writer entered beside a reader')
+        with notes.vault_locked(self.vault, timeout=0.1):
+            pass
+
+    @unittest.skipIf(os.name == 'nt', 'Windows byte locks are exclusive for every handle')
+    def test_readers_do_not_exclude_each_other(self):
+        with notes.vault_locked(self.vault, shared=True), notes.vault_locked(self.vault, timeout=0.1, shared=True):
+            pass
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and os.path.exists('/usr/bin/sandbox-exec'), 'macOS Seatbelt')
+class SeatbeltReadOnlyTest(unittest.TestCase):
+    """The real refusal: an installed vault under the sandbox Codex uses on macOS."""
+
+    def test_an_installed_vault_answers_note_read(self):
+        with tempfile.TemporaryDirectory(prefix='v3-seatbelt-') as temp:
+            root = Path(temp).resolve()
+            vault, state = root / 'vault', root / 'state'
+            (vault / 'notes').mkdir(parents=True)
+            (vault / 'notes/ornek.md').write_bytes('Yerel örnek.\n'.encode())
+            env = isolated_env(root / 'home')
+            self.assertEqual(install(vault, state, env).returncode, 0)
+            self.assertEqual(run_python(vault / 'beyin.py', ['sync'], vault, env).returncode, 0)
+            profile = '(version 1)(allow default)(deny file-write* (subpath "%s"))' % root
+            sandboxed = ['/usr/bin/sandbox-exec', '-p', profile]
+            probe = subprocess.run([*sandboxed, '/usr/bin/touch', str(state / 'probe')], capture_output=True, timeout=60)
+            if probe.returncode == 0 or b'sandbox_apply' in probe.stderr:
+                self.skipTest('this host cannot apply a nested sandbox')
+            done = subprocess.run([*sandboxed, sys.executable, str(vault / 'beyin.py'), 'note-read', 'notes/ornek.md'],
+                                  cwd=vault, env=env, capture_output=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(json.loads(done.stdout)['content'], 'Yerel örnek.\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

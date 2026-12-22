@@ -459,7 +459,8 @@ first index exists the hook reports pending only. A client that runs its hook
 commands without write access to the runtime state — a sandboxed lifecycle hook
 or a read-only state folder — can still read the vault and the previous index,
 so the turn answers from that index with a one-line note that automatic sync
-cannot run there. Without an index the failure notice stays. Stop and edit hooks
+cannot run there. Without an index the failure notice stays. `note-read` also
+answers such a client from an existing index. Stop and edit hooks
 return promptly. If a worker fails, metadata stays queued and the next event
 retries. Explicit repeated `event_id` values deduplicate queue acknowledgement;
 client events without an ID

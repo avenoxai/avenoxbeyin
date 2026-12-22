@@ -4,7 +4,7 @@ The persistent OS lock is vault-local: an MSIX AppData redirect can split even a
 pinned state path between clients. Uncooperative editors do not take this lock.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import base64
 import errno
@@ -402,11 +402,13 @@ def locked(engine, timeout=15):
 
 
 @contextmanager
-def vault_locked(vault, timeout=15):
+def vault_locked(vault, timeout=15, *, shared=False):
     """Persistent vault-wide OS lock, also usable without a database/SyncEngine.
 
     Order: note lock -> optional companion lock -> database transaction.
     Recovery already holding the DB may only try this lock with timeout=0.
+    shared is for a reader that may not write here: it waits for a running writer through a
+    read-only handle and creates nothing, so a missing or unreadable lock file is an OSError.
     """
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise ValueError('timeout must be a number')
@@ -425,21 +427,22 @@ def vault_locked(vault, timeout=15):
         return
     folder = vault / LOCAL_DIRECTORY
     _unlinked(folder)
-    folder.mkdir(exist_ok=True, mode=0o700)
-    # Also protects existing installs whose top-level .gitignore is user-owned.
-    ignore = folder / '.gitignore'
-    _unlinked(ignore)
-    try:
-        with ignore.open('x', encoding='utf-8') as out:
-            out.write('*\n')
-    except FileExistsError:
-        pass
+    if not shared:
+        folder.mkdir(exist_ok=True, mode=0o700)
+        # Also protects existing installs whose top-level .gitignore is user-owned.
+        ignore = folder / '.gitignore'
+        _unlinked(ignore)
+        try:
+            with ignore.open('x', encoding='utf-8') as out:
+                out.write('*\n')
+        except FileExistsError:
+            pass
     lock = folder / 'writer.lock'
     _unlinked(lock)
     deadline = time.monotonic() + timeout
     while True:
         _unlinked(lock)
-        with lock.open('a+b') as handle:
+        with lock.open('rb' if shared else 'a+b') as handle:
             # Windows can lock byte zero beyond EOF. Do not write a sentinel before
             # acquisition: another handle may already own that byte of an empty file.
             while True:
@@ -450,7 +453,8 @@ def vault_locked(vault, timeout=15):
                         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     else:
                         import fcntl
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        # NFS grants an exclusive lock only to a handle opened for writing.
+                        fcntl.flock(handle.fileno(), (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -483,7 +487,8 @@ def vault_locked(vault, timeout=15):
                 continue
 
             try:
-                held[key] = folder
+                if not shared:  # a shared hold never stands in for the writer's lock
+                    held[key] = folder
                 try:
                     yield folder
                     return
@@ -499,10 +504,29 @@ def vault_locked(vault, timeout=15):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _enter_read_lock(stack, engine):
+    """Reading waits for a running writer but needs no right to write (#1679).
+
+    A read-only sandbox refuses to create the lock or open it for writing; the existing lock is
+    then held shared. Where it cannot be opened at all the note is read without it: a writer
+    replaces the whole file at once and note-edit compares the SHA-256 again.
+    """
+    try:
+        stack.enter_context(locked(engine))
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES, errno.EROFS):
+            raise
+        try:
+            stack.enter_context(vault_locked(engine.root, shared=True))
+        except (FileNotFoundError, PermissionError):
+            pass
+
+
 def read(engine, source):
     from beyin_v3_sync import _hash
     source_path(engine, source)
-    with locked(engine):
+    with ExitStack() as stack:
+        _enter_read_lock(stack, engine)
         path = source_path(engine, source)
         source = path.relative_to(engine.root).as_posix()
         _refuse_tracked_view(engine, source)

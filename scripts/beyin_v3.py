@@ -617,6 +617,20 @@ def load_sync():
     return SyncEngine
 
 
+def note_reader(vault, state):
+    """note-read's engine: with an initialized index nothing in state is created, chmodded or written (#1679).
+
+    Every other case (no index yet, another vault's binding, a damaged database) goes to the
+    ordinary engine, which initializes the runtime or names the problem as before.
+    """
+    SyncEngine = load_sync()
+    from beyin_v3 import MemoryStore
+    try:
+        return SyncEngine.reader(MemoryStore(state, vault, read_only=True))
+    except ValueError:
+        return SyncEngine(vault, state)
+
+
 class JevProviders:
     """Defer the optional client import until Jev is selected, including after registration."""
 
@@ -2640,7 +2654,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        if args.command == "note-read":
+            sync = note_reader(vault, state)
         if sync is not None and policy:
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:
@@ -4428,7 +4444,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = exc.beyin_hint
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
-        elif args.command in ("sync", "receipt") and state is not None and state_write_refused(exc, state):
+        elif args.command in ("sync", "receipt", "note-read") and state is not None and state_write_refused(exc, state):
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
         elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
             for key, value in RECOVERY_REQUIRED.items():
