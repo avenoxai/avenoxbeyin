@@ -24,10 +24,10 @@ GECICI = ('/tmp/', '/private/tmp/')
 EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'([^']*)'|"([^"]*)")\s+""")
 # Komutun önüne gelebilenler: değişken ataması ve sudo, env, timeout, xargs gibi sarmalayıcılar.
-SECENEK = r"(?:\s+(?:-\S+(?:\s+(?!rm\b|shred\b)[\w.{}%@:/,][\w.{}%@:/,-]*)?|\w+=\S*|\d+[smhd]?)){0,6}"
+SECENEK = r"(?:\s+(?:-\S+(?:\s+(?!rm\b|shred\b)[\w.{}%@:/,][\w.{}%@:/,-]*)?|\w+=\S*|\d+[smhd]?)){0,12}"
 ON_EK = (r"(?:(?:\w+=(?:'[^']*'|\"[^\"]*\"|\$\([^)]*\)|(?:\\.|[^\s;&|\\])*)"
          r"|(?:command|env|nice|ionice|time|timeout|exec|busybox|nohup|setsid|stdbuf|sudo|doas|xargs)" + SECENEK + r")\s+){0,6}")
-KOMUT_BASI = (r"(?:^|[;&|(`{\n\"']|\b(?:if|elif|while|until|then|do|else)\s|!\s)[ \t]*" + ON_EK +
+KOMUT_BASI = (r"(?:^|[;&|(`{\n\"']|\b(?=(?:sudo|doas|xargs)\s)|\b(?:if|elif|while|until|then|do|else)\s|!\s)[ \t]*" + ON_EK +
               r"\\?(?:/usr)?(?:/bin/)?")
 GIT = (r"\bgit(?:\s+(?:-[Cc]|--(?:git-dir|work-tree|namespace))\s+(?:\"[^\"]*\"|'[^']*'|\S+)"
        r"|\s+--[\w-]+(?:=\S+)?){0,8}\s+")

@@ -102,6 +102,8 @@ class SilmeKapisiTest(unittest.TestCase):
                     'if rm ~/x; then :; fi', 'ls | xargs -n 1 rm', 'ls | xargs -I {} rm {}', 'sudo -u www-data rm x',
                     'find . -exec /bin/rm {} +', 'git clean --force -d',
                     'git checkout HEAD -- a.py', 'git checkout -q -- a.py', 'git checkout --force main',
+                    'find . -exec sudo rm {} +', 'ssh ev sudo rm -rf /srv/x', 'ssh ev sudo shred /srv/x', '/usr/bin/sudo rm -rf /srv/x',
+                    'ls | /usr/bin/xargs rm -rf /srv/x', 'docker exec a sudo rm x', 'ls | xargs -0 -r -t -x -p -n1 -P4 rm',
                     'git restore --staged --worktree a.py', 'git --git-dir /r reset --hard'], True)
 
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
