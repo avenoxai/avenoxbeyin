@@ -27,6 +27,7 @@ if _MODULE_DIR not in sys.path:
 # report may print. The runtime modules always ship next to this file.
 from beyin_v3 import (
     _tokens,
+    _status_value,
     _status_word,
     _trusted_record,
     _link_fold,
@@ -375,7 +376,8 @@ def _candidate(path: Path, rel_path: str, meta: dict, body: str) -> dict:
         'title': title,
         'tokens': body_tokens | title_tokens,
         'template': template,
-        'status': str(meta.get('status', '')).lower().strip(),
+        # `durum` stands in for a missing status, as the core reads it.
+        'status': str(_status_value(meta) or '').lower().strip(),
         'created_ts': created_ts,
         'updated_ts': updated_ts,
         'words_count': sum(1 for _ in _WORD_RE.finditer(body)),
