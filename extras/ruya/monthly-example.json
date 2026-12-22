@@ -1,0 +1,81 @@
+{
+  "goals": [
+    {
+      "id": "iklim",
+      "project": "Sera",
+      "target": "Sulama denetiminde iki ayrı cihazla sınamayı tamamla.",
+      "date": "2026-11-20",
+      "source": "projects/Sera/Durum.md#L4"
+    },
+    {
+      "id": "akim",
+      "project": "Kanal",
+      "target": "Debi kaydının sürekliliğini doğrula.",
+      "date": "2026-11-21",
+      "source": "projects/Kanal/Durum.md#L3"
+    }
+  ],
+  "events": [
+    {
+      "goal": "iklim",
+      "date": "2026-12-05",
+      "source": "projects/Sera/Durum.md#L8",
+      "kind": "progress",
+      "fact": "Bir cihazla dört ölçüm doğrulandı."
+    },
+    {
+      "goal": "iklim",
+      "date": "2026-12-06",
+      "source": "daily/2026-12-06.md#L5",
+      "kind": "correction",
+      "fact": "Saat kayması düzeltilmeden iki cihazın kayıtları kıyaslanmış.",
+      "pattern": "saat"
+    },
+    {
+      "goal": "akim",
+      "date": "2026-12-07",
+      "source": "daily/2026-12-07.md#L7",
+      "kind": "correction",
+      "fact": "Yaz saatinde mükerrer ölçüm kaydı düzeltildi.",
+      "pattern": "saat"
+    },
+    {
+      "goal": "akim",
+      "date": "2026-12-08",
+      "source": "projects/Kanal/Durum.md#L6",
+      "kind": "defer",
+      "fact": "Denetim bir sonraki saha ziyaretine ertelendi."
+    },
+    {
+      "goal": "akim",
+      "date": "2026-12-12",
+      "source": "projects/Kanal/Durum.md#L7",
+      "kind": "defer",
+      "fact": "İkinci ziyaret kararı bekliyor."
+    },
+    {
+      "goal": "iklim",
+      "date": "2026-12-13",
+      "source": "projects/Sera/Durum.md#L10",
+      "kind": "success",
+      "fact": "UTC etiketli örnekte kayma gözlenmedi."
+    },
+    {
+      "goal": "iklim",
+      "date": "2026-12-14",
+      "source": "daily/2026-12-14.md#L6",
+      "kind": "lesson",
+      "fact": "Ölçümü UTC ile sakla ve görüntülerken yerel saate çevir.",
+      "target": "knowledge/concepts/olcum-saati.md",
+      "knowledge_match": false,
+      "checked_at": "2026-12-15",
+      "checked_source": "knowledge/index.md"
+    }
+  ],
+  "patterns": [
+    {
+      "id": "saat",
+      "relation": "Her iki ölçüm hattında da zaman dilimi belirtilmeyince kayıtlar karışıyor."
+    }
+  ]
+}
