@@ -14,7 +14,7 @@ import unittest
 import urllib.request
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, isolated_env, run_python, windows_runtime_env
+from v3_package_helpers import ROOT, isolated_env, run_python, unhurried_advisor, windows_runtime_env
 
 SCRIPTS = ROOT / 'template/.claude/scripts'
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -376,6 +376,7 @@ class EngineTest(Case):
 
     def setUp(self):
         super().setUp()
+        unhurried_advisor(self, advisor)
         self.vault = self.root / 'vault'
         self.vault.mkdir()
         self.store = runtime.MemoryStore(self.state, self.vault)

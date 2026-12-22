@@ -25,7 +25,7 @@ import unittest
 from unittest import mock
 import zlib
 
-from tests.v3_package_helpers import inherited_env, isolated_path
+from tests.v3_package_helpers import HANG_GUARD, inherited_env, isolated_path
 
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / "extras/kapak-uretimi"
@@ -159,6 +159,27 @@ class FakeApi:
         return [r for r in self.requests if "body" in r]
 
 
+class LimitFromHang(subprocess.Popen):
+    """Applies the job's own time limit once the fake job says it hangs (a file in its work folder).
+
+    All jobs share one limit. Without this a healthy job on a stalled runner is cut as well, and the
+    test cannot tell that from the fault it is for: one hanging job taking the others down."""
+
+    def __init__(self, *args, **kwargs):
+        self.work = Path(kwargs.get("cwd") or ".")
+        super().__init__(*args, **kwargs)
+
+    def communicate(self, input=None, timeout=None):
+        guard = time.monotonic() + HANG_GUARD
+        while True:
+            try:
+                return super().communicate(input, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if (self.work / "hanging").exists() or time.monotonic() > guard:
+                    raise
+                input = None  # already handed over by the first call
+
+
 # --------------------------------------------------------------------------------------------
 # Fake codex executable
 # --------------------------------------------------------------------------------------------
@@ -203,7 +224,8 @@ peak = len(list(running.iterdir()))
 time.sleep(float(os.environ.get("FAKE_CODEX_SLEEP", "0.3")))
 me.unlink()
 if job in os.environ.get("FAKE_CODEX_HANG", "").split(","):
-    time.sleep(60)
+    Path("hanging").touch()
+    time.sleep(300)
 if job in os.environ.get("FAKE_CODEX_FAIL", "").split(","):
     print("simulated failure")
     sys.exit(3)
@@ -277,7 +299,8 @@ me.unlink()
 def listed(name):
     return job in os.environ.get(name, "").split(",")
 if listed("FAKE_AGY_HANG"):
-    time.sleep(60)
+    Path("hanging").touch()
+    time.sleep(300)
 if listed("FAKE_AGY_GARBAGE"):
     print("not json")
     sys.exit(0)
@@ -655,12 +678,14 @@ class CodexPathTest(Base):
 
     def test_hanging_job_times_out_and_the_rest_finish(self):
         started = time.monotonic()
-        code, _, _ = self.run_codex(self.tmp / "o", "--zaman-asimi", "3", FAKE_CODEX_HANG="v02")
-        self.assertLess(time.monotonic() - started, 30)
+        with mock.patch.object(subprocess, "Popen", LimitFromHang):
+            code, _, _ = self.run_codex(self.tmp / "o", "--zaman-asimi", "3", FAKE_CODEX_HANG="v02")
+        self.assertLess(time.monotonic() - started, 240)  # the fake would sleep 300 s
         self.assertEqual(code, 1)
         rows = {r["id"]: r for r in json.loads((self.tmp / "o/manifest.json").read_text(encoding="utf-8"))["isler"]}
         self.assertIn("zaman aşımı", rows["v02"]["hata"])
-        self.assertEqual((rows["v01"]["durum"], rows["v03"]["durum"]), ("tamam", "tamam"))
+        for job in ("v01", "v03"):
+            self.assertEqual(rows[job]["durum"], "tamam", f"{job}: {rows[job].get('hata')}")
 
     def test_references_are_attached_with_flags(self):
         ref = self.tmp / "ref.png"; ref.write_bytes(png_bytes(32, 32))
@@ -763,13 +788,15 @@ class AgyPathTest(Base):
 
     def test_hanging_job_times_out_and_the_rest_finish(self):
         started = time.monotonic()
-        with mock.patch.object(uret, "AGY_PAYI", 1):  # real grace is 30 s on top of agy's own timeout
+        # The real grace is 30 s on top of agy's own timeout.
+        with mock.patch.object(uret, "AGY_PAYI", 4), mock.patch.object(subprocess, "Popen", LimitFromHang):
             code, _, _ = self.run_agy(self.tmp / "o", "--zaman-asimi", "1", FAKE_AGY_HANG="top-down")
-        self.assertLess(time.monotonic() - started, 20)
+        self.assertLess(time.monotonic() - started, 240)  # the fake would sleep 300 s
         self.assertEqual(code, 1)
         rows = self.rows(self.tmp / "o")
         self.assertIn("zaman aşımı", rows["v02"]["hata"])
-        self.assertEqual((rows["v01"]["durum"], rows["v03"]["durum"]), ("tamam", "tamam"))
+        for job in ("v01", "v03"):
+            self.assertEqual(rows[job]["durum"], "tamam", f"{job}: {rows[job].get('hata')}")
 
     def test_references_are_refused_and_cmd_wrapper_is_refused(self):
         ref = self.tmp / "ref.png"; ref.write_bytes(png_bytes(32, 32))

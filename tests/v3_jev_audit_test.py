@@ -11,6 +11,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
+from v3_package_helpers import unhurried_advisor
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 
@@ -39,6 +41,7 @@ class JevAuditTest(unittest.TestCase):
         self.env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
+        unhurried_advisor(self, advisor)
         self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.')
         self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls.')
         self.record('rollback', 'Undo a release: revert the previous commit, then deploy again.')

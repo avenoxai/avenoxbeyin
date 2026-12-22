@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from v3_package_helpers import unhurried_advisor
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3 as rt
@@ -24,6 +26,7 @@ class EvidenceFixture(unittest.TestCase):
         self.vault.mkdir()
         self.store = rt.MemoryStore(Path(temporary.name) / 'state', self.vault)
         self.calls = []
+        unhurried_advisor(self, jev)
 
     def note(self, ident, text, **fields):
         path = self.vault / fields.pop('source', ident + '.md')

@@ -15,7 +15,7 @@ import unittest
 import zipfile
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, inherited_env, install, snapshot, without_hook_clock
+from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, install, snapshot, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -213,7 +213,7 @@ class BridgeTest(unittest.TestCase):
                    '--project-root', str(self.root / 'Projects'), *extra]
         result = subprocess.run(command, input=json.dumps(self.payload if payload is None else payload),
                                 text=True, encoding='utf-8', capture_output=True, env=self.env,
-                                cwd=cwd or self.project, timeout=20)
+                                cwd=cwd or self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -250,7 +250,7 @@ class BridgeTest(unittest.TestCase):
         for arguments, expected in cases:
             with self.subTest(arguments=arguments):
                 process = subprocess.run([sys.executable, str(script), *arguments], env=self.env,
-                                         capture_output=True, text=True, encoding='utf-8', timeout=20)
+                                         capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
                 self.assertEqual(process.returncode, expected, process.stderr)
                 self.assertEqual(snapshot(self.root), before)
                 out, err = io.StringIO(), io.StringIO()
@@ -339,7 +339,7 @@ class BridgeTest(unittest.TestCase):
                    '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
                    '--project-root', str(self.root / 'Projects')]
         result = subprocess.run(command, input=bom_input, capture_output=True, env=self.env,
-                                cwd=self.project, timeout=20)
+                                cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         self.assertIn('hookSpecificOutput', data)
@@ -379,7 +379,7 @@ class BridgeTest(unittest.TestCase):
                                  'note-create', '--file', '-'],
                                 input=json.dumps({'source': 'knowledge/concepts/finding.md',
                                                   'text': '# Durable finding\n'}),
-                                text=True, capture_output=True, env=env, cwd=self.project, timeout=30)
+                                text=True, capture_output=True, env=env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_real_cli_write_does_not_mark_another_project(self):
@@ -433,7 +433,7 @@ class BridgeTest(unittest.TestCase):
         """Run one installed handler the way the client does: its own shell, the project as cwd."""
         command = groups[0]['hooks'][0]['command']
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=30)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -441,7 +441,7 @@ class BridgeTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                  '--state', str(self.state), *args],
                                 input=json.dumps(request) if request is not None else None,
-                                text=True, encoding='utf-8', capture_output=True, timeout=30,
+                                text=True, encoding='utf-8', capture_output=True, timeout=HANG_GUARD,
                                 env=dict(self.env, CLAUDE_CODE_SESSION_ID=session), cwd=self.project)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
@@ -821,7 +821,7 @@ class BridgeTest(unittest.TestCase):
 
         def cli(script, *args):
             return subprocess.run([sys.executable, str(script), '--vault', str(copy), *args],
-                                  capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                                  capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=HANG_GUARD)
 
         engine = (ROOT / 'scripts/beyin_v3.py', '--state', str(self.state), 'bridge')
         for harness in ('claude', 'opencode'):
@@ -849,7 +849,7 @@ class BridgeTest(unittest.TestCase):
         moved = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                 '--state', str(self.state), 'bridge', '--harness', 'claude', '--install',
                                 '--project-root', str(self.project)],
-                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
+                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=HANG_GUARD)
         self.assertEqual(moved.returncode, 0, moved.stderr)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['vault'], str(self.vault))
 
@@ -862,7 +862,7 @@ class BridgeTest(unittest.TestCase):
         for encoding in ('utf-8', 'utf-8-sig'):
             pin.write_text(settings, encoding=encoding)
             result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
-                                    env=self.env, cwd=self.project, timeout=30)
+                                    env=self.env, cwd=self.project, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
             outputs.append(json.loads(result.stdout))
         self.assertIn('hooks', outputs[0])
@@ -877,7 +877,7 @@ class BridgeTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
                                  '--harness', 'claude', '--uninstall'],
                                 capture_output=True, text=True, encoding='utf-8',
-                                env=self.env, cwd=self.project, timeout=30)
+                                env=self.env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreater(json.loads(result.stdout)['removed_count'], 0)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
@@ -890,7 +890,7 @@ class BridgeTest(unittest.TestCase):
         removal = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', '~/Tilde Brain',
                                   '--harness', 'claude', '--uninstall'],
                                  capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.project,
-                                 timeout=30)
+                                 timeout=HANG_GUARD)
         self.assertEqual(removal.returncode, 0, removal.stderr)
         self.assertGreater(json.loads(removal.stdout)['removed_count'], 0)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
@@ -973,7 +973,7 @@ class BridgeTest(unittest.TestCase):
                                 (['--event', 'Stop'], {'Stop', 'PostToolUse'})):
             with self.subTest(extra=extra):
                 result = subprocess.run(base + extra, capture_output=True, text=True, encoding='utf-8',
-                                        env=self.env, cwd=self.project, timeout=30)
+                                        env=self.env, cwd=self.project, timeout=HANG_GUARD)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(set(json.loads(result.stdout)['hooks']), expected)
 
@@ -1178,7 +1178,7 @@ class BridgeTest(unittest.TestCase):
         command = config['beyin-v3-bridge']['PreInvocation'][0]['command']
         payload = dict(conversationId='agy-config', invocationNum=0, workspacePaths=[str(self.project)])
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=20)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Receipt session=', json.loads(result.stdout)['injectSteps'][0]['ephemeralMessage'])
         narrowed = self.invoke(extra=['--print-config', '--event', 'SessionStart'], harness='antigravity')
@@ -1189,9 +1189,9 @@ class BridgeTest(unittest.TestCase):
     def agy_config(self):
         return self.invoke(extra=['--print-config'], harness='antigravity')['beyin-v3-bridge']
 
-    def agy_run(self, command, payload, *, timeout=20):
+    def agy_run(self, command, payload):
         result = subprocess.run(command, shell=True, input=json.dumps(payload), capture_output=True,
-                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=timeout)
+                                text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -1284,14 +1284,12 @@ class BridgeTest(unittest.TestCase):
         base = dict(conversationId='agy-bridge-large', workspacePaths=[str(self.project)],
                     hookEventName='PreInvocation', invocationNum=0, lastUserInput='old prompt',
                     initialNumSteps=count, transcriptPath=str(transcript))
-        # Include cold PowerShell startup on the shared Windows runner for both cases.
-        timeout = 60 if os.name == 'nt' else 20
-        self.assertEqual(self.agy_run(turn, base, timeout=timeout), {})
+        self.assertEqual(self.agy_run(turn, base), {})
         self.assertEqual(self.queued(), [])
 
         count_human = write_large(transcript, 'USER_INPUT')
         self.assertIn('injectSteps', self.agy_run(turn, dict(base, conversationId='agy-bridge-large-human',
-                                                             initialNumSteps=count_human, lastUserInput='new prompt'), timeout=timeout))
+                                                             initialNumSteps=count_human, lastUserInput='new prompt')))
 
     def test_antigravity_bridge_fast_path_skips_hook_and_preferences_imports(self):
         probe = (
@@ -1321,7 +1319,7 @@ class BridgeTest(unittest.TestCase):
                      '--vault', str(self.vault), '--state', str(self.state),
                      '--harness', 'antigravity', '--project-root', str(self.root / 'Projects'), *extra],
                     input=json.dumps(payload), text=True, encoding='utf-8', capture_output=True,
-                    cwd=self.home, env=self.env, timeout=20)
+                    cwd=self.home, env=self.env, timeout=HANG_GUARD)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 report = json.loads(result.stdout)
                 self.assertEqual(report['code'], 0)
@@ -1544,7 +1542,7 @@ class BridgeTest(unittest.TestCase):
         for conversation, (fields, _) in cases.items():
             result = subprocess.run(local['PreInvocation'][0]['command'], shell=True, capture_output=True, text=True,
                                     input=json.dumps(dict(fields, conversationId=conversation, invocationNum=0)),
-                                    encoding='utf-8', env=self.env, cwd=hook_folder, timeout=20)
+                                    encoding='utf-8', env=self.env, cwd=hook_folder, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
         events = {event['session']: event for event in self.queued()}
         self.assertEqual(len(events), len(cases))
@@ -1589,7 +1587,7 @@ class BridgeTest(unittest.TestCase):
         package = self.root / 'candidate.zip'
         def run(*args):
             result = subprocess.run([sys.executable, *map(str, args)], capture_output=True, text=True,
-                                    encoding='utf-8', env=self.env, cwd=self.project, timeout=40)
+                                    encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
             return result
         run(ROOT / 'scripts/build_v3_release.py', '--version', '3.1.1', '--output', package)
@@ -1608,7 +1606,7 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(config['hooks']['PostToolUse'][0]['matcher'], bridge.EDIT_MATCHER)
             command = config['hooks']['SessionStart'][0]['hooks'][0]['command']
             result = subprocess.run(command, shell=True, input=json.dumps(self.payload), capture_output=True,
-                                    text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=20)
+                                    text=True, encoding='utf-8', env=self.env, cwd=self.project, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
             text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
             self.assertIn('Receipt session=', text)
@@ -1894,7 +1892,7 @@ class BridgeTest(unittest.TestCase):
     def raw(self, data):
         command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault), '--state',
                    str(self.state), '--harness', 'claude', '--project-root', str(self.root / 'Projects')]
-        result = subprocess.run(command, input=data, capture_output=True, env=self.env, cwd=self.project, timeout=20)
+        result = subprocess.run(command, input=data, capture_output=True, env=self.env, cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -2214,7 +2212,7 @@ assert '-EncodedCommand ' in command
 assert bridge['hook_arguments'](command) == paths
 """
         result = subprocess.run([sys.executable, '-I', '-c', program, str(script)],
-                                capture_output=True, text=True, env=self.env, timeout=20)
+                                capture_output=True, text=True, env=self.env, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bridge_print_config_cli_and_human_mode(self):
@@ -2232,7 +2230,7 @@ assert bridge['hook_arguments'](command) == paths
         res_human = subprocess.run(
             [sys.executable, str(vault_entry), '--human', 'bridge', '--harness', 'claude',
              '--project-root', str(self.project), '--print-config'],
-            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=20,
+            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=HANG_GUARD,
         )
         self.assertEqual(res_human.returncode, 0, res_human.stderr)
         self.assertNotIn('cannot unpack non-iterable', res_human.stderr)
@@ -2244,7 +2242,7 @@ assert bridge['hook_arguments'](command) == paths
         res_ag = subprocess.run(
             [sys.executable, str(vault_entry), 'bridge', '--harness', 'antigravity',
              '--project-root', str(self.project), '--print-config'],
-            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=20,
+            capture_output=True, text=True, env=self.env, cwd=self.project, timeout=HANG_GUARD,
         )
         self.assertEqual(res_ag.returncode, 0, res_ag.stderr)
         ag_data = json.loads(res_ag.stdout)
@@ -2331,7 +2329,7 @@ assert bridge['hook_arguments'](command) == paths
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
                                  str(target), str(self.project), str(elsewhere)],
                                 capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.root, timeout=60)
+                                cwd=self.root, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertEqual(data['id'], 'beyin-v3-bridge')
@@ -2355,7 +2353,7 @@ assert bridge['hook_arguments'](command) == paths
         # The service directory is inside a project root: falling back to it would bridge the session.
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_NO_FOLDER_DRIVER,
                                  str(target)], capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.project, timeout=60)
+                                cwd=self.project, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), {'lost-1': [], 'lost-2': []})
         self.assertEqual(self.queued(), [])
@@ -2373,7 +2371,7 @@ assert bridge['hook_arguments'](command) == paths
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_RESCOPE_DRIVER,
                                  str(target), str(settings), str(narrowed), str(self.project), str(other)],
                                 capture_output=True, text=True, encoding='utf-8', env=self.env,
-                                cwd=self.root, timeout=60)
+                                cwd=self.root, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         # a: installed root; b: same root after narrowing; c: the new root; d: after the settings are removed.
         self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]), {'a': 1, 'b': 0, 'c': 1, 'd': 0})

@@ -130,10 +130,44 @@ def isolate_user_state(module):
     return default_state
 
 
+# Seconds before a child process counts as hung. This is a guard, never a measurement: Windows CI
+# runners have stalled a healthy installer past 60 s, so a test that measures time sets its own limit.
+HANG_GUARD = 300
+
+
 def run_python(script, args, cwd, env, payload=None):
     return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd, env=env,
                           input=json.dumps(payload).encode('utf-8') if payload is not None else None,
-                          capture_output=True, timeout=60)
+                          capture_output=True, timeout=HANG_GUARD)
+
+
+def patient_hook(folder, hook):
+    """A launcher in `folder` for the script `hook` whose waits outlast a stalled runner.
+
+    The hook answers within HOOK_BUDGET (3.8 s) by leaving context out. A test about what it says
+    must not depend on how fast the runner started Python; a test about the budget runs `hook`."""
+    hook = Path(hook)
+    launcher = Path(folder) / 'patient_hook.py'
+    launcher.write_text(f'''import sys
+sys.path.insert(0, {str(hook.parent)!r})
+import beyin_v3_hook as hook
+import beyin_v3_jev as advisor
+hook.HOOK_BUDGET = hook.SYNC_WAIT = 60
+auto_context = advisor.auto_context
+advisor.auto_context = lambda *args, **kwargs: auto_context(*args, **dict(kwargs, timeout_cap=60))
+sys.argv[0] = {str(hook)!r}
+hook.run_installed()
+''', encoding='utf-8')
+    return launcher
+
+
+def unhurried_advisor(test, advisor):
+    """Let auto_context decide on a stalled runner; a test about its time limit passes timeout_cap."""
+    for limits, values in ((advisor.auto_context.__kwdefaults__, dict(timeout_cap=60.0)),
+                           (advisor.client.DEFAULTS, dict(timeout=10))):  # 10 s: the longest allowed
+        patcher = patch.dict(limits, values)
+        patcher.start()
+        test.addCleanup(patcher.stop)
 
 
 def install(vault, state, env):

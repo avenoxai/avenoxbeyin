@@ -542,13 +542,28 @@ def _collect_open_tasks(
         if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES:
             included.pop()
             continue
-        title = str(rec.get("title") or p.stem).strip()
-        for line in body.splitlines():
+        # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
+        # shell block is not a heading); else the file name.
+        explicit = rec.get("title")
+        # One line: a line break in a JSON title would end the list row it is written to.
+        title = " ".join(str(explicit).split()) if isinstance(explicit, (str, int, float)) else ""
+        fence = ""
+        for line in body.splitlines() if not title else ():
             s = line.strip()
-            if s.startswith("# "):
+            # CommonMark: ```code``` on one line opens nothing; a fence closes with at least as many
+            # of its own marks and nothing after them.
+            mark = re.match(r"`{3,}(?=[^`]*$)|~{3,}", s)
+            if fence:
+                if mark and s.startswith(fence) and not s.strip(fence[0]):
+                    fence = ""
+            elif mark:
+                fence = mark.group(0)
+            elif s.startswith("# "):
                 title = s[2:].strip()
                 break
-        status_label = str(rec.get("status") or "open").strip()
+        title = title or p.stem
+        # The core reads the Turkish `durum` when `status` is missing; so does the label.
+        status_label = str(core["beyin_v3"]._status_value(rec) or "open").strip()
         rel = p.relative_to(vault).as_posix()
         line_out = f"- [{status_label}] {title} (`{rel}`)"
         _, sec_c = core["beyin_v3_secrets"].redact(line_out, state_dir)
