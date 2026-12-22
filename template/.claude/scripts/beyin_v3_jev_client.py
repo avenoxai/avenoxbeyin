@@ -1599,5 +1599,9 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         os.chmod(handle.name,0o600)
         json.dump(supplied,handle,ensure_ascii=False)
         temporary=handle.name
-    os.replace(temporary,path)
+    from beyin_v3_sync import _safe_replace  # a hook reading the file blocks the rename for a moment on Windows
+    try: _safe_replace(temporary,path)
+    except OSError:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     return status(vault)

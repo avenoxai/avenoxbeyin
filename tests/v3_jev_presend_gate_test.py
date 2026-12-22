@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -304,12 +305,13 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
     def run_with(self, change, path):
         """Run one advisor path; `change` happens after its checks, as the client is called."""
         self.calls.clear()
-        real, reached = client.evaluate, []
+        real, reached, once = client.evaluate, [], threading.Lock()
 
         def evaluate(*args, **kwargs):
-            if not reached:
-                change()
-            reached.append(True)
+            with once:  # a split pool calls from several threads: one change, seen by all of them
+                if not reached:
+                    change()
+                reached.append(True)
             return real(*args, **kwargs)
         with patch.object(client, 'evaluate', evaluate):
             self.paths()[path]()

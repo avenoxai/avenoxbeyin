@@ -39,6 +39,20 @@ class RegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'provider_unknown'):
             client.set_mode(self.state, 'on', provider='hand-written')
 
+    def test_the_setting_is_saved_with_the_shared_windows_retry(self):
+        # A hook that is reading jev.json must not make `jev off` fail and leave the advisor on.
+        import beyin_v3_sync as sync
+        client.set_mode(self.state, 'on')
+        with patch.object(sync, '_safe_replace', wraps=sync._safe_replace) as replace:
+            client.set_mode(self.state, 'off')
+        self.assertEqual(replace.call_args.args[1], self.state / 'jev.json')
+        self.assertEqual(client.load_config(self.state)['mode'], 'off')
+        before = (self.state / 'jev.json').read_bytes()
+        with patch.object(sync, '_safe_replace', side_effect=PermissionError(13, 'busy')), self.assertRaises(PermissionError):
+            client.set_mode(self.state, 'on')
+        self.assertEqual([p.name for p in self.state.iterdir()], ['jev.json'])  # no temporary file stays behind
+        self.assertEqual((self.state / 'jev.json').read_bytes(), before)
+
     def test_vercel_never_sends_credentials_to_default_typesafe_endpoint(self):
         os.environ.update(VERCEL_API_KEY='fixture', TYPESAFE_BASE_URL='https://wrong.invalid')
         self.assertEqual(client.set_mode(self.state, 'on', provider='vercel')['mode'], 'on')
