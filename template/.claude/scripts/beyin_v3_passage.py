@@ -234,27 +234,43 @@ def dotted_record_scores(query, ranked):
 
 
 def _clean_query_urls(query):
-    """Clean scheme hosts and bare www, generic-TLD or second-level ccTLD hosts.
-    Other dotted words and URL paths remain unchanged."""
-    pattern = r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]*://)(?:[^\s/@]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])"
+    """Clean hosts and drop URL tails through the end of each whitespace-separated token.
+    Bare hosts lose tails only when recognized and followed by a path."""
+    pattern = re.compile(r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]{0,15}://)(?:[^\s/@?#]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])", re.IGNORECASE)
+
+    def recognized(match):
+        labels = (match.group("host") or match.group("bare")).lower().split(".")
+        return (match.group("scheme") or labels[0] == "www"
+                or labels[-1] in {"com", "net", "org", "io", "dev", "app", "ai", "info", "xyz"}
+                or (len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_TLDS))
+
+    def trim(match):
+        token = match.group()
+        if "?" not in token and "#" not in token:
+            return token
+        for host in pattern.finditer(token):
+            if recognized(host) and (host.group("scheme") or token[host.end():host.end() + 1] == "/"):
+                tail = re.search(r"[?#]", token[host.end():])
+                if tail:
+                    start = host.end() + tail.start()
+                    return token[:start] + token[len(token.rstrip(")]}>\"'.,;:!")):]
+                break
+        return token
 
     def clean(match):
         host = (match.group("host") or match.group("bare")).lower()
         labels = host.split(".")
-        second_levels = {"co", "com", "net", "org", "gov", "edu", "ac"}
-        if (not match.group("scheme") and labels[0] != "www"
-                and labels[-1] not in {"com", "net", "org", "io", "dev", "app", "ai", "info", "xyz"}
-                and not (len(labels[-1]) == 2 and labels[-2] in second_levels)):
+        if not recognized(match):
             return match.group()
         if len(labels) == 4 and all(label.isdigit() for label in labels):
             return " "
         if len(labels) > 1:
             tld = labels.pop()
-            if len(tld) == 2 and labels[-1] in second_levels:
+            if len(tld) == 2 and labels[-1] in _SECOND_LEVEL_TLDS:
                 labels.pop()
         return " ".join(label for label in labels if label != "www") + " "
 
-    return re.sub(pattern, clean, query, flags=re.IGNORECASE)
+    return pattern.sub(clean, re.sub(r"\S+", trim, query))
 
 
 def _query_terms(query, ignored):
