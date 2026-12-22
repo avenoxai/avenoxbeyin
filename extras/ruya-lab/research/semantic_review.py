@@ -40,7 +40,11 @@ def compare(item, hits, encoder):
 
 def review_open(c, vault, state, home, encoder, current):
     import queue_store
-    check = _ruya3_guard(c, vault, state)
+    try:
+        check = _ruya3_guard(c, vault, state)
+    except (OSError, ValueError, sqlite3.Error):
+        # A note moved during the scan. Publishing repeats this check, so only the triage is skipped.
+        return
     rows = c.execute("SELECT id,body,snapshot FROM cards WHERE state IN ('offered','small','ready') "
                      "ORDER BY created DESC LIMIT 12").fetchall()
     remaining = 3
