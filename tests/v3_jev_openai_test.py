@@ -275,6 +275,18 @@ class TranslationTest(Case):
                 self.assertTrue(result['degraded'])
                 self.assertEqual((result['scores'], result.get('answer_issue')), ({}, issue))
 
+    def test_only_the_chosen_model_or_its_dated_snapshot_may_answer(self):
+        for configured, reported, accepted in (
+                (LUNA, LUNA, True), (LUNA, SNAPSHOT, True), (LUNA, LUNA + '-preview', False), (LUNA, SNAPSHOT + '-x', False),
+                (LUNA, LUNA + '-2026', False), (SNAPSHOT, SNAPSHOT, True), (SNAPSHOT, SNAPSHOT + '-2026-10-01', False),
+                (SNAPSHOT, LUNA, False), (LUNA, 'gpt-6.1-luna', False)):
+            with self.subTest(configured=configured, reported=reported):
+                client.set_mode(self.state, 'shadow', provider='openai', laya=dict(model=configured))
+                fake = Fake(); fake.reply = lambda body: openai_reply(body, model=reported)
+                result = self.evaluate(transport=fake)
+                self.assertEqual((result['degraded'], result.get('answer_issue')),
+                                 (not accepted, None if accepted else 'model_mismatch'))
+
     def test_an_answer_without_a_model_is_kept_but_never_applied(self):
         self.measured()
         client.set_mode(self.state, 'on', provider='openai')

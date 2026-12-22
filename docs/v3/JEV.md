@@ -78,7 +78,7 @@ python beyin.py jev shadow --disable answer
 
 Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa çıkmadan `off` modu ile `feature_disabled` teşhisi döndürür.
 
-`auto_context` açıkken `status` çıktısında `automatic_model_calls: true` olur; komut buna, her turda istemin ve en fazla 8 aday `internal`/`public` notun başlığı ile sorguya göre seçilen en fazla 600 karakterlik pasaj görünümünün sağlayıcıya gittiğini söyleyen bir `notice` ekler. Bu metin notun herhangi bir bölümünden gelebilir. `private` notlar gönderilmez. Mod `off` değilken anahtar yoksa `warning` eklenir ve çağrılar yerel sonuca düşer.
+`auto_context` açıkken `status` çıktısında `automatic_model_calls: true` olur; komut buna, her turda istemin ve en fazla 8 aday `internal`/`public` notun başlığı ile sorguya göre seçilen en fazla 600 karakterlik pasaj görünümünün sağlayıcıya gittiğini söyleyen bir `notice` ekler. Bu metin notun herhangi bir bölümünden gelebilir. `private` notlar gönderilmez. Mod `off` değilken anahtar yoksa `warning` eklenir ve çağrılar yerel sonuca düşer. Önbellek bunun dışındadır: aynı istek `cache_ttl` süresi içinde (varsayılan bir saat) yinelenirse önceki puan anahtar olmadan da kullanılır, sağlayıcıya istek gitmez. Puanları hemen bırakmak için `jev off` kullanın.
 
 ### Acil kapatma
 

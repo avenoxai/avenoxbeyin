@@ -250,6 +250,8 @@ class RegistryTest(unittest.TestCase):
             self.assertAlmostEqual(result['scores']['one'], 1.6)
             self.assertEqual(result['calibration'], 'unverified_for_model')
         self.assertEqual(calls, [(status[provider]['endpoint'], 'fixture-' + provider)])
+        rows = [json.loads(line) for line in (self.state / 'jev-calls.jsonl').read_text().splitlines()]
+        self.assertEqual([row.get('provider') for row in rows[-2:]], [provider] * 2)
         if opts:
             self.assertEqual(calls[0][0], 'http://127.0.0.1:8123/v1/chat/completions')
 
@@ -299,6 +301,12 @@ class RegistryTest(unittest.TestCase):
         calls, result = self.sent()
         self.assertEqual((calls, result['diagnostics'], status['vercel']['endpoint']), ([], ['credential_in_setting'], None))
         self.assertNotIn(key, (self.state / 'jev-calls.jsonl').read_text())
+
+    def test_a_hand_written_label_is_not_logged(self):
+        os.environ['TYPESAFE_API_KEY'] = 'fixture'
+        (self.state / 'jev.json').write_text('{"mode":"shadow","provider":"my-own-label"}')
+        self.sent()
+        self.assertNotIn('my-own-label', (self.state / 'jev-calls.jsonl').read_text())
 
     def test_custom_protocol_checks_translated_budget_before_reading_credentials(self):
         with patch.dict(client.PROVIDER_SPECS):

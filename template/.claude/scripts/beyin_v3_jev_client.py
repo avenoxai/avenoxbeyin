@@ -710,7 +710,9 @@ def _openai_model(reported, configured):
     """
     if reported is None:
         return
-    if not isinstance(reported, str) or (reported != configured and not reported.startswith(configured + '-')):
+    snapshot = (isinstance(reported, str) and reported.startswith(configured + '-')
+                and OPENAI_MODEL.fullmatch(reported))  # one date only: a dated setting has no snapshots
+    if reported != configured and not snapshot:
         raise _AnswerInvalid('model_mismatch')
 
 
@@ -1305,6 +1307,8 @@ def log_event(vault, row):
     row = {k: v for k, v in row.items() if k in allowed and (
         v is None or type(v) is bool or (type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1e12) or
         (isinstance(v, str) and re.fullmatch(r'[a-z_]{1,64}', v)) or
+        # A registered name can hold a hyphen; a hand-written label with one stays out.
+        (k == 'provider' and isinstance(v, str) and v in PROVIDERS) or
         # The provider's model identifier (e.g. typesafe/jev-1.14-20261014), the same bound evaluate applies.
         (k == 'reported_model' and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', v)) or
         # The name OpenRouter reports for the serving company (e.g. TypeSafe), same bound as evaluate.
