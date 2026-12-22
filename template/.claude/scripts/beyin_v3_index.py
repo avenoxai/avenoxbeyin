@@ -233,34 +233,56 @@ def read_root(state, vault=None):
     return _read_config(Path(state) / ROOT_CONFIG_NAME, _parse_root, vault)
 
 
-def _last_applied_row(state, key):
-    """Directory keys stored in `metadata.<key>` by the last committed sync, or none.
+def _last_applied_rows(state):
+    """(depth keys, root keys) the last committed sync kept out of the index: the two metadata rows.
 
-    Read-only and best effort: a missing or busy database gives an empty set."""
+    Read-only, one connection and best effort: a missing or busy database gives empty sets."""
+    empty = frozenset(), frozenset()
     database = Path(state) / 'memory.sqlite3'
     if not database.is_file() or database.is_symlink():
-        return frozenset()
+        return empty
     import sqlite3
+    rows = 'index_excluded_dirs', 'index_root_excluded_dirs'
     try:
         db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
         try:
-            row = db.execute('SELECT value FROM metadata WHERE key=?', (key,)).fetchone()
+            stored = dict(db.execute('SELECT key, value FROM metadata WHERE key IN (?,?)', rows))
         finally:
             db.close()
-        value = json.loads(row[0]) if row else []
-    except (OSError, ValueError, sqlite3.Error):
-        return frozenset()
-    return frozenset(name for name in value if isinstance(name, str)) if isinstance(value, list) else frozenset()
+    except (OSError, sqlite3.Error):
+        return empty
+
+    def names(text):
+        try:
+            value = json.loads(text)
+        except (TypeError, ValueError):
+            return frozenset()
+        return frozenset(name for name in value if isinstance(name, str)) if isinstance(value, list) else frozenset()
+
+    return tuple(names(stored.get(row)) for row in rows)
 
 
 def last_applied(state):
-    """Directory keys the last committed sync kept out of the index (the projections row), or none."""
-    return _last_applied_row(state, 'index_excluded_dirs')
+    """Directory keys the last committed sync kept out of the index at any depth, or none."""
+    return _last_applied_rows(state)[0]
 
 
 def last_applied_root(state):
     """Root-only directory keys the last committed sync kept out of the index, or none."""
-    return _last_applied_row(state, 'index_root_excluded_dirs')
+    return _last_applied_rows(state)[1]
+
+
+def _kept(state, keys, root_dir_keys, error, root_error):
+    """(kept, root_kept): the names the last sync kept out that a damaged file may no longer list.
+
+    A name can have moved between the two lists since that sync, and a damaged file cannot say so.
+    While either file is damaged, the top-level folder of every name the last sync applied, from
+    either list, therefore stays out; at any depth only those of index.json, while it is the damaged one."""
+    if error is None and root_error is None:
+        return frozenset(), frozenset()
+    applied, applied_root = _last_applied_rows(state)
+    kept = applied - keys if error is not None else frozenset()
+    return kept, (applied | applied_root) - root_dir_keys - keys - kept
 
 
 def exclusions(state, vault=None):
@@ -282,17 +304,16 @@ def exclusions(state, vault=None):
         report['root_excluded_dirs'] = root_names
     if error is not None:
         report['error'] = error
-        kept = last_applied(state) - keys
-        if kept:
-            keys |= kept
-            report['kept'] = sorted(kept)
     if root_error is not None:
         report['root_error'] = root_error
         if error is None:
             report['error'] = f'{ROOT_CONFIG_NAME}: {root_error}'
-        root_kept = last_applied_root(state) - rkeys
-        if root_kept:
-            report['root_kept'] = sorted(root_kept)
+    kept, root_kept = _kept(state, keys, rkeys, error, root_error)
+    if kept:
+        keys |= kept
+        report['kept'] = sorted(kept)
+    if root_kept:
+        report['root_kept'] = sorted(root_kept)
     return keys, report
 
 
@@ -570,24 +591,19 @@ def doctor(state, vault, sources=(), records=None):
         report['root_file'] = ROOT_CONFIG_NAME
     keys = {dir_key(name) for name in names}
     root_dir_keys = {dir_key(name) for name in root_names}
-    kept_names = ()
-    root_kept_names = ()
     if error is not None:
         report['error'] = error
-        kept = last_applied(state) - keys
-        if kept:
-            kept_names = sorted(kept)
-            report['kept'] = kept_names
-            keys |= kept
     if root_error is not None:
         report['root_error'] = root_error
         if error is None:
             report['error'] = f'{ROOT_CONFIG_NAME}: {root_error}'
-        root_kept = last_applied_root(state) - root_dir_keys
-        if root_kept:
-            root_kept_names = sorted(root_kept)
-            report['root_kept'] = root_kept_names
-            root_dir_keys |= root_kept
+    kept, root_kept = _kept(state, keys, root_dir_keys, error, root_error)
+    if kept:
+        report['kept'] = sorted(kept)
+        keys |= kept
+    if root_kept:
+        report['root_kept'] = sorted(root_kept)
+        root_dir_keys |= root_kept
     active_sources = [source for source in sources if not path_excluded(source, keys, root_dir_keys)]
     hint = vendored_hint(active_sources)
     if hint:
@@ -602,7 +618,7 @@ def doctor(state, vault, sources=(), records=None):
     if vault is not None:
         # Top-level folders whose name looks private and that sync indexes; reads one directory.
         try:
-            found = sensitive_folders(vault, [*names, *root_names, *kept_names, *root_kept_names])
+            found = sensitive_folders(vault, keys | root_dir_keys)
         except OSError:  # an unreadable vault root fails in sync and boundary on its own
             found = {'review': []}
         if found['review']:

@@ -398,7 +398,8 @@ def index_exclusion_lines(report, pruned=False):
     error = report.get('error')
     has_depth_error = bool(error) and (not root_error or error != f'index-root.json: {root_error}')
     if has_depth_error:
-        kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
+        names = [*(report.get('kept') or []), *(() if root_error else report.get('root_kept') or [])]
+        kept = [plain_text(name) for name in names if isinstance(name, str)]
         lines.append('index.json geçersiz (' + plain_text(error) +
                      '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu klasörler (' +
                                                      ', '.join(kept) + ')' if kept else '') +
