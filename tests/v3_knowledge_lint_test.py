@@ -1336,6 +1336,26 @@ And another link on line 8: [[Components/Auth]].
             with self.subTest(note=name):
                 self.assertIn(f"[[knowledge/{name}.md|{label}]]", moc)
 
+    def test_moc_title_reads_quoted_yaml_like_sync(self):
+        # A quoted label is a YAML string: its quotes and escapes are syntax, not part of the title.
+        folder = self.vault / "knowledge"
+        folder.mkdir()
+        cases = (
+            ("double", 'title: "Toplantı \\"önemli\\""', 'Toplantı "önemli"'),
+            ("single", "title: 'Ali''nin planı'", "Ali'nin planı"),
+            ("escape", 'title: "\\u00c7ay molası"', "Çay molası"),
+            ("comment", 'title: "Plan" # taslak', "Plan"),
+            ("plain", "title: Kılavuz # etiket", "Kılavuz # etiket"),
+        )
+        for name, line, title in cases:
+            note = folder / f"{name}.md"
+            note.write_text(f"---\n{line}\n---\nGövde.\n", encoding="utf-8", newline="\n")
+            with self.subTest(note=name):
+                self.assertEqual(linter.extract_note_title(note), title)
+        linter.generate_moc(self.vault)
+        moc = (folder / "MOC.md").read_text(encoding="utf-8")
+        self.assertIn('[[knowledge/double.md|Toplantı "önemli"]]', moc)
+
     def test_moc_title_discards_unusable_labels_and_keeps_markers_unique(self):
         folder = self.vault / "knowledge"
         folder.mkdir()

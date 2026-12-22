@@ -319,7 +319,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
     try:
         from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
         from beyin_v3_hygiene import fold
-        from beyin_v3_triage import _unfenced_thread_lines
+        from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
         return [], [], True
 
@@ -383,11 +383,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         seen_sources.add(source)
         title = str(record.get('title') or '').strip()
         if not title and body_text:
-            for line in _unfenced_thread_lines(body_text.splitlines()):
-                sline = line.strip()
-                if sline.startswith('#'):
-                    title = sline.lstrip('#').strip()
-                    break
+            title = _heading_title(body_text.splitlines())
         if not title:
             title = Path(source).stem
         title = plain_text(title)
