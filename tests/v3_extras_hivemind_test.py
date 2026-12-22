@@ -77,7 +77,8 @@ class KeyInputFeedbackTest(unittest.TestCase):
     def test_rejected_input_explains_the_last_attempt_without_echoing_it(self):
         module = load("hivemind_input", SCRIPT)
         options = mock.Mock(pano=False, dosya=None)
-        for value, hint in (("  ", "boş"), ("ab123-456cd", "parmak izi"), ("HM3-KISA", "tek satır")):
+        for value, hint in (("  ", "boş"), ("ab123-456cd", "parmak izi"), ("HM3-KISA", "bir harfi hatalı"),
+                            ("hm2-kisa", "bir harfi hatalı"), ("baska-metin", "tek satır")):
             with (self.subTest(hint=hint),
                   mock.patch.object(module.getpass, "getpass", side_effect=["", "HM3-KISA", value]) as ask,
                   contextlib.redirect_stderr(io.StringIO()) as err,
@@ -87,6 +88,8 @@ class KeyInputFeedbackTest(unittest.TestCase):
                 self.assertEqual(ask.call_count, 3)
                 self.assertEqual(err.getvalue().count("Yeniden gir"), 2)
                 self.assertIn(hint, failure.exception.mesaj)
+                self.assertIn("karşı taraftakiyle karşılaştır", failure.exception.mesaj)
+                self.assertNotIn(value, failure.exception.mesaj)
                 self.assertNotIn("yeniden iste", err.getvalue())
                 self.assertEqual(out.getvalue(), "")
                 self.assertNotIn(value, err.getvalue())

@@ -2369,6 +2369,8 @@ def anahtar_giris_ipucu(metin):
         return "Giriş boş. Anahtarın terminale yapıştırıldığını kontrol et."
     if re.fullmatch(r"[0-9a-fA-F]{5}-[0-9a-fA-F]{5}", metin.strip()):
         return "Bu giriş parmak izi biçiminde. Parmak izi yalnız karşılaştırma içindir. Ortak anahtarı gir."
+    if metin.strip().upper().startswith(("HM3", "HM2")):
+        return "Anahtar eksik ya da bir harfi hatalı."
     return "Ortak anahtarı başındaki HM3- veya HM2- dahil, tırnaksız ve tek satır halinde gir."
 
 
@@ -2395,7 +2397,8 @@ def anahtar_al(a):
         ipucu = anahtar_giris_ipucu(metin)
         if kalan:
             print("Anahtar tanınmadı. %s Yeniden gir (kalan deneme: %d)." % (ipucu, kalan), file=sys.stderr)
-    raise Hata("anahtar üç denemede de tanınmadı; hiçbir şey kaydedilmedi. " + ipucu)
+    raise Hata("anahtar üç denemede de tanınmadı; hiçbir şey kaydedilmedi. " + ipucu +
+               " Anahtarı kovanın dışından karşı taraftakiyle karşılaştır.")
 
 
 def komut_anahtar(a):
