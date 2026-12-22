@@ -686,12 +686,19 @@ OPENAI_CALIBRATION = {
     "jev_thresholds_unverified_for_openai": ("Model {model} was not measured: its scores are logged like shadow and "
                                              "never change results, even with jev on. Measured models: {measured}."),
 }
+VERCEL_SAVED_NOTICE = ("provider vercel was saved by 3.29.0 or an older version and works as it did there: it reads "
+                       "TYPESAFE_API_KEY and TYPESAFE_BASE_URL (or the saved base_url) and uses api.typesafe.ai when no address "
+                       "is set. VERCEL_* variables are read only after choosing it again with --provider vercel.")
+VERCEL_ADDRESS_WARNING = "No usable Vercel address; nothing is sent. Set VERCEL_BASE_URL together with VERCEL_API_KEY."
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
 ERROR_HINTS = {
     "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
+    "provider_not_chosen": ("jev.json icindeki saglayici adi eski surumde yalniz bir etiketti, bu servise veri gonderme secimi "
+                            "degildi; Jev secim yapilana kadar kapali. Bu servis icin: jev shadow --provider <ad>. "
+                            "TypeSafe icin: jev shadow --provider typesafe."),
     "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmali: gemini-decision-2 (varsayilan, olculen), "
                              "gemini-decision-1 (olculen) ya da gemini-decision-N[-surum]."),
     "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmali: gpt-6-luna (varsayilan, olculmedi) "
@@ -874,8 +881,11 @@ def jev_context_mode(vault):
 def jev_advice(result):
     provider = result.get("provider")
     laya = provider == "laya"
-    if provider == "vercel":
-        result["key_variable"] = jev_client().key_variable(provider)
+    if provider == "vercel" and "vercel" not in result:
+        # Saved before Vercel had its own variables: the client reads the TypeSafe ones, as then.
+        result["key_variable"] = jev_client().key_variable("typesafe")
+        if result.get("mode") != "off":
+            result["provider_notice"] = VERCEL_SAVED_NOTICE
     if result.get("automatic_model_calls"):
         result["notice"] = JEV_NOTICE_LAYA if laya else JEV_NOTICE
         if result.get("context_mode") and result.get("context_mode") != "turn":
@@ -889,7 +899,10 @@ def jev_advice(result):
         key = result.get("key_variable") or jev_client().key_variable(provider or "typesafe")
         result["warning"] = f"{key} is not set; calls degrade to local results."
     block = result.get(provider)
-    if not laya and isinstance(block, dict):
+    if provider == "vercel" and isinstance(block, dict) and not block.get("endpoint"):
+        if result.get("key_checked"):
+            result["warning"] = " ".join(filter(None, (result.get("warning"), VERCEL_ADDRESS_WARNING)))
+    elif not laya and isinstance(block, dict):
         notice, calibration = {
             "openrouter": (OPENROUTER_NOTICE, OPENROUTER_CALIBRATION),
             "google": (GOOGLE_NOTICE, GOOGLE_CALIBRATION),

@@ -355,7 +355,7 @@ class KeyAndCacheTest(Case):
         self.assertEqual(fake.calls[0]['key'], OPENAI_KEY)
         for provider in ('typesafe', 'google'):
             with self.subTest(provider=provider):
-                self.write(dict(mode='shadow', provider=provider, env_file=str(env_file)))
+                self.write(dict(mode='shadow', provider=provider, google={}, env_file=str(env_file)))
                 self.assertEqual(self.evaluate(transport=Fake())['diagnostics'], ['credentials_missing'])
 
     def test_the_key_and_note_text_never_reach_log_or_cache_and_the_cache_is_reused(self):
@@ -439,8 +439,10 @@ class RollbackTest(Case):
                 self.assertFalse(client.inspect_config(self.state)['valid'])
                 self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
         self.assertFalse(fake.calls)
-        self.write(dict(mode='shadow', provider='openai'))  # hand-written without a block: the default model
-        self.assertEqual(client.load_config(self.state)['model'], LUNA)
+        # Without a block the name can come from 3.29.0, which sent it to TypeSafe: not a choice of OpenAI.
+        self.write(dict(mode='shadow', provider='openai'))
+        self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
+        self.assertFalse(fake.calls)
 
     def test_switching_back_keeps_the_block_and_restores_jev(self):
         client.set_mode(self.state, 'shadow', provider='openai')

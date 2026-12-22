@@ -6,6 +6,8 @@ Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklen
 
 `jev --provider` seçimi saklar. Anahtar eklemek seçimi değiştirmez. İlk kurulumda Jev kapalıdır. Sağlayıcı seçmeden açarsanız TypeSafe kullanılır. Eski dosyalardaki tanınmayan sağlayıcı adları TypeSafe gibi çalışır. Komut satırında yalnız kayıtlı sağlayıcılar seçilebilir.
 
+Seçim, `jev.json` içindeki sağlayıcı bloğudur (`google`, `openai`, `anthropic`, `openai-compatible`, `vercel`) ve onu yalnız `--provider` yazar. 3.29.0 ve öncesi `provider` alanındaki her adı kabul edip TypeSafe'e giderdi. Bu yüzden bloğu olmayan bir dosyadaki yeni sağlayıcı adı seçim sayılmaz: danışman kapalı kalır, hiçbir hizmete istek gitmez ve `jev status` sağlayıcı seçmenizi ister (`provider_not_chosen`). Eski sürüme dönülürse o sürüm bloğu tanımadığı için danışmanı kapalı tutar, istekleri başka bir hizmete yönlendirmez.
+
 | Sağlayıcı | Anahtar değişkeni | İstek ve karar |
 | --- | --- | --- |
 | `typesafe` | `TYPESAFE_API_KEY` | TypeSafe Jev, mevcut varsayılan |
@@ -17,7 +19,9 @@ Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklen
 | `anthropic` | `ANTHROPIC_API_KEY` | [Messages](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), yalnız gölge |
 | `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), yalnız gölge |
 
-**Vercel.** Eski kurulumlarda `on`, `TYPESAFE_API_KEY` ve `TYPESAFE_BASE_URL` çalışmaya devam eder. `TYPESAFE_API_KEY` ile birlikte `TYPESAFE_BASE_URL` ya da kayıtlı bir `base_url` varsa bu eski çift kullanılır; ortamda başka bir iş için duran `VERCEL_API_KEY` veya `VERCEL_BASE_URL` onu değiştirmez. Bunun dışında yeni `VERCEL_API_KEY` ve `VERCEL_BASE_URL` çifti önceliklidir. İki çiftin değerleri karıştırılmaz. Adres belirtilmezse kayıtlı `base_url` kullanılır. Vercel anahtarı varsayılan TypeSafe adresine gönderilmez.
+**Vercel.** `--provider vercel` ile seçilince bir anahtar ve bir adres birlikte gerekir. Önce `VERCEL_API_KEY` ve `VERCEL_BASE_URL` çifti kullanılır. Bu çift tam değilse eski çift geçerlidir: `TYPESAFE_API_KEY` ile birlikte `TYPESAFE_BASE_URL` ya da kayıtlı bir `base_url`. Eski çift tamken ortamda tek başına duran `VERCEL_API_KEY` veya `VERCEL_BASE_URL` onu değiştirmez. Yalnız `VERCEL_API_KEY` varsa kayıtlı `base_url` kullanılır. İki çiftin değerleri karıştırılmaz. Hiçbir yerde adres yoksa ya da adres `api.typesafe.ai` ise istek gönderilmez (`endpoint_invalid`): yalnız `TYPESAFE_API_KEY` ile Vercel seçmek notları TypeSafe'e göndermez. `jev status` kullanılan anahtar değişkenini ve adresin sunucu kısmını gösterir.
+
+3.29.0 veya öncesinde kaydedilmiş bir `vercel` ayarı (dosyada `vercel` bloğu yoktur) aynen çalışmaya devam eder: `TYPESAFE_API_KEY` ile `TYPESAFE_BASE_URL` ya da kayıtlı `base_url` kullanılır, adres yoksa istek `api.typesafe.ai` adresine gider, `VERCEL_*` değişkenleri okunmaz. `jev off` ve `jev on` bunu değiştirmez. Yukarıdaki kural `--provider vercel` yeniden verilince başlar.
 
 ```sh
 python beyin.py jev shadow --provider anthropic --model claude-sonnet-4-6

@@ -154,9 +154,29 @@ def register_provider(spec):
     PROVIDER_SPECS[spec.name] = spec
 
 
+# The provider names 3.29.0 and older clients acted on. They sent every other name, and vercel, to
+# TypeSafe, so such a name in a saved file is no choice of the service that carries it today. The
+# choice is the block set_mode writes (`google: {...}`, `vercel: {}`); those clients also reject
+# the block, so a rollback leaves the advisor off instead of sending to TypeSafe.
+NAMES_BEFORE_BLOCKS = ('typesafe', 'vercel', 'laya', 'openrouter')
+
+
+def _unchosen(config):
+    """A provider name from a file older than that provider: nothing says the user chose the service."""
+    name = config['provider']
+    return name in PROVIDERS and name not in NAMES_BEFORE_BLOCKS and name not in config
+
+
 def _saved_spec(provider):
     # Older files allow arbitrary labels for the TypeSafe protocol.
     return PROVIDER_SPECS.get(provider, PROVIDER_SPECS['typesafe'])
+
+
+def _account(config):
+    """Whose key and address variables a saved choice uses. A vercel file without its block comes
+    from 3.29.0 or older and keeps what that client did: the TypeSafe variables only."""
+    name = _saved_spec(config.get('provider', 'typesafe')).name
+    return 'typesafe' if name == 'vercel' and 'vercel' not in config else name
 
 
 def key_variable(provider):
@@ -401,7 +421,7 @@ def _supplied(vault):
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
     try: supplied = json.loads(path.read_text(encoding='utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
-    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya'} - {p.name for p in PROVIDER_SPECS.values() if p.default_model or p.custom_base}:
+    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'vercel'} - {p.name for p in PROVIDER_SPECS.values() if p.default_model or p.custom_base}:
         raise ValueError('config_invalid')
     return supplied
 
@@ -415,7 +435,7 @@ def load_config(vault, kill=None):
         block = config['laya']
         config.update(base_url=block['base_url'], model=block['model'], timeout=block['timeout'])
     spec = _saved_spec(config['provider'])
-    if spec.default_model or spec.custom_base:
+    if (spec.default_model or spec.custom_base) and not _unchosen(config):
         config.update(config[spec.name])
     if spec.shadow_only and config['mode'] == 'on':
         config['mode'] = 'shadow'
@@ -446,8 +466,11 @@ def _validated(config):
     if 'laya' in config or config['provider'] == 'laya':
         import beyin_v3_laya as laya
         config['laya'] = laya.validate(config.get('laya', {}))
+    if config.get('vercel', {}) != {} or (_unchosen(config) and config['mode'] != 'off'):
+        raise ValueError('config_invalid')
     for spec in PROVIDER_SPECS.values():
-        if (spec.default_model or spec.custom_base) and (spec.name in config or config['provider'] == spec.name):
+        if (spec.default_model or spec.custom_base) and (
+                spec.name in config or config['provider'] == spec.name and not _unchosen(config)):
             config[spec.name] = _model_block(spec, config.get(spec.name, {}))
     return config
 
@@ -704,7 +727,8 @@ def _calibrate(result, config):
 
 
 def _environment(config):
-    provider = _saved_spec(config.get('provider', 'typesafe')).name
+    """The key and address variables of the saved provider, and nothing from any other one."""
+    provider = _account(config)
     names = (key_variable(provider),)
     if provider in ('typesafe', 'vercel'):
         names += (provider.upper() + '_BASE_URL',)
@@ -724,19 +748,44 @@ def _environment(config):
                 values[match[1]]=value
     for name in names:
         if name in os.environ: values[name]=os.environ[name]
-    if provider == 'vercel':
-        # Never mix a key from one pair with the other pair's address. A pair that worked before
-        # VERCEL_* existed (key plus TYPESAFE_BASE_URL or a saved base_url) is kept as it was.
-        legacy = values.get('TYPESAFE_API_KEY') and ('TYPESAFE_BASE_URL' in values or
-                                                     config.get('base_url', DEFAULTS['base_url']) != DEFAULTS['base_url'])
-        if legacy or (not values.get('VERCEL_API_KEY') and 'VERCEL_BASE_URL' not in values):
-            return {name: value for name, value in values.items() if name.startswith('TYPESAFE_')}
-        return {name: value for name, value in values.items() if name.startswith('VERCEL_')}
-    return values
+    return _vercel_pair(config, values) if provider == 'vercel' else values
+
+
+def _vercel_pair(config, values):
+    """One complete key and address pair for a chosen Vercel; the two pairs are never mixed.
+
+    The VERCEL_* pair comes first, then the pair documented before it existed (TYPESAFE_API_KEY
+    with TYPESAFE_BASE_URL or a saved base_url). A VERCEL_API_KEY alone uses the saved base_url.
+    Without any address evaluate() stops: a TypeSafe key alone is no Vercel setup.
+    """
+    vercel = {name: value for name, value in values.items() if name.startswith('VERCEL_')}
+    older = {name: value for name, value in values.items() if name.startswith('TYPESAFE_')}
+    if vercel.get('VERCEL_API_KEY') and vercel.get('VERCEL_BASE_URL'):
+        return vercel
+    if older.get('TYPESAFE_API_KEY') and (
+            older.get('TYPESAFE_BASE_URL') or not _typesafe_host(config.get('base_url', DEFAULTS['base_url']))):
+        return older
+    return vercel
+
+
+def _vercel_address(config, env):
+    base = env.get('VERCEL_BASE_URL', env.get('TYPESAFE_BASE_URL', config['base_url']))
+    if _typesafe_host(base):  # also the default base_url: no Vercel address was given
+        raise ValueError('endpoint_invalid')
+    return base
+
+
+def _typesafe_host(url):
+    try:
+        return urllib.parse.urlsplit(url).hostname == 'api.typesafe.ai'
+    except ValueError:
+        return False  # _endpoint refuses it
 
 
 def _credential(env, provider):
-    return env.get(key_variable(provider)) or (env.get('TYPESAFE_API_KEY') if provider == 'vercel' else None)
+    """(variable, key) of the pair in use."""
+    names = (key_variable(provider),) + (('TYPESAFE_API_KEY',) if provider == 'vercel' else ())
+    return next(((name, env[name]) for name in names if env.get(name)), (names[0], None))
 
 
 # Names that skip the proxy (_opener).
@@ -1035,15 +1084,12 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             requests=laya.plan(purpose,body,config['model'])
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         env=_environment(config)
+        account = _account(config)
         spec = _saved_spec(provider)
         chat = spec.protocol in ('chat', 'anthropic')
         if laya: endpoint=laya.endpoint(config['base_url'])
         elif spec.endpoint or spec.custom_base: endpoint=_service_url(spec, config)
-        elif provider == 'vercel':
-            base = env.get('VERCEL_BASE_URL', env.get('TYPESAFE_BASE_URL', config['base_url']))
-            if urllib.parse.urlsplit(base).hostname == 'api.typesafe.ai' and env.get('VERCEL_API_KEY'):
-                raise ValueError('endpoint_invalid')
-            endpoint = _endpoint(base)
+        elif account == 'vercel': endpoint = _endpoint(_vercel_address(config, env))
         else: endpoint=_endpoint(env.get('TYPESAFE_BASE_URL',config['base_url']))
         fingerprint=dict(body=body,scope=scope,sources=source_versions or {},endpoint=endpoint,
                          provider=config['provider'],rubric_version=config['rubric_version'],purpose=purpose,purpose_version=MEMORY_VERSION if purpose=='memory_assessment' else 3 if purpose=='answer_check' else 1,policy=policy.get('policy_revision'),probability_adapter=2,schema=3)
@@ -1090,7 +1136,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             result['diagnostics'].append('cache_provider_unverified' if str(exc) == 'cache_provider_unverified' else 'cache_unavailable')
         # laya-serve needs a key only when it was started with LAYA_API_KEY.
         # A saved provider never falls back to another one's key.
-        key=(env.get('LAYA_API_KEY') or '') if laya else _credential(env, provider)
+        key=(env.get('LAYA_API_KEY') or '') if laya else _credential(env, account)[1]
         if not key and not laya: raise ValueError('credentials_missing')
         remaining=config['timeout']-(time.monotonic()-started)
         if remaining<=0: raise ValueError('deadline_exceeded')
@@ -1280,19 +1326,30 @@ def status(vault):
     """What doctor and `jev status` show. Reports whether a key exists, never the key."""
     source=kill_source(vault)  # read once: mode, kill_switch and its source must agree
     info=inspect_config(vault, source is not None)
+    config=None
+    if info['valid']:
+        try: config=load_config(vault, source is not None)
+        except Exception: info=dict(mode='off',valid=False)  # the file changed just now
     features=info.get('features',[])
     provider=info.get('provider')
     laya=provider=='laya'
     key_present = False
     key_checked = info['valid'] and info['mode'] != 'off' and bool(features)
+    env = {}
     if key_checked:
-        try: key_present=bool(_credential(_environment(load_config(vault)), provider))
+        try:
+            env = _environment(config)
+            key_present = bool(_credential(env, _account(config))[1])
         except Exception: pass
     try: saved=_validated(dict(DEFAULTS,**_supplied(vault)))['mode']
     except Exception: saved='off'
     result=dict(mode=info['mode'],saved_mode=saved,config_valid=info['valid'],configured=(Path(vault)/'jev.json').exists(),
                 kill_switch=source is not None,kill_switch_source=source,features={name:name in features for name in FEATURES},key_present=key_present,key_checked=key_checked,
                 automatic_model_calls=info['mode']!='off' and 'auto_context' in features,last_24h=_recent(vault))
+    if not info['valid']:
+        try:
+            if _unchosen(dict(DEFAULTS, **_supplied(vault))): result['config_issue']='provider_not_chosen'
+        except Exception: pass
     if provider:
         result['provider']=provider
     if provider in SHADOW_ONLY:
@@ -1301,7 +1358,6 @@ def status(vault):
         if saved=='on': result['mode_refused']='laya_shadow_only'
     if laya:
         # Only the loopback server is echoed; the TypeSafe base_url stays private to jev.json.
-        config=load_config(vault)
         result.update(laya=dict(base_url=config['base_url'],model=config['model'],timeout=config['timeout']),
                       endpoint_local=True,key_required=False,
                       calibration='measured' if thresholds('laya',config['model'])['verified'] else 'jev_thresholds_unverified_for_laya',
@@ -1315,6 +1371,8 @@ def status(vault):
         result.update(openrouter=dict(model=model,endpoint=OPENROUTER_ENDPOINT,measured_model=OPENROUTER_MEASURED),
                       key_variable=key_variable(provider),calibration=calibration,
                       auto_context_applied=calibration!='jev_thresholds_unverified_for_openrouter')
+    if config and _unchosen(config):
+        return result  # off, with a name an older client sent to TypeSafe: no service to describe
     if provider=='google':
         # Gemini's answer names no model, so the configured one decides before any call.
         model=info['model']
@@ -1334,8 +1392,17 @@ def status(vault):
                       key_variable=key_variable(provider),
                       calibration='checked_per_answer' if measured else 'jev_thresholds_unverified_for_openai',
                       auto_context_applied=measured)
+    if config and _account(config) == 'vercel':
+        address = None
+        if key_checked:
+            # Host only: an address from the environment can carry more than the user wants shown.
+            try:
+                parsed = urllib.parse.urlsplit(_endpoint(_vercel_address(config, env)))
+                address = parsed.scheme + '://' + parsed.netloc
+            except ValueError: pass
+        result.update(vercel=dict(model=config['model'], endpoint=address),
+                      key_variable=_credential(env, 'vercel')[0])
     if provider and _saved_spec(provider).shadow_only:
-        config = load_config(vault)
         result[provider] = dict(model=config['model'], endpoint=_service_url(_saved_spec(provider), config))
         result.update(key_variable=key_variable(provider), shadow_only=True,
                       calibration='jev_thresholds_unverified_for_' + provider, auto_context_applied=False)
@@ -1369,18 +1436,24 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     OpenRouter is saved only when named here: no key in the environment ever chooses it.
     provider='google' works like openrouter: a `google` block, only `model`, never chosen by a key.
     provider='openai' works the same way with an `openai` block.
+    provider='vercel' writes an empty `vercel` block: the choice, and the same rollback reason. A
+    file saved without it (3.29.0 or older) is never given one except by naming the provider here.
     """
     supplied=_supplied(vault)
     if mode is not None: supplied['mode']=mode
     if provider is not None:
         if provider not in PROVIDERS: raise ValueError('provider_unknown')
         supplied['provider']=provider
+        if provider == 'vercel': supplied['vercel'] = {}
     if supplied.get('provider') in SHADOW_ONLY and supplied.get('mode',DEFAULTS['mode'])=='on':
         raise ValueError('laya_shadow_only')
     options=dict(laya or {})
     name = supplied.get('provider', DEFAULTS['provider'])
     spec = _saved_spec(name)
-    if spec.default_model or spec.custom_base:
+    unchosen = provider is None and _unchosen(dict(supplied, provider=name))
+    if unchosen and (options or supplied.get('mode', DEFAULTS['mode']) != 'off'):
+        raise ValueError('provider_not_chosen')
+    if (spec.default_model or spec.custom_base) and not unchosen:
         if not spec.custom_base and set(options) - {'model'}:
             raise ValueError('laya_option_requires_laya_provider')
         if not isinstance(supplied.get(name, {}), dict):
