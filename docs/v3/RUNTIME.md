@@ -188,7 +188,9 @@ Both clients call `shared_context(store, harness, query, **kwargs)` or `store.co
 İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
 [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).
 `beyin.py doctor` son `hook-error.json` kaydını gösterir. Başarılı bir işçi
-çalışması bu kaydı kaldırabilir. Bağımsız `hook run prompt-context` durum
+çalışması bu kaydı kaldırabilir. Aşımların zamanı ayrıca `context-timeouts.json` içinde
+kalır; doctor son yedi günün sayısını ve en sonuncusunu `context_timeouts` alanında ve
+`--human` çıktısında bilgi olarak verir (#1534). İstem metni saklanmaz. Bağımsız `hook run prompt-context` durum
 yazmadan `timed_out` döndürür. Önbelleği de kurmaz; kancaları devralınmış bir kasada
 onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve-indeksi-güncel-tutmak)).
 

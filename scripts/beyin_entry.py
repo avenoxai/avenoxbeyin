@@ -1491,6 +1491,12 @@ def human_result(result, command, installed_version=None):
         lines += missing_companion_lines(result.get('companion_sources'))
         if result.get('hook-error.json'):
             lines.append('Son kanca (hook) çalışmasında hata kaydedildi; ayrıntıyı görmek için ajanınıza "beyin doktor" deyin.')
+        timeouts = result.get('context_timeouts')
+        if isinstance(timeouts, dict) and timeouts.get('count'):
+            from datetime import datetime
+            lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
+                         f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
+                         'ajanınıza sorarak getirebilirsiniz.')
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')

@@ -271,6 +271,31 @@ def record_error(state, exc):
         pass
 
 
+TIMEOUT_LOG = "context-timeouts.json"
+TIMEOUT_LOG_DAYS = 7
+TIMEOUT_LOG_LIMIT = 200  # times kept; the count doctor shows stops here
+
+
+def recent_timeouts(state, now=None):
+    """Times of the last week's prompts that got no automatic context, oldest first; never raises."""
+    now = time.time() if now is None else now
+    try:
+        saved = json.loads((Path(state) / TIMEOUT_LOG).read_bytes().decode("utf-8"))["at"]
+        return sorted(at for at in saved if isinstance(at, (int, float)) and now - TIMEOUT_LOG_DAYS * 86400 < at <= now)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+
+
+def record_timeout(state):
+    """Outlive hook-error.json (#1534). The notice sends the user to doctor, but that file holds one
+    error and the next good sync removes it, so doctor had nothing left to show."""
+    try:
+        now = time.time()
+        atomic(Path(state) / TIMEOUT_LOG, {"at": (recent_timeouts(state, now) + [now])[-TIMEOUT_LOG_LIMIT:]})
+    except OSError:
+        pass  # a diagnostic, like record_error
+
+
 def failure_notice(exc):
     """The fail-open notice names a damaged settings file or index instead of blaming sync."""
     name = getattr(exc, "beyin_settings_file", None)
@@ -1712,6 +1737,7 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
                 # the standalone job (cache=False) writes nothing to the state folder.
                 if cache:
                     record_error(state, exc)
+                    record_timeout(state)
                     if warnings is not None and _first_warning(state, harness, topic_session, 'context-timeout'):
                         message = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. '
                                    'Tekrarlanırsa beyin.py doctor ile kontrol edin.')

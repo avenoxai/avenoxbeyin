@@ -3073,6 +3073,13 @@ def main(argv=None, return_result=False, outside_check=True):
                         switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
                 elif switches['held']:
                     result['parts_held'] = switches['held']
+            try:  # information only (#1534); absent when no prompt ran out of time
+                from beyin_v3_hook import TIMEOUT_LOG_DAYS, recent_timeouts
+                timeouts = recent_timeouts(state)
+                if timeouts:
+                    result['context_timeouts'] = {'days': TIMEOUT_LOG_DAYS, 'count': len(timeouts), 'last_at': timeouts[-1]}
+            except ImportError:
+                pass  # an interrupted update can leave an older hook module beside this CLI
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
                 if not gate and filename == 'receipt-gaps.json':
                     result[filename] = None
