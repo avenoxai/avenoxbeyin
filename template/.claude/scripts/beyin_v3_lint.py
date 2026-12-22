@@ -682,14 +682,21 @@ def lint_vault(vault_root, folder=None, *, state=None):
     broken_links = [link for link in broken_links if link["source"] in target_set]
 
     # Keep excluded notes in the graph, but omit their orphan/unlinked findings.
-    from beyin_v3_index import applied_keys, exclusions
-    excluded = applied_keys(exclusions(state, vault_root)[0], EXCLUDED_DIR_NAMES) if state is not None else ()
+    from beyin_v3_index import applied_keys, exclusions, root_applied_keys, root_keys
+    if state is not None:
+        excluded_raw, report = exclusions(state, vault_root)
+        excluded = applied_keys(excluded_raw, EXCLUDED_DIR_NAMES)
+        root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIR_NAMES)
+    else:
+        excluded = root_excluded = ()
 
     def classified(path):
         parts = tuple(dir_key(part) for part in path.split('/')[:-1])
         if parts[:2] in (('knowledge', 'v3'), ('daily', 'v3')):
             return False
-        return not any(part in excluded for part in parts)
+        if any(part in excluded for part in parts):
+            return False
+        return not (parts and parts[0] in root_excluded)
 
     classification_files = [path for path in target_files if classified(path)]
 

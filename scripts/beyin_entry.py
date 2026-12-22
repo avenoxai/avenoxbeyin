@@ -380,7 +380,7 @@ def supersedes_lines(issues, count):
 
 
 def index_exclusion_lines(report, pruned=False):
-    """Lines for the user's index exclusions (state/index.json); shared by doctor, sync and preferences."""
+    """Lines for the user's index exclusions (state/index.json, index-root.json); shared by doctor, sync and preferences."""
     if not isinstance(report, dict):
         return []
     if report.get('status') == 'unavailable':
@@ -391,11 +391,25 @@ def index_exclusion_lines(report, pruned=False):
         lines.append('İndeks dışı klasör adları (sizin listeniz, her derinlikte): ' +
                      ', '.join(plain_text(name) for name in report['excluded_dirs']) +
                      (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if pruned else '') + '.')
-    if report.get('error'):
+    if report.get('root_excluded_dirs'):
+        show_pruned = pruned and not report.get('excluded_dirs')
+        lines.append('İndeks dışı kök klasör adları (yalnız vault kökünde): ' +
+                     ', '.join(plain_text(name) for name in report['root_excluded_dirs']) +
+                     (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if show_pruned else '') + '.')
+    root_error = report.get('root_error')
+    error = report.get('error')
+    has_depth_error = bool(error) and (not root_error or error != f'index-root.json: {root_error}')
+    if has_depth_error:
         kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
-        lines.append('index.json geçersiz (' + plain_text(report['error']) +
+        lines.append('index.json geçersiz (' + plain_text(error) +
                      '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu klasörler (' +
                                                      ', '.join(kept) + ')' if kept else '') +
+                     ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
+    if root_error:
+        root_kept = [plain_text(name) for name in report.get('root_kept') or [] if isinstance(name, str)]
+        lines.append('index-root.json geçersiz (' + plain_text(root_error) +
+                     '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu kök klasörler (' +
+                                                     ', '.join(root_kept) + ')' if root_kept else '') +
                      ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
     return lines
 
