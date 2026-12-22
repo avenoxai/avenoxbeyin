@@ -751,6 +751,16 @@ def _calibrate(result, config):
         result['diagnostics'].append('model_unverified')
 
 
+def _unasked(result, config):
+    """No candidate was left to send. `on` stays only when an answer from this model could have been
+    applied; for a model nobody measured it reads as `shadow`, as with an answer (_calibrate)."""
+    provider, model = config['provider'], config['model']
+    applies = can_reach_measured(model) if provider == 'openrouter' else thresholds(provider, model)['verified']
+    if result['mode'] == 'on' and not applies:
+        result.update(mode='shadow', calibration='unverified_for_model')
+    return result
+
+
 def _environment(config):
     """The key and address variables of the saved provider, and nothing from any other one."""
     provider = _account(config)
@@ -1076,7 +1086,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             else:
                 body = _answer_body(config, candidates)
             if len(body['questions']) > config['max_questions']: raise ValueError('budget_exceeded')
-            if not candidates: return result
+            if not candidates: return _unasked(result, config)
             question_map=list(body['questions'])
             validate=lambda response,quantized,counter:_choices(response,question_map,allow_quantized=quantized,
                 criteria={k: q['criteria'] for k, q in body['questions'].items()})
@@ -1086,7 +1096,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             if facets is not None or not query.strip(): raise ValueError('payload_invalid')
             if len(candidates)>config['max_candidates'] or len(candidates)+1>config['max_questions']: raise ValueError('budget_exceeded')
             body=_context_body(config,query,candidates,scope)
-            if not candidates: return result
+            if not candidates: return _unasked(result, config)
             question_map=list(body['questions'])
             validate=lambda response,quantized,counter:_nouls(response,question_map)
             serialize=lambda validated:{i:dict(type='noul',noul=v) for i,v in validated.items()}
@@ -1096,7 +1106,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             if len(candidates)>config['max_candidates'] or len(candidates)*len(facets)>config['max_questions']: raise ValueError('budget_exceeded')
             body,question_map=_score_body(config,query,candidates,facets,purpose)
             ids=[c['id'] for c in body['state']['candidates']]
-            if not ids: return result
+            if not ids: return _unasked(result, config)
             validate=lambda response,quantized,counter:_scores(response,question_map,allow_quantized=quantized,quantized_counter=counter)
             serialize=lambda validated:{i:dict(type='score',score=score) for i,score in validated.items()}
             def assign(scores):

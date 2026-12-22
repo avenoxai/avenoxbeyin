@@ -488,6 +488,31 @@ class EngineTest(Case):
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(fake.calls[0]['endpoint'], ENDPOINT)
 
+    def test_on_keeps_a_local_only_result_when_nothing_can_be_sent(self):
+        # A loose match that may not leave the machine: with no card to judge, an unmeasured model
+        # must not drop it, or `on` would differ from shadow without any answer.
+        path = self.vault / 'secretplan.md'
+        path.write_text('Harbor migration checklist with server steps.', encoding='utf-8')
+        self.store.ingest(dict(id='secretplan', title='secretplan', text=path.read_text(encoding='utf-8'), source=path.name,
+                               project='harbor', remote_allowed=False))
+        query = 'harbor banana papaya migration'
+        ids = lambda result: [r['id'] for r in result['records']]
+        local = ids(self.store.retrieve(query, project='harbor', limit=5, budget_chars=8000))
+        self.assertEqual(local, ['secretplan'])
+        for mode in ('shadow', 'on'):
+            with self.subTest(mode=mode):
+                client.set_mode(self.state, mode, provider='openai')
+                fake = self.fake()
+                result = advisor.advise_context(self.store, query, project='harbor', transport=fake)
+                self.assertFalse(fake.calls)
+                self.assertEqual((ids(result), result['jev']['mode']), (local, 'shadow'))
+        # A measured provider keeps its rule: a local-only note needs a strict local match in `on`.
+        for provider, model in (('typesafe', None), ('openrouter', '~typesafe/jev-latest'), ('google', 'gemini-decision-2')):
+            with self.subTest(provider=provider):
+                client.set_mode(self.state, 'on', provider=provider, laya=dict(model=model) if model else None)
+                result = advisor.advise_context(self.store, query, project='harbor', transport=self.fake())
+                self.assertEqual((ids(result), result['jev']['mode']), ([], 'on'))
+
     def test_auto_context_on_would_apply_a_measured_reported_model(self):
         query = 'how do we deploy the quartz site'
         local = self.store.context_for('claude', query, strict=True)
