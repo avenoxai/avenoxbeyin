@@ -10076,7 +10076,8 @@ def _agent_process_identity(pid):
             return {'pid': pid, 'kind': 'windows-filetime', 'birth': str(created.value)}
         finally:
             kernel.CloseHandle(handle)
-    if sys.platform.startswith('linux'):
+    # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         try:
             # comm can itself contain spaces, parentheses and line breaks. Field 22
             # is index 19 only after the final closing parenthesis of field 2.
