@@ -1068,8 +1068,9 @@ class InstalledCliAndCallersTest(unittest.TestCase):
             {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'index-root.json: not valid JSON'})
         self.assertEqual([line.split(' geçersiz')[0] for line in root_only], ['index-root.json'])
         both = entry.index_exclusion_lines(
-            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'not valid JSON'})
+            {'excluded_dirs': [], 'root_error': 'not valid JSON', 'error': 'not valid JSON', 'root_kept': ['tmp']})
         self.assertEqual([line.split(' geçersiz')[0] for line in both], ['index.json', 'index-root.json'])
+        self.assertEqual(['tmp' in line for line in both], [False, True])
         # A root folder kept because index.json is the damaged file is named on that file's line.
         moved = entry.index_exclusion_lines(
             {'excluded_dirs': [], 'error': 'not valid JSON', 'kept': ['target'], 'root_kept': ['tmp']})
