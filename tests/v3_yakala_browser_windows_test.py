@@ -24,7 +24,8 @@ class TreeModel:
         self.nodes = nodes or {
             'root': {'role': 10, 'children': ['toolbar', 'tab']},
             'toolbar': {'role': 42, 'value': 'https://uncommitted.example/'},
-            'tab': {'role': 15, 'value': PAGE, 'name': 'Current page', 'children': ['link', 'iframe']},
+            'tab': {'role': 15, 'value': PAGE, 'name': 'Current page', 'children': ['link', 'iframe'],
+                    'rect': (-60, 0, 800, 600)},
             'link': {'role': 30, 'value': LINK, 'name': ' A\n link ', 'parent': 'tab', 'rect': (-40, 0, 100, 80)},
             'text': {'role': 42, 'parent': 'link'},
             'iframe': {'role': 15, 'value': 'https://iframe.example/', 'parent': 'tab'},
@@ -64,6 +65,38 @@ class TreeModel:
 
     def rectangle(self, node):
         return self.nodes[node].get('rect', (0, 0, 0, 0))
+
+
+class Firefox162Model(TreeModel):
+    """Every walk, hit test and parent call hands out a new object: (node, serial), never the same identity (#1667)."""
+    def __init__(self, nodes=None, point='text'):
+        super().__init__(nodes, point)
+        self.serial = 0
+
+    def fresh(self, name):
+        self.serial += 1
+        return name, self.serial
+
+    def root(self, window):
+        return self.fresh('root')
+
+    def integer(self, node, slot):
+        return super().integer(node[0], slot)
+
+    def text(self, node, slot):
+        return super().text(node[0], slot)
+
+    def children(self, node, remaining):
+        return [self.fresh(child) for child in super().children(node[0], remaining)]
+
+    def at_point(self, at):
+        return self.fresh(self.point)
+
+    def parent(self, node):
+        return self.fresh(super().parent(node[0]))
+
+    def rectangle(self, node):
+        return super().rectangle(node[0])
 
 
 class GeckoDocumentTest(unittest.TestCase):
@@ -138,7 +171,21 @@ class GeckoDocumentTest(unittest.TestCase):
 class GeckoHoverTest(unittest.TestCase):
     def test_hit_text_reaches_one_link_inside_selected_document(self):
         self.assertEqual(y._gecko_hover(TreeModel(), 'tab', (-10, 20)),
-                         {'value': LINK, 'name': 'A link', '_identity': 'link'})
+                         {'value': LINK, 'name': 'A link', '_place': (-40, 0, 100, 80)})
+
+    def test_link_is_found_when_every_node_is_a_new_com_object(self):
+        model = Firefox162Model()
+        document = model.fresh('tab')
+        self.assertEqual(y._gecko_hover(model, document, (-10, 20))['value'], LINK)
+        self.assertEqual(y._gecko_hover(model, document, (-10, 20)), y._gecko_hover(model, document, (-10, 20)))
+
+    def test_ancestor_document_must_match_the_selected_one_in_address_name_and_place(self):
+        for changed in ({'value': PAGE + '/other'}, {'name': 'Other page'}, {'rect': (-60, 0, 800, 599)}, {'role': 10}):
+            model = Firefox162Model()
+            model.nodes['stranger'] = dict(model.nodes['tab'], parent='stranger', **changed)
+            model.nodes['link']['parent'] = 'stranger'
+            with self.subTest(changed=changed):
+                self.assertFalse(y._gecko_hover(model, model.fresh('tab'), (-10, 20)))
 
     def test_iframe_link_may_be_hovered_but_cannot_replace_top_level_document(self):
         model = TreeModel()
@@ -199,8 +246,14 @@ class GeckoHoverTest(unittest.TestCase):
         self.assertFalse(y._gecko_hover(TreeModel(point='tab'), 'tab', (-10, 20)))
 
     def test_parent_walk_has_finite_budget(self):
-        nodes = {str(i): {'role': 10, 'parent': str(i + 1)} for i in range(66)}
-        self.assertFalse(y._gecko_hover(TreeModel(nodes, point='0'), 'tab', (1, 1)))
+        for depth, reached in ((63, True), (64, False)):  # the document itself is one of the 64 steps
+            nodes = {str(i): {'role': 10, 'parent': str(i + 1)} for i in range(depth)}
+            nodes['0'].update(role=30, value=LINK, rect=(0, 0, 10, 10))
+            nodes[str(depth)] = {'role': 15, 'value': PAGE, 'rect': (0, 0, 800, 600)}
+            for model in (TreeModel(nodes, point='0'), Firefox162Model(nodes, point='0')):
+                document = str(depth) if type(model) is TreeModel else model.fresh(str(depth))
+                with self.subTest(depth=depth, model=type(model).__name__):
+                    self.assertEqual(bool(y._gecko_hover(model, document, (1, 1))), reached)
 
 
 class GeckoSnapshotTest(unittest.TestCase):
@@ -226,9 +279,55 @@ class GeckoSnapshotTest(unittest.TestCase):
             self.assertFalse(y._gecko_snapshot(42, 'firefox'))
         model.close.assert_called_once()
 
-    def test_same_title_and_url_with_new_document_identity_is_rejected(self):
-        with self.installed(), patch.object(y, '_gecko_document', side_effect=[('tab', DOCUMENT), ('other', DOCUMENT)]):
-            self.assertFalse(y._gecko_snapshot(42, 'firefox'))
+    def test_page_and_hover_are_read_when_firefox_returns_a_new_com_object_per_walk(self):
+        with self.installed(Firefox162Model()) as (model, _, _):
+            self.assertNotEqual(model.identity(model.root(42)), model.identity(model.root(42)))
+            self.assertEqual(y._gecko_snapshot(42, 'firefox', [-10, 20]),
+                             dict(DOCUMENT, hover_value=LINK, hover_name='A link'))
+        model.close.assert_called_once()
+
+    def replaced(self, node, **changed):
+        """The snapshot when the selected document becomes `node` between the two walks."""
+        model = Firefox162Model()
+        model.nodes['next'] = dict(model.nodes['tab'], **node)
+        walk, walks = y._gecko_document, []
+
+        def navigate(provider, root):
+            if walks:
+                model.nodes['tab'].update(changed)
+                model.nodes['root']['children'] = ['toolbar', 'next']
+            walks.append(root)
+            return walk(provider, root)
+        with self.installed(model), patch.object(y, '_gecko_document', side_effect=navigate):
+            result = y._gecko_snapshot(42, 'firefox')
+        self.assertEqual(len(walks), 2)
+        model.close.assert_called_once()
+        return result
+
+    def test_another_document_between_the_reads_is_rejected(self):
+        for node in ({'value': PAGE + '/next'}, {'name': 'New title'}, {'rect': (-60, 40, 800, 560)},
+                     {'rect': (0, 0, 0, 0)}, {'state': 0x800}):
+            with self.subTest(node=node):
+                self.assertEqual(self.replaced(node), {})
+
+    def test_same_address_title_and_place_is_rejected_once_the_first_document_is_left(self):
+        self.assertEqual(self.replaced({})['value'], PAGE)  # both still there: nothing tells the two apart
+        for state in (0x8000, 0x10000, 0x800):  # tab switched away, hidden, or loading again
+            with self.subTest(state=state):
+                self.assertEqual(self.replaced({}, state=state), {})
+        for changed in ({'value': 'https://example.com/elsewhere'}, {'name': 'Elsewhere'}, {'rect': (0, 0, 0, 0)},
+                        {'role': 10}):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.replaced({}, **changed), {})
+        with self.assertRaises(OSError):  # a closed document answers no property: the helper reports no address
+            self.replaced({}, state=None)
+
+    def test_document_without_a_place_on_screen_is_rejected(self):
+        for rect in ((0, 0, 0, 0), (0, 0, 800, 0), (0, 0, 0, 600), (0, 0, -1, -1)):
+            model = TreeModel()
+            model.nodes['tab']['rect'] = rect
+            with self.subTest(rect=rect), self.installed(model):
+                self.assertEqual(y._gecko_snapshot(42, 'firefox'), {})
 
     def test_document_url_or_title_change_is_rejected(self):
         for changed in (dict(DOCUMENT, value=PAGE + '/next'), dict(DOCUMENT, name='New title')):
@@ -244,11 +343,18 @@ class GeckoSnapshotTest(unittest.TestCase):
         with self.installed(), patch.object(y, '_gecko_hover', side_effect=[{'value': LINK, 'name': 'A'}, {}]):
             self.assertEqual(y._gecko_snapshot(42, 'firefox'), DOCUMENT)
 
-    def test_replaced_link_with_identical_url_and_name_is_discarded(self):
-        first = {'value': LINK, 'name': 'A link', '_identity': (1001, 0)}
-        second = dict(first, _identity=(1002, 0))
-        with self.installed(), patch.object(y, '_gecko_hover', side_effect=[first, second]):
+    def test_moved_link_with_identical_url_and_name_is_discarded(self):
+        model, hits = Firefox162Model(), []
+        hit = model.at_point
+
+        def scrolled(at):
+            hits.append(at)
+            if len(hits) == 2:
+                model.nodes['link']['rect'] = (-40, 10, 100, 80)
+            return hit(at)
+        with self.installed(model), patch.object(model, 'at_point', side_effect=scrolled):
             self.assertEqual(y._gecko_snapshot(42, 'firefox'), DOCUMENT)
+        self.assertEqual(len(hits), 2)
 
     def test_pointer_ownership_change_discards_hover(self):
         with self.installed() as (_, _, point):

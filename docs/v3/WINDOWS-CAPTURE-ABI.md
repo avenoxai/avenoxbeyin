@@ -231,7 +231,7 @@ MSAA belge/link sozlesmesini secer; Firefox UIA desteklemiyor iddiasinda bulunma
 | VariantClear | Donen role/state/children VARIANT'lari hata akisinda da temizlenir |
 
 IAccessible IID: `618736e0-3c3d-11cf-810c-00aa00389b71`.
-Kimlik karsilastirmasi icin IUnknown IID: `00000000-0000-0000-c000-000000000046`.
+Dugum kimligi (agac dongusu denetimi) icin IUnknown IID: `00000000-0000-0000-c000-000000000046`.
 Slotlar IUnknown + IDispatch mirasi dahil sifir tabanlidir. [B06-B09]
 
 | Slot | Metot | Kritik arguman / sonuc |
@@ -256,14 +256,20 @@ Dis UI agaci en fazla 512 dugum ve 32 seviye taranir. INVISIBLE/OFFSCREEN alt ag
 eksik role/state, dongu, kismi child enumeration veya sinir asimi adres verdirmez. Tek gorunur
 Document'e ulasilinca icine inilmez; iframe ana sayfa yerine gecmez. Iki gorunur belge ayni
 URL'de olsa, ikinci URL bos/yerel olsa veya belge BUSY olsa sonuc reddedilir. Iki secimde
-URL, baslik ve retained IUnknown belge kimligi ayni olmalidir.
+rol, URL, baslik ve `accLocation` dikdortgeni ayni olmalidir; ilk secimin elde tutulan dugumu
+de ikinci secimden sonra yeniden okunur ve hala ayni, gorunur, BUSY olmayan belge olmalidir.
+Pencere kimligi (HWND, PID, sinif, exe yolu) okumanin basinda ve sonunda eslesir. IUnknown
+esitligi aranmaz: Firefox 162 ayni belge icin her gezintide yeni bir COM nesnesi verir
+([#1667](https://github.com/avenoxai/avenoxbeyin/issues/1667)). Bu kural, iki okuma arasinda ayni
+adres, baslik ve konumda yeniden yuklenmis bir belgeyi, eski dugum hala okunabiliyorsa ayirt
+etmez; adres o durumda da aynidir. Canli Firefox/Windows olcumu bu degisiklikle yapilmadi.
 
 Hover, `AccessibleObjectFromPoint` gercek hit'inden baslar. Fiziksel imlec noktasi
 `WindowFromPhysicalPoint` ve `GetAncestor(GA_ROOT)` ile kaynak pencereye baglanir. En fazla
 64 ust nesne boyunca gercek `ROLE_SYSTEM_LINK=30`, linkin fiziksel siniri ve secilen
 Document'e ulasan soy zinciri aranir. Toolbar linki, baska belge, busy link/iframe, iki nested
-link, dongu veya eksik deger reddedilir. Iki hover okumasinda URL, ad ve retained
-IUnknown/child kimligi eslesmelidir; private kimlik alanlari IPC sonucuna yazilmaz. Windows
+link, dongu veya eksik deger reddedilir. Iki hover okumasinda URL, ad ve linkin
+dikdortgeni eslesmelidir; dikdortgen IPC sonucuna yazilmaz. Windows
 hotkey'i kaydedilmis fiziksel noktayi kullanir; imlec sonradan hareket ettiyse yeni noktayi
 yakalanan nokta sanmaz. Bu, butun masaustunun atomik snapshot'i degildir.
 

@@ -4567,22 +4567,39 @@ def _win_pointer_in_window(window, at=None):
     return (point.x, point.y) if under and user.GetAncestor(under, 2) == window else None
 
 
+def _gecko_sight(provider, node):
+    """A visible document as it reads now: (role, address, name, rectangle), or None.
+
+    Firefox 162 answers every tree walk with a new COM object, so two reads of one document no longer
+    share an IUnknown (#1667). What the document says about itself, and where it stands, still match.
+    """
+    if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
+        return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
+    left, top, width, height = provider.rectangle(node)
+    if not (width > 0 and height > 0):
+        return None
+    return 15, provider.text(node, 11), provider.text(node, 10), (left, top, width, height)
+
+
 def _gecko_hover(provider, document, at):
     """A real MSAA link under the point, whose ancestor chain reaches the selected document."""
     if at is None:
         return {}
-    target, node = provider.identity(document), provider.at_point(at)
+    target = _gecko_sight(provider, document)
+    if not target:
+        return {}
+    node = provider.at_point(at)
     seen, found = set(), []
     for _ in range(64):
         identity = provider.identity(node)
         if identity in seen:
             return {}
         seen.add(identity)
-        if identity == target:
-            return found[0] if len(found) == 1 else {}
         state, role = provider.integer(node, 14), provider.integer(node, 13)
         if state & (0x800 | 0x8000 | 0x10000):  # BUSY (including loading iframes), INVISIBLE, OFFSCREEN.
             return {}
+        if role == 15 and _gecko_sight(provider, node) == target:
+            return found[0] if len(found) == 1 else {}
         if role == 30:  # ROLE_SYSTEM_LINK
             left, top, width, height = provider.rectangle(node)
             if not (width > 0 and height > 0 and left <= at[0] < left + width and top <= at[1] < top + height):
@@ -4590,10 +4607,10 @@ def _gecko_hover(provider, document, at):
             value = _opera_url(provider.text(node, 11))
             if not value or found:
                 return {}
-            # Keep COM identity private but part of equality between the two reads. A new link
-            # node may reuse the same href/name; retained IUnknown refs prevent pointer reuse.
+            # The place stays private but is part of equality between the two reads: a page that moved
+            # under the pointer is read as moved, even where the next link has the same href and name.
             found.append({'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip(),
-                          '_identity': identity})
+                          '_place': (left, top, width, height)})
         node = provider.parent(node)
     return {}
 
@@ -4606,7 +4623,8 @@ def _gecko_snapshot(window, app, at=None):
     provider = _WindowsMSAA()
     try:
         first = _gecko_document(provider, provider.root(window))
-        if not first:
+        seen = _gecko_sight(provider, first[0]) if first else None
+        if not seen:
             return {}
         point = _win_pointer_in_window(window, at)
         hovered = {}
@@ -4618,8 +4636,10 @@ def _gecko_snapshot(window, app, at=None):
         except Exception:
             hovered = {}
         second = _gecko_document(provider, provider.root(window))
-        if not second or first[1] != second[1] or provider.identity(first[0]) != provider.identity(second[0]) \
-                or _win_document_identity(window, app) != identity:
+        # The first node is still held: after a navigation or a tab switch it is gone, hidden or changed,
+        # even where the new document has the same address, title and place.
+        if not second or first[1] != second[1] or _gecko_sight(provider, second[0]) != seen \
+                or _gecko_sight(provider, first[0]) != seen or _win_document_identity(window, app) != identity:
             return {}
         result = dict(first[1])
         if hovered:

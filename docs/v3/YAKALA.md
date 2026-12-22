@@ -346,8 +346,9 @@ oturum açılmış YouTube/Instagram akışlarında kullanıcı kabul testi ayr�
 
 **Firefox / Zen / Yandex:** Firefox ve Zen icin `MozillaWindowClass`, foreground/PID ve
 gercek exe adi dogrulanir. MSAA agacinda tek gorunur ust Document'in tam degeri okunur;
-iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e ulasan
-IUnknown kimligiyle dogrulanir. Iki link okumasinin URL, ad ve nesne kimligi de ayni olmalidir.
+iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e (rol, URL,
+baslik, dikdortgen) ulasan ust zinciriyle dogrulanir. Iki link okumasinin URL, ad ve dikdortgeni
+de ayni olmalidir. COM nesne kimligi karsilastirilmaz: Firefox 162 her okumada yeni nesne verir.
 Yandex `browser.exe` adi ancak gercek yol `\\YandexBrowser\\Application\\browser.exe` ile
 bitiyorsa kabul edilir; mevcut Opera renderer/MSAA yolu kullanilir. Ozel portable/beta yolu
 bu kurala uymuyorsa destek verilmez. Arc/Samsung'in Windows okuyucusu henuz etkin degildir.
