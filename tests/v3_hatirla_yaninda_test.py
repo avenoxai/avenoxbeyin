@@ -101,6 +101,19 @@ class SideBySideSettingTest(unittest.TestCase):
         with patch.object(type(path), 'lstat', return_value=before):
             self.assertFalse(yakala.read_recall_side(self.state))
 
+    @unittest.skipIf(os.name == 'nt', 'symlinks need a privilege on Windows')
+    def test_linked_setting_is_not_followed_and_uninstall_removes_only_the_link(self):
+        target = self.base / 'elsewhere.json'
+        target.write_text(json.dumps({'schema': 1, 'yaninda': True}), encoding='utf-8')
+        link = self.state / 'yakala-hatirla.json'
+        link.symlink_to(target)
+        self.assertFalse(yakala.read_recall_side(self.state))
+        target.unlink()  # dangling: neither a file nor existing, still ours to remove
+        with patch.object(yakala.sys, 'platform', 'other'):
+            result = yakala.uninstall(self.vault, self.state)
+        self.assertIn('yakala-hatirla.json', result['kaldirilan'])
+        self.assertFalse(link.is_symlink())
+
     def test_cli_toggles_setting_in_json_without_touching_preferences_yakala_json_or_listener(self):
         with patch.object(yakala, 'install', side_effect=AssertionError('must not reinstall listener')):
             initial = self.run_main('hatirla-yaninda')
@@ -393,10 +406,11 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
                 ('call', window_comes_up),  # the watcher sees the first window
                 ('key', '<Control-f>'),     # window gone, process alive: a new Hatırla opens
                 ('look', None),
+                ('key', '<Control-f>'),     # the new one is still starting: the first one's window does not count
                 ('key', '<Escape>'),
             ], windows=True)
         find.assert_called_with(4321)
-        refocus.assert_called_once_with(4321)
+        self.assertEqual([c.args[0] for c in refocus.call_args_list], [4321, 5432])
         self.assertEqual(launch.call_count, 2)
         self.assertEqual(result, {'status': 'vazgecildi'})
 
@@ -450,6 +464,29 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
             self.run_popup([('key', '<Control-f>'), ('call', run_once), ('key', '<Escape>')], windows=True)
         self.assertEqual(checks, [1, 0])  # no window and no process: nothing is rescheduled
 
+    def test_watcher_gives_up_after_the_grace_and_for_a_replaced_process(self):
+        yakala.configure_recall_side(self.state, 'acik')
+
+        def after_first_check(change):
+            proc, left = Mock(pid=4321), []
+            proc.poll.return_value = None  # alive, its window never comes up
+
+            def run_once(root, _focus):
+                timer = next(t for t in root.timers if getattr(t[0], '__name__', '') == 'check')
+                root.timers.remove(timer)
+                with change(root):
+                    timer[0](*timer[1])
+                left.extend(t for t in root.timers if getattr(t[0], '__name__', '') == 'check')
+            with patch.object(yakala, '_focus_existing_recall', return_value=None), \
+                    patch.object(yakala, '_find_recall_window', return_value=None) as find, \
+                    patch.object(hatirla, 'launch', return_value=proc):
+                self.run_popup([('key', '<Control-f>'), ('call', run_once), ('key', '<Escape>')], windows=True)
+            return len(left), find.call_count
+        late = yakala.time.monotonic() + yakala.RECALL_STARTUP_GRACE + 1
+        self.assertEqual(after_first_check(lambda _root: contextlib.nullcontext()), (1, 1))
+        self.assertEqual(after_first_check(lambda _root: patch.object(yakala.time, 'monotonic', return_value=late)), (0, 1))
+        self.assertEqual(after_first_check(lambda root: patch.dict(vars(root), {'_recall_process': Mock()})), (0, 0))
+
     def test_recall_starting_is_bounded_by_the_window_and_the_grace(self):
         alive, ended = Mock(), Mock()
         alive.poll.return_value, ended.poll.return_value = None, 0
@@ -494,6 +531,7 @@ class SideBySidePopupTest(pano.ScreenshotFiles, unittest.TestCase):
         with patch.object(ctypes, 'WinDLL', return_value=user_denied, create=True):
             self.assertEqual(yakala._focus_existing_recall(4321), 888)
         user_denied.SetForegroundWindow.assert_called_once_with(888)
+        user_denied.ShowWindow.assert_not_called()  # restored only when minimized
 
         # The focus call itself failing says nothing about the window either.
         user_denied.FindWindowExW.side_effect = [888, 0]
@@ -582,6 +620,10 @@ class EscapeGuardRecallScopeTest(unittest.TestCase):
         user.IsWindowVisible.return_value = 1
         user.GetWindowThreadProcessId.side_effect = _fake_pid_setter({700: 9999, 777: 4321})
         self.assertEqual(yakala._escape_own_windows(root, user), {777})
+        user.reset_mock()
+        off = types.SimpleNamespace(_preview_windows={5}, _recall_pid=4321)  # the setting is off: previews only
+        self.assertEqual(yakala._escape_own_windows(off, user), {5})
+        user.FindWindowExW.assert_not_called()
 
     def test_win_escape_guard_ignores_esc_only_for_our_verified_hatirla(self):
         esc = (ctypes.c_uint32 * 6)(0x1B, 0, 0, 0, 0, 0)
@@ -697,6 +739,7 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
         )
         win_place.assert_called_once()
         self.assertEqual(win_place.call_args.args[1:], (-1084, 180))
+        self.assertEqual(_geo_neg, ['+0+0'])  # Tk would read '-1084' as a distance from the right edge
 
     def test_side_position_clamps_vertical_coordinates_to_work_area(self):
         # Bottom overflow: ay=760 on 1040px work area clamps to bottom - 460 = 580.
@@ -840,7 +883,10 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
 
         def check_side(w):
             side_seen['has_activate'] = '<Activate>' in w.root.handlers
-            w.root.handlers['<Activate>'](types.SimpleNamespace(widget=w.root))
+            activate = w.root.handlers['<Activate>']
+            activate(types.SimpleNamespace(widget=w.root))
+            activate(types.SimpleNamespace(widget=object()))  # a child's event does not take the list's focus
+            side_seen['environment'] = [name for name in os.environ if name.startswith('BEYIN_HATIRLA_YA')]
             w.root.destroy()
 
         _, _, focus_calls, _ = self.run_hatirla(
@@ -849,7 +895,8 @@ class HatirlaWindowSideBySideTest(unittest.TestCase):
             windows=True,
         )
         self.assertTrue(side_seen['has_activate'])
-        self.assertGreaterEqual(len(focus_calls), 2)
+        self.assertEqual(side_seen['environment'], [])  # read once; a child process never inherits the place
+        self.assertEqual(len(focus_calls), 2)  # opening, then the one <Activate> of the window itself
 
     def test_launch_passes_extra_env_and_optional_return_process(self):
         started = []
