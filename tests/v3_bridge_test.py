@@ -417,7 +417,8 @@ class BridgeTest(unittest.TestCase):
                     self.assertNotIn(chat.name, text)
                 self.assertIn('Generic technical questions need no lookup.', text)
                 self.assertIn(str(self.vault / 'beyin.py'), text)
-                self.assertIn('note-create', text)
+                self.assertIn('note-create with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."}', text)
+                self.assertNotIn('metadata.project', text)
                 self.assertIn('receipt --harness claude', text)
                 self.assertLessEqual(len(text), 1500)
 

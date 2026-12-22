@@ -487,7 +487,7 @@ Bu ayar makineye özeldir ve `.beyin-preferences.json` şemasına girmez: eski b
 
 ### Vadenin arama sırasına etkisi
 
-`beyin.py context "<soru>"` ve otomatik bağlam aramasında vadesi gelen görev, yalnız ilgililik puanları eşitse öne geçer. Örneğin “kamera sensör temizliği” sorusunda temizlik notu, sadece “kamera sensör” kelimelerini paylaşan gecikmiş bir siparişin önüne geçebilir. Aynı kural proje içinde de geçerlidir. Açık aramada yalnız `next_action` veya `completion_criterion` alanından eşleşen görev bu önceliği almaz.
+`beyin.py context "<soru>"` ve otomatik bağlam aramasında vadesi gelen görev, yalnız ilgililik puanları eşitse öne geçer. Örneğin “kamera sensör temizliği” sorusunda temizlik notu, sadece “kamera sensör” kelimelerini paylaşan gecikmiş bir siparişin önüne geçebilir. Aynı kural proje içinde, varsayılan `beyin.py selftest` ölçümünde ve yerel web aramasında da geçerlidir. Açık aramada yalnız `next_action` veya `completion_criterion` alanından eşleşen görev bu önceliği almaz.
 
 En az üç konu kelimesi bulunan bir aramada tümünü içeren bir sonuç varsa iki veya daha çok konu kelimesini kaçıran genel bir başlık ek ad puanı almaz. “Notu aç” gibi kalıplar ayrıntı sayılmaz. Örneğin “Kuzey festivali piyano akordu” aramasında tüm bu kelimeleri içeren ayrıntı, sadece “Kuzey festivali” başlığını taşıyan notun önüne geçebilir. Bu kural tek kelimelik aramayı etkilemez.
 
