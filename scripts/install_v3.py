@@ -477,20 +477,22 @@ EMBEDDED_SKILLS = ((AUDIT_SKILL, AUDIT_SKILL_TEXT), (DATA_PULL_SKILL, DATA_PULL_
 V3_HOOK_RUNNER = ".claude/scripts/beyin_v3_hook.py"
 
 
+def hook_lines(text):
+    """The argument lists of a hook command, slashes normalized: its own, then that of every word
+    with a space in it, which may be a quoted shell snippet or only a path or a value."""
+    def split(value):
+        try:
+            return shlex.split(value)
+        except ValueError:
+            return value.split()
+    # "a\ b" is one word with an escaped space; "C:\vault\ --state" is a path and the next option.
+    words = split(re.sub(r"\\(?! [^-])", "/", str(text)))
+    return [words] + [split(word) for word in words if any(character.isspace() for character in word)]
+
+
 def hook_words(text):
-    """The words of a hook command, slashes normalized; a quoted shell snippet adds its own words."""
-    text = str(text).replace("\\", "/")
-    try:
-        words = shlex.split(text)
-    except ValueError:
-        words = text.split()
-    for word in list(words):
-        if any(character.isspace() for character in word):
-            try:
-                words.extend(shlex.split(word))
-            except ValueError:
-                words.extend(word.split())
-    return words
+    """The words of a hook command; a quoted shell snippet adds its own words."""
+    return [word for line in hook_lines(text) for word in line]
 
 
 def _names_vault(prefix, vault, resolve=True):
@@ -554,6 +556,25 @@ def settings_state(name, state):
     return state if name == ".claude/settings.json" else None
 
 
+def runner_states(text):
+    """The --state of each V3 runner a hook command starts; none for one without. Read as the hook's
+    argparse does ("--state X" or "--state=X", the last one wins) and only from the argument list
+    the runner is in: a quoted value with a space in it is one argument, never read a second time."""
+    for words in hook_lines(text):
+        starts = [index for index, word in enumerate(words) if word == V3_HOOK_RUNNER or word.endswith("/" + V3_HOOK_RUNNER)]
+        for start, end in zip(starts, starts[1:] + [len(words)]):
+            named = None
+            for index in range(start + 1, end):
+                if words[index].startswith("--state="):
+                    named = words[index].split("=", 1)[1]
+                elif words[index] == "--state" and index + 1 < end:
+                    named = words[index + 1]
+            if named:
+                yield named.rstrip(";")  # "... --state X; exit 0"
+        if starts:
+            return
+
+
 def other_state_runner(handler, vault, state, resolve=True):
     """True for a V3 runner of this vault that names a --state other than this install's.
 
@@ -562,30 +583,23 @@ def other_state_runner(handler, vault, state, resolve=True):
     another state folder is a registration the user wrote for another environment (a cloud
     copy of the vault, a container): it runs its own Beyin install and is not this one's to
     retire. A runner of another location (a moved vault) stays Beyin's, as before."""
-    found = beyin_runner(handler_text(handler), vault, legacy=False, resolve=resolve)
+    text = handler_text(handler)
+    found = beyin_runner(text, vault, legacy=False, resolve=resolve)
     if not found or not found[1]:
         return False
-    words = hook_words(handler_text(handler))
-    named = None
-    for index, word in enumerate(words):
-        # Read as the hook's argparse does: "--state X" or "--state=X", the last one wins.
-        if word.startswith("--state="):
-            named = word.split("=", 1)[1]
-        elif word == "--state" and index + 1 < len(words):
-            named = words[index + 1]
-    if named is None:
-        return False
-    if named.startswith(("~", "$", "%")):
-        return True  # resolved by the shell of that environment: not this install's folder
-    try:
-        # The hook runs in the project folder, so a relative --state is read from the vault, as a
-        # relative runner path is (_names_vault), not from the installer's working folder.
-        named = os.path.join(vault, named)
-        # Without resolve no link is followed: the comparison must not read the disk.
-        same = os.path.realpath if resolve else os.path.abspath
-        return os.path.normcase(same(named)) != os.path.normcase(same(state))
-    except (OSError, ValueError):
-        return True
+    def other(named):
+        if named.startswith(("~", "$", "%")):
+            return True  # resolved by the shell of that environment: not this install's folder
+        try:
+            # The hook runs in the project folder, so a relative --state is read from the vault, as a
+            # relative runner path is (_names_vault), not from the installer's working folder.
+            named = os.path.join(vault, named)
+            # Without resolve no link is followed: the comparison must not read the disk.
+            same = os.path.realpath if resolve else os.path.abspath
+            return os.path.normcase(same(named)) != os.path.normcase(same(state))
+        except (OSError, ValueError):
+            return True
+    return any(map(other, runner_states(text)))
 
 
 def handler_text(handler):

@@ -329,6 +329,117 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertNotIn(self.user['SessionStart'], commands)
 
 
+class SharedSettingsTest(unittest.TestCase):
+    """.claude/settings.json is checked in and shared: Beyin only takes runners out of it, never adds one.
+
+    A registration there that names another --state or was written by the user after install is the
+    user's through install, update, `off` and uninstall; only a runner of this vault and this state
+    is this install's. What install took out is listed in the record (`retired`)."""
+
+    RUNNER = 'python3 .claude/scripts/beyin_v3_hook.py --vault . '
+    V2 = '"$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.sh"'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-shared-')
+        self.addCleanup(self.tmp.cleanup)
+        self.count = 0
+        self.fresh()
+
+    def fresh(self, state='state'):
+        self.count += 1
+        self.base = Path(self.tmp.name).resolve() / str(self.count)
+        self.env = isolated_env(self.base / 'home')
+        self.vault, self.state = self.base / 'vault', self.base / state
+        for folder in ('.claude', '.codex'):
+            (self.vault / folder).mkdir(parents=True)
+        (self.vault / 'a.md').write_bytes(b'# a\n')
+        self.shared, self.local = self.vault / FILES[1], self.vault / FILES[0]
+
+    def run_installer(self, *args, root=ROOT):
+        return subprocess.run([sys.executable, str(root / 'scripts/install_v3.py'), '--vault', str(self.vault),
+                               '--state', str(self.state), *args],
+                              cwd=self.base, env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=300)
+
+    def cli(self, *args, root=ROOT):
+        result = self.run_installer(*args, root=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def write(self, events, path=None):
+        """events: {event: [[command, ...] for each group]}"""
+        hooks = {event: [{'hooks': [{'type': 'command', 'command': command} for command in group]} for group in groups]
+                 for event, groups in events.items()}
+        raw = (json.dumps({'permissions': {'allow': ['Bash(ls)']}, 'hooks': hooks}, indent=2) + '\n').encode()
+        (path or self.shared).write_bytes(raw)
+        return raw
+
+    def edit(self, change, path=None):
+        path = path or self.shared
+        data = json.loads(path.read_bytes())
+        change(data)
+        path.write_bytes((json.dumps(data, indent=2) + '\n').encode())
+
+    def add(self, event, *commands, path=None):
+        self.edit(lambda data: data.setdefault('hooks', {}).setdefault(event, []).append(
+            {'hooks': [{'type': 'command', 'command': command} for command in commands]}), path)
+
+    def drop(self, command):
+        def change(data):
+            for groups in data['hooks'].values():
+                for group in groups:
+                    group['hooks'] = [h for h in group['hooks'] if h['command'] != command]
+        self.edit(change)
+
+    def runner(self, state, vault=None):
+        vault = vault or self.vault
+        return shlex.join(['python3', str(vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(vault),
+                           '--state', str(state), '--harness', 'claude'])
+
+    def rows(self, path=None):
+        data = json.loads((path or self.shared).read_bytes())
+        return sorted((event, handler['command']) for event, groups in data.get('hooks', {}).items()
+                      for group in groups for handler in group['hooks'])
+
+    def test_a_state_path_is_read_as_the_shell_and_the_hook_read_it(self):
+        # `--state="/tmp/state cloud"` was split again into `--state=/tmp/state` and `cloud`, so a cloud
+        # registration next to this install's folder read as this install's and was deleted.
+        for state in ('state', 'Müşteri Arşivi'):
+            with self.subTest(state=state):
+                self.fresh(state)
+                own, cloud = str(self.state), str(self.state) + ' cloud'
+                escaped = lambda path: path.replace(' ', '\\ ')
+                forms = {'equals': lambda path: '--state="' + path + '"', 'words': lambda path: '--state "' + path + '"',
+                         'escaped': lambda path: '--state ' + escaped(path),
+                         'escaped equals': lambda path: '--state=' + escaped(path),
+                         'semicolon': lambda path: '--state "' + path + '"; exit 0'}
+                commands = {(name, whose): self.RUNNER + form(path) for name, form in forms.items()
+                            for whose, path in (('own', own), ('cloud', cloud))}
+                commands.update({('snippet ' + name, whose): 'sh -c ' + shlex.quote(command)
+                                 for (name, whose), command in commands.items()})
+                commands['value of another option', 'cloud'] = (
+                    self.RUNNER + '--state "' + cloud + '" --label "x --state ' + own + '"')
+                commands['either state', 'cloud'] = (
+                    'if [ -n "$REMOTE" ]; then ' + self.runner(cloud) + '; else ' + self.runner(own) + '; fi')
+                written = self.write({'Stop': [[command] for command in commands.values()]})
+                self.cli()
+                left = {command for _, command in self.rows()}
+                for (name, whose), command in commands.items():
+                    with self.subTest(form=name, whose=whose):
+                        self.assertEqual(command in left, whose == 'cloud', command)
+                self.cli('--uninstall')
+                self.assertEqual(self.shared.read_bytes(), written)
+
+    def test_a_path_that_ends_in_a_backslash_does_not_swallow_the_next_option(self):
+        lines = self.installer().hook_lines('python C:\\kasa\\.claude\\scripts\\beyin_v3_hook.py --vault C:\\kasa\\ --state C:\\bulut')
+        self.assertEqual(lines[0][2:], ['--vault', 'C:/kasa/', '--state', 'C:/bulut'])
+
+    def installer(self):
+        spec = importlib.util.spec_from_file_location('beyin_shared_installer', ROOT / 'scripts/install_v3.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
 class UninstallReadsTheRecordTest(unittest.TestCase):
     """Uninstall puts back what install retired, whatever the file system says by then.
 
