@@ -4,7 +4,7 @@ import json
 
 import beyin_v3_jev_client as client
 from beyin_v3 import rejected_matches
-from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration,
+from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration, _source_guard,
                           context_limit, context_size_detail, limits, remote_gate, source_context)
 
 
@@ -99,7 +99,8 @@ def _assess(store, proposal, *, project, transport):
         return result
     before = _signature(all_records)
     advice = client.evaluate(store.state_dir, '', [item], purpose='memory_assessment',
-                             scope='project:' + project, source_versions=before, transport=transport)
+                             scope='project:' + project, source_versions=before, transport=transport,
+                             source_guard=_source_guard(store, all_records, project), checked_policy=mode)
     result['jev'] = advice
     current = _eligible(store, project)
     after = [current[r['id']] for r in all_records if r['id'] in current]

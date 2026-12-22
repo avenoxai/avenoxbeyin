@@ -414,13 +414,14 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
     if parts is None or len(parts) == 1:
         # None: over the package limit; evaluate reports budget_exceeded before any call.
         advice = client.evaluate(store.state_dir, query, cards, scope='project:' + project,
-                                 source_versions=versions, facets=facets, transport=transport, source_guard=source_guard)
+                                 source_versions=versions, facets=facets, transport=transport, source_guard=source_guard,
+                                 checked_policy=mode)
         return dict(advice, packages=0 if parts is None else 1)
 
     def ask(part):
         return client.evaluate(store.state_dir, query, part, scope='project:' + project,
                                source_versions={c['id']: versions[c['id']] for c in part},
-                               facets=facets, transport=transport, source_guard=source_guard)
+                               facets=facets, transport=transport, source_guard=source_guard, checked_policy=mode)
     # A local single-worker server (laya) would only queue parallel requests.
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else len(parts)) as pool:
@@ -502,7 +503,7 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         result['jev'] = _clear({'mode': mode['mode']}, 'source_or_dependency_changed')
         return result
     advice = _packaged(store, query, cards, project, before, facets, mode, transport,
-                       source_guard=_source_guard(store, records, project))
+                       source_guard=_source_guard(store, records, project, remote))
     current = store.candidates(query, **params, limit=MANUAL_POOL)
     if before != _signature(current) or not _fresh(store, records):
         result = store.retrieve(query, **params, limit=limit, budget_chars=budget_chars)
@@ -863,7 +864,8 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return context
     advice = client.evaluate(store.state_dir, query[:AUTO_PROMPT], cards, scope='project:' + project if project else 'auto', purpose='auto_context',
                              source_versions={k: _signature([r])[r['id']] for k, r in keys.items()},
-                             transport=transport, timeout_cap=wait, source_guard=_source_guard(store, records, project))
+                             transport=transport, timeout_cap=wait, checked_policy=mode,
+                             source_guard=_source_guard(store, records, project, list(keys.values())))
     # Reapply index-only permissions/scope/supersession too, even on transport failure.
     current = _eligible(store, project, ids={r['id'] for r in records})
     surviving = [current[r['id']] for r in records if r['id'] in current]
@@ -986,12 +988,24 @@ def _eligible(store, project, ids=None, records=None):
     return {r['id']: r for r in eligible if not r.get('text_truncated')}
 
 
-def _source_guard(store, records, project):
+def _source_guard(store, records, project, sent=None):
+    """Rechecked right before dispatch: the sources are unchanged and .beyin-remote.json still allows
+    every record that is sent (`sent`, or all of them), also when it was edited after the first check."""
+    sent = records if sent is None else sent
+
+    def allowed():
+        try:
+            gate = remote_gate(store)
+        except ValueError:
+            return False
+        return all(gate(r) for r in sent)
     if not any('homepage_dependencies' in r or 'homepage_scope_sha256' in r for r in records):
-        return lambda: _fresh(store, records)
+        return lambda: allowed() and _fresh(store, records)
     versions = _signature(records)
 
     def ready():
+        if not allowed():
+            return False
         current = _eligible(store, project, ids={r['id'] for r in records})
         return (all(r['id'] in current for r in records) and
                 versions == _signature([current[r['id']] for r in records]) and
@@ -1064,7 +1078,7 @@ def review_candidate(store, proposal, *, project, transport=None):
     result = client.evaluate(store.state_dir, proposal['claim'], [card], scope='project:' + project,
                              source_versions=versions, purpose='evidence_review',
                              facets=['Do the exact quotes support the entire claim in its original scope?'],
-                             transport=transport, source_guard=_source_guard(store, refs, project))
+                             transport=transport, source_guard=_source_guard(store, refs, project), checked_policy=mode)
     try:
         now = _verified_evidence(store, evidence, project)
         if versions != _signature(now):
@@ -1212,12 +1226,10 @@ def verify_answer(store, claims, *, project, transport=None):
         items[index] = dict(id='k' + str(index), claim=claim['text'],
                             quotes=[c['quote'] for c in claim['citations']], context=context)
     if items:
-        mode = client.inspect_config(store.state_dir)
-
         def ask(indexes):
             advice = client.evaluate(store.state_dir, '', [items[i] for i in indexes], scope='project:' + project,
                                      source_versions={str(i): snapshots[i] for i in indexes},
-                                     purpose='answer_check', transport=transport,
+                                     purpose='answer_check', transport=transport, checked_policy=mode,
                                      source_guard=_source_guard(store, [r for i in indexes for r in references[i]], project))
             if 'budget_exceeded' in advice.get('diagnostics', []) and len(indexes) > 1:
                 # The budget is checked before any network call; halve and retry.

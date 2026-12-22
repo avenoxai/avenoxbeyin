@@ -275,6 +275,18 @@ class TranslationTest(Case):
                 self.assertTrue(result['degraded'])
                 self.assertEqual((result['scores'], result.get('answer_issue')), ({}, issue))
 
+    def test_only_the_chosen_model_or_its_dated_snapshot_may_answer(self):
+        for configured, reported, accepted in (
+                (LUNA, LUNA, True), (LUNA, SNAPSHOT, True), (LUNA, LUNA + '-preview', False), (LUNA, SNAPSHOT + '-x', False),
+                (LUNA, LUNA + '-2026', False), (SNAPSHOT, SNAPSHOT, True), (SNAPSHOT, SNAPSHOT + '-2026-10-01', False),
+                (SNAPSHOT, LUNA, False), (LUNA, 'gpt-6.1-luna', False)):
+            with self.subTest(configured=configured, reported=reported):
+                client.set_mode(self.state, 'shadow', provider='openai', laya=dict(model=configured))
+                fake = Fake(); fake.reply = lambda body: openai_reply(body, model=reported)
+                result = self.evaluate(transport=fake)
+                self.assertEqual((result['degraded'], result.get('answer_issue')),
+                                 (not accepted, None if accepted else 'model_mismatch'))
+
     def test_an_answer_without_a_model_is_kept_but_never_applied(self):
         self.measured()
         client.set_mode(self.state, 'on', provider='openai')
@@ -355,7 +367,7 @@ class KeyAndCacheTest(Case):
         self.assertEqual(fake.calls[0]['key'], OPENAI_KEY)
         for provider in ('typesafe', 'google'):
             with self.subTest(provider=provider):
-                self.write(dict(mode='shadow', provider=provider, env_file=str(env_file)))
+                self.write(dict(mode='shadow', provider=provider, google={}, env_file=str(env_file)))
                 self.assertEqual(self.evaluate(transport=Fake())['diagnostics'], ['credentials_missing'])
 
     def test_the_key_and_note_text_never_reach_log_or_cache_and_the_cache_is_reused(self):
@@ -439,8 +451,10 @@ class RollbackTest(Case):
                 self.assertFalse(client.inspect_config(self.state)['valid'])
                 self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
         self.assertFalse(fake.calls)
-        self.write(dict(mode='shadow', provider='openai'))  # hand-written without a block: the default model
-        self.assertEqual(client.load_config(self.state)['model'], LUNA)
+        # Without a block the name can come from 3.29.0, which sent it to TypeSafe: not a choice of OpenAI.
+        self.write(dict(mode='shadow', provider='openai'))
+        self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
+        self.assertFalse(fake.calls)
 
     def test_switching_back_keeps_the_block_and_restores_jev(self):
         client.set_mode(self.state, 'shadow', provider='openai')
@@ -486,6 +500,31 @@ class EngineTest(Case):
         self.assertEqual(delivered, local)
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(fake.calls[0]['endpoint'], ENDPOINT)
+
+    def test_on_keeps_a_local_only_result_when_nothing_can_be_sent(self):
+        # A loose match that may not leave the machine: with no card to judge, an unmeasured model
+        # must not drop it, or `on` would differ from shadow without any answer.
+        path = self.vault / 'secretplan.md'
+        path.write_text('Harbor migration checklist with server steps.', encoding='utf-8')
+        self.store.ingest(dict(id='secretplan', title='secretplan', text=path.read_text(encoding='utf-8'), source=path.name,
+                               project='harbor', remote_allowed=False))
+        query = 'harbor banana papaya migration'
+        ids = lambda result: [r['id'] for r in result['records']]
+        local = ids(self.store.retrieve(query, project='harbor', limit=5, budget_chars=8000))
+        self.assertEqual(local, ['secretplan'])
+        for mode in ('shadow', 'on'):
+            with self.subTest(mode=mode):
+                client.set_mode(self.state, mode, provider='openai')
+                fake = self.fake()
+                result = advisor.advise_context(self.store, query, project='harbor', transport=fake)
+                self.assertFalse(fake.calls)
+                self.assertEqual((ids(result), result['jev']['mode']), (local, 'shadow'))
+        # A measured provider keeps its rule: a local-only note needs a strict local match in `on`.
+        for provider, model in (('typesafe', None), ('openrouter', '~typesafe/jev-latest'), ('google', 'gemini-decision-2')):
+            with self.subTest(provider=provider):
+                client.set_mode(self.state, 'on', provider=provider, laya=dict(model=model) if model else None)
+                result = advisor.advise_context(self.store, query, project='harbor', transport=self.fake())
+                self.assertEqual((ids(result), result['jev']['mode']), ([], 'on'))
 
     def test_auto_context_on_would_apply_a_measured_reported_model(self):
         query = 'how do we deploy the quartz site'

@@ -145,6 +145,8 @@ def jev_lines(result):
                          '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
         lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
+    if result.get('vercel') and result.get('key_checked') and not result['vercel'].get('endpoint'):
+        lines.append('Vercel adresi yok ya da gecersiz: VERCEL_BASE_URL verilmeden istek gonderilmez.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
     if result.get('provider') == 'google' and result.get('mode', 'off') != 'off':
@@ -1159,17 +1161,17 @@ def human_result(result, command, installed_version=None):
             lines += ['Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
                       ascii_text(result.get('openrouter', {}).get('model')) + ')',
                       'Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
-        elif provider == 'google':
+        elif provider == 'google' and result.get('google'):
             lines += ['Saglayici: google (Gemini Decisions API, v1beta; model ' +
                       ascii_text(result.get('google', {}).get('model')) + ')',
                       'Anahtar (GEMINI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
-        elif provider == 'openai':
+        elif provider == 'openai' and result.get('openai'):
             lines += ['Saglayici: openai (OpenAI Decisions API; model ' +
                       ascii_text(result.get('openai', {}).get('model')) + ')',
                       'Anahtar (OPENAI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         elif provider and isinstance(result.get(provider), dict) and result.get('key_variable'):
             lines += ['Saglayici: ' + ascii_text(provider) + ' (model ' + ascii_text(result[provider].get('model')) + ')',
-                      'Hedef: ' + ascii_text(result[provider].get('endpoint')),
+                      'Hedef: ' + ascii_text(result[provider].get('endpoint') or 'yok'),
                       'Anahtar (' + ascii_text(result['key_variable']) + '): ' + ('var' if result.get('key_present') else 'yok')]
         elif provider == 'vercel' and result.get('key_variable'):
             lines += ['Saglayici: vercel',
@@ -1180,7 +1182,10 @@ def human_result(result, command, installed_version=None):
                   (' (yalniz bu kabuk: BEYIN_JEV_DISABLE=1 yalniz onu tasiyan surecleri durdurur)'
                    if result.get('kill_switch_source') == 'env' else ''),
                   'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' cagri']
-        if not result.get('config_valid', True):
+        if result.get('config_issue') == 'provider_not_chosen':
+            lines.append('jev.json icindeki saglayici acikca secilmemis (eski surumden kalan bir ad); secilene kadar Jev kapali.'
+                         ' Secmek icin: jev shadow --provider <ad>')
+        elif not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
     if command == 'jev-audit':
@@ -1531,7 +1536,10 @@ def human_result(result, command, installed_version=None):
                 cm = plain_text(jev.get('context_mode', (result.get('preferences') or {}).get('context_mode', '?')))
                 lines.append("Akıllı bağlam desteği (Jev) yalnızca 'context_mode: turn' ile çalışır; şu an '" +
                              cm + "' modunda. Etkinleştirmek için: " + py_cmd + ' beyin.py preferences --context-mode turn')
-        if jev.get('config_valid') is False:
+        if jev.get('config_issue') == 'provider_not_chosen':
+            lines.append('Akıllı bağlam (Jev) kapalı: jev.json içindeki sağlayıcı açıkça seçilmemiş. Seçmek için: ' +
+                         py_cmd + ' beyin.py jev shadow --provider <ad>')
+        elif jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
         if (jev.get('remote_policy') or {}).get('status') == 'error':
             lines.append('Uzak paylaşım kuralı (.beyin-remote.json) bozuk; düzeltilene kadar Jev isteği yapılmaz.')

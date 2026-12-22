@@ -361,8 +361,10 @@ class RollbackTest(Case):
                 self.assertFalse(client.inspect_config(self.state)['valid'])
                 self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
         self.assertFalse(fake.calls)
-        self.write(dict(mode='shadow', provider='google'))  # hand-written without a block: the default model
-        self.assertEqual(client.load_config(self.state)['model'], V2)
+        # Without a block the name can come from 3.29.0, which sent it to TypeSafe: not a choice of Google.
+        self.write(dict(mode='shadow', provider='google'))
+        self.assertEqual(self.evaluate(transport=fake)['diagnostics'], ['config_invalid'])
+        self.assertFalse(fake.calls)
 
     def test_switching_back_keeps_the_block_and_restores_jev(self):
         client.set_mode(self.state, 'shadow', provider='google')

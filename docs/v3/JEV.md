@@ -6,6 +6,8 @@ Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklen
 
 `jev --provider` seçimi saklar. Anahtar eklemek seçimi değiştirmez. İlk kurulumda Jev kapalıdır. Sağlayıcı seçmeden açarsanız TypeSafe kullanılır. Eski dosyalardaki tanınmayan sağlayıcı adları TypeSafe gibi çalışır. Komut satırında yalnız kayıtlı sağlayıcılar seçilebilir.
 
+Seçim, `jev.json` içindeki sağlayıcı bloğudur (`google`, `openai`, `anthropic`, `openai-compatible`, `vercel`) ve onu yalnız `--provider` yazar. 3.29.0 ve öncesi `provider` alanındaki her adı kabul edip TypeSafe'e giderdi. Bu yüzden bloğu olmayan bir dosyadaki yeni sağlayıcı adı seçim sayılmaz: danışman kapalı kalır, hiçbir hizmete istek gitmez ve `jev status` sağlayıcı seçmenizi ister (`provider_not_chosen`). Eski sürüme dönülürse o sürüm bloğu tanımadığı için danışmanı kapalı tutar, istekleri başka bir hizmete yönlendirmez.
+
 | Sağlayıcı | Anahtar değişkeni | İstek ve karar |
 | --- | --- | --- |
 | `typesafe` | `TYPESAFE_API_KEY` | TypeSafe Jev, mevcut varsayılan |
@@ -17,7 +19,9 @@ Normal `context`, lifecycle hook'ları ve otomatik işler yerel kalır. Bu eklen
 | `anthropic` | `ANTHROPIC_API_KEY` | [Messages](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), yalnız gölge |
 | `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), yalnız gölge |
 
-**Vercel.** Eski kurulumlarda `on`, `TYPESAFE_API_KEY` ve `TYPESAFE_BASE_URL` çalışmaya devam eder. `TYPESAFE_API_KEY` ile birlikte `TYPESAFE_BASE_URL` ya da kayıtlı bir `base_url` varsa bu eski çift kullanılır; ortamda başka bir iş için duran `VERCEL_API_KEY` veya `VERCEL_BASE_URL` onu değiştirmez. Bunun dışında yeni `VERCEL_API_KEY` ve `VERCEL_BASE_URL` çifti önceliklidir. İki çiftin değerleri karıştırılmaz. Adres belirtilmezse kayıtlı `base_url` kullanılır. Vercel anahtarı varsayılan TypeSafe adresine gönderilmez.
+**Vercel.** `--provider vercel` ile seçilince bir anahtar ve bir adres birlikte gerekir. Önce `VERCEL_API_KEY` ve `VERCEL_BASE_URL` çifti kullanılır. Bu çift tam değilse eski çift geçerlidir: `TYPESAFE_API_KEY` ile birlikte `TYPESAFE_BASE_URL` ya da kayıtlı bir `base_url`. Eski çift tamken ortamda tek başına duran `VERCEL_API_KEY` veya `VERCEL_BASE_URL` onu değiştirmez. Yalnız `VERCEL_API_KEY` varsa kayıtlı `base_url` kullanılır. İki çiftin değerleri karıştırılmaz. Hiçbir yerde adres yoksa ya da adres `api.typesafe.ai` ise istek gönderilmez (`endpoint_invalid`): yalnız `TYPESAFE_API_KEY` ile Vercel seçmek notları TypeSafe'e göndermez. `jev status` kullanılan anahtar değişkenini ve adresin sunucu kısmını gösterir.
+
+3.29.0 veya öncesinde kaydedilmiş bir `vercel` ayarı (dosyada `vercel` bloğu yoktur) aynen çalışmaya devam eder: `TYPESAFE_API_KEY` ile `TYPESAFE_BASE_URL` ya da kayıtlı `base_url` kullanılır, adres yoksa istek `api.typesafe.ai` adresine gider, `VERCEL_*` değişkenleri okunmaz. `jev off` ve `jev on` bunu değiştirmez. Yukarıdaki kural `--provider vercel` yeniden verilince başlar.
 
 ```sh
 python beyin.py jev shadow --provider anthropic --model claude-sonnet-4-6
@@ -26,7 +30,7 @@ python beyin.py jev status
 python beyin.py jev off
 ```
 
-Örnek adresi güvendiğiniz hizmetin API köküyle değiştirin. Model kimliği ve adres ilk seçimde gereklidir. İstemci adrese `/chat/completions` ekler. HTTPS veya yalnız yerel geri döngü için HTTP kullanın. Adreste anahtar, kullanıcı bilgisi, sorgu ya da fragment kabul edilmez. Adres ve model yerel ayara yazılır. Adres durum çıktısında da görünür.
+Örnek adresi güvendiğiniz hizmetin API köküyle değiştirin. Model kimliği ve adres ilk seçimde gereklidir. İstemci adrese `/chat/completions` ekler. HTTPS veya yalnız yerel geri döngü için HTTP kullanın. Adreste kullanıcı bilgisi, sorgu, fragment ya da yüzde kodlu sunucu adı kabul edilmez. Sır süzgecinin tanıdığı biçimde bir anahtar içeren adres veya model adı kaydedilmez (`credential_in_setting`); tanınmayan bir belirteç yine kaydedilir ve görünür, bu yüzden anahtarı yalnız ortam değişkeninde verin. Adres ve model yerel ayara yazılır. Adres durum çıktısında da görünür.
 
 **Gölge modunda da istek gider ve ücret doğabilir.** Soru ve uygun not kesitleri seçtiğiniz hizmete gönderilir. Ölçülmemiş yanıtlar sıralamayı, teslim edilen notları veya doğrulama sonucunu değiştirmez. Codex veya ChatGPT aboneliği API anahtarı sağlamaz.
 
@@ -74,7 +78,7 @@ python beyin.py jev shadow --disable answer
 
 Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa çıkmadan `off` modu ile `feature_disabled` teşhisi döndürür.
 
-`auto_context` açıkken `status` çıktısında `automatic_model_calls: true` olur; komut buna, her turda istemin ve en fazla 8 aday `internal`/`public` notun başlığı ile sorguya göre seçilen en fazla 600 karakterlik pasaj görünümünün sağlayıcıya gittiğini söyleyen bir `notice` ekler. Bu metin notun herhangi bir bölümünden gelebilir. `private` notlar gönderilmez. Mod `off` değilken anahtar yoksa `warning` eklenir ve çağrılar yerel sonuca düşer.
+`auto_context` açıkken `status` çıktısında `automatic_model_calls: true` olur; komut buna, her turda istemin ve en fazla 8 aday `internal`/`public` notun başlığı ile sorguya göre seçilen en fazla 600 karakterlik pasaj görünümünün sağlayıcıya gittiğini söyleyen bir `notice` ekler. Bu metin notun herhangi bir bölümünden gelebilir. `private` notlar gönderilmez. Mod `off` değilken anahtar yoksa `warning` eklenir ve çağrılar yerel sonuca düşer. Önbellek bunun dışındadır: aynı istek `cache_ttl` süresi içinde (varsayılan bir saat) yinelenirse önceki puan anahtar olmadan da kullanılır, sağlayıcıya istek gitmez. Puanları hemen bırakmak için `jev off` kullanın.
 
 ### Acil kapatma
 
@@ -112,7 +116,7 @@ Kurulu kasada karşılığı: `python beyin.py context "kısa notlar" --project 
 
 `remote_allowed: false` veya `sensitivity: sensitive` kaynak metaverisi, başlık dahil kaydın Jev'e gönderilmesini engeller. Notlara dokunmadan bütün bir klasörü yerelde tutmak için [`.beyin-remote.json`](#klasörle-yerelde-tutma-isteğe-bağlı) kullanılır. `remote_allowed` için metin değil JSON/YAML boolean kullanın. Yerelde uygun bulunan böyle kaynaklar, uzakta seçilenlerle dönüşümlü paketlenir; bütün kotayı baştan kaplayamazlar. `aliases: ["ses ofseti", "audio offset"]` yerel aday aramasını genişletir; izin kapılarını aşmaz.
 
-Çağrıdan sonra kaynak hashleri, indeks revizyonları ve erişim koşulları yeniden kontrol edilir. Değişim varsa puan atılır ve güncel yerel sonuç kullanılır. Timeout, 429, eksik anahtar veya bozuk yanıt yerel sonuçları engellemez. Teşhislerde ham servis hataları bulunmaz.
+İstek yalnız gizlilik denetiminin yapıldığı ayarla gönderilir: denetim sürerken Jev açılır ya da sağlayıcı değişirse o çağrıda hiçbir şey gitmez. Kaynak dosyalar ve `.beyin-remote.json` gönderimden hemen önce bir kez daha okunur. Çağrıdan sonra kaynak hashleri, indeks revizyonları ve erişim koşulları yeniden kontrol edilir. Değişim varsa puan atılır ve güncel yerel sonuç kullanılır. Timeout, 429, eksik anahtar veya bozuk yanıt yerel sonuçları engellemez. Teşhislerde ham servis hataları bulunmaz.
 
 ### Klasörle proje kapsamı (isteğe bağlı)
 

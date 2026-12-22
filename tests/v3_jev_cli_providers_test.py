@@ -78,6 +78,40 @@ class ProviderCommandTest(unittest.TestCase):
         self.assertIn('VERCEL_API_KEY', result['warning'])
         self.assertNotIn('TYPESAFE_API_KEY', load_script('beyin_entry').human_result(result, 'jev'))
 
+    def test_vercel_output_names_the_variables_and_the_address_in_use(self):
+        human = load_script('beyin_entry').human_result
+        missing = json.loads(self.cli('shadow', '--provider', 'vercel', keys=['VERCEL_API_KEY', 'TYPESAFE_API_KEY']).stdout)
+        self.assertIn('VERCEL_BASE_URL', missing['warning'])
+        self.assertNotIn('provider_notice', missing)
+        self.assertIn('Vercel adresi yok', human(missing, 'jev'))
+        self.env['VERCEL_BASE_URL'] = 'https://bridge.invalid/private-path'
+        ready = json.loads(self.cli('status', keys=['VERCEL_API_KEY']).stdout)
+        self.assertNotIn('warning', ready)
+        self.assertIn('https://bridge.invalid,', ready['provider_notice'])
+        self.assertNotIn('private-path', json.dumps(ready) + human(ready, 'jev'))
+        self.assertIn('Anahtar (VERCEL_API_KEY): var', human(ready, 'jev'))
+        # A file from 3.29.0 reads the TypeSafe variables; the output must say so.
+        (self.state / 'jev.json').write_text('{"mode":"shadow","provider":"vercel"}')
+        saved = json.loads(self.cli('status', keys=['TYPESAFE_API_KEY', 'VERCEL_API_KEY']).stdout)
+        self.assertEqual((saved['key_variable'], saved['key_present']), ('TYPESAFE_API_KEY', True))
+        self.assertIn('api.typesafe.ai', saved['provider_notice'])
+        self.assertIn('Anahtar (TYPESAFE_API_KEY): var', human(saved, 'jev'))
+
+    def test_a_name_from_an_older_file_is_explained_with_the_next_step(self):
+        self.state.mkdir()
+        (self.state / 'jev.json').write_text('{"mode":"on","provider":"google"}')
+        entry = load_script('beyin_entry')
+        status = json.loads(self.cli('status', keys=['GEMINI_API_KEY']).stdout)
+        self.assertEqual(status['mode'], 'off')
+        self.assertIn('--provider <ad>', entry.human_result(status, 'jev'))
+        self.assertNotIn('bozuk', entry.human_result(status, 'jev'))
+        self.assertIn('jev shadow --provider <ad>', entry.human_result({'jev': status}, 'doctor'))
+        refused = json.loads(self.cli('on', keys=['GEMINI_API_KEY'], code=1).stderr)
+        self.assertEqual(refused['message'], 'provider_not_chosen')
+        self.assertIn('--provider', refused['hint'])
+        off = json.loads(self.cli('off').stdout)
+        self.assertIn('Anahtar: yok', entry.human_result(off, 'jev'))
+
     def test_compatible_service_saves_model_and_never_uses_openai_credentials(self):
         provider = 'openai-compatible'
         base = 'https://example.invalid/v1'
@@ -95,6 +129,10 @@ class ProviderCommandTest(unittest.TestCase):
             self.assertIn(part, human)
         before = (self.state / 'jev.json').read_bytes()
         self.cli('shadow', '--provider', provider, '--base-url', 'https://user@example.invalid/v1', code=1)
+        secret = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        refused = self.cli('shadow', '--provider', provider, '--base-url', base + '/' + secret, code=1)
+        self.assertNotIn(secret.encode(), refused.stdout + refused.stderr)
+        self.assertIn('ortam degiskenine', json.loads(refused.stderr)['hint'])
         self.assertEqual((self.state / 'jev.json').read_bytes(), before)
 
 

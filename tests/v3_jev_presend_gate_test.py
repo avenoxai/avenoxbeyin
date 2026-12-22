@@ -270,6 +270,122 @@ class AutoContextBudgetTest(_Base):
 
 
 
+class ChangedBetweenCheckAndDispatchTest(_Base):
+    """What was checked under one setting is never sent under another one."""
+
+    def setUp(self):
+        super().setUp()
+        clock = patch.object(client, 'time', wraps=time)
+        clock.start().monotonic.return_value = 1.0
+        self.addCleanup(clock.stop)
+        os.environ['GEMINI_API_KEY'] = 'synthetic-gemini'
+        self.quote = 'Quartz deploy rollback runs make rollback.'
+        self.row = self.note('server', '# Sunucu\n\n' + self.quote + '\n', project='quartz')
+
+    def evidence(self):
+        return [dict(record_id=self.row['id'], source_sha256=self.row['source_sha256'], quote=self.quote)]
+
+    def proposal(self):
+        return dict(status='proposed', project='quartz', claim='Quartz rollback uses make rollback.', evidence=self.evidence())
+
+    def paths(self):
+        def auto():
+            local = self.store.context_for('claude', 'quartz deploy rollback', strict=True)
+            return advisor.auto_context(self.store, 'claude', 'quartz deploy rollback', local, budget_chars=6000,
+                                        transport=self.transport)
+        claims = [dict(text='Quartz rollback uses make rollback.', citations=self.evidence())]
+        return dict(
+            context=lambda: advisor.advise_context(self.store, 'quartz deploy rollback', project='quartz', transport=self.transport),
+            review=lambda: advisor.review_candidate(self.store, self.proposal(), project='quartz', transport=self.transport),
+            answer=lambda: advisor.verify_answer(self.store, claims, project='quartz', transport=self.transport),
+            memory=lambda: assess_memory(self.store, self.proposal(), project='quartz', transport=self.transport),
+            auto_context=auto)
+
+    def run_with(self, change, path):
+        """Run one advisor path; `change` happens after its checks, as the client is called."""
+        self.calls.clear()
+        real, reached = client.evaluate, []
+
+        def evaluate(*args, **kwargs):
+            if not reached:
+                change()
+            reached.append(True)
+            return real(*args, **kwargs)
+        with patch.object(client, 'evaluate', evaluate):
+            self.paths()[path]()
+        return bool(reached)
+
+    def test_every_path_sends_when_nothing_changes(self):
+        for path in self.paths():
+            with self.subTest(path=path):
+                client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                self.assertTrue(self.run_with(lambda: None, path))
+                self.assertEqual(len(self.calls), 1)
+
+    def test_switching_on_during_a_review_never_sends_unscreened_evidence(self):
+        self.row = self.note('local', '# Sunucu\n\n' + self.quote + '\npassword: ' + MARKER + '\n', project='quartz',
+                             remote_allowed=False)
+        for before in (dict(mode='off'), dict(mode='on', disable=['review'])):
+            for provider in ('typesafe', 'google'):
+                with self.subTest(before=before, provider=provider):
+                    client.set_mode(self.state, **before)
+                    self.assertTrue(self.run_with(
+                        lambda: client.set_mode(self.state, 'shadow', provider=provider, enable=['review']), 'review'))
+                    self.assertFalse(self.calls)
+
+    def test_a_provider_chosen_during_the_checks_gets_nothing_from_that_call(self):
+        for path in self.paths():
+            with self.subTest(path=path):
+                client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), path))
+                self.assertFalse(self.calls)
+
+    def test_a_pool_split_into_several_requests_is_bound_too(self):
+        for i in range(5):
+            self.note('extra%d' % i, 'Quartz deploy rollback step %d. ' % i + 'Uzun metin. ' * 60, project='quartz')
+        (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', max_input_chars=6000)), encoding='utf-8')
+        self.assertTrue(self.run_with(lambda: None, 'context'))
+        self.assertGreater(len(self.calls), 1)
+        self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), 'context'))
+        self.assertFalse(self.calls)
+
+    def test_a_folder_rule_written_during_the_checks_is_honoured(self):
+        policy = self.vault / '.beyin-remote.json'
+        for path in self.paths():
+            for text in ('{"local_only_files": ["server.md"]}', '{broken'):
+                with self.subTest(path=path, text=text):
+                    # Saving the setting again also keeps an earlier answer out of the cache.
+                    client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                    try:
+                        self.assertTrue(self.run_with(lambda: policy.write_text(text, encoding='utf-8'), path))
+                    finally:
+                        policy.unlink()
+                    self.assertFalse(self.calls)
+
+    def test_a_note_edited_during_the_checks_is_not_sent(self):
+        client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+        source = self.vault / 'server.md'
+        original = source.read_bytes()
+        for path in self.paths():
+            with self.subTest(path=path):
+                try:
+                    self.assertTrue(self.run_with(
+                        lambda: source.write_bytes(b'---\nremote_allowed: false\n---\n' + original), path))
+                finally:
+                    source.write_bytes(original)
+                self.assertFalse(self.calls)
+
+    def test_a_local_only_neighbour_does_not_stop_the_notes_that_may_be_sent(self):
+        self.note('home', 'Quartz deploy rollback at home.', project='quartz')
+        (self.vault / '.beyin-remote.json').write_text('{"local_only_files": ["home.md"]}', encoding='utf-8')
+        client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+        for path in ('context', 'auto_context'):
+            with self.subTest(path=path):
+                self.assertTrue(self.run_with(lambda: None, path))
+                self.assertEqual(len(self.calls), 1)
+                self.assertNotIn('at home', self.sent())
+
+
 class HomepageStaysOnTheBudgetPathTest(unittest.TestCase):
     """A workspace homepage among the involved records must not bring back a full-index pass."""
 

@@ -578,7 +578,8 @@ class ProviderPinTest(Case):
         self.environ(TYPESAFE_API_KEY=TS_KEY)
         for provider in ('typesafe', 'vercel'):
             with self.subTest(provider=provider):
-                client.set_mode(self.state, 'on', provider=provider)
+                # The file 3.29.0 saved for either name; choosing vercel now asks for a bridge address.
+                self.write(dict(mode='on', provider=provider))
                 fake = Fake(model='jev-1.13.0')
                 result = self.evaluate(transport=fake, source_versions={'p': provider})
                 self.assertNotIn('provider', fake.calls[0]['body'])
