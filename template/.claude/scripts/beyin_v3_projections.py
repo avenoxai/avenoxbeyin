@@ -1469,8 +1469,8 @@ def archived_receipt_view_aliases(engine, warnings):
 def receipt_day(created_at, zone=None):
     """Local calendar day (YYYY-MM-DD) that names daily/v3 for this stamp; None for an unreadable stamp.
 
-    Stamps stay UTC in receipts and the database; only the human-read file name follows the local day,
-    the same day beyin_v3_bridge calls "today" (#149).
+    A stamp keeps the offset it was written with (UTC in receipts up to 3.29.0, #1546); the human-read file
+    name follows this machine's local day, the same day beyin_v3_bridge calls "today" (#149).
     """
     instant = _receipt_instant(created_at)
     if instant is None:
@@ -1636,6 +1636,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
                     })
             else:
                 link = f'[[{source}]]' if released_format else _receipt_link(source, event_id)
+            # The stamp exactly as the receipt holds it: every release renders the same bytes, so a synced
+            # vault or a rollback never takes this view for a manual edit (#1546).
             entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'

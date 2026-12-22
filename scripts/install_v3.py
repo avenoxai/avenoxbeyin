@@ -782,6 +782,16 @@ def without_companion_audit(text):
             .replace('; büyüyen Last-Session veya Threads için `companion-compact` arşiv düzenini kullan', ''))
 
 
+def person_template_present(vault):
+    """True when a top-level Templates folder already holds Kisi.md, whatever decorates its name (#1269).
+
+    `Templates` and `05 Templates` are the same folder to the person who renamed `📋 Templates`; seeding
+    the stock spelling would bring back, on every update, the folder they moved away from.
+    """
+    return any(re.sub(r"^[\W\d_]+", "", name).casefold() == "templates"
+               and os.path.lexists(vault / name / "Kisi.md") for name in os.listdir(vault))
+
+
 def foreign_skill(vault, manifest, name, content):
     """True when a same-named skill no install recorded is already in the vault (#589).
 
@@ -1570,11 +1580,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             for root in SKILL_ROOTS:
                 add(root + "/skills/" + skill_name + "/SKILL.md", skill_bytes)
     # Seed once; a customized template is never a managed upgrade target.
-    person_template = vault / PERSON_TEMPLATE_PATH
     prefs_spec = importlib.util.spec_from_file_location('beyin_install_preferences', ROOT / 'template/.claude/scripts/beyin_v3_preferences.py')
     prefs_module = importlib.util.module_from_spec(prefs_spec); prefs_spec.loader.exec_module(prefs_module)
     if ('seed/person-template' not in disabled and prefs_module.read_person_template(vault) == 'seed'
-            and not person_template.exists() and not person_template.is_symlink()):
+            and not person_template_present(vault)):
         add(PERSON_TEMPLATE_PATH, PERSON_TEMPLATE.encode("utf-8"))
     launcher = ROOT / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher.exists():

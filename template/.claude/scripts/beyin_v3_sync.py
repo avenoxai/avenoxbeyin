@@ -1455,7 +1455,8 @@ class SyncEngine:
             event['links'] = links
         created_at, session = metadata.get('created_at'), metadata.get('session')
         if created_at is not None:
-            # The stamp stays as written (UTC); projections name daily/v3 by its local day (#149).
+            # The stamp stays as written: UTC up to 3.29.0, the writer's local time and offset since (#1546).
+            # Projections name daily/v3 by its local day (#149).
             if not isinstance(created_at, str) or datetime.fromisoformat(created_at).date().isoformat() != created_at[:10]:
                 raise ValueError('invalid receipt created_at')
             event['created_at'] = created_at
@@ -2489,7 +2490,9 @@ class SyncEngine:
             raise ValueError('harness and refs required')
         summary, redacted = self._protect(_receipt_lf(summary))
         links = self._links(links)
-        created = datetime.now(timezone.utc)
+        # Local wall time with its own offset (#1546): still one exact instant, and daily/v3 keeps showing
+        # the hour it was where the work happened, whichever zone the vault is opened in later.
+        created = datetime.now(timezone.utc).astimezone()
         event = {'event_id': event_id, 'summary': summary, 'refs': refs, 'harness': harness, 'created_at': created.isoformat()}
         if links:
             event['links'] = links

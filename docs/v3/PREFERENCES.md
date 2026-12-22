@@ -16,6 +16,11 @@ Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, cont
 
 ## Günlük receipt düzeni
 
+Kaydın başlığındaki damga, receipt'in yazıldığı yerin saati ve ofsetidir
+(`2026-12-15T19:27:02.964740+01:00`). Kasa sonradan başka bir saat diliminde açılsa da
+değişmez. 3.29.0 ve öncesinde yazılmış receipt'ler UTC (`+00:00`) damgasını korur. Dosya
+adı ise açılan makinenin yerel günüdür.
+
 `python3 beyin.py preferences --daily-layout flat` günlük receipt görünümlerini
 `daily/YYYY-MM-DD.md` yoluna yazar. Varsayılan `v3`, mevcut `daily/v3/YYYY-MM-DD.md`
 düzenini korur; geri dönmek için `--daily-layout v3` kullan. Tercih sonraki `sync` ile
@@ -621,4 +626,4 @@ Claude Code `Stop` olayında sayı satır içi dökümden okunuyorsa son turdaki
 
 ## Kişi notu şablonu
 
-`python3 beyin.py preferences --person-template off` kurulum ve güncellemenin `📋 Templates/Kisi.md` dosyasını yeniden oluşturmasını durdurur; var olan dosyaya dokunulmaz. Geri dönmek için `--person-template seed` seçin ve `.beyin-parts.json` içinde `seed/person-template` kapalıysa açın. Ayar vault kökündeki `.beyin-person-template.json` dosyasındadır; `.beyin-exclusions.json` ve `.beyin-preferences.json` şemasını değiştirmez. 3.20.0 ve öncesine rollback bu dosyayı okumaz: hata vermez, şablonu yeniden tohumlar.
+`python3 beyin.py preferences --person-template off` kurulum ve güncellemenin `📋 Templates/Kisi.md` dosyasını yeniden oluşturmasını durdurur; var olan dosyaya dokunulmaz. Şablon klasörünü emojisiz ya da numaralı bir ada taşıdıysan (`Templates/Kisi.md`, `05-Templates/Kisi.md`) bu ayara gerek yoktur: içinde `Kisi.md` olan klasör tanınır ve emojili klasör yeniden açılmaz. Geri dönmek için `--person-template seed` seçin ve `.beyin-parts.json` içinde `seed/person-template` kapalıysa açın. Ayar vault kökündeki `.beyin-person-template.json` dosyasındadır; `.beyin-exclusions.json` ve `.beyin-preferences.json` şemasını değiştirmez. 3.20.0 ve öncesine rollback bu dosyayı okumaz: hata vermez, şablonu yeniden tohumlar.
