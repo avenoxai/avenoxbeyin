@@ -439,6 +439,45 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn(b'201', response.split(b'\r\n')[0])
         self.assertEqual(len(list(self.vault.rglob('*.md'))), 1)
 
+    def test_a_tag_line_is_not_a_heading(self):
+        # An Obsidian tag (#alisveris) is not an ATX heading: a heading needs a space after its #.
+        for text, heading in (('#alisveris süt al', '# #alisveris süt al'), ('#1 öncelik: fatura', '# #1 öncelik: fatura')):
+            with self.subTest(text=text):
+                target, _ = ingest_server.save_capture(self.vault, text)
+                body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+                self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
+                target, _ = ingest_server.save_capture(self.vault, {'text': text})
+                body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+                self.assertEqual([line for line in body.splitlines() if line][:2], [heading, text])
+        # A real heading still names the capture and is not repeated.
+        target, _ = ingest_server.save_capture(self.vault, '## Başlık\nmetin')
+        self.assertIn('-baslık', target.name)
+        body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+        self.assertEqual([line for line in body.splitlines() if line], ['## Başlık', 'metin'])
+
+    def test_a_capture_is_named_by_its_text_not_by_the_tags_above_it(self):
+        for text, first, slug in (
+                ('#görev #acil\n\n# Faturayı öde\nmetin', '#görev #acil', 'faturayı-ode'),  # its own heading, once
+                ('#market\nSüt, ekmek al', '# Süt, ekmek al', 'sut-ekmek-al'),
+                ('#market #ev', '# #market #ev', 'market-ev')):  # only tags: there is nothing else to show
+            for data in (text, {'text': text}):
+                with self.subTest(data=data):
+                    target, _ = ingest_server.save_capture(self.vault, data)
+                    body = target.read_text(encoding='utf-8').split('---\n', 2)[2].strip()
+                    self.assertEqual(body.splitlines()[0], first)
+                    self.assertTrue(body.endswith(text))
+                    self.assertEqual(sum(line.startswith('# ') for line in body.splitlines()), 1)
+                    self.assertIn('-' + slug, target.stem)
+        # A title the client sends is shown above a text that opens with tags.
+        for text in ('#ev süt al', '#ev\n# Süt'):
+            target, _ = ingest_server.save_capture(self.vault, {'title': 'Market', 'text': text})
+            body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
+            self.assertEqual(body.strip().split('\n\n', 1), ['# Market', text])
+        target, _ = ingest_server.save_capture(self.vault, {'title': 'Market', 'text': '# Süt\nal'})
+        self.assertEqual(target.read_text(encoding='utf-8').split('---\n', 2)[2].strip(), '# Süt\nal')
+        target, _ = ingest_server.save_capture(self.vault, '#ev\n' + 'a' * 100)
+        self.assertIn('\n# ' + 'a' * 60 + '\n', target.read_text(encoding='utf-8'))
+
     def test_plain_text_that_also_reads_as_json_is_saved_as_written(self):
         server = ingest_server.create_server(self.vault, port=0)
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)

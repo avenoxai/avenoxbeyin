@@ -767,11 +767,11 @@ def _page_target(path, kind, body):
 
 def write_journey(vault, state, result):
     """Publish only aggregate counts. The private MOC carries a fixed navigation link."""
-    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_index import exclusions, path_excluded, root_keys
     from beyin_v3_note_metadata import staged_note
     from beyin_v3_notes import _unlinked, vault_locked
     keys, report = exclusions(state, vault)
-    if (report and report.get('error')) or any(dir_key(part) in keys for part in ('knowledge', 'v3')):
+    if (report and report.get('error')) or path_excluded('knowledge/v3/journey.md', keys, root_keys(report)):
         raise ValueError('Journey destination is excluded or its index settings are invalid')
     folder = vault / 'knowledge' / 'v3'
     # A fixed private MOC never advertises a private page in a shared MOC.

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from v3_package_helpers import clean_environ
+from v3_package_helpers import clean_environ, unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -31,6 +31,7 @@ class DecisionQualityTest(unittest.TestCase):
         self.env = clean_environ(TYPESAFE_API_KEY='synthetic-test-key')
         self.env.start()
         self.addCleanup(self.env.stop)
+        unhurried_advisor(self, advisor)
 
     def note(self, ident, text='Quartz deployment rollback procedure.', **kw):
         record = dict(id=ident, source=ident + '.md', title=ident, text=text, project='demo',

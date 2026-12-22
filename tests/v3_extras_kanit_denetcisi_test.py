@@ -102,6 +102,22 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(self.calistir(self.dokum()), {})
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['tamam'])
 
+    def test_istekle_ayni_saniyede_kaydedilen_kanit_gecer(self):
+        # Claude Code istek zamanını milisaniyeyle yazar; kanıt aynı saniyede ama istekten sonra yazılır.
+        istek = self.istek_zamani.replace(microsecond=600000)
+        self.istek_zamani = istek
+
+        class Saat(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return istek + timedelta(milliseconds=300)
+
+        self.yaz_kurallar('engelle')
+        with mock.patch.object(kanit, 'datetime', Saat):
+            kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam'])
+        self.assertEqual(self.calistir(self.dokum()), {})
+        self.assertEqual([o['sonuc'] for o in self.olaylar()], ['tamam'])
+
     def test_istekten_onceki_kanit_sayilmaz(self):
         self.yaz_kurallar('engelle')
         self.kanit_yaz(self.istek_zamani - timedelta(minutes=30))

@@ -835,6 +835,7 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
         for d in plan["directories"]:
             _make_dirs(checked_path(d), created_dirs)
 
+        from beyin_v3_note_metadata import create_note
         # Template files: exclusive create, an existing or concurrently created user file is kept.
         written_files = []
         for fspec in plan["files"]:
@@ -842,11 +843,8 @@ def provision_workspace(vault_root, workspace_id, kind=None, name=None, descript
             _make_dirs(file_path.parent, created_dirs)
             content = fspec["content"].encode("utf-8")
             try:
-                with file_path.open("xb") as output:
-                    item = {"path": file_path, "content": content, "complete": False}
-                    created_files.append(item)
-                    output.write(content)
-                item["complete"] = True
+                create_note(file_path, fspec["content"])
+                created_files.append({"path": file_path, "content": content, "complete": True})
             except FileExistsError:
                 written_files.append({"path": fspec["path"], "status": "preserved"})
             else:

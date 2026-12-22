@@ -9,9 +9,12 @@ Gönderim iki adımdır ve kullanıcı arada gidecek metni görür. İkisi de oz
 özet yolunu alır ve dosyalarını o koşunun klasörüne yazar; böylece `ozet.py --kapat` onları da
 siler ve önizleme özetle tam olarak aynı kapsamı (aynı proje, aynı başlangıç) okur.
 
-1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini (kullanıcı mesajı en çok
-   1500 karakter, kasanın çekirdek sır filtresinden ve ozet.py'nin ek maskesinden geçmiş; önceki
-   asistan cevabının son 300 karakteri) `jev-onizleme.jsonl` dosyasına yazar ve yolunu yazdırır.
+1. `--onizle`: ağa çıkmaz, anahtar istemez. Gidecek her isteğin metnini `jev-onizleme.jsonl`
+   dosyasına yazar ve yolunu yazdırır. Metin, özet oluşturulurken özette görünen metindir (kasanın
+   çekirdek sır filtresinden ve ozet.py'nin ek maskesinden geçmiş): kullanıcı mesajının
+   `--mesaj-sinir` ile kesilmiş hali (en çok 1500 karakter) ve önceki asistan cevabının özette
+   görünen kısmının son 300 karakteri. `--cevap-sinir 0` ise önceki cevap boş gider; özette
+   görünmeyen metin Jev'e gitmez.
    Karar kesilmemiş metne göre verilir: sır filtresine takılan mesaj gitmez, takılan cevap önceki
    cevap olarak boş gider. Kullanıcı bu dosyayı okur, istemediği satırı silebilir. Paketin eski bir
    sürümüyle alınmış anlık görüntü kabul edilmez.

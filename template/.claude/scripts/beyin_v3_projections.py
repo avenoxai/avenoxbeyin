@@ -26,6 +26,8 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
 
 # metadata row: the folded directory names the last sync kept out of the index, as a JSON list.
 EXCLUDED_DIRS_ROW = 'index_excluded_dirs'
+# metadata row: the folded top-level directory names the last sync kept out of the index.
+EXCLUDED_ROOT_DIRS_ROW = 'index_root_excluded_dirs'
 # metadata row: the sources the last sync could not read or parse, as a JSON list.
 UNREADABLE_SOURCES_ROW = 'index_unreadable_sources'
 # metadata row: bounded summary of degraded sync warnings (with reasons) from the last sync (#964).
@@ -50,6 +52,7 @@ def _record_excluded_dirs(engine, db):
     always describes the records the same reader sees. A release without the row ignores it.
     """
     _record_names(db, EXCLUDED_DIRS_ROW, getattr(engine, 'excluded_dir_keys', None))
+    _record_names(db, EXCLUDED_ROOT_DIRS_ROW, getattr(engine, 'excluded_root_dir_keys', None))
 
 
 def _record_unreadable_sources(engine, db):
@@ -62,11 +65,16 @@ def _record_unreadable_sources(engine, db):
     _record_names(db, UNREADABLE_SOURCES_ROW, getattr(engine, 'unreadable_sources', None))
 
 
+def _names_value(names):
+    """The metadata value that stores these names; None for no row."""
+    return json.dumps(sorted(names), ensure_ascii=False) if names else None
+
+
 def _record_names(db, key, names):
     if names is None:
         return  # no scan ran on this engine; the stored row still describes the index
     stored = db.execute('SELECT value FROM metadata WHERE key=?', (key,)).fetchone()
-    value = json.dumps(sorted(names), ensure_ascii=False) if names else None
+    value = _names_value(names)
     if value is None:
         if stored:
             db.execute('DELETE FROM metadata WHERE key=?', (key,))
@@ -85,6 +93,10 @@ def _stored_names(db, key):
 
 def _excluded_dir_keys(db):
     return _stored_names(db, EXCLUDED_DIRS_ROW)
+
+
+def _excluded_root_dir_keys(db):
+    return _stored_names(db, EXCLUDED_ROOT_DIRS_ROW)
 
 
 def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing=(), private=None, indexed_hashes=None):
@@ -135,9 +147,10 @@ def _hidden_ref_sources(db, refs, vault=None, *, unresolved=None, may_be_missing
     unreadable = {ref_key(name) for name in _stored_names(db, UNREADABLE_SOURCES_ROW)}
     hidden.update(ref for ref in refs if ref_key(ref) in unreadable)
     excluded = _excluded_dir_keys(db)
-    if excluded:
-        hidden.update(ref for ref in refs
-                      if any(dir_key(part) in excluded for part in ref.replace('\\', '/').split('/')[:-1]))
+    root_excluded = _excluded_root_dir_keys(db)
+    if excluded or root_excluded:
+        from beyin_v3_index import path_excluded
+        hidden.update(ref for ref in refs if path_excluded(ref, excluded, root_excluded))
     indexed = set()
     for start in range(0, len(refs), 500):
         chunk = refs[start:start + 500]
@@ -288,11 +301,12 @@ def _index_private_refs(db, events, origins, *, upgrade=False, imported=(), mark
     if upgrade:
         # A legacy submission under a pruned directory has no note row or
         # history. Its last committed exclusion is still evidence to retain.
-        from beyin_v3_index import dir_key
+        from beyin_v3_index import dir_key, path_excluded
         excluded = _excluded_dir_keys(db)
+        root_excluded = _excluded_root_dir_keys(db)
         unreadable = {dir_key(path) for path in _stored_names(db, UNREADABLE_SOURCES_ROW)}
         for ref in refs:
-            if dir_key(ref) in unreadable or any(dir_key(part) in excluded for part in Path(ref).parts[:-1]):
+            if dir_key(ref) in unreadable or path_excluded(ref, excluded, root_excluded):
                 private.setdefault(ref, '-')
     # Imported legacy receipts may have bypassed the local submission guard.
     if upgrade or imported:
@@ -621,9 +635,10 @@ LATEST_RECEIPT_CANDIDATES, LATEST_RECEIPT_REFS = 512, 2048
 
 def current_receipt(db, vault, state, sessions=None):
     """One opening receipt. A stale index cannot authorize changed source bytes."""
-    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_index import exclusions, path_excluded, root_keys
     root = Path(vault).resolve()
     excluded, report = exclusions(state, root)
+    root_excluded = root_keys(report)
     if report and report.get('error'):
         return None
     remaining, checks = 1024 * 1024, 128
@@ -636,7 +651,7 @@ def current_receipt(db, vault, state, sessions=None):
             return False
         checks -= 1
         parts = Path(ref).parts
-        if (any(part.startswith('.') for part in parts) or any(dir_key(part) in excluded for part in parts[:-1])
+        if (any(part.startswith('.') for part in parts) or path_excluded(ref, excluded, root_excluded)
                 or not _plain_vault_file(root, ref)):
             return False
         if not ref.casefold().endswith('.md'):
@@ -1469,8 +1484,8 @@ def archived_receipt_view_aliases(engine, warnings):
 def receipt_day(created_at, zone=None):
     """Local calendar day (YYYY-MM-DD) that names daily/v3 for this stamp; None for an unreadable stamp.
 
-    Stamps stay UTC in receipts and the database; only the human-read file name follows the local day,
-    the same day beyin_v3_bridge calls "today" (#149).
+    A stamp keeps the offset it was written with (UTC in receipts up to 3.29.0, #1546); the human-read file
+    name follows this machine's local day, the same day beyin_v3_bridge calls "today" (#149).
     """
     instant = _receipt_instant(created_at)
     if instant is None:
@@ -1636,6 +1651,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
                     })
             else:
                 link = f'[[{source}]]' if released_format else _receipt_link(source, event_id)
+            # The stamp exactly as the receipt holds it: every release renders the same bytes, so a synced
+            # vault or a rollback never takes this view for a manual edit (#1546).
             entries.append(f'## {at}\n\n{summary}\n\nSource: {link}\n')
             outcomes.append(f'- {day}: {summary}\n  Source: {link}\n')
         relative = f'daily/{day}.md' if layout == 'flat' else f'daily/v3/{day}.md'

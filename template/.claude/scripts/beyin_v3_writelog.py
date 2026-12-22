@@ -694,6 +694,8 @@ def _move_without_replace(source, destination, digest):
     _checked_bytes(source, digest)
     _unlinked(destination)
     if not destination.exists():
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
         os.link(source, destination, follow_symlinks=False)
         _fsync_parent(destination)
     if not source.samefile(destination):

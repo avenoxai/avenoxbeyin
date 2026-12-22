@@ -57,13 +57,14 @@ _TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
 # pwd stay text: "pass" is a word, and PWD=/path is the working directory.
 _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
                         r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
+# Rails keeps its root secret in secret_key_base, so that suffix is part of the name.
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
 # such as MYSECRET.
 _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
-                r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
+                r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|mnemonic(?:[_ -]?phrase)?|(?:seed|recovery)[_ -]?phrase"
@@ -403,7 +404,44 @@ _EVM_PRIVATE_KEY = re.compile(
     r"""(?:priv(?:ate)?[ _-]?key(?:[_-]?hex)?|[öo]zel[ _-]?anahtar(?:ı|ım|i|im)?)"""
     r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
     r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY)
+# A short password flag only names a password for its own tool: sshpass -p, the MySQL and MariaDB
+# clients' attached -pSECRET (a bare -p prompts), docker login -p and redis-cli -a. Elsewhere -p is a
+# port, a path or a profile, and a capital -P is the MySQL port. So only the tool's own arguments may
+# stand between its name and the flag: options with their values and a database, server or command
+# word. sshpass ends its options at the command it runs, so the -p of "sshpass -e ssh -p 2222" is a
+# port; a prose sentence or another command ("mysql için mkdir -pv") does not reach the flag either.
+# A line may go on after a backslash, in the JSON form too. Every argument is atomic and every count
+# is bounded, so the scan stays linear. Only the value is masked, as for curl -u, and
+# _is_flag_text() tells it from a placeholder, a port mapping and a word of prose.
+_ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
+_ARG = (r"""(?>(?:\\{0,8}"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'"""
+        r"""|(?!\\\r?\n|\\{1,8}(?-i:[nr]))[^\s;|&"'\x60]){1,256})""")
+_ARG_WORD = _ARG_GAP + "(?!-)" + _ARG
+
+
+def _own_options(flag, words, most=24):
+    """Options of the tool before its password flag, each with at most `words` plain words after it."""
+    return ("(?:" + _ARG_GAP + "(?=-)(?!(?-i:" + flag + "))" + _ARG
+            + "(?:" + _ARG_WORD + "){0,%d}){0,%d}?" % (words, most))
+
+
+_SHORT_PASSWORD_FLAG = re.compile(
+    r"(?i)(?a:(?<![a-z0-9_-]))(?:"
+    r"sshpass(?:\.exe)?(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
+    + _ARG_GAP + "(?-i:-p)(?:" + _ARG_GAP + ")?"
+    r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?(?:\.exe)?"
+    # Several words (mysqldump db table -u root) need a client option after them.
+    r"(?:(?:" + _ARG_WORD + "){2,6}(?=" + _ARG_GAP + "(?-i:-[uh]|--user|--host))|" + _ARG_WORD + ")?"
+    + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
+    r"|(?:docker|podman)(?:\.exe)?" + _own_options("-p", 1, 6) + _ARG_GAP + "login(?:" + _ARG_WORD + ")?"
+    + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))(?:" + _ARG_GAP + ")?"
+    r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")"
+    # A quoted value ends where its shell word does; an unquoted one goes on over an escaped
+    # separator or space and a quoted piece, so no tail is left visible.
+    r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
+    r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
+    r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG)
 
 
 def _prefixed(prefix, rest):
@@ -650,6 +688,7 @@ BUILTIN_PATTERNS = (
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
+    _SHORT_PASSWORD_FLAG,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
     # space also separates prose words, so an unquoted value needs a digit:
@@ -750,7 +789,10 @@ BUILTIN_PATTERNS = (
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
     _prefixed(r"lin_api_", r"[A-Za-z0-9]{40}(?![A-Za-z0-9])"),
-    _prefixed(r"dp\.pt\.", r"[A-Za-z0-9]{43}(?![A-Za-z0-9])"),
+    # Doppler names the token type after dp.: personal, service, service account and its
+    # short-lived identity, CLI, SCIM, audit. A service token also names its config
+    # (dp.st.prd.<key>), and the documented key is 40 to 44 characters long.
+    _prefixed(r"dp\.", r"(?:pt|st(?:\.[a-z0-9_-]{2,35})?|sa|said|ct|scim|audit)\.[A-Za-z0-9]{40,44}(?![A-Za-z0-9])"),
     _prefixed(r"ntn_", r"[0-9]{11}[A-Za-z0-9]{35}(?![A-Za-z0-9])"),
     # More gitleaks default rules with a fixed prefix: Perplexity, HashiCorp Vault and
     # Terraform Cloud, GitLab tokens other than glpat-, Grafana, age, Sentry, PlanetScale,
@@ -764,6 +806,9 @@ BUILTIN_PATTERNS = (
     _prefixed(r"gl", r"(?:c_[A-Za-z0-9+/]{32,400}={0,3}|sa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8})(?![A-Za-z0-9+/=_])"),
     _prefixed(r"AGE-SECRET-KEY-1", r"[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}(?![A-Za-z0-9])"),
     _prefixed(r"sntryu_", r"[a-f0-9]{64}(?![A-Za-z0-9_])"),
+    # A Sentry organization token (the usual SENTRY_AUTH_TOKEN of a CI job) is sntrys_, a base64
+    # JSON claim, which opens with eyJ, an underscore and the 43-character secret.
+    _prefixed(r"sntrys_", r"eyJ[A-Za-z0-9+/]{40,400}={0,2}_[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/=_])"),
     _prefixed(r"pscale_", r"(?:tkn|pw|oauth)_[A-Za-z0-9_=.-]{31,63}[A-Za-z0-9_=-](?![A-Za-z0-9_=-]|\.+[A-Za-z0-9_=-])"),
     _prefixed(r"PMAK-", r"[a-fA-F0-9]{24}-[a-fA-F0-9]{34}(?![A-Za-z0-9])"),
     _prefixed(r"pul-", r"[a-f0-9]{40}(?![A-Za-z0-9])"),
@@ -981,6 +1026,49 @@ def _is_curl_user_placeholder(raw):
     return not sep or _is_placeholder(password, min_len=1)
 
 
+# What stands in the value of a short password flag in documentation and code: a template
+# (<parola>, [parola], {password}, {{ password }}, %s), a variable name and a port mapping
+# (docker run --name mysql -p3306:3306).
+_FLAG_TEMPLATE = re.compile(
+    r"<[^<>]+>|\[[^\[\]]+\]|\{[^{}]+\}|\{\{[^{}]+\}\}|%s|%\([^()\s]+\)s|[A-Z]+(?:_[A-Z]+)+"
+    r"|(?:[0-9.]+:)?[0-9]{1,5}(?:-[0-9]{1,5})?:[0-9]{1,5}(?:-[0-9]{1,5})?(?:/(?:tcp|udp))?")
+_TURKISH_PLACEHOLDERS = frozenset({'parola', 'şifre', 'sifre'})
+_FLAG_SUFFIX = re.compile(r"[\u2018\u2019][a-zçğıöşü]{1,20}")
+_CREDENTIAL_LOOK = re.compile(r"[0-9@#$%^&*+=~!]|[a-z][A-Z]|\A[a-z]{16,}\Z")
+
+
+def _is_flag_text(raw, attached):
+    """True when what follows a short password flag is not a password.
+
+    A quoted value or one attached to the flag (-pSECRET) is a password unless it is a
+    placeholder, a variable, a mask or the text between two strings of code or JSON. A
+    separate unquoted word may be prose ("sshpass -p kullanma"), so like the value of a long
+    flag it has to look like a credential.
+    """
+    value = _unquote_curl_cred(raw)
+    if raw.lstrip('\\')[:1] in ('"', "'"):
+        if (value != value.strip() or not value or value[0] == '$' and raw[0] != "'"
+                or value[0] in ',:;}])+.&' and value[-1] in ',:;{[(+.&'):
+            return True
+        if re.match(r"\$[A-Za-z_]", value):
+            # The shell expands nothing in single quotes: '$PASS' names a variable, '$ecretVal9' does not.
+            return re.fullmatch(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)", value) is not None
+        attached = True
+    else:
+        # In the JSON form the next line follows the value behind an escaped line break.
+        value = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0]
+    word = value.strip(' .,;:!?()*_~=\\\u2026\u201c\u201d')
+    if value.startswith('[REDACTED]') or not any(map(str.isalnum, word)):
+        return True
+    if any(_is_placeholder(text) or _FLAG_TEMPLATE.fullmatch(text) for text in (value, word)):
+        return True
+    if word.replace('İ', 'i').lower() in _TURKISH_PLACEHOLDERS:
+        return True
+    if attached:
+        return _FLAG_SUFFIX.fullmatch(word) is not None
+    return len(word) < 4 or _CREDENTIAL_LOOK.search(word) is None
+
+
 def _match_span(pattern, text, match):
     if pattern is _XML_SECRET:
         start, stop = match.start('redact'), match.end('redact')
@@ -988,6 +1076,9 @@ def _match_span(pattern, text, match):
     if pattern is _CURL_USER:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
+    if pattern is _SHORT_PASSWORD_FLAG:
+        start, stop = match.span('redact')
+        return None if _is_flag_text(text[start:stop], text[start - 1] == 'p') else (start, stop)
     if pattern is _EVM_PRIVATE_KEY:
         return match.span('redact')
     return match.start(), match.end()

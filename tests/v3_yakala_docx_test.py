@@ -244,12 +244,26 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['state'], 'partial')
         self.assertIn('unsupported_content', result['issues'])
 
+    def test_paragraph_tab_stops_are_not_read_as_tabs(self):
+        # w:pPr/w:tabs defines where tabs stop; only a w:tab inside a run is a tab in the text.
+        result = extract_docx(document(
+            '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="right" w:pos="9000"/>'
+            '</w:tabs></w:pPr><w:r><w:t>Toplam</w:t><w:tab/><w:t>5</w:t></w:r></w:p>'))
+        self.assertEqual(result, {'state': 'ready', 'text': 'Toplam\t5', 'issues': []})
+
     def test_turkish_text_is_returned_in_nfc(self):
         decomposed = 'S\u0327ifre, Mu\u0308s\u0327teri, Ars\u0327iv, I\u0307stanbul'
         result = extract_docx(document('<w:p><w:r><w:t>' + decomposed + '</w:t></w:r></w:p>'
             '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Gu\u0308n</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'))
         self.assertEqual(result['state'], 'ready')
         self.assertEqual(result['text'], 'Şifre, Müşteri, Arşiv, İstanbul\n\nGün')
+
+    def test_no_break_hyphen_keeps_numbers_and_codes_apart(self):
+        # Word stores Ctrl+Shift+_ as an element between runs of text, not as a character.
+        text = '<w:r><w:t>Sayfa 5</w:t><w:noBreakHyphen/><w:t>10</w:t></w:r>'
+        result = extract_docx(document(
+            f'<w:p>{text}</w:p><w:tbl><w:tr><w:tc><w:p>{text}</w:p></w:tc></w:tr></w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'text': 'Sayfa 5-10\n\nSayfa 5-10', 'issues': []})
 
     def test_table_rows_keep_columns_aligned_across_empty_cells(self):
         def cell(*paragraphs):
@@ -266,6 +280,13 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['state'], 'ready')
         self.assertEqual(result['text'], 'Önce\n\nAd | Şehir | Rol\nAyşe |  | Müdür / Arşiv\n'
                                          'Çağrı | İzmir | Satış\n\nSonra')
+
+    def test_positional_tab_separates_text_like_a_tab(self):
+        # Word writes an absolute-position tab (right-aligned page numbers, Ad<ptab>Tarih) as w:ptab.
+        run = ('<w:r><w:t>Giriş</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>'
+               '<w:t>3</w:t></w:r>')
+        result = extract_docx(document(f'<w:p>{run}</w:p><w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'text': 'Giriş\t3\n\nGiriş 3', 'issues': []})
 
     def test_whitespace_and_page_break_only_docx_reports_no_extractable_text(self):
         blank = document(

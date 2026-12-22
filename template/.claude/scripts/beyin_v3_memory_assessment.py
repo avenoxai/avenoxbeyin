@@ -4,8 +4,8 @@ import json
 
 import beyin_v3_jev_client as client
 from beyin_v3 import rejected_matches
-from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration,
-                          context_limit, context_size_detail, limits, remote_gate, source_context)
+from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration, _source_guard,
+                          context_limit, context_size_detail, limits, advisor_gate, source_context)
 
 
 def _time(value):
@@ -73,7 +73,7 @@ def _assess(store, proposal, *, project, transport):
         return result
     all_records = refs + priors
     try:
-        allowed = remote_gate(store)
+        allowed = advisor_gate(store)
     except ValueError:
         result['diagnostics'] = ['remote_policy_invalid']
         return result
@@ -99,7 +99,8 @@ def _assess(store, proposal, *, project, transport):
         return result
     before = _signature(all_records)
     advice = client.evaluate(store.state_dir, '', [item], purpose='memory_assessment',
-                             scope='project:' + project, source_versions=before, transport=transport)
+                             scope='project:' + project, source_versions=before, transport=transport,
+                             source_guard=_source_guard(store, all_records, project), checked_policy=mode)
     result['jev'] = advice
     current = _eligible(store, project)
     after = [current[r['id']] for r in all_records if r['id'] in current]
@@ -119,7 +120,8 @@ def _assess(store, proposal, *, project, transport):
     result['prior_relations'] = [dict(record_id=record['id'], **choices['relation_p' + str(i)])
                                  for i, record in enumerate(priors)]
     _calibration(result, mode, [advice])
-    uncertain = any(not (item['confidence'] >= limits(mode)['confidence']) for item in choices.values())
+    confidence_gate = limits(mode, advice)['confidence']
+    uncertain = any(item['confidence'] < confidence_gate for item in choices.values())
     conflict = any(relation['choice'] == 'contradiction' for relation in result['prior_relations'])
     if conflict:
         result['diagnostics'].append('prior_conflict')

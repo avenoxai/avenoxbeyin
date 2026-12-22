@@ -7,9 +7,11 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -202,6 +204,80 @@ class ReleasesTest(unittest.TestCase):
         self.assertEqual(releases.notification(self.vault, self.state, now=1001), '')
         self.seed_cache(v='3.3.0')
         self.assertIn('3.3.0', releases.notification(self.vault, self.state, now=1001))
+
+    def test_notice_repeats_after_a_day(self):
+        self.seed_cache()
+        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001))
+        self.assertEqual(releases.notification(self.vault, self.state, now=1001 + 3600), '')
+        self.assertIn('3.1.0', releases.notification(self.vault, self.state, now=1001 + releases.DAY))
+
+    def test_dismiss_stops_daily_reminders(self):
+        self.seed_cache()
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        with releases.coordination(self.state) as db:
+            self.assertEqual(db.execute('SELECT * FROM notices').fetchall(), [])
+        releases.dismiss(self.vault, self.state, '3.1.0')
+        for days in (1, 30):
+            now = 1001 + days * releases.DAY
+            self.seed_cache(now=now)
+            self.assertEqual(releases.notification(self.vault, self.state, now=now), '')
+
+    def test_installed_target_stops_daily_reminders(self):
+        self.seed_cache()
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        (self.vault / '.beyin-version').write_text('3.1.0')
+        self.assertEqual(releases.notification(self.vault, self.state, now=1001 + releases.DAY), '')
+        with releases.coordination(self.state) as db:
+            self.assertEqual(db.execute('SELECT shown_at FROM reminders').fetchall(), [(1001,)])
+
+    def test_only_one_client_gets_daily_reminder(self):
+        self.seed_cache()
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            notices = list(pool.map(lambda _: releases.notification(self.vault, self.state, now=1001 + releases.DAY), range(4)))
+        self.assertEqual(sum(bool(x) for x in notices), 1)
+
+    def test_reminder_clock_is_read_after_taking_the_lock(self):
+        # A client that read the clock before the lock could store an older time than a client
+        # that wrote in between; the upsert would then take it for a clock reversal and remind twice.
+        self.seed_cache()
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        ticks = iter(range(1001 + releases.DAY, 1101 + releases.DAY))
+        other = []
+
+        def clock():
+            value = next(ticks)
+            if sys._getframe(1).f_code.co_name == 'notification' and not other:
+                other.append('')  # a second client starts while this one records its reminder
+                other[0] = releases.notification(self.vault, self.state)
+            return value
+
+        with patch.object(releases, 'time', SimpleNamespace(time=clock)):
+            first = releases.notification(self.vault, self.state)
+        self.assertEqual(len(other), 1)
+        self.assertEqual(sum(bool(x) for x in (first, *other)), 1)
+
+    def test_clock_reversal_resets_reminder(self):
+        self.seed_cache()
+        self.assertTrue(releases.notification(self.vault, self.state, now=4601))
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        self.assertEqual(releases.notification(self.vault, self.state, now=1002), '')
+
+    def test_legacy_notices_survive_reminder_upgrade(self):
+        self.seed_cache()
+        db = sqlite3.connect(self.state / 'release-notices.sqlite3')
+        try:
+            with db:
+                db.execute('CREATE TABLE notices (vault TEXT, version TEXT, PRIMARY KEY(vault,version))')
+                db.execute('INSERT INTO notices VALUES (?,?)', (releases.vault_key(self.vault), '3.1.0'))
+        finally:
+            db.close()
+        self.assertEqual(releases.notification(self.vault, self.state, now=1001), '')
+        self.seed_cache(v='3.2.0')
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001))
+        self.assertTrue(releases.notification(self.vault, self.state, now=1001 + releases.DAY))
+        with releases.coordination(self.state) as db:
+            self.assertEqual(db.execute('SELECT version FROM notices').fetchall(), [('3.1.0',)])
 
     def test_old_future_and_corrupt_cache_never_produce_notice(self):
         self.seed_cache()

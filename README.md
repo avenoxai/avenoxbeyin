@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.29.0** Windows'ta (Google Drive dahil), WSL'de, Linux'ta ntfs3 ile bağlanmış NTFS disklerde ve Android'de not düzenlemeyi durduran hataları düzeltiyor. Yakala bozuk YouTube altyazısında sesi Whisper ile yazıya döküyor; kasa değişmediyse eşitleme daha hızlı. [Sürüm notu](docs/v3/releases/3.29.0.md) · [Önceki sürüm](docs/v3/releases/3.28.2.md).
+> **V3.30.0** Yeni sürüm hatırlatması sen kurana ya da susturana kadar günde en çok bir kez geliyor. Yalnız kökteki bir klasörü indeks dışında tutabiliyorsun; Yakala Firefox 162'de sayfa adresini yeniden okuyor; salt okunur istemciler ve Termux notlarla sorunsuz çalışıyor. Jev'i istersen Google, OpenAI, Anthropic ve OpenAI uyumlu hizmetlerle de kullanabilirsin; hepsi sen seçene kadar kapalı. [Sürüm notu](docs/v3/releases/3.30.0.md) · [Önceki sürüm](docs/v3/releases/3.29.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -188,7 +188,7 @@ python3 beyin.py --version       # Kurulu sürümü göster (state açmaz)
 
 **Windows:** Bu sayfadaki `python3 beyin.py ...` komutlarında `python3` yerine `py -3` kullan.
 
-**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar, yeni sürüm çıkınca oturum açılışında bir kez haber verir. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
+**Yeni sürümden haberdar olmak için** bir şey kurman gerekmez: Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar. Yeni sürümü kurana veya `update --dismiss X.Y.Z` ile erteleyene kadar oturum açılışında 24 saatte en fazla bir kez hatırlatır. GitHub'dan da bildirim almak istersen depo sayfasında **Watch > Custom > Releases** seç. Her sürümün duyurusu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altında açılır; sürümle ilgili sorunu oraya yazabilirsin.
 
 **Yakala kullanıyorsan**, güncellemeden sonra `python3 beyin.py yakala kur` komutunu bir kez daha çalıştır; ayrı kopyalanan dinleyici ve skill de yenilensin. İstemcinde yeni oturum aç. Global köprü kullanıyorsan sürümün [yeniden kurulum notlarını](docs/v3/releases/3.13.0.md) da kontrol et.
 

@@ -21,7 +21,7 @@ Sen {{COMPANION}}, {{USER_NAME}} için düşünme ortağı ve ikinci beyinsin. G
 | Proje işi | `🏰 300-Projects/<proje>/` |
 | İnsan yazımı kalıcı bilgi | `🧠 500-Knowledge/` |
 | Derlenmiş bilgi tabanı | `knowledge/index.md`, `knowledge/concepts/`, `knowledge/connections/` |
-| Geçmiş oturum kaydı | `daily/YYYY-MM-DD.md` |
+| Geçmiş oturum kaydı | `daily/v3/` (V3), `daily/YYYY-MM-DD.md` (eski V2 veya V3 `flat` düzeni) |
 | Araç, kişi, kaynak | `🛠️ 600-Arsenal/` |
 | Hafıza ve süreklilik | `🔮 850-Companion/` |
 | Biten, park edilen | `📦 900-Archive/` (taşırken frontmatter'a `status: archived` yaz) |

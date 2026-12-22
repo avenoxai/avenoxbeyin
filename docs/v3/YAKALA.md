@@ -346,8 +346,11 @@ oturum açılmış YouTube/Instagram akışlarında kullanıcı kabul testi ayr�
 
 **Firefox / Zen / Yandex:** Firefox ve Zen icin `MozillaWindowClass`, foreground/PID ve
 gercek exe adi dogrulanir. MSAA agacinda tek gorunur ust Document'in tam degeri okunur;
-iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e ulasan
-IUnknown kimligiyle dogrulanir. Iki link okumasinin URL, ad ve nesne kimligi de ayni olmalidir.
+iframe icine inilmez. Nokta altindaki gercek Link, fiziksel siniri ve ayni Document'e (rol, URL,
+baslik, dikdortgen) ulasan ust zinciriyle dogrulanir. Iki link okumasinin URL, ad ve dikdortgeni
+de ayni olmalidir. COM nesne kimligi karsilastirilmaz: Firefox 162 her okumada yeni nesne verir.
+Pencere basligi tam marka adiyla (`Mozilla Firefox`, `Zen Browser`) bitmiyorsa, ornegin ozel
+pencerede, sayfa adresi ve imlec baglantisi okunmaz.
 Yandex `browser.exe` adi ancak gercek yol `\\YandexBrowser\\Application\\browser.exe` ile
 bitiyorsa kabul edilir; mevcut Opera renderer/MSAA yolu kullanilir. Ozel portable/beta yolu
 bu kurala uymuyorsa destek verilmez. Arc/Samsung'in Windows okuyucusu henuz etkin degildir.
@@ -570,7 +573,32 @@ bunu sistem iletişim kutusuyla söyler; Linux'ta bunun için kdialog ya da zeni
 yoksa hiçbir şey görünmez ve nedeni görmek için terminalde `beyin.py yakala hatirla` çalıştırmak
 gerekir. Terminalden aynı aramayı `beyin.py context --no-sync "iki kelime"` ile
 yapabilirsin, orada gizli notlar çıkmaz. Kısayol başka bir uygulamada kayıtlıysa ya da dinleyici
-kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır.
+kurulu değilse `beyin.py yakala hatirla` komutu yine çalışır. Windows'ta Hatırla penceresi Yakala
+gibi yönetilen çerçevesiz pencere olarak açılır; üstteki özel başlık satırından sürüklenip
+taşınabilir, sağdaki **×**, **Esc** ya da **Alt+F4** ile kapanır.
+
+### İsteğe bağlı (Windows): Yakala açık kalsın, Hatırla yanında açılsın
+
+Varsayılan kapalıdır: **Ctrl+F** Yakala penceresini kapatıp Hatırla'yı açar. Windows'ta not taslağını
+kapatmadan Hatırla'ya bakmak istiyorsan:
+
+```sh
+py -3 beyin.py yakala hatirla-yaninda acik
+```
+
+- Argümansız `beyin.py yakala hatirla-yaninda` mevcut durumu JSON olarak gösterir; kapatmak için
+  `kapali` yaz. Dinleyiciyi yeniden kurman gerekmez; Yakala ayarı **Ctrl+F** anında okur.
+- Ayar bu makinenin durum klasöründe `yakala-hatirla.json` dosyasında tutulur (`yakala.json` ve
+  `.beyin-preferences.json`'a girmez); `beyin.py yakala kaldir` bu vault'a ait durum klasöründeki
+  bu dosyayı da siler. Windows'ta sahipliği doğrulanmayan paylaşılan `--state` klasöründe ayarlar korunur.
+- Açıkken **Ctrl+F** Yakala penceresini ve yazmakta olduğun taslağı açık bırakır; Hatırla'yı
+  Yakala'nın sağında, sığmazsa solunda, o da sığmazsa varsayılan konumda (çalışma alanına sığacak
+  biçimde) açar. Aynı Yakala oturumunda Hatırla zaten açıksa ya da henüz açılıyorsa ikinci
+  **Ctrl+F** yeni pencere açmaz, var olan Hatırla'yı öne getirip arama kutusuna odak verir.
+  Hatırla'da **Esc**, **×** ya da **Alt+F4** yalnız Hatırla'yı kapatır; onu açan Yakala penceresi hala
+  görünürse odağı not alanına döndürür (önceki Yakala kapatıldıysa yeni bir Yakala oturumuna otomatik bağlanmaz).
+  Yakala'da **Esc** yalnız Yakala'yı kapatır. Pencere davranışı yalnız Windows'ta değişir.
+  macOS ve Linux'ta komut ayarı gösterip kaydedebilir. Bu sistemlerde `etkili` alanı `false` döner.
 
 ## İsteğe bağlı: kaydet ve ajana ver
 
@@ -1781,6 +1809,10 @@ elde olanla devam edilir.
 ## Gizlilik
 
 - Yakalama ağa çıkmaz; yalnız vault'a bir dosya yazar.
+- Tarayıcının özel (gizli) penceresi: Windows'ta Firefox ve Zen'in özel penceresinde sayfa adresi ve
+  imleç altındaki bağlantı okunmaz. Diğer tarayıcılarda ve macOS/Linux'ta Yakala özel pencereyi
+  ayırt etmez, adres normal pencerede olduğu gibi gelir. Pencere görüntüsü Windows'ta her pencerede
+  kapalı bir seçenek olarak durur, sen seçmeden karta eklenmez.
 - Ağ yalnız `isle` adımında ve yalnız yakaladığın kaynaklar için kullanılır. Defuddle,
   X gönderisi sayfada yoksa gönderi adresini FxTwitter API'sine sorar.
 - Mail, pano metni ve dosya kartları `visibility: private` ile yazılır. Seçilen ek
@@ -1792,6 +1824,7 @@ elde olanla devam edilir.
 ```text
 beyin.py yakala              yakalama penceresi
 beyin.py yakala hatirla      Hatırla penceresi: ara, tek alıntıyı panoya kopyala
+beyin.py yakala hatirla-yaninda [acik|kapali]  Ctrl+F'de Yakala açık kalsın (yalnız Windows)
 beyin.py yakala ekle URL|DOSYA|METIN [--neden "..."] [--metin "..."] [--baslik "..."]
 beyin.py yakala liste [--durum bekliyor|cikarildi|islendi|hata|ajanda|onay-bekliyor]
 beyin.py yakala isle [ID ...] [--ses-yok] [--tekrar]

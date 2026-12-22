@@ -3,6 +3,7 @@ import json
 import zipfile
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -116,6 +117,39 @@ class PersonNotesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(installed.read_text(encoding='utf-8'), 'USER_TEMPLATE_AFTER_UPDATE')
         self.assertEqual((self.vault / '.beyin-version').read_text(encoding='utf-8').strip(), '3.0.1')
+
+    def test_update_leaves_a_template_kept_in_a_renamed_folder_alone(self):
+        # #1269: the user moved `📋 Templates` to a plain name; every update brought the emoji folder back.
+        root = Path(self.tmp.name)
+        env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1')
+        first = build_package(root / 'old.zip', '3.0.1', env)
+        extracted = root / 'old'
+        with zipfile.ZipFile(first) as archive:
+            archive.extractall(extracted)
+        result = run_python(extracted / 'scripts/install_v3.py',
+                            ['--vault', self.vault, '--state', self.state], self.vault, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seeded = self.vault / '📋 Templates'
+        seeded.rename(self.vault / 'Templates')
+        kept = self.vault / 'Templates/Kisi.md'
+        kept.write_text('USER_TEMPLATE', encoding='utf-8')
+        package = build_package(root / 'new.zip', '3.0.2', env)
+        result = run_python(self.vault / 'beyin.py', ['update', '--package', package], self.vault, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(seeded.exists())
+        self.assertEqual(kept.read_text(encoding='utf-8'), 'USER_TEMPLATE')
+
+        # Only a folder with the template in it stands in for the stock one.
+        kept.unlink()
+        for name in ('05-Templates', 'Email Templates'):
+            (self.vault / name).mkdir()
+        (self.vault / 'Email Templates/Kisi.md').write_text('another folder', encoding='utf-8')
+        plan = [sys.executable, '-c', 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); '
+                'import install_v3; print(install_v3.person_template_present(Path(sys.argv[2])))',
+                str(ROOT / 'scripts'), str(self.vault)]
+        self.assertEqual(subprocess.run(plan, capture_output=True, text=True, env=env, timeout=60).stdout.strip(), 'False')
+        (self.vault / '05-Templates/Kisi.md').write_text('USER_TEMPLATE', encoding='utf-8')
+        self.assertEqual(subprocess.run(plan, capture_output=True, text=True, env=env, timeout=60).stdout.strip(), 'True')
 
     def test_skill_example_is_valid_note_create_json(self):
         skill = SKILL.read_text(encoding='utf-8')

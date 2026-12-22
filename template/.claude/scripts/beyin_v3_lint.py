@@ -682,14 +682,21 @@ def lint_vault(vault_root, folder=None, *, state=None):
     broken_links = [link for link in broken_links if link["source"] in target_set]
 
     # Keep excluded notes in the graph, but omit their orphan/unlinked findings.
-    from beyin_v3_index import applied_keys, exclusions
-    excluded = applied_keys(exclusions(state, vault_root)[0], EXCLUDED_DIR_NAMES) if state is not None else ()
+    from beyin_v3_index import applied_keys, exclusions, root_applied_keys, root_keys
+    if state is not None:
+        excluded_raw, report = exclusions(state, vault_root)
+        excluded = applied_keys(excluded_raw, EXCLUDED_DIR_NAMES)
+        root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIR_NAMES)
+    else:
+        excluded = root_excluded = ()
 
     def classified(path):
         parts = tuple(dir_key(part) for part in path.split('/')[:-1])
         if parts[:2] in (('knowledge', 'v3'), ('daily', 'v3')):
             return False
-        return not any(part in excluded for part in parts)
+        if any(part in excluded for part in parts):
+            return False
+        return not (parts and parts[0] in root_excluded)
 
     classification_files = [path for path in target_files if classified(path)]
 
@@ -789,7 +796,10 @@ def _note_title(stem, metadata, body, content):
         if not header.startswith("{"):
             for line in header.splitlines():
                 if line.startswith("title:"):
-                    title = line.partition(":")[2].strip().strip('"').strip("'")
+                    raw = line.partition(":")[2].strip()
+                    # A quoted label is a YAML string: the parser already removed its quotes and escapes.
+                    if not (raw[:1] in ('"', "'") and isinstance(title, str)):
+                        title = raw.strip('"').strip("'")
                     break
     if isinstance(title, (int, float)) and not isinstance(title, bool):
         title = str(title)
@@ -1118,10 +1128,10 @@ Bu not, `{target_folder}` altındaki notların navigasyon ve içerik haritasıd�
 
 {generated_block}
 """
+        from beyin_v3_note_metadata import create_note
         try:
             # Exclusive create: a file an editor created after the absence check is never replaced.
-            with moc_path.open("x", encoding="utf-8", newline="") as output:
-                output.write(new_text)
+            create_note(moc_path, new_text)
         except FileExistsError:
             raise MocConflict("MOC file appeared during update; nothing was replaced, rerun moc") from None
         action_status = "created"

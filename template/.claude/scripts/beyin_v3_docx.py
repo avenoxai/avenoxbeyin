@@ -106,13 +106,16 @@ def extract_docx(raw):
                 def walk(item, depth=0):
                     if depth > 64:
                         raise ValueError('xml_depth_limit')
-                    # A tracked move keeps its old copy in moveFrom as ordinary w:t runs.
-                    if item.tag in (W + 'del', W + 'moveFrom', W + 'txbxContent', W + 'drawing', W + 'pict'):
+                    # A tracked move keeps its old copy in moveFrom as ordinary w:t runs; pPr holds
+                    # paragraph settings such as tab stops (w:tabs/w:tab), never text.
+                    if item.tag in (W + 'del', W + 'moveFrom', W + 'txbxContent', W + 'drawing', W + 'pict', W + 'pPr'):
                         return
                     if item.tag == W + 't':
                         pieces.append(item.text or '')
-                    elif item.tag == W + 'tab':
+                    elif item.tag in (W + 'tab', W + 'ptab'):  # ptab: a tab to an absolute position
                         pieces.append('\t')
+                    elif item.tag == W + 'noBreakHyphen':
+                        pieces.append('-')
                     elif item.tag in (W + 'br', W + 'cr'):
                         pieces.append('\n')
                     else:

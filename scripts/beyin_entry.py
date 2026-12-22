@@ -93,6 +93,29 @@ def openrouter_calibration_lines(result):
             'degistirmez. Olculen model: ' + measured + '.']
 
 
+def google_calibration_lines(result):
+    """Which Gemini Decisions models may change results: the configured one, if measured (jev status)."""
+    block = result.get('google') or {}
+    model = ascii_text(block.get('model'))
+    if result.get('calibration') == 'measured':
+        return ['Google (Gemini Decisions): esikler ' + model + ' uzerinde olculdu. Cevap modeli bildirmez; '
+                'once kendi notlarinda golge modla bak.']
+    measured = ', '.join(ascii_text(m) for m in block.get('measured_models') or []) or '?'
+    return ['Google modeli ' + model + ' olculmedi: puanlari golge moddaki gibi yalniz kaydedilir, sonuclari '
+            'degistirmez. Olculen modeller: ' + measured + '.']
+
+
+def openai_calibration_lines(result):
+    """OpenAI Decisions: no model is measured yet, so its scores never change results (jev status)."""
+    block = result.get('openai') or {}
+    model = ascii_text(block.get('model'))
+    measured = ', '.join(ascii_text(m) for m in block.get('measured_models') or []) or 'yok'
+    if result.get('calibration') == 'checked_per_answer':
+        return ['OpenAI (Decisions): puanlar yalniz olculen modelin (' + measured + ') cevaplarinda sonucu degistirir.']
+    return ['OpenAI modeli ' + model + ' olculmedi: puanlari jev on iken de golge moddaki gibi yalniz kaydedilir, '
+            'sonuclari degistirmez. Olculen modeller: ' + measured + '.']
+
+
 def missing_policy_paths(policy):
     """A mistyped .beyin-remote.json entry matches nothing; say so in the human line too."""
     missing = len(policy.get('missing_folders') or []) + len(policy.get('missing_files') or [])
@@ -122,8 +145,18 @@ def jev_lines(result):
                          '; LAYA_HOST=127.0.0.1 ile baslat. Puanlar olcum icin kaydedilir, sonuclari degistirmez.')
     elif result.get('mode', 'off') != 'off' and not result.get('key_present'):
         lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
+    if (result.get('vercel') or {}).get('missing'):
+        lines.append('Vercel icin eksik ya da kullanilamaz: ' + ascii_text(', '.join(result['vercel']['missing'])) +
+                     '. VERCEL_API_KEY ve VERCEL_BASE_URL birlikte verilmeden istek gonderilmez.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
+    if result.get('provider') == 'google' and result.get('mode', 'off') != 'off':
+        lines += google_calibration_lines(result)
+    if result.get('provider') == 'openai' and result.get('mode', 'off') != 'off':
+        lines += openai_calibration_lines(result)
+    elif (result.get('mode', 'off') != 'off' and result.get('calibration_notice')
+          and result.get('provider') not in ('google', 'openrouter', 'laya')):
+        lines.append('Model olculmedi: puanlar jev on iken de yalniz kaydedilir, sonuclari degistirmez.')
     policy = result.get('remote_policy') or {}
     if policy.get('status') == 'error':
         lines.append('Uzak paylasim kurali (.beyin-remote.json) gecersiz: ' + ascii_text(policy.get('error')) +
@@ -232,6 +265,10 @@ def state_location_lines(location):
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
     prefix = 'State konumu (bilgi): '  # docs/v3/UPDATE.md step 7 tells users to look for this prefix
     lines = []
+    if 'note_folder_refused' in codes:
+        lines.append(prefix + 'bu istemci kasadaki .beyin-note-write klasörünü açamıyor; not yazma komutları burada'
+                     ' çalışmaz. Klasör yalnız sizin hesabınıza açık oluşturulur, sandbox içindeki istemci bu erişimi'
+                     ' almayabilir. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
     if 'state_split' in codes:
         lines.append(prefix + 'bu kasa için paket yönlendirmesinin iki tarafında da kurulu bir state klasörü var (' +
                      ', '.join(plain_text(root) for root in location.get('sibling_state_roots') or []) +
@@ -348,7 +385,7 @@ def supersedes_lines(issues, count):
 
 
 def index_exclusion_lines(report, pruned=False):
-    """Lines for the user's index exclusions (state/index.json); shared by doctor, sync and preferences."""
+    """Lines for the user's index exclusions (state/index.json, index-root.json); shared by doctor, sync and preferences."""
     if not isinstance(report, dict):
         return []
     if report.get('status') == 'unavailable':
@@ -359,11 +396,26 @@ def index_exclusion_lines(report, pruned=False):
         lines.append('İndeks dışı klasör adları (sizin listeniz, her derinlikte): ' +
                      ', '.join(plain_text(name) for name in report['excluded_dirs']) +
                      (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if pruned else '') + '.')
-    if report.get('error'):
-        kept = [plain_text(name) for name in report.get('kept') or [] if isinstance(name, str)]
-        lines.append('index.json geçersiz (' + plain_text(report['error']) +
+    if report.get('root_excluded_dirs'):
+        show_pruned = pruned and not report.get('excluded_dirs')
+        lines.append('İndeks dışı kök klasör adları (yalnız vault kökünde): ' +
+                     ', '.join(plain_text(name) for name in report['root_excluded_dirs']) +
+                     (' (bu taramada ' + str(report.get('pruned', 0)) + ' klasör atlandı)' if show_pruned else '') + '.')
+    root_error = report.get('root_error')
+    error = report.get('error')
+    has_depth_error = bool(error) and (not root_error or error != f'index-root.json: {root_error}')
+    if has_depth_error:
+        names = [*(report.get('kept') or []), *(() if root_error else report.get('root_kept') or [])]
+        kept = [plain_text(name) for name in names if isinstance(name, str)]
+        lines.append('index.json geçersiz (' + plain_text(error) +
                      '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu klasörler (' +
                                                      ', '.join(kept) + ')' if kept else '') +
+                     ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
+    if root_error:
+        root_kept = [plain_text(name) for name in report.get('root_kept') or [] if isinstance(name, str)]
+        lines.append('index-root.json geçersiz (' + plain_text(root_error) +
+                     '); listede okunabilen adlar' + (' ve son taramanın dışarıda tuttuğu kök klasörler (' +
+                                                     ', '.join(root_kept) + ')' if root_kept else '') +
                      ' indeks dışında kalmaya devam ediyor. Dosyayı düzeltin ya da silin.')
     return lines
 
@@ -785,6 +837,9 @@ def _client_doctor_issues(result):
     if type(hermes_missing) is int and hermes_missing > 0:
         add('hermes', 'kapanış sinyali eksik')
 
+    if result.get('hermes_module_current') is False:
+        add('hermes', 'kayıtlı Hermes gateway güncellemeden önce eski Beyin modülüyle başlamış olabilir: çalışıyorsa gateway veya arka ucunu yeniden başlat')
+
     local_context = result.get('hermes_local_context')
     if isinstance(local_context, dict) and local_context.get('enabled') is False:
         add('hermes', 'yerel CLI/TUI otomatik bağlamı kapalı: bu Hermes revizyonu desteklenmiyor olabilir, '
@@ -1126,13 +1181,33 @@ def human_result(result, command, installed_version=None):
             lines += ['Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
                       ascii_text(result.get('openrouter', {}).get('model')) + ')',
                       'Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
+        elif provider == 'google' and result.get('google'):
+            lines += ['Saglayici: google (Gemini Decisions API, v1beta; model ' +
+                      ascii_text(result.get('google', {}).get('model')) + ')',
+                      'Anahtar (GEMINI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
+        elif provider == 'openai' and result.get('openai'):
+            lines += ['Saglayici: openai (OpenAI Decisions API; model ' +
+                      ascii_text(result.get('openai', {}).get('model')) + ')',
+                      'Anahtar (OPENAI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
+        elif provider and isinstance(result.get(provider), dict) and result.get('key_variable'):
+            lines += ['Saglayici: ' + ascii_text(provider) + ' (model ' + ascii_text(result[provider].get('model')) + ')',
+                      'Hedef: ' + ascii_text(result[provider].get('endpoint') or 'yok'),
+                      'Anahtar (' + ascii_text(result['key_variable']) + '): ' + ('var' if result.get('key_present') else 'yok')]
+        elif provider == 'vercel' and result.get('key_variable'):
+            lines += ['Saglayici: vercel',
+                      'Anahtar (' + ascii_text(result['key_variable']) + '): ' + ('var' if result.get('key_present') else 'yok')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
         lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
                   (' (yalniz bu kabuk: BEYIN_JEV_DISABLE=1 yalniz onu tasiyan surecleri durdurur)'
                    if result.get('kill_switch_source') == 'env' else ''),
                   'Son 24 saat: ' + str(result.get('last_24h', {}).get('calls', 0)) + ' cagri']
-        if not result.get('config_valid', True):
+        if result.get('config_issue') == 'provider_not_chosen':
+            lines.append('jev.json icindeki saglayici acikca secilmemis (eski surumden kalan bir ad); secilene kadar Jev kapali.'
+                         ' Secmek icin: jev shadow --provider <ad>')
+        elif result.get('config_issue') == 'credential_in_setting':
+            lines.append('jev.json icindeki adreste ya da model adinda bir anahtar var. Silip yalniz ortam degiskeninde tutun.')
+        elif not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
     if command == 'jev-audit':
@@ -1443,6 +1518,12 @@ def human_result(result, command, installed_version=None):
         lines += missing_companion_lines(result.get('companion_sources'))
         if result.get('hook-error.json'):
             lines.append('Son kanca (hook) çalışmasında hata kaydedildi; ayrıntıyı görmek için ajanınıza "beyin doktor" deyin.')
+        timeouts = result.get('context_timeouts')
+        if isinstance(timeouts, dict) and timeouts.get('count'):
+            from datetime import datetime
+            lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
+                         f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
+                         'ajanınıza sorarak getirebilirsiniz.')
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')
@@ -1469,15 +1550,23 @@ def human_result(result, command, installed_version=None):
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
-                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter')
+                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') not in (None, 'typesafe', 'vercel')
                           else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')
+            if (jev.get('vercel') or {}).get('missing'):
+                lines.append('Akıllı bağlam desteği (Jev) istek göndermiyor. Vercel için eksik ya da kullanılamaz: ' +
+                             plain_text(', '.join(jev['vercel']['missing'])) + '. İkisi birlikte gerekir: VERCEL_API_KEY ve VERCEL_BASE_URL.')
             if jev.get('context_mode_notice'):
                 cm = plain_text(jev.get('context_mode', (result.get('preferences') or {}).get('context_mode', '?')))
                 lines.append("Akıllı bağlam desteği (Jev) yalnızca 'context_mode: turn' ile çalışır; şu an '" +
                              cm + "' modunda. Etkinleştirmek için: " + py_cmd + ' beyin.py preferences --context-mode turn')
-        if jev.get('config_valid') is False:
+        if jev.get('config_issue') == 'provider_not_chosen':
+            lines.append('Akıllı bağlam (Jev) kapalı: jev.json içindeki sağlayıcı açıkça seçilmemiş. Seçmek için: ' +
+                         py_cmd + ' beyin.py jev shadow --provider <ad>')
+        elif jev.get('config_issue') == 'credential_in_setting':
+            lines.append('jev.json içindeki adreste ya da model adında bir anahtar var. Silip yalnız ortam değişkeninde tutun.')
+        elif jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
         if (jev.get('remote_policy') or {}).get('status') == 'error':
             lines.append('Uzak paylaşım kuralı (.beyin-remote.json) bozuk; düzeltilene kadar Jev isteği yapılmaz.')
