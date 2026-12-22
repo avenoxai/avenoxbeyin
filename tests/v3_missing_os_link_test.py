@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -58,6 +59,23 @@ class MissingOsLinkTest(unittest.TestCase):
             kept = _keep_beside(path)
         self.assertEqual((kept.read_bytes(), path.read_bytes()), (b'{"bad": ', b'{"bad": '))
 
+    @unittest.skipUnless(hasattr(os, 'link'), 'this Python has no os.link')
+    def test_a_platform_with_hard_links_still_creates_the_file_through_one(self):
+        # The fallback writes under the final name; only the link shows a complete file at once.
+        from beyin_v3_homepages import SELECTIONS, adopt_existing
+        from beyin_v3_preferences import _keep_beside
+        from beyin_v3_sync import SyncEngine
+
+        (self.root / 'vault').mkdir()
+        engine = SyncEngine(self.root / 'vault', self.root / 'state')
+        self.addCleanup(engine.store.close)
+        path = self.root / 'preferences.json'
+        path.write_bytes(b'{"bad": ')
+        with patch.object(os, 'link', wraps=os.link) as link:
+            self.assertIsNone(adopt_existing(engine))
+            kept = _keep_beside(path)
+        self.assertEqual([Path(call.args[1]) for call in link.call_args_list], [engine.state / SELECTIONS, kept])
+
     def test_write_log_move_refuses_and_keeps_the_source(self):
         from beyin_v3_writelog import _move_without_replace
 
@@ -68,6 +86,39 @@ class MissingOsLinkTest(unittest.TestCase):
         self.assertEqual(raised.exception.errno, errno.ENOSYS)
         self.assertEqual(source.read_bytes(), b'kept\n')
         self.assertFalse(destination.exists())
+
+    def test_receipt_forget_leaves_a_changed_receipt_for_the_owner(self):
+        from beyin_v3_receipt_forget import PreviewError, _remove_checked
+
+        path, pending = self.root / 'receipt.md', self.root / 'pending'
+        path.write_bytes(b'changed since the preview\n')
+        with without_os_link(), self.assertRaisesRegex(PreviewError, 'inspect the pending receipt'):
+            _remove_checked(path, hashlib.sha256(b'previewed\n').digest(), pending)
+        self.assertEqual((pending / 'source').read_bytes(), b'changed since the preview\n')
+
+    @unittest.skipUnless(hasattr(os, 'link'), 'this Python has no os.link')
+    def test_receipt_forget_puts_a_changed_receipt_back_where_links_exist(self):
+        from beyin_v3_receipt_forget import PreviewError, _remove_checked
+
+        path, pending = self.root / 'receipt.md', self.root / 'pending'
+        path.write_bytes(b'changed since the preview\n')
+        with self.assertRaisesRegex(PreviewError, 'inspect the pending receipt'):
+            _remove_checked(path, hashlib.sha256(b'previewed\n').digest(), pending)
+        self.assertEqual([p.name for p in self.root.iterdir()], ['receipt.md'])
+        self.assertEqual(path.read_bytes(), b'changed since the preview\n')
+
+    def test_yakala_publishes_with_the_exclusive_rename_and_never_replaces(self):
+        import beyin_v3_yakala as yakala
+
+        root = self.root.resolve()
+        target, taken = root / 'result.json', root / 'taken.json'
+        taken.write_bytes(b'owner')
+        with without_os_link():
+            yakala._agent_create_bytes(target, b'complete')
+            with self.assertRaises(FileExistsError):
+                yakala._agent_create_bytes(taken, b'complete')
+        self.assertEqual((target.read_bytes(), taken.read_bytes()), (b'complete', b'owner'))
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ['result.json', 'taken.json'])
 
     def test_user_launcher_create_refuses_and_leaves_no_file(self):
         from beyin_v3_user_launcher import write_file
