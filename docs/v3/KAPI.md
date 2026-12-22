@@ -73,6 +73,16 @@ Windows'ta bu komutu PowerShell'de çalıştır.
 | Oturumdan Beyin'e | Oturum özetleri (receipt) ve ajanın kaydettiği notlar |
 | Proje klasörüne | Hiçbir şey. Git deposu temiz kalır |
 
+Projeye özel bir notu `context --project` ile bulabilmek için `note-create` isteğinde
+`metadata.project` alanına bağdaki proje adını yaz. Açılış örneği bu adı gösterir.
+Örneğin klasörün adı `app`, bağdaki adı `Mavi Çizgi` ise kayıt şöyle olabilir:
+
+```json
+{"source":"knowledge/concepts/renk.md","text":"Fener mor olacak.","metadata":{"project":"Mavi Çizgi"}}
+```
+
+Bağlantı, mevcut notların etiketini değiştirmez. Ortak notlara proje adı eklemek gerekmez.
+
 Alt klasörde açılan oturum da aynı projedir. Projenin içindeki ayrı bir git deposu (alt modül,
 içeri klonlanmış başka depo) ayrı sayılır ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir
 klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağlanamaz.

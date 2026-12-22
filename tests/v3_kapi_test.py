@@ -572,6 +572,44 @@ class BridgeKapiTest(Base):
         self.assertIn('Denetlenen genel köprüler', result.stdout)
         self.assertEqual(self.run_hook(start, dict(payload, session_id='s-5'), self.app), {})
 
+    def test_linked_note_example_is_retrievable_by_the_granted_project_name(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        project = 'Mavi Çizgi 2'
+        kapi.link(self.vault, self.state, self.app, name=project, confirm=lambda text: 'yes')
+        text = self.start_text(self.app / 'src', 'note-example')
+        example, _ = json.JSONDecoder().raw_decode(text.split('note-create with stdin JSON ', 1)[1])
+        example.update(source='knowledge/concepts/deniz.md', text='Deniz feneri mor olacak.')
+        created = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                                 input=json.dumps(example), cwd=self.app, env=self.env,
+                                 capture_output=True, text=True, encoding='utf-8', timeout=120)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        result = self.cli('context', 'Deniz feneri', '--project', project, '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(example['source'], [r['source'] for r in json.loads(result.stdout)['records']])
+
+    def test_linked_note_hint_fits_a_tight_budget_and_respects_the_receipt_gate(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
+        full = self.start_text(self.app, 'second')
+        self.assertIn('"metadata"', full)
+        limit = len(full) - 1
+        payload = dict(hook_event_name='SessionStart', session_id='third', cwd=str(self.app))
+        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
+                                 '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
+                                 '--context-chars', str(limit)], input=json.dumps(payload), env=self.env,
+                                cwd=self.app, capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+        self.assertLessEqual(len(text), limit)
+        self.assertIn('metadata.project', text)
+        self.assertIn('Önceki karar', text)
+        (self.vault / '.beyin-parts.json').write_text('{"parts":{"jobs/receipt-gate":"off"}}', encoding='utf-8')
+        disabled = self.start_text(self.app, 'fourth')
+        self.assertIn('Linked folder', disabled)
+        self.assertNotIn('note-create', disabled)
+
     def test_linked_cli_write_reaches_stop_from_another_subfolder(self):
         setup = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'antigravity')
         self.assertEqual(setup.returncode, 0, setup.stderr)
