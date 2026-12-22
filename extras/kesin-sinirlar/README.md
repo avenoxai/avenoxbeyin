@@ -1,0 +1,60 @@
+# Kesin sınırlar (isteğe bağlı paket)
+
+`Kurallar.md`'deki "force-push yok" gibi bir kural yalnız metindir; uzun oturumda ya da bir alt ajanda
+unutulabilir. Bu paket, işaretlediğiniz satırları Claude Code'un `PreToolUse` kancasıyla gerçek bir engele
+çevirir (#1551). Kural metni ajana nedenini anlatır, kanca komutu durdurur.
+
+```markdown
+- Force-push ve reset --hard yok. <!-- beyin-guard: git-destructive -->
+- Beyinde kod yazılmaz. <!-- beyin-guard: no-code-in-vault -->
+```
+
+Serbest metinden kural çıkarılmaz; yalnız aşağıdaki adlar tanınır. İşareti silince engel kalkar.
+
+| İşaret | Neyi durdurur |
+| --- | --- |
+| `git-destructive` | `push --force` / `-f` / `--force-with-lease` / `--mirror` / `+dal`, `reset --hard`, `clean -f`, `filter-branch`, `filter-repo` |
+| `no-code-in-vault` | Kasaya kod dosyası yazma: dosya araçları, `>`, `tee`, `Out-File`, `Set-Content`, `Add-Content` |
+
+`no-code-in-vault` noktayla başlayan klasörleri, `beyin.py`'yi ve kökteki `.cmd` dosyalarını serbest bırakır.
+Kasada kod tutan başka bir klasörünüz varsa `--serbest Klasor` ekleyin (birden çok kez yazılabilir).
+
+Bu paket yapılan bir işi durdurur. Unutulan işi ölçmek için [Kanıt denetçisi](../kanit-denetcisi/README.md) var.
+
+## Kurulum (Claude Code)
+
+1. `Kurallar.md`'de ilgili satırlara işareti ekleyin.
+2. Kancayı kasanın `.claude/settings.local.json` dosyasına ekleyin. Kasa dışındaki projelerde de geçerli olsun
+   isterseniz `~/.claude/settings.json` kullanın. Beyin'in kendi kancalarını değiştirmez.
+
+   ```json
+   {"hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit",
+     "hooks": [{"type": "command", "timeout": 10,
+       "command": "python3 \"/tam/yol/extras/kesin-sinirlar/duvar.py\" kanca --kurallar \"/kasa/🔮 850-Companion/Kurallar.md\" --kasa \"/kasa\""}]}]}}
+   ```
+
+   Windows'ta `python3` yerine `py -3` yazın ve yollarda `/` kullanın.
+3. Hangi kuralın duvar olduğunu görün. Yazım hatalı bir işaret burada "tanınmıyor" diye çıkar:
+
+   ```bash
+   python3 extras/kesin-sinirlar/duvar.py durum --kurallar "/kasa/🔮 850-Companion/Kurallar.md"
+   ```
+
+   Bu komut yalnız işaretleri okur; kancanın istemciye kurulu olup olmadığını denetlemez.
+
+## Sınırlar
+
+- **Güvenlik sınırı değildir.** Unutkanlığı yakalar, kötü niyeti değil. Betik ya da `python -c` içinden yapılan
+  işi, git takma adlarını, `cp`/`mv` ile taşınan dosyayı ve çift tırnak içindeki `$(...)` komutunu görmez.
+- Komut metnini okur, tam bir kabuk çözümleyicisi değildir. `cd`'yi izler; hedefinde değişken olan yolu
+  bilemediği için serbest bırakır.
+- İşaretler ajanın düzenleyebildiği bir dosyadadır. Ajan işareti silerse engel kalkar.
+- Yalnız Claude Code. Diğer istemcilerde kural bugünkü gibi metin olarak kalır.
+- Kancanın kendi arızası (bozuk girdi, okunamayan kural dosyası, eksik bayrak) işi durdurmaz; çıkış 1 ile stderr'e
+  yazar.
+
+Dosya yazmaz, kayıt tutmaz, ağ ve model çağrısı yapmaz. Python 3.11+ standart kütüphanesi yeterlidir.
+
+## Kaldırma
+
+Kanca girdisini ayar dosyasından silin. İşaretler HTML yorumudur, notta kalmaları zarar vermez.
