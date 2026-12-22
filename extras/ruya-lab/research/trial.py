@@ -12,12 +12,18 @@ TR=timezone(timedelta(minutes=settings.SETTINGS.get("utc_offset_minutes",180)))
 # Storage schema of the running trial. Do not invalidate an existing week.
 VERSION='0.3.0'
 WEEK=7*86400
-INTERVAL=12*3600
-SLOTS=WEEK//INTERVAL
+INTERVAL=48*3600
 
-def slot_key(start,number):
+def interval_seconds(c):
+    # Existing 0.3.0 windows have no cadence field and use twelve-hour keys.
+    hours=get(c,'interval_hours',12)
+    if hours not in (12,48):
+        raise ValueError('invalid research interval')
+    return hours*3600
+
+def slot_key(start,number,interval=INTERVAL):
     # Slot zero keeps its original database key. Future slots use scheduled local time.
-    when=local(start+number*INTERVAL)
+    when=local(start+number*interval)
     return when.date().isoformat() if number==0 else when.isoformat(timespec='seconds')
 
 def dumps(o):return json.dumps(o,ensure_ascii=False,separators=(',',':'),allow_nan=False)
@@ -65,7 +71,7 @@ def begin(c,home=HOME,previous=0,now=None):
     c.execute('BEGIN IMMEDIATE')
     if get(c,'start') or get(c,'mode')!='quiet' or (home/'DUR').exists():raise ValueError('already started or closed')
     start=time.time() if now is None else now
-    win=dict(version=VERSION,start=start,end=start+WEEK,local_start=local(start).isoformat(),
+    win=dict(version=VERSION,interval_hours=INTERVAL//3600,start=start,end=start+WEEK,local_start=local(start).isoformat(),
              local_end=local(start+WEEK).isoformat(),previous_offer=previous,mode='live',
              code={p.name:sha(p) for p in sorted(ROOT.iterdir()) if p.suffix in ('.py','.ps1')})
     for k,v in win.items():put(c,k,v)
@@ -80,11 +86,12 @@ def claim(c,home=HOME,now=None):
     if not gate(c,home,t):
         c.rollback();return None
     start=get(c,'start')
-    index=int((t-start)//INTERVAL)
-    day=slot_key(start,index)
+    interval=interval_seconds(c)
+    index=int((t-start)//interval)
+    day=slot_key(start,index,interval)
     # Late wake-ups run only the current interval, never backfill an earlier one.
     if c.execute('SELECT 1 FROM runs WHERE started>=? AND started<? LIMIT 1',
-                 (start+index*INTERVAL,start+(index+1)*INTERVAL)).fetchone():
+                 (start+index*interval,start+(index+1)*interval)).fetchone():
         c.rollback();return None
     cursor=c.execute("INSERT OR IGNORE INTO runs VALUES(?,?,?,NULL,'running',NULL)",(run,day,t))
     if not cursor.rowcount:

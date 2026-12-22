@@ -39,6 +39,13 @@ class Delivery(unittest.TestCase):
     def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
     def answer(self,*args,**kwargs):
         with self.c:return q.respond(self.c,self.v,self.h,'answer',self.k[:8],*args,**kwargs)
+    def test_new_offer_waits_two_days(self):
+        self.put('interval_hours',48)
+        self.put('previous_offer',time.time()-47*3600)
+        self.assertFalse(self.call())
+        self.put('previous_offer',time.time()-48*3600-1)
+        self.assertTrue(self.call())
+
     def test_rolling_receipt_index_does_not_replay_the_surviving_first_entry(self):
         import delivery
         path = "knowledge/v3/outcomes.md"
@@ -278,6 +285,94 @@ class Delivery(unittest.TestCase):
         self.daily()
         with self.assertRaises(ValueError),self.c:
             q.respond(self.c,self.v,self.h,'answer',key,'uygula')
+
+    def test_overlap_is_review_only_and_bound_to_each_revision(self):
+        from delivery import _ruya3_guard
+        def inspect():
+            item,snap=self.c.execute("SELECT body,snapshot FROM cards").fetchone()
+            return _ruya3_guard(self.c,self.v,self.s).inspect(self.k,json.loads(item),snap)
+        file=self.dir/'ledger.md'
+        file.write_text('Fener kontrolü için biletler artık ayrı sayılıyor. Kıyı turu iptal.',encoding='utf8')
+        result=inspect()
+        self.assertEqual(result['reason'],'overlap')
+        with self.c:q.record_review(self.c,self.v,self.h,self.k,result['token'],'unrelated')
+        self.assertEqual(inspect()['reason'],'unrelated')
+        self.assertFalse(self.call())
+        with self.assertRaisesRegex(ValueError,'stale'):self.answer('uygula')
+        file.write_text('Fener kontrolü için fişler artık ayrı sayılıyor.',encoding='utf8')
+        self.assertEqual(inspect()['reason'],'overlap')
+        with self.assertRaises(ValueError),self.c:
+            q.record_review(self.c,self.v,self.h,self.k,result['token'],'unrelated')
+        file.write_text('Fener kontrolü reddedildi.',encoding='utf8')
+        self.assertEqual(inspect()['reason'],'refusal')
+        file.write_text('Fener kontrolü için fişler artık ayrı sayılıyor.',encoding='utf8')
+        (self.v/'.beyin-preferences.json').write_text('{}')
+        self.assertEqual(inspect()['reason'],'source')
+        (self.v/'.beyin-preferences.json').unlink()
+        (self.dir/'s.md').write_text('Other text.')
+        self.assertEqual(inspect()['reason'],'source')
+
+    def test_review_is_not_a_decision_or_an_offer(self):
+        from delivery import _ruya3_guard
+        item,snap=self.c.execute("SELECT body,snapshot FROM cards").fetchone()
+        result=_ruya3_guard(self.c,self.v,self.s).inspect(self.k,json.loads(item),snap)
+        with self.c:
+            q.record_review(self.c,self.v,self.h,self.k,result['token'],'recorded')
+            q.display(self.c,self.v,self.h)
+        self.assertFalse(self.call())
+        self.assertFalse(take(self.v,self.s,self.h,'codex',greeting=True))
+        self.assertIn('Mevcut karar',(self.h/'INCELEME.md').read_text('utf8'))
+        self.assertEqual(self.c.execute('SELECT state,shown FROM cards').fetchone(),('ready',None))
+        self.assertFalse(self.c.execute("SELECT 1 FROM delivery_log WHERE kind IN ('answer','feedback')").fetchall())
+
+    def test_open_paraphrase_does_not_spend_second_offer(self):
+        self.card.update(target='Kulübe kilidi',action='Metal kilidi kontrol et')
+        self.assertTrue(self.publish()['ids'])
+        self.card.update(action='Metal kilidi denetle')
+        self.assertFalse(self.publish()['ids'])
+        self.card.update(action='Metal kilidi kapat')
+        self.assertTrue(self.publish()['ids'])
+
+    def test_offline_triage_and_conflict_reminder(self):
+        import semantic_review
+        from unittest.mock import Mock
+        from delivery import _ruya3_guard
+        path=self.dir/'calendar.md'
+        model=Mock()
+        model.encode.return_value=[[1.,0.],[0.,1.]]
+        def cycle():
+            semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True)
+            with self.c:q.display(self.c,self.v,self.h)
+            return (self.h/'INCELEME.md').read_text('utf8')
+        path.write_text('Fener kontrolü iptal edildi.',encoding='utf8')
+        self.assertIn('Ret veya iptal',cycle())
+        model.encode.assert_not_called()
+        path.write_text('Fener kontrolü faturaları artık ayrı tutuluyor.',encoding='utf8')
+        model.encode.side_effect=RuntimeError()
+        self.assertIn('Anlamı doğrulanamadı',cycle())
+        model.encode.side_effect=None
+        self.assertIn('benzerliği düşük',cycle())
+        self.assertNotIn('faturaları',cycle())
+        path.write_text('Fener kontrolü artık kış planında yok.',encoding='utf8')
+        raw,snap=self.c.execute('SELECT body,snapshot FROM cards').fetchone()
+        info=_ruya3_guard(self.c,self.v,self.s).inspect(self.k,json.loads(raw),snap)
+        with self.c:q.record_review(self.c,self.v,self.h,self.k,info['token'],'conflict')
+        self.assertIn('Hatırlatma',cycle())
+        self.assertFalse(self.call())
+        self.assertEqual(semantic_review.compare(json.loads(raw), info['hits'], Mock(encode=lambda *a,**k:[[1],[float('nan')]])),'uncertain')
+
+    def test_long_local_comparison_and_expired_review(self):
+        import semantic_review
+        from unittest.mock import Mock
+        model=Mock()
+        model.encode.side_effect=lambda texts,role:[[1.,0.]]+[[0.,1.] for _ in texts[1:]]
+        path=self.dir/'archive.md'
+        path.write_text('Günlük işlem tamamlandı. '*36+'Fener kontrolü artık ayrı izleniyor.',encoding='utf8')
+        semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True)
+        model.encode.assert_called_once()
+        self.assertFalse(self.call())
+        path.write_text('Sadece çizimler güncellendi.',encoding='utf8')
+        self.assertIn(self.k[:8],self.call())
 
     def test_offer(self):
         self.assertTrue((self.h/'taslak'/self.k/'SKILL.md').is_file())

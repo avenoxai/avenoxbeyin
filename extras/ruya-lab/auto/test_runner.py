@@ -130,10 +130,13 @@ class Flow(unittest.TestCase):
         with patch.object(r,"inputs",return_value=(notes,{"n1":{"path":"x.md"}},view,[],None,scope)), \
              patch.object(r.notes_auto,"guard",return_value=True), \
              patch.object(r.modelio,"Session",return_value=reader):
-            r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+            counts=r.run_review("weekly",date(2026,12,20),self.now,self.dest)
+        self.assertEqual((counts["audit_uncertain"], counts["audit_total"]), (0, 0))
         report=(self.dest/"REPORT.md").read_text("utf8")
         self.assertIn("Notlar için dönem sonu 2026-12-20.", report)
         self.assertIn("Sohbet kapsamı eksik.", report)
+        self.assertIn("Sohbet kapsamı eksik", reader.ask.call_args.args[0])
+        self.assertNotIn("FileNotFoundError", reader.ask.call_args.args[0])
         self.assertNotIn("Sohbet taraması", report)
 
 

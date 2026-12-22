@@ -1,5 +1,30 @@
 # Rüya sürüm geçmişi
 
+## 0.5.7 · 21 Aralık 2026
+
+- Yeni araştırmalar ve sohbet önerileri 48 saat arayla çalışır. Son 24 saat de rapora girer.
+- Önceki deneylerin takvimi korunur. Haftalık ve aylık incelemeler değişmedi.
+- Beceri, araştırma, otomasyon ve ayar sürümünü birlikte güncelleyin.
+
+## 0.5.6 · 20 Aralık 2026
+
+- Kaynak ve izin engelleri, açık ret ve sözcük eşleşmesi ayrı gösterilir. Yerel E5 yalnız incelemeye yardımcı olur. Yeni servis veya izin eklenmedi.
+- Açık kart tekrarları, mevcut kararlar ve karşı kanıta bağlı plan hatırlatmaları ayrıldı. Kaynak değişikliği inceleme kaydını geçersiz kılar.
+- Beceri, araştırma, otomasyon ve ayar sürümünü birlikte güncelleyin. 0.5.3–0.5.5 haftalık paketlerinde izin ve kanıt denetimi sürer.
+
+## 0.5.5 · 20 Aralık 2026
+
+- Haftalık inceleme, ileti bütçesi dolduğunda daha eski iletilere geri dönmez. Yalnız asistan iletileri model çağrısı başlatmaz. Eksik sohbet kapsamı incelemede belirtilir. Filtrelenen içerik ve atlama nedenleri yerel kalır.
+- Merkez, eksik veya bilinmeyen kapsamı boş taramadan ayırır. Denetlenecek satır bulunmamasıyla doğrulanamayan paket farklı gösterilir. Daha yeni düşük güvenli aday, önceki bekleyen öneriyi gizlemez.
+- Haftalık Jev, iletim öncesinde kaynakları ve izni yeniden kontrol eder. Süre dolmadan iletime başlamamış istekler iptal edilebilir. Kapalı ölçüm, boş kullanıcı seçimi ve tek başına istek sınırını aşan iletiler ayrılır.
+- Beceri, araştırma ve otomasyonu birlikte güncelleyin. Ayarlarda yalnız sürüm 0.5.5 olduğunda ve bütün kaynak kontrolleri geçtiğinde 0.5.3 ve 0.5.4 haftalık paketleri yeniden incelenebilir. Karar, dönem ve izinler değişmez.
+
+## 0.5.4 · 20 Aralık 2026
+
+- Haftalık İncelemeler, düşük güvenli önerilerle durumu belirsiz iş satırlarını ayrı gösterir. Yeni rapor özetleri iş sayılarını karar paketi oluşmadığında da saklar. Eski raporlarda doğrulanmış paketin denetim satırları kullanılır.
+- Merkez, sohbet taramasında uygun ileti bulunmamasıyla eksik taramayı ayırır. Haftalık Jev yalnız seçilmiş kullanıcı iletilerini ölçer.
+- Beceriyi, araştırmayı ve otomasyonu birlikte güncelleyip yerel ayar sürümünü 0.5.4 yapın. 0.5.3 haftalık paketleri yalnızca sürüm alanı değiştiyse ve dayanaklar hâlâ doğrulanıyorsa kullanıcı kararıyla sonuçlandırılabilir. Geçmiş rapor ve kararlar yeniden yazılmaz.
+
 ## 0.5.3 · 19 Aralık 2026
 
 - Otomatik sonuç dizini eski bir kaydı listeden çıkardığında, üstte kalan değişmemiş satır yeniden karar sayılmaz. Yeni kayıtlar denetlenmeye devam eder.

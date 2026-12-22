@@ -1,4 +1,4 @@
-"""Private Obsidian views. No model calls, deliveries, approvals or cursor advancement."""
+"""Private Obsidian views. Optional offline comparisons, no deliveries or approvals."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -41,10 +41,13 @@ def _plain_file(path):
         return False
 
 
-def _load(path):
+def _load(path, *, digest=None):
     if not _plain_file(path) or path.stat().st_size > 8_000_000:
         raise ValueError("Unsafe metadata")
-    data = json.loads(path.read_text("utf-8-sig"))
+    raw = path.read_bytes()
+    if digest is not None and digest != sha256(raw).hexdigest():
+        raise ValueError("Changed packet")
+    data = json.loads(raw.decode("utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("Invalid metadata")
     return data
@@ -89,13 +92,14 @@ def _jev(data):
     state = {"disabled": "kapalı", "empty": "uygun ileti yok", "partial": "kısmi",
              "ok": "tamamlandı", "stopped": "durduruldu", "unavailable": "sonuç alınamadı"}
     label = state.get(data.get("status"), "bilinmiyor")
+    reports = data.get("usage_reports")
     usage = {field: value for field, value in (data.get("usage") or {}).items()
-             if data.get("usage_reports", {}).get(field) == n("requests")}
+             if isinstance(reports, dict) and reports.get(field) == n("requests")}
     caught, missed = n("caught"), n("missed")
     comparable = caught + missed if UNKNOWN not in (caught, missed) else None
     return (f"{label} · uygun {n('eligible')} · denenen {n('attempted')} · puanlanan {n('scored')} · "
             f"başarısız {n('failed')} · işaretlenen {n('flagged')} · istek {n('requests')}\n"
-            f"  - Astra dayanağı {n('astra')} · yakalanan {caught} · kaçan {missed} · "
+            f"  - Tek başına sınıra sığmayan {n('oversize')} · Astra kullanıcı dayanağı {n('astra')} · yakalanan {caught} · kaçan {missed} · "
             f"ölçülemeyen {n('unmeasured')}\n"
             f"  - Kapsama {rate(n('scored'), n('eligible'))} · "
             f"işaretleme {rate(n('flagged'), n('scored'))} · yakalama {rate(caught, comparable)}\n"
@@ -137,7 +141,50 @@ def _next(now, mode, first):
     return _clock(datetime.combine(max(day, first.get(mode, day)), hour, now.tzinfo))
 
 
-def _research(vault, trial, now, rows):
+def _shared_evidence(item):
+    def evidence(ref):
+        keys = ("path","source_hash","start","end","span")
+        return tuple(ref[k] for k in keys) if all(ref.get(k) for k in keys) else None
+    refs = item.get("refs", [])
+    target = evidence(refs[0]) if refs and refs[0].get("role")=="Hedef" else None
+    if not target:
+        return set()
+    return {(target, proof) for ref in refs[1:] if ref.get("role")=="Dayanak"
+            and (proof := evidence(ref)) and proof[0]!=target[0]}
+
+
+def _review_groups(entries):
+    # Every member of a group must share one exact pair. Keep every action visible.
+    groups = []
+    for item,label in entries:
+        pairs = _shared_evidence(item)
+        for common,labels in groups:
+            if common & pairs:
+                common.intersection_update(pairs)
+                labels.append(label)
+                break
+        else:
+            groups.append((pairs,[label]))
+    return [labels[0] if len(labels)==1 else
+            "**Aynı hedef ve dayanak · Eylemleri ayrı incele**\n  - " + "\n  - ".join(labels)
+            for _,labels in groups]
+
+
+def _overlap_reason(item, hits, encoder):
+    markers = ("artık","durdur","iptal","redded","istisna","yasak","geçersiz","değişti")
+    found = [term for term in markers if any(term in line.casefold() for _,(_,line,_) in hits)]
+    source = " / ".join(found[:3]) or "ortak başlık veya kaynak adı"
+    reason = "overlap"
+    if encoder is not None:
+        try:
+            from semantic_review import compare
+            reason = compare(item, hits, encoder)
+        except (OSError, RuntimeError, ValueError, ArithmeticError, TypeError):
+            pass
+    return f"{len(hits)} eşleşme · {source} · " + delivery._ruya3_labels()[reason]
+
+
+def _research(vault, trial, now, rows, encoder=None):
     db = trial / "trial.db"
     if not db.exists():
         return "Kayıt yok", "Plan yok"
@@ -150,12 +197,13 @@ def _research(vault, trial, now, rows):
         c.execute("PRAGMA query_only=ON")
         c.execute("BEGIN")
         meta = {k: json.loads(v) for k, v in c.execute(
-            "SELECT k,v FROM meta WHERE k IN ('bind','version','start','end','mode','render_pending')")}
+            "SELECT k,v FROM meta WHERE k IN ('bind','version','start','end','mode','render_pending','interval_hours')")}
         if Path(meta["bind"][0]) != vault:
             raise ValueError("Wrong trial vault")
         start, end = meta["start"], meta["end"]
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
-        next_time = start + max(0, math.floor((now.timestamp() - start) / 43200) + 1) * 43200
+        period = meta.get("interval_hours", 12) * 3600
+        next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period
         upcoming = stamp(next_time) if active and next_time < end else "Plan yok"
         if not meta.get("render_pending") and (trial / "INCELEME.md").exists():
             rows["reports"].append(_report(trial / "INCELEME.md", "Araştırma kartlarını aç"))
@@ -197,6 +245,7 @@ def _research(vault, trial, now, rows):
                 section = REJECT if entry["choice"] == "reddet" else "closed"
                 rows[section].append(f"{stamp(at)} · {origin} {key} · {tag} · {_label(entry['note'], 220)}")
         check = None
+        entries = []
         for key, state, raw, snap, due in c.execute(
                 "SELECT id,state,body,snapshot,due FROM cards ORDER BY created DESC,id"):
             if not re.fullmatch("[a-f0-9]{16}", key):
@@ -213,6 +262,24 @@ def _research(vault, trial, now, rows):
                     try:
                         if check is None:
                             check = delivery._ruya3_guard(c, vault, Path(meta["bind"][1]))
+                        if item.get("refs") and hasattr(check, "inspect"):
+                            detail = check.inspect(key, item, snap)
+                            reason = detail["reason"]
+                            if reason != "fresh":
+                                group = detail.get("group")
+                                suffix = " · " + group if group and re.fullmatch("[0-9a-f]{16}", group) else ""
+                                section = "unverified" if reason in ("source","refusal","overflow") else "reviews"
+                                if section == "reviews":
+                                    suffix += " · " + _label(item.get("title"))
+                                message = delivery._ruya3_labels()[reason]
+                                if section == "reviews":
+                                    if reason == "overlap":
+                                        message = _overlap_reason(item, detail["hits"],
+                                                                  encoder if len(entries)<12 else None)
+                                    entries.append((item, key + suffix + " · " + message))
+                                else:
+                                    rows[section].append(key + " · " + message)
+                                continue
                         fresh = bool(item.get("refs")) and check(item, snap)
                     except (OSError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error):
                         pass
@@ -220,6 +287,8 @@ def _research(vault, trial, now, rows):
                     rows["unverified"].append(key + (" · ertelendi" if state == "hold" else " · yanıt yok"))
                     continue
             label = f"{key} · {_label(item.get('title'))}"
+            if item.get("kind") == "conflict":
+                label = "Hatırlatma · Plan çelişkisi · " + label
             reason = reasons.get(key, "gerekçe kaydı yok")
             if state == "accepted":
                 rows[ACCEPT].append(f"{label} · {reason}")
@@ -234,6 +303,8 @@ def _research(vault, trial, now, rows):
                 if re.fullmatch("[a-f0-9]{16}", related):
                     label += f" · Önceki kararla ilişkili ({related}). Kanıtı ayrıca incele."
                 rows[PENDING].append(label)
+        rows["reviews"].extend(label for _,label in entries)
+        rows["review_groups"].extend(_review_groups(entries))
         return (rows["runs"][0].split(" · kart")[0] if rows["runs"] else "Kayıt yok"), upcoming
 
 
@@ -255,6 +326,42 @@ def _history(project, private, now, rows):
         if d["decision"] == "defer":
             rows["held"].append(f"{_clock(when)} · {_label(d['topic'])} · {_label(d['reason'], 220)}")
     return closed, latest
+
+
+def _chat_summary(scope, counts):
+    status = scope.get("chat_status") or counts.get("chat_status")
+    if not status:
+        return "Sohbet kapsamı bilinmiyor"
+    if status != "ok" or counts.get("chat_status") not in ("ok", None, ""):
+        return "Sohbet kapsamı eksik"
+    seen, used = _num(scope.get("messages_seen")), _num(counts.get("selected_messages"))
+    if UNKNOWN in (seen, used) or used > seen:
+        return "Sohbet kapsamı bilinmiyor"
+    skipped = scope.get("skipped") or {}
+    eligible = _num(scope.get("eligible_messages", seen))
+    if eligible == UNKNOWN or not used <= eligible <= seen or not isinstance(skipped, dict):
+        return "Sohbet kapsamı bilinmiyor"
+    filtered = skipped.get("messages_filtered", 0)
+    if _num(filtered) == UNKNOWN:
+        return "Sohbet kapsamı bilinmiyor"
+    reasons = [("Filtrelenen", seen - eligible + filtered),
+               ("Gizlilik nedeniyle atlanan", scope.get("skipped_private", 0)),
+               ("Atlanan bağlantı", scope.get("skipped_links", 0)),
+               ("Geçersiz ileti", skipped.get("messages_invalid", 0)),
+               ("Bütçe dışında", skipped.get("messages_budget", 0)),
+               ("Yalnız asistan", skipped.get("messages_assistant_only", 0))]
+    parts = [f"{label} {_num(value)}" for label, value in reasons if value]
+    if parts or scope.get("chat_partial") or used < seen:
+        parts.insert(0, "Sohbet kapsamı eksik")
+    if seen:
+        parts.insert(0, f"Seçilen ileti {used}/{seen}")
+    return " · ".join(parts) or "İncelemeye uygun sohbet iletisi yok"
+
+
+def _audit_summary(uncertain, total):
+    if UNKNOWN in (_num(uncertain), _num(total)) or uncertain > total:
+        return None
+    return f"Belirsiz iş satırı {uncertain}/{total}" if total else "Denetlenecek iş satırı yok"
 
 
 def _reports(private, project, now, rows):
@@ -279,7 +386,7 @@ def _reports(private, project, now, rows):
         if state != "ok":
             rows[title].append(summary)
             continue
-        fields = (("proposals", "öneri"), ("open", "açık iş"), ("uncertain", "belirsiz")) if mode == "weekly" else (
+        fields = (("proposals", "öneri"), ("open", "açık iş"), ("uncertain", "belirsiz öneri")) if mode == "weekly" else (
             ("goals", "hedef"), ("stalled", "duraklama"), ("patterns", "örüntü"), ("lessons", "ders"))
         counts = status["counts"]
         info = " · ".join(f"{_num(counts.get(key))} {label}" for key, label in fields)
@@ -289,36 +396,55 @@ def _reports(private, project, now, rows):
         rows[title].append(f"{link} · {info}")
         coverage = _load(folder / "coverage.json")
         version = status.get("version", "0.4.0")
-        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
             version = "?"
         tag = f"{label} · {version}"
         rows["usage"].append(f"{tag} · Astra tokenları {_tokens(coverage['usage'])}")
         if mode == "monthly":
             continue
-        if data := coverage["scope"].get("jev"):
+        scope = coverage.get("scope")
+        if not isinstance(scope, dict):
+            scope = {}
+        rows[title][-1] += " · " + _chat_summary(scope, counts)
+        audit_summary = _audit_summary(counts.get("audit_uncertain"), counts.get("audit_total"))
+        if audit_summary:
+            rows[title][-1] += " · " + audit_summary
+        if data := scope.get("jev"):
             rows["jev"].append(f"{tag} · {_jev(data)}")
         packet = folder / "packet.json"
         if not _plain_file(packet):
             rows["no_packet"].append(f"{link} · karar paketine bağlanmadı.")
             continue
-        if "version" in status:
-            digest = counts.get("packet_sha256")
-            if not digest or digest != sha256(packet.read_bytes()).hexdigest():
-                rows["no_packet"].append(f"{link} · bu koşunun karar paketi doğrulanamadı.")
-                continue
-        data = _load(packet)
+        try:
+            digest = counts.get("packet_sha256") if "version" in status else None
+            if "version" in status and (version == "?" or not digest):
+                raise ValueError("Missing packet metadata")
+            data = _load(packet, digest=digest)
+            if not isinstance(data.get("batch"), str) or not isinstance(data.get("candidates"), list):
+                raise ValueError("Incomplete packet")
+        except (OSError, ValueError):
+            rows["no_packet"].append(f"{link} · bu koşunun karar paketi doğrulanamadı.")
+            continue
+        # Older summaries count low-confidence proposals only. Recover the
+        # task counts from the matching packet without copying evidence.
+        audit = data.get("audit")
+        if (not audit_summary and "version" in status and isinstance(audit, list)
+                and all(isinstance(row, dict) and row.get("disposition") in
+                        ("tracked", "closed", "parked", "missing", "uncertain") for row in audit)):
+            uncertain = sum(row["disposition"] == "uncertain" for row in audit)
+            rows[title][-1] += " · " + _audit_summary(uncertain, len(audit))
         if data["batch"] in closed:
             continue
         for item in data["candidates"]:
             key = weekly._topic(item["topic"])
             if key in seen or (key in latest and latest[key][0] >= started):
                 continue
-            seen.add(key)
             if item["confidence"] != "low":
+                seen.add(key)
                 rows["candidates"].append(f"{link} · {_label(item['topic'])}")
 
 
-def render(*, vault, private, trial, project, now, first=None):
+def render(*, vault, private, trial, project, now, first=None, encoder=None):
     """Materialize private summaries in memory, with no note writes."""
     if now.utcoffset() is None:
         raise ValueError("Time zone required")
@@ -330,7 +456,7 @@ def render(*, vault, private, trial, project, now, first=None):
         if vault == root or vault in root.parents or root in vault.parents:
             raise ValueError("Use separate private report directories")
     rows = defaultdict(list)
-    last, upcoming = _research(vault, trial, now, rows)
+    last, upcoming = _research(vault, trial, now, rows, encoder)
     _reports(private, project, now, rows)
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
@@ -343,6 +469,7 @@ def render(*, vault, private, trial, project, now, first=None):
 
     pending = (f"**{len(rows[PENDING])}** güncel araştırma kartı · "
                f"**{len(rows['unverified'])}** kaynak kontrolü bekleyen kart · "
+               f"**{len(rows['reviews'])}** karar ve kapsam incelemesi · "
                f"**{len(rows['candidates'])}** haftalık inceleme adayı · "
                f"**{len(rows['defer']) + len(rows['held'])}** erteleme veya düzenleme")
     verdicts = (f"{len(rows[ACCEPT]) + len(rows['accepted'])} kabul · "
@@ -359,6 +486,7 @@ def render(*, vault, private, trial, project, now, first=None):
                + "\n".join(clock_rows) + "\n\nPlan saatleri yerel saatle gösterilir. Zamanlayıcının çalıştığını doğrulamaz.",
                group("Özel raporları aç", "reports", empty="Henüz tamamlanmış rapor yok."), policy],
         PENDING: [pending, group("Araştırma", PENDING), freshness,
+                  group("Karar ve kapsam incelemesi", "review_groups"),
                   group("Yeniden doğrulanacak kartlar", "unverified"),
                   group("Erteleme ve düzenleme", "defer"),
                   group("Haftalık raporda karar bekleyenler", "candidates"),
@@ -445,10 +573,10 @@ def _request(read, title, body, day):
     return dict(request, edits=edits)
 
 
-def refresh(*, vault, private, trial, project, now, first=None):
+def refresh(*, vault, private, trial, project, now, first=None, encoder=None):
     """Call only with explicit opt-in, after committing status, or as a view-only retry."""
     weekly._directory(vault / ROOT, optional=True)
-    pages = render(vault=vault, private=private, trial=trial, project=project, now=now, first=first)
+    pages = render(vault=vault, private=private, trial=trial, project=project, now=now, first=first, encoder=encoder)
     pending = []
     # Preflight all seven pages and publish the index last. Each CAS can fail independently.
     for title in (*TITLES[1:], HOME):

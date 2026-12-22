@@ -28,19 +28,19 @@ notes_auto.HISTORY = TRIAL
 notes_auto.IDENTITIES = TRIAL/"remote-identities.json"
 
 
-def refresh(now):
+def refresh(now, encoder=None):
     if not config.allowed("center"):
         return dict(status="disabled")
     weekly._directory(TRIAL,optional=True)
     TRIAL.mkdir(mode=0o700,parents=True,exist_ok=True)
     import center
     return center.refresh(vault=VAULT, private=PRIVATE, trial=TRIAL, project=PROJECT,
-                          now=now, first=FIRST)
+                          now=now, first=FIRST, encoder=encoder)
 
 
-def update_view(now):
+def update_view(now, encoder=None):
     try:
-        result = refresh(now)
+        result = refresh(now, encoder)
     except Exception as exc:
         result = dict(status="failed",error=type(exc).__name__)
     atom(PRIVATE/"center-status.json",dict(updated=now.isoformat(),**result))
@@ -112,6 +112,8 @@ def summary_weekly(check, scope):
               "Sayılar seçili kanıtları gösterir. Bir satırda birden çok iş olabilir."]
     if scope.get("chat_status") != "ok":
         result.append("Sohbet kapsamı eksik. Yalnız izinli notlar değerlendirildi.")
+    elif scope.get("chat_partial"):
+        result.append("Sohbet kapsamı eksik. Seçim dışında kalan iletiler veya dökümler var.")
     for group,name in (("proposals","Öneriler"),("open","Açık işler"),("uncertain","Emin değilim")):
         result.extend(["","## "+name,""])
         if not check[group]: result.append("Bu bölümde doğrulanmış yeni öneri yok.")
@@ -143,7 +145,8 @@ def inputs(mode, end, now):
             view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
             if not stamp==snapshot(): raise RuntimeError("project changed")
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
-                         skipped_private=view["skipped_private"],sessions=view["sessions"])
+                         skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
+                         sessions=view["sessions"])
             raw=notes_auto.filter_messages(VAULT,STATE,PRIVATE,view["messages"])
             if any(not re.fullmatch("[a-f0-9]{64}",r["id"]) for r in raw): raise ValueError("message ID")
             scope["eligible_messages"]=len(raw)
@@ -191,12 +194,15 @@ def run_review(mode,end,now,dest,*,probe=False):
     commit_packet=None
     if mode=="weekly":
         meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:config.allowed("weekly_jev"))
-        packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ)
+        partial=(scope["chat_status"]!="ok" or bool(scope.get("skipped_private") or scope.get("skipped_links"))
+                 or scope["messages_seen"]>scope["eligible_messages"])
+        packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ,chat_partial=partial)
         scope.update(checked["coverage"])
         if not elapsed: raise RuntimeError("no weekly sources")
         text=summary_weekly(checked,scope)+weekly_jev.render(scope["jev"])
         summary=dict(proposals=len(checked["proposals"]),open=len(checked["open"]),
                      uncertain=len(checked["uncertain"]),selected_messages=scope["messages_used"],
+                     audit_total=checked["audit"]["total"],audit_uncertain=checked["audit"]["uncertain"],
                      selected_notes=scope["notes_used"],chat_status=scope["chat_status"])
         aliases={"msg"+str(i+1):r["id"] for i,r in enumerate(raw)}
         for item in packet["candidates"]+packet["audit"]:
@@ -241,6 +247,7 @@ def run_review(mode,end,now,dest,*,probe=False):
            f"Tarihi olmayan belgeler {scan.get('undated_documents',0)}. Okuma hatası {scan['source_read_errors']}.\n")
     if mode == "weekly":
         text+=(f"İlk taramada gizlilik nedeniyle atlanan {scope.get('skipped_private',0)}. "
+               f"Atlanan bağlantı {scope.get('skipped_links',0)}. "
                f"Sonraki elemede ayrılan {scope['messages_seen']-scope['eligible_messages']}. "
                f"Kapsam dışında kalan {scope['eligible_messages']-summary['selected_messages']}.\n")
         # Notes use the scheduled date. Conversation preview and revalidation
@@ -262,10 +269,16 @@ def run_review(mode,end,now,dest,*,probe=False):
     return summary
 
 
-def execute(mode,action,now):
+def execute(mode,action,now,*,local_compare=False):
     if action=="view":
         weekly._directory(PRIVATE)
         with lock(PRIVATE):
+            if local_compare:
+                if not config.allowed("research") or (TRIAL/"DUR").exists():
+                    raise PermissionError("comparison disabled")
+                from embedding import EmbeddingIndex
+                with EmbeddingIndex(TRIAL/"embeddings.bin",model="e5-base",timeout=30) as encoder:
+                    return update_view(now, encoder)
             return update_view(now)
     due,end=period(mode,now)
     key=mode+"-"+due.isoformat()
@@ -310,14 +323,16 @@ def main():
     parser=argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("action",choices=["status","probe","run","view"])
     parser.add_argument("mode",nargs="?",choices=["weekly","monthly"])
+    parser.add_argument("--local-compare",action="store_true")
     args=parser.parse_args()
+    if args.local_compare and args.action!="view":parser.error("comparison requires view")
     try:
         if config.path("auto_dir") != HERE or not config.SETTINGS or (args.action!="view" and not args.mode):
             raise ValueError("configuration and mode required")
         if args.action=="run" and not (config.allowed("astra") and config.allowed(args.mode)):
             raise PermissionError("review disabled")
         if args.action not in ("status","view") and not ozet.tam_suzgec(): raise RuntimeError("no filter")
-        result=execute(args.mode,args.action,datetime.now(TZ))
+        result=execute(args.mode,args.action,datetime.now(TZ),local_compare=args.local_compare)
         if sys.stdout is not None: print(json.dumps(result,ensure_ascii=False,default=str))
         return 1 if result.get("status")=="failed" else 0
     except Exception as e:

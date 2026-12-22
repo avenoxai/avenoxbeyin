@@ -73,9 +73,9 @@ class EvaluateTest(unittest.TestCase):
                 with connection:
                     connection.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)",
                                        (RUN, day, START + 1, START + 5, "ok", "{}"))
-                    next_day = slot_key(START, 2)
+                    next_day = slot_key(START, 1)
                     connection.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)",
-                                       (GONE, next_day, START + 86400, START + 86410, "ok", "{}"))
+                                       (GONE, next_day, START + 172800, START + 172810, "ok", "{}"))
                     connection.execute("INSERT INTO events VALUES(?,?,?,?)",
                                        (START + 3, RUN, "model", json.dumps({"input_tokens": 123, "output_tokens": 17})))
                     for ident, state, kind in ((FIRST, "offered", "link"), (SECOND, "small", "skill")):
@@ -112,7 +112,7 @@ class EvaluateTest(unittest.TestCase):
 
             partial = evaluate(home, now=START + 10)
             self.assertEqual(partial["assessment"], "partial")
-            self.assertEqual(partial["slots"], {"ok": 1, "future": 13})
+            self.assertEqual(partial["slots"], {"ok": 1, "future": 3})
             self.assertFalse(partial["runs"][0]["artifact_gaps"])
             self.assertEqual(partial["delivery"]["offered_to_conversation"], 1)
             self.assertEqual(partial["delivery"]["explicitly_acknowledged"], 1)
@@ -133,7 +133,7 @@ class EvaluateTest(unittest.TestCase):
             final = evaluate(home, now=START + WEEK)
             self.assertEqual(final["assessment"], "complete_window")
             self.assertFalse(final["partial"])
-            self.assertEqual(final["slots"], {"ok": 2, "missing": 12})
+            self.assertEqual(final["slots"], {"ok": 2, "missing": 2})
             self.assertEqual(len(final["runs"][1]["artifact_gaps"]), 4)
             self.assertEqual(original, {p.relative_to(home): hashlib.sha256(p.read_bytes()).hexdigest()
                                         for p in home.rglob("*") if p.is_file()})

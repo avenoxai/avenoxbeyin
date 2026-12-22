@@ -72,6 +72,85 @@ class CenterTests(unittest.TestCase):
             pages = center.render(**self.args)
             self.assertEqual("Saksı" in pages["Bekleyen Öneriler"], bool(marker and marker != "0"*64))
 
+    def test_weekly_distinguishes_unclear_tasks_from_low_confidence_proposals(self):
+        path = self.weekly()
+        packet = json.loads((path/"packet.json").read_text())
+        packet["audit"] = [dict(disposition=state) for state in ("uncertain", "tracked", "uncertain")]
+        save(path/"packet.json", packet)
+        status = json.loads((path/"status.json").read_text())
+        status["version"] = "0.5.3"
+        status["counts"].update(selected_messages=0, packet_sha256=sha256((path/"packet.json").read_bytes()).hexdigest())
+        save(path/"status.json", status)
+        save(path/"coverage.json", dict(scope=dict(chat_status="ok", messages_seen=0), usage=[]))
+        page = center.render(**self.args)[center.WEEK]
+        self.assertIn("0 belirsiz öneri", page)
+        self.assertIn("Belirsiz iş satırı 2/3", page)
+        self.assertIn("İncelemeye uygun sohbet iletisi yok", page)
+        save(path/"packet.json", dict(packet, audit=[]))
+        pages = center.render(**self.args)
+        self.assertNotIn("Belirsiz iş satırı", pages[center.WEEK])
+        self.assertIn("karar paketi doğrulanamadı", pages[center.PENDING])
+        status["counts"]["packet_sha256"] = sha256((path/"packet.json").read_bytes()).hexdigest()
+        save(path/"status.json", status)
+        pages = center.render(**self.args)
+        self.assertIn("Denetlenecek iş satırı yok", pages[center.WEEK])
+        self.assertNotIn("karar paketi doğrulanamadı", pages[center.PENDING])
+        status["counts"].update(audit_total=1, audit_uncertain=2)
+        save(path/"status.json", status)
+        self.assertIn("Denetlenecek iş satırı yok", center.render(**self.args)[center.WEEK])
+
+    def test_invalid_packet_bytes_are_not_an_empty_audit(self):
+        path = self.weekly()
+        status = json.loads((path/"status.json").read_text())
+        status["version"] = "0.5.3"
+        for raw in (b"{", b'{"audit": []}'):
+            (path/"packet.json").write_bytes(raw)
+            status["counts"]["packet_sha256"] = sha256(raw).hexdigest()
+            save(path/"status.json", status)
+            pages = center.render(**self.args)
+            self.assertIn("karar paketi doğrulanamadı", pages[center.PENDING])
+            self.assertNotIn("Denetlenecek iş satırı yok", pages[center.WEEK])
+
+    def test_weekly_chat_unknown_and_partial_coverage(self):
+        path = self.weekly()
+        status = json.loads((path/"status.json").read_text())
+        status["counts"].update(selected_messages=2, chat_status="ok", audit_total=0, audit_uncertain=0)
+        save(path/"status.json", status)
+        for scope, expected in [
+                (dict(messages_seen=5), "Seçilen ileti 2/5"),
+                (dict(chat_status="ok"), "Sohbet kapsamı bilinmiyor"),
+                (dict(chat_status="ok", messages_seen=0), "Sohbet kapsamı bilinmiyor"),
+                (dict(chat_status="ok", messages_seen=2, skipped_links=1), "Sohbet kapsamı eksik"),
+                (dict(chat_status="ok", messages_seen=5, skipped={"messages_budget":3}), "Bütçe dışında 3")]:
+            save(path/"coverage.json", dict(scope=scope, usage=[]))
+            page = center.render(**self.args)[center.WEEK]
+            self.assertIn(expected, page)
+            self.assertIn("Denetlenecek iş satırı yok", page)
+        status["counts"].update(selected_messages=0, chat_status=None)
+        save(path/"status.json", status)
+        for scope, expected in [
+                (dict(messages_seen=0), "Sohbet kapsamı bilinmiyor"),
+                (dict(chat_status="ok", messages_seen=0, skipped_private=2), "Sohbet kapsamı eksik"),
+                (dict(chat_status="ok", messages_seen=2, skipped={"messages_filtered":2}), "Filtrelenen 2"),
+                (dict(chat_status="ok", messages_seen=2, skipped={"messages_assistant_only":2}), "Yalnız asistan")]:
+            save(path/"coverage.json", dict(scope=scope, usage=[]))
+            page = center.render(**self.args)[center.WEEK]
+            self.assertIn(expected, page)
+            self.assertNotIn("uygun sohbet iletisi yok", page)
+
+    def test_notes_only_does_not_imply_empty_chat_window(self):
+        path = self.weekly()
+        save(path/"coverage.json", dict(scope=dict(chat_status="PrivateError", messages_seen=0), usage=[]))
+        status = json.loads((path/"status.json").read_text())
+        status["counts"].update(audit_total=4, audit_uncertain=1)
+        save(path/"status.json", status)
+        (path/"packet.json").unlink()
+        page = center.render(**self.args)[center.WEEK]
+        self.assertIn("Sohbet kapsamı eksik", page)
+        self.assertIn("Belirsiz iş satırı 1/4", page)
+        self.assertNotIn("PrivateError", page)
+        self.assertNotIn("ileti yok", page)
+
     def test_disabled_jev_and_partial_usage(self):
         row = dict(status="disabled",eligible=7,scored=0,flagged=0,astra=2,caught=0,missed=0,
                    unmeasured=2, usage={}, requests=0)
@@ -81,6 +160,25 @@ class CenterTests(unittest.TestCase):
                    usage={"input_tokens":9999})
         self.assertNotIn("9999", center._jev(row))
         self.assertIn("kısmi", center._jev(row))
+
+        row.update(usage_reports=None)
+        self.assertNotIn("9999", center._jev(row))
+
+    def test_low_confidence_repeat_does_not_hide_prior_pending_candidate(self):
+        from shutil import copytree
+        newer = self.weekly()
+        older = copytree(newer, self.private/"weekly-2028-12-24")
+        for path, day, level in ((newer, "31", "low"), (older, "24", "high")):
+            packet = json.loads((path/"packet.json").read_text())
+            packet["candidates"][0]["confidence"] = level
+            save(path/"packet.json", packet)
+            status = json.loads((path/"status.json").read_text().replace("2028-12-31", "2028-12-"+day))
+            status["version"] = "0.5.4"
+            status["counts"]["packet_sha256"] = sha256((path/"packet.json").read_bytes()).hexdigest()
+            save(path/"status.json", status)
+        pages = center.render(**self.args)
+        self.assertIn("2028-12-24](%s) · Saksı" % (older/"REPORT.md").as_uri(), pages[center.PENDING])
+        self.assertEqual(pages[center.PENDING].count("Saksı"), 1)
 
     def test_failed_status_never_reads_report_or_packet(self):
         path = self.weekly()
@@ -106,6 +204,33 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Bahar", pages["Bekleyen Öneriler"])
         self.assertIn("Kökler hazır", pages["Kabul Edilenler"])
         self.assertIn("Alan dar", pages["Reddedilenler"])
+
+    def test_group_requires_two_exact_ranges_and_retains_different_actions(self):
+        t=dict(path="note",source_hash="x",span="t",role="Hedef",start=1,end=1)
+        p=dict(path="memo",source_hash="y",span="p",role="Dayanak",start=2,end=3)
+        def entry(label,target=t,proof=p):
+            return dict(title="Aynı konu",action=label,refs=[target,proof]),label
+        result=center._review_groups([entry("Aç"),entry("Kapat"),entry("Farklı",proof=dict(p,start=1)),
+                                      entry("Karşı",proof=dict(p,role="Karşı örnek")),
+                                      entry("Eski",target=dict(t,source_hash="other"))])
+        self.assertEqual(len(result),4)
+        self.assertIn("Aç",result[0])
+        self.assertIn("Kapat",result[0])
+        self.assertEqual(result[1:],["Farklı","Karşı","Eski"])
+
+    def test_readonly_comparison_shows_only_fixed_markers(self):
+        from unittest.mock import Mock
+        item=dict(target="Pano",action="Bak")
+        hits=[("private.md",("","Saklı metin artık ayrıldı.",""))]
+        model=Mock()
+        model.encode.return_value=[[1.,0.],[0.,1.]]
+        reason=center._overlap_reason(item,hits,model)
+        self.assertIn("artık",reason)
+        self.assertIn("benzerliği düşük",reason)
+        self.assertNotIn("Saklı",reason)
+        self.assertNotIn("private",reason)
+        model.encode.side_effect=RuntimeError()
+        self.assertIn("elle karşılaştır",center._overlap_reason(item,hits,model))
 
     def test_research_read_only_outcomes_and_freshness(self):
         db = self.trial / "trial.db"
@@ -142,7 +267,7 @@ class CenterTests(unittest.TestCase):
                 patch.object(center.delivery, "take", side_effect=AssertionError):
             pages = center.render(**self.args)
         self.assertEqual(before, db.read_bytes())
-        self.assertIn("Rüya 0.5.3", pages["Rüya Merkezi"])
+        self.assertIn("Rüya 0.5.7", pages["Rüya Merkezi"])
         for i in (2,3):
             self.assertIn(f"{i:016x}", pages["Bekleyen Öneriler"])
         self.assertIn("**2** kaynak kontrolü bekleyen", pages["Rüya Merkezi"])

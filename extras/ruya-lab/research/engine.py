@@ -99,7 +99,15 @@ def eligible(result,refs,prior=()):
         if target not in refs:
             choices=[i for i in ids if i in refs and refs[i]['doc_id']==target]
             if len(choices)==1:target=choices[0]
-        if not cand['reviews'] or cand['reviews'][-1]['verdict']!='approve':
+        verdict=cand['reviews'][-1] if cand['reviews'] else {}
+        if verdict.get('verdict')=='plan_conflict':
+            before=set(verdict.get('supporting_ids',())) & set(card['source_ids']) & refs.keys()
+            after=set(verdict.get('counter_ids',())) & set(card['counter_ids']) & refs.keys()
+            if card['kind']=='skill' or not any(independent(refs,[i,j])==2 for i in before for j in after):
+                reason='missing_plan_evidence'
+            else:
+                card.update(kind='conflict',important=True)
+        if verdict.get('verdict') not in ('approve','plan_conflict'):
             reason='needs_fresh_approval'
         elif not target or not set(ids+[target])<=refs.keys():reason='incomplete_reference'
         elif independent(refs,[*card['source_ids'],target])<2:reason='duplicate_or_derived'
@@ -186,6 +194,8 @@ def cycle():
                       or not current() or not b.guard()):raise research.TrialStopped('research_incomplete')
                 ready,reviews=eligible(result,refs,[x[0] for x in c.execute('SELECT fingerprint FROM decisions')])
                 save(folder/'checks.json',reviews)
+                from semantic_review import review_open
+                review_open(c,VAULT,STATE,HOME,vec,current)
                 with c:
                     c.execute('BEGIN IMMEDIATE')
                     if not current() or not b.guard():raise research.TrialStopped('source_changed')
