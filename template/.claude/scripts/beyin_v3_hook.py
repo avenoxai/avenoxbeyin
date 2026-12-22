@@ -357,6 +357,37 @@ def prompt_text(payload):
     return ""
 
 
+def _retrieval_query(harness, payload):
+    """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
+    text = prompt_text(payload)
+    if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
+        return text
+    header, marker, body = text.partition('<response-annotations>')
+    if not marker or 'Each item contains text selected from an earlier Codex response' not in header:
+        return text
+    # A quoted selection can itself contain a closing tag. Decode the array first.
+    body = body.lstrip()
+    try:
+        items, end = json.JSONDecoder().raw_decode(body)
+    except (ValueError, RecursionError):
+        return text
+    closing, sep, request = body[end:].partition('## My request:')
+    if not sep or closing.strip() != '</response-annotations>' or not isinstance(items, list) or not items:
+        return text
+    comments, selections = [], []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('text'), str):
+            return text
+        comment = item.get('annotation', '')
+        if not isinstance(comment, str):
+            return text
+        comments.append(comment.strip())
+        selections.append(item['text'].strip())
+    # Prefer the user's own words over the earlier answer. A selection can have no comment.
+    query = '\n'.join(filter(None, [*comments, request.strip()]))
+    return query or '\n'.join(selections)
+
+
 def goal_context(vault, state, harness, event, payload):
     if (harness not in ('claude', 'codex', 'pi') or event not in ('SessionStart', 'UserPromptSubmit')
             or not (state / 'session-goal.enabled').is_file() or is_synthetic_prompt(payload)):
@@ -1735,7 +1766,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     """
     from beyin_v3_companion import client_rebudget, receipt_header
     state = store.state_dir
-    query = prompt_text(payload)
+    query = _retrieval_query(harness, payload)
     topic_session = payload.get('session_id', 'unknown')
     if lookup is None:
         if not store.read_only:
@@ -2352,7 +2383,7 @@ def main(*, grant_origin=None, gate=None):
                                                     if isinstance(raw, str) else None)
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
-            query = "" if native_start else prompt_text(payload)
+            query = "" if native_start else _retrieval_query(args.harness, payload)
             project = payload.get('project')
             project = project if isinstance(project, str) and project.strip() else None
             session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]
