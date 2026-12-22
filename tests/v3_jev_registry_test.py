@@ -374,6 +374,53 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual((calls, result['diagnostics'], status['vercel']['endpoint']), ([], ['credential_in_setting'], None))
         self.assertNotIn(key, (self.state / 'jev-calls.jsonl').read_text())
 
+    def test_the_value_of_a_key_variable_is_recognized_in_any_form(self):
+        opaque = 'Zq81LmPx77TtVw20'  # no pattern knows it
+        path = self.state / 'jev.json'
+        name = 'openai-compatible'
+        good = dict(base_url='https://gateway.invalid/v1', model='org/test')
+        blocks = [dict(good, model=opaque), dict(good, model='org_' + opaque), dict(good, base_url='https://gateway.invalid/' + opaque),
+                  dict(good, base_url='https://gateway.invalid/%5A' + opaque[1:]), dict(good, base_url='https://gateway.invalid/%255A' + opaque[1:])]
+        keyfile = self.state / 'keys.env'
+        keyfile.write_text('TYPESAFE_API_KEY=' + opaque + '\n')
+        for source in ('environment', 'env_file'):
+            for provider, block in [(name, block) for block in blocks] + [('anthropic', dict(model=opaque))]:
+                saved = dict(mode='shadow')
+                if source == 'env_file': saved['env_file'] = str(keyfile)
+                env = {} if source == 'env_file' else {'ANTHROPIC_API_KEY': opaque}
+                with self.subTest(source=source, block=block), patch.dict(os.environ, env):
+                    path.write_text(json.dumps(saved))
+                    with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                        client.set_mode(self.state, provider=provider, laya=block)
+                    self.assertEqual(json.loads(path.read_text()), saved)
+                    # Written by hand it is not shown either.
+                    path.write_text(json.dumps({**saved, 'provider': provider, provider: block}))
+                    status = client.status(self.state)
+                    self.assertEqual(status['config_issue'], 'credential_in_setting')
+                    calls, result = self.sent()
+                    self.assertEqual((calls, result['diagnostics']), ([], ['credential_in_setting']))
+                    self.assertNotIn(opaque[1:], json.dumps([status, result]) + (self.state / 'jev-calls.jsonl').read_text())
+                    self.assertEqual(client.set_mode(self.state, 'off')['mode'], 'off')
+        # A chosen Vercel shows the saved top-level model.
+        with patch.dict(os.environ, dict(self.OWN_ENV, VERCEL_API_KEY=opaque)):
+            for model in (opaque, 'sk-' + 'abcdefghijklmnopqrstuvwxyz'):
+                with self.subTest(vercel_model=model):
+                    path.write_text(json.dumps(dict(mode='shadow', model=model)))
+                    with self.assertRaisesRegex(ValueError, '^credential_in_setting$'):
+                        client.set_mode(self.state, provider='vercel')
+                    path.write_text(json.dumps(dict(mode='shadow', model=model, provider='vercel', vercel={})))
+                    status = client.status(self.state)
+                    self.assertEqual(status['config_issue'], 'credential_in_setting')
+                    self.assertNotIn(model, json.dumps(status))
+            # A TypeSafe file shows no model and keeps working as in 3.29.0.
+            path.write_text(json.dumps(dict(mode='shadow', model=opaque)))
+            self.assertNotIn('config_issue', client.status(self.state))
+        # A short stand-in for a local server that needs no key is not a key.
+        with patch.dict(os.environ, dict(OPENAI_COMPATIBLE_API_KEY='ollama')):
+            path.unlink()
+            client.set_mode(self.state, 'shadow', provider=name, laya=dict(good, model='ollama/llama3'))
+            self.assertNotIn('config_issue', client.status(self.state))
+
     def test_a_hand_written_label_is_not_logged(self):
         os.environ['TYPESAFE_API_KEY'] = 'fixture'
         (self.state / 'jev.json').write_text('{"mode":"shadow","provider":"my-own-label"}')

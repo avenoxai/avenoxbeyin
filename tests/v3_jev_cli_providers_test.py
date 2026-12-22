@@ -112,6 +112,18 @@ class ProviderCommandTest(unittest.TestCase):
         off = json.loads(self.cli('off').stdout)
         self.assertIn('Anahtar: yok', entry.human_result(off, 'jev'))
 
+    def test_a_key_written_into_the_file_is_named_but_not_shown(self):
+        self.state.mkdir()
+        entry = load_script('beyin_entry')
+        for model in ('SYNTHETIC_ANTHROPIC_API_KEY_MARKER', 'sk-' + 'abcdefghijklmnopqrstuvwxyz'):
+            (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', provider='anthropic', anthropic=dict(model=model))))
+            result = run_python(ROOT / 'scripts/beyin_v3.py', ['--vault', self.vault, '--state', self.state, 'jev', 'status'],
+                                ROOT, dict(self.env, ANTHROPIC_API_KEY='SYNTHETIC_ANTHROPIC_API_KEY_MARKER'))
+            self.assertNotIn(model.encode(), result.stdout + result.stderr)
+            status = json.loads(result.stdout)
+            for command, shown in (('jev', status), ('doctor', {'jev': status})):
+                self.assertIn('bir anahtar var', entry.human_result(shown, command))
+
     def test_compatible_service_saves_model_and_never_uses_openai_credentials(self):
         provider = 'openai-compatible'
         base = 'https://example.invalid/v1'

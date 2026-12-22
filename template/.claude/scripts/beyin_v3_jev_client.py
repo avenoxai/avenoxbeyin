@@ -470,7 +470,9 @@ def _validated(config):
     if 'laya' in config or config['provider'] == 'laya':
         import beyin_v3_laya as laya
         config['laya'] = laya.validate(config.get('laya', {}))
-    if 'vercel' in config: config['vercel'] = _vercel_block(config['vercel'])
+    if 'vercel' in config:
+        config['vercel'] = _vercel_block(config['vercel'])
+        if config['provider'] == 'vercel': _refuse_credential(config['model'])  # status prints it
     if _unchosen(config) and config['mode'] != 'off':
         raise ValueError('config_invalid')
     for spec in PROVIDER_SPECS.values():
@@ -503,6 +505,26 @@ def _refuse_credential(text):
         if _redact_secrets(text, [], False)[1]:
             raise ValueError('credential_in_setting')
         text = urllib.parse.unquote(text)
+
+
+def _known_keys(config):
+    """Values of every registered key variable, from the environment and the saved env_file."""
+    names = tuple({spec.key_var for spec in PROVIDER_SPECS.values()})
+    try: values = _variables(config, names)
+    except (OSError, ValueError): values = {name: os.environ.get(name, '') for name in names}
+    # Local servers accept short stand-ins such as `ollama`, which also occur in model names.
+    return [value for value in values.values() if len(value) >= 12]
+
+
+def _holds_known_key(config, *texts):
+    """A key of any form is recognized by its value when its variable is set here."""
+    if not texts: return False
+    keys = _known_keys(config)
+    for text in filter(None, texts):
+        for _ in range(3):
+            if any(key in text for key in keys): return True
+            text = urllib.parse.unquote(text)
+    return False
 
 
 def _service_address(base):
@@ -1164,6 +1186,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             requests=laya.plan(purpose,body,config['model'])
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         env=_environment(config)
+        if _holds_known_key(config, *_shown_settings(config)): raise ValueError('credential_in_setting')
         account = _account(config)
         spec = _saved_spec(provider)
         chat = spec.protocol in ('chat', 'anthropic')
@@ -1407,6 +1430,14 @@ def inspect_config(vault, kill=None):
         return dict(mode='off',valid=False,diagnostics=['config_invalid'])
 
 
+def _shown_settings(config):
+    """The free-form values status prints for the saved provider: its model and its address."""
+    if _unchosen(config): return []
+    name, spec = config['provider'], _saved_spec(config['provider'])
+    if _account(config) == 'vercel': return [config['model'], config['vercel'].get('base_url')]
+    return list(config[name].values()) if spec.shadow_only else []
+
+
 def status(vault):
     """What doctor and `jev status` show. Reports whether a key exists, never the key."""
     source=kill_source(vault)  # read once: mode, kill_switch and its source must agree
@@ -1434,7 +1465,9 @@ def status(vault):
     if not info['valid']:
         try:
             if _unchosen(dict(DEFAULTS, **_supplied(vault))): result['config_issue']='provider_not_chosen'
-        except Exception: pass
+            else: load_config(vault)
+        except Exception as exc:
+            if str(exc) == 'credential_in_setting': result['config_issue']='credential_in_setting'
     if provider:
         result['provider']=provider
     if provider in SHADOW_ONLY:
@@ -1477,6 +1510,10 @@ def status(vault):
                       key_variable=key_variable(provider),
                       calibration='checked_per_answer' if measured else 'jev_thresholds_unverified_for_openai',
                       auto_context_applied=measured)
+    if config and _holds_known_key(config, *_shown_settings(config)):
+        # Written by hand: set_mode refuses it. Nothing of the setting is printed.
+        result['config_issue']='credential_in_setting'
+        return result
     if config and _account(config) == 'vercel':
         address = None
         if key_checked:
@@ -1568,7 +1605,9 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         if name not in FEATURES: raise ValueError('feature_unknown')
     features=[f for f in FEATURES if (f in features or f in enable) and f not in disable]
     if enable or disable or 'features' in supplied: supplied['features']=features
-    _validated(dict(DEFAULTS,**supplied))
+    checked=_validated(dict(DEFAULTS,**supplied))
+    if (provider is not None or laya) and _holds_known_key(checked, *_shown_settings(checked)):
+        raise ValueError('credential_in_setting')  # `jev off` must work on any file
     folder=Path(vault); folder.mkdir(parents=True,exist_ok=True)
     path=folder/'jev.json'
     if path.is_symlink(): raise ValueError('config_invalid')

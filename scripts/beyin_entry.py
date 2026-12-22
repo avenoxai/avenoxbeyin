@@ -1204,6 +1204,8 @@ def human_result(result, command, installed_version=None):
         if result.get('config_issue') == 'provider_not_chosen':
             lines.append('jev.json icindeki saglayici acikca secilmemis (eski surumden kalan bir ad); secilene kadar Jev kapali.'
                          ' Secmek icin: jev shadow --provider <ad>')
+        elif result.get('config_issue') == 'credential_in_setting':
+            lines.append('jev.json icindeki adreste ya da model adinda bir anahtar var. Silip yalniz ortam degiskeninde tutun.')
         elif not result.get('config_valid', True):
             lines.append('Ayar dosyasi bozuk; jev.json elle duzeltilmeli.')
         return '\n'.join(lines + jev_lines(result))
@@ -1558,6 +1560,8 @@ def human_result(result, command, installed_version=None):
         if jev.get('config_issue') == 'provider_not_chosen':
             lines.append('Akıllı bağlam (Jev) kapalı: jev.json içindeki sağlayıcı açıkça seçilmemiş. Seçmek için: ' +
                          py_cmd + ' beyin.py jev shadow --provider <ad>')
+        elif jev.get('config_issue') == 'credential_in_setting':
+            lines.append('jev.json içindeki adreste ya da model adında bir anahtar var. Silip yalnız ortam değişkeninde tutun.')
         elif jev.get('config_valid') is False:
             lines.append('Akıllı bağlam ayarı (jev.json) bozuk; dosyayı düzeltin.')
         if (jev.get('remote_policy') or {}).get('status') == 'error':

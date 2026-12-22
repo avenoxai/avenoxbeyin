@@ -32,7 +32,7 @@ python beyin.py jev status
 python beyin.py jev off
 ```
 
-Örnek adresi güvendiğiniz hizmetin API köküyle değiştirin. Model kimliği ve adres ilk seçimde gereklidir. İstemci adrese `/chat/completions` ekler. HTTPS veya yalnız yerel geri döngü için HTTP kullanın. Adreste kullanıcı bilgisi, sorgu, fragment ya da yüzde kodlu sunucu adı kabul edilmez. Sır süzgecinin tanıdığı biçimde bir anahtar içeren adres veya model adı kaydedilmez (`credential_in_setting`); tanınmayan bir belirteç yine kaydedilir ve görünür, bu yüzden anahtarı yalnız ortam değişkeninde verin. Adres ve model yerel ayara yazılır. Adres durum çıktısında da görünür.
+Örnek adresi güvendiğiniz hizmetin API köküyle değiştirin. Model kimliği ve adres ilk seçimde gereklidir. İstemci adrese `/chat/completions` ekler. HTTPS veya yalnız yerel geri döngü için HTTP kullanın. Adreste kullanıcı bilgisi, sorgu, fragment ya da yüzde kodlu sunucu adı kabul edilmez. Sır süzgecinin tanıdığı biçimde bir anahtar ya da o anda tanımlı bir sağlayıcı anahtarının değerini içeren adres veya model adı kaydedilmez, gösterilmez ve gönderilmez (`credential_in_setting`). İkisine de uymayan bir belirteç kaydedilir ve görünür, bu yüzden anahtarı yalnız ortam değişkeninde verin. Adres ve model yerel ayara yazılır. Adres durum çıktısında da görünür.
 
 **Gölge modunda da istek gider ve ücret doğabilir.** Soru ve uygun not kesitleri seçtiğiniz hizmete gönderilir. Ölçülmemiş yanıtlar sıralamayı, teslim edilen notları veya doğrulama sonucunu değiştirmez. Codex veya ChatGPT aboneliği API anahtarı sağlamaz.
 
