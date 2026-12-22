@@ -15,15 +15,19 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 
 ## Neyi durdurur
 
-- `rm`, `find -delete`, `find -exec rm`, `shred`
-- `git reset --hard`, `clean -f`, zorla push, `branch -D`, `checkout -- / . / -f`, `restore`, `stash drop/clear`, `git rm`
+- `rm`, `find -delete`, `find -exec rm`, `fd -x rm`, `shred`; `sudo`, `xargs`, `timeout`, `ssh ev`, `docker exec` ile gelenler dahil
+- `git reset --hard`, `clean -f`, zorla push, uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `checkout -- / . / -f`, `restore`, `stash drop/clear`, `git rm`
 - `systemctl stop/disable/mask`, `crontab -r`
 - `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`
 
 Serbest olanlar: `/tmp` altındaki belirli yollar, aynı komutta `mktemp`, `>`, `touch` ya da `cp` ile yaratılan
 dosya (`touch` için dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
-başka bir daldan dosya alma (`git checkout dal -- yol`). Commit
-mesajı, `grep` deseni ve dosyaya yazılan heredoc içindeki metin komut sayılmaz.
+başka bir daldan dosya alma (`git checkout dal -- yol`), `/tmp` altındaki veritabanında SQL.
+
+Yalnız yazı olarak geçen komut durmaz: commit mesajı, `grep` deseni, kabuk yorumu, dosyaya yazılan heredoc,
+`echo "..."`, `gh ... --body "..."`, `betik.py --note "..."`. Bu bir izin listesidir (`METIN_PROGRAM`, `METIN_SECENEK`);
+tanınmayan programın tırnaklı argümanı komut sayılır. Aynı yazı çalıştırılabilecek bir yere gidiyorsa
+(`echo "rm x" | bash`, `ssh ev "rm x"`, `echo "rm x" > a.sh`, `cat <<E | bash`) yine durur.
 
 ## Kimin sözü sayılır
 
@@ -55,7 +59,8 @@ Kapıya takılacak işlemler `kapi.py` içindeki `KURALLAR` listesindedir.
 - Alıntı, cümlenin gerçekten yazıldığını kanıtlar; hedefin o cümlenin kapsamına girdiğini kanıtlamaz. "başla"
   gibi genel bir söz de kapıyı açar.
 - Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell komutları denetlenmez.
-- Komut metnine bakar: tırnak içindeki örnek bir `rm` de durdurulabilir.
+- Komut metnine bakar: izin listesinde olmayan bir programa yazı olarak verilen `rm` de durdurulabilir (`awk '/git clean -f/'`).
+  Heredoc ile dosyaya yazılıp sonra çalıştırılan betiğin içini görmez.
 - `cd` komutunun başarılı olduğunu varsayar; `cd /tmp/yok; rm -rf x` serbest geçer.
 - `claude -p` isteminin kökeni dökümde yazmaz ve kullanıcı sözü sayılır. Oturumu bir betik ya da başka bir ajan
   başlattıysa sözü de o vermiş olur.

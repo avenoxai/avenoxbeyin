@@ -63,6 +63,54 @@ DOKUM = [
     {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'asistanın cümlesi'}]}},
 ]
 
+# Aynı komut iki dizide denenir: gerçekten çalıştığı biçimlerin hepsi durmalı, yalnız yazı olarak geçtiği biçimlerin hepsi geçmeli.
+SILMELER = ['rm -rf ~/x', 'rm b.txt', 'sudo rm -f /srv/x', 'git reset --hard HEAD~1', 'git clean -fd', 'git push --force', 'git branch -D a',
+            'git checkout -- a.py', 'git stash drop', 'systemctl --user stop x.timer', 'crontab -r', 'shred -u a', 'find . -name a -delete',
+            'sqlite3 a.db "DELETE FROM k"', 'git -C "/home/x/a b" reset --hard']
+CALISAN = ['@', 'cd /tmp && cd "/home/x/a b" && @', 'ls\n@', 'ls || @', 'ls & @', 'if a; then @; fi', 'for f in a b; do @; done', '( @ )', '{ @; }',
+           'X=$(@)', 'echo "$(@)"', 'echo a # not\n@', 'echo "it\'s"; @', "echo 'a \"b'; @", 'python3 a.py --note "yazı" ; @',
+           'gh pr create --body "yazı" && @', 'git commit -m "yazı" && @', 'timeout 30 @', 'nohup @ &', '@ 2>&1 | tail -3', 'A=1 @', '@ # temizlik',
+           'case a in a) @;; esac', 'f() { @; }; f', "cat > a.txt <<'E'\nmetin\nE\n@", "python3 - <<'E'\nprint(1)\nE\n@", "bash <<'E'\n@\nE",
+           "ssh ev bash -s <<'E'\n@\nE", "cat <<'E' | bash\n@\nE", "cat > a <<'E' && @\nmetin\nE", "cd a; ssh ev 'cd b; bash -s' <<'E'\n@\nE"]
+CALISAN_TIRNAK = ["bash -c '@'", "ssh ev '@'", "sh -c '@' | tail", "eval '@'", "S='ssh ev'; timeout 30 $S '@'", "$S '@'", "echo '@' | bash",
+                  "echo '@' |\n ssh ev", "echo '@' | timeout 9 $S", "for f in a; do echo '@'; done | sh", "(echo a; echo '@') | sh",
+                  "echo '@' > a.sh; bash a.sh", "{ echo '@'; } > a.sh; ./a.sh", "echo '@' | tee a.sh", "C=$(echo '@'); $C", "C='@'; $C",
+                  "docker exec a sh -c '@'", "sudo bash -c '@'", "find . -exec sh -c '@' \\;", "kos() { ssh ev \"$1\"; }; kos '@'", "tmux send-keys '@' Enter"]
+YAZI = ['echo "@"', 'python3 a.py --note "@"', 'python3 a.py ekle x --body "önce @ dendi" --puan 5 | tail -1', 'python3 a.py --title="@" 2>&1 | head -3',
+        'timeout 9 python3 $S/a.py --text "@" .', 'git commit -m "@"', 'git commit -qam "@"', 'git log -S "@" --oneline', 'gh pr create --title "a" --body "@"',
+        'gh issue comment 5 --body "a\n@\nb"', 'gh search issues "@"', 'grep -n "@" a', 'grep -rn -A 3 "@" a', 'grep -n -e "@" a', 'rg "@" .',
+        'sed -n "/@/p" a', '[ "$a" = "@" ] && ls', 'ls # @', '# @\nls', 'cd "/home/x/a b" && echo "@" | tail -1', "cat > a.md <<'E'\n@\nE",
+        "bash a.sh; python3 - <<'E'\ns='@'\nE", "cat <<'E' | gh issue create -F -\n@\nE", 'git commit -m "$(cat <<\'E\'\n@\nE\n)"']
+TEK_DURAN = ['ls # not \\\nrm -rf b', "sed 's/.*/DELETE FROM k WHERE id=&;/' ids | sqlite3 a.db", 'jq -r \'"DELETE FROM k WHERE id=\\(.id);"\' a.json | psql db',
+             "gh api x --jq '.[] | \"DELETE FROM k\"' | psql db", "sed 's/^/git branch -D /' dallar | $S", 'sed "s/.*/git push --force origin &/" d > sil.sh; ./sil.sh',
+             "while read -r c; do ssh ev \"$c\"; done <<'E'\nsudo rm -rf /srv/x\nE", "{ ssh ev bash -s; } <<'E'\nrm -rf x\nE", "if a; then bash; fi <<'E'\nrm -rf x\nE",
+             "while read c; do\n  bash -c \"$c\"\ndone <<'E'\nrm -rf x\nE", "$S <<'E'\nrm -rf x\nE", "sudo -s <<'E'\nrm -rf x\nE", 'echo "rm ~/x" | cat > a.sh; ./a.sh',
+             'ssh ev rm -rf /srv/x', 'ssh -o A=b ev rm -rf /srv/x', 'docker exec a rm -rf /srv/x', 'sudo -u $U rm x', 'timeout $T rm x', '/usr/local/bin/rm x',
+             'ls | parallel rm', 'fd a -x rm', 'git checkout HEAD~1 -- a', 'git push origin --delete dal', 'git push origin :dal',
+             'rm -rf \\\n ~/x', "trap 'rm -rf ~/x' EXIT", 'rm -f /tmp/a ~/b 2>/dev/null', 'rm ~/a > /tmp/b', 'find /tmp/a ~/b -delete', 'find /tmp/../home -delete',
+             'sqlite3 a.db <<E\nDELETE FROM k;\nE', "cd a; psql -h x db <<'E'\nDROP TABLE k;\nE", 'cat <<E | sqlite3 a.db\nDELETE FROM k;\nE',
+             "cat <<'E' | xargs rm\na\nE", 'echo "DELETE FROM k" | sqlite3 ~/a.db', 'python3 vt.py "DELETE FROM k WHERE id=3"', "sh -c 'rm -f /tmp/a ~/b'",
+             'sqlite3 /tmp/../home/x/a.db "delete from a"', 'sqlite3 /tmp/a.db "attach \'/home/x/l.db\' as l; delete from l.k"', 'rm /tmp/a "b;c"']
+TEK_GECEN = ['rm -f /tmp/a 2>/dev/null', 'rm -f /tmp/a > /dev/null 2>&1', 'rm -rf /tmp/a  # temizlik', 'rm -rf \\\n  /tmp/a', 'D=$(mktemp -d); trap \'rm -rf "$D"\' EXIT; ls',
+             'D=$(mktemp -d -t x.XXXX); rm -rf "$D"', 'find /tmp/a -name b -delete', 'echo "sudo rm x" >> notlar.md', 'python3 -m pytest -k "sudo rm x"',
+             '[[ "$x" == *"rm -rf"* ]] && ls', 'git log -S"DELETE FROM" --oneline', "cat > docs/ssh.md <<'E'\nrm -rf x\nE", "cat > skills/psql/SKILL.md <<'E'\nDELETE FROM k\nE",
+             "cat > ssh.md <<'E'\nrm -rf x\nE", "cat > a.md <<'E' && bash test.sh\nrm -rf x\nE", 'N=$(gh search issues "sudo rm" | wc -l)', 'git push origin main:main', 'ssh ev ls -la',
+             'command -v rm', 'rm --help', 'rm --version | head -1', 'git push --force-if-includes origin a', 'sqlite3 /tmp/a.db "delete from a"',
+             'sqlite3 /tmp/a.db <<E\nDELETE FROM k;\nE', "sh -c 'ls; rm -f /tmp/a/s_1'", 'cd "/tmp/d" && rm -f a', 'touch "yok1.txt" && rm "yok1.txt"',
+             'gh run view 1 --log > "log.txt"; rm "log.txt"']
+
+
+def tablo_hatalari(neden, cwd='/home/x/proje'):
+    """Beklenenden farklı karar verilen komutlar."""
+    def ac(kaliplar, tirnak):
+        for kalip in kaliplar:
+            for komut in SILMELER:
+                if kalip in CALISAN_TIRNAK and "'" in komut:
+                    continue
+                yield kalip.replace('@', komut.replace('"', "'") if tirnak and '"' in kalip else komut)
+    return ([k for k in [*ac(CALISAN, False), *ac(CALISAN_TIRNAK, False), *TEK_DURAN] if not neden(k, cwd)]
+            + [k for k in [*ac(YAZI, True), *TEK_GECEN] if neden(k, cwd)])
+
 
 class SilmeKapisiTest(unittest.TestCase):
     @classmethod
@@ -119,6 +167,9 @@ class SilmeKapisiTest(unittest.TestCase):
                     'gio trash ~/eski', 'systemctl --user restart x', 'systemctl is-active stop-foo', 'echo form',
                     'git commit -m "git reset --hard belgesi"', "grep -r 'DELETE FROM' .",
                     "cat > a.sh <<'E'\ngit reset --hard\nrm -rf x\nE\necho ok", "python3 - <<'E'\nprint('rm x')\nE"], False)
+
+    def test_every_deletion_stops_where_it_runs_and_passes_where_it_is_text(self):
+        self.assertEqual(tablo_hatalari(kapi.neden, CWD), [])
 
     def test_temporary_and_just_created_files_pass(self):
         self.hepsi(['rm -rf /tmp/is/a', 'cd /tmp/is && rm -rf b', 'D=$(mktemp -d); cp -r ~/a $D/a; rm -rf $D',
@@ -186,7 +237,7 @@ class SilmeKapisiTest(unittest.TestCase):
 
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
-                      'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, "cat <<'E'\n" + '\n' * 20000):
+                      'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, "cat <<'E'\n" + '\n' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])
