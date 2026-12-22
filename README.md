@@ -119,6 +119,8 @@ Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extr
 
 Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
 
+Ajan bir şeyi silmeden önce senin cümleni göstersin istersen [Silme kapısı](extras/silme-kapisi/README.md): `rm`, `git reset --hard`, `DROP TABLE` gibi komutları, kullanıcının o işi isteyen sözü aynen alıntılanana kadar durduran PreToolUse kancası.
+
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
