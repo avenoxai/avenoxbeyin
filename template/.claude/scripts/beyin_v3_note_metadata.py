@@ -1,5 +1,5 @@
 """Stage Markdown rewrites on the destination filesystem and validate metadata before rename."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import errno
 import os
 from pathlib import Path
@@ -10,6 +10,34 @@ import tempfile
 
 class NoteReplacementRefused(OSError):
     """The final metadata check refused publication before os.replace was called."""
+
+
+def publish_new(staged, path):
+    """Give a complete file in the same folder its final name, or raise FileExistsError.
+
+    Yakala, editors and sync clients do not take the note writer's lock. A name one of them
+    used after the last check is never replaced, and a reader sees nothing or the whole file.
+    """
+    if os.name == 'nt':
+        from beyin_v3_sync import _retry_sharing
+        _retry_sharing(os.rename, staged, path)  # Windows refuses every existing destination.
+        return
+    try:
+        if not hasattr(os, 'link'):  # Termux
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
+        os.link(staged, path)
+    except OSError:
+        # A taken name, or a volume without hard links: reserve the name, which fails when it is
+        # taken, then replace only that reservation.
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        try:
+            os.replace(staged, path)
+        except BaseException:
+            os.unlink(path)
+            raise
+    else:
+        with suppress(OSError):  # published; the caller's cleanup tries this name again
+            os.unlink(staged)
 
 
 def _staging_is_private(directory_mode, note_mode):
@@ -360,7 +388,13 @@ def staged_note(path, data, *, expected_exists=None):
                             os.close(staged)
                 except OSError as exc:
                     raise NoteReplacementRefused(str(exc)) from exc
-                _safe_replace(name, path)
+                if info is not None:
+                    _safe_replace(name, path)
+                    return
+                try:
+                    publish_new(name, path)
+                except FileExistsError as exc:
+                    raise NoteReplacementRefused('note existence changed before replacement') from exc
 
             yield publish
         finally:
