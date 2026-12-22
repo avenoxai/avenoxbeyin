@@ -227,20 +227,21 @@ def _yaml_sequence(value):
     return items
 
 
-def _non_finite(text):
-    # YAML reads NaN, Infinity and 1e999 as text; JSON output could not hold them as numbers.
-    raise json.JSONDecodeError('non-finite number', text, 0)
-
-
 def _finite_float(text):
     value = float(text)
-    return value if math.isfinite(value) else _non_finite(text)
+    return value if math.isfinite(value) else text
+
+
+# NaN, Infinity and 1e999 stay the text the note holds, at any depth: JSON output could not hold
+# them as numbers. One decoder for every value; json.loads would build a new one per call.
+_FINITE_NUMBERS = {'parse_constant': str, 'parse_float': _finite_float}
+_JSON_VALUE = json.JSONDecoder(**_FINITE_NUMBERS)
 
 
 def _json_value(text):
-    """json.loads where nesting too deep for the parser is an ordinary per-note ValueError."""
+    """JSON decoding where nesting too deep for the parser is an ordinary per-note ValueError."""
     try:
-        return json.loads(text, parse_constant=_non_finite, parse_float=_finite_float)
+        return _JSON_VALUE.decode(text)
     except RecursionError:
         raise ValueError(FRONTMATTER_TOO_DEEP) from None
 
@@ -326,7 +327,7 @@ def _parse_frontmatter(text):
             nonlocal top_pairs
             top_pairs = pairs
             return dict(pairs)
-        metadata = json.loads(header, object_pairs_hook=_capture_pairs)
+        metadata = json.loads(header, object_pairs_hook=_capture_pairs, **_FINITE_NUMBERS)
         if not isinstance(metadata, dict):
             raise ValueError('frontmatter must be an object')
         nested = _json_nested_gate_key(metadata)

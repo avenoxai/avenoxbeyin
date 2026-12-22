@@ -19,6 +19,21 @@ class NonFiniteFrontmatterTest(unittest.TestCase):
                 self.assertEqual(metadata['title'], value.split(' #')[0])
                 json.loads(json.dumps(metadata, allow_nan=False))
 
+    def test_non_finite_words_stay_text_inside_values_and_json_frontmatter(self):
+        # A task update rewrites YAML frontmatter as JSON, so an older version may have stored a bare
+        # Infinity there; a nested value must not take the whole note out of the index either.
+        for header, expected in (
+                ('{"title": Infinity, "score": 1e999, "x": [-Infinity]}',
+                 {'title': 'Infinity', 'score': '1e999', 'x': ['-Infinity']}),
+                ('x: {"a": NaN, "b": 2}', {'x': {'a': 'NaN', 'b': 2}}),
+                ('x: [{"a": 1e999}, 1.5]', {'x': [{'a': '1e999'}, 1.5]}),
+                ('x: [NaN, 1]', {'x': ['NaN', 1]}),
+                ('x:\n  a: Infinity\n  b: 1', {'x': {'a': 'Infinity', 'b': 1}})):
+            with self.subTest(header=header):
+                metadata, _ = parse(f'---\n{header}\n---\nGövde.\n')
+                self.assertEqual(metadata, expected)
+                json.dumps(metadata, allow_nan=False)
+
     def test_finite_numbers_keep_their_type(self):
         metadata, _ = parse('---\npriority: 2 # yüksek\nscore: 1.5e3\n---\nGövde.\n')
         self.assertEqual((metadata['priority'], metadata['score']), (2, 1500.0))
