@@ -763,8 +763,10 @@ BUILTIN_PATTERNS = (
     _prefixed(r"do", r"[opr]_v1_[a-f0-9]{64}(?![A-Za-z0-9_])"),
     _prefixed(r"pypi-AgEIcHlwaS5vcmc", r"[A-Za-z0-9_-]{50,1000}(?![A-Za-z0-9_-])"),
     _prefixed(r"lin_api_", r"[A-Za-z0-9]{40}(?![A-Za-z0-9])"),
-    # Doppler names the token type after dp.: personal, service, service account, CLI, SCIM, audit.
-    _prefixed(r"dp\.", r"(?:pt|st|sa|ct|scim|audit)\.[A-Za-z0-9]{43}(?![A-Za-z0-9])"),
+    # Doppler names the token type after dp.: personal, service, service account and its
+    # short-lived identity, CLI, SCIM, audit. A service token also names its config
+    # (dp.st.prd.<key>), and the documented key is 40 to 44 characters long.
+    _prefixed(r"dp\.", r"(?:pt|st(?:\.[a-z0-9_-]{2,35})?|sa|said|ct|scim|audit)\.[A-Za-z0-9]{40,44}(?![A-Za-z0-9])"),
     _prefixed(r"ntn_", r"[0-9]{11}[A-Za-z0-9]{35}(?![A-Za-z0-9])"),
     # More gitleaks default rules with a fixed prefix: Perplexity, HashiCorp Vault and
     # Terraform Cloud, GitLab tokens other than glpat-, Grafana, age, Sentry, PlanetScale,

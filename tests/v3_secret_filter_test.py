@@ -391,6 +391,20 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:16]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_doppler_service_token_with_its_config_name_is_redacted(self):
+        # The documented formats (docs.doppler.com/reference/auth-token-formats): a service token
+        # names its config after st., a service account identity token is said., and the key is
+        # 40 to 44 characters long.
+        key = 'Ab3' * 14 + 'xY'
+        for value in (f'dp.st.prd.{key[:43]}', f'dp.st.dev_personal-2.{key[:40]}', f'dp.said.{key}',
+                      f'dp.ct.{key[:40]}', f'dp.pt.{key}'):
+            with self.subTest(text=value[:16]):
+                self.assertEqual(redact(f'Anahtar {value}.', self.state), ('Anahtar [REDACTED].', 1))
+        for text in (f'dp.st.{key[:39]}', f'dp.st.prd.{key}z', f'dp.ct.prd.{key}', f'dp.st.Üretim.{key}',
+                     f'dp.st.{"a" * 36}.{key}', 'dp.st.prd.log dosyası'):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_dashed_keys_redact_next_to_punctuation(self):
         """#221: a key ending in - or _ was cut short at a word boundary, and a stricter boundary
         must not let a key at the end of a sentence or after a period or dash through."""
