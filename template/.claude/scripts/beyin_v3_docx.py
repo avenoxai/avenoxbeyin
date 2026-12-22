@@ -113,6 +113,8 @@ def extract_docx(raw):
                         pieces.append(item.text or '')
                     elif item.tag == W + 'tab':
                         pieces.append('\t')
+                    elif item.tag == W + 'noBreakHyphen':
+                        pieces.append('-')
                     elif item.tag in (W + 'br', W + 'cr'):
                         pieces.append('\n')
                     else:
