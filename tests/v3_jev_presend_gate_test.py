@@ -374,6 +374,49 @@ class ChangedBetweenCheckAndDispatchTest(_Base):
                                      [(['configuration_changed'], 0, 0)])
         (self.state / 'jev.disabled').unlink(missing_ok=True)
 
+    def test_a_key_file_changed_during_the_last_source_check_stops_the_request(self):
+        keyfile = self.state / 'keys.env'
+        real = advisor._source_guard
+        for name, change in (('address', lambda: keyfile.write_text('TYPESAFE_BASE_URL=https://b.invalid')),
+                             ('key', lambda: keyfile.write_text('TYPESAFE_BASE_URL=https://a.invalid\nTYPESAFE_API_KEY=other')),
+                             ('removed', keyfile.unlink), ('nothing', lambda: None)):
+            with self.subTest(change=name), patch.dict(os.environ):
+                del os.environ['TYPESAFE_API_KEY']
+                keyfile.write_text('TYPESAFE_BASE_URL=https://a.invalid\nTYPESAFE_API_KEY=synthetic-key')
+                (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', env_file=str(keyfile))), encoding='utf-8')
+                self.calls.clear()
+                checks = []
+
+                def guard(*args, **kwargs):
+                    check = real(*args, **kwargs)
+
+                    def run():
+                        checks.append(check())
+                        if len(checks) == 2: change()
+                        return checks[-1]
+                    return run
+                with patch.object(advisor, '_source_guard', guard):
+                    result = self.paths()['context']()['jev']
+                self.assertEqual(len(self.calls), int(name == 'nothing'))
+                if name != 'nothing':
+                    self.assertEqual((result['network_requests'], result['http_requests']), (0, 0))
+
+    def test_laya_reads_the_setting_after_the_source_check(self):
+        import beyin_v3_laya as laya
+        client.set_mode(self.state, 'shadow', provider='laya')
+        sent, checks = [], []
+
+        def guard():
+            checks.append(True)
+            if len(checks) == 3:  # before the call, in the worker, then before the first request
+                client.set_mode(self.state, 'off')
+            return True
+        card = dict(id='one', title='A', statement='B', scope='user', domains=['all'])
+        with patch.object(laya, 'post', lambda *args: sent.append(args) or {}):
+            result = client.evaluate(self.state, 'question', [card], source_guard=guard)
+        self.assertEqual((len(checks), sent, result['http_requests']), (3, [], 0))
+        self.assertIn('configuration_changed', result['diagnostics'])
+
     def test_a_pool_split_into_several_requests_is_bound_too(self):
         for i in range(5):
             self.note('extra%d' % i, 'Quartz deploy rollback step %d. ' % i + 'Uzun metin. ' * 60, project='quartz')

@@ -1226,12 +1226,16 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         if remaining<=0: raise ValueError('deadline_exceeded')
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
         if source_guard is not None and not source_guard(): raise ValueError('source_or_dependency_changed')
+        def still_set():
+            # Also the key and address: they can change in env_file while jev.json stays the same.
+            try: return inspect_config(vault) == policy and _environment(config) == env
+            except (OSError, ValueError): return False
         # One logical call; http_requests counts wire requests separately.
         result['network_requests'] = 1
         if laya and transport is None:
             sent=[]
             sender=functools.partial(laya.call,requests=requests,model=config['model'],sent=sent,
-                                     guard=lambda: inspect_config(vault)==policy and (source_guard is None or source_guard()))
+                                     guard=lambda: (source_guard is None or source_guard()) and still_set())
         else:
             result['http_requests'] = 1
             sender=transport or (_google_transport if provider=='google' else _transport)
@@ -1242,7 +1246,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             # Recheck in the dispatch worker, after serialization and queueing. The setting comes last:
             # the source checks take time, and `off` or another provider must stop this request.
             if source_guard is not None and not source_guard(): raise _NotSent('source_or_dependency_changed')
-            if inspect_config(vault) != policy: raise _NotSent('configuration_changed')
+            if not still_set(): raise _NotSent('configuration_changed')
             return unguarded_sender(endpoint, body, key, timeout)
         raw=_bounded_transport(sender,endpoint,wire,key,remaining)
         if inspect_config(vault) != policy: raise ValueError('configuration_changed')
