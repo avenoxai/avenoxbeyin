@@ -3369,6 +3369,9 @@ def _dominant_top_score(s0, s1):
     return (s1 > 0 and s0 >= 2.0 * s1) or (s0 > 0 and s1 <= 0)
 
 
+_TAG_LINE = re.compile(r"#[^\s#]+(?:\s+#[^\s#]+)*")
+
+
 def _list_title(record):
     """Readable candidate title: explicit frontmatter title, first H1 heading, or filename stem."""
     title = record.get("title")
@@ -3378,8 +3381,8 @@ def _list_title(record):
     if isinstance(text, str):
         for line in text.splitlines():
             stripped = line.strip()
-            if not stripped:
-                continue
+            if not stripped or _TAG_LINE.fullmatch(stripped):
+                continue  # an Obsidian tag line (#gorev #acil) may sit above the H1
             if stripped.startswith("# "):
                 heading = stripped[2:].strip().rstrip("#").strip()
                 if heading:
