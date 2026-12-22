@@ -95,6 +95,7 @@ OPENROUTER_PIN = 'typesafe/zdr'
 OPENROUTER_PROVIDER = 'TypeSafe'
 # A reported provider is kept (result, cache, log) only as a bounded name, never free text.
 PROVIDER_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}')
+MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}')
 
 
 def openrouter_routing():
@@ -525,6 +526,23 @@ def _holds_known_key(config, *texts):
             if any(key in text for key in keys): return True
             text = urllib.parse.unquote(text)
     return False
+
+
+def _reported_name(value, pattern, key, config):
+    """A provider or model name from an answer, for the result, cache and log; None if unusable.
+
+    A service can send back what it received, so a name that holds the key of this call, eight
+    characters of it in a row, another known key or a recognized key form is dropped. The expected
+    names are kept as they are.
+    """
+    if not isinstance(value, str) or not pattern.fullmatch(value): return None
+    if value in (OPENROUTER_PROVIDER, config['model']) or OPENROUTER_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value):
+        return value
+    sent, name = key.casefold(), value.casefold()
+    if any(sent[i:i + 8] in name for i in range(max(1, len(sent) - 7)) if sent) or _holds_known_key(config, value): return None
+    try: _refuse_credential(value)
+    except ValueError: return None
+    return value
 
 
 def _service_address(base):
@@ -1280,9 +1298,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 result['usage']['cost']=float(usage['cost'])
         if provider=='openrouter':
             # Recorded before any check, so a discarded answer's log row says who sent it.
-            reported_provider=raw.get('provider') if isinstance(raw,dict) else None
-            if isinstance(reported_provider,str) and PROVIDER_NAME.fullmatch(reported_provider):
-                result['reported_provider']=reported_provider
+            result['reported_provider']=_reported_name(raw.get('provider') if isinstance(raw,dict) else None,
+                                                       PROVIDER_NAME, key, config)
             _openrouter_refusal(raw)
         if provider=='openai':
             raw=_openai_answers(raw)
@@ -1301,9 +1318,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         if quantized: result['diagnostics'].append('quantized_probability')
         assign(validated)
         # Record provider identity only when it is a bounded identifier, never free text.
-        reported=raw.get('model')
-        if isinstance(reported,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',reported):
-            result['reported_model']=reported
+        result['reported_model']=_reported_name(raw.get('model'),MODEL_NAME,key,config)
         answers=raw['answers']
         present=sum('confidence' in answer for answer in answers.values())
         result['confidence_provenance']=dict(present=present,missing=len(answers)-present,

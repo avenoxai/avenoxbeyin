@@ -421,6 +421,36 @@ class RegistryTest(unittest.TestCase):
             client.set_mode(self.state, 'shadow', provider=name, laya=dict(good, model='ollama/llama3'))
             self.assertNotIn('config_issue', client.status(self.state))
 
+    def test_a_key_sent_back_by_the_service_is_not_kept(self):
+        def answers(body):
+            return {n: dict(type='score', score=1.8) for n in body['questions']}
+        known = 'Zq81LmPx77TtVw20'
+        pattern = 'sk-' + 'abcdefghijklmnopqrstuvwxyz'
+        for key, echoed in (('short9', 'short9'), ('short9', 'x-SHORT9-y'), ('a-longer-key-0123456', 'longer-key'),
+                            ('short9', known), ('short9', pattern)):
+            os.environ.update(OPENROUTER_API_KEY=key, TYPESAFE_API_KEY=key, GEMINI_API_KEY=known)
+            replies = (('openrouter', None, lambda body: dict(provider=echoed, answers={})),
+                       ('openrouter', '~typesafe/jev-latest', lambda body: dict(
+                           provider='TypeSafe', model='typesafe/jev-' + echoed, answers=answers(body))),
+                       ('typesafe', None, lambda body: dict(model=echoed, answers=answers(body))))
+            for number, (provider, model, reply) in enumerate(replies):
+                with self.subTest(key=key, echoed=echoed, reply=number):
+                    client.set_mode(self.state, 'on', provider=provider, laya=dict(model=model) if model else None)
+                    result = self.evaluate(lambda endpoint, body, key, timeout: reply(body))
+                    self.assertEqual(result['network_requests'], 1)
+                    self.assertIsNone(result['reported_model'])
+                    self.assertEqual(result.get('reported_provider'), 'TypeSafe' if number == 1 else None)
+                    kept = [json.dumps(result)] + [p.read_text() for p in self.state.rglob('*') if p.is_file()]
+                    self.assertNotIn(echoed.casefold(), ''.join(kept).casefold())
+        # Ordinary names stay, so a wrong provider or model can still be told from the log, and a key
+        # that itself starts with a vendor name does not hide the measured model.
+        os.environ.update(OPENROUTER_API_KEY='typesafe/jev-1.15-key')
+        client.set_mode(self.state, 'on', provider='openrouter', laya=dict(model='~typesafe/jev-latest'))
+        result = self.evaluate(lambda e, body, k, t: dict(provider='DeepInfra', answers={}))
+        self.assertEqual(result['reported_provider'], 'DeepInfra')
+        result = self.evaluate(lambda e, body, k, t: dict(provider='TypeSafe', model='typesafe/jev-1.15-20270115', answers=answers(body)))
+        self.assertEqual(result['reported_model'], 'typesafe/jev-1.15-20270115')
+
     def test_a_hand_written_label_is_not_logged(self):
         os.environ['TYPESAFE_API_KEY'] = 'fixture'
         (self.state / 'jev.json').write_text('{"mode":"shadow","provider":"my-own-label"}')
