@@ -573,9 +573,11 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
-    from beyin_v3_index import dir_key, exclusions as index_exclusions
-    excluded_keys = index_exclusions(engine.state, engine.root)[0] if engine.state else frozenset()
-    return bool(excluded_keys and any(dir_key(part) in excluded_keys for part in Path(source).parts[:-1]))
+    from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
+    if not engine.state:
+        return False
+    excluded_keys, report = index_exclusions(engine.state, engine.root)
+    return path_excluded(source, excluded_keys, root_keys(report))
 
 
 def _idempotency_path(folder, key):

@@ -403,15 +403,16 @@ def parse_date_to_timestamp(val: str | None) -> float | None:
 
 def _index_excluded_predicate(state: Path | None, vault: Path):
     if state is None:
-        return lambda name: False
+        return lambda name, at_root=False: False
     try:
-        from beyin_v3_index import dir_key, exclusions
-        keys = exclusions(state, vault)[0]
+        from beyin_v3_index import dir_key, exclusions, root_keys
+        keys, report = exclusions(state, vault)
+        rkeys = root_keys(report)
     except Exception:
-        keys = frozenset()
-    if not keys:
-        return lambda name: False
-    return lambda name: dir_key(name) in keys
+        keys, rkeys = frozenset(), frozenset()
+    if not keys and not rkeys:
+        return lambda name, at_root=False: False
+    return lambda name, at_root=False: dir_key(name) in keys or (at_root and dir_key(name) in rkeys)
 
 
 def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: bool = False) -> list[dict]:
@@ -422,13 +423,14 @@ def scan_audit_candidates(vault: Path, state: Path | None = None, *, strict: boo
 
     for root_str, dirs, files in os.walk(vault, onerror=_scan_error if strict else None):
         root_path = Path(root_str)
+        at_root = root_path == vault
         # Prune system/excluded directories
         pruned_dirs = []
         for d in dirs:
             dfold = fold(d)
             if (d.startswith('.') or dfold in SYSTEM_EXCLUDED_DIRS
                     or _LEADING_NON_LETTERS.sub('', dfold) in _ARCHIVE_TEMPLATE_DIRS
-                    or sensitive_excluded(d) or is_index_excluded(d)):
+                    or sensitive_excluded(d) or is_index_excluded(d, at_root=at_root)):
                 pruned_dirs.append(d)
         for d in pruned_dirs:
             dirs.remove(d)

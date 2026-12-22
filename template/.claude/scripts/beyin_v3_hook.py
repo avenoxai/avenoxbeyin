@@ -919,11 +919,16 @@ def _editor_writes(vault, state, payload):
     try:
         from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
-        from beyin_v3_index import applied_keys, dir_key, exclusions
+        from beyin_v3_index import applied_keys, dir_key, exclusions, root_applied_keys, root_keys
         from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file, stamped_copy
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=20)
-        excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
+        if paths:
+            excluded_raw, report = exclusions(state, root)
+            excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
+            root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+        else:
+            excluded = root_excluded = frozenset()
     except Exception:
         return []
     writes = []
@@ -938,7 +943,9 @@ def _editor_writes(vault, state, payload):
                 continue
             if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
                 continue
-            if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
+            if (scan_skips_file(name) or stamped_copy(name)
+                    or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders)
+                    or (folders and dir_key(folders[0]) in root_excluded)):
                 continue
             relative = path.relative_to(anchor)
             if not _exact_editor_path(anchor, relative.parts):
