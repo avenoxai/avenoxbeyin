@@ -1022,9 +1022,23 @@ def context_for(store, harness, query, project=None, audience="internal", status
         raise ValueError("invalid query or budget")
     if isinstance(statuses, str):
         statuses = [statuses]
+    records, unchanged = store._signed_records()
+    args = (store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending, write)
+    result = _context_from(*args, records, unchanged)
+    if unchanged is None or not result["records"]:
+        return result
+    # A signature misses a rewrite that kept size and times, such as a note made private.
+    delivered = {r["id"] for r in result["records"]}
+    current, _stale = store._eligible(audience, project, records=[r for r in records if r["id"] in delivered])
+    if {r["id"] for r in current} == delivered:
+        return result
+    return _context_from(*args, records, None)
+
+
+def _context_from(store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending,
+                  write, records, unchanged):
     config = settings(store.state_dir)
-    records = store._records()
-    eligible, stale_count = store._eligible(audience, project, records=records)
+    eligible, stale_count = store._eligible(audience, project, records=records, unchanged=unchanged)
     superseded = store._superseded_ids(records)
     candidates = pool(store, eligible, statuses, config["exclude"], superseded=superseded,
                       strict_keep=config.get("strict_keep", ()))
