@@ -20,6 +20,8 @@ import time
 import unittest
 from unittest import mock
 
+from tests.v3_package_helpers import inherited_env
+
 ROOT = Path(__file__).resolve().parents[1]
 PACK = ROOT / 'extras' / 'kullanim-paneli'
 sys.path.insert(0, str(PACK))
@@ -260,6 +262,99 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         usage.ingest(self.state, projects_dir=self.projects)
         after = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
         self.assertEqual(after['toplam']['toplam'], t['toplam'])
+
+
+class UsageCliTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='kullanim-paneli-usage-cli-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cwd = self.root / 'bos-calisma'
+        self.cwd.mkdir()
+
+    def _env(self, **extra):
+        return inherited_env(**{'PYTHONDONTWRITEBYTECODE': '1', 'CLAUDE_CONFIG_DIR': str(self.root), **extra})
+
+    def test_help_flag_prints_usage_and_writes_nothing_to_cwd(self):
+        for flag in ('--help', '-h'):
+            with self.subTest(flag=flag):
+                res = subprocess.run(
+                    [sys.executable, '-I', str(PACK / 'usage.py'), flag],
+                    cwd=str(self.cwd), capture_output=True, text=True,
+                    encoding='utf-8', errors='replace', env=self._env(), timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn('usage.py', res.stdout)
+                self.assertEqual(list(self.cwd.iterdir()), [])
+
+    def test_unknown_flag_and_missing_state_exit_nonzero_without_creating_files(self):
+        for args in ([], ['--bilinmeyen-bayrak']):
+            with self.subTest(args=args):
+                res = subprocess.run(
+                    [sys.executable, '-I', str(PACK / 'usage.py'), *args],
+                    cwd=str(self.cwd), capture_output=True, text=True,
+                    encoding='utf-8', errors='replace', env=self._env(), timeout=30,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(list(self.cwd.iterdir()), [])
+
+    def test_positional_state_ingests_into_target_only_and_handles_cp1252_help(self):
+        projects = self.root / 'projects'
+        _write_jsonl(projects / '-tmp-cli' / 's1.jsonl', [
+            {'type': 'assistant', 'timestamp': '2026-11-30T10:00:05Z', 'requestId': 'r1',
+             'message': {'id': 'm1', 'model': 'claude-sonnet-4-5',
+                         'usage': {'input_tokens': 12, 'output_tokens': 8}}},
+        ])
+        state = self.root / 'state'
+        res = subprocess.run(
+            [sys.executable, '-I', str(PACK / 'usage.py'), str(state)],
+            cwd=str(self.cwd), capture_output=True, text=True,
+            encoding='utf-8', errors='replace',
+            env=self._env(CLAUDE_CONFIG_DIR=str(self.root)), timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertEqual(payload['durum'], 'tamam')
+        self.assertEqual(payload['taranan'], 1)
+        self.assertTrue(usage.db_path(state).is_file())
+        self.assertEqual(list(self.cwd.iterdir()), [])
+
+        alt_projects = self.root / 'ozel-projeler'
+        _write_jsonl(alt_projects / '-tmp-alt' / 's2.jsonl', [
+            {'type': 'assistant', 'timestamp': '2026-11-30T10:05:05Z', 'requestId': 'r2',
+             'message': {'id': 'm2', 'model': 'claude-sonnet-4-5',
+                         'usage': {'input_tokens': 20, 'output_tokens': 5}}},
+        ])
+        state2 = self.root / 'state-explicit'
+        res2 = subprocess.run(
+            [sys.executable, '-I', str(PACK / 'usage.py'), str(state2), '--projects-dir', str(alt_projects)],
+            cwd=str(self.cwd), capture_output=True, text=True,
+            encoding='utf-8', errors='replace', env=self._env(), timeout=30,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(json.loads(res2.stdout)['taranan'], 1)
+        self.assertTrue(usage.db_path(state2).is_file())
+        self.assertEqual(list(self.cwd.iterdir()), [])
+
+        # --projects-dir alone must find the transcripts: the default folder here is empty.
+        empty_config = self.root / 'bos-config'
+        empty_config.mkdir()
+        state3 = self.root / 'state-only-flag'
+        res3 = subprocess.run(
+            [sys.executable, '-I', str(PACK / 'usage.py'), str(state3), '--projects-dir', str(alt_projects)],
+            cwd=str(self.cwd), capture_output=True, text=True,
+            encoding='utf-8', errors='replace', env=self._env(CLAUDE_CONFIG_DIR=str(empty_config)), timeout=30,
+        )
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(json.loads(res3.stdout)['taranan'], 1)
+
+        cp = subprocess.run(
+            [sys.executable, '-B', str(PACK / 'usage.py'), '--help'],
+            cwd=str(self.cwd), capture_output=True,
+            env=self._env(PYTHONIOENCODING='cp1252'), timeout=30,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+        self.assertEqual(list(self.cwd.iterdir()), [])
 
 
 class JevStatsTest(unittest.TestCase):

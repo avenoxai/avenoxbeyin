@@ -7,6 +7,8 @@ V3'te Markdown kaynak, SQLite yerel indeks, Codex/Claude Code/Antigravity, [Herm
 
 [Yeni kullanıcı başlangıcı](../../README.md) · [Ajanla kurulum](../../SETUP-V3.md) · [Güncelleme/geri alma](UPDATE.md) · [Birden çok makine](MULTI-MACHINE.md) · [Kademeli çoklu cihaz düzeni](DEVICES.md) · [Kasa yedeği](BACKUP.md) · [Kaynak şeması](MARKDOWN.md) · [Runtime](RUNTIME.md)
 
+[Hedeften işe ve isteğe bağlı Obsidian görünümlerine](examples/obsidian/README.md) · Kurgusal örnek, görev ve bilgi listeleri.
+
 [Sorgu değişikliklerini karşılaştırma ve kendi kasanızda ölçüm](QUERY-EXPERIMENTS.md).
 
 Geliştiriciler için: [kaynak ve dağıtım sınırları envanteri](MODULE-BOUNDARIES.md) · [kanıt projeksiyonu](EVIDENCE.md) · [parça sözleşmesi](PARTS.md) · [dış parçalar](DIS-PARCALAR.md).
@@ -19,7 +21,7 @@ Ajana link veya web sayfası inceletirken: [dış içerik güvenliği](DIS-ICERI
 
 Kurucu ortak motoru, `beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek` skill'lerini, kurulu `beyin.py` girişini ve işletim sistemine uygun güncelleme kısayolunu dağıtır. Paket ZIP olarak açılıp kullanılabilir; Git gerekmez. Kurulu vault kaynak repo klasöründen bağımsız çalışır.
 
-[Son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest) içindeki `beyin-v3-X.Y.Z.zip` dosyası resmi dağıtım paketidir. V3.28.1 için 470 modülde 7549 çevrimdışı test ile 10 geliştirme ve 6 bağımsız değerlendirme senaryosu bulunur. Platforma özel testler uygun sistemde çalışır. CI aynı paketi Windows, macOS ve Linux üzerinde doğrular.
+[Son kararlı sürüm](https://github.com/avenoxai/avenoxbeyin/releases/latest) içindeki `beyin-v3-X.Y.Z.zip` dosyası resmi dağıtım paketidir. V3.29.0 için 477 modülde 7678 çevrimdışı test ile 10 geliştirme ve 6 bağımsız değerlendirme senaryosu bulunur. Platforma özel testler uygun sistemde çalışır. CI aynı paketi Windows, macOS ve Linux üzerinde doğrular.
 
 ## Davranış
 

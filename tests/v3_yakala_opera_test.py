@@ -286,6 +286,14 @@ class OperaPublicPathTest(unittest.TestCase):
         self.assertEqual(read.call_args.args[1], {'hwnd': 42, 'at': [10, 20]})
         self.assertTrue(all(c.args[2:] == (.25, cancel) for c in read.call_args_list))
 
+    def test_default_opera_budget_preserves_opera_timeout(self):
+        with self.reader({'value': PAGE, 'hover_value': LINK, 'hover_name': 'Video'}) as read:
+            self.assertEqual(y.windows_browser_url(42, 'opera'), PAGE)
+            self.assertEqual(y.windows_hovered_link(42, 'opera', [10, 20]), (LINK, 'Video'))
+            y._windows_opera_snapshot(42, timeout=None)
+        self.assertEqual([c.args[0] for c in read.call_args_list], ['opera', 'opera', 'opera'])
+        self.assertEqual([c.args[2] for c in read.call_args_list], [y.OPERA_TIMEOUT] * 3)
+
     def test_helper_timeout_and_invalid_output_cannot_turn_into_inferred_urls(self):
         for result in ({'error': 'timeout'}, {}, {'value': 'example.com/', 'hover_value': 'example.com/link'},
                        {'value': 'opera://startpage', 'hover_value': 'http://localhost/'}):

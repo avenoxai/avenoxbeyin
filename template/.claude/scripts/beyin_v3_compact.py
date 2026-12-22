@@ -1326,7 +1326,10 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
         archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'
-        result = plan(text, name, limit, POINTER.format(archive_relative), active_keys, protected_owners)
+        # Leave headroom only after crossing the configured limit.
+        # Whole cards and protected sessions take precedence over the soft target.
+        goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
+        result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners)
         report.update(archive=archive_relative)
         if result is None:
             deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners)
@@ -1407,7 +1410,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # turn a retry into a new archive operation; changed payloads still differ.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
-            replanned = (plan(text, name, limit, POINTER.format(committed[1]), active_keys, protected_owners)
+            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners)
                          if committed is not None and _relink_variant(committed[0], result['archive'], relative)
                          else None)
             if replanned is not None and replanned['archive'] == result['archive']:
