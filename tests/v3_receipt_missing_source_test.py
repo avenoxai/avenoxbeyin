@@ -64,6 +64,28 @@ class MissingReceiptSourceViewTest(unittest.TestCase):
             self.assertEqual(self._views_text().count(expected), 2)
             self.assertEqual(source.read_bytes(), original)
 
+    def test_unclosed_bare_tags_are_literal_in_both_views_only(self):
+        self.beyin('sync')
+        summary = (
+            'blog <time> + `.agents/skills-local/<skill>.md` and .agents/skills-local/<skill>.md '
+            'plus /resume <id> and `<time>` with <br> <hr> <em>vurgu</em> '
+            'and <section> `</section>` <https://example.com>'
+        )
+        receipt = self.beyin('receipt', '--event-id', 'unclosed-bare-tags',
+                             '--summary', summary, '--ref', 'notlar/genel.md')
+        source = self.vault / receipt['source']
+        original = source.read_bytes()
+        self.assertIn(summary, original.decode('utf-8'))
+        expected = (
+            'blog &lt;time&gt; + `.agents/skills-local/<skill>.md` and .agents/skills-local/&lt;skill&gt;.md '
+            'plus /resume &lt;id&gt; and `<time>` with <br> <hr> <em>vurgu</em> '
+            'and &lt;section&gt; `</section>` <https://example.com>'
+        )
+        for _ in range(2):
+            self.beyin('sync')
+            self.assertEqual(self._views_text().count(expected), 2)
+            self.assertEqual(source.read_bytes(), original)
+
     def test_missing_receipt_file_avoids_broken_lint_links_and_recovers_when_restored(self):
         self.beyin('sync')
         r1 = self.beyin('receipt', '--event-id', 'synthetic-open-receipt',
