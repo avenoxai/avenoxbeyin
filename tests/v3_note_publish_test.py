@@ -115,5 +115,90 @@ class CreateNeverReplacesTest(_Case):
         self.assertFalse((self.vault / 'notes/x.md').exists())
 
 
+class CreatedCompleteTest(_Case):
+    """Writers that hold the lock must not show a reader without it a half written note."""
+
+    @contextlib.contextmanager
+    def visible_while_empty(self):
+        original, seen = Path.open, []
+
+        def opened(path, mode='r', *args, **kwargs):
+            handle = original(path, mode, *args, **kwargs)
+            if 'x' in mode and path.suffix == '.md':
+                seen.append(path.name)
+            return handle
+
+        with patch.object(Path, 'open', opened):
+            yield seen
+
+    def test_companion_starters(self):
+        import beyin_v3_companion as companion
+
+        with self.visible_while_empty() as seen:
+            created = companion.initialize(self.vault, self.state)['created']
+        self.assertEqual(seen, [])
+        folder = companion.directory(self.vault)
+        self.assertEqual(sorted(created), sorted(companion.STARTERS))
+        for name, text in companion.STARTERS.items():
+            self.assertEqual((folder / name).read_text(encoding='utf-8'), text)
+        self.assertEqual(self.stages(), [])
+
+    def test_companion_keeps_an_existing_note(self):
+        import beyin_v3_companion as companion
+
+        folder = companion.directory(self.vault)
+        folder.mkdir(parents=True)
+        (folder / 'Threads.md').write_bytes(b'mine\n')
+        self.assertNotIn('Threads.md', companion.initialize(self.vault, self.state)['created'])
+        self.assertEqual((folder / 'Threads.md').read_bytes(), b'mine\n')
+        self.assertEqual(self.stages(), [])
+
+    def test_mutation_conflict_copy(self):
+        import beyin_v3_mutation as mutation
+
+        (self.vault / 'notes').mkdir()
+        (self.vault / 'notes/plan.md').write_bytes(b'live\n')
+        record = {'action': 'note_create', 'source': 'notes/plan.md', 'payload': {'text': 'satır\r\nson'}}
+        with self.visible_while_empty() as seen:
+            relative = mutation.isolate_conflict(self.vault, record, self.engine)
+        self.assertEqual(seen, [])
+        self.assertIn('satır\r\nson'.encode(), (self.vault / relative).read_bytes())
+
+    def test_moc_and_workspace_templates(self):
+        import beyin_v3_lint as lint
+        import beyin_v3_workspaces as workspaces
+
+        (self.vault / 'knowledge').mkdir()
+        (self.vault / 'knowledge/a.md').write_text('# A\n', encoding='utf-8')
+        with self.visible_while_empty() as seen:
+            moc = lint.generate_moc(self.vault, target_folder='knowledge')
+            done = workspaces.provision_workspace(self.vault, 'deneme', kind='general')
+        self.assertEqual((seen, moc['status'], done['status']), ([], 'created', 'provisioned'))
+        self.assertIn(lint.MOC_END_MARKER, (self.vault / moc['file']).read_text(encoding='utf-8'))
+        for item in done['files']:
+            self.assertEqual(item['status'], 'created')
+            self.assertTrue((self.vault / item['path']).read_bytes())
+        self.assertEqual(self.stages(), [])
+
+
+class ReadWithoutLockTest(_Case):
+    def read_alone(self, source):
+        with patch.object(notes, 'locked', side_effect=PermissionError(13, 'refused')):
+            return self.engine.note_read(source)
+
+    def test_a_reserved_name_is_read_again(self):
+        # Without hard links the name is reserved empty for a moment before the note takes it.
+        note = self.vault / 'yeni.md'
+        note.write_bytes(b'')
+        with patch.object(notes.time, 'sleep', side_effect=lambda _: note.write_bytes(b'tamam\n')) as sleep:
+            self.assertEqual(self.read_alone('yeni.md')['content'], 'tamam\n')
+        sleep.assert_called_once()
+        note.write_bytes(b'')
+        self.assertEqual(self.read_alone('yeni.md')['content'], '')
+        with patch.object(notes.time, 'sleep') as sleep:  # a reader that holds the lock needs no second look
+            self.assertEqual(self.engine.note_read('yeni.md')['content'], '')
+        sleep.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

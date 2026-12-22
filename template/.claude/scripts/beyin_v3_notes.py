@@ -519,8 +519,8 @@ def _enter_read_lock(stack, engine):
     """Reading waits for a running writer but needs no right to write (#1679).
 
     A read-only sandbox refuses to create the lock or open it for writing; the existing lock is
-    then held shared. Where it cannot be opened at all the note is read without it: a writer
-    replaces the whole file at once and note-edit compares the SHA-256 again.
+    then held shared. Where it cannot be opened at all the note is read without it, and False is
+    returned: a writer publishes whole files only and note-edit compares the SHA-256 again.
     """
     try:
         stack.enter_context(locked(engine))
@@ -530,18 +530,22 @@ def _enter_read_lock(stack, engine):
         try:
             stack.enter_context(vault_locked(engine.root, shared=True))
         except (FileNotFoundError, PermissionError):
-            pass
+            return False
+    return True
 
 
 def read(engine, source):
     from beyin_v3_sync import _hash
     source_path(engine, source)
     with ExitStack() as stack:
-        _enter_read_lock(stack, engine)
+        waited = _enter_read_lock(stack, engine)
         path = source_path(engine, source)
         source = path.relative_to(engine.root).as_posix()
         _refuse_tracked_view(engine, source)
         raw = _bytes(path)
+        if raw == b'' and not waited:
+            time.sleep(0.2)  # Without hard links a new note's name is reserved empty for a moment.
+            raw = _bytes(path)
         text = decode_utf8(raw) if raw is not None else None
         if text is not None:
             _human(text)

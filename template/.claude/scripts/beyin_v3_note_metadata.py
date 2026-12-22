@@ -6,6 +6,7 @@ from pathlib import Path
 import stat
 import sys
 import tempfile
+import uuid
 
 
 class NoteReplacementRefused(OSError):
@@ -38,6 +39,19 @@ def publish_new(staged, path):
     else:
         with suppress(OSError):  # published; the caller's cleanup tries this name again
             os.unlink(staged)
+
+
+def create_note(path, text, *, newline=''):
+    """Create a note with the mode an ordinary new file gets; FileExistsError when it exists."""
+    staged = path.with_name(f'.beyin-note-{uuid.uuid4().hex[:8]}.tmp')
+    try:
+        with staged.open('x', encoding='utf-8', newline=newline) as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        publish_new(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _staging_is_private(directory_mode, note_mode):
