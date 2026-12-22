@@ -135,6 +135,32 @@ class NoteReadWithoutWritingTest(_Case):
                     self.assertEqual(status, 1, result)
                     self.assertIn(reason, result['message'])
 
+    def test_a_generated_view_is_recognized_in_another_letter_case(self):
+        self.index()
+
+        def alone(source):
+            with writes_refused():
+                return self.engine.note_read(source)
+
+        view = self.vault / 'Daily/2026-12-20.md'
+        view.parent.mkdir()
+        view.write_text('Başlığı silinmiş görünüm.\n', encoding='utf-8')
+        with self.engine.store._connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipt_flat_views(path TEXT PRIMARY KEY, hash TEXT NOT NULL)')
+            db.execute('INSERT INTO receipt_flat_views VALUES (?,?)', ('daily/2026-12-20.md', '0' * 64))
+        same = (self.vault / 'daily').exists()  # a case-insensitive volume
+        for read in (alone, self.engine.note_read):
+            if same:
+                with self.assertRaisesRegex(ValueError, 'managed source'):
+                    read('Daily/2026-12-20.md')
+            # Two folders that differ only in case are two notes where the volume keeps both.
+            with patch.object(os.path, 'samefile', return_value=False):
+                self.assertEqual(read('Daily/2026-12-20.md')['content'], 'Başlığı silinmiş görünüm.\n')
+            with patch.object(os.path, 'samefile', return_value=True), self.assertRaisesRegex(ValueError, 'managed source'):
+                read('Daily/2026-12-20.md')
+        view.unlink()  # a name nothing uses is not the view either
+        self.assertFalse(self.engine.note_read('Daily/2026-12-20.md')['exists'])
+
     def test_another_vaults_index_is_refused(self):
         self.index()
         other = self.root / 'baska'

@@ -361,8 +361,19 @@ def _refuse_tracked_view(engine, source):
         # Check both schemas so either PR can be installed independently.
         for table in ('receipt_views', 'receipt_flat_views'):
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-            if exists and db.execute(f'SELECT 1 FROM {table} WHERE path=?', (source,)).fetchone():
-                raise ValueError('managed source; use the dedicated V3 command')
+            if not exists:
+                continue
+            # The view keeps its own spelling: on a case-insensitive volume the folder can be Daily.
+            for view, in db.execute(f'SELECT path FROM {table} WHERE path=? COLLATE NOCASE', (source,)):
+                if view == source or _same_file(engine.root / view, engine.root / source):
+                    raise ValueError('managed source; use the dedicated V3 command')
+
+
+def _same_file(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False  # one of the names does not exist, so they are not one file
 
 
 def _bytes(path):
