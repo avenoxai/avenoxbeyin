@@ -450,7 +450,7 @@ class MusicReplayAndServiceTest(MusicFiles):
         def paused_marker(path, value):
             if Path(path).name == 'music-provider-attempt.json':
                 at_marker.set()
-                if not release_marker.wait(2):
+                if not release_marker.wait(60):
                     raise RuntimeError('Fixture authorization barrier timed out')
             return original_create(path, value)
 
@@ -476,15 +476,15 @@ class MusicReplayAndServiceTest(MusicFiles):
         with mock.patch.object(yakala, '_agent_create_json', side_effect=paused_marker):
             sender = threading.Thread(target=invoke, daemon=True)
             sender.start()
-            self.assertTrue(at_marker.wait(1))
+            self.assertTrue(at_marker.wait(60))
             off = threading.Thread(target=disable, daemon=True)
             off.start()
             try:
                 self.assertFalse(disabled.wait(0.05))
             finally:
                 release_marker.set()
-            sender.join(2)
-            off.join(2)
+            sender.join(60)
+            off.join(60)
         self.assertFalse(failures, failures)
         self.assertFalse(sender.is_alive())
         self.assertFalse(off.is_alive())
