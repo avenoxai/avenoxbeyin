@@ -244,6 +244,13 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['state'], 'partial')
         self.assertIn('unsupported_content', result['issues'])
 
+    def test_paragraph_tab_stops_are_not_read_as_tabs(self):
+        # w:pPr/w:tabs defines where tabs stop; only a w:tab inside a run is a tab in the text.
+        result = extract_docx(document(
+            '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/><w:tab w:val="right" w:pos="9000"/>'
+            '</w:tabs></w:pPr><w:r><w:t>Toplam</w:t><w:tab/><w:t>5</w:t></w:r></w:p>'))
+        self.assertEqual(result, {'state': 'ready', 'text': 'Toplam\t5', 'issues': []})
+
     def test_turkish_text_is_returned_in_nfc(self):
         decomposed = 'S\u0327ifre, Mu\u0308s\u0327teri, Ars\u0327iv, I\u0307stanbul'
         result = extract_docx(document('<w:p><w:r><w:t>' + decomposed + '</w:t></w:r></w:p>'
