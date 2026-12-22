@@ -432,6 +432,9 @@ class ResilienceAndFallbackTest(unittest.TestCase):
                     report = index_settings.doctor(self.state, self.vault, ['Wallet/hesap.md'])
                     self.assertNotIn('sensitive_review', report)
                     self.assertNotIn('Wallet/hesap.md', self.synced())
+                    # Indexed only when nothing readable or applied names Wallet at every depth.
+                    self.assertEqual('proje/Wallet/derin.md' in self.sources(),
+                                     (change, damaged) in ((to_root[1], 'index-root.json'), (to_depth[1], 'index.json')))
         # Neither file damaged: a name taken off both lists comes back, whatever the last sync kept out.
         for name in ('index.json', 'index-root.json'):
             (self.state / name).unlink(missing_ok=True)
