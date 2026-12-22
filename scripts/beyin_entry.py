@@ -1534,10 +1534,12 @@ def human_result(result, command, installed_version=None):
             # Its sync findings come from a sync this report does not run: name them, how to see them and how to clear the record.
             found = scheduled.get('issues') if isinstance(scheduled.get('issues'), dict) else {}
             kinds = ', '.join(label + ' (' + str(found[kind]) + ')' for kind, label in _SCHEDULED_ISSUES if kind in found)
+            # sync does not list managed file changes; doctor does. A mixed record still starts with sync.
+            detail = 'doctor' if set(found) == {'managed_files'} else 'sync'
             lines.append('Zamanlanmış denetim: son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, ' +
                          ('dikkat gerekiyor' + (' (' + kinds + ')' if kinds else '') if scheduled['status'] == 'needs_attention'
                           else 'denetim tamamlanamadı') +
-                         '. Ayrıntı için: ' + py_cmd + ' beyin.py sync; düzelttikten sonra kaydı yenilemek için: ' +
+                         '. Ayrıntı için: ' + py_cmd + ' beyin.py ' + detail + '; düzelttikten sonra kaydı yenilemek için: ' +
                          py_cmd + ' beyin.py scheduled-check')
         for conflict in result.get('instruction_conflicts', []):
             lines.append('Talimat çelişkisi: ' + plain_text(conflict['file']) + ' içinde V2 derleyici ifadesi var ("' +

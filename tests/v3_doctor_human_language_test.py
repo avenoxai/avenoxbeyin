@@ -500,6 +500,10 @@ class DoctorHumanLanguageUnitTest(unittest.TestCase):
         self.assertEqual(self.entry.doctor_attention_count(report), 2)
         text = self.entry.human_result(report, 'doctor', '3.12.0')
         self.assertIn('yönetilen dosya farkı (1)', text)
+        self.assertIn('beyin.py doctor; düzelttikten sonra', text)
+        scheduled['issues'] = {'managed_files': 1, 'sync_conflict': 1}
+        self.assertIn('beyin.py sync; düzelttikten sonra', self.entry.human_result(report, 'doctor', '3.12.0'))
+        scheduled['issues'] = {'managed_files': 1}
         report['katman'] = {'degisen_yonetilen': [{'path': 'example.py', 'reason': 'deleted'}]}
         self.assertEqual(self.entry.doctor_attention_count(report), 2)
 
