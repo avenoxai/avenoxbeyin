@@ -134,18 +134,25 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 
     Shell writes have no editor PostToolUse event. These clients expose the real session ID to
     shell subprocesses (CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, PI_SESSION_ID), as
-    their hooks receive it; never guess an ID in a plain shell. External project writes use the
-    same project/session namespace as the global bridge; successful distilled-note writes retain
-    knowledge evidence even though the note mtime precedes this marker. Bookkeeping cannot cost
-    the write itself.
+    their hooks receive it; never guess an ID in a plain shell. When multiple client IDs are
+    present (one client started inside another's shell, in either direction), mark every present
+    session so neither client drops its Stop reminder or Claude/Antigravity `.cli` flag. External
+    project writes use the same project/session namespace as the global bridge; successful
+    distilled-note writes retain knowledge evidence even though the note mtime precedes this
+    marker. Bookkeeping cannot cost the write itself.
     A Claude or Antigravity write also leaves its time in a `.cli` flag: no PostToolUse event
     exists for it, so the next Stop of that session queues it for receipt coverage as an observed edit.
     """
-    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    antigravity = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    pi = os.environ.get("PI_SESSION_ID")
-    session = claude or antigravity or pi
-    if not session or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
+    candidates = [
+        (harness, raw)
+        for harness, env_var in (
+            ("claude", "CLAUDE_CODE_SESSION_ID"),
+            ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+            ("pi", "PI_SESSION_ID"),
+        )
+        if (raw := os.environ.get(env_var))
+    ]
+    if not candidates or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
         return
     try:
         _ensure_scripts_path()
@@ -153,10 +160,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         if not receipt_gate_enabled(vault):
             return
         from beyin_v3_writelog import scoped_session
-        harness = "claude" if claude else "antigravity" if antigravity else "pi"
-        session = scoped_session(session, vault, state=state, harness=harness)
         folder = Path(state) / "receipt-reminders"
-        name = hashlib.sha256(session.encode("utf-8")).hexdigest()
         now = time.time()
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -165,13 +169,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
             temporary.write_text(json.dumps(value), encoding="utf-8")
             os.replace(temporary, path)
 
-        if claude or antigravity:
-            # First: an unreadable window marker cannot drop it. Claude and Antigravity Stops consume it.
-            put(folder / (name + ".cli"), {"at": now})
-        edited = folder / (name + ".edited")
-        previous = json.loads(edited.read_text(encoding="utf-8")) if edited.exists() else None
-        # The window opened by the first edit stays, as for PostToolUse; only knowledge evidence is added.
-        marker = dict(previous) if previous is not None else {"at": now}
+        has_knowledge = False
         if vault is not None and source:
             # Knowledge evidence is optional: a source that cannot be classified still opens the window.
             try:
@@ -179,11 +177,27 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 lexical = Path(vault) / source
                 canonical = lexical.resolve().relative_to(Path(vault).resolve()).as_posix()
                 if not lexical.is_symlink() and lexical.is_file() and is_distillation(vault, canonical):
-                    marker['knowledge'] = True
+                    has_knowledge = True
             except Exception:
                 pass
-        if marker != previous:
-            put(edited, marker)
+
+        for harness, raw_session in candidates:
+            try:
+                session = scoped_session(raw_session, vault, state=state, harness=harness)
+                name = hashlib.sha256(session.encode("utf-8")).hexdigest()
+                if harness in ("claude", "antigravity"):
+                    # First: an unreadable window marker cannot drop it. Claude and Antigravity Stops consume it.
+                    put(folder / (name + ".cli"), {"at": now})
+                edited = folder / (name + ".edited")
+                previous = json.loads(edited.read_text(encoding="utf-8")) if edited.exists() else None
+                # The window opened by the first edit stays, as for PostToolUse; only knowledge evidence is added.
+                marker = dict(previous) if previous is not None else {"at": now}
+                if has_knowledge:
+                    marker['knowledge'] = True
+                if marker != previous:
+                    put(edited, marker)
+            except Exception:
+                pass  # one unreadable sibling marker cannot drop another present client's reminder
     except Exception:
         pass  # reminder bookkeeping never costs the write that already succeeded
 
