@@ -13,7 +13,7 @@ import time
 
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
-from beyin_v3 import (PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
+from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
                       effective_visibility, pack_context, pack_widened)
 
 
@@ -269,8 +269,13 @@ def policy_local_only(vault_root):
     policy = read_remote_policy(vault_root)
     if policy is None:
         return None
-    folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
-    files = {_policy_key(name) for name in policy['local_only_files']}
+    return _path_rule(vault_root, policy['local_only_folders'], policy['local_only_files'])
+
+
+def _path_rule(vault_root, folders, files=(), *, unresolved=True):
+    """True for a source in one of the folders or files; `unresolved` for a path outside the vault."""
+    folders = tuple(_policy_key(folder) + '/' for folder in folders)
+    files = {_policy_key(name) for name in files}
     root = os.path.realpath(vault_root)
 
     def matches(path):
@@ -288,9 +293,9 @@ def policy_local_only(vault_root):
         try:
             real = os.path.relpath(os.path.realpath(os.path.join(root, source)), root)
         except (OSError, ValueError):
-            return True
+            return unresolved
         if os.path.isabs(real) or real == os.pardir or real.startswith(os.pardir + os.sep):
-            return True
+            return unresolved
         return matches(real)
     return local_only
 
@@ -299,7 +304,7 @@ def remote_gate(store):
     """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
 
     Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
-    auto_context) builds this once per call and filters with it right before cards are
+    auto_context) builds this, through advisor_gate(), once per call and filters with it right before cards are
     made, so a record read from the index, the passage index or a cached request meets
     the same decision. Matching is by path, so a note created later in a listed folder is
     covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
@@ -314,6 +319,22 @@ def remote_gate(store):
         sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
         return remote_allowed(record) and not any(local_only(source) for source in sources)
     return allowed
+
+
+def advisor_gate(store):
+    """remote_gate() for Jev itself: session logs (daily/) never go to a provider either.
+
+    With or without a policy file, on every advisor path, and also when a search setting
+    (strict_keep) or a homepage brings one in. Apart from remote_gate because the Ruya lab uses
+    that one to read the user's session logs.
+    """
+    allowed = remote_gate(store)
+    session_log = _path_rule(store.vault_root, [folder.rstrip('/') for folder in MemoryStore.STRICT_EXCLUDE], unresolved=False)
+
+    def sendable(record):
+        sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
+        return allowed(record) and not any(session_log(source) for source in sources)
+    return sendable
 
 
 def remote_policy_status(vault_root):
@@ -468,7 +489,7 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
                              diagnostics=mode.get('diagnostics', []), scores={})
         return result
     try:
-        sendable = remote_gate(store)
+        sendable = advisor_gate(store)
     except ValueError:
         result['jev'] = _clear({'mode': mode['mode']}, 'remote_policy_invalid')
         return result
@@ -694,7 +715,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             or not isinstance(query, str) or len(query.strip()) < AUTO_MIN_CHARS):
         return context
     try:
-        allowed = remote_gate(store)
+        allowed = advisor_gate(store)
     except ValueError:
         client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], outcome='skipped_remote_policy'))
         return context
@@ -1002,7 +1023,7 @@ def _source_guard(store, records, project, sent=None):
 
     def allowed(rows=sent):
         try:
-            gate = remote_gate(store)
+            gate = advisor_gate(store)
         except ValueError:
             return False
         return all(gate(r) for r in rows)
@@ -1068,7 +1089,7 @@ def review_candidate(store, proposal, *, project, transport=None):
     enabled = mode['valid'] and mode['mode'] != 'off' and 'review' in mode.get('features', [])
     if enabled:
         try:
-            allowed = remote_gate(store)
+            allowed = advisor_gate(store)
         except ValueError:
             return dict(status='advisory_only', approved=False, memory_written=False,
                         jev=_clear({'mode': mode['mode']}, 'remote_policy_invalid'))
@@ -1187,7 +1208,7 @@ def verify_answer(store, claims, *, project, transport=None):
     if enabled:
         _safe(store, claims)
         try:
-            allowed = remote_gate(store)
+            allowed = advisor_gate(store)
         except ValueError:
             allowed = None
     # Validate the whole request before any network call.

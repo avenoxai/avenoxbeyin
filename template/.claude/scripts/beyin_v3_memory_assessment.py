@@ -5,7 +5,7 @@ import json
 import beyin_v3_jev_client as client
 from beyin_v3 import rejected_matches
 from beyin_v3_jev import (_eligible, _verified_evidence, _safe, _signature, _calibration, _source_guard,
-                          context_limit, context_size_detail, limits, remote_gate, source_context)
+                          context_limit, context_size_detail, limits, advisor_gate, source_context)
 
 
 def _time(value):
@@ -73,7 +73,7 @@ def _assess(store, proposal, *, project, transport):
         return result
     all_records = refs + priors
     try:
-        allowed = remote_gate(store)
+        allowed = advisor_gate(store)
     except ValueError:
         result['diagnostics'] = ['remote_policy_invalid']
         return result
