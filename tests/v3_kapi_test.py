@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -540,6 +541,7 @@ class BridgeKapiTest(Base):
         self.assertIn('"Örnek app"', text)  # the name as written, not escaped
         self.assertIn('ayir', text)
         self.assertIn(str(self.vault / 'beyin.py'), text)
+        self.assertTrue(text.endswith('context "topic" --project \'Örnek app\' --json.'), text)
         self.assertLessEqual(len(text), 1500)
         edit = dict(payload, hook_event_name='PostToolUse', event_id='e-2', tool_name='Edit',
                     tool_input={'file_path': str(self.app / 'README.md')}, cwd=str(self.app))
@@ -593,6 +595,8 @@ class BridgeKapiTest(Base):
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
         full = self.start_text(self.app, 'second')
+        full, count = re.subn(r'\nFor recall within this project: .* --json\.', '', full)
+        self.assertEqual(count, 1)
         self.assertIn('"metadata"', full)
 
         def at(limit):

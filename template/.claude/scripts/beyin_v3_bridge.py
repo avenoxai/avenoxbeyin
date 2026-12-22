@@ -2082,14 +2082,16 @@ def _main(argv=None):
         suffix += ('Read vault sources before claiming facts. Do not infer completion from checkpoints. '
                    'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
         if link:
+            block = ''
             try:
                 # Only what the grant includes, rendered once at its fixed cap; whole or not at all.
                 from beyin_v3_kapi import project_block
                 extra = project_block(vault, state, link)
                 if extra and len(prefix + note + suffix) + 2 + len(extra) <= args.context_chars:
-                    suffix += '\n\n' + extra
+                    block = '\n\n' + extra
             except Exception:
                 pass
+            suffix += block
             if gate:
                 # Keep the short hint if the full example would displace the approved summary.
                 example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
@@ -2098,6 +2100,10 @@ def _main(argv=None):
                           + ' for project notes, ')
                 if len(prefix + scoped + suffix) <= args.context_chars:
                     note = scoped
+            # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
+            recall = f'\nFor recall within this project: context "topic" --project {shlex.quote(link["project"])} --json.'
+            if len(prefix + note + suffix + recall) <= args.context_chars:
+                suffix = suffix.removesuffix(block) + recall + block
         text = prefix + note + suffix
         if not link and read_project_context(state):
             try:
