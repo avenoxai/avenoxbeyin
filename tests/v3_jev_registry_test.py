@@ -90,43 +90,113 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn('credentials_missing', result['diagnostics'])
 
+    OLD_ENV = dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL='https://old.invalid')
+    OWN_ENV = dict(VERCEL_API_KEY='own', VERCEL_BASE_URL='https://own.invalid')
+    OLD_CALL, OWN_CALL = ('https://old.invalid/v1/systemone', 'old'), ('https://own.invalid/v1/systemone', 'own')
+
+    def choose_vercel(self, saved, env):
+        """jev.json as `saved` (None: no file), then `--provider vercel` under `env`; the saved result."""
+        path = self.state / 'jev.json'
+        path.unlink(missing_ok=True)
+        if saved is not None:
+            path.write_text(json.dumps(saved))
+        with patch.dict(os.environ, env, clear=True):
+            status = client.set_mode(self.state, 'on', provider='vercel')
+        return json.loads(path.read_text()), status
+
     def test_choosing_vercel_uses_one_complete_pair(self):
-        old, own = ('https://old.invalid/v1/systemone', 'old'), ('https://own.invalid/v1/systemone', 'own')
-        old_env = dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL='https://old.invalid')
-        own_env = dict(VERCEL_API_KEY='own', VERCEL_BASE_URL='https://own.invalid')
-        saved = dict(base_url='https://old.invalid')
-        for name, config, env, expected in (
-                ('old pair in the environment', {}, old_env, old),
-                ('old pair with the saved address', saved, dict(TYPESAFE_API_KEY='old'), old),
-                ('an unrelated key does not replace it', {}, dict(old_env, VERCEL_API_KEY='own'), old),
-                ('nor with the saved address', saved, dict(TYPESAFE_API_KEY='old', VERCEL_API_KEY='own'), old),
-                ('nor does an unrelated address', {}, dict(old_env, VERCEL_BASE_URL='https://own.invalid'), old),
-                ('own pair', {}, own_env, own),
-                ('both complete: its own pair', saved, dict(old_env, **own_env), own),
-                ('own key with the saved address', saved, dict(VERCEL_API_KEY='own'), (old[0], 'own'))):
-            with self.subTest(name), patch.dict(os.environ, env, clear=True):
-                (self.state / 'jev.json').write_text(json.dumps(dict(config, mode='off', provider='vercel')))
-                status = client.set_mode(self.state, 'on', provider='vercel')
-                calls, _ = self.sent()
-                self.assertEqual(calls, [expected])
+        file_3_29 = dict(mode='off', provider='vercel')
+        with_address = dict(file_3_29, base_url='https://old.invalid')
+        only_old_key = dict(TYPESAFE_API_KEY='old')
+        for name, saved, env, expected in (
+                ('old pair in the environment, no file', None, self.OLD_ENV, self.OLD_CALL),
+                ('old pair in the environment', file_3_29, self.OLD_ENV, self.OLD_CALL),
+                ('old pair with the saved address', with_address, only_old_key, self.OLD_CALL),
+                ('an unrelated key does not replace it', file_3_29, dict(self.OLD_ENV, VERCEL_API_KEY='own'), self.OLD_CALL),
+                ('nor with the saved address', with_address, dict(only_old_key, VERCEL_API_KEY='own'), self.OLD_CALL),
+                ('nor does an unrelated address', file_3_29, dict(self.OLD_ENV, VERCEL_BASE_URL='https://own.invalid'), self.OLD_CALL),
+                ('own pair', None, self.OWN_ENV, self.OWN_CALL),
+                ('both complete: its own pair', with_address, dict(self.OLD_ENV, **self.OWN_ENV), self.OWN_CALL)):
+            with self.subTest(name):
+                _, status = self.choose_vercel(saved, env)
                 self.assertTrue(status['key_present'])
-                self.assertEqual(status['key_variable'], 'VERCEL_API_KEY' if expected[1] == 'own' else 'TYPESAFE_API_KEY')
+                self.assertEqual(status['key_variable'], 'VERCEL_API_KEY' if expected is self.OWN_CALL else 'TYPESAFE_API_KEY')
                 self.assertEqual(status['vercel']['endpoint'] + '/v1/systemone', expected[0])
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(self.sent()[0], [expected])
+
+    def test_no_later_environment_pairs_a_key_with_another_address(self):
+        gateway = 'https://typesafe-gateway.invalid'
+        typesafe = dict(mode='on', provider='typesafe', base_url=gateway)
+        variables = dict(VERCEL_API_KEY='own', VERCEL_BASE_URL='https://own.invalid', TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL=gateway)
+        subsets = [{k: v for i, (k, v) in enumerate(variables.items()) if mask >> i & 1} for mask in range(16)]
+        for name, saved, env, expected, needed in (
+                ('own pair chosen over a TypeSafe setup', typesafe, self.OWN_ENV, self.OWN_CALL, set(self.OWN_ENV)),
+                ('own pair chosen over a 3.29.0 bridge', dict(provider='vercel', base_url='https://old.invalid'), self.OWN_ENV,
+                 self.OWN_CALL, set(self.OWN_ENV)),
+                ('TypeSafe setup without a Vercel pair', typesafe, dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL=gateway),
+                 self.OWN_CALL, set(self.OWN_ENV)),
+                ('older pair', dict(provider='vercel', base_url='https://old.invalid'), dict(TYPESAFE_API_KEY='old'),
+                 self.OLD_CALL, {'TYPESAFE_API_KEY'}),
+                ('older pair, key set later', dict(provider='vercel', base_url='https://old.invalid'), {},
+                 self.OLD_CALL, {'TYPESAFE_API_KEY'})):
+            self.choose_vercel(saved, env)
+            for later in subsets:
+                with self.subTest(name, later=sorted(later)), patch.dict(os.environ, later, clear=True):
+                    calls, result = self.sent()
+                    self.assertEqual(calls, [expected] if needed <= set(later) else [])
+                    if not calls:
+                        self.assertEqual(result['network_requests'], 0)
+                        self.assertIn(result['diagnostics'], (['endpoint_invalid'], ['credentials_missing']))
+                        status = client.status(self.state)
+                        self.assertTrue(not status['key_present'] or status['vercel']['endpoint'] is None)
+        # Choosing it again under the TypeSafe variables does not turn them into a Vercel pair either.
+        self.choose_vercel(typesafe, {})
+        again = json.loads((self.state / 'jev.json').read_text())
+        written, _ = self.choose_vercel(again, dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL=gateway))
+        self.assertEqual(written['vercel'], {})
+
+    def test_the_bridge_address_never_becomes_typesafes_and_survives_a_switch(self):
+        saved = dict(mode='on', provider='vercel', base_url='https://old.invalid')
+        path = self.state / 'jev.json'
+        path.write_text(json.dumps(saved))
+        with patch.dict(os.environ, dict(TYPESAFE_API_KEY='old'), clear=True):
+            client.set_mode(self.state, 'on', provider='typesafe')
+            self.assertEqual(self.sent()[0], [('https://api.typesafe.ai/v1/systemone', 'old')])
+            self.assertNotIn('base_url', json.loads(path.read_text()))
+            client.set_mode(self.state, 'on', provider='vercel')
+            self.assertEqual(self.sent()[0], [self.OLD_CALL])
+            # TypeSafe's own address stays TypeSafe's, whatever is chosen in between.
+            path.write_text(json.dumps(dict(mode='on', base_url='https://typesafe-gateway.invalid')))
+            client.set_mode(self.state, 'on', provider='vercel')
+            self.assertEqual(self.sent()[0], [])
+            client.set_mode(self.state, 'on', provider='typesafe')
+            self.assertEqual(self.sent()[0], [('https://typesafe-gateway.invalid/v1/systemone', 'old')])
+
+    def test_an_unusable_bridge_address_never_blocks_a_switch_or_off(self):
+        for base in ('https://old%2einvalid', 'https://api.typesafe.ai/'):
+            with self.subTest(base=base), patch.dict(os.environ, dict(TYPESAFE_API_KEY='old'), clear=True):
+                (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', provider='vercel', base_url=base)))
+                client.set_mode(self.state, 'off')
+                self.assertEqual(client.set_mode(self.state, 'on', provider='typesafe')['mode'], 'on')
+                self.assertEqual(self.sent()[0], [('https://api.typesafe.ai/v1/systemone', 'old')])
 
     def test_no_spelling_of_the_typesafe_host_gets_the_vercel_key(self):
         # urllib or the name lookup turns each of these into api.typesafe.ai.
         for base in ('https://api.typesafe.ai', 'https://API.TypeSafe.ai/v1', 'https://api.typesafe.ai.', 'https://api.typesafe.ai:443',
                      'https://api%2etypesafe.ai', 'https://api.typesafe.ai%3a443', 'https://%61pi.typesafe.ai',
                      'https://\uff41pi.typesafe.ai', 'https://api\u3002typesafe\u3002ai'):
-            for config, env in (({}, dict(VERCEL_API_KEY='own', VERCEL_BASE_URL=base)),
-                                (dict(base_url=base), dict(VERCEL_API_KEY='own')),
-                                ({}, dict(TYPESAFE_API_KEY='old', TYPESAFE_BASE_URL=base))):
-                with self.subTest(base=ascii(base), env=sorted(env)), patch.dict(os.environ, env, clear=True):
-                    (self.state / 'jev.json').write_text(json.dumps(dict(config, mode='shadow', provider='vercel', vercel={})))
-                    calls, result = self.sent()
-                    self.assertEqual(calls, [])
-                    self.assertIn('endpoint_invalid', result['diagnostics'])
-                    self.assertIsNone(client.status(self.state)['vercel']['endpoint'])
+            with self.subTest(base=ascii(base)), patch.dict(os.environ, dict(VERCEL_API_KEY='own', VERCEL_BASE_URL=base), clear=True):
+                (self.state / 'jev.json').write_text(json.dumps(dict(mode='shadow', provider='vercel', vercel={})))
+                calls, result = self.sent()
+                self.assertEqual(calls, [])
+                self.assertIn('endpoint_invalid', result['diagnostics'])
+                self.assertIsNone(client.status(self.state)['vercel']['endpoint'])
+            with self.subTest(base=ascii(base), bound=True), patch.dict(os.environ, dict(TYPESAFE_API_KEY='old'), clear=True):
+                (self.state / 'jev.json').write_text(json.dumps(dict(
+                    mode='shadow', provider='vercel', vercel=dict(key='TYPESAFE_API_KEY', base_url=base))))
+                calls, result = self.sent()
+                self.assertEqual((calls, result['diagnostics']), ([], ['endpoint_invalid']))
 
     def test_a_vercel_file_saved_by_3_29_0_keeps_its_destination(self):
         other_app = dict(VERCEL_API_KEY='other-app', VERCEL_BASE_URL='https://other-app.invalid')
@@ -151,7 +221,9 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(written, dict(mode='shadow', provider='vercel', vercel={}))
         # Every top-level key 3.29.0 accepted: it reads this file as invalid and stays off.
         self.assertTrue(set(written) - set(client.DEFAULTS) - {'env_file', 'laya', 'openrouter'})
-        for block in (dict(base_url='https://x.invalid'), [], None):
+        for block in (dict(base_url='https://x.invalid'), dict(key='TYPESAFE_API_KEY'), [], None,
+                      dict(key='GEMINI_API_KEY', base_url='https://x.invalid'), dict(key='TYPESAFE_API_KEY', base_url=7),
+                      dict(key='TYPESAFE_API_KEY', base_url='https://x.invalid', model='m')):
             (self.state / 'jev.json').write_text(json.dumps(dict(written, vercel=block)))
             self.assertFalse(client.inspect_config(self.state)['valid'])
 

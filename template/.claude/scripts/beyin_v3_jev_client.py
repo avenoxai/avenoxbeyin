@@ -466,7 +466,8 @@ def _validated(config):
     if 'laya' in config or config['provider'] == 'laya':
         import beyin_v3_laya as laya
         config['laya'] = laya.validate(config.get('laya', {}))
-    if config.get('vercel', {}) != {} or (_unchosen(config) and config['mode'] != 'off'):
+    if 'vercel' in config: config['vercel'] = _vercel_block(config['vercel'])
+    if _unchosen(config) and config['mode'] != 'off':
         raise ValueError('config_invalid')
     for spec in PROVIDER_SPECS.values():
         if (spec.default_model or spec.custom_base) and (
@@ -769,8 +770,13 @@ def _environment(config):
     names = (key_variable(provider),)
     if provider in ('typesafe', 'vercel'):
         names += (provider.upper() + '_BASE_URL',)
-    if provider == 'vercel':
-        names += ('TYPESAFE_API_KEY', 'TYPESAFE_BASE_URL')
+    if provider == 'vercel' and config['vercel']:
+        names = (config['vercel']['key'],)  # bound to the address in the block
+    return _variables(config, names)
+
+
+def _variables(config, names):
+    """Named variables from the environment, else from the saved env_file."""
     values = {}
     if config.get('env_file'):
         path = Path(config['env_file'])
@@ -785,29 +791,56 @@ def _environment(config):
                 values[match[1]]=value
     for name in names:
         if name in os.environ: values[name]=os.environ[name]
-    return _vercel_pair(config, values) if provider == 'vercel' else values
+    return values
 
 
-def _vercel_pair(config, values):
-    """One complete key and address pair for a chosen Vercel; the two pairs are never mixed.
+def _chosen_vercel(saved):
+    """The `vercel` block for an explicit choice. It decides whose key goes to which address.
 
-    The VERCEL_* pair comes first, then the pair documented before it existed (TYPESAFE_API_KEY
-    with TYPESAFE_BASE_URL or a saved base_url). A VERCEL_API_KEY alone uses the saved base_url.
-    Without any address evaluate() stops: a TypeSafe key alone is no Vercel setup.
+    {} means VERCEL_API_KEY with VERCEL_BASE_URL, each required on every call. The documented older
+    setup (TYPESAFE_API_KEY with a bridge address) is bound here, once, to the address it has now;
+    no later environment can pair either key with another address. The older variables count as
+    Vercel's only in a vercel file from 3.29.0 or when nothing was saved: in any other setup they,
+    and the saved base_url, belong to TypeSafe. `saved` is the file before this choice.
     """
-    vercel = {name: value for name, value in values.items() if name.startswith('VERCEL_')}
-    older = {name: value for name, value in values.items() if name.startswith('TYPESAFE_')}
-    if vercel.get('VERCEL_API_KEY') and vercel.get('VERCEL_BASE_URL'):
-        return vercel
-    if older.get('TYPESAFE_API_KEY') and (
-            older.get('TYPESAFE_BASE_URL') or not _typesafe_host(config.get('base_url', DEFAULTS['base_url']))):
-        return older
-    return vercel
+    try: values = _variables(saved, ('VERCEL_API_KEY', 'VERCEL_BASE_URL', 'TYPESAFE_API_KEY', 'TYPESAFE_BASE_URL'))
+    except (OSError, ValueError): values = {}
+    if values.get('VERCEL_API_KEY') and values.get('VERCEL_BASE_URL'):
+        return {}
+    base = None
+    if _saved_before_blocks(saved):
+        base = values.get('TYPESAFE_BASE_URL') or saved.get('base_url')
+    elif not saved and values.get('TYPESAFE_API_KEY'):
+        base = values.get('TYPESAFE_BASE_URL')
+    if base and not _typesafe_host(base):
+        return dict(key='TYPESAFE_API_KEY', base_url=_service_address(base))
+    return saved.get('vercel', {})
+
+
+def _bridge_block(base):
+    """The bridge address of an older vercel file, kept in its block when another provider is chosen."""
+    try: return dict(vercel=_vercel_block(dict(key='TYPESAFE_API_KEY', base_url=base)))
+    except ValueError: return {}
+
+
+def _saved_before_blocks(saved):
+    """A vercel file from 3.29.0 or older: its top-level base_url is the bridge's, not TypeSafe's."""
+    return saved.get('provider') == 'vercel' and 'vercel' not in saved
+
+
+def _vercel_block(block):
+    if block == {}:
+        return {}
+    if not isinstance(block, dict) or set(block) != {'key', 'base_url'} or block['key'] != 'TYPESAFE_API_KEY':
+        raise ValueError('config_invalid')
+    base = _service_address(block['base_url'])
+    if _typesafe_host(base): raise ValueError('endpoint_invalid')
+    return dict(block, base_url=base)
 
 
 def _vercel_address(config, env):
-    base = env.get('VERCEL_BASE_URL', env.get('TYPESAFE_BASE_URL', config['base_url']))
-    if _typesafe_host(base):  # also the default base_url: no Vercel address was given
+    base = config['vercel'].get('base_url') or env.get('VERCEL_BASE_URL')
+    if not base or _typesafe_host(base):  # never the saved base_url: that one is TypeSafe's
         raise ValueError('endpoint_invalid')
     return _service_address(base)
 
@@ -820,10 +853,11 @@ def _typesafe_host(url):
         return False  # _endpoint refuses it
 
 
-def _credential(env, provider):
-    """(variable, key) of the pair in use."""
-    names = (key_variable(provider),) + (('TYPESAFE_API_KEY',) if provider == 'vercel' else ())
-    return next(((name, env[name]) for name in names if env.get(name)), (names[0], None))
+def _credential(env, config):
+    """(variable, key) for the saved provider."""
+    account = _account(config)
+    name = config['vercel'].get('key', 'VERCEL_API_KEY') if account == 'vercel' else key_variable(account)
+    return name, env.get(name)
 
 
 # Names that skip the proxy (_opener).
@@ -1178,7 +1212,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             result['diagnostics'].append('cache_provider_unverified' if str(exc) == 'cache_provider_unverified' else 'cache_unavailable')
         # laya-serve needs a key only when it was started with LAYA_API_KEY.
         # A saved provider never falls back to another one's key.
-        key=(env.get('LAYA_API_KEY') or '') if laya else _credential(env, account)[1]
+        key=(env.get('LAYA_API_KEY') or '') if laya else _credential(env, config)[1]
         if not key and not laya: raise ValueError('credentials_missing')
         remaining=config['timeout']-(time.monotonic()-started)
         if remaining<=0: raise ValueError('deadline_exceeded')
@@ -1383,7 +1417,7 @@ def status(vault):
     if key_checked:
         try:
             env = _environment(config)
-            key_present = bool(_credential(env, _account(config))[1])
+            key_present = bool(_credential(env, config)[1])
         except Exception: pass
     try: saved=_validated(dict(DEFAULTS,**_supplied(vault)))['mode']
     except Exception: saved='off'
@@ -1445,7 +1479,7 @@ def status(vault):
                 address = parsed.scheme + '://' + parsed.netloc
             except ValueError: pass
         result.update(vercel=dict(model=config['model'], endpoint=address),
-                      key_variable=_credential(env, 'vercel')[0])
+                      key_variable=_credential(env, config)[0])
     if provider and _saved_spec(provider).shadow_only:
         result[provider] = dict(model=config['model'], endpoint=_service_url(_saved_spec(provider), config))
         result.update(key_variable=key_variable(provider), shadow_only=True,
@@ -1480,15 +1514,19 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     OpenRouter is saved only when named here: no key in the environment ever chooses it.
     provider='google' works like openrouter: a `google` block, only `model`, never chosen by a key.
     provider='openai' works the same way with an `openai` block.
-    provider='vercel' writes an empty `vercel` block: the choice, and the same rollback reason. A
-    file saved without it (3.29.0 or older) is never given one except by naming the provider here.
+    provider='vercel' writes a `vercel` block (_chosen_vercel): the choice, and the same rollback
+    reason. A file saved without it (3.29.0 or older) gets one only by naming a provider here; its
+    bridge address then moves into the block, so TypeSafe never inherits it.
     """
     supplied=_supplied(vault)
+    saved=dict(supplied)
     if mode is not None: supplied['mode']=mode
     if provider is not None:
         if provider not in PROVIDERS: raise ValueError('provider_unknown')
         supplied['provider']=provider
-        if provider == 'vercel': supplied['vercel'] = {}
+        if provider == 'vercel': supplied['vercel'] = _chosen_vercel(saved)
+        elif _saved_before_blocks(saved): supplied.update(_bridge_block(saved.get('base_url')))
+        if _saved_before_blocks(saved): supplied.pop('base_url', None)
     if supplied.get('provider') in SHADOW_ONLY and supplied.get('mode',DEFAULTS['mode'])=='on':
         raise ValueError('laya_shadow_only')
     options=dict(laya or {})
