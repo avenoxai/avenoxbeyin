@@ -29,7 +29,8 @@ OKUMA_SINIRI = 8 * 1024 * 1024  # baytlar: daha uzun dökümün yalnız sonu oku
 
 
 def simdi():
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+    # Saniyeye kesilirse istekle aynı saniyede yazılan kanıt istekten önce görünür (istek ms taşır).
+    return datetime.now(timezone.utc).isoformat(timespec='microseconds')
 
 
 def zaman(deger):
