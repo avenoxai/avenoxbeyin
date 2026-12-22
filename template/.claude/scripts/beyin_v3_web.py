@@ -342,9 +342,10 @@ class Core:
             return [dict(row, record_id=by_source[row['path']]) if row.get('path') in by_source else row
                     for row in rows]
 
+        from beyin_v3 import _status_value  # `durum` stands in for a missing status, as in the core
         drafts = []
         for r in eligible:
-            status = str(r.get('status') or '').strip().casefold()
+            status = str(_status_value(r) or '').strip().casefold()
             if status in ('taslak', 'draft', 'proposed'):
                 drafts.append(r)
         drafts.sort(key=lambda r: str(r.get('created_at') or r.get('updated_at') or '9999'))
@@ -352,7 +353,7 @@ class Core:
             'id': r['id'],
             'baslik': _title(r),
             'kaynak': r.get('source'),
-            'durum': _text(r.get('status')),
+            'durum': _text(_status_value(r)),
             'tarih': _text(r.get('created_at') or r.get('updated_at')),
         } for r in drafts]
         tasks = triage_res.get('tasks') or {}
