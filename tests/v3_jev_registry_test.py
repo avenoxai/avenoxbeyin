@@ -385,6 +385,13 @@ class RegistryTest(unittest.TestCase):
                     status = client.status(self.state)
                     self.assertEqual(status['config_issue'], 'credential_in_setting')
                     self.assertNotIn(model, json.dumps(status))
+            # The address is compared as well, with the key of every provider.
+            path.write_text(json.dumps(dict(mode='shadow', provider='vercel', vercel={})))
+            for address in ('https://own.invalid/' + opaque, 'https://own.invalid/%5A' + opaque[1:], 'https://own.invalid/other-' + 'app-key-0123'):
+                with patch.dict(os.environ, dict(VERCEL_BASE_URL=address, OPENAI_API_KEY='other-app-key-0123')):
+                    calls, result = self.sent()
+                    self.assertEqual((calls, result['diagnostics']), ([], ['credential_in_setting']))
+                    self.assertEqual(client.status(self.state)['vercel']['missing'], ['VERCEL_BASE_URL'])
             # A TypeSafe file shows no model and keeps working as in 3.29.0.
             path.write_text(json.dumps(dict(mode='shadow', model=opaque)))
             self.assertNotIn('config_issue', client.status(self.state))

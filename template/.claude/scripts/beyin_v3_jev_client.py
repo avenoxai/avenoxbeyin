@@ -847,6 +847,7 @@ def _vercel_address(config, env):
     """VERCEL_BASE_URL and nothing else: the saved base_url and TYPESAFE_BASE_URL are TypeSafe's."""
     base = env.get('VERCEL_BASE_URL')
     if not base or _typesafe_host(base): raise ValueError('endpoint_invalid')
+    if _holds_known_key(config, base): raise ValueError('credential_in_setting')
     return _service_address(base)
 
 
