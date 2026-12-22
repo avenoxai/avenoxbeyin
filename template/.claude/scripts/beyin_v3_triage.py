@@ -283,13 +283,6 @@ def scan_inbox(vault: Path, now: float, state: Path | None = None, *, include_no
         return _inbox_unavailable('inbox_scan_failed', type(exc).__name__)
 
 
-def _scan_keys(vault, state):
-    if state is None:
-        return frozenset()
-    from beyin_v3_index import exclusions
-    return exclusions(state, vault)[0]
-
-
 def _scan_exclusion_keys(vault, state):
     if state is None:
         return frozenset(), frozenset()
