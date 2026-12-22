@@ -91,6 +91,15 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(cikti['decision'], 'block')
         self.assertIn('posta-kontrol çalışmadı', cikti['reason'])
 
+    def test_unicode_satir_ayirici_istegi_gizlemez(self):
+        # JSON bu karakterleri ham taşıyabilir; bir JSONL kaydını yalnız \n bitirir.
+        # Niyet yalnız son istekte geçer: kayıt bölünürse kural eski isteğe bakıp susar.
+        self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
+        for ayirici in ('\u2028', '\u2029', '\x85'):
+            with self.subTest(ayirici=hex(ord(ayirici))):
+                cikti = self.calistir(self.dokum(istek='şunu yapıştırdım' + ayirici + 'fatura geldi mi'))
+                self.assertEqual(cikti.get('decision'), 'block')
+
     def test_ikinci_stopta_engellemez(self):
         self.yaz_kurallar('engelle')
         olay = dict(self.dokum(), stop_hook_active=True)
