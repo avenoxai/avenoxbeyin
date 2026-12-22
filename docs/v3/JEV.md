@@ -116,7 +116,7 @@ Kurulu kasada karşılığı: `python beyin.py context "kısa notlar" --project 
 
 `remote_allowed: false` veya `sensitivity: sensitive` kaynak metaverisi, başlık dahil kaydın Jev'e gönderilmesini engeller. Notlara dokunmadan bütün bir klasörü yerelde tutmak için [`.beyin-remote.json`](#klasörle-yerelde-tutma-isteğe-bağlı) kullanılır. `remote_allowed` için metin değil JSON/YAML boolean kullanın. Yerelde uygun bulunan böyle kaynaklar, uzakta seçilenlerle dönüşümlü paketlenir; bütün kotayı baştan kaplayamazlar. `aliases: ["ses ofseti", "audio offset"]` yerel aday aramasını genişletir; izin kapılarını aşmaz.
 
-Çağrıdan sonra kaynak hashleri, indeks revizyonları ve erişim koşulları yeniden kontrol edilir. Değişim varsa puan atılır ve güncel yerel sonuç kullanılır. Timeout, 429, eksik anahtar veya bozuk yanıt yerel sonuçları engellemez. Teşhislerde ham servis hataları bulunmaz.
+İstek yalnız gizlilik denetiminin yapıldığı ayarla gönderilir: denetim sürerken Jev açılır ya da sağlayıcı değişirse o çağrıda hiçbir şey gitmez. Kaynak dosyalar ve `.beyin-remote.json` gönderimden hemen önce bir kez daha okunur. Çağrıdan sonra kaynak hashleri, indeks revizyonları ve erişim koşulları yeniden kontrol edilir. Değişim varsa puan atılır ve güncel yerel sonuç kullanılır. Timeout, 429, eksik anahtar veya bozuk yanıt yerel sonuçları engellemez. Teşhislerde ham servis hataları bulunmaz.
 
 ### Klasörle proje kapsamı (isteğe bağlı)
 

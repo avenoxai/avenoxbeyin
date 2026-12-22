@@ -1042,7 +1042,10 @@ def _cache_path(vault, digest):
     return path
 
 
-def evaluate(vault, query, candidates, *, source_versions=None, scope='user', facets=None, transport=None, purpose='retrieval', timeout_cap=None, source_guard=None):
+def evaluate(vault, query, candidates, *, source_versions=None, scope='user', facets=None, transport=None, purpose='retrieval', timeout_cap=None, source_guard=None, checked_policy=None):
+    """One bounded request. checked_policy is the inspect_config() result the caller chose and
+    screened its text under: with any other setting now in force nothing is sent, so text that
+    was not screened because Jev was off cannot leave when it is switched on in between."""
     started=time.monotonic()
     result=dict(mode='off',scores={},facet_scores={},relations={},diagnostics=[],degraded=False,cache_hit=False,
                 usage={},latency_ms=0,request_hash=None,reported_model=None,network_requests=0,http_requests=0,
@@ -1057,6 +1060,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         result['quantized_probability_count']=0
         if config['mode']=='off': return result
         if not policy['valid'] or load_config(vault) != config: raise ValueError('configuration_changed')
+        if checked_policy is not None and policy != checked_policy: raise ValueError('configuration_changed')
         if FEATURE_OF[purpose] not in config['features']:
             result['mode']='off'; result['diagnostics'].append('feature_disabled')
             return result
