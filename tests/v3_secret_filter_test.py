@@ -281,6 +281,20 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text[:24]):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_sentry_organization_token_ends_where_its_secret_does(self):
+        # The claim keeps its base64 padding, so the org name decides whether = precedes the secret.
+        paddings = set()
+        for org in ('acme', 'acme1', 'acme12'):
+            claim = base64.b64encode(json.dumps({'iat': 1766000000.0, 'url': 'https://sentry.io',
+                                                 'org': org}).encode()).decode()
+            paddings.add(claim.count('='))
+            value = 'sntrys_' + claim + '_' + 'k' * 43
+            with self.subTest(org=org):
+                self.assertEqual(redact(value + '.', self.state), ('[REDACTED].', 1))
+                for text in (value + 'k', value + '_x', 'sntrys_' + claim.replace('eyJ', 'abc', 1) + '_' + 'k' * 43):
+                    self.assertEqual(redact(text, self.state), (text, 0))
+        self.assertEqual(paddings, {0, 1, 2})
+
     def test_planetscale_sentence_punctuation(self):
         for size in (32, 43, 64):
             token = 'pscale_pw_' + 'x.y' + 'a' * (size - 3)
