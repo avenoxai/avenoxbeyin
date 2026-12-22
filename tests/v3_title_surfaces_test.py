@@ -39,6 +39,7 @@ TABLE = (
     ('frontmatter comment', '---\n# yorum\ntags: [a]\n---\n# Başlık\n', 'Başlık', {}),
     ('closing hashes', '# Başlık ##\n', 'Başlık', {}),
     ('name that ends in a hash', '# Neden C#\n', 'Neden C#', {}),
+    ('heading without text above the H1', '#\n\n# Başlık\n', 'Başlık', dict.fromkeys(TOP_H1, STEM)),
     ('only tags', '#görev #acil\n', STEM, {}),
     ('no space after the hash', '#Faturayı öde\nmetin\n', STEM, {'web': '#Faturayı öde'}),
     ('hash inside the text', 'C# notları\nmetin\n', STEM, {'web': 'C# notları'}),
@@ -89,6 +90,10 @@ class TitleSurfacesTest(unittest.TestCase):
             for surface in SURFACES:
                 with self.subTest(note=name, surface=surface):
                     self.assertEqual(found[surface], own.get(surface, title))
+
+    def test_a_long_heading_is_cut_in_the_lists(self):
+        record = {'text': '# ' + 'a' * 300, 'source': 'notes/a.md'}
+        self.assertEqual((len(core._list_title(record)), len(web._title(record))), (160, 200))
 
 
 if __name__ == '__main__':

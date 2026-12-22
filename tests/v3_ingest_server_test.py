@@ -473,6 +473,10 @@ class IngestServerTest(unittest.TestCase):
             target, _ = ingest_server.save_capture(self.vault, {'title': 'Market', 'text': text})
             body = target.read_text(encoding='utf-8').split('---\n', 2)[2]
             self.assertEqual(body.strip().split('\n\n', 1), ['# Market', text])
+        target, _ = ingest_server.save_capture(self.vault, {'title': 'Market', 'text': '# Süt\nal'})
+        self.assertEqual(target.read_text(encoding='utf-8').split('---\n', 2)[2].strip(), '# Süt\nal')
+        target, _ = ingest_server.save_capture(self.vault, '#ev\n' + 'a' * 100)
+        self.assertIn('\n# ' + 'a' * 60 + '\n', target.read_text(encoding='utf-8'))
 
     def test_plain_text_that_also_reads_as_json_is_saved_as_written(self):
         server = ingest_server.create_server(self.vault, port=0)
