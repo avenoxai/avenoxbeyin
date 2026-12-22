@@ -16,6 +16,11 @@ Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, cont
 
 ## Günlük receipt düzeni
 
+Kaydın başlığındaki damga, receipt'in yazıldığı yerin saati ve ofsetidir
+(`2026-12-15T19:27:02.964740+01:00`). Kasa sonradan başka bir saat diliminde açılsa da
+değişmez. 3.29.0 ve öncesinde yazılmış receipt'ler UTC (`+00:00`) damgasını korur. Dosya
+adı ise açılan makinenin yerel günüdür.
+
 `python3 beyin.py preferences --daily-layout flat` günlük receipt görünümlerini
 `daily/YYYY-MM-DD.md` yoluna yazar. Varsayılan `v3`, mevcut `daily/v3/YYYY-MM-DD.md`
 düzenini korur; geri dönmek için `--daily-layout v3` kullan. Tercih sonraki `sync` ile
