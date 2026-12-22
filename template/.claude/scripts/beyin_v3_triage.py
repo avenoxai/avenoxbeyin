@@ -479,11 +479,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 raw_title_val = _front_values(text[:4096], ('title', 'baslik'), fold_values=False)
                 title = raw_title_val.get('title') or raw_title_val.get('baslik') or ''
                 if not title:
-                    for line in live_lines:
-                        # A heading needs a space after its #s; #etiket is an Obsidian tag.
-                        if re.match(r'#{1,6}[ \t]', line):
-                            title = line.lstrip('#').strip()
-                            break
+                    title = _heading_title(body.splitlines())
                 if not title:
                     title = Path(f).stem
 
@@ -587,6 +583,19 @@ def _unfenced_thread_lines(lines):
             fence = opened[1]
             continue
         yield line
+
+
+def _heading_title(lines, level=6):
+    """Text of the first heading down to `level` outside fences, '' without one.
+
+    #etiket is an Obsidian tag, not a heading: a heading has a space after its #s.
+    """
+    from beyin_v3_passage import _heading
+    for line in _unfenced_thread_lines(lines):
+        heading = _heading(line)
+        if heading and heading[0] <= level and heading[1]:
+            return heading[1]
+    return ''
 
 
 def _bullet_topics(lines):
@@ -734,6 +743,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
         def is_distillation_path_excluded(relative):
             folded = relative.casefold()
             return folded.startswith('knowledge/v3/') or folded in ('knowledge/index.md', 'knowledge/log.md')
+    from beyin_v3_compact import _frontmatter_end
 
     vault = Path(vault).resolve()
     excluded = _scan_keys(vault, state)
@@ -797,11 +807,8 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                         val = _front_values(head, ('title', 'baslik'), fold_values=False)
                         title = val.get('title') or val.get('baslik') or ''
                         if not title:
-                            for line in head.splitlines():
-                                sline = line.strip()
-                                if re.match(r'#{1,6}[ \t]', sline):
-                                    title = sline.lstrip('#').strip()
-                                    break
+                            lines = head.splitlines()
+                            title = _heading_title(lines[_frontmatter_end(lines):])
                     except OSError:
                         pass
 

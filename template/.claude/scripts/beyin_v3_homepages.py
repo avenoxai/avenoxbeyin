@@ -72,7 +72,8 @@ def _source_title(source, metadata, body):
     title = metadata.get('title')
     if isinstance(title, str) and title.strip() and not any(c in title for c in '\r\n'):
         return title.strip()
-    first = next((line.strip() for line in body.splitlines() if line.strip()), '')
+    from beyin_v3 import _naming_lines
+    first = next(_naming_lines(body), '')
     heading = re.fullmatch(r'# +(.+?)(?: +#+)?', first)
     return heading[1] if heading else source.rsplit('/', 1)[-1][:-3]
 
