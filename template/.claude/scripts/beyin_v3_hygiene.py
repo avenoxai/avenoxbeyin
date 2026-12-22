@@ -390,9 +390,11 @@ def _front_status(text):
 
 def _archived_body(text):
     """Frontmatter marks an archive or a closed record: its body grows by design."""
+    from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
     values = _front_values(text, ('type', 'durum', 'status'))
-    return (values.get('type') == 'gecmis' or values.get('durum') in ('arsiv', 'archive') or
-            values.get('status') in ('done', 'cancelled'))
+    # Either field, in the words the core retires a note or closes a task with.
+    words = {_status_word({'status': values[key]}) for key in ('durum', 'status') if values.get(key)}
+    return values.get('type') == 'gecmis' or bool(words & (RETIRED_STATUSES | CLOSED_TASK_STATUSES))
 
 
 def _excluded(relative, companions=frozenset()):

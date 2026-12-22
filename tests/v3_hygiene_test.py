@@ -466,6 +466,22 @@ class RealLayoutTest(unittest.TestCase):
             measured = hygiene.file_over_cap(self.vault, self.vault / 'Makaleler' / name)
             self.assertEqual(None if measured is None else measured[1], expected, name)
 
+    def test_retired_and_closed_statuses_are_archives_in_either_field(self):
+        # The audit advises `status: archived`; the core retires these words and closes these
+        # tasks in either spelling, so the cap must not bite any of them.
+        body = 'kelime ' * 900
+        for front in ('status: archived', 'status: superseded', 'status: arşiv', 'status: tamamlandı',
+                      'durum: bitti', 'durum: archived', 'durum: eski'):
+            with self.subTest(front=front):
+                path = self.vault / 'Makaleler' / 'kapali.md'
+                path.write_text(f'---\n{front}\n---\n' + body, encoding='utf-8')
+                self.assertIsNone(hygiene.file_over_cap(self.vault, path))
+        for front in ('status: active', 'durum: aktif', 'status: arşivlenecek'):
+            with self.subTest(front=front):
+                path = self.vault / 'Makaleler' / 'acik.md'
+                path.write_text(f'---\n{front}\n---\n' + body, encoding='utf-8')
+                self.assertEqual(hygiene.file_over_cap(self.vault, path), (900, True))
+
     def test_utf8_bom_frontmatter_strips_header_and_respects_archive_markers(self):
         done = self.vault / 'Makaleler/done-bom.md'
         done.write_text('---\r\nstatus: done\r\n---\r\n' + 'kelime ' * 600, encoding='utf-8-sig', newline='')
