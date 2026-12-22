@@ -57,13 +57,14 @@ _TURKISH_NAME = (r"(?:(?:parola|şifre|sifre)(?:s[ıi]|m[ıi]z|n[ıi]z|m|n)?"
 # pwd stay text: "pass" is a word, and PWD=/path is the working directory.
 _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysql_pwd"
                         r"|(?<=_)pass|(?<=;)pwd|(?<=;[ \t])pwd")
+# Rails keeps its root secret in secret_key_base, so that suffix is part of the name.
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
 # such as MYSECRET.
 _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
                 r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
-                r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key"
+                r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
                 r"|mnemonic(?:[_ -]?phrase)?|(?:seed|recovery)[_ -]?phrase"

@@ -666,6 +666,19 @@ class SecretEnvAssignmentsTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_rails_secret_key_base_redacts(self):
+        # Rails signs and encrypts sessions and credentials with secret_key_base (SECRET_KEY_BASE in
+        # the environment); unlike SECRET_KEY_ID it is the secret itself.
+        for text in (f'SECRET_KEY_BASE={VALUE}', f'export SECRET_KEY_BASE="{VALUE}"',
+                     f'  secret_key_base: {VALUE}', f'"secretKeyBase": "{VALUE}"'):
+            with self.subTest(text=text):
+                filtered, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(VALUE, filtered)
+        for text in (f'SECRET_KEY_ID={VALUE}', f'SECRET_KEY_BASENAME={VALUE}', 'SECRET_KEY_BASE=short'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_subscript_and_command_forms_redact(self):
         for text, expected in (
                 (f'os.environ["TYPESAFE_API_KEY"] = "{VALUE}"', 'os.environ[[REDACTED]'),
