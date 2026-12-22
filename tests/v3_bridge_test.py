@@ -2519,6 +2519,37 @@ class WindowsOwnerMetadataTest(unittest.TestCase):
               self.assertRaisesRegex(OSError, r'/setowner "\*S-1-5-21-1-2-3-1002"')):
             self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
 
+    def test_an_owner_that_cannot_be_named_leaves_a_placeholder_and_no_none(self):
+        for named in ({}, {'source': 'BUILTIN\\Administrators'}):
+            with (self.subTest(named=named), patch.object(bridge, '_windows_owner_name', side_effect=named.get),
+                  self.assertRaises(OSError) as ctx):
+                self.check({'source': (b'admins', b'same'), 'staged': (b'user', b'same')})
+            self.assertIn('icacls "source" /setowner "<user>"', str(ctx.exception))
+            self.assertNotIn('None', str(ctx.exception))
+
+    def test_a_refused_group_and_dacl_copy_is_raised_before_the_owner_is_tried(self):
+        import ctypes
+
+        calls = []
+        fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(lambda *args: calls.append(args[1]) or 0)})
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=lambda path, parts: path.encode()),
+              patch.object(ctypes, 'WinDLL', create=True, return_value=fake),
+              patch.object(ctypes, 'get_last_error', create=True, return_value=5),
+              patch.object(ctypes, 'WinError', create=True, side_effect=lambda code: PermissionError(code, 'denied'))):
+            with self.assertRaises(PermissionError):
+                bridge._copy_windows_security_metadata('source', 'staged')
+        self.assertEqual(calls, [0x06])
+
+    def test_an_owner_copy_that_cannot_start_is_left_to_the_gate(self):
+        import ctypes
+
+        def descriptor(path, parts):
+            return b'same' if parts == 0x06 else path.encode()
+
+        with (patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor),
+              patch.object(ctypes, 'WinDLL', create=True, side_effect=OSError('advapi32 unavailable'))):
+            bridge._copy_windows_security_metadata('source', 'staged')
+
     def copy_then_check(self, *, owner_assignable):
         """Copy, then run the real gate, against one stateful fake advapi32 and kernel32 (#1600)."""
         import ctypes
