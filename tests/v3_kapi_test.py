@@ -594,21 +594,30 @@ class BridgeKapiTest(Base):
         self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
         full = self.start_text(self.app, 'second')
         self.assertIn('"metadata"', full)
-        limit = len(full) - 1
-        payload = dict(hook_event_name='SessionStart', session_id='third', cwd=str(self.app))
-        result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
-                                 '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
-                                 '--context-chars', str(limit)], input=json.dumps(payload), env=self.env,
-                                cwd=self.app, capture_output=True, text=True, encoding='utf-8', timeout=60)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
-        self.assertLessEqual(len(text), limit)
+
+        def at(limit):
+            payload = dict(hook_event_name='SessionStart', session_id='third', cwd=str(self.app))
+            result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
+                                     '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
+                                     '--context-chars', str(limit)], input=json.dumps(payload), env=self.env,
+                                    cwd=self.app, capture_output=True, text=True, encoding='utf-8', timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+            self.assertLessEqual(len(text), limit)
+            return text
+        self.assertIn('"metadata"', at(len(full)))
+        text = at(len(full) - 1)
         self.assertIn('metadata.project', text)
         self.assertIn('Önceki karar', text)
+        # Without room for the summary too, the instructions still arrive.
+        text = at(len(text) - 1)
+        self.assertIn('metadata.project', text)
+        self.assertNotIn('Önceki karar', text)
         (self.vault / '.beyin-parts.json').write_text('{"parts":{"jobs/receipt-gate":"off"}}', encoding='utf-8')
         disabled = self.start_text(self.app, 'fourth')
         self.assertIn('Linked folder', disabled)
         self.assertNotIn('note-create', disabled)
+        self.assertNotIn('metadata', disabled)
 
     def test_linked_cli_write_reaches_stop_from_another_subfolder(self):
         setup = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'antigravity')
