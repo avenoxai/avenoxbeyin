@@ -112,7 +112,7 @@ def extract_docx(raw):
                         return
                     if item.tag == W + 't':
                         pieces.append(item.text or '')
-                    elif item.tag == W + 'tab':
+                    elif item.tag in (W + 'tab', W + 'ptab'):  # ptab: a tab to an absolute position
                         pieces.append('\t')
                     elif item.tag == W + 'noBreakHyphen':
                         pieces.append('-')

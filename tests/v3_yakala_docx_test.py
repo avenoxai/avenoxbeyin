@@ -281,6 +281,13 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['text'], 'Önce\n\nAd | Şehir | Rol\nAyşe |  | Müdür / Arşiv\n'
                                          'Çağrı | İzmir | Satış\n\nSonra')
 
+    def test_positional_tab_separates_text_like_a_tab(self):
+        # Word writes an absolute-position tab (right-aligned page numbers, Ad<ptab>Tarih) as w:ptab.
+        run = ('<w:r><w:t>Giriş</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>'
+               '<w:t>3</w:t></w:r>')
+        result = extract_docx(document(f'<w:p>{run}</w:p><w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'text': 'Giriş\t3\n\nGiriş 3', 'issues': []})
+
     def test_whitespace_and_page_break_only_docx_reports_no_extractable_text(self):
         blank = document(
             '<w:p><w:r><w:t xml:space="preserve">   \u00a0  </w:t></w:r></w:p>'
