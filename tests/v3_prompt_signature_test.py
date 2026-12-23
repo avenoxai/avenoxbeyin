@@ -4,6 +4,8 @@
 A signature may only save a read: every delivered note is verified on disk. An undelivered
 rewrite that keeps size and times can still affect ranking.
 """
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
@@ -303,12 +305,21 @@ class PromptSignatureTest(unittest.TestCase):
         self.assertEqual(self.ids(result), {'second'})
 
     def test_id_claimed_by_two_sources_is_read(self):
+        for copy in ('copy.md', 'zz-copy.md'):  # before and after other-0.md
+            with self.subTest(copy):
+                with self.store._connect() as db:
+                    db.execute("INSERT INTO source_signatures SELECT ?, id, size, mtime_ns, ctime_ns, ino, "
+                               "payload_sha256, seen_ns FROM source_signatures WHERE source='other-0.md'", (copy,))
+                result, read = self.search()
+                self.assertEqual(self.ids(result), {'target', 'second'})
+                self.assertEqual(sorted(read), ['other-0', 'second', 'target'])
+                with self.store._connect() as db:
+                    db.execute('DELETE FROM source_signatures WHERE source=?', (copy,))
+
+    def test_the_signature_of_another_source_does_not_count(self):
         with self.store._connect() as db:
-            db.execute("INSERT INTO source_signatures SELECT 'copy.md', id, size, mtime_ns, ctime_ns, ino, "
-                       "payload_sha256, seen_ns FROM source_signatures WHERE id='other-0'")
-        result, read = self.search()
-        self.assertEqual(self.ids(result), {'target', 'second'})
-        self.assertEqual(sorted(read), ['other-0', 'second', 'target'])
+            db.execute("UPDATE source_signatures SET source='moved.md' WHERE source='other-0.md'")
+        self.assertEqual(sorted(self.search()[1]), ['other-0', 'second', 'target'])
 
     def test_undelivered_rewrite_never_reaches_the_prompt(self):
         for number in range(6):
@@ -376,7 +387,7 @@ class FilesystemSignatureTest(PromptSignatureTest):
 
     @unittest.skipUnless(os.name == 'nt', 'Windows reads the change time itself')
     def test_without_a_change_time_the_creation_time_is_used(self):
-        for reader in (lambda: lambda path, follow_symlinks: 0, unittest.mock.Mock(side_effect=OSError)):
+        for reader in (lambda: lambda path, follow_symlinks: 0, Mock(side_effect=OSError)):
             with patch.object(runtime, '_windows_change_time', reader):
                 self.assertEqual(runtime._stat_signature(runtime.source_stat(self.note)),
                                  runtime._stat_signature(os.stat(self.note)))
@@ -396,6 +407,56 @@ class FilesystemSignatureTest(PromptSignatureTest):
         before = runtime.source_stat(link, follow_symlinks=False).st_ctime_ns
         self.note.write_bytes(self.note.read_bytes() + b'more')
         self.assertEqual(runtime.source_stat(link, follow_symlinks=False).st_ctime_ns, before)
+
+
+class WindowsChangeTimeCallTest(unittest.TestCase):
+    """The Windows call against a stand-in kernel32, and its handles against the real one."""
+
+    def read(self, handle=7, ok=1, change=133_700_000_000_000_001, **kwargs):
+        def information(_handle, _kind, info, _size):
+            info[3] = change
+            return ok
+        kernel = SimpleNamespace(CreateFileW=Mock(return_value=handle), CloseHandle=Mock(return_value=1),
+                                 GetFileInformationByHandleEx=Mock(side_effect=information))
+        with patch.object(ctypes, 'WinDLL', Mock(return_value=kernel), create=True):
+            value = runtime._windows_change_time.__wrapped__()('note.md', **kwargs)
+        return value, kernel
+
+    def test_every_opened_handle_is_closed(self):
+        for case in ({}, {'ok': 0}, {'change': 0}):
+            with self.subTest(case):
+                value, kernel = self.read(**case)
+                self.assertEqual(value, 0 if case else (133_700_000_000_000_001 - 116_444_736_000_000_000) * 100)
+                kernel.CloseHandle.assert_called_once_with(7)
+
+    def test_a_note_that_cannot_be_opened_never_matches(self):
+        for handle in (None, wintypes.HANDLE(-1).value):
+            before = time.time_ns()
+            value, kernel = self.read(handle=handle)
+            self.assertGreaterEqual(value, before)
+            kernel.CloseHandle.assert_not_called()
+
+    def test_it_asks_for_attributes_only_and_can_stop_at_a_link(self):
+        for follow, flags in ((True, 0x02000000), (False, 0x02200000)):
+            _value, kernel = self.read(follow_symlinks=follow)
+            _path, access, share, _security, creation, attributes, _template = kernel.CreateFileW.call_args.args
+            self.assertEqual((access, share, creation, attributes), (0x80, 7, 3, flags))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows handles')
+    def test_reading_many_notes_leaves_no_handle_open(self):
+        kernel = ctypes.WinDLL('kernel32')
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+
+        def handles():
+            count = wintypes.DWORD()
+            self.assertTrue(kernel.GetProcessHandleCount(kernel.GetCurrentProcess(), ctypes.byref(count)))
+            return count.value
+        runtime.source_stat(__file__)
+        before = handles()
+        for _ in range(500):
+            runtime.source_stat(__file__)
+        self.assertLess(handles() - before, 100)
 
 
 if __name__ == '__main__':
