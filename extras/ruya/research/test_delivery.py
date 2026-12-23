@@ -4,6 +4,9 @@ from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import unittest,sqlite3,tempfile,json,time,os
 import queue_store as q
+from unittest.mock import patch
+import delivery
+import ruya_settings as cfg
 from delivery import take
 
 class Delivery(unittest.TestCase):
@@ -13,6 +16,12 @@ class Delivery(unittest.TestCase):
         root=Path(tmp.name).resolve()
         self.v,self.s,self.h=(root/x for x in ('vault','state','home'))
         for p in (self.v,self.s,self.h):p.mkdir()
+        # A vault V3 knows, and the live grants of the person who owns it.
+        self.enterContext(patch.object(delivery,'_ENGINE',os.environ['BEYIN_ENGINE_ROOT']))
+        self.enterContext(patch.object(cfg,'path',side_effect=dict(vault=self.v,state=self.s,trial=self.h).__getitem__))
+        self.enterContext(patch.object(cfg,'allowed',return_value=True))
+        with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
+            mem.execute('CREATE TABLE records(id TEXT PRIMARY KEY,payload TEXT)')
         self.c=c=sqlite3.connect(self.h/'trial.db')
         self.addCleanup(c.close)
         c.execute('CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT)')
@@ -34,7 +43,13 @@ class Delivery(unittest.TestCase):
 
     def put(self,k,v):
         with self.c:self.c.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',(k,json.dumps(v)))
+    def sync(self,**fields):
+        with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
+            for path in self.v.rglob('*.md'):
+                rel=path.relative_to(self.v).as_posix()
+                mem.execute('INSERT OR REPLACE INTO records VALUES(?,?)',(rel,json.dumps(dict(source=rel,**fields))))
     def publish(self):
+        self.sync()
         with self.c:return q.publish(self.c,self.v,self.h,'r',[self.card],self.refs)
     def call(self,client='codex',room=1200):return take(self.v,self.s,self.h,client,room)
     def answer(self,*args,**kwargs):
@@ -52,8 +67,6 @@ class Delivery(unittest.TestCase):
 
     def test_chat_checks_client_scope_and_consent_before_offering(self):
         import chat
-        from unittest.mock import patch
-        import ruya_settings as cfg
         paths = {"vault":self.v,"state":self.s,"trial":self.h}
         payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
         with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
@@ -68,8 +81,6 @@ class Delivery(unittest.TestCase):
 
     def test_chat_honors_the_memory_opt_outs_without_spending_the_offer(self):
         import chat
-        from unittest.mock import patch
-        import ruya_settings as cfg
         paths = {"vault":self.v,"state":self.s,"trial":self.h}
         payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
         with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
@@ -84,8 +95,6 @@ class Delivery(unittest.TestCase):
 
     def test_chat_needs_both_grants_and_the_installed_copy(self):
         import chat
-        from unittest.mock import patch
-        import ruya_settings as cfg
         paths = {"vault":self.v,"state":self.s,"trial":self.h}
         payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
         installed = str(self.v/".agents/skills/ruya/research/chat.py")
@@ -112,7 +121,6 @@ class Delivery(unittest.TestCase):
 
     def test_a_card_from_a_folder_excluded_in_v3_is_not_offered(self):
         import sys
-        from unittest.mock import patch
         file=self.s/"index.json"
         with patch.object(sys,"path",[os.environ["BEYIN_ENGINE_ROOT"],*sys.path]):
             for content,held in (('{"excluded_dirs":["fener"]}',False),('{"excluded_dirs":["Arşiv","knowledge2"]}',False)):
@@ -132,26 +140,135 @@ class Delivery(unittest.TestCase):
             with patch.dict(sys.modules,{"beyin_v3_index":None}):
                 self.assertEqual(self.inspect(key)["reason"],"source")
 
+    def note(self,rel,text,**fields):
+        path=self.v/rel
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(text,encoding='utf8')
+        with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
+            mem.execute('INSERT OR REPLACE INTO records VALUES(?,?)',(rel,json.dumps(dict(source=rel,**fields))))
+        return path
+
+    def rest(self):
+        """The next session may be offered the same card again."""
+        with self.c:
+            self.c.execute("DELETE FROM delivery_log")
+            self.c.execute("UPDATE cards SET state='ready',shown=NULL")
+
+    def test_a_card_is_held_when_the_origin_of_its_note_becomes_private(self):
+        origin=self.note('300-Projects/Depo/Plan.md','Kule envanteri.')
+        path=self.note('knowledge/s.md','---\nsources: [300-Projects/Depo/Plan.md]\n---\nDeniz feneri denemesi iyi sonuç verdi.')
+        self.refs['s'].update(start=4,end=4,source_hash=q.digest(path.read_bytes()))
+        self.card.update(target='Mercek bakımı')
+        self.k=self.publish()['ids'][0]
+        self.assertEqual(self.inspect()['reason'],'fresh')
+        self.assertIn('Mercek',self.call())
+        self.assertIn('Mercek',self.page())
+        ways=dict(folder=lambda:(self.s/'index.json').write_text('{"excluded_dirs":["Depo"]}',encoding='utf8'),
+                  mark=lambda:origin.write_text('---\nvisibility: private\n---\nKule envanteri.',encoding='utf8'),
+                  gone=origin.unlink)
+        for name,change in ways.items():
+            with self.subTest(origin=name):
+                self.rest()
+                change()
+                self.assertEqual(self.inspect()['reason'],'source')
+                self.assertNotIn('Mercek',take(self.v,self.s,self.h,'codex',notify_review=True))
+                self.assertNotIn('Mercek',self.page())
+                with self.assertRaisesRegex(ValueError,'stale'):self.answer('uygula')
+                (self.s/'index.json').unlink(missing_ok=True)
+                self.note('300-Projects/Depo/Plan.md','Kule envanteri.')
+        self.rest()
+        self.assertIn('Mercek',self.call())
+
+    def test_a_card_is_held_when_its_words_turn_out_to_be_private(self):
+        self.note('knowledge/ozel.md','---\ntag: gizli\n---\nBambaşka bir konu hakkında kayıt.')
+        self.assertIn('Fener',self.call())
+        for text in ('Deniz feneri denemesi iyi sonuç verdi.','Karar: önce test et, iki defa çalıştı mı bak. '):
+            with self.subTest(text=text):
+                self.rest()
+                self.card.update(target='Fener ve mercek kontrolü',reason='İki defa çalıştı',action='Önce test et, iki defa çalıştı mı bak')
+                if text.startswith('Karar'):self.k=self.publish()['ids'][0]
+                self.note('knowledge/ozel.md','---\ntag: gizli\n---\n'+text)
+                self.assertEqual(self.inspect()['reason'],'source')
+                self.assertNotIn('iki defa çalıştı mı bak',self.page())
+                self.note('knowledge/ozel.md','---\ntag: gizli\n---\nBambaşka bir konu hakkında kayıt.')
+                self.assertEqual(self.inspect()['reason'],'fresh')
+        self.note('850-Companion/Core.md','- Fener ve mercek kontrolü')
+        self.assertEqual(self.inspect()['reason'],'source')
+        self.note('850-Companion/Core.md','- Kule bekçisi')
+        self.assertEqual(self.inspect()['reason'],'fresh')
+        (self.h/'remote-identities.json').write_text('{"hard":["mercek"],"aliases":[]}',encoding='utf8')
+        self.assertEqual(self.inspect()['reason'],'source')
+
+    def test_a_line_that_was_withheld_from_the_start_does_not_hold_the_card(self):
+        self.note('knowledge/ozel.md','---\ntag: gizli\n---\nKule bekçisi pazartesi taşınıyor.\n\nYedek mercek dolapta duruyor.')
+        path=self.note('knowledge/s.md','Kule bekçisi pazartesi taşınıyor.\n\nDeniz feneri denemesi iyi sonuç verdi.\nYedek mercek kırıldı.')
+        self.refs['s'].update(end=4,text='\n\nDeniz feneri denemesi iyi sonuç verdi.\nYedek mercek kırıldı.',
+                              source_hash=q.digest(path.read_bytes()),doc_id='d')
+        self.card.update(target='Mercek bakımı')
+        self.k=self.publish()['ids'][0]
+        row=json.loads(self.c.execute('SELECT body FROM cards WHERE id=?',(self.k,)).fetchone()[0])
+        self.assertEqual([ref['sent'] for ref in row['refs'] if ref['path'].endswith('/s.md')],[[1,2]])
+        self.assertEqual(self.inspect()['reason'],'fresh')
+        self.note('knowledge/ozel.md','---\ntag: gizli\n---\nKule bekçisi pazartesi taşınıyor.\n\nYedek mercek kırıldı. Yedek mercek kırıldı.')
+        self.assertEqual(self.inspect()['reason'],'source')
+
+    def test_a_direct_caller_needs_the_live_grants_of_this_vault(self):
+        start=time.time()-8*86400
+        for key,value in dict(start=start,end=start+7*86400,interval_hours=48,continuous=True).items():self.put(key,value)
+        def rows():return self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone()[0]
+        for grants in (("chat","research"),("research","continuous"),("chat","continuous"),()):
+            with self.subTest(grants=grants),patch.object(cfg,"allowed",side_effect=grants.__contains__):
+                self.assertEqual((take(self.v,self.s,self.h,"codex"),rows()),("",0))
+        for key in ("vault","state","trial"):
+            other=dict(vault=self.v,state=self.s,trial=self.h)|{key:self.h/"other"}
+            with self.subTest(settings_for_another=key),patch.object(cfg,"path",side_effect=other.__getitem__):
+                self.assertEqual((take(self.v,self.s,self.h,"codex"),rows()),("",0))
+        self.assertTrue(take(self.v,self.s,self.h,"codex"))
+        self.assertEqual(rows(),1)
+
+    def test_the_comparison_worker_reads_no_private_line(self):
+        import semantic_review
+        from unittest.mock import Mock
+        model=Mock()
+        model.encode.return_value=[[1.,0.],[0.,1.]]
+        line='Fener kontrolü faturaları artık ayrı tutuluyor.'
+        self.note('knowledge/defter.md',line)
+        def compared():
+            before=model.encode.call_count
+            semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True)
+            return model.encode.call_count-before
+        self.note('knowledge/ozel.md','---\nvisibility: private\n---\nBaşka bir satır.\n\n'+line)
+        self.assertEqual(compared(),0)
+        (self.dir/'ozel.md').unlink()
+        self.note('knowledge/defter.md','---\nsources: [Yok.md]\n---\n'+line)
+        self.assertEqual(compared(),0)
+        self.note('knowledge/defter.md',line)
+        self.assertEqual(compared(),1)
+
     def test_grants_are_asked_again_right_before_an_offer_is_recorded(self):
         def rows():return self.c.execute("SELECT count(*) FROM delivery_log WHERE kind IN ('offered','review_notice')").fetchone()[0]
-        asked=[]
         def grants(answer):
-            def ask(first_week_over):
-                asked.append((first_week_over,self.checked))
-                return answer
-            return ask
-        import delivery
-        from unittest.mock import patch
+            def ask(*keys,stops=()):
+                asked.append((keys,stops,self.checked))
+                return answer and live(*keys,stops=stops)
+            return patch.object(cfg,"permitted",side_effect=ask)
+        asked,live=[],cfg.permitted
         real=delivery._ruya3_guard
         def guard(*a):
             self.checked=True
             return real(*a)
-        with patch.object(delivery,"_ruya3_guard",side_effect=guard):
+        def withdrawn(*a):
+            allowed.side_effect=lambda key:key!=gone
+            return real(*a)
+        for gone in ("chat","research"):
+            with self.subTest(gone=gone),patch.object(cfg,"allowed",return_value=True) as allowed, \
+                 patch.object(delivery,"_ruya3_guard",side_effect=withdrawn):
+                self.assertFalse(take(self.v,self.s,self.h,"codex"))
+                self.assertEqual(rows(),0)
+        with patch.object(delivery,"_ruya3_guard",side_effect=guard),grants(True):
             self.checked=False
-            self.assertFalse(take(self.v,self.s,self.h,"codex",grants=grants(False)))
-            self.assertEqual((rows(),asked),(0,[(False,True)]))
-            self.assertTrue(take(self.v,self.s,self.h,"codex",grants=grants(True)))
-            self.assertEqual(rows(),1)
+            self.assertTrue(take(self.v,self.s,self.h,"codex"))
+            self.assertEqual((rows(),asked[-1]),(1,(("chat","research"),(self.h,),True)))
         with self.c:
             self.c.execute("DELETE FROM delivery_log")
             self.c.execute("UPDATE cards SET state='ready',shown=NULL")
@@ -159,18 +276,17 @@ class Delivery(unittest.TestCase):
             (self.h/'DUR').touch()
             return real(*a)
         with patch.object(delivery,"_ruya3_guard",side_effect=stopped):
-            self.assertFalse(take(self.v,self.s,self.h,"codex",grants=grants(True)))
+            self.assertFalse(take(self.v,self.s,self.h,"codex"))
         self.assertEqual(rows(),0)
         (self.h/'DUR').unlink()
         with self.c:self.c.execute("UPDATE cards SET state='stale'")
         for answer in (False,True):
-            self.assertEqual(bool(take(self.v,self.s,self.h,"codex",notify_review=True,grants=grants(answer))),answer)
+            with grants(answer):
+                self.assertEqual(bool(take(self.v,self.s,self.h,"codex",notify_review=True)),answer)
             self.assertEqual(rows(),int(answer))
 
     def test_chat_ends_with_the_continuous_grant_after_the_first_week(self):
         import chat
-        from unittest.mock import patch
-        import ruya_settings as cfg
         paths={"vault":self.v,"state":self.s,"trial":self.h}
         start=time.time()-8*86400
         for key,value in dict(start=start,end=start+7*86400,interval_hours=48,continuous=True).items():self.put(key,value)
@@ -605,6 +721,7 @@ class Delivery(unittest.TestCase):
             self.card.update(action=f'Mercek {i} sil')
             self.publish()
         (self.dir/'ledger.md').write_text('Fener kontrolü için biletler artık ayrı sayılıyor.',encoding='utf8')
+        self.sync()
         self.assertEqual(triage(False),0)
         model.encode.assert_not_called()
         self.assertEqual(triage(True,False,False),0)
@@ -632,8 +749,13 @@ class Delivery(unittest.TestCase):
         self.assertIn('Anlamı doğrulanamadı',cycle())
         model.encode.side_effect=None
         calls=model.encode.call_count
-        semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True,shareable=lambda path:path!='knowledge/calendar.md')
+        (self.s/'index.json').write_text('{"excluded_dirs":["Takvim"]}',encoding='utf8')
+        (self.v/'Takvim').mkdir()
+        path.rename(self.v/'Takvim/calendar.md')
+        semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True)
         self.assertEqual(model.encode.call_count,calls)
+        (self.v/'Takvim/calendar.md').rename(path)
+        self.sync()
         self.assertIn('benzerliği düşük',cycle())
         self.assertNotIn('faturaları',cycle())
         path.write_text('Fener kontrolü artık kış planında yok.',encoding='utf8')
@@ -651,6 +773,7 @@ class Delivery(unittest.TestCase):
         model.encode.side_effect=lambda texts,role:[[1.,0.]]+[[0.,1.] for _ in texts[1:]]
         path=self.dir/'archive.md'
         path.write_text('Günlük işlem tamamlandı. '*36+'Fener kontrolü artık ayrı izleniyor.',encoding='utf8')
+        self.sync()
         semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True)
         model.encode.assert_called_once()
         self.assertFalse(self.call())
@@ -785,7 +908,7 @@ class Delivery(unittest.TestCase):
         with closing(sqlite3.connect(self.h/'corpus.sqlite3')) as db,db:
             db.execute('CREATE TABLE docs(path TEXT,sha TEXT,record_id TEXT,record_signature TEXT,reason TEXT,source_key TEXT)')
             with closing(sqlite3.connect(self.s/'memory.sqlite3')) as mem,mem:
-                mem.execute('CREATE TABLE records(id TEXT,payload TEXT)')
+                mem.execute('DELETE FROM records')
                 for ident,r in self.refs.items():
                     rec=q.enc(dict(source=r['path']))
                     db.execute("INSERT INTO docs VALUES(?,?,?,?,'','')",(r['path'],r['source_hash'],ident,q.digest(rec)))

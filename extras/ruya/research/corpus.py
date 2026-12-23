@@ -17,6 +17,7 @@ import stat
 import sys
 import time
 import unicodedata
+from functools import lru_cache
 from urllib.parse import unquote, urlsplit
 
 
@@ -63,8 +64,14 @@ PRIVATE_MARK = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only)\]|<!--\
 REMOTE_BLOCK_KEYS = {"scope", "valid_from", "valid_until", "review_only"}
 REMOTE_BLOCK_TYPES = {"receipt", "capture"}
 LOCAL_AREAS = {"receipt", "runtime", "hidden"}
+# Out of the narrow scope because of whose they are. A copy of their sentences is no less personal.
+PERSONAL_AREAS = {"body", "mind", "private_vault"}
+PERSONAL_COMPANION = re.compile(r"(?i)^(?:soul|journal)(?:[ ._-]|$)")
 PRIVATE_COMPANION = re.compile(r"(?i)^(?:core|soul|journal|last-session|threads|kurallar)(?:[ ._-]|$)")
 DEPENDENCY_KEYS = ("sources", "source_notes", "source_note", "evidence_refs", "homepage_dependencies")
+# These say where the text came from. The rest name what a note is about or has touched.
+ORIGIN_KEYS = (*DEPENDENCY_KEYS, "derived_from")
+LINKED_KEYS = (*ORIGIN_KEYS, "dependencies", "refs")
 MAX_BLOCK = 1050
 PAGE_CHARS = 4200
 
@@ -194,6 +201,17 @@ def note_links(text):
                                if (value := match[1] or match[2])))
 
 
+def unlinked(line):
+    """The line as a prompt shows it: a link becomes its label."""
+    for match in reversed(list(LINK_RE.finditer(line))):
+        if match[1]:
+            label = match[1].split("|", 1)[-1] if "|" in match[1] else ""
+        else:
+            label = match[0].split("]", 1)[0].removeprefix("[").removeprefix("![")
+        line = line[:match.start()] + (label or "[linked note]") + line[match.end():]
+    return line
+
+
 def open_v3(state):
     return sqlite3.connect((state / "memory.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=5)
 
@@ -233,6 +251,38 @@ def words(text):
     return re.findall(r"[^\W_]+", canonical(text))
 
 
+def plain_words(text):
+    """For comparison with private text only: capitals or missing Turkish letters must not hide a copy."""
+    plain = re.sub("[\u0300-\u036f]", "", unicodedata.normalize("NFKD", canonical(text))).replace("ı", "i")
+    return re.findall(r"[^\W_]+", plain)
+
+
+def private_phrases(text, *names, whole=True):
+    """Every line, sentence, cell and labelled value of a private note, or only of its marked paragraphs."""
+    found = {}
+
+    def add(value):
+        phrase = tuple(plain_words(value))
+        if len(" ".join(phrase)) >= 18 and any(c.isalpha() for word in phrase for c in word):
+            found[phrase] = None
+
+    if not whole:
+        text = "\n\n".join(PRIVATE_MARK.sub(" ", part) for part in re.split(r"\n\s*\n", text.replace("\r\n", "\n"))
+                           if PRIVATE_MARK.search(part))
+    for name in names:
+        add(name)
+    lines = text.splitlines()
+    start = first_body_line(lines)
+    for number, line in enumerate(lines):
+        if number < start:
+            line = line.split(":", 1)[-1]
+        elif line.lstrip().startswith("<!--"):
+            continue
+        for value in (line, *re.split(r"[.!?;:]\s+|[|·\"“”]", line)):
+            add(value)
+    return tuple(found)
+
+
 # Status and outcome counters are shared vocabulary, not identifying evidence.
 # Ignore their legacy fingerprints in-place, preserving actual historical topics.
 CENTER_LABELS = {
@@ -258,10 +308,12 @@ def remember_center(vault, trial):
 
 class Exclusions:
     """Local-only fingerprints and reverse provenance. Never persist restricted text."""
-    def __init__(self, corpus, *, save=False, center_only=False):
+    def __init__(self, corpus, *, save=False, center_only=False, core_only=False):
+        core_only = core_only or corpus.chosen
         self.center = set()
         self.core = set()
         self.private = set()
+        self.private_anchors = defaultdict(list)
         self.restricted_names = {"core"}
         self.titles = {canonical(name) for name in CENTER_TITLES}
         self.anchors = defaultdict(list)
@@ -272,7 +324,7 @@ class Exclusions:
         # These sources are read solely for comparison, never via the search index.
         for folder in corpus.vault.iterdir():
             center = bool(CENTER_NAME.search(canonical(folder.name)))
-            if not center and (center_only or area_for(folder.name) != "companion"):
+            if core_only if center else (center_only or area_for(folder.name) != "companion"):
                 continue
             if is_alias(folder.lstat()) or not folder.is_dir():
                 continue
@@ -321,7 +373,8 @@ class Exclusions:
                             for sentence in re.split(r"[.!?;]\s+", field):
                                 self.remember(sentence,target,minimum=18)
 
-        self.history(corpus,save)
+        if not core_only:
+            self.history(corpus,save)
 
     def history(self, corpus, save):
         """Private archive of fingerprints, shared by daily and review indices."""
@@ -359,59 +412,55 @@ class Exclusions:
             # Token boundaries avoid matching a similar but distinct title.
             self.anchors[max(tokens,key=len)].append(plain)
 
-    def hidden_sources(self, corpus, records, gate):
-        if gate is None:
-            return
-        # Never trust a prior allow decision for a newly added or updated source.
-        docs = {path:(digest,reason) for path,digest,reason in corpus.db.execute(
-            "SELECT path,sha,reason FROM docs WHERE source_key=''")}
-        records = [record for record in records if record.get("source")]
-        # V3 keeps no record of a note below a sensitive folder. Its sentences are no less private.
-        named = {record["source"] for record in records}
-        records += [dict(source=rel,visibility="private") for rel,(_,reason) in docs.items()
-                    if reason == "sensitive_path" and rel not in named and not rel.startswith(".")]
-        for record in records:
-            rel = record["source"]
-            if CENTER_NAME.search(rel):
+    def hide(self, phrases):
+        for phrase in phrases:
+            if phrase not in self.private:
+                self.private.add(phrase)
+                anchor = max(phrase,key=len)
+                self.private_anchors[anchor].append((phrase.index(anchor),phrase))
+
+    def copied(self, lines):
+        """Which lines repeat private text, also where the copy is wrapped or joined differently."""
+        found = set()
+        if not self.private:
+            return found
+        tokens, owners = [], []
+        for number,line in enumerate((*lines,"")):
+            part = plain_words(line) if line.strip() else ()
+            tokens.extend(part)
+            owners.extend([number]*len(part))
+            if line.strip():
                 continue
-            digest,reason = docs.get(rel,(None,None))
-            if reason != "sensitive_path" and not corpus.withheld(record,gate):
-                if digest == record.get("source_sha256") and reason not in (
-                        "metadata_scope_or_remote_policy", "unusable_frontmatter", "inline_opt_out_or_personal_path"):
-                    continue
-                try:
-                    raw = corpus.file_bytes(rel).decode("utf-8-sig")
-                    meta,_,_,invalid = corpus.parse(raw)
-                    if not invalid and not corpus.withheld(dict(meta,source=rel),gate):
-                        self.marked(raw)
-                        continue
-                    record = dict(record,text=raw)
-                except (ValueError, OSError, RecursionError):
-                    continue
-            self.restricted_names.update((source_name(rel),source_name(Path(rel).stem)))
-            if record.get("title"):
-                self.restricted_names.add(canonical(str(record["title"])))
-            text = record.get("text")
-            if not isinstance(text,str) or not text:
-                try:
-                    text = corpus.file_bytes(rel).decode("utf-8-sig")
-                except (OSError, ValueError):
-                    continue
-            lines = text.splitlines()
-            self.keep(lines[first_body_line(lines):])
+            for i,token in enumerate(tokens):
+                for offset,phrase in self.private_anchors.get(token,()):
+                    first = i-offset
+                    if first >= 0 and tuple(tokens[first:first+len(phrase)]) == phrase:
+                        found.update(owners[first:first+len(phrase)])
+            tokens, owners = [], []
+        return found
 
-    def keep(self, lines):
-        for line in lines:
-            if len(line) >= 18 and not line.startswith(("<!--", "---", "#", "|")):
-                self.remember(line,self.private,minimum=18)
-                for sentence in re.split(r"[.!?;]\s+", line):
-                    self.remember(sentence,self.private,minimum=18)
-
-    def marked(self, text):
-        """An inline mark keeps its own paragraph private, also where the paragraph was copied."""
-        for paragraph in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
-            if PRIVATE_MARK.search(paragraph):
-                self.keep(PRIVATE_MARK.sub(" ", paragraph).strip().split("\n"))
+    def private_lines(self, lines, restricted_link):
+        """Copies of private text, and what stands next to a link to a private note."""
+        blocked = self.copied(lines)
+        for i,line in enumerate(lines):
+            if not restricted_link(line):
+                continue
+            blocked.add(i)
+            # A standalone source link also scopes the immediately preceding paragraph.
+            if canonical(LINK_RE.sub("",line)).strip(" \t-*[]:") in ("", "source", "kaynak"):
+                j = i-1
+                while j >= 0 and not lines[j].strip():
+                    j -= 1
+                while j >= 0 and lines[j].strip():
+                    blocked.add(j)
+                    j -= 1
+                j = i+1
+                while j < len(lines) and not lines[j].strip():
+                    j += 1
+                while j < len(lines) and lines[j].strip() and not lines[j].startswith("#"):
+                    blocked.add(j)
+                    j += 1
+        return blocked
 
     def echoes(self, text, restricted):
         historic = restricted is self.center and self.historic
@@ -437,7 +486,7 @@ class Exclusions:
     def protected(self, text):
         return (CENTER_NAME.search(unquote(text)) or canonical(text) in self.titles or
                 self.echoes(text, self.center) or self.echoes(text, self.core) or
-                self.echoes(text, self.private))
+                bool(self.copied(text.splitlines())))
 
     def restricted_link(self, line):
         return any(source_name(link) in self.restricted_names for link in note_links(line))
@@ -510,8 +559,200 @@ class Exclusions:
         return self.omitted
 
 
+@dataclass(frozen=True)
+class Note:
+    """What one file on disk says about itself. Its text is read again where it is needed."""
+    stamp: tuple
+    settled: bool     # Two writes within one clock tick look the same, so a fresh file is never remembered.
+    digest: str
+    meta: dict
+    readable: bool    # Frontmatter nobody can read may hold any mark: such a note stays private.
+    marked: bool
+    single: bool
+    title: str
+
+
+# One process reads an unchanged file once. The decision itself is taken anew every time.
+_NOTES = {}
+_PHRASES = {}
+_sensitive_name = lru_cache(maxsize=None)(lambda policy, name: policy.sensitive_excluded(name))
+
+
+class Survey:
+    """The one privacy decision, over every note as it is on disk now.
+
+    Prompts, copies, Jev packets, the E5 worker, notices, cards and pages all ask this object. A stored
+    row can only tighten its answer. A note is private by its own mark, folder or policy, or because it
+    names a private note as its origin. A note V3 does not know, or whose origin cannot be found, is not
+    shareable. Take a new survey for every decision.
+    """
+
+    def __init__(self, source, gate, records, exclusions, *, expanded=False):
+        self.source, self.gate, self.records = source, gate, records
+        self.exclusions, self.expanded = exclusions, expanded
+        self.notes, self.private, self._answers, self._blocked = {}, set(), {}, {}
+        self._paths, self._names = defaultdict(set), defaultdict(set)
+        if gate is None:
+            return  # Without a readable policy nothing may leave, so there is nothing to compare either.
+        for rel in (*source.scan(Counter()), *records):  # V3 also knows notes below a nested checkout.
+            if rel not in self.notes and not CENTER_NAME.search(rel) and (note := source.note(rel)):
+                self.notes[rel] = note
+        for rel, note in self.notes.items():
+            self._paths[canonical(rel)].add(rel)
+            for name in (note.title, *(record.get("title") for record in records.get(rel, ())),
+                         Path(rel).stem if rel.casefold().endswith(".md") else None):
+                if name and isinstance(name, str):
+                    self._names[canonical(name)].add(rel)
+        self.private = {rel for rel, note in self.notes.items() if self._kept(rel, note)}
+        self._spread()
+        for rel in self.private:
+            exclusions.hide(source.phrases(rel, self.notes[rel]))
+        for rel, note in self.notes.items():
+            if note.marked and rel not in self.private:
+                exclusions.hide(source.phrases(rel, note, whole=False))
+        for rel, rows in records.items():
+            for record in rows:
+                self._remember_record(rel, record)
+
+    def _kept(self, rel, note):
+        policy, area = self.source.policy, area_for(rel)
+        personal = area in PERSONAL_AREAS or area == "companion" and PERSONAL_COMPANION.search(Path(rel).stem)
+        if (not note.readable and not rel.startswith(".") or personal and not self.expanded
+                or any(_sensitive_name(policy, part) for part in (*Path(rel).parts[:-1], Path(rel).stem))):
+            return True
+        return any(self._withheld(rel, facts) for facts in (note.meta, *self.records.get(rel, ())))
+
+    def _withheld(self, rel, facts):
+        try:
+            return self.source.withheld(dict(facts, source=rel), self.gate)
+        except (AttributeError, LookupError, TypeError, ValueError, RecursionError):
+            return True
+
+    def _remember_record(self, rel, record):
+        """Private text V3 still holds for a note that was edited, moved or deleted since."""
+        text, note = record.get("text"), self.notes.get(rel)
+        if CENTER_NAME.search(rel) or note and (rel not in self.private or record.get("source_sha256") == note.digest):
+            return
+        if note or self._withheld(rel, record):
+            if isinstance(text, str) and text:
+                self.exclusions.hide(private_phrases(text, str(record.get("title") or "")))
+            if not note:
+                self.exclusions.restricted_names.update((source_name(rel), source_name(Path(rel).stem)))
+
+    def _spread(self):
+        derived = defaultdict(set)
+        for rel in self.notes:
+            if rel not in self.private and area_for(rel) not in LOCAL_AREAS:
+                for entry in self._entries(rel, ORIGIN_KEYS):
+                    for origin in self.targets(rel, entry):
+                        derived[origin].add(rel)
+        queue = list(self.private)
+        while queue:
+            for rel in derived.get(queue.pop(), ()):
+                if rel not in self.private:
+                    self.private.add(rel)
+                    queue.append(rel)
+
+    def _entries(self, rel, keys):
+        return [entry for facts in (self.notes[rel].meta, *self.records.get(rel, ()))
+                for key in keys for entry in self.source._dependency_values(facts.get(key))]
+
+    def targets(self, rel, link):
+        """The notes a link can mean, as the index resolves it: a path, else a title or file name."""
+        link = path_link(link.strip().removeprefix("[[").removesuffix("]]"))
+        near = os.path.normpath(Path(rel).parent / link).replace("\\", "/") if link else "/"
+        if near.startswith(("../", "/")) or ":" in near:
+            return set()
+        paths = {canonical(near), canonical(link).lstrip("/")}
+        if not Path(link).suffix:
+            paths |= {path + ".md" for path in paths}
+        found = set().union(*(self._paths[path] for path in paths if path in self._paths))
+        if found or "/" in link or "\\" in link:
+            return found
+        return self._names.get(canonical(Path(link).name).removesuffix(".md"), set()) | self._names.get(
+            canonical(Path(link).stem), set())
+
+    def _known(self, rel, entry):
+        found = self.targets(rel, entry)
+        return len(found) == 1 and self.shareable(*found)
+
+    def private_link(self, rel, line):
+        return any(not self.private.isdisjoint(self.targets(rel, link)) for link in note_links(line))
+
+    def shareable(self, rel):
+        """May this note, as it is now, still lend its words to a prompt, a notice or a page?"""
+        if not isinstance(rel, str):
+            return False
+        if rel not in self._answers:
+            self._answers[rel] = False  # Also the answer for notes that name each other as origin.
+            note = self.notes.get(rel)
+            try:
+                self._answers[rel] = bool(
+                    note and note.single and not note.marked and rel not in self.private and not rel.startswith(".")
+                    and self.records.get(rel) and all(self._known(rel, entry) for entry in self._entries(rel, LINKED_KEYS)))
+            except RecursionError:
+                pass
+        return self._answers[rel]
+
+    def _lines(self, rel):
+        """The nonblank lines of a note, and which of them a prompt would leave out now."""
+        if rel not in self._blocked:
+            lines = physical_lines(self.source.file_bytes(rel))
+            blocked = self.exclusions.private_lines(
+                lines, lambda line: self.exclusions.restricted_link(line) or self.private_link(rel, line))
+            blocked |= {i for i, line in enumerate(lines) if not all(self._known(rel, link) for link in note_links(line))}
+            self._blocked[rel] = lines, blocked
+        return self._blocked[rel]
+
+    def _evidence(self, ref, text):
+        """Were the lines that were read for a stored sentence still sendable today?"""
+        lines, blocked = self._lines(ref["path"])
+        span = [i for i in range(ref["start"] - 1, min(ref["end"], len(lines))) if lines[i].strip()]
+        if isinstance(ref.get("sent"), list):
+            span = [i for number, i in enumerate(span) if number in ref["sent"]]
+        elif isinstance(text, str):
+            # A withheld line is missing from the text that was read. Names were replaced in it, so half is enough.
+            read = set(plain_words(text))
+            span = [i for i in span if (said := set(plain_words(unlinked(lines[i])))) and 2 * len(said & read) >= len(said)]
+        return blocked.isdisjoint(span)
+
+    def allows(self, refs, *texts, outward=False):
+        """May stored words be shown? refs are the places they came from, None when nobody knows.
+
+        A ref with a line range is checked line by line while its note is unchanged. An applied
+        suggestion changes its note, so afterwards the note as a whole decides. The words themselves
+        may never repeat private text, whoever wrote them. Outward they may not repeat Core either.
+        """
+        try:
+            if self.gate is None or refs is None or not all(self.clean(text) for text in texts):
+                return False
+            if outward and any(self.exclusions.echoes(text, self.exclusions.core) for text in texts):
+                return False
+            for ref in refs:
+                ref = ref if isinstance(ref, dict) else dict(path=ref)
+                if not self.shareable(ref.get("path")):
+                    return False
+                if "text" in ref and not self.clean(ref["text"]):
+                    return False
+                if (ref.get("start") and ref.get("source_hash") == self.notes[ref["path"]].digest
+                        and not self._evidence(ref, ref.get("text"))):
+                    return False
+            return True
+        except (OSError, LookupError, TypeError, ValueError, RecursionError):
+            return False
+
+    def clean(self, text):
+        return isinstance(text, str) and not (
+            self.exclusions.copied(text.splitlines()) or self.source.redact(text, self.source.state)[1])
+
+
 class Permissions:
-    """The one privacy decision. Prompts, fingerprints of private text and local pages all ask it live."""
+    """The vault, its V3 state and the live policy. survey() takes the privacy decision."""
+
+    expanded = False
+    # True only while an existing packet is checked. Its evidence passed the center check when it was
+    # chosen and its bytes are pinned, so a page that shows its own topics since does not make it a copy.
+    chosen = False
 
     def __init__(self, vault, state, *, engine_root=None):
         self.vault = Path(vault).resolve()
@@ -531,7 +772,6 @@ class Permissions:
         self.parse = _parse_frontmatter
         self.redact = redact_secrets
         self.vault_root = self.vault
-        self._pages = None
 
     def excluded_folders(self):
         """V3's own folder exclusions as they are now, not as the last sync applied them."""
@@ -542,7 +782,10 @@ class Permissions:
         try:
             gate, folders = self.remote_gate(self), self.excluded_folders()
             def allowed(facts):
-                return gate(facts) and not self.index.path_excluded(facts.get("source") or "", *folders)
+                # A hand-written homepage list holds plain names. V3 expects its own rows there.
+                linked = [dict(source=name) for name in self._dependency_values(facts.get("homepage_dependencies"))]
+                return (gate(dict(facts, homepage_dependencies=linked))
+                        and not self.index.path_excluded(facts.get("source") or "", *folders))
             return allowed, self.policy.read_project_scopes(self.vault), None
         except (OSError, ValueError):
             return None, None, "invalid_remote_or_scope_policy"
@@ -568,27 +811,131 @@ class Permissions:
                     or keys.get("sensitivity", "normal") not in ("public", "internal", "normal")
                     or self.tags(facts) & PRIVATE_TAGS)
 
-    def shareable(self, rel):
-        """For a title that is already stored: may its source note still be shown and named?
-
-        The note may have changed since, as an applied suggestion changes it. A note that was made
-        private, excluded, moved or deleted no longer lends its words to a page.
-        """
-        if self._pages is None:
-            self._pages = self.policy_context()[0], defaultdict(list)
-            for _, record in lookup_rows(self.state)[0]:
-                self._pages[1][record.get("source")].append(record)
-        gate, records = self._pages
-        if (gate is None or not isinstance(rel, str) or not records.get(rel) or self.policy.sensitive_source(rel)
-                or self.policy.sensitive_excluded(Path(rel).stem)):
-            return False
+    def note(self, rel):
+        path = self.vault / rel
+        if self.vault not in path.parents or ".." in path.parts:
+            return None
         try:
-            text = self.file_bytes(rel).decode("utf-8-sig")
-            meta, _, _, invalid = self.parse(text)
-        except (OSError, ValueError, RecursionError):
-            return False
-        return not (invalid or PRIVATE_MARK.search(text)
-                    or any(self.withheld(dict(facts, source=rel), gate) for facts in (meta, *records[rel])))
+            info = path.lstat()
+            if is_alias(info) or not stat.S_ISREG(info.st_mode):
+                return None
+            stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            held = _NOTES.get(str(path))
+            if held and held.stamp == stamp and held.settled:
+                return held
+            started = time.time_ns()
+            raw = path.read_bytes()
+        except OSError:
+            return None
+        try:
+            text, readable = raw.decode("utf-8-sig"), True
+        except UnicodeDecodeError:
+            text, readable = raw.decode("utf-8", "replace"), False
+        try:
+            meta, _, _, conflict = self.parse(text)
+            readable = readable and not conflict
+        except (ValueError, RecursionError):
+            meta, readable = {}, False
+        lines = text.splitlines()
+        title = meta.get("title") or meta.get("baslik") or next(
+            (match[1] for line in lines[first_body_line(lines):] if (match := HEADING.match(line))), Path(rel).stem)
+        found = Note(stamp, len(raw) == info.st_size and max(info.st_mtime_ns, info.st_ctime_ns) < started - 2 * 10**9,
+                     sha(raw), meta, readable, bool(PRIVATE_MARK.search(text)), info.st_nlink == 1, str(title))
+        _NOTES[str(path)] = found
+        return found
+
+    def phrases(self, rel, note, *, whole=True):
+        key = str(self.vault / rel), whole
+        held = _PHRASES.get(key)
+        if held and note.settled and held[0] == note.stamp:
+            return held[1]
+        try:
+            text = (self.vault / rel).read_bytes().decode("utf-8-sig", "replace")
+        except OSError:
+            return ()
+        if rel.casefold().endswith(".canvas"):
+            text = text.replace("\\n", "\n")  # A canvas keeps the lines of a card in one JSON string.
+        found = private_phrases(text, *((note.title, Path(rel).stem) if whole else ()), whole=whole)
+        _PHRASES[key] = note.stamp, found
+        return found
+
+    def survey(self, *, expanded=None):
+        """For words that are already stored. A prompt takes its survey in Corpus.remote_session."""
+        records = defaultdict(list)
+        with closing(open_v3(self.state)) as db:
+            for payload, in db.execute("SELECT payload FROM records"):
+                record = json.loads(payload)
+                if record.get("source"):
+                    records[record["source"]].append(record)
+        return Survey(self, self.policy_context()[0], records, Exclusions(self, core_only=True),
+                      expanded=self.expanded if expanded is None else expanded)
+
+    def scan(self, omissions):
+        for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
+            path = Path(root)
+            rel = path.relative_to(self.vault).as_posix()
+            for name in dirs[:]:
+                child = path / name
+                child_rel = child.relative_to(self.vault).as_posix()
+                parts = child_rel.split("/")
+                reason = None
+                try:
+                    if rel == "." and CENTER_NAME.search(canonical(name)):
+                        reason = "ruya_center"
+                    elif is_alias(child.lstat()):
+                        reason = "linked_directory"
+                    elif name == ".git" and rel == ".":
+                        reason = "vault_git_history"
+                    elif name in (".git", "node_modules", "__pycache__"):
+                        reason = "repository_or_dependency"
+                    elif (child / ".git").exists():
+                        reason = "nested_checkout"
+                    elif parts[0].startswith(".") and not child_rel.startswith(
+                            (".agents/skills", ".local-tools", ".claude/skills")) and child_rel not in (
+                            ".agents", ".claude"):
+                        reason = "runtime_cache_backup_or_client_state"
+                except OSError:
+                    reason = "directory_error"
+                if reason:
+                    dirs.remove(name)
+                    omissions[reason] += 1
+            for name in sorted(names):
+                subpath = path / name
+                if subpath.suffix.casefold() in NOTE_SUFFIXES:
+                    yield subpath.relative_to(self.vault).as_posix()
+
+    def _dependency_values(self, value):
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, dict):
+            location = next((value.get(key) for key in ("source", "path", "ref", "note")
+                             if isinstance(value.get(key), str)), None)
+            return [location] if location else [""] if value else []
+        if isinstance(value, list):
+            return [entry for item in value for entry in self._dependency_values(item)]
+        return [""] if value else []
+
+    def identities(self, folder):
+        config = folder / "remote-identities.json"
+        hard, aliases = [Path.home().name, os.environ.get("USERNAME", "")], []
+        if config.exists():
+            info = config.lstat()
+            if is_alias(info) or info.st_size > 16384 or not stat.S_ISREG(info.st_mode):
+                raise ValueError("invalid_identity_policy")
+            contents = json.loads(config.read_text(encoding="utf-8-sig"))
+            if not isinstance(contents, dict) or set(contents) - {"hard", "aliases"}:
+                raise ValueError("invalid_identity_policy")
+            for field, values in (("hard", hard), ("aliases", aliases)):
+                if field in contents and not isinstance(contents[field], list):
+                    raise ValueError("invalid_identity_policy")
+                values.extend(list_strings(contents.get(field)))
+
+        def pattern(values):
+            words = "|".join(re.escape(value) for value in sorted(set(values), key=lambda value: (-len(value), value))
+                             if 2 < len(value) < 120)
+            return re.compile(r"(?i)(?<!\w)(?:" + words + r")(?!\w)") if words else None
+
+        return pattern(hard), pattern(aliases)
 
     def file_bytes(self, rel):
         path = self.vault / rel
@@ -688,65 +1035,16 @@ class Corpus(Permissions):
         finally:
             instance.db.close()
 
+    @staticmethod
+    def signature(record):
+        return sha(encoded(record).encode())
+
     def opaque(self, purpose, value):
         return purpose + hmac.new(self.key, (purpose + "\0" + value).encode("utf-8"),
                                   "sha256").hexdigest()[:32]
 
-    def scan(self, omissions):
-        for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
-            path = Path(root)
-            rel = path.relative_to(self.vault).as_posix()
-            for name in dirs[:]:
-                child = path / name
-                child_rel = child.relative_to(self.vault).as_posix()
-                parts = child_rel.split("/")
-                reason = None
-                try:
-                    if rel == "." and CENTER_NAME.search(canonical(name)):
-                        reason = "ruya_center"
-                    elif is_alias(child.lstat()):
-                        reason = "linked_directory"
-                    elif name == ".git" and rel == ".":
-                        reason = "vault_git_history"
-                    elif name in (".git", "node_modules", "__pycache__"):
-                        reason = "repository_or_dependency"
-                    elif (child / ".git").exists():
-                        reason = "nested_checkout"
-                    elif parts[0].startswith(".") and not child_rel.startswith(
-                            (".agents/skills", ".local-tools", ".claude/skills")) and child_rel not in (
-                            ".agents", ".claude"):
-                        reason = "runtime_cache_backup_or_client_state"
-                except OSError:
-                    reason = "directory_error"
-                if reason:
-                    dirs.remove(name)
-                    omissions[reason] += 1
-            for name in sorted(names):
-                subpath = path / name
-                if subpath.suffix.casefold() in NOTE_SUFFIXES:
-                    yield subpath.relative_to(self.vault).as_posix()
-
     def _identities(self):
-        config = self.index_path.parent / "remote-identities.json"
-        hard, aliases = [Path.home().name, os.environ.get("USERNAME", "")], []
-        if config.exists():
-            info = config.lstat()
-            if is_alias(info) or info.st_size > 16384 or not stat.S_ISREG(info.st_mode):
-                raise ValueError("invalid_identity_policy")
-            contents = json.loads(config.read_text(encoding="utf-8-sig"))
-            if not isinstance(contents, dict) or set(contents) - {"hard", "aliases"}:
-                raise ValueError("invalid_identity_policy")
-            for field, values in (("hard", hard), ("aliases", aliases)):
-                if field in contents and not isinstance(contents[field], list):
-                    raise ValueError("invalid_identity_policy")
-                values.extend(list_strings(contents.get(field)))
-
-        def pattern(values):
-            words = "|".join(re.escape(value) for value in sorted(set(values), key=lambda value: (-len(value), value))
-                             if 2 < len(value) < 120)
-            return re.compile(r"(?i)(?<!\w)(?:" + words + r")(?!\w)") if words else None
-
-        return pattern(hard), pattern(aliases)
+        return self.identities(self.index_path.parent)
 
     def remote_reason(self, rel, area, metadata, raw_text, raw_hash, record, policy_context, *, links=()):
         gate, scopes, error = policy_context
@@ -791,7 +1089,7 @@ class Corpus(Permissions):
             return "inline_opt_out_or_personal_path"
         return ""
 
-    def _withheld_lines(self, lines, hard):
+    def _withheld_lines(self, lines, hard, rel="", survey=None):
         whole = "\n".join(lines)
         result, count = self.redact(whole, self.state)
         blocked = {i for i, line in enumerate(lines)
@@ -801,26 +1099,8 @@ class Corpus(Permissions):
             if len(redacted) != len(lines):
                 return set(range(len(lines)))
             blocked.update(i for i, (raw, masked) in enumerate(zip(lines, redacted)) if raw != masked)
-        for i,line in enumerate(lines):
-            if self.exclusions.echoes(line, self.exclusions.private):
-                blocked.add(i)
-            if self.exclusions.restricted_link(line):
-                blocked.add(i)
-                # A standalone source link also scopes the immediately preceding paragraph.
-                if canonical(LINK_RE.sub("",line)).strip(" \t-*[]:") in ("", "source", "kaynak"):
-                    j = i-1
-                    while j >= 0 and not lines[j].strip():
-                        j -= 1
-                    while j >= 0 and lines[j].strip():
-                        blocked.add(j)
-                        j -= 1
-                    j = i+1
-                    while j < len(lines) and not lines[j].strip():
-                        j += 1
-                    while j < len(lines) and lines[j].strip() and not lines[j].startswith("#"):
-                        blocked.add(j)
-                        j += 1
-        return blocked
+        return blocked | self.exclusions.private_lines(
+            lines, lambda line: self.exclusions.restricted_link(line) or bool(survey and survey.private_link(rel, line)))
 
     def label(self, doc_id, value, session):
         hard, _ = session[4]
@@ -868,7 +1148,7 @@ class Corpus(Permissions):
                    links=encoded(links),
                    event=self.opaque("e_", str(event)) if event else "",
                    derived=int(derived), body_start=body_start, lines=len(lines), source_key=synthetic,
-                   record_id=record_id, record_signature=sha(encoded(record).encode()))
+                   record_id=record_id, record_signature=self.signature(record))
         if identities is None and not reason:
             row["reason"] = reason = "invalid_identity_policy"
         blocked = set() if reason else self._withheld_lines(lines, identities[0])
@@ -984,7 +1264,7 @@ class Corpus(Permissions):
                     return
                 raw_hash = sha(raw)
                 old = previous.get(locator)
-                record_signature = sha(encoded(rec).encode())
+                record_signature = self.signature(rec)
                 if (old and old["sha"] == raw_hash and old["policy_sha"] == policy_sha and
                         old["record_signature"] == record_signature and old["record_id"] == rec_id):
                     row = old
@@ -1111,21 +1391,22 @@ class Corpus(Permissions):
                         catalog[record["source"]].append((key, record))
         except (OSError, ValueError, sqlite3.Error):
             catalog.clear()
-        self.exclusions.hidden_sources(self, (rec for rows in catalog.values() for _,rec in rows),
-                                       policy_context[0])
-        return policy_context, catalog, {}, {}, identities
+        survey = Survey(self, policy_context[0], {rel: [rec for _,rec in rows] for rel,rows in catalog.items()},
+                        self.exclusions, expanded=self.expanded)
+        return policy_context, catalog, {}, {}, identities, survey
 
     def _live_remote(self, doc, session):
-        context, records, checks, exclusions, identities = session
+        context, records, checks, exclusions, identities, survey = session
         if doc["id"] in checks:
             return checks[doc["id"]]
         checks[doc["id"]] = None
-        if not self.ready or doc["reason"] or doc["source_key"] or identities is None:
+        if (not self.ready or doc["reason"] or doc["source_key"] or identities is None
+                or not survey.shareable(doc["path"])):
             return None
         current = self._source_now(doc)
         paired = records[doc["path"]]
         if (current is None or len(paired) != 1 or paired[0][0] != doc["record_id"]
-                or sha(encoded(paired[0][1]).encode()) != doc["record_signature"]):
+                or self.signature(paired[0][1]) != doc["record_signature"]):
             return None
         text = "\n".join(current)
         try:
@@ -1133,25 +1414,14 @@ class Corpus(Permissions):
             if not invalid and not self.remote_reason(doc["path"], doc["area"], meta, text, doc["sha"],
                                                       paired[0][1], context):
                 dependencies = [entry for source in (meta, paired[0][1])
-                                for key in (*DEPENDENCY_KEYS, "derived_from", "dependencies", "refs")
+                                for key in LINKED_KEYS
                                 for entry in self._dependency_values(source.get(key))]
                 if all(self._known_dependency(doc, entry, session) for entry in dependencies):
-                    exclusions[doc["id"]] = self._withheld_lines(current, identities[0])
+                    exclusions[doc["id"]] = self._withheld_lines(current, identities[0], doc["path"], survey)
                     checks[doc["id"]] = current
         except (OSError, ValueError, RecursionError):
             return None
         return checks[doc["id"]]
-
-    def _dependency_values(self, value):
-        if isinstance(value, str):
-            return [value]
-        if isinstance(value, dict):
-            location = next((value.get(key) for key in ("source", "path", "ref", "note")
-                             if isinstance(value.get(key), str)), None)
-            return [location] if location else [""] if value else []
-        if isinstance(value, list):
-            return [entry for item in value for entry in self._dependency_values(item)]
-        return [""] if value else []
 
     def _known_dependency(self, doc, entry, session):
         destinations = self._link_targets(doc, entry.strip().removeprefix("[[").removesuffix("]]"))
@@ -1181,7 +1451,7 @@ class Corpus(Permissions):
             tuple(json.loads(doc["tags"])), evidence
         )
 
-    def _safe_chunk(self, chunk, lines, session):
+    def _safe_text(self, chunk, lines, session):
         clean = []
         for number in range(chunk.start, chunk.end + 1):
             original = lines[number - 1]
@@ -1193,8 +1463,11 @@ class Corpus(Permissions):
             else:
                 clean.append(scanned[chunk.evidence["offset"]:chunk.evidence["stop"]]
                              if scanned == original else "")
+        return "\n".join(clean)
+
+    def _safe_chunk(self, chunk, lines, session):
         return replace(chunk, path="", source_hash="", links=(), tags=(), kind="",
-                       text="\n".join(clean), title=self.label(chunk.doc_id, chunk.title, session),
+                       text=self._safe_text(chunk, lines, session), title=self.label(chunk.doc_id, chunk.title, session),
                        section=self.label(chunk.doc_id, chunk.section, session),
                        date=chunk.date if re.fullmatch(r"\d{4}-\d{2}-\d{2}", chunk.date) else "",
                        evidence=public_evidence(chunk.evidence))
@@ -1215,6 +1488,17 @@ class Corpus(Permissions):
                                        (doc["id"],)):
                 chunk = self._chunk(doc, row, lines)
                 yield self._safe_chunk(chunk, lines, session) if remote else chunk
+
+    def open_text(self):
+        """Passage text as a prompt could show it now, by ID. The local E5 worker gets nothing else."""
+        session, found = self.remote_session(), {}
+        for doc in self.db.execute("SELECT * FROM docs WHERE reason='' ORDER BY locator"):
+            lines = self._live_remote(doc, session)
+            for row in self.db.execute("SELECT * FROM fragments WHERE doc_id=?", (doc["id"],)) if lines else ():
+                text = self._safe_text(self._chunk(doc, row, lines), lines, session)
+                if text.strip():
+                    found[row["id"]] = text
+        return found
 
     def get_chunk(self, identity, remote=False, *, session=None):
         row = self._fragment(identity)
@@ -1248,8 +1532,14 @@ class Corpus(Permissions):
             return []
         session = (session or self.remote_session()) if remote else None
         hits = []
+        tokens = re.findall(r"[^\W_]+", self.policy.sensitive_fold(query))
         for identity in self._fts_ids(query, limit * 4, remote):
             chunk = self.get_chunk(identity, remote, session=session)
+            if remote and chunk:
+                # A line withheld since the last refresh must not answer through its neighbours either.
+                shown = self.policy.sensitive_fold(" ".join((chunk.title, chunk.section, chunk.text)))
+                if not any(token in shown for token in tokens):
+                    continue
             if chunk and chunk.text.strip():
                 hits.append(chunk)
                 if len(hits) >= limit:
@@ -1337,13 +1627,7 @@ class Corpus(Permissions):
             targets = self._link_targets(doc, match[1] or match[2])
             if len(targets) != 1 or self._live_remote(targets[0], session) is None:
                 return None
-        for match in reversed(matches):
-            original = match[0]
-            if match[1]:
-                label = match[1].split("|", 1)[-1] if "|" in match[1] else ""
-            else:
-                label = original.split("]", 1)[0].removeprefix("[").removeprefix("![")
-            line = line[:match.start()] + (label or "[linked note]") + line[match.end():]
+        line = unlinked(line)
         if "[[" in line or re.search(r"\]\s*\(", line) or re.search(r"<(?:img|a|iframe)\b", line, re.I):
             return None
         hard, aliases = session[4]

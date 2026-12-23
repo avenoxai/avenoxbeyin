@@ -22,9 +22,7 @@ def context(payload, client):
     if Path(__file__).resolve().parent != vault/".agents/skills/ruya/research":
         return ""
     from delivery import take
-    def grants(first_week_over):
-        return cfg.permitted("chat", "research", *(("continuous",) if first_week_over else ()))
-    return take(vault, cfg.path("state"), cfg.path("trial"), client, notify_review=True, grants=grants)
+    return take(vault, cfg.path("state"), cfg.path("trial"), client, notify_review=True)
 
 
 if __name__ == "__main__":

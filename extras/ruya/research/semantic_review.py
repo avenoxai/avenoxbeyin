@@ -38,13 +38,8 @@ def compare(item, hits, encoder):
     return "distant" if best < .83 else "uncertain"
 
 
-def review_open(c, vault, state, home, encoder, current, *, shareable=lambda path: True):
+def review_open(c, vault, state, home, encoder, current):
     import queue_store
-    try:
-        check = _ruya3_guard(c, vault, state)
-    except (OSError, ValueError, sqlite3.Error):
-        # A note moved during the scan. Publishing repeats this check, so only the triage is skipped.
-        return
     rows = c.execute("SELECT id,body,snapshot FROM cards WHERE state IN ('offered','small','ready') "
                      "ORDER BY created DESC LIMIT 12").fetchall()
     remaining = 3
@@ -53,8 +48,10 @@ def review_open(c, vault, state, home, encoder, current, *, shareable=lambda pat
             break
         try:
             item = json.loads(raw)
+            # A comparison can take minutes, so every card is judged by the notes as they are then.
+            check = _ruya3_guard(c, vault, state)
             info = check.inspect(key, item, snap)
-            if info["reason"] != "overlap" or not all(shareable(path) for path, _ in info["hits"]):
+            if info["reason"] != "overlap" or not check.comparable(info["hits"]):
                 continue
             remaining -= 1
             result = compare(item, info["hits"], encoder)

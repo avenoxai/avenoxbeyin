@@ -121,6 +121,10 @@ def card(p,refs,docs,vault):
         from freshness import anchor, _fingerprint
         r['anchors']=anchor(lines,a,b)
         r['span']=_fingerprint([line.strip() for line in lines[a-1:b] if line.strip()])
+        # Which nonblank lines were read. The others were withheld then and cannot spoil this card later.
+        read=ref['text'].split('\n')
+        if len(read)!=b-a+1:read=lines[a-1:b]
+        r['sent']=[n for n,part in enumerate(part for part,line in zip(read,lines[a-1:b]) if line.strip()) if part.strip()]
         sources.append(r)
     if len(evidence)<2:raise ValueError('duplicate evidence')
     target_text=clean(p['target'])

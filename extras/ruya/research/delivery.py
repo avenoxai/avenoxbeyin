@@ -1,11 +1,17 @@
-"""This whole section from def take onwards is embedded in the installed hook."""
-def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False,grants=None):
+"""Local delivery of reviewed titles. Every caller needs the live chat and research grants for this vault."""
+# Test harnesses can select the real V3 code beside a synthetic vault.
+_ENGINE = None
+
+
+def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False):
     import sqlite3,time,json,re
+    import ruya_settings as cfg
     from contextlib import closing
     from pathlib import Path
     start=time.monotonic()
     vault,state,home=[Path(x).resolve() for x in (vault,state,home)]
     db=home/'trial.db'
+    if [cfg.path(k) for k in ('vault','state','trial')]!=[vault,state,home]:return ''
     if (not db.is_file() or db.is_symlink() or (home/'DUR').exists()
             or client not in ('codex','antigravity','claude')):return ''
     try:
@@ -18,17 +24,17 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False,
                 meta['end']=float('inf')
             if (meta.get('render_pending') or meta.get('mode')!='live' or meta.get('version')!='0.3.0'
                 or not meta['start']<=now<meta['end'] or meta['bind']!=[str(vault),str(state)]):return ''
-            # Asked last, right before an offer or a notice is recorded. grants gets whether the first week is over.
             def permitted():
                 at=time.time()
-                return not (home/'DUR').exists() and at<meta['end'] and (grants is None or grants(at>=week) is True)
+                later=('continuous',) if at>=week else ()
+                return at<meta['end'] and cfg.permitted('chat','research',*later,stops=(home,))
             # Review-only entries never consume an offer, even on greeting.
             reviewed={row[0] for row in c.execute(
                 "SELECT json_extract(data,'$.id') FROM delivery_log WHERE kind='review_only'")}
             spacing = 48*3600 if meta.get('interval_hours') == 48 else 24*3600
             def notice(blocked):
                 blocked=[key for key in blocked if key not in reviewed]
-                if not blocked or time.monotonic()-start>1:return ''
+                if not blocked or time.monotonic()-start>3:return ''
                 if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-spacing,)).fetchone():
                     return ''
                 prior={i for (row,) in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'")
@@ -55,14 +61,16 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False,
             if greeting:
                 blocked.extend(key for (key,) in c.execute("SELECT id FROM cards WHERE state='small' AND shown IS NULL"))
             if not rows:return notice(blocked)
-            check=_ruya3_guard(c,vault,state)
+            if not permitted():return ''
             selected=[]
+            check=_ruya3_guard(c,vault,state)
             labels={'skill':'Beceri taslağı','link':'Bağlantı','finding':'Bulgu','dependency':'Bağlı plan',
                     'conflict':'Hatırlatma · Plan çelişkisi','repeat':'Tekrar','transfer':'Yöntem','outcome':'Sonuç'}
             for ident,raw,snap in rows:
                 p=json.loads(raw)
                 if not re.fullmatch('[0-9a-f]{16}',ident) or p['kind'] not in labels:continue
-                if time.monotonic()-start>.8:return ''
+                # Reading every note once takes most of this. The hook itself ends after 5 seconds.
+                if time.monotonic()-start>2.5:return ''
                 if ident in reviewed and check.inspect(ident,p,snap)['reason']!='fresh':continue
                 if not check(p,snap):
                     if notify_review or greeting:blocked.append(ident)
@@ -78,7 +86,8 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False,
                 if len(msg.encode())<=room:break
                 selected.pop()
             if not selected:return notice(blocked)
-            if time.monotonic()-start>1 or not permitted():return ''
+            # check has just read the sources of every selected card. The grants come last.
+            if time.monotonic()-start>3 or not permitted():return ''
             ids=[key for key,_ in selected]
             c.executemany("UPDATE cards SET state='offered',shown=?,due=NULL WHERE id=?",[(now,k) for k in ids])
             c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'offered',json.dumps(dict(ids=ids,client=client,ms=round(1000*(time.monotonic()-start))))))
@@ -126,18 +135,16 @@ def _ruya3_policy(vault):
             for name in ('.beyin-remote.json','.beyin-projects.json','.beyin-preferences.json')]
 
 
-def _ruya3_excluded(vault,state):
-    """V3's folder exclusions as they are now. A setting that cannot be read keeps every card back."""
-    import os,sys
-    if not any(os.path.lexists(state/name) for name in ('index.json','index-root.json')):return lambda path:False
-    scripts=str(vault/'.claude/scripts')
-    if scripts not in sys.path:sys.path.insert(0,scripts)
+def _ruya3_survey(c,vault,state):
+    """The privacy decision a prompt gets, taken now. Without it every card is held back."""
+    from pathlib import Path
     try:
-        from beyin_v3_index import exclusions,path_excluded,root_keys
-        keys,report=exclusions(state,vault)
-        roots=root_keys(report)
-    except Exception:return lambda path:True
-    return lambda path:path_excluded(path,keys,roots)
+        from corpus import Permissions
+        source=Permissions(vault,state,engine_root=_ENGINE)
+        hard=source.identities(Path(c.execute('PRAGMA database_list').fetchone()[2]).parent)[0]
+        survey=source.survey()
+    except Exception:return None,None
+    return survey,hard
 
 
 def _ruya3_words(s):
@@ -274,7 +281,7 @@ def _ruya3_guard(c,vault,state):
     from pathlib import Path
     current=_ruya3_inventory(vault)
     policy=_ruya3_policy(vault)
-    excluded=_ruya3_excluded(vault,state)
+    survey=[]  # Taken once, and only when the cheap checks left a card to show.
     cache={}; checked={}
     def changes(snap):
         if snap not in cache:
@@ -289,8 +296,15 @@ def _ruya3_guard(c,vault,state):
                 deltas.append((path,_ruya3_changed(c,snap,path,text)))
             cache[snap]=deltas
         return cache[snap]
+    def shown(refs,*texts):
+        if not survey:survey.extend(_ruya3_survey(c,vault,state))
+        notes,hard=survey
+        return notes is not None and notes.allows(refs,*texts,outward=True) and not (hard and any(map(hard.search,texts)))
+    def comparable(hits):
+        """May these changed lines be read by the local comparison worker?"""
+        return shown([path for path,_ in hits],*(part for _,(heading,line,_) in hits for part in (heading,line)))
     def sources(item):
-        if item['policy']!=policy or any(excluded(ref['path']) for ref in item['refs']):return False
+        if item['policy']!=policy:return False
         for ref in item['refs']:
             path=ref['path']
             if path not in current:return False
@@ -302,7 +316,10 @@ def _ruya3_guard(c,vault,state):
                 if not row:return False
                 canonical=json.dumps(json.loads(row[0]),ensure_ascii=False,sort_keys=True,separators=(',',':'))
                 if hashlib.sha256(canonical.encode()).hexdigest()!=ref['signature']:return False
-        return True
+        skill=item.get('skill') or {}
+        words=[item.get(k) or '' for k in ('title','target','reason','action','scope')]
+        words+=[skill.get(k) or '' for k in ('when','exception','test')]+list(skill.get('steps') or ())
+        return shown(item['refs'],*words)
 
     def collisions(item,snapshot):
         roots={str(Path(r['path']).parent) for r in item['refs']}
@@ -362,6 +379,7 @@ def _ruya3_guard(c,vault,state):
                 group=row.get('group','')
         return dict(reason=reason,hits=hits,token=token,group=group)
     check.inspect=inspect
+    check.comparable=comparable
     return check
 
 

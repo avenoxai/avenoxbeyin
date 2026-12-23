@@ -161,8 +161,8 @@ def cycle():
                 expected=sum(a.get('chunks',0) for a in inv['areas'].values())
                 if not chunks or len(chunks)!=expected:raise RuntimeError('index_source_count_mismatch')
                 t=time.monotonic()
-                # Only passages that may be sent are worth a neighbour. Private text does not reach the E5 worker.
-                open_text={i:chunks[i].text for i in corpus.candidate_ids() & chunks.keys()}
+                # The local E5 worker reads what a prompt could show, line by line, and nothing else.
+                open_text=corpus.open_text()
                 vs=vec.refresh(open_text)
                 emit('index',chunks=len(chunks),elapsed=time.monotonic()-t,metrics=vs)
                 if vs.get('indexed',len(open_text))!=len(open_text):raise RuntimeError('incomplete_vectors')
@@ -202,7 +202,7 @@ def cycle():
                 ready,reviews=eligible(result,refs,[x[0] for x in c.execute('SELECT fingerprint FROM decisions')])
                 save(folder/'checks.json',reviews)
                 from semantic_review import review_open
-                review_open(c,VAULT,STATE,HOME,vec,current,shareable=corpus.shareable)
+                review_open(c,VAULT,STATE,HOME,vec,current)
                 with c:
                     c.execute('BEGIN IMMEDIATE')
                     if not current() or not b.guard():raise research.TrialStopped('source_changed')

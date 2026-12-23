@@ -35,7 +35,7 @@ class NoteBoundary(unittest.TestCase):
                 db.execute(f"CREATE TABLE {t}(id TEXT PRIMARY KEY,payload TEXT)")
         self.args=(self.vault,self.state,self.work)
 
-    def add(self, name, text, **meta):
+    def add(self, name, text, /, **meta):
         file=self.vault/name
         file.parent.mkdir(parents=True,exist_ok=True)
         file.write_text(text,encoding="utf8")
@@ -324,6 +324,121 @@ class NoteBoundary(unittest.TestCase):
                 self.assertFalse(n.guard(*self.args,notes,links))
                 self.assertEqual([row["text"] for row in self.collect()[0]],["Limon ağacı için karar bekliyor."])
                 file.unlink()
+
+    def sent(self,**kwargs):
+        """One weekly selection: what the prompt would carry, and whether the check before the send agrees."""
+        notes,links,_=self.collect(**kwargs)
+        self.assertTrue(n.guard(*self.args,notes,links))
+        return "\n".join(row["text"] for row in notes),notes,links
+
+    def forget(self,rel):
+        """V3 drops the rows of a folder it leaves out."""
+        with closing(sqlite3.connect(self.db)) as db,db:
+            db.execute("DELETE FROM records WHERE id=?",(rel,))
+
+    def test_a_copy_is_recognised_by_the_private_note_on_disk(self):
+        copy="Lale tarlası için sulama kararı bekliyor."
+        def excluded():
+            self.add("300-Projects/Depo/Plan.md","# Depo\n\n"+copy)
+            (self.state/"index.json").write_text('{"excluded_dirs":["Depo"]}',encoding="utf8")
+            self.forget("300-Projects/Depo/Plan.md")
+        def unsynced():
+            self.add("tasks/Gizli.md","---\ntags: [hassas]\n---\n"+copy)
+            self.forget("tasks/Gizli.md")
+        def edited():
+            self.add("tasks/Gizli.md","---\nvisibility: private\n---\nEski metin burada duruyordu.",
+                     visibility="private",text="Eski metin burada duruyordu.")
+            (self.vault/"tasks/Gizli.md").write_text("---\nvisibility: private\n---\n"+copy,encoding="utf8")
+        def unreadable():
+            self.add("tasks/Gizli.md","---\nvisibility: private\n  : [\n---\n"+copy)
+            self.forget("tasks/Gizli.md")
+        for change in (excluded,unsynced,edited,unreadable):
+            for expanded in (False,True):
+                for rel in ("300-Projects/Depo/Plan.md","tasks/Gizli.md"):
+                    (self.vault/rel).unlink(missing_ok=True)
+                    self.forget(rel)
+                (self.state/"index.json").unlink(missing_ok=True)
+                with self.subTest(source=change.__name__,expanded=expanded),patch.object(n,"EXPANDED",expanded):
+                    self.add("tasks/Kopya.md",copy)
+                    self.add("tasks/Acik.md","Limon ağacı için karar bekliyor.")
+                    text,notes,links=self.sent()
+                    self.assertIn("Lale",text)
+                    change()
+                    self.assertFalse(n.guard(*self.args,notes,links))
+                    self.assertEqual(self.sent()[0],"Limon ağacı için karar bekliyor.")
+                    msg=dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=copy)
+                    self.assertFalse(n.filter_messages(*self.args,[msg]))
+                    if change is edited:
+                        self.add("tasks/Kopya.md","Eski metin burada duruyordu. Karar bekliyor.")
+                        self.assertNotIn("Eski",self.sent()[0])
+
+    def test_a_copy_is_recognised_in_another_layout(self):
+        self.add("tasks/Gizli.md","---\nvisibility: private\nozet: Orkide siparişi yarın iptal edilecek\n---\n"
+                 "# Zambak bahçesi satış görüşmesi\n\nKırmızı lale soğanı kuzey rafta duruyor ve salı günü satılacak.\n\n"
+                 "| Sümbül fidesi güney serada | 14 |\n\nIhlamur fidanı\nılık odada kurutulmalı.",visibility="private")
+        self.add("300-Projects/Cizim/Pano.canvas",'{"nodes":[{"text":"Pano\\nMenekşe tohumu depoda bekletiliyor.\\nSon"}]}',remote_allowed=False)
+        copies=dict(wrapped="Karar: kırmızı lale soğanı kuzey\nrafta duruyor ve salı günü satılacak.",
+                    joined="Karar: ıhlamur fidanı ılık odada kurutulmalı.",
+                    capitals="KARAR: IHLAMUR FİDANI ILIK ODADA KURUTULMALI.",
+                    letters="Karar: kirmizi lale sogani kuzey rafta duruyor ve sali gunu satilacak.",
+                    drawing="Karar: menekşe tohumu depoda bekletiliyor.",
+                    heading="## Zambak bahçesi satış görüşmesi",
+                    prose="Karar bekliyor: zambak bahçesi satış görüşmesi.",
+                    cell="| Sümbül fidesi güney serada | karar bekliyor |",
+                    property="Karar: orkide siparişi yarın iptal edilecek.")
+        for name,text in copies.items():
+            self.add(f"300-Projects/{name}/Not.md",f"Komşu {name} için karar bekliyor.\n\n{text}")
+        text=self.sent()[0].casefold()
+        for name in copies:
+            self.assertIn(f"komşu {name} için",text)
+        for word in ("lale","rafta","fidan","ihlamur","zambak","sümbül","orkide","menekşe"):
+            self.assertNotIn(word,text)
+
+    def test_what_was_written_from_a_private_note_stays_private_in_a_copy(self):
+        self.add("300-Projects/Depo/Plan.md","Depo sayımı bitti.")
+        self.add("knowledge/Ozet.md","Sayım farkı üç kasa olarak bulundu.",sources=["[[300-Projects/Depo/Plan.md]]"])
+        self.add("knowledge/Zincir.md","Farkın nedeni sevkiyat hatası çıktı.",derived_from="knowledge/Ozet.md")
+        self.add("knowledge/Kayip.md","Kaynağı silinmiş not karar bekliyor.",sources=["Silindi.md"])
+        for number,line in enumerate(("Sayım farkı üç kasa olarak bulundu.","Farkın nedeni sevkiyat hatası çıktı.",
+                                      "Kaynağı silinmiş not karar bekliyor.")):
+            self.add(f"tasks/Kopya{number}.md",line+f" Karar {number}.")
+        self.assertIn("üç kasa",self.sent()[0])
+        (self.state/"index.json").write_text('{"excluded_dirs":["Depo"]}',encoding="utf8")
+        text=self.sent()[0]
+        self.assertNotIn("üç kasa",text)
+        self.assertNotIn("sevkiyat",text)
+        # Nobody knows whose the lost source was. The note itself stays, a sentence it shares is no secret.
+        self.assertEqual(text,"Kaynağı silinmiş not karar bekliyor. Karar 2.")
+
+    def test_a_personal_folder_is_private_only_outside_the_expanded_scope(self):
+        self.add("tasks/Acik.md","Limon ağacı için karar bekliyor.")
+        self.add("tasks/Kopya.md","Nabız ölçümü akşam yürüyüşünden sonra yapıldı. Karar bekliyor.")
+        for rel in ("700-Body/Olcum.md","850-Companion/Journal.md"):
+            with self.subTest(note=rel):
+                file=self.add(rel,"Nabız ölçümü akşam yürüyüşünden sonra yapıldı.")
+                self.assertEqual(self.sent()[0],"Limon ağacı için karar bekliyor.")
+                with patch.object(n,"EXPANDED",True):
+                    self.assertIn("Nabız",self.sent()[0])
+                file.unlink()
+                self.forget(rel)
+                self.assertIn("Nabız",self.sent()[0])
+
+    def test_a_namesake_of_a_private_note_does_not_hold_back_an_ordinary_link(self):
+        self.add("300-Projects/Depo/Plan.md","Depo planı.",remote_allowed=False)
+        self.add("300-Projects/Sera/Plan.md","Sera planı için karar bekliyor.")
+        self.add("300-Projects/Sera/Not.md","Sera için vana kararı bekliyor.\n\nKaynak: [[Plan]]")
+        self.add("300-Projects/Sera/Dis.md","Depo için sayım kararı bekliyor.\n\nKaynak: [[300-Projects/Depo/Plan]]")
+        text=self.sent()[0]
+        self.assertIn("vana kararı",text)
+        self.assertNotIn("sayım kararı",text)
+
+    def test_a_deleted_private_note_still_covers_the_paragraph_above_its_link(self):
+        file=self.add("tasks/Gizli.md","Depo.",remote_allowed=False)
+        self.add("300-Projects/Sera/Not.md","Sera için vana kararı bekliyor.\n\nKaynak: [[Gizli]]")
+        self.add("300-Projects/Sera/Acik.md","Sera için fide kararı bekliyor.")
+        self.assertEqual(self.sent()[0],"Sera için fide kararı bekliyor.")
+        file.unlink()
+        self.assertEqual(self.sent()[0],"Sera için fide kararı bekliyor.")
 
     def test_old_center_and_private_structured_copies(self):
         import corpus

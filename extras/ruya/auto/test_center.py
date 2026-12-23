@@ -29,22 +29,27 @@ class CenterTests(unittest.TestCase):
         for p in (self.vault, self.private, self.trial, self.project):
             p.mkdir()
         self.now = datetime(2028, 12, 31, 17, tzinfo=timezone.utc)
-        self.args = dict(vault=self.vault, private=self.private, trial=self.trial,
+        # The state folder is the trial folder in this suite.
+        with closing(sqlite3.connect(self.trial / "memory.sqlite3")) as db, db:
+            for table in ("records", "receipts"):
+                db.execute(f"CREATE TABLE {table}(id TEXT PRIMARY KEY, payload TEXT)")
+        self.args = dict(vault=self.vault, private=self.private, trial=self.trial, state=self.trial,
                          project=self.project, now=self.now, first={"monthly": date(2029, 2, 1)})
         self.enterContext(patch.object(center, "_ENGINE", os.environ["BEYIN_ENGINE_ROOT"]))
         self.enterContext(patch.object(center.ozet, "tam_suzgec", return_value=True))
         self.enterContext(patch.object(center.ozet, "gizli_var", return_value=False))
 
     def source(self, rel, text="Yaprak ölçüldü.", **fields):
-        """A real note with its V3 record; the state folder is the trial folder in this suite."""
+        """A real note with its V3 record."""
         file = self.vault / rel
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, encoding="utf-8")
         with closing(sqlite3.connect(self.trial / "memory.sqlite3")) as db, db:
-            for table in ("records", "receipts"):
-                db.execute(f"CREATE TABLE IF NOT EXISTS {table}(id TEXT PRIMARY KEY, payload TEXT)")
             db.execute("INSERT OR REPLACE INTO records VALUES(?,?)",
                        (rel, json.dumps(dict(source=rel, kind="note", visibility="internal", **fields))))
+        return file
+
+    chat = "c" * 64  # The ID of a chat message, the only evidence of the topics below.
 
     def weekly(self):
         path = self.private / "weekly-2028-12-31"
@@ -53,8 +58,9 @@ class CenterTests(unittest.TestCase):
              start="2028-12-31T12:00:00+00:00", status="ok", report="https://example.invalid",
              counts=dict(proposals=1, open=1, uncertain=0, selected_messages=7, selected_notes=4)))
         save(path / "packet.json", dict(batch="a" * 64, notes={"secret": "PrivateNote"},
-             candidates=[dict(topic="Saksı", reason="PrivateReason", confidence="high", kind="learning"),
-                         dict(topic="password: PrivateValue", confidence="high", kind="open")]))
+             automation=dict(messages=[self.chat], mapping={}),
+             candidates=[dict(topic="Saksı", reason="PrivateReason", confidence="high", kind="learning", source_ids=[self.chat]),
+                         dict(topic="password: PrivateValue", confidence="high", kind="open", source_ids=[self.chat])]))
         save(path / "sources.json", {"n": "PrivateSource"})
         save(path / "coverage.json", dict(scope=dict(jev=dict(status="ok", eligible=7, attempted=6, scored=5,
              failed=1, flagged=2, astra=4, caught=2, missed=1, unmeasured=1, requests=2, usage={})),
@@ -207,9 +213,9 @@ class CenterTests(unittest.TestCase):
         self.weekly()
         (self.private / "history").mkdir()
         weeks = [dict(closed_at="2028-12-31T13:00:00+00:00", batch="b"*64,
-                      decisions=[dict(topic="Fidan", decision="accept", reason="Kökler hazır"),
-                                 dict(topic="Saksı", decision="reject", reason="Alan dar"),
-                                 dict(topic="Gübre", decision="defer", reason="Bahar")])]
+                      decisions=[dict(topic="Fidan", decision="accept", reason="Kökler hazır", source_ids=[self.chat]),
+                                 dict(topic="Saksı", decision="reject", reason="Alan dar", source_ids=[self.chat]),
+                                 dict(topic="Gübre", decision="defer", reason="Bahar", source_ids=[self.chat])])]
         with patch.object(center.weekly, "history", return_value=weeks) as h, \
                 patch.object(center.weekly, "preview", side_effect=AssertionError):
             pages = center.render(**self.args)
@@ -250,6 +256,7 @@ class CenterTests(unittest.TestCase):
 
     def trial_db(self, cards, **meta):
         """cards are (state, title, kind) rows. Without an interval the window is a pre-0.5.7 one."""
+        self.source("knowledge/Kart.md")
         start = self.now.timestamp() - 3600
         meta = dict(mode="live", version="0.3.0", bind=[str(self.vault), str(self.trial)],
                     start=start, end=start + 604800) | meta
@@ -263,7 +270,7 @@ class CenterTests(unittest.TestCase):
             """)
             c.executemany("INSERT INTO meta VALUES(?,?)", [(k, json.dumps(v)) for k, v in meta.items()])
             c.executemany("INSERT INTO cards VALUES(?,?,?,?,'s',NULL)",
-                          [(f"{i:016x}", start, state, json.dumps(dict(title=title, kind=kind, refs=[{}],
+                          [(f"{i:016x}", start, state, json.dumps(dict(title=title, kind=kind, refs=[dict(path="knowledge/Kart.md")],
                             target="Vana", action="Bak"))) for i, (state, title, kind) in enumerate(cards)])
 
     def guard(self, reasons, path="Gizli.md"):
@@ -272,6 +279,7 @@ class CenterTests(unittest.TestCase):
             return reasons[item["title"]] == "fresh"
         hits = [(path, ("", "Saklı satır iptal edildi.", ""))]
         check.inspect = lambda key, item, snap: dict(reason=reasons[item["title"]], hits=hits, group="b" * 16)
+        check.comparable = lambda found: center._Shown(self.vault, self.trial)([path for path, _ in found])
         return patch.object(center.delivery, "_ruya3_guard", return_value=check)
 
     def test_blocked_cards_never_show_their_title(self):
@@ -420,13 +428,13 @@ class CenterTests(unittest.TestCase):
         path = self.weekly()
         self.source("tasks/Saksi.md")
         self.source("tasks/Vana.md")
-        packet = dict(batch="a" * 64, notes={"n1": "x", "n2": "y"}, automation=dict(mapping={
+        packet = dict(batch="a" * 64, notes={"n1": "x", "n2": "y"}, automation=dict(messages=["b" * 64], mapping={
             "n1": dict(path="tasks/Saksi.md"), "n2": dict(path="tasks/Vana.md")}), candidates=[
             dict(topic="Saksı", confidence="high", kind="open", source_ids=["n1"]),
             dict(topic="Vana", confidence="high", kind="open", source_ids=["n2", "b" * 64]),
             dict(topic="Sohbet", confidence="high", kind="open", source_ids=["b" * 64])])
         save(path / "packet.json", packet)
-        args = dict(self.args, state=self.trial)
+        args = self.args
         page = center.render(**args)[center.PENDING]
         for topic in ("Saksı", "Vana", "Sohbet"):
             self.assertIn(topic, page)
@@ -437,13 +445,135 @@ class CenterTests(unittest.TestCase):
         self.assertIn(center.HIDDEN, page)
         self.assertIn("**3** haftalık inceleme adayı", page)
         decided = [dict(closed_at="2028-12-31T13:00:00+00:00", batch="a" * 64, decisions=[
-            dict(topic="Vana", decision=decision, reason="VanaGerekçesi")]) for decision in ("accept", "reject", "defer")]
+            dict(topic="Vana", decision=decision, reason="VanaGerekçesi",
+                 source_ids=[center.review.note_key("n2", "y"), "b" * 64])]) for decision in ("accept", "reject", "defer")]
         (self.private / "history").mkdir()
         with patch.object(center.weekly, "history", return_value=decided):
             merged = "\n".join(center.render(**args).values())
             self.assertNotIn("Vana", merged)
             self.source("tasks/Vana.md")
             self.assertEqual("\n".join(center.render(**args).values()).count("VanaGerekçesi"), 3)
+
+    def closed_week(self):
+        """A week closed by the real history: one decision from a note, one from the chat alone."""
+        import review
+        weekly = center.weekly
+        self.enterContext(patch.object(center.ozet, "motor", return_value=None))
+        at = "2028-12-30T10:00:00+00:00"
+        (self.project / "oturum.jsonl").write_text(json.dumps(dict(
+            type="user", timestamp=at, message=dict(content="Vana bakımı pazartesi yapılacak."))) + "\n", encoding="utf-8")
+        state = self.private / "history"
+        view = weekly.preview(self.project, state, enabled=True, now=self.now)
+        chat, text = view["messages"][0]["id"], "Saksı toprağı değişti."
+        file = self.source("tasks/Saksi.md", text)
+        place = dict(path="tasks/Saksi.md", source_hash=sha256(file.read_bytes()).hexdigest(), start=1, end=1)
+        topics = dict(Saksılar=["n1"], Vanalar=[chat], Fidanlar=[chat])
+        packet = dict(batch=view["batch"], notes=dict(n1=text), automation=dict(messages=[chat], mapping=dict(n1=place)),
+                      candidates=[dict(topic=topic, confidence="high", kind="learning", source_ids=ids) for topic, ids in topics.items()])
+        folder = self.weekly()
+        save(folder / "packet.json", packet)
+        status = json.loads((folder / "status.json").read_text())
+        status["version"] = "0.6.0"
+        status["counts"]["packet_sha256"] = sha256((folder / "packet.json").read_bytes()).hexdigest()
+        save(folder / "status.json", status)
+
+        def close():
+            hashed = review.note_key("n1", text)
+            decisions = [dict(topic=topic, kind="learning", decision=choice, reason=topic + " gerekçesi",
+                              source_ids=[hashed if key == "n1" else key for key in topics[topic]])
+                         for topic, choice in dict(Saksılar="accept", Vanalar="accept", Fidanlar="defer").items()]
+            weekly.close(self.project, state, view["batch"], decisions, note_ids=[hashed], enabled=True, confirmed=True, now=self.now)
+        return folder, close
+
+    def words(self):
+        merged = "\n".join(center.render(**self.args).values())
+        return [topic for topic in ("Saksılar", "Vanalar", "Fidanlar") if topic in merged]
+
+    def test_decided_topics_need_the_packet_that_names_their_notes(self):
+        folder, close = self.closed_week()
+        everything, chat = ["Saksılar", "Vanalar", "Fidanlar"], ["Vanalar", "Fidanlar"]
+        self.assertEqual(self.words(), everything)
+        close()
+        self.assertEqual(self.words(), everything)
+        packet = (folder / "packet.json").read_bytes()
+        self.source("tasks/Saksi.md", "---\nvisibility: private\n---\nSaksı toprağı değişti.")
+        self.assertEqual(self.words(), chat)
+        for name, content in dict(archived=None, edited=packet + b" ", broken=b"{").items():
+            with self.subTest(packet=name):
+                (folder / "packet.json").unlink()
+                if content is not None:
+                    (folder / "packet.json").write_bytes(content)
+                self.assertEqual(self.words(), chat)
+                if content is None:
+                    (folder / "packet.json").touch()
+        # Restored, and the note is open again: the words come back. Nothing was lost.
+        (folder / "packet.json").write_bytes(packet)
+        self.source("tasks/Saksi.md", "Saksı toprağı değişti.")
+        self.assertEqual(self.words(), everything)
+
+    def test_a_topic_is_hidden_when_its_line_or_its_own_words_become_private(self):
+        self.closed_week()
+        self.source("tasks/Ozel.md", "---\nvisibility: private\n---\nBaşka bir konu yazıldı.")
+        self.assertEqual(self.words(), ["Saksılar", "Vanalar", "Fidanlar"])
+        self.source("tasks/Ozel.md", "---\nvisibility: private\n---\nSaksı toprağı değişti.")
+        self.assertEqual(self.words(), ["Vanalar", "Fidanlar"])
+        self.source("tasks/Ozel.md", "---\nvisibility: private\n---\nBaşka bir konu yazıldı.")
+        path = self.private / "weekly-2028-12-31/packet.json"
+        packet = json.loads(path.read_text())
+        packet["candidates"][1]["topic"] = "Vanalar pazartesi satılacak"
+        save(path, packet)
+        status = json.loads(path.with_name("status.json").read_text())
+        status["counts"]["packet_sha256"] = sha256(path.read_bytes()).hexdigest()
+        save(path.with_name("status.json"), status)
+        self.assertEqual(self.words(), ["Saksılar", "Vanalar", "Fidanlar"])
+        self.source("tasks/Ozel.md", "---\nvisibility: private\n---\nVanalar pazartesi satılacak.")
+        self.assertEqual(self.words(), ["Saksılar", "Fidanlar"])
+
+    def test_a_decided_card_follows_the_origin_of_its_note(self):
+        self.trial_db([("accepted", "Kasımpatı", "link")])
+        self.source("300-Projects/Depo/Plan.md")
+        self.source("knowledge/Kart.md", "---\nsources: [300-Projects/Depo/Plan.md]\n---\nYaprak.")
+
+        def shown():
+            return "Kasımpatı" in center.render(**self.args)[center.ACCEPT]
+        self.assertTrue(shown())
+        (self.trial / "index.json").write_text('{"excluded_dirs":["Depo"]}', encoding="utf-8")
+        self.assertFalse(shown())
+        (self.trial / "index.json").unlink()
+        (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["Arşiv"]}', encoding="utf-8")
+        # A hand-written list where V3 expects its own rows does not end the refresh, it is followed.
+        self.source("knowledge/Kart.md", "---\nhomepage_dependencies: [300-Projects/Depo/Plan.md]\n---\nYaprak.")
+        self.assertTrue(shown())
+        (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["300-Projects/Depo"]}', encoding="utf-8")
+        self.assertFalse(shown())
+
+    def test_an_answer_without_a_card_shows_no_reason(self):
+        self.trial_db([("closed", "Kasımpatı", "link")])
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            for number, origin in ((0, "card"), (7, "legacy")):
+                c.execute("INSERT INTO delivery_log VALUES(1,'feedback',?)", (json.dumps(
+                    dict(id=f"{number:016x}", choice="not", origin=origin, note=f"Gerekçe{number}")),))
+        page = center.render(**self.args)[center.PERF]
+        self.assertIn(f"Kart {0:016x} · Not alındı · Gerekçe0", page)
+        self.assertIn(f"Arşiv {7:016x} · Not alındı · " + center.HIDDEN, page)
+
+    def test_no_page_is_written_after_a_note_behind_it_became_private(self):
+        self.trial_db([("accepted", "Kasımpatı", "link")])
+        written = []
+
+        def cli(vault, command, arg):
+            if command == "note-read":
+                return dict(source=arg, exists=False, content=None, sha256=None)
+            written.append(arg["content"])
+            if len(written) == turn:
+                self.source("knowledge/Kart.md", "---\nvisibility: private\n---\nYaprak.")
+            return dict(status="written", source=arg["source"], sha256="0")
+        for turn in (99, 1):
+            written.clear()
+            with patch.object(center, "_cli", side_effect=cli):
+                result = center.refresh(**self.args)
+            self.assertEqual("Kasımpatı" in "".join(written), turn == 99)
+            self.assertEqual((len(written), result.get("status")), (7, None) if turn == 99 else (1, "stopped"))
 
     def test_center_stops_between_two_edits_when_its_grant_goes(self):
         edited = []

@@ -85,6 +85,8 @@ class DailyCycle(unittest.TestCase):
         self.note("Private", PRIVATE, remote_allowed=False)
         self.patches = [
             patch.object(engine.settings, 'allowed',return_value=True),
+            patch.object(engine.settings, 'path', side_effect=dict(vault=self.vault, state=self.state, trial=self.home).__getitem__),
+            patch.object(delivery, "_ENGINE", RUNTIME),
             patch.multiple(trial, VAULT=self.vault, STATE=self.state),
             patch.multiple(engine, HOME=self.home, VAULT=self.vault, STATE=self.state,
                            db=lambda: trial.db(self.home),
@@ -293,6 +295,25 @@ class DailyCycle(unittest.TestCase):
         self.assertEqual(len(StubEmbedding.seen), 1)
         self.assertIn(COUNTER, StubEmbedding.seen[0])
         self.assertNotIn(PRIVATE, StubEmbedding.seen[0])
+
+    def test_the_embedding_worker_reads_only_what_a_prompt_could_show(self):
+        phone, copied = "Bekçinin telefonu 0532 111 22 33 olarak yazıldı.", "Kiralama bedeli iki katına çıkarıldı."
+        self.note("Ozel", "---\nvisibility: private\n---\n" + copied, title="x")
+        for name in ("KirmiziSera", "MaviSera", "KuyuSuyu"):
+            file = self.vault / "knowledge" / (name + ".md")
+            text = file.read_text("utf-8") + "\n" + phone + "\n" + copied + "\n"
+            with closing(sqlite3.connect(self.memory)) as db, db:
+                db.execute("DELETE FROM records WHERE id=?", (name,))
+            self.note(name, text)
+        StubEmbedding.seen.clear()
+        self.scenario = "quiet"
+        queries = []
+        with patch.object(StubEmbedding, "search_batch", lambda worker, asked, limit: queries.extend(asked) or [[] for _ in asked]):
+            self.assertEqual(engine.cycle()["status"], "ok")
+        for read, own in (("\n".join(StubEmbedding.seen), "düşük basınç"), ("\n".join(queries), "u")):
+            self.assertIn(own, read)
+            self.assertNotIn("0532", read)
+            self.assertNotIn("Kiralama", read)
 
     def test_the_jev_request_asks_every_grant_of_its_cycle_last(self):
         for gone in ("research", "astra", "research_jev", "DUR"):

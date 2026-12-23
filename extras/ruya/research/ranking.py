@@ -31,6 +31,7 @@ def _link_key(value):
 
 
 def _query(chunk):
+    """Search text for the local E5 worker. Give it only what a prompt could show."""
     terms = [chunk.title, chunk.section, " ".join(chunk.text.split())[:400]]
     return "\n".join(dict.fromkeys(str(term) for term in terms if term))
 
@@ -41,7 +42,9 @@ def _dedup(values):
 
 def _local(corpus, embedding, focus_ids, retry_ids):
     chunks = {chunk.id: chunk for chunk in corpus.chunks()}
-    anchors = [chunks[ident] for ident in _dedup(focus_ids) if ident in chunks]
+    session = corpus.remote_session()
+    shown = {ident: corpus.get_chunk(ident, True, session=session) for ident in _dedup(focus_ids) if ident in chunks}
+    anchors = [chunks[ident] for ident, safe in shown.items() if safe and safe.text.strip()]
     if not anchors:
         return chunks, {}, {}, None
 
@@ -59,7 +62,7 @@ def _local(corpus, embedding, focus_ids, retry_ids):
         links[chunk.id] = resolved
 
     width = max(8, min(24, round(len(chunks) ** .30)))
-    queries = [_query(chunk) for chunk in anchors]
+    queries = [_query(shown[chunk.id]) for chunk in anchors]
     semantic_error = None
     try:
         vector_rows = embedding.search_batch(queries, width + len(anchors)) if embedding else [[] for _ in anchors]
@@ -74,7 +77,7 @@ def _local(corpus, embedding, focus_ids, retry_ids):
         def valid(ident):
             return ident in chunks and ident not in excluded
 
-        word_hits = corpus.search(anchor.title + " " + query[:180], limit=width + len(anchors))
+        word_hits = corpus.search(shown[anchor.id].title + " " + query[:180], limit=width + len(anchors))
         text_ids = _dedup(hit.id for hit in word_hits if valid(hit.id))[:width]
         vectors = {ident: round(float(score), 6) for ident, score in nearest if valid(ident)}
         vectors = dict(list(vectors.items())[:width])

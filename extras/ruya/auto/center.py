@@ -15,8 +15,9 @@ import subprocess
 import sys
 
 import delivery
-from ruya_settings import VERSION as RELEASE
+from ruya_settings import VERSION as RELEASE, cleared
 import ozet
+import review
 import weekly
 
 ROOT = "🌙 860-Ruya"
@@ -26,7 +27,7 @@ HOME, PENDING, ACCEPT, REJECT, WEEK, MONTH, PERF = TITLES
 START = "<!-- ruya:center:start -->"
 END = "<!-- ruya:center:end -->"
 UNKNOWN = "ölçülmedi"
-HIDDEN = "dayanak notu artık paylaşılamıyor, metin gizli"
+HIDDEN = "dayanağı paylaşılamıyor veya doğrulanamıyor, metin gizli"
 # Test harnesses can select the real V3 code inside a synthetic vault.
 _ENGINE = None
 STATUS = {"ok": "tamamlandı", "running": "sürüyor", "blocked": "engellendi",
@@ -187,39 +188,55 @@ def _overlap_reason(item, hits, encoder):
     return f"{len(hits)} eşleşme · {source} · " + delivery._ruya3_labels()[reason]
 
 
-def _sources(vault, state):
-    """May the stored words of a card or topic still be shown? Asks the notes they came from, now."""
-    live, known = [], {}
+class _Shown:
+    """May stored words be on a page? Asks the live privacy decision, and can ask all of it again.
 
-    def note(path):
-        if path not in known:
-            try:
-                if not live:
-                    from corpus import Permissions
-                    live.append(Permissions(vault, state, engine_root=_ENGINE))
-                known[path] = live[0].shareable(path)
-            except (ImportError, OSError, TypeError, ValueError, RecursionError, sqlite3.Error):
-                known[path] = False
-        return known[path]
-    return lambda paths: bool(paths) and all(map(note, paths))
+    refs are the places the words came from, None when that is unknown. Such words stay hidden.
+    """
+    def __init__(self, vault, state, *, expanded=False):
+        self.where = vault, state, expanded
+        self.asked, self.survey = [], None
+
+    def _survey(self):
+        vault, state, expanded = self.where
+        try:
+            from corpus import Permissions
+            return Permissions(vault, state, engine_root=_ENGINE).survey(expanded=expanded)
+        except (ImportError, OSError, TypeError, ValueError, RecursionError, sqlite3.Error):
+            return False
+
+    def __call__(self, refs, *texts):
+        if self.survey is None:
+            self.survey = self._survey()
+        answer = bool(self.survey) and self.survey.allows(refs, *texts)
+        self.asked.append((refs, texts, answer))
+        return answer
+
+    def still(self):
+        """Asked right before a page is written. The notes are read again."""
+        survey = self._survey() if self.asked else None
+        return all((bool(survey) and survey.allows(refs, *texts)) == answer for refs, texts, answer in self.asked)
 
 
-def _packets(private):
-    """Note paths behind each topic of the automatic weekly packets, by batch."""
-    found = {}
+def _provenance(private, seen):
+    """What each evidence ID of the automatic weekly packets stands for: a place in a note, or a chat message."""
+    known = {key: [] for key in seen}
     for file in private.glob("weekly-*/packet.json") if private.exists() else ():
         try:
-            data = _load(file)
-            mapping = data["automation"]["mapping"]
-            for item in data["candidates"]:
-                paths = [mapping[key]["path"] for key in item["source_ids"] if key in mapping]
-                found.setdefault((data["batch"], weekly._topic(item["topic"])), []).extend(paths)
-        except (OSError, ValueError, KeyError, TypeError):
+            status = _load(file.with_name("status.json"))
+            data = _load(file, digest=status["counts"].get("packet_sha256") or "" if "version" in status else None)
+            automation = data["automation"]
+            places = {key: [dict(place, text=data["notes"][key])] for key, place in automation["mapping"].items()}
+            known.update({key: [] for key in automation.get("messages", ())})
+            # Decisions are kept under the hashed ID, an open packet uses its own short one.
+            known.update({(data["batch"], key): place for key, place in places.items()})
+            known.update({review.note_key(key, data["notes"][key]): place for key, place in places.items()})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue  # Reviewed by hand, or unreadable: _reports says so on its own page.
-    return found
+    return known
 
 
-def _research(vault, trial, now, rows, encoder=None):
+def _research(vault, trial, now, rows, encoder=None, shown=None):
     db = trial / "trial.db"
     if not db.exists():
         return "Kayıt yok", "Plan yok"
@@ -258,9 +275,12 @@ def _research(vault, trial, now, rows, encoder=None):
             rows["runs"].append(f"{stamp(started)} · {release} · {STATUS.get(state,'bilinmiyor')} · "
                                 f"kart {delivered} · karantina olayı {held} · Jev istekleri {_num(data.get('jev'))} · "
                                 f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage)}")
-        sources = _sources(vault, meta["bind"][1])
-        shown = {key: sources([ref.get("path") for ref in json.loads(raw).get("refs") or ()])
-                 for key, raw in c.execute("SELECT id,body FROM cards WHERE state IN ('accepted','rejected','edited','closed')")}
+        shown = shown or _Shown(vault, meta["bind"][1])
+        refs = {key: json.loads(raw).get("refs") or None for key, raw in c.execute("SELECT id,body FROM cards")}
+
+        def words(key, text, limit=120):
+            # An archived answer names no card, so nobody can say which notes its reason repeats.
+            return _label(text, limit) if shown(refs.get(key), text or "") else HIDDEN
         reasons = {}
         for at, kind, raw in c.execute(
                 "SELECT at,kind,data FROM delivery_log WHERE kind IN ('answer','outcome') ORDER BY at"):
@@ -268,9 +288,7 @@ def _research(vault, trial, now, rows, encoder=None):
             key = item["id"]
             if not re.fullmatch("[a-f0-9]{16}", key):
                 continue
-            note = _label(item["note"], 220) if item.get("note") else "gerekçe kaydı yok"
-            if not shown.get(key, True):
-                note = HIDDEN
+            note = words(key, item["note"], 220) if item.get("note") else "gerekçe kaydı yok"
             if kind == "answer":
                 reasons[key] = f"{stamp(at)} · {note}"
             elif item.get("choice") in OUTCOMES:
@@ -285,7 +303,7 @@ def _research(vault, trial, now, rows, encoder=None):
             origin = {"card": "Kart", "draft": "Taslak", "legacy": "Arşiv"}.get(entry["origin"])
             if origin and tag:
                 section = REJECT if entry["choice"] == "reddet" else "closed"
-                note = _label(entry["note"], 220) if shown.get(key, True) else HIDDEN
+                note = words(key, entry["note"], 220)
                 rows[section].append(f"{stamp(at)} · {origin} {key} · {tag} · {note}")
         check = None
         entries = []
@@ -313,11 +331,11 @@ def _research(vault, trial, now, rows, encoder=None):
                                 suffix = " · " + group if group and re.fullmatch("[0-9a-f]{16}", group) else ""
                                 section = "unverified" if reason in ("source","refusal","overflow") else "reviews"
                                 if section == "reviews":
-                                    suffix += " · " + _label(item.get("title"))
+                                    suffix += " · " + words(key, item.get("title"))
                                 message = delivery._ruya3_labels()[reason]
                                 if section == "reviews":
                                     if reason == "overlap":
-                                        local = len(entries)<12 and encoder and sources([path for path, _ in detail["hits"]])
+                                        local = len(entries)<12 and encoder and check.comparable(detail["hits"])
                                         message = _overlap_reason(item, detail["hits"], encoder if local else None)
                                     entries.append((item, key + suffix + " · " + message))
                                 else:
@@ -329,7 +347,7 @@ def _research(vault, trial, now, rows, encoder=None):
                 if not fresh:
                     rows["unverified"].append(key + (" · ertelendi" if state == "hold" else " · yanıt yok"))
                     continue
-            label = f"{key} · " + (_label(item.get("title")) if shown.get(key, True) else HIDDEN)
+            label = f"{key} · " + words(key, item.get("title"))
             if item.get("kind") == "conflict":
                 label = "Hatırlatma · Plan çelişkisi · " + label
             reason = reasons.get(key, "gerekçe kaydı yok")
@@ -352,7 +370,7 @@ def _research(vault, trial, now, rows, encoder=None):
 
 
 def _history(project, private, now, rows, words):
-    closed, latest, latest_batch = set(), {}, {}
+    closed, latest = set(), {}
     state = private / "history"
     if not state.exists():
         return closed, latest
@@ -364,11 +382,10 @@ def _history(project, private, now, rows, words):
             latest[key] = (when, d)
             if d["decision"] in ("accept", "reject"):
                 group = "accepted" if d["decision"] == "accept" else "rejected"
-                rows[group].insert(0, f"{_clock(when)} · {words(week['batch'], d['topic'], d['reason'])}")
-            latest_batch[key] = week["batch"]
+                rows[group].insert(0, f"{_clock(when)} · {words(d)}")
     for key, (when, d) in latest.items():
         if d["decision"] == "defer":
-            rows["held"].append(f"{_clock(when)} · {words(latest_batch[key], d['topic'], d['reason'])}")
+            rows["held"].append(f"{_clock(when)} · {words(d)}")
     return closed, latest
 
 
@@ -408,14 +425,18 @@ def _audit_summary(uncertain, total):
     return f"Belirsiz iş satırı {uncertain}/{total}" if total else "Denetlenecek iş satırı yok"
 
 
-def _reports(private, project, now, rows, sources):
-    packets = _packets(private)
+def _reports(private, project, now, rows, shown):
+    known = _provenance(private, weekly.reviewed(project, private / "history", enabled=True)
+                        if (private / "history").exists() else ())
 
-    def words(batch, topic, reason=None):
-        paths = packets.get((batch, weekly._topic(topic)))
-        if paths and not sources(paths):
+    def words(item, batch=None):
+        ids = item.get("source_ids") or [None]
+        places = [known.get((batch, key), known.get(key)) for key in ids]
+        refs = None if None in places else [ref for place in places for ref in place]
+        texts = [item["topic"]] + ([] if batch else [item["reason"]])
+        if not shown(refs, *texts):
             return HIDDEN
-        return _label(topic) + ("" if reason is None else " · " + _label(reason, 220))
+        return " · ".join(_label(text, limit) for text, limit in zip(texts, (120, 220)))
     closed, latest = _history(project, private, now, rows, words)
     seen = set()
     for folder in sorted(private.iterdir(), reverse=True) if private.exists() else ():
@@ -492,11 +513,11 @@ def _reports(private, project, now, rows, sources):
                 continue
             if item["confidence"] != "low":
                 seen.add(key)
-                rows["candidates"].append(f"{link} · {words(data['batch'], item['topic'])}")
+                rows["candidates"].append(f"{link} · {words(item, data['batch'])}")
 
 
-def render(*, vault, private, trial, project, now, first=None, encoder=None, state=None):
-    """Materialize private summaries in memory, with no note writes."""
+def render(*, vault, private, trial, project, now, first=None, encoder=None, state=None, shown=None):
+    """Materialize private summaries in memory, with no note writes. shown collects what was asked."""
     if now.utcoffset() is None:
         raise ValueError("Time zone required")
     vault = weekly._directory(vault)
@@ -507,8 +528,10 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
         if vault == root or vault in root.parents or root in vault.parents:
             raise ValueError("Use separate private report directories")
     rows = defaultdict(list)
-    last, upcoming = _research(vault, trial, now, rows, encoder)
-    _reports(private, project, now, rows, _sources(vault, state))
+    # A card comes from the narrow research scope. A weekly topic may come from what expanded_astra opened.
+    cards, topics = shown or (_Shown(vault, state), _Shown(vault, state, expanded=True))
+    last, upcoming = _research(vault, trial, now, rows, encoder, cards)
+    _reports(private, project, now, rows, topics)
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
@@ -627,8 +650,9 @@ def _request(read, title, body, day):
 def refresh(*, vault, private, trial, project, now, first=None, encoder=None, state=None, permitted=lambda: True):
     """Call only with explicit opt-in, after committing status, or as a view-only retry."""
     weekly._directory(vault / ROOT, optional=True)
+    shown = _Shown(vault, state), _Shown(vault, state, expanded=True)
     pages = render(vault=vault, private=private, trial=trial, project=project, now=now, first=first,
-                   encoder=encoder, state=state)
+                   encoder=encoder, state=state, shown=shown)
     pending = []
     # Preflight all seven pages and publish the index last. Each CAS can fail independently.
     for title in (*TITLES[1:], HOME):
@@ -640,7 +664,7 @@ def refresh(*, vault, private, trial, project, now, first=None, encoder=None, st
     remember_center(vault, trial)
     written = 0
     for request in pending:
-        if not permitted():
+        if cleared(lambda: all(part.still() for part in shown), permitted):
             return dict(status="stopped", written=written, unchanged=len(TITLES)-len(pending))
         result = _cli(vault, "note-edit", request)
         if result.get("status") not in ("written", "unchanged") or result["source"] != request["source"]:

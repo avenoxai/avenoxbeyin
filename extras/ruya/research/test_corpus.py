@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+import unittest.mock
 
 from corpus import Corpus
 from tools_read import ToolsRead
@@ -315,7 +316,7 @@ class TestCorpus(unittest.TestCase):
         self.note("knowledge/Lale.md", "# Lale\n\nSoğan dikildi.")
         self.note("knowledge/Kayitsiz.md", "# Kayıtsız\n\nSoğan.")
         def shown(rel="knowledge/Lale.md"):
-            return Permissions(self.vault, self.state, engine_root=ENGINE).shareable(rel)
+            return Permissions(self.vault, self.state, engine_root=ENGINE).survey().allows([rel])
         self.assertTrue(shown())
         (self.vault / "knowledge/Lale.md").write_text("# Lale\n\nÖneri uygulandı.", encoding="utf-8")
         self.assertTrue(shown())  # An applied suggestion changes its note.
@@ -329,6 +330,113 @@ class TestCorpus(unittest.TestCase):
             db.execute("delete from records where id='knowledge/Kayitsiz.md'")
         self.assertFalse(shown("knowledge/Kayitsiz.md"))
         self.assertFalse(shown(None))
+
+    def survey(self, **kwargs):
+        from corpus import Permissions
+        return Permissions(self.vault, self.state, engine_root=ENGINE).survey(**kwargs)
+
+    def test_a_hand_written_homepage_list_is_followed_instead_of_ending_the_run(self):
+        (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["Depo"]}', encoding="utf-8")
+        self.note("Depo/Plan.md", "# Plan\n\ndepokanarya sayım")
+        self.note("knowledge/Vana.md", "# Vana\n\nvanakanarya sulama")
+        for name, value in dict(Yerel="[Depo/Plan.md]", Acik="[knowledge/Vana.md]", Bozuk="[Yok.md]", Bos="").items():
+            self.note(f"knowledge/{name}.md", f"---\nhomepage_dependencies: {value}\n---\n# {name}\n\n{name}kanarya sulama")
+        sent = self.packets()
+        self.assertEqual([name for name in ("Yerel", "Acik", "Bozuk", "Bos") if name + "kanarya" in sent], ["Acik", "Bos"])
+        survey = self.survey()
+        self.assertEqual([survey.allows([f"knowledge/{name}.md"]) for name in ("Yerel", "Acik", "Bozuk")], [False, True, False])
+
+    def test_a_stored_sentence_needs_a_known_place_and_open_origins(self):
+        self.note("knowledge/Kok.md", "# Kök\n\nSoğan dikildi.")
+        self.note("knowledge/Dal.md", "# Dal\n\nFide büyüdü.\n\nRafta [[Kok]] duruyor.", sources=["Kok.md"])
+        self.note("knowledge/Halka1.md", "# Bir", sources=["Halka2.md"])
+        self.note("knowledge/Halka2.md", "# İki", sources=["Halka1.md"])
+        self.note("knowledge/Kayip.md", "# Kayıp", sources=["https://example.invalid/x"])
+        def shown(refs, *texts, **kwargs):
+            return self.survey().allows(refs, *texts, **kwargs)
+        self.assertTrue(shown(["knowledge/Dal.md"], "Fide büyüdü"))
+        self.assertTrue(shown([], "Yalnız sohbetten gelen konu"))
+        for refs in (None, [None], ["knowledge/Yok.md"], ["knowledge/Halka1.md"], ["knowledge/Kayip.md"], [{}], ["../dis.md"]):
+            with self.subTest(refs=refs):
+                self.assertFalse(shown(refs, "Fide büyüdü"))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertFalse(shown([], "Karar: kuzey raftaki orkide satılacak"))
+        self.assertTrue(shown([], "Kuzey raftaki lale satılacak"))
+        self.note("850-Companion/Core.md", "- Şehir · Lüleburgaz merkez")
+        self.assertTrue(shown([], "Lüleburgaz merkez gezisi"))
+        self.assertFalse(shown([], "Lüleburgaz merkez gezisi", outward=True))
+        self.note("knowledge/Kok.md", "# Kök\n\nSoğan dikildi. [private]")
+        self.assertFalse(shown(["knowledge/Dal.md"], "Fide büyüdü"))
+        (self.vault / ".beyin-remote.json").write_text("{", encoding="utf-8")
+        self.assertFalse(shown([], "Yalnız sohbetten gelen konu"))
+
+    def test_a_line_withheld_since_the_refresh_does_not_answer_a_search(self):
+        self.note("knowledge/Sera.md", "# Sera\n\nKuzey raftaki orkide satılacak.\nVana iki kez kontrol edildi.")
+        self.corpus.refresh()
+        self.assertTrue(self.corpus.search("orkide", remote=True))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertFalse(self.corpus.search("orkide", remote=True))
+        hit, = self.corpus.search("vana orkide", remote=True)
+        self.assertNotIn("orkide", hit.text)
+
+    def test_only_the_lines_that_were_read_decide_over_a_stored_sentence(self):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "# Sera\n\nVana iki kez kontrol edildi.\nKuzey raftaki orkide satılacak.\nRafta [[Ek]] duruyor.")
+        self.note("knowledge/Ek.md", "# Ek")
+        ref = dict(path=rel, start=3, end=5, source_hash=hashlib.sha256(file.read_bytes()).hexdigest())
+        ways = dict(all=ref, sent=dict(ref, sent=[0]), text=dict(ref, text="Vana iki kez kontrol edildi."),
+                    link=dict(ref, sent=[0, 2]), changed=dict(ref, source_hash="0" * 64))
+        def answers():
+            survey = self.survey()
+            return {name: survey.allows([value]) for name, value in ways.items()}
+        self.assertEqual(answers(), dict.fromkeys(ways, True))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertEqual(answers(), dict(all=False, sent=True, text=True, link=True, changed=True))
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        self.assertEqual(answers(), dict(all=False, sent=True, text=True, link=False, changed=True))
+
+    def test_a_line_beside_a_private_or_lost_link_decides_over_a_stored_sentence(self):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "# Sera\n\nRafta [[Defter]] duruyor.\n\nVana iki kez kontrol edildi.\n\nKaynak: [[Ek]]")
+        ek, defter = self.note("knowledge/Ek.md", "# Ek"), self.note("knowledge/Defter.md", "# Defter")
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        paragraph, shelf = (dict(path=rel, start=n, end=n, source_hash=digest) for n in (5, 3))
+        def answers():
+            survey = self.survey()
+            return [survey.allows([ref]) for ref in (paragraph, shelf)]
+        self.assertEqual(answers(), [True, True])
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        self.assertEqual(answers(), [False, True])
+        self.note("knowledge/Ek.md", "# Ek")
+        defter.unlink()
+        self.assertEqual(answers(), [True, False])
+
+    def test_a_kept_sentence_and_a_second_name_of_a_file_are_asked_too(self):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "# Sera\n\nYeni metin.")
+        old = dict(path=rel, start=3, end=3, source_hash="0" * 64, text="Kuzey raftaki orkide satılacak.")
+        self.assertTrue(self.survey().allows([old]))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertFalse(self.survey().allows([old]))
+        self.assertTrue(self.survey().allows([rel]))
+        os.link(file, self.base / "ikinci.md")
+        self.assertFalse(self.survey().allows([rel]))
+
+    def test_a_file_written_a_moment_ago_is_read_again(self):
+        import corpus
+        from dataclasses import replace
+        self.note("knowledge/Saat.md", "# Saat")
+        source = corpus.Permissions(self.vault, self.state, engine_root=ENGINE)
+        key = str(source.vault / "knowledge/Saat.md")
+        self.assertFalse(source.note("knowledge/Saat.md").settled)
+        corpus._NOTES[key] = replace(corpus._NOTES[key], title="Eski")
+        self.assertEqual(source.note("knowledge/Saat.md").title, "Saat")
+        with unittest.mock.patch.object(corpus.time, "time_ns", return_value=corpus.time.time_ns() + 10**10):
+            source.note("knowledge/Saat.md")
+        corpus._NOTES[key] = replace(corpus._NOTES[key], title="Bellek")
+        self.assertEqual(source.note("knowledge/Saat.md").title, "Bellek")
+        self.note("knowledge/Saat.md", "# Yeni saat")
+        self.assertEqual(source.note("knowledge/Saat.md").title, "Yeni saat")
 
     def test_status_counters_and_navigation_edges_are_not_derivatives(self):
         import corpus
