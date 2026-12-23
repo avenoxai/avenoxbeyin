@@ -719,6 +719,7 @@ def doctor_attention_count(result):
                 'hook': bool(result.get('hook-error.json')) or
                         (isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale'),
                 'skill_or_instruction': bool(result.get('skill_conflicts') or result.get('instruction_conflicts')),
+                'managed_files': bool(result.get('katman', {}).get('degisen_yonetilen')),
                 'task': bool(tc.get('strict_issue_count') or tc.get('error')),
                 'validity': bool(val.get('ignored_rejection_count') or val.get('error'))}
         kinds = [kind for kind in found if kind in live]
@@ -740,6 +741,7 @@ def _queue_needs_action(queue):
 # beyin_v3_scheduled.ISSUE_LABELS in doctor --human wording; an unknown kind is not shown.
 _SCHEDULED_ISSUES = (('sync_conflict', 'eşitleme çakışması'), ('sync_degraded', 'eşitleme uyarısı'),
                      ('hook', 'kanca uyarısı'), ('skill_or_instruction', 'beceri/talimat çakışması'),
+                     ('managed_files', 'yönetilen dosya farkı'),
                      ('task', 'görev kaydı sorunu'), ('validity', 'geçerlilik sorunu'))
 
 
@@ -1621,10 +1623,12 @@ def human_result(result, command, installed_version=None):
             # Its sync findings come from a sync this report does not run: name them, how to see them and how to clear the record.
             found = scheduled.get('issues') if isinstance(scheduled.get('issues'), dict) else {}
             kinds = ', '.join(label + ' (' + str(found[kind]) + ')' for kind, label in _SCHEDULED_ISSUES if kind in found)
+            # sync does not list managed file changes; doctor does. A mixed record still starts with sync.
+            detail = 'doctor' if set(found) == {'managed_files'} else 'sync'
             lines.append('Zamanlanmış denetim: son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, ' +
                          ('dikkat gerekiyor' + (' (' + kinds + ')' if kinds else '') if scheduled['status'] == 'needs_attention'
                           else 'denetim tamamlanamadı') +
-                         '. Ayrıntı için: ' + py_cmd + ' beyin.py sync; düzelttikten sonra kaydı yenilemek için: ' +
+                         '. Ayrıntı için: ' + py_cmd + ' beyin.py ' + detail + '; düzelttikten sonra kaydı yenilemek için: ' +
                          py_cmd + ' beyin.py scheduled-check')
         for conflict in result.get('instruction_conflicts', []):
             lines.append('Talimat çelişkisi: ' + plain_text(conflict['file']) + ' içinde V2 derleyici ifadesi var ("' +
