@@ -12,7 +12,7 @@ SUSLU = re.compile(r'\$\{(\w+)(?::\?[^}$`]*)?\}')
 DUZ = re.compile(r'''[^\s'"\\$`;&|()<>]+''')
 DUZ_CIFT = re.compile(r'[^"\\$`]+')
 ANSI = {'n': '\n', 't': '\t', 'r': '\r', 'e': '\x1b', 'a': '\a', 'b': '\b'}
-ATLA = {'then', 'do', 'else', 'elif', '!', 'coproc'}
+ATLA = {'then', 'do', 'else', 'elif', '!', 'coproc', 'time'}
 KAPAT = {'if': 'fi', 'while': 'done', 'until': 'done', 'for': 'done', 'select': 'done', 'case': 'esac', '{': '}'}
 
 
@@ -99,14 +99,20 @@ class Ayristirici:
 
     def asama(self, bitir):
         if self.bak('('):
+            onceki = list(self.bekleyen) if self.bak('((') else None
             self.i += 1
-            return self.kuyruk(Kayit(liste=self.alt_liste(')'), alt_kabuk=True, yonler=[]))
+            grup = Kayit(liste=self.alt_liste(')'), alt_kabuk=True, kosullu=False, yonler=[])
+            self.bekleyen = self.bekleyen if onceki is None else onceki  # ((x = 1 << 2)) heredoc değildir
+            return self.kuyruk(grup)
         if YON.match(self.k, self.i):
             return self.kuyruk(Kayit(liste=None, sozcukler=[], yonler=[]))
         ilk = self.sozcuk()
         ad = ilk.parcalar[0][1] if len(ilk.parcalar) == 1 and ilk.parcalar[0][0] == 'duz' and not ilk.parcalar[0][2] else ''
         if ad == bitir and ad:
             return 'bitti'
+        if ad == 'time':
+            self.bosluk()
+            self.i += 3 if self.bak('-p ') else 0
         if ad in ATLA or ad in KAPAT.values():
             return None
         if ad in KAPAT:
@@ -121,7 +127,7 @@ class Ayristirici:
                         if ad == 'case' and self.k[self.i - 3:self.i] in (' in', '\tin'):
                             break
                     self.bosluk()
-            grup = Kayit(liste=self.alt_liste(KAPAT[ad]), alt_kabuk=False, yonler=[])
+            grup = Kayit(liste=self.alt_liste(KAPAT[ad]), alt_kabuk=False, kosullu=ad != '{', yonler=[])
             if bas:
                 bas.insert(0, ilk)
                 grup.liste.insert(0, ([Kayit(liste=None, sozcukler=bas, yonler=[])], ';'))
@@ -147,7 +153,7 @@ class Ayristirici:
                 self.i += 1
                 self.bosluk()
             govde = self.asama('') if self.i < self.n else None
-            return Kayit(liste=[([govde], ';')], alt_kabuk=True, yonler=[]) if isinstance(govde, Kayit) else None
+            return Kayit(liste=[([govde], ';')], alt_kabuk=True, kosullu=False, yonler=[]) if isinstance(govde, Kayit) else None
         return self.kuyruk(Kayit(liste=None, sozcukler=[ilk], yonler=[]))
 
     def kuyruk(self, asama):

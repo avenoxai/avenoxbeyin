@@ -55,6 +55,8 @@ DOKUM = [
     kullanici('alt ajana yazılan istem', isSidechain=True),
     kullanici('<task-notification>bildirimdeki cümle</task-notification>'),
     kullanici('başka kaynaktan cümle', origin={'kind': 'task-notification'}),
+    kullanici('YAPILANLARI KALDIR artık'),
+    kullanici('<my-icon /> simgeden sonraki söz'),
     kullanici('kökeni yazmayan cümle', origin=None),
     kullanici('sistem rolündeki cümle', rol='system'),
     kullanici('yapay mesajın cümlesi', isSynthetic=True),
@@ -131,14 +133,22 @@ INCELEME_DURAN = [
     '${A:-$(rm x)}', 'A=(a $(rm x))', '[[ -n $(rm x) ]]', 'python3 -c \'import os; os.system("rm x")\'', 'git submodule foreach "rm x"',
     'env -S "rm x"', 'kubectl exec p -c a -- rm x', 'docker exec -i db psql <<E\nDROP TABLE k;\nE', 'ssh ev "rm -rf $(mktemp -d)/../x"',
     'function f { rm x; }', 'systemd-run --user bash -c "systemctl --user stop a"', 'find . -execdir sh -c "rm {}" \\;', 'sudo -nu root rm x',
-    '$S rm.sh "rm -rf x"', 'git push -fu origin a', 'git restore -SW a', 'D=$(mktemp -d); ssh ev "rm -rf /tmp/a"']
+    '$S rm.sh "rm -rf x"', 'git push -fu origin a', 'git restore -SW a', 'D=$(mktemp -d); ssh ev "rm -rf /tmp/a"',
+    'git submodule foreach git reset --hard', 'git submodule foreach --recursive git clean -xfd', 'git checkout @ -- a.py', 'git checkout @ .',
+    'for f in /tmp/a /tmp/b; do ls $f; done; while IFS= read -r f; do rm "$f"; done < liste', 'OUT=~/build; [ -n "$CI" ] && OUT=/tmp/a; rm -rf "$OUT"',
+    'OUT=~/build; if [ -n "$CI" ]; then OUT=/tmp/a; fi; rm -rf "$OUT"', 'if a; then cd /tmp/a; fi; rm -rf b', 'D=/tmp/a; eval "D=~/x"; rm -rf $D',
+    'bash < <(echo "rm a")', 'sqlite3 a.db < <(echo "DELETE FROM a")', "ssh ev 'bash -s' < <(echo 'rm x')", 'time { rm b; }', 'time -p rm b',
+    '((x = 1<<2))\nrm b', 'echo "x > a"; rm a', 'sshpass -p x ssh ev rm a', 'runuser -u x -- rm y', 'git checkout ./']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
     'for f in /tmp/a /tmp/b; do rm $f; done', 'cd $X && cat > a.py <<E\nx\nE\npython3 a.py; rm a.py', 'cd /tmp/is && find . -name a -delete',
     'S=/tmp/is; sqlite3 $S/k.db "DELETE FROM k"', 'L="/home/x/a b"; echo 1 > "$L/t.py"; rm "$L/t.py"', 'rm -rf "${D:=/tmp/a}" --help',
     'cd /tmp/a || exit 1; rm -rf b', 'git push -o ci.skip origin a', 'case $1 in rm) ls;; esac', 'git log --grep "rm x" | head',
-    "awk '{print $1}' a", 'git restore -S a', 'echo "$((1<<2))"; ls', 'git stash list', 'git clean -n -d -f', 'D=$(mktemp -d); ssh ev "rm -rf $D"']
+    "awk '{print $1}' a", 'git restore -S a', 'echo "$((1<<2))"; ls', 'git stash list', 'git clean -n -d -f', 'D=$(mktemp -d); ssh ev "rm -rf $D"',
+    'curl -s u | jq . > o.json; python3 a.py o.json; rm o.json', 'node s.js > s.log 2>&1 & P=$!; kill $P; rm -f s.log', '(ls > o.txt); rm o.txt',
+    'git stash push -m "git reset --hard oncesi"', 'git stash save "rm x oncesi"', 'if a; then D=$(mktemp -d); rm -rf $D; fi',
+    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b']
 
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
@@ -266,7 +276,8 @@ class SilmeKapisiTest(unittest.TestCase):
                 self.assertIn('aynen geçmiyor', gerekce(soz))
         for soz in ('SİL', '????', 'a b c ?'):
             self.assertIn('çok kısa', gerekce(soz))
-        self.assertEqual(gerekce('sonraki gerçek söz'), '')
+        for soz in ('sonraki gerçek söz', 'yapılanları kaldır', 'simgeden sonraki söz', "Ayşe'\\''nin taslağını"):
+            self.assertEqual(gerekce(soz), '', soz)
 
     def test_quote_is_not_needed_for_a_free_command(self):
         self.assertEqual(kapi.karar("KULLANICI_SOZU='uydurma söz' ls", str(self.dokum), CWD), '')

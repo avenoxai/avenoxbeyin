@@ -27,7 +27,7 @@ EN_IC = 20  # iç içe kabuk metni (bash -c "ssh ev '...'") sınırı
 GECICI = ('/tmp/', '/private/tmp/')
 MKTEMP = '/tmp/mktemp.XXXXXXXXXX'  # $(mktemp) yerine geçen yol; uzak makinede de yeni yaratılmıştır
 EV = os.path.expanduser('~').replace('\\', '/')
-SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'([^']*)'|"([^"$`\\]*)")\s+""")
+SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
@@ -40,7 +40,7 @@ SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
-    'builtin': '', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': ''}.items()}
+    'builtin': '', 'sshpass': '-p -f -d', 'runuser': '-u -g -G', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': ''}.items()}
 ONCE_ARGUMAN = {'timeout', 'flock', 'chroot'}  # komuttan önce bir argüman alır
 SSH_DEGERLI = {'-' + h for h in 'BbcDEeFIiJLlmOoPpQRSWw'}
 KAP_DEGERLI = {'-u', '-w', '-e', '-n', '-c', '-H', '--user', '--workdir', '--env', '--env-file', '--index', '--namespace', '--container', '--context'}
@@ -53,6 +53,7 @@ METIN_PROGRAM = {'notify-send', 'gh', 'test', '[', '[[', 'pytest', 'beyin.py', '
 METIN_SECENEK = re.compile(r'--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik'
                            r'|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$')
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
+YEREL_KAYNAK = re.compile(r'HEAD\b|@(?:$|[~^{])')
 GIT_METIN = {'commit', 'tag', 'notes', 'log', 'grep', 'merge', 'show'}
 
 
@@ -69,7 +70,8 @@ class Durum:
 
     def kopya(self, uzak=False):
         yeni = Durum(bilinmeyen_klasor() if uzak else self.taban)
-        yeni.degisken, yeni.akis, yeni.yaratilan = dict(self.degisken), dict(self.akis), set() if uzak else set(self.yaratilan)
+        yeni.degisken, yeni.akis = dict(self.degisken), dict(self.akis)
+        yeni.yaratilan = set() if uzak else self.yaratilan  # dosya alt kabuktan sonra da durur
         yeni.uzak, yeni.derinlik = self.uzak or uzak, self.derinlik
         return yeni
 
@@ -109,8 +111,8 @@ def bilinmeyen_klasor():
 
 
 def norm(yazi):
-    """Büyük-küçük harf ve boşluk farkını yok sayar (İ ve I dahil)."""
-    return ' '.join(unicodedata.normalize('NFC', str(yazi)).casefold().replace('\u0307', '').split())
+    """Büyük-küçük harf ve boşluk farkını yok sayar; I, İ, ı ve i aynı harf sayılır."""
+    return ' '.join(unicodedata.normalize('NFC', str(yazi)).casefold().replace('\u0307', '').replace('ı', 'i').split())
 
 
 # --- yollar ---
@@ -234,8 +236,10 @@ def yaziyi_denetle(yazi, d):
     if SQL.search(yazi):
         raise Durdu('veritabanı silme')
     if IPUCU.search(yazi):
+        alt = d.kopya()
+        alt.yaratilan = set(d.yaratilan)  # yazının içindeki '>' dosya yaratmaz
         try:
-            metni_calistir(yazi, d.kopya())
+            metni_calistir(yazi, alt)
         except (Cozulemedi, RecursionError):
             if KABA.search(yazi):
                 raise Durdu('çözülemeyen komut') from None
@@ -256,9 +260,19 @@ def listeyi_denetle(liste, d, giris):
         else:
             if ayrac == '||':
                 once = d.kopya()
+            degisken = dict(d.degisken) if onceki == '&&' else None
             cikti += boruyu_denetle(boru, d.kopya() if ayrac == '&' else d, giris)
+            if degisken is not None:
+                belirsizlestir(degisken, d)
         onceki = ayrac
     return cikti
+
+
+def belirsizlestir(once, d):
+    """Koşullu çalışan bölüm bilinen bir değişkeni değiştirdiyse hangi değerin kaldığı bilinmez."""
+    for ad in once:
+        if d.degisken.get(ad) != once[ad]:
+            unut(ad, d)
 
 
 def boruyu_denetle(boru, d, giris):
@@ -273,15 +287,21 @@ def asamayi_denetle(asama, d, giris):
     for yon in asama.yonler:
         if yon.govde is not None:
             giris = Akis(govdeler=[s.yazi for s in degerlendir(yon.govde, d)])
-        elif yon.tur == '<<<':
-            soz = degerlendir(yon.hedef, d)
-            giris = Akis([s.yazi for s in soz])
+        elif yon.tur in ('<<<', '<'):
+            sozler = degerlendir(yon.hedef, d)
+            giris = Akis([s.yazi for s in sozler] if yon.tur == '<<<' else [])
+            for soz in sozler:  # < <(komut)
+                giris += soz.akis
         elif '>' in yon.tur:
             hedef = ' '.join(s.yazi for s in degerlendir(yon.hedef, d))
             if not (yon.tur == '>&' and re.fullmatch(r'[\d-]*', hedef)):
                 dosyalar.append((yon.tur, hedef))
     if asama.liste is not None:
+        degisken, taban = dict(d.degisken), d.taban
         cikti = listeyi_denetle(asama.liste, d.kopya() if asama.alt_kabuk else d, giris)
+        if asama.kosullu:
+            belirsizlestir(degisken, d)
+            d.taban = d.taban if d.taban == taban else bilinmeyen_klasor()
     else:
         cikti = komutu_denetle([s for w in asama.sozcukler for s in degerlendir(w, d)], d, giris)
     for tur, hedef in dosyalar:
@@ -301,6 +321,7 @@ def komutu_denetle(sozler, d, giris):
         for soz in atamalar:
             ata(soz, d)
         return Akis()
+    dis = d
     if atamalar:  # A=1 komut: yalnız komutun kendisi görür
         d = d.kopya()
         for soz in atamalar:
@@ -323,6 +344,8 @@ def komutu_denetle(sozler, d, giris):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
     kural = KOMUTLAR.get(ad)
     if kural:
+        if dis is not d and ad in DURUM_DEGISTIREN:  # IFS= read -r f
+            kural(args, dis, giris)
         return kural(args, d, giris) or Akis()
     if ad in SUZGEC:
         if ad not in YAZAN:
@@ -410,6 +433,7 @@ def su(args, d, giris):
 
 def degerlendirici(args, d, giris):
     kabuk_metni(args, d, giris)
+    metni_calistir(' '.join(s.yazi for s in args), d, giris)  # eval bu kabukta çalışır; atamaları kalır
 
 
 def trap(args, d, giris):
@@ -501,6 +525,9 @@ def git(args, d, giris):
     alt, kalan = args[0].yazi, args[1:]
     if alt in GIT_METIN:
         return
+    if alt == 'submodule' and any(s.yazi == 'foreach' for s in kalan):
+        yer = next(i for i, s in enumerate(kalan) if s.yazi == 'foreach')
+        return kabuk_metni(ayir(kalan[yer + 1:])[1], d, giris)
     son = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
     sonrasi = [] if son is None else kalan[son + 1:]
     once = kalan if son is None else kalan[:son]
@@ -524,9 +551,9 @@ def git(args, d, giris):
         islem = 'git branch -D'
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
-        yollar = sonrasi if son is not None else adlar[1:] if adlar[:1] and re.match(r'HEAD\b', adlar[0]) else []
-        kaynak_yerel = not adlar or re.match(r'HEAD\b', adlar[0])
-        if zorla or adlar[:1] == ['.'] or kaynak_yerel and (yollar or son is not None):
+        yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
+        kaynak_yerel = not adlar or YEREL_KAYNAK.match(adlar[0])
+        if zorla or adlar and posixpath.normpath(adlar[0]) in ('.', ':/', ':') or kaynak_yerel and (yollar or son is not None):
             islem = 'git değişiklik atma'
     elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
         islem = 'git değişiklik atma'
@@ -538,6 +565,8 @@ def git(args, d, giris):
         islem = 'git rm'
     if islem:
         raise Durdu(islem)
+    if alt == 'stash':  # stash push -m "yazı"
+        return
     argumanlari_denetle(kalan, d)  # git submodule foreach 'rm x'
 
 
@@ -626,6 +655,7 @@ def cp(args, d, giris):
         yaratildi(adlar[-1], d, vardi=False)
 
 
+DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
 KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
@@ -661,15 +691,16 @@ def temiz(yazi):
     while i < len(etiketler):
         ac = etiketler[i]
         ad, kimlik = ac.group(2), ac.group(3).strip()
-        if ac.group(1):
+        if ac.group(1) or kimlik.endswith('/'):
             i += 1
             continue
-        ayni = [e for e in etiketler[i + 1:] if e.group(2) == ad]
-        if kimlik and any(e.group(1) and e.group(3).strip() == kimlik for e in ayni):  # kapanış açılışın kimliğini taşır
-            son = [e for e in ayni if e.group(1) and e.group(3).strip() == kimlik][-1].end()
-        else:
+        son = next((e.end() for e in reversed(etiketler) if e.group(1) and (e.group(2), e.group(3).strip()) == (ad, kimlik)
+                    and e.start() > ac.start()), None) if kimlik else None  # kapanış açılışın kimliğini taşır
+        if son is None:
             son, derinlik = len(yazi), 1
-            for e in ayni:
+            for e in itertools.islice(etiketler, i + 1, None):
+                if e.group(2) != ad:
+                    continue
                 derinlik += -1 if e.group(1) else 1
                 if derinlik <= 0 and e.group(1):  # fazladan kapanış, yapıştırılan metnin içinden gelmiştir
                     son = e.end()
@@ -750,7 +781,7 @@ def karar(komut, dokum, cwd=None):
                 "'gereksiz', 'kullanmadığım' gibi sözcükler kapsamı daraltır, hedefler o kapsama uyuyor mu bak. "
                 "Uyuyorsa komutun başına KULLANICI_SOZU='<kullanıcının mesajından aynen parça>' ekleyip yeniden dene. "
                 "Kullanıcı bunu istemediyse çalıştırma, sor. Geçici dosyaları /tmp altında tutarsan rm serbest.")
-    soz = norm(m.group(1) if m.group(1) is not None else m.group(2))
+    soz = norm(m.group(2) if m.group(1) is None else m.group(1).replace("'\\''", "'"))
     if sum(h.isalpha() for h in soz) < EN_AZ:
         return f'DURDU ({islem}): KULLANICI_SOZU çok kısa (en az {EN_AZ} harf).'
     try:

@@ -23,8 +23,8 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argümanlara bakar. `$(...)`, ters tırnak ve tırnaksız
 heredoc içindeki komutlar ayrıca denetlenir.
 
-Serbest olanlar: bu makinede `/tmp` altındaki belirli yollar (değeri bilinmeyen değişken ya da `ssh` ile uzak makine
-olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (son üçünde dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
+Serbest olanlar: `rm` ve `find` için bu makinede `/tmp` altındaki belirli yollar (değeri bilinmeyen değişken ya da `ssh`
+ile uzak makine olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (son üçünde dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
 başka bir daldan dosya alma (`git checkout dal -- yol`), `/tmp` altındaki veritabanında SQL.
 
 Yalnız yazı olarak geçen komut durmaz: commit mesajı, `grep` deseni, kabuk yorumu, dosyaya yazılan heredoc,
@@ -40,7 +40,7 @@ istem, görev bildirimi, başka oturumun mesajı ve araç çıktısı bu yüzden
 `ide_selection`, yapıştırılmış içerik gibi bloklar da çıkarılır.
 
 Alıntı tam sözcüklerle eşleşir: "yedekleri silme" diyen mesaj `yedekleri sil` alıntısını doğrulamaz. Büyük-küçük harf ve
-boşluk farkı önemsizdir, alıntıda en az 4 harf bulunmalıdır.
+boşluk farkı önemsizdir (I, İ, ı ve i aynı sayılır), alıntıda en az 4 harf bulunmalıdır.
 
 ## Kurulum (Claude Code)
 
@@ -63,7 +63,8 @@ Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundad
 
 - **Güvenlik sınırı değildir.** Dikkatsizliği yakalar, kötü niyeti değil. `python -c`, bir betiğin içi ya da
   MCP aracı gibi başka bir araçla yapılan silmeyi görmez. Yalnız Claude Code'da çalışır.
-- `unlink`, `truncate`, `>` ile boşaltma ve `rsync --delete` listede yoktur, durmaz.
+- `unlink`, `truncate`, `>` ile boşaltma, `rsync --delete`, `docker run ... rm` ve `git checkout dosya` (`--` olmadan) listede
+  yoktur, durmaz. `mv` ile `/tmp` altına taşınan dosya da artık geçici sayılır.
 - Süresi dolan kanca komutu durdurmaz (yukarıdaki `timeout`).
 - Bir kez geçen alıntı aynı oturumda başka bir komut için yeniden kullanılabilir.
 - Kullanıcının sözünü aramak yerine yalnız onay kartı çıksın isterseniz Claude Code'un `permissions.ask` listesi yeter.
@@ -72,8 +73,11 @@ Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundad
 - Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell komutları denetlenmez.
 - Komut metnine bakar: izin listesinde olmayan bir programa yazı olarak verilen `rm` de durdurulabilir (`awk '/git clean -f/'`).
   Heredoc ile dosyaya yazılıp sonra çalıştırılan betiğin içini görmez.
-- `cd` komutunun başarılı olduğunu varsayar; `cd /tmp/yok; rm -rf x` serbest geçer. `/tmp` altındaki sembolik bağlantıyı izlemez.
+- `cd` komutunun başarılı olduğunu varsayar; `cd /tmp/yok; rm -rf x` serbest geçer. `/tmp` altındaki sembolik bağlantıyı
+  ve `source` ile yüklenen dosyanın değişkenleri değiştirmesini izlemez.
 - `claude -p` isteminin kökeni dökümde yazmaz, kullanıcı sözü sayılmaz: betikle başlatılan oturumda kapı alıntıyla açılmaz.
+- Eğik çizgi komutuna yazılan argüman ve bir aracı reddederken yazılan açıklama sayılmaz. Mesajda kapanmayan `<ad-soyad>`
+  biçimli bir etiket varsa sonrası da sayılmaz. Bu durumlarda kullanıcı sözü düz mesaj olarak yeniden yazar.
 - Dökümün alan adları Claude Code'un belgelenmiş sözleşmesi değildir. `origin` ya da `answers` adı değişirse alıntılar
   reddedilir; kapı yanlışlıkla açılmaz.
 - Alt ajanın aldığı istem kullanıcı sözü sayılmaz. Alt ajan alıntı yapamıyorsa silme işini ana oturuma bırakmalıdır.
