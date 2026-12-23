@@ -1,4 +1,5 @@
 """No real vault, model, scheduled task or client setting is used."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -26,6 +27,35 @@ class Setup(unittest.TestCase):
             self.assertEqual(run.call_count,1)
             self.assertEqual(run.call_args.args[0][-1],"--plan")
             self.assertFalse((self.vault/".agents").exists())
+
+    def test_install_finishes_an_interrupted_upgrade_and_accepts_a_missing_mirror(self):
+        import shutil
+        import upgrade
+        target = self.vault/".agents/skills/ruya"
+        target.parent.mkdir(parents=True)
+        old = self.vault/".agents/.ruya-backup-a1"
+        old.mkdir()
+        (old/"SKILL.md").write_text("Örnek Arşiv\n", encoding="utf8")
+        stage = self.vault/".agents/.ruya-stage-a1"
+        shutil.copytree(kur.HERE, stage, ignore=shutil.ignore_patterns("__pycache__"))
+        with patch.dict(upgrade.BASE, upgrade.files(old), clear=True), \
+             patch.object(kur.subprocess, "run", side_effect=AssertionError("import over an unfinished upgrade")):
+            kur.install(self.vault, False)
+            self.assertTrue(old.is_dir() and stage.is_dir() and not target.exists())
+            kur.install(self.vault, True)
+            self.assertEqual(upgrade.files(target), upgrade.files(kur.HERE))
+            self.assertFalse(old.exists() or stage.exists())
+            # The Claude and Kiro folders are mirrors: their absence is not a different installation.
+            with patch.object(upgrade, "apply", side_effect=AssertionError("already current")):
+                kur.install(self.vault, True)
+            # A mirror that was left between its two renames is unfinished work, not an absent mirror.
+            mirror = self.vault/".kiro/skills/ruya"
+            mirror.parent.mkdir(parents=True)
+            shutil.copytree(target, self.vault/".kiro/.ruya-stage-b2")
+            (self.vault/".kiro/.ruya-backup-b2").mkdir()
+            (self.vault/".kiro/.ruya-backup-b2/SKILL.md").write_text("Örnek Arşiv\n", encoding="utf8")
+            kur.install(self.vault, True)
+            self.assertEqual(upgrade.files(mirror), upgrade.files(kur.HERE))
 
     def test_default_permissions_and_dependencies(self):
         cfg=kur.draft(self.vault,self.base/"home")

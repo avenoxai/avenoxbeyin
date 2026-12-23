@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import inherited_env
 
@@ -160,6 +161,154 @@ class RuyaPackage(unittest.TestCase):
             apply(vault,write=True)
             apply(vault,write=True,rollback=True)
             self.assertEqual(lab["files"](target),lab["BASE"])
+
+    def test_a_killed_upgrade_or_rollback_finishes_on_the_next_run(self):
+        # A client copy takes two renames. The child process dies between the two of the first copy,
+        # after the finished first copy, and between the two of the last copy.
+        import runpy
+        script = """
+import os, runpy, sys
+from pathlib import Path
+lab = runpy.run_path(sys.argv[1])
+vault, package = Path(sys.argv[2]), Path(sys.argv[3])
+lab["apply"].__globals__["SOURCE"] = package
+lab["BASE"].clear()
+lab["BASE"].update(lab["files"](vault/"original"))
+left, rename = int(sys.argv[4]), Path.rename
+def dying(self, target):
+    global left
+    if not left:
+        os._exit(9)
+    left -= 1
+    return rename(self, target)
+Path.rename = dying
+lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
+"""
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        apply, files = lab["apply"], lab["files"]
+        for renames in (1, 2, 5):
+            for start in ("upgrade", "rollback"):
+                for finish in ("upgrade", "rollback"):
+                    with self.subTest(renames=renames, start=start, finish=finish), \
+                            tempfile.TemporaryDirectory() as tmp:
+                        base = Path(tmp).resolve()
+                        vault, package = base/"kasa", base/"paket"
+                        targets = [vault/s/"skills/ruya" for s in (".agents", ".claude", ".kiro")]
+                        for folder, text in [(package, "Yeni sürüm\n"), (vault/"original", "Müşteri Arşivi\n"),
+                                             *((target, "Müşteri Arşivi\n") for target in targets)]:
+                            folder.mkdir(parents=True)
+                            (folder/"SKILL.md").write_text(text, encoding="utf8")
+                        (vault/"beyin.py").touch()
+                        lab["BASE"].clear()
+                        lab["BASE"].update(files(vault/"original"))
+                        with patch.dict(apply.__globals__, SOURCE=package):
+                            if start == "rollback":
+                                apply(vault, write=True)
+                            died = subprocess.run(
+                                [sys.executable, "-I", "-B", "-X", "utf8", "-c", script,
+                                 str(ROOT/"extras/ruya/upgrade.py"), str(vault), str(package), str(renames), start],
+                                env=inherited_env(), capture_output=True, text=True, encoding="utf8", timeout=120)
+                            self.assertEqual(died.returncode, 9, died.stderr)
+                            before = sorted(str(p) for p in vault.rglob("*"))
+                            self.assertTrue(apply(vault, rollback=finish == "rollback"))
+                            self.assertEqual(sorted(str(p) for p in vault.rglob("*")), before)
+                            apply(vault, write=True, rollback=finish == "rollback")
+                        expected = files(package if finish == "upgrade" else vault/"original")
+                        self.assertEqual([files(target) for target in targets], [expected] * 3)
+                        if renames != 2:  # There the original never moved: an unused stage beside it is inert.
+                            self.assertEqual(list(vault.glob(".*/.ruya-stage-*")), [])
+
+    def test_an_unknown_copy_beside_a_finished_one_stays_manual(self):
+        import runpy
+        import shutil
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            shutil.copytree(lab["SOURCE"], vault/".agents/skills/ruya",
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            other = vault/".claude/skills/ruya"
+            other.mkdir(parents=True)
+            (other/"SKILL.md").write_text("Kişisel sürüm\n", encoding="utf8")
+            for rollback in (False, True):
+                with self.assertRaisesRegex(ValueError, "unexpected installation"):
+                    lab["apply"](vault, write=True, rollback=rollback)
+            # Two different originals are two different histories, even when both are known.
+            kiro = vault/".kiro/skills/ruya"
+            kiro.mkdir(parents=True)
+            (kiro/"SKILL.md").write_text("Eski sürüm\n", encoding="utf8")
+            for name, folder in (("BASE", other), ("PREVIOUS", kiro)):
+                lab[name].clear()
+                lab[name].update(lab["files"](folder))
+            with self.assertRaisesRegex(ValueError, "unexpected installation"):
+                lab["apply"](vault, write=True)
+
+    def test_rollback_restores_the_release_each_backup_came_from(self):
+        import os
+        import runpy
+        import shutil
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        apply, files = lab["apply"], lab["files"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            vault, package = base/"kasa", base/"paket"
+            shared, claude = vault/".agents/skills/ruya", vault/".claude/skills/ruya"
+            for folder, text in ((package, "Yeni\n"), (shared, "0.5.7\n"), (claude, "0.5.7\n")):
+                folder.mkdir(parents=True)
+                (folder/"SKILL.md").write_text(text, encoding="utf8")
+            (package/"auto").mkdir()
+            (package/"auto/runner.py").write_text("pass\n", encoding="utf8")
+            (vault/"beyin.py").touch()
+            lab["PREVIOUS"].clear()
+            lab["PREVIOUS"].update(files(shared))
+            with patch.dict(apply.__globals__, SOURCE=package):
+                first, second = map(Path, apply(vault, write=True))
+                for empty in (vault, base):  # Already current, and no Rüya at all.
+                    (empty/"beyin.py").touch()
+                    with self.assertRaisesRegex(ValueError, "unexpected installation"):
+                        apply(empty, write=True)
+                self.assertEqual(files(claude), files(package))
+                self.assertEqual(sorted(files(claude)), ["SKILL.md", "auto/runner.py"])
+                # Only the two code folders belong to the package.
+                extra = claude/"notlar"
+                extra.mkdir()
+                with self.assertRaisesRegex(ValueError, "unexpected directory"):
+                    apply(vault, rollback=True)
+                extra.rmdir()
+                # Clients that came from different releases have no common version to return to.
+                kept = files(second)
+                (second/"SKILL.md").write_text("Dört dosya\n", encoding="utf8")
+                lab["BASE"].clear()
+                lab["BASE"].update(files(second))
+                with self.assertRaisesRegex(ValueError, "different client backups"):
+                    apply(vault, write=True, rollback=True)
+                (second/"SKILL.md").write_text("0.5.7\n", encoding="utf8")
+                self.assertEqual(files(second), kept)
+                apply(vault, write=True, rollback=True)
+                self.assertEqual([files(shared), files(claude)], [lab["PREVIOUS"]] * 2)
+                # One client left between two renames: a rollback only has to put the original back.
+                shutil.rmtree(claude)
+                shutil.copytree(package, vault/".agents/.ruya-stage-son")
+                shared.rename(vault/".agents/.ruya-backup-son")
+                self.assertEqual(apply(vault, rollback=True), [str(shared)])
+                self.assertFalse(shared.exists())
+                apply(vault, write=True, rollback=True)
+                self.assertEqual(files(shared), lab["PREVIOUS"])
+                # Two unfinished originals, or a skills folder that leads elsewhere, are not guessed at.
+                for tag in ("a", "b"):
+                    shutil.copytree(shared, vault/f".agents/.ruya-backup-{tag}")
+                    shutil.copytree(package, vault/f".agents/.ruya-stage-{tag}")
+                shutil.rmtree(shared)
+                with self.assertRaisesRegex(ValueError, "several interrupted"):
+                    apply(vault, write=True)
+                shutil.rmtree(vault/".agents/.ruya-stage-a")
+                self.assertEqual(lab["interrupted"](shared), vault/".agents/.ruya-backup-b")
+                shared.parent.rmdir()
+                try:
+                    shared.parent.symlink_to(os.path.relpath(package, shared.parent.parent), target_is_directory=True)
+                except OSError:
+                    return
+                self.assertIsNone(lab["interrupted"](shared))
 
     def test_research(self):
         self.suite("ruya/research")

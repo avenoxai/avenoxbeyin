@@ -1,6 +1,7 @@
 """Upgrade unmodified four-file or 0.5.7 skills. No service, worker or settings changes."""
 import argparse
 from hashlib import sha256
+import os
 from pathlib import Path
 import shutil
 import uuid
@@ -74,6 +75,20 @@ def swap(target, source, expected, replacement):
     return backup
 
 
+def stage_of(backup):
+    return backup.with_name(backup.name.replace(".ruya-backup-", ".ruya-stage-", 1))
+
+
+def interrupted(target):
+    """The original that a killed swap left aside. Its verified stage carries the same tag."""
+    if os.path.lexists(target) or target.parent.resolve() != target.parent:
+        return None
+    left = [p for p in target.parents[1].glob(".ruya-backup-*") if stage_of(p).is_dir()]
+    if len(left) > 1:
+        raise ValueError("several interrupted upgrades, inspect manually")
+    return left[0] if left else None
+
+
 def apply(vault, *, write=False, rollback=False):
     if vault.resolve(strict=True) != vault or not (vault/"beyin.py").is_file():
         raise ValueError("expected an absolute vault root")
@@ -83,24 +98,30 @@ def apply(vault, *, write=False, rollback=False):
     links = [p for p in targets[1:] if p.is_symlink()]
     if any(p.resolve() != targets[0] for p in links):
         raise ValueError("unexpected installation, inspect manually")
-    installed = [p for p in targets if p.exists() and p not in links]
+    # A run killed between its two renames leaves no skill at all: put the original back first.
+    held = {p: backup for p in targets if (backup := interrupted(p))}
+    found = {p: files(held.get(p, p)) for p in targets if (p in held or p.exists()) and p not in links}
+    if write:
+        for target, backup in held.items():
+            backup.rename(target)
+            shutil.rmtree(stage_of(backup), ignore_errors=True)
     current = files(SOURCE)
-    if not installed:
+    # A run killed between two clients leaves finished and waiting copies. Both are verified
+    # packages, so running the command again finishes the rest. Any other mix stays manual.
+    waiting = [p for p, pack in found.items() if (pack == current) == rollback]
+    originals = [pack for pack in found.values() if pack != current]
+    if not (waiting or held) or any(pack not in (BASE, PREVIOUS) or pack != originals[0] for pack in originals):
         raise ValueError("unexpected installation, inspect manually")
-    old_pack = files(installed[0])
-    if not rollback and old_pack not in (BASE, PREVIOUS):
-        raise ValueError("unexpected installation, inspect manually")
-    if any(files(p) != (current if rollback else old_pack) for p in installed):
-        raise ValueError("unexpected installation, inspect manually")
+    old_pack = originals[0] if originals else None
     plan = []
-    for target in installed:
+    for target in waiting:
         source = SOURCE
         if rollback:
             backups = [p for p in target.parents[1].glob(".ruya-backup-*") if files(p) in (BASE, PREVIOUS)]
             if not backups:
                 raise ValueError("identify the original backup manually")
             source = min(backups)
-            if plan and files(source) != old_pack:
+            if old_pack is not None and files(source) != old_pack:
                 raise ValueError("different client backups")
             old_pack = files(source)
             # UUID order says nothing about age. A previous cycle may have used
@@ -111,7 +132,7 @@ def apply(vault, *, write=False, rollback=False):
                     raise ValueError("ambiguous backups: identify the original bytes manually")
         plan.append((target,source))
     if not write:
-        return [str(p) for p,_ in plan]
+        return [str(p) for p in waiting or held]
     old, new = (current, old_pack) if rollback else (old_pack, current)
     done = []
     try:

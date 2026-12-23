@@ -17,18 +17,20 @@ FLAGS = ("astra", "research", "continuous", "weekly", "monthly", "center",
 
 def install(vault, apply):
     vault = vault.resolve(strict=True)
-    target = vault / ".agents/skills/ruya"
+    targets = [vault/root/"skills/ruya" for root in (".agents", ".claude", ".kiro")]
+    target = targets[0]
     if sys.version_info < (3,11):
         raise ValueError("Python 3.11+")
     if not (vault/"beyin.py").is_file() or not (vault/".beyin-runtime.json").is_file():
         raise ValueError("V3 kasası gerekli")
     if HERE.is_relative_to(vault):
         raise ValueError("Kurucuyu kasa dışındaki kaynak kopyasından çalıştırın")
-    if any((vault/root/"skills/ruya").exists() for root in (".agents", ".claude", ".kiro")):
-        sys.path.insert(0, str(HERE))
-        import upgrade
-        if target.exists() and all(upgrade.files((vault/root/"skills/ruya").resolve(strict=True))
-                                   == upgrade.files(HERE) for root in (".agents", ".claude", ".kiro")):
+    sys.path.insert(0, str(HERE))
+    import upgrade
+    unfinished = any(upgrade.interrupted(p) for p in targets)
+    if unfinished or any(os.path.lexists(p) for p in targets):
+        if not unfinished and target.exists() and all(
+                upgrade.files(p.resolve()) == upgrade.files(HERE) for p in targets if p.exists()):
             print("Rüya zaten güncel.")
         else:
             print(upgrade.apply(vault, write=apply))
