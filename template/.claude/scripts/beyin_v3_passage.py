@@ -67,6 +67,12 @@ except ImportError:  # The same for a core that reads every question word as a t
 
     empty_question = asks_about_topic
 
+try:
+    from beyin_v3 import blank_person_form
+except ImportError:  # The same for a core that searches the blank form.
+    def blank_person_form(record):
+        return False
+
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
@@ -928,7 +934,7 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
         source = str(record.get("source", ""))
         key = _path_key(source)
         excluded = (source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
-                    or source == store.PERSON_TEMPLATE)
+                    or blank_person_form(record))
         if (record["id"] in superseded or not _status_allowed(record, allowed_statuses) or
                 key.startswith("receipts/") or (excluded and not _matches_keep(key, strict_keep))):
             continue

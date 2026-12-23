@@ -1923,6 +1923,19 @@ def _name_candidates(record):
 _STOCK_RULE_TITLE_TERMS = _tokens("kural kurallar")
 _STOCK_RULE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
 NAME_GENERIC_TERMS = _tokens("durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel") | _STOCK_RULE_TITLE_TERMS
+# Hints, section headings and the empty title line of the seeded person form.
+_FORM_GUIDE = re.compile(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
+
+
+def blank_person_form(record):
+    """True for the seeded person form while nothing is written in it.
+
+    A user who fills in the form itself instead of a copy still finds what they wrote."""
+    if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
+        return False
+    text, facts = str(record.get("text") or ""), record.get("facts")
+    return (len(text) < 4096 and not _FORM_GUIDE.sub("", text).strip()
+            and not (any(facts.values()) if isinstance(facts, dict) else facts))
 
 
 def _name_match_score(record, terms):
@@ -3115,10 +3128,11 @@ class MemoryStore:
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
-            elif terms and record["source"] == self.PERSON_TEMPLATE:
-                # The seeded blank form's headings and hints are not evidence; it is found by name only.
-                search_body = ""
-            counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
+            facts = record["facts"]
+            if terms and blank_person_form(record):
+                # Its headings, hints and empty fields are not evidence; it is found by name only.
+                search_body, facts = "", {}
+            counts = (count_cache.counts(search_body + " " + _json(facts) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
             if terms and explicit and not strict and not snapshot and _is_task(record):
                 fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
