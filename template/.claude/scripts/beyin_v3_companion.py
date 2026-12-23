@@ -3052,3 +3052,96 @@ def project_rules_opening(store, budget, receipt='', max_projects=50, report=Non
             if snapshot['stale_excluded']:
                 results.append({'project': project_names[0], 'source': source, 'status': 'stale'})
     return results
+
+
+# These adapters send the first prompt together with SessionStart; the others open without one.
+PROMPT_OPENING = ('hermes', 'opencode')
+
+
+def _measured_opening_rule(store, match, harness, limit, receipt, query='', identity_bytes=0):
+    """Add how much of the matched project's rules the hook's own opening render shows."""
+    if match['status'] != 'matched':
+        return match
+    record = project_rule_record(store, match['project'])
+    if record is None:
+        return dict(match, rule_status='unavailable')
+
+    def render(budget):
+        report = {}
+        text = context(store, budget, '0' * 24, harness, query, receipt=receipt,
+                       rules_project=match['project'], report=report, identity_bytes=identity_bytes)
+        return text, report
+
+    text, report = render(limit)
+    smaller = client_rebudget(harness, limit, text)
+    if smaller is not None:
+        report = render(smaller)[1]
+    shown = next((item for item in (report.get('project_rules') or [])
+                  if item.get('source') == record['source']), None)
+    if shown is None:
+        return dict(match, source=record['source'], rule_status='no_room', chars=len(record['text']),
+                    share=0, clipped=True, reasons_omitted=False)
+    clipped = bool(shown.get('clipped'))
+    result = dict(match, source=record['source'], rule_status='clipped' if clipped else 'fits',
+                  chars=shown.get('chars', len(record['text'])), share=shown.get('share', 0),
+                  clipped=clipped, reasons_omitted=bool(shown.get('reasons_omitted')))
+    result.update({key: shown[key] for key in ('omitted_rules', 'pinned_omitted') if shown.get(key)})
+    return result
+
+
+def _measured_turn_rule(store, match, limit):
+    """Add how much of the matched project's rules fits the per-prompt share."""
+    if match['status'] != 'matched':
+        return match
+    record = project_rule_record(store, match['project'])
+    if record is None:
+        return dict(match, rule_status='unavailable')
+    chars = len(record['text'])
+    room = max(0, limit // 3 - len(f"Project rules [{record['source']}]\n") - 1)
+    share = len(clip(record['text'], room)) if room else 0
+    return dict(match, source=record['source'], chars=chars, share=share, room=room, clipped=chars > room,
+                rule_status='no_room' if not room else 'clipped' if chars > room else 'fits')
+
+
+def diagnose_project_rule_query(store, harness, query, context_chars, receipt='', *, context_mode='turn', cwd=None):
+    """Read-only reference diagnosis of project-rule matching and budget fit for doctor (#1489).
+
+    Follows the hook's own choices: the opening takes the project of the working directory, a
+    continuity question gets the opening again, and any other prompt needs a trigger that the
+    working directory does not contradict."""
+    from beyin_v3_projects import diagnose_project_query, resolve_active_project
+    try:
+        active = resolve_active_project(store.vault_root, cwd)
+    except Exception:  # as in the hook: an unreadable directory names no project
+        active = None
+    match = diagnose_project_query(store.vault_root, query, store=store)
+    by_folder = {'status': 'matched', 'project': active, 'matched_via': 'folder'} if active is not None else None
+    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars))
+    turn_limit = client_budget(harness, context_chars)
+
+    first_prompt = query if harness in PROMPT_OPENING else ''
+    opening = by_folder or (match['mention'] if first_prompt else {'status': 'no_active_project', 'project': None})
+    identity = codex_identity_bytes(store.vault_root, store.state_dir) if harness == 'codex' else 0
+    opening = _measured_opening_rule(store, opening, harness, opening_limit, receipt, first_prompt, identity)
+
+    if context_mode == 'session':
+        turn = {'status': 'context_mode_session', 'project': None}
+    elif relevant(query):
+        turn = dict(_measured_opening_rule(store, by_folder or match['mention'], harness, opening_limit,
+                                           receipt, query), path='opening')
+    else:
+        turn = match['trigger']
+        if turn['status'] == 'matched' and active not in (None, turn['project']):
+            turn = {'status': 'other_active_project', 'project': None, 'triggered_project': turn['project']}
+        turn = dict(_measured_turn_rule(store, turn, turn_limit), path='trigger')
+
+    return {
+        'status': 'ok',
+        'harness': harness,
+        'measurement': 'reference_only',
+        'active_project': active,
+        'opening_budget': opening_limit,
+        'turn_budget': opening_limit if turn.get('path') == 'opening' else turn_limit,
+        'opening': opening,
+        'turn': turn,
+    }

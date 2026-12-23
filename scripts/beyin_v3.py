@@ -2195,7 +2195,11 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
                                   "calls hook run prompt-context); slower, meant for the background")
     sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
     sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
-    sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
+    doctor_parser = sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
+    doctor_parser.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"), default=None,
+                               help="Target client for read-only --query project-rule diagnosis")
+    doctor_parser.add_argument("--query", default=None,
+                               help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
@@ -2654,6 +2658,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
                     or (not adding and (args.session is not None or args.harness is not None))):
                 argument_parser.error(OBSERVATION_USAGE)
+        if args.command == "doctor" and args.harness is not None and args.query is None:
+            argument_parser.error("--harness requires --query")
         if args.command == "recap":
             # Usage errors, raised before any state is opened or synced.
             if args.days is not None and (args.since is not None or args.until is not None):
@@ -3399,6 +3405,24 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # never hides the rest of doctor
                 result['companion_rules_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
                 result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
+                diagnosis = {'harness': args.harness or 'claude', 'measurement': 'reference_only'}
+                try:
+                    import beyin_v3_companion as companion
+                    prefs = result['preferences']
+                    if prefs is None:
+                        diagnosis['status'] = 'preferences_invalid'
+                    elif prefs['context_mode'] == 'off':
+                        diagnosis['status'] = 'context_off'
+                    else:
+                        from beyin_v3_hook import receipt_context
+                        diagnosis = companion.diagnose_project_rule_query(
+                            engine.MemoryStore(state, vault, read_only=True), diagnosis['harness'], args.query,
+                            prefs['context_chars'], receipt_context(vault, state),
+                            context_mode=prefs['context_mode'], cwd=os.getcwd())
+                except Exception as exc:  # never hides the rest of doctor
+                    diagnosis.update(status='unavailable', error=type(exc).__name__)
+                result['project_rule_diagnosis'] = diagnosis
             try:
                 import beyin_v3_references as references
                 result['instruction_references'] = references.check(vault)

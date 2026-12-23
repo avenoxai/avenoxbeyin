@@ -33,6 +33,8 @@ listesinde olmayan rastgele profil yerine yönetilen varsayılana sessizce
 dönebildiği için `--strict-config` yeterli değildir [S7]. `CODEX_HOME`
 (varsayılan `~/.codex`), `/etc/codex`, proje/üst dizin config'leri ve profil
 parçaları taranır; yönetilen dosyalardaki izin seçicileri de reddedilir.
+Tek istisna: `requirements.toml` dışındaki config dosyalarında yalnız metin değer
+içeren `[mcp_servers.<ad>.env]` tabloları politika anahtarı sayılmaz.
 Okunamayan/bozuk config, dolu bulut yönetim önbelleği veya macOS yönetim
 tercihi varsa güvenli profil varsayılmaz. İki görünümde de kart ASCII Türkçe
 açıklamayla `onay-bekliyor` olur; Windows `-s read-only` yolu değişmez.

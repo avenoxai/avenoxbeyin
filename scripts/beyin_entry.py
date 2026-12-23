@@ -548,6 +548,62 @@ def companion_opening_lines(opening):
     return lines
 
 
+def project_rule_match_text(match):
+    """One matched, ambiguous or missing project of the doctor --query diagnosis."""
+    if match.get('status') == 'ambiguous':
+        return f'{match.get("conflict_count", 2)} proje eşleşti; çakışma nedeniyle hiçbiri seçilmedi.'
+    if match.get('status') != 'matched':
+        return 'eşleşen proje yok.'
+    project, rule = plain_text(match.get('project')), match.get('rule_status')
+    fit = {'fits': 'tam sığıyor', 'clipped': 'kırpılıyor', 'no_room': 'yer kalmadığı için sığmıyor'}.get(rule)
+    if fit is None:
+        return f'{project} eşleşti, ancak kural dosyası erişilebilir veya güncel değil.'
+    return (f'{project} eşleşti ({plain_text(match.get("source") or "")}); {fit} '
+            f'({match.get("share", 0)}/{match.get("chars", 0)} kr).')
+
+
+def project_rule_diagnosis_lines(diagnosis):
+    """Plain Turkish read-only diagnosis lines for doctor --query (#1489)."""
+    if not isinstance(diagnosis, dict) or not diagnosis:
+        return []
+    harness = plain_text(diagnosis.get('harness') or 'claude')
+    status = diagnosis.get('status')
+    if status == 'preferences_invalid':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): ayarlar geçersiz olduğu için ölçülemedi.']
+    if status == 'context_off':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): bağlam modu kapalı olduğu için ölçülemedi.']
+    if status == 'unavailable':
+        err = plain_text(diagnosis.get('error') or 'bilinmeyen hata')
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): tamamlanamadı ({err}).']
+
+    lines = [
+        f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm; gerçek istemci teslimatı kanıtı değildir):'
+    ]
+    opening = diagnosis.get('opening') or {}
+    prefix = f'  - Açılış ({diagnosis.get("opening_budget", "?")} kr bütçe): '
+    if opening.get('status') == 'no_active_project':
+        lines.append(prefix + 'komutun çalıştığı klasör bir projeye ait değil; açılışta proje kuralı gelmez.')
+    else:
+        lines.append(prefix + project_rule_match_text(opening))
+
+    turn = diagnosis.get('turn') or {}
+    status = turn.get('status')
+    prefix = f'  - Bu istem ({diagnosis.get("turn_budget", "?")} kr bütçe): '
+    if turn.get('path') == 'opening':
+        prefix += 'süreklilik sorusu olduğu için açılış yolunu kullanır; '
+    if status == 'not_triggered':
+        lines.append(prefix + 'tetiklenmedi; proje Kurallar.md dosyasında eşleşen "tetikler" alanı olmadığı için '
+                     'proje kuralı otomatik eklenmez.')
+    elif status == 'context_mode_session':
+        lines.append(prefix + 'bağlam modu "session" olduğu için proje kuralı otomatik eklenmez.')
+    elif status == 'other_active_project':
+        lines.append(prefix + f'{plain_text(turn.get("triggered_project"))} tetiklendi, ancak çalışma klasörü '
+                     f'{plain_text(diagnosis.get("active_project"))} projesine ait olduğu için kuralı eklenmez.')
+    else:
+        lines.append(prefix + project_rule_match_text(turn))
+    return lines
+
+
 def doctor_sync_status(result):
     if 'sync_status' in result:
         return result['sync_status']
@@ -1742,6 +1798,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f'Proje Kurallar.md ölçümü ilk {checked} dosyayla sınırlı (bilgi): {total} dosyanın '
                          f'{total - checked} tanesi ölçülmedi.')
         lines += companion_opening_lines(result.get('companion_opening'))
+        lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
         references = result.get('instruction_references') or {}
         if references.get('status') == 'unavailable':
             lines.append('Talimat ve beceri bağlantı denetimi tamamlanamadı (bilgi): ' +

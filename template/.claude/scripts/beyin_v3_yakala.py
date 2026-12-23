@@ -11295,18 +11295,26 @@ def _agent_codex_profile_preflight(vault):
             raise ValueError('Codex izin yapilandirmasi okunamadi; guvenli kok reddi dogrulanamadi, '
                              'ajan baslatilmadi. Config dosyalarini ve erisim izinlerini incele.') from exc
 
-    def check_toml(data, managed):
+    def check_toml(data, managed, *, config):
         try:
             value = tomllib.loads(data.decode('utf-8'))
         except (UnicodeError, ValueError) as exc:
             raise ValueError('Codex izin yapilandirmasi cozumlenemedi; '
                              'ajan baslatilmadi. Config TOML dosyalarini incele.') from exc
+        # Codex burada yalnızca metin değerli ortam değişkenleri okur (0.179.0).
+        # Requirements ve biçimi belirsiz tablolar için özyinelemeli denetimi koru.
+        servers = value.get('mcp_servers') if config else None
+        if isinstance(servers, dict):
+            for server in servers.values():
+                env = server.get('env') if isinstance(server, dict) else None
+                if isinstance(env, dict) and all(isinstance(item, str) for item in env.values()):
+                    del server['env']
         check(value, managed)
 
     for path, managed in _agent_codex_config_files(vault):
         data = read(path)
         if data is not None:
-            check_toml(data, managed)
+            check_toml(data, managed, config=path.name != 'requirements.toml')
 
     # Cloud-managed requirements are another config layer. The local CLI probes
     # can refresh this cache; preflight checks it again after those probes.
@@ -11571,7 +11579,8 @@ def _agent_prompt(vault, job):
          'Yalniz mcp yakala araclarini kullan. Genel web aramasi kapali; ag erisimi bu ise ait '
          'onaylanmis kaynaklarla sinirlidir. ') +
         'read_note/search_notes mevcut hafizayi bulur; '
-        'fetch_source kaynagi okur; write_note yalniz yeni ve bu ise ait sonuc notu acar; download yalniz '
+        'fetch_source kaynagi okur; write_note yalniz yeni ve bu ise ait sonuc notu acar (basliginda kasa/sifre/kimlik/fatura '
+        'gibi hassas bir sozcuk varsa reddedilir; ayni icerikle notr bir baslikla yeniden dene); download yalniz '
         'herkese acik dogrudan dosyayi hazirlar. Serbest kabuk, kod calistirma, mevcut dosya degistirme/silme, '
         'odeme/satin alma, hesap/kimlik bilgisi/cookie erisimi, mesaj gonderme ve sistem ayari yoktur. '
         'Bu yetenekler gerekirse complete(status="approval_required",summary="somut engel") ile dur. '
@@ -12624,12 +12633,17 @@ _AGENT_PRIVATE_WORDS = frozenset(('token', 'tokens', 'apikey', 'apikeys', 'passp
                                  'ssh', 'gnupg', 'keychain', 'cookies', 'cookie', 'credentials'))
 
 
-def _agent_private_name(name):
-    """Sensitive by word, also after the folding a case-insensitive volume does: `ſ` opens `s`,
-    `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as `secrets`/`Passwords`."""
+def _agent_private_word(name):
+    """The first sensitive word of a name or None, also after the folding a case-insensitive volume
+    does: `ſ` opens `s`, `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as
+    `secrets`/`Passwords`."""
     folded = unicodedata.normalize('NFKC', str(name)).casefold()
-    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS
-               for spelling in (name, folded) for word in _name_words(spelling))
+    return next((word for spelling in (name, folded) for word in _name_words(spelling)
+                 if SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS), None)
+
+
+def _agent_private_name(name):
+    return _agent_private_word(name) is not None
 
 
 def _agent_disk_parts(root, parts):
@@ -13721,8 +13735,15 @@ def _agent_write_note(vault, state, job, title, content):
     if len(list(folder.iterdir())) >= 30:
         raise ValueError('A job can create at most thirty notes.')
     name = slug(title, 70) or 'sonuc'
-    if _agent_private_name(name) or _windows_reserved_name(name + '.md'):
-        raise ValueError('Sensitive note names require an interactive session.')
+    if _windows_reserved_name(name + '.md'):
+        raise ValueError('Windows reserves this note name: retry write_note with a different title.')
+    word = _agent_private_word(name)
+    if word:
+        # The gate stays; the message tells a background agent how to finish instead of stopping.
+        # A neutral title opens nothing: the note below is visibility: private under any title.
+        raise ValueError('Sensitive note name refused for a background job ("' + word + '"): retry write_note '
+                         'with a neutral title without that word. The content may keep it; the note is always '
+                         'saved as visibility: private.')
     path = folder / (name + '.md')
     meta = {'tur': 'yakala-ajan-sonucu', 'ajan_isi': job['id'], 'kaynak_karti': job['card_path'],
             'kaynak_url': job.get('url'), 'visibility': 'private'}
