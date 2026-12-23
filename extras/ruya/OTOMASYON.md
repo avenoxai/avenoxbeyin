@@ -23,7 +23,7 @@ Bekleyen haftalık karar paketlerini geçişten önce eski sürümle kapatın. `
 | chat | Eklediğiniz kanca, yeni oturumda güncel kartların kısa başlıklarını istemcinin bağlamına verir. research da açık olmalıdır. |
 | research_jev | V3 izinlerinden geçen dar araştırma pasajları için ek sıralama sinyali. |
 | weekly_jev | Astra'nın ilk değerlendirmesinden sonra yalnız seçilmiş, ayıklanmış kullanıcı mesajlarını TypeSafe'e gönderir. Asistan, not ve öneri içeriklerini göndermez. |
-| center | Yedi özel görünümün yönetilen kısımlarını günceller. İnsan kararlarını ve kaynak notlarını değiştirmez. |
+| center | Yedi özel görünümün yönetilen kısımlarını günceller. Dayanak notu özel olan, dışlanan veya silinen kararların yalnız kimliği kalır. İnsan kararlarını ve kaynak notlarını değiştirmez. |
 
 İki Jev seçimi mevcut V3 TypeSafe ayarı, context yetkisi ve kimlik bilgilerini gerektirir. Sağlayıcı kapatma anahtarı geçerlidir. Haftalık ölçümde eşik 0,30, paket başına en çok sekiz mesaj, toplam en çok 32 istek ve 90 saniyelik bütçe vardır. Ölçüm bozulsa da inceleme sürebilir. Kapsama puanlanan / uygun, işaretleme işaretlenen / puanlanan, yakalama yakalanan / puanlanmış Astra dayanağıdır. Boş payda ölçülemedi anlamına gelir. Model uyumu, kullanıcı faydası ve parasal tasarruf farklı ölçülerdir.
 
@@ -31,7 +31,7 @@ Sağlayıcı kullanım kotası ve varsa ücretleri size aittir. Kullanım kayıt
 
 ## Kasa düzeni
 
-Merkez, kasanın kökünde sabit `🌙 860-Ruya` dizinini kullanır. Bu adı özel notlarınız için kullanmayın. Araştırmada V3 paylaşım kurallarına ek olarak üst klasör adında `400-`, `700-` ve `800-` geçen alanlar dar kapsamın dışında kalır. Farklı klasör düzenlerinde yalnızca ada güvenmeyin. Özel notlarda `remote_allowed: false` kullanın. Geniş Astra izninin kapsamını ayrıca inceleyin.
+Merkez, kasanın kökünde sabit `🌙 860-Ruya` dizinini kullanır. Bu adı özel notlarınız için kullanmayın. Araştırmada V3 paylaşım kurallarına ek olarak üst klasör adında `400-`, `700-` ve `800-` geçen alanlar dar kapsamın dışında kalır. Farklı klasör düzenlerinde yalnızca ada güvenmeyin. Özel notlarda `remote_allowed: false` kullanın. `tag` veya `tags` içindeki özel etiketler (örneğin gizli, kisisel, hassas, sensitive) ve V3 klasör dışlamaları da sonraki eşitleme beklenmeden uygulanır. Özel bir notun cümlesi başka bir nota aynen kopyalanmışsa o satır da gönderilmez. Farklı sözcüklerle anlatım, 18 karakterden kısa satır, başlık ve tablo satırı bu korumaya girmez. Geniş Astra izninin kapsamını ayrıca inceleyin.
 
 ## Dönem raporları
 
@@ -85,9 +85,9 @@ Değerlendirme dosyasındaki `decisions` ve `outcomes` olayları sayar. Aynı ka
 
 ## Durdurma ve geri dönüş
 
-Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Özgün yedekler satır sonları açısından birbirinden farklıysa otomatik geri dönüş durur. Bu durumda yükseltmede bildirilen yedeği kontrol edin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.
+Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. Kasa dışındaki kaynak dizininden `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Özgün yedekler satır sonları açısından birbirinden farklıysa otomatik geri dönüş durur. Bu durumda yükseltmede bildirilen yedeği kontrol edin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.
 
-Tamamen kaldırmak için sırayı koruyun. `schedule.ps1` ayar dosyasını okur, bu yüzden önce görevleri durdurun ve `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Unregister-ScheduledTask` ile kayıtlarını silin. Eklediğiniz sohbet kancasını çıkarın. Ardından kasadaki `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki üç `ruya` girişini birlikte silin. `~/.ruya` ile `🌙 860-Ruya` sizde kalır, istemiyorsanız ayrıca silin.
+Tamamen kaldırmak için sırayı koruyun. `schedule.ps1` ayar dosyasını okur, bu yüzden önce görevleri durdurun ve `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Unregister-ScheduledTask` ile kayıtlarını silin. Eklediğiniz sohbet kancasını çıkarın. Ardından kasadaki `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki üç `ruya` girişini birlikte silin. Yükseltme yaptıysanız aynı üç istemci dizininde `.ruya-backup-*` ve yarıda kesilmiş bir yükseltmeden kalan `.ruya-stage-*` dizinleri durur. Bunları kurucu silmez, içlerinde kendi düzenlemeniz yoksa siz silebilirsiniz. `~/.ruya` ile `🌙 860-Ruya` sizde kalır, istemiyorsanız ayrıca silin.
 
 ## Testler
 
