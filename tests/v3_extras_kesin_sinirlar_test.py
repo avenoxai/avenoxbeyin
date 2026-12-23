@@ -150,6 +150,8 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertEqual(duvar.isaretler(f'````\n```\n{isaret}\n```\n{isaret}\n````\n{isaret}\n'), [(7, 'git-destructive')])
         self.assertEqual(duvar.isaretler(f'```\n```py\n{isaret}\n```\n'), [])
         self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
+        # Satır içi kodla başlayan satır blok açmaz, altındaki işaret çalışır.
+        self.assertEqual(duvar.isaretler(f'```npm test``` ile doğrula\n{isaret}\n'), [(2, 'git-destructive')])
 
     def test_a_broken_marker_does_not_stall_every_tool_call(self):
         for satir in ('<!-- beyin-guard:' + ' ' * 3000, '<!-- beyin-guard:' + ' x' * 3000, '<!-- beyin-guard: ' * 3000):
