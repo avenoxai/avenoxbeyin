@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_companion as companion
 import beyin_v3_triage as triage
 from tests.v3_package_helpers import install, isolated_env
 
@@ -76,6 +77,17 @@ class CompanionFenceSummaryTest(unittest.TestCase):
         for text, expected in cases:
             with self.subTest(text=text):
                 self.assertEqual(self.count(text), expected)
+
+    def test_closed_section_headings_match_the_opening(self):
+        # The same titles close the active section in the opening (companion.thread_section).
+        for title in ('Closed Threads', 'Kapanan Konular', 'Kapalı Konular', 'KAPALI KONULAR', 'kapalı'):
+            for active in ('## Active Threads\n', ''):
+                with self.subTest(title=title, active=active):
+                    text = f'{active}### Açık iş\n\n## {title}\n### Biten bir\n### Biten iki\n'
+                    self.assertEqual(companion.thread_section(text)[1], text.index('## ' + title))
+                    self.assertEqual(self.count(text), 1)
+        # Only the closed titles end the section, not every word that starts alike.
+        self.assertEqual(self.count('## Active Threads\n### Bir\n## Kapasite\n### İki\n'), 2)
 
     def test_installed_json_and_human_do_not_recommend_false_compaction(self):
         text = '# Threads\n## Active Threads\n```md\n'

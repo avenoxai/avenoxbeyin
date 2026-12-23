@@ -2011,9 +2011,14 @@ def is_distilled_note(relative):
 
 
 def _note_frontmatter(path):
-    """Frontmatter text from a note's first 4096 bytes ('' without one); raises OSError."""
+    """Frontmatter text of a note ('' without a closed one); raises OSError."""
     with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
-        head = handle.read(4096).decode('utf-8-sig', errors='ignore')
+        raw = handle.read(4096)
+        # A header longer than that is read until it closes, doubling up to 2 MiB.
+        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
+               and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
+            raw += more
+    head = raw.decode('utf-8-sig', errors='ignore')
     end_idx = head.find('\n---', 3) if head.startswith('---') else -1
     return head[3:end_idx] if end_idx != -1 else ''
 

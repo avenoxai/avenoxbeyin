@@ -11613,7 +11613,8 @@ def _agent_events(path, client):
         if Path(path).stat().st_size > AGENT_OUTPUT_LIMIT:
             result['error'] = 'Ajan ciktisi boyut sinirini asti.'
             return result
-        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
+        # splitlines() also breaks at a raw U+2028 or U+0085 inside a JSON string; only \n ends a record.
+        lines = Path(path).read_text(encoding='utf-8', errors='replace').split('\n')
     except OSError:
         return result
     for line in lines:

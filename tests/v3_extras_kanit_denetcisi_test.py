@@ -91,6 +91,15 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(cikti['decision'], 'block')
         self.assertIn('posta-kontrol çalışmadı', cikti['reason'])
 
+    def test_unicode_satir_ayirici_istegi_gizlemez(self):
+        # JSON bu karakterleri ham taşıyabilir; bir JSONL kaydını yalnız \n bitirir.
+        # Niyet yalnız son istekte geçer: kayıt bölünürse kural eski isteğe bakıp susar.
+        self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
+        for ayirici in ('\u2028', '\u2029', '\x85'):
+            with self.subTest(ayirici=hex(ord(ayirici))):
+                cikti = self.calistir(self.dokum(istek='şunu yapıştırdım' + ayirici + 'fatura geldi mi'))
+                self.assertEqual(cikti.get('decision'), 'block')
+
     def test_ikinci_stopta_engellemez(self):
         self.yaz_kurallar('engelle')
         olay = dict(self.dokum(), stop_hook_active=True)
@@ -117,6 +126,19 @@ class KanitDenetcisiTest(unittest.TestCase):
             kanit.kaydet(self.durum, 'posta-kontrol', ['Gmail=tamam'])
         self.assertEqual(self.calistir(self.dokum()), {})
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['tamam'])
+
+    def test_yarim_son_satirdan_sonraki_kanit_gecer(self):
+        self.yaz_kurallar('engelle')
+        olay = self.dokum()
+        self.durum.mkdir()
+        yol = self.durum / kanit.KANIT_DOSYASI
+        yarim = b'{"zaman": "2026-01-01T00:00:00Z", "ad": "posta-'
+        yol.write_bytes(yarim)
+        kanit.kaydet(self.durum, 'posta-kontrol', [])
+        self.assertEqual(self.calistir(olay), {})
+        self.assertTrue(yol.read_bytes().startswith(yarim + b'\n{'))
+        kanit.kaydet(self.durum, 'posta-kontrol', [])
+        self.assertNotIn(b'\n\n', yol.read_bytes())  # tam biten satırdan sonra boş satır eklenmez
 
     def test_istekten_onceki_kanit_sayilmaz(self):
         self.yaz_kurallar('engelle')

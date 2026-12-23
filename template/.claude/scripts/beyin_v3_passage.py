@@ -74,7 +74,7 @@ BLOCK_OVERLAP = 200
 DEFAULT_EXCLUDE = ("daily/", "receipts/")
 CONFIG_NAME = "retrieval.json"
 CACHE_NAME = "passages.json"
-CACHE_VERSION = 2  # 2: each passage also stores its head-only tokens
+CACHE_VERSION = 3  # 2: each passage also stores its head-only tokens; 3: a ```code``` line opens no fence
 # A mixed 8.6k-note pool can exceed 100 MiB. Rejecting its last atomic
 # write leaves every future turn rebuilding the same tail.
 CACHE_MAX_BYTES = 128 * 1024 * 1024
@@ -332,7 +332,8 @@ class IndexPending(RuntimeError):
 # trimmed in _heading. One pattern for both let a heading line with a long run of spaces or
 # tabs backtrack quadratically (about 10 s for 40,000 spaces), inside a hook turn.
 _HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
 _SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
 
 
@@ -474,7 +475,8 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
         line_start, offset = offset, offset + len(line)
         marker = _FENCE.match(bare)
         if fence is not None:
-            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+            if (marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence)
+                    and not bare[marker.end():].strip()):
                 fence = None
             last = line_start + len(bare)
             continue
