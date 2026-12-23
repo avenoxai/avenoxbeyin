@@ -33,7 +33,7 @@ import unicodedata
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
     _name_match_score, _query_compounds, _query_roots, _status_allowed,
-    _strict_terms, _tokens, pack_context, pack_widened,
+    _strict_terms, _tokens, pack_context, pack_widened, strip_query_fillers,
 )
 
 try:
@@ -276,7 +276,8 @@ def _clean_query_urls(query):
 def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
     query = _clean_query_urls(query)
-    terms, compounds = _query_compounds(query, _strict_terms(_particle_stripped_tokens(query) - ignored))
+    topic = _particle_stripped_tokens(strip_query_fillers(query))
+    terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
     owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "-" not in identifier:

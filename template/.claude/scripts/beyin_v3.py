@@ -1419,16 +1419,27 @@ STOPWORDS = _tokens("the a an is are was were what which who when where how why 
 _STRICT_FILLER_SURFACES = frozenset((
     "hakkinda", "ilgili", "konusunda", "notlarda", "notlarimizda",
     "neler", "biliyoruz", "okumaliyim",
+    "hakkindaki", "konusundaki", "nelerdir", "notlarimda", "notlarimdaki",
+    "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
+# Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
+_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
 
 
 def strip_query_fillers(query):
     """Drop exact Turkish question wrappers before stemming."""
     # A wrapper cannot erase an explicit topic with the same stem ("not notlarda",
     # "konu konusunda"). Preserve punctuation so compound names retain tokenization.
-    return re.sub(r"[^\W_]+", lambda match: (
-        " " if _fold(match.group()) in _STRICT_FILLER_SURFACES else match.group()
-    ), unicodedata.normalize("NFC", query))
+    previous = ""
+
+    def drop(match):
+        nonlocal previous
+        word, before = _fold(match.group()), previous
+        previous = word
+        ending = before in ("ne", "neler") and word in _STRICT_QUESTION_ENDINGS
+        return " " if ending or word in _STRICT_FILLER_SURFACES else match.group()
+
+    return re.sub(r"[^\W_]+", drop, unicodedata.normalize("NFC", query))
 
 
 def _strict_query_tokens(query):

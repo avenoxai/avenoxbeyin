@@ -53,6 +53,34 @@ class StrictRetrieveTest(unittest.TestCase):
         self.assertEqual(self.module._strict_query_tokens('hakkında Quartz notlarda'), {'quartz'})
         self.assertIn('clientserver', self.module._strict_query_tokens('client-server hakkında'))
 
+    def test_common_turkish_question_forms_leave_only_the_topic(self):
+        for query in ('Quartz hakkında ne var', 'Quartz hakkında NELER VAR?', 'Quartz hakkındaki notlar neler',
+                      'notlarımda Quartz ile ilgili ne yazıyor', 'kayıtlarda Quartz konusundaki notlarımızdaki'):
+            with self.subTest(query=query):
+                terms = self.module._strict_query_tokens(query) - self.module.STOPWORDS
+                self.assertEqual(terms - {'not'}, {'quartz'})
+        self.assertEqual(self.module._strict_query_tokens('ne var'), {'ne'})
+        # "var" and "yazıyor" are topics unless they close the question "ne ...".
+        self.assertIn('var', self.module._strict_query_tokens('JavaScript var let farkı'))
+        self.assertIn('kayit', self.module._strict_query_tokens('kayıt kayıtlarda'))
+
+    def test_question_form_does_not_hide_a_note_or_add_an_unrelated_one(self):
+        self.ingest('unrelated', 'Depoda üç kapı var, anahtar bende.', 'notes/depo.md')
+        for query in ('Quartz hakkında neler biliyoruz', 'Quartz hakkında ne var',
+                      'Quartz hakkındaki notlarımda ne yazıyor'):
+            for passages in (True, False):
+                with self.subTest(query=query, passages=passages):
+                    self.store.STRICT_PASSAGES = passages
+                    context = self.store.context_for('claude', query, strict=True)
+                    self.assertEqual([record['source'] for record in context['records']],
+                                     ['knowledge/goplus-quota.md'])
+        for passages in (True, False):
+            self.store.STRICT_PASSAGES = passages
+            for query, expected in (('ne var', []), ('var kapı', ['notes/depo.md'])):
+                with self.subTest(query=query, passages=passages):
+                    context = self.store.context_for('claude', query, strict=True)
+                    self.assertEqual([record['source'] for record in context['records']], expected)
+
     def test_strict_retrieval_preserves_topic_shared_with_a_wrapper(self):
         self.ingest('topic-note', 'Konu bilgisi burada.', 'notes/topic.md')
         self.assertEqual(self.sources('konu', strict=True), ['notes/topic.md'])
