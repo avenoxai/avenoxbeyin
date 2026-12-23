@@ -492,6 +492,11 @@ class NoteBoundary(unittest.TestCase):
                 self.add("tasks/Kopya.md",copy+"\n\nFide için karar bekliyor.")
                 self.assertEqual(self.sent()[0],"Fide için karar bekliyor.")
 
+    def test_properties_nested_beyond_reach_hold_back_only_their_note(self):
+        self.add("tasks/Derin.md","---\nsources: "+"["*3000+"]"*3000+"\n---\nDerin not için karar bekliyor.")
+        self.add("tasks/Acik.md","Limon ağacı için karar bekliyor.")
+        self.assertEqual(self.sent()[0],"Limon ağacı için karar bekliyor.")
+
     def test_what_was_written_from_a_private_note_stays_private_in_a_copy(self):
         self.add("300-Projects/Depo/Plan.md","Depo sayımı bitti.")
         self.add("knowledge/Ozet.md","Sayım farkı üç kasa olarak bulundu.",sources=["[[300-Projects/Depo/Plan.md]]"])

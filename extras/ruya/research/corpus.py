@@ -981,7 +981,10 @@ class Permissions:
                              if isinstance(value.get(key), str)), None)
             return [location] if location else [""] if value else []
         if isinstance(value, list):
-            return [entry for item in value for entry in self._dependency_values(item)]
+            try:
+                return [entry for item in value for entry in self._dependency_values(item)]
+            except RecursionError:
+                pass  # Nested deeper than anybody can follow: an unknown origin.
         return [""] if value else []
 
     def identities(self, folder):
