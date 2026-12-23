@@ -310,6 +310,36 @@ _ASSIGNMENT = re.compile(
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
 
+# A label written with Markdown markup: **şifre:** V, **şifre**: V, __password:__ V,
+# `token`: `V`, ***parola***: V, ==api_key:== V. The marks that close the label stand
+# before or after the separator, where the rule above reads no value. The name, the gap
+# and the value follow that rule; only the value is masked, so the opening marks keep
+# their closing ones. Marks after the separator need a space or a line break behind them:
+# marks glued to the value belong to it (`şifre:**V**`), and that form is read above.
+# A mark run is capped, so a line of stars cannot make the scan quadratic. A single * or ~
+# before = is an operator (token*=2), and == closes a highlight only when no third = stands
+# beside it (password === confirm).
+_LABEL_MARKS = r"(?:[*_~\x60]{1,6}(?:==(?!=))?|==(?!=)[*_~\x60]{0,6})"
+# After = a backtick opens or closes code (API_KEY=`` value ``, "`API_KEY=` gerekli"), so
+# only emphasis closes a label there; after : it closes one that a backtick opened.
+_EMPHASIS_MARKS = r"(?:[*_~]{1,3}(?:==(?!=))?|==(?!=)[*_~]{0,3})"
+_MARKS_END = r"(?=\s|(?-i:\\{1,8}[nrt]))"
+_SEPARATOR_MARKS = (r"(?:(?(tick):" + _LABEL_MARKS + "|:" + _EMPHASIS_MARKS + ")|=(?!=)" + _EMPHASIS_MARKS
+                    + ")" + _MARKS_END)
+_MARKED_ASSIGNMENT = re.compile(
+    r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)""" + _SECRET_NAME
+    + r"""(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
+    + _SPACE + "*" + _SEPARATOR_MARKS + ")" + _VALUE_GAP + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
+# A Markdown table row: a cell that is only a label, then a cell that is only a value
+# (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
+# explains its fields instead of filling them, so the value cell has to look like a
+# credential, see _is_table_text(). A pipe inside the cell is escaped.
+_TABLE_ROW = re.compile(
+    r"""(?i)(?<!\\)\|""" + _SPACE + r"""*[*_~\x60]{0,6}""" + _NAME_START + r"""(?=\w)""" + _SECRET_NAME
+    + r"""[*_~\x60]{0,6}:?[*_~\x60]{0,6}""" + _SPACE + r"""*\|""" + _SPACE
+    + r"""*(?P<redact>(?:\\{1,8}\||(?!\\{1,8}(?-i:[nrt]))[^|\s]){8,512})(?=""" + _SPACE
+    + r"""*(?:\||\r|\n|\Z|(?-i:\\{1,8}[nr])))""")
+
 # A bare "token" name in prose. "dosya yaklaşık 5,2 bin token: özetlemeden
 # sonra" and "is not a single token: {token_ids}" name a word and a
 # placeholder, not a credential, so every note-edit of a note that holds them
@@ -441,7 +471,8 @@ _SHORT_PASSWORD_FLAG = re.compile(
     r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
     r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
     r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
-_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG)
+_CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
+                    _MARKED_ASSIGNMENT, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -686,6 +717,8 @@ BUILTIN_PATTERNS = (
     # at the end of the encoded signature, preserving URL fragments and markup.
     re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
+    _MARKED_ASSIGNMENT,
+    _TABLE_ROW,
     _XML_SECRET,
     _CURL_USER,
     _SHORT_PASSWORD_FLAG,
@@ -1069,7 +1102,80 @@ def _is_flag_text(raw, attached):
     return len(word) < 4 or _CREDENTIAL_LOOK.search(word) is None
 
 
+# A variable or a template beside a Markdown label. The shell expands $PASS and $pass, while
+# $ecretVal9 is a password that starts with a dollar sign.
+_SHELL_VARIABLE = re.compile(r"\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)")
+_WEB_ADDRESS = re.compile(r"(?i)<?[a-z][a-z0-9+.-]{1,20}://")
+_ALGORITHM_NAME = r"(?i:argon2(?:id|i|d)|base(?:32|58|64)url|[a-z]{2,8}[0-9]{1,4}with[a-z]{2,8})"
+# One piece of a table cell that explains a field: a word, a number, a word with a short
+# number (SHA256) or a number with a unit (128k), and algorithm names of another shape.
+_TABLE_WORD = re.compile(
+    r"[A-Za-z]*[0-9]{0,4}|[0-9]+[A-Za-z]{0,3}|[0-9]{2}T[0-9]{2}|" + _ALGORITHM_NAME)
+
+
+def _is_template(text):
+    if text.startswith('$') and text[1:2] not in ('{', '('):
+        return _SHELL_VARIABLE.fullmatch(text) is not None
+    return _is_placeholder(text) or _FLAG_TEMPLATE.fullmatch(text) is not None
+
+
+def _is_marked_text(value):
+    """True when what follows a label with Markdown marks is not a credential.
+
+    Notes describe a field in this form more often than they fill it ("**API key:** Settings
+    sayfasından", "- `password`: zorunlu alan"), so a single word of letters stays text for
+    every label here, in one case or with a capital first letter, as do a template and a web
+    address. A mixed-case word, 16 or more lower-case letters and any value with a digit or a
+    symbol are masked. A value that is already masked stays as it is, so a second pass
+    changes nothing.
+    """
+    if '[REDACTED]' in value:
+        return sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
+    # Jev scans the JSON form too: the next line follows a word behind an escaped line break,
+    # and the end of the string adds a quote and closing brackets.
+    line = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0]
+    if len(line) < 8 and len(line) < len(value):
+        return True
+    text = line.strip(' .,;:!?()[]}*_~"\'\x60\\')
+    if _reads_as_prose(text) or text.isalpha() and text[1:] == text[1:].lower() and len(text) < _PROSE_WORD_LIMIT:
+        return True
+    return (_WEB_ADDRESS.match(text) is not None or _is_template(text)
+            or _is_template(line.strip('*_~"\'\x60\\')))
+
+
+def _is_table_text(value):
+    """True when a table cell beside a label explains the field instead of holding its value.
+
+    A value mixes letters with digits, or is a run of 16 or more lower-case ASCII letters.
+    Words and numbers joined by separators name a type, a model, an algorithm or a date
+    (varchar(255), claude-opus-5-6, sha256-hmac, 2026-12-23T10:00), and a web address or a
+    path points somewhere, so those cells stay text.
+    """
+    text = value.strip(' .,;:!?')
+    if len(text) < 8 or '[REDACTED]' in text or _is_template(text):
+        return True
+    if text.isalpha():
+        return _reads_as_prose(text) or text != text.lower()
+    if not (any(map(str.isdigit, text)) and any(map(str.isalpha, text))):
+        return True
+    if _WEB_ADDRESS.match(text) or text.startswith(('/', './', '../', '~/')):
+        return True
+    pieces = re.split(r"[-_./:+=()\[\],@]", text)
+    if len(pieces) == 1:
+        # Password2026 alone is a password: a word with a number explains only beside others.
+        return re.fullmatch(_ALGORITHM_NAME, text) is not None
+    return all(map(_TABLE_WORD.fullmatch, pieces))
+
+
 def _match_span(pattern, text, match):
+    if pattern is _MARKED_ASSIGNMENT:
+        start, stop = match.span('redact')
+        return None if _is_marked_text(text[start:stop]) else (start, stop)
+    if pattern is _TABLE_ROW:
+        start, stop = match.span('redact')
+        while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':
+            start, stop = start + 1, stop - 1
+        return None if _is_table_text(text[start:stop]) else (start, stop)
     if pattern is _XML_SECRET:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
