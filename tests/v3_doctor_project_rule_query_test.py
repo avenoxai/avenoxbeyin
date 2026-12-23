@@ -34,8 +34,8 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
         return json.loads(res.stdout.decode('utf-8'))['project_rule_diagnosis']
 
-    def _hook_projects(self, event, query, harness, cwd):
-        """Projects whose rules the installed hook really delivers for this event."""
+    def _hook_text(self, event, query, harness, cwd):
+        """The context the installed hook really delivers for this event."""
         payload = {'hook_event_name': event, 'session_id': f'parity-{event}', 'cwd': str(cwd)}
         if event == 'UserPromptSubmit' or harness in ('hermes', 'opencode'):
             payload['prompt'] = query
@@ -48,6 +48,11 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
         # prompt gets {} (nothing for it), its project rules, or retrieved context with that line.
         if event == 'SessionStart' or output and not text.startswith('Project rules ['):
             self.assertIn('Receipt session=', text)
+        return text
+
+    def _hook_projects(self, event, query, harness, cwd):
+        """Projects whose rules the installed hook really delivers for this event."""
+        text = self._hook_text(event, query, harness, cwd)
         return {path.name for path in (self.vault / 'projects').iterdir()
                 if f'[projects/{path.name}/Kurallar.md]\n' in text}
 
@@ -66,7 +71,7 @@ class DoctorProjectRuleQueryTest(unittest.TestCase):
     def _seed_project(self, name, body, *, sync=True):
         proj = self.vault / 'projects' / name
         proj.mkdir(parents=True, exist_ok=True)
-        (proj / 'Kurallar.md').write_text(body, encoding='utf-8')
+        (proj / 'Kurallar.md').write_text(body, encoding='utf-8', newline='\n')  # one length on Windows too
         if sync:
             res = self._run_cli('sync')
             self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
@@ -231,6 +236,75 @@ runpy.run_path({str(CLI)!r}, run_name='__main__')
         self.assertEqual(diag['turn']['rule_status'], 'clipped')
         self.assertIs(diag['turn']['clipped'], True)
         self.assertLess(diag['turn']['share'], diag['turn']['chars'])
+
+    def test_a_trigger_word_that_is_not_the_name_matches(self):
+        self._seed_project('Atlas', '---\n{"tetikler": ["füzyon"]}\n---\n# Atlas\n- Atlas kuralı.\n')
+        diag = self._assert_matches_hook('Füzyon planı')
+        self.assertEqual(diag['turn']['matched_via'], 'trigger')
+        self.assertEqual(diag['turn']['rule_status'], 'fits')
+
+    def test_budget_measurement_follows_the_hook_at_each_limit(self):
+        folder = self.vault / 'projects/Atlas'
+        core = next(self.vault.glob('*/Core.md'))
+        starter = core.read_text(encoding='utf-8')
+
+        def codex_identity_room():
+            # The one handler setting that moves Core.md out of the measured opening.
+            path = self.vault / '.codex/hooks.json'
+            hooks = json.loads(path.read_text(encoding='utf-8'))
+            for group in hooks['hooks']['SessionStart']:
+                for handler in group['hooks']:
+                    handler['additionalContextLimit'] = 4500
+            path.write_text(json.dumps(hooks), encoding='utf-8')
+
+        plain, turkish = '- Sade kural burada durur.\n', '- şğüöçı İĞÜŞÖÇ ğüşöçı.\n'
+        # (client, context_chars, opening chars, rule line, rule length, long Core.md, opening, turn)
+        cases = (('claude', 4000, 0, plain, 2000, False, 'fits', 'clipped'),  # a prompt gives rules a third
+                 ('claude', 12000, 0, plain, 3500, False, 'fits', 'clipped'),  # of what the client shows
+                 ('claude', 12000, 3000, plain, 2900, False, 'clipped', 'fits'),  # a separate opening budget
+                 ('codex', 12000, 0, turkish, 6500, False, 'clipped', 'clipped'),  # Codex counts bytes
+                 ('codex', 12000, 0, plain, 8400, True, 'fits', 'clipped'))  # Core.md in its own block
+        for harness, chars, opening_chars, line, length, long_core, opening, turn in cases:
+            with self.subTest(harness=harness, chars=chars, opening=opening_chars, length=length):
+                saved = self._run_cli('preferences', '--context-chars', chars, '--companion-context-chars', opening_chars)
+                self.assertEqual(saved.returncode, 0, saved.stderr.decode('utf-8', errors='replace'))
+                core.write_text('# Core\n' + '- Kimlik satiri.\n' * 250 if long_core else starter, encoding='utf-8',
+                                newline='\n')
+                if long_core:
+                    codex_identity_room()
+                body = '# Atlas\n' + line * (length // len(line)) + '- Son kural.'
+                self._seed_project('Atlas', '---\n{"tetikler": ["Atlas"]}\n---\n' + body + '\n')
+                diag = self._diagnose('Atlas işi', harness, folder)
+                for key, event, expected in (('opening', 'SessionStart', opening), ('turn', 'UserPromptSubmit', turn)):
+                    text = self._hook_text(event, 'Atlas işi', harness, folder)
+                    self.assertIn('[projects/Atlas/Kurallar.md]\n', text)
+                    self.assertEqual('fits' if body in text else 'clipped', expected, (key, 'hook'))
+                    self.assertEqual(diag[key]['rule_status'], expected, (key, 'diagnosis'))
+
+    def test_settings_and_budgets_without_room_are_named(self):
+        self._seed_project('Atlas', '---\n{"tetikler": ["Atlas"]}\n---\n# Atlas\n- Atlas kuralı.\n')
+        sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'template/.claude/scripts'))
+        import beyin_v3
+        import beyin_v3_companion
+        store = beyin_v3.MemoryStore(self.state, self.vault, read_only=True)
+        tight = beyin_v3_companion.diagnose_project_rule_query(
+            store, 'claude', 'Atlas', 60, cwd=self.vault / 'projects/Atlas')
+        for key in ('opening', 'turn'):
+            self.assertEqual((tight[key]['status'], tight[key]['rule_status'], tight[key]['share']),
+                             ('matched', 'no_room', 0))
+
+        res = self._run_cli('preferences', '--context-mode', 'off')
+        self.assertEqual(res.returncode, 0, res.stderr.decode('utf-8', errors='replace'))
+        for broken, status, human in ((False, 'context_off', 'bağlam modu kapalı'),
+                                      (True, 'preferences_invalid', 'ayarlar geçersiz')):
+            if broken:
+                (self.vault / '.beyin-preferences.json').write_text('{', encoding='utf-8')
+            with self.subTest(status=status):
+                self.assertEqual(self._diagnose('Atlas'), {
+                    'harness': 'codex', 'measurement': 'reference_only', 'status': status})
+                shown = self._run_wrapper('doctor', '--human', '--query', 'Atlas')
+                self.assertIn(human, shown.stdout.decode('utf-8'))
 
     def test_privacy_and_read_only_guarantees(self):
         self._seed_project(
