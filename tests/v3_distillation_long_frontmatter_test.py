@@ -1,5 +1,6 @@
 """Knowledge freshness and the Stop hook read a note's whole frontmatter, not only its first 4096 bytes."""
 from datetime import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,21 @@ class DistillationLongFrontmatterTest(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 self.path.write_text(text, encoding='utf-8')
                 self.assertTrue(projections.is_distillation(self.vault, 'knowledge/a.md'))
+
+    def test_reading_stays_bounded(self):
+        class Note(io.BytesIO):
+            def open(self, mode):
+                return self
+
+            def close(self):
+                self.read_bytes = self.tell()
+                super().close()
+
+        for text, limit in (('# Body\n' + 'x' * 100000, 4096), ('---\n' + 'x' * 5000000, 2 * 1024 * 1024)):
+            with self.subTest(text=text[:5]):
+                note = Note(text.encode())
+                self.assertEqual(projections._note_frontmatter(note), '')
+                self.assertLessEqual(note.read_bytes, limit)
 
 
 if __name__ == '__main__':

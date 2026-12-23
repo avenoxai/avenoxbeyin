@@ -137,6 +137,8 @@ class KanitDenetcisiTest(unittest.TestCase):
         kanit.kaydet(self.durum, 'posta-kontrol', [])
         self.assertEqual(self.calistir(olay), {})
         self.assertTrue(yol.read_bytes().startswith(yarim + b'\n{'))
+        kanit.kaydet(self.durum, 'posta-kontrol', [])
+        self.assertNotIn(b'\n\n', yol.read_bytes())  # tam biten satırdan sonra boş satır eklenmez
 
     def test_istekten_onceki_kanit_sayilmaz(self):
         self.yaz_kurallar('engelle')

@@ -67,6 +67,22 @@ class LongFrontmatterTest(unittest.TestCase):
                 (row,) = hygiene.inbox_report(self.vault, now=NOW)['folders']
                 self.assertEqual((row['notes'], row['oldest_days']), (1, 90))
 
+    def test_byte_order_mark_does_not_shorten_the_read(self):
+        self.note('Inbox/waiting.md', 'yaml', 5000, created=OLD)
+        path = self.vault / 'Inbox/waiting.md'
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        os.utime(path, (NOW, NOW))
+        (row,) = hygiene.inbox_report(self.vault, now=NOW)['folders']
+        self.assertEqual(row['oldest_days'], 90)
+
+    def test_heading_is_read_when_the_header_ends_at_the_end_of_a_chunk(self):
+        fixed = len('---\ndescription: \ncreated: 2026-12-22\n---')
+        for length in (4096, 8192):
+            with self.subTest(length=length):
+                self.note('knowledge/b.md', 'yaml', length - fixed, body='# Gövde başlığı\n', created='2026-12-22')
+                (item,) = triage.scan_knowledge_digest(self.vault, NOW)['items']
+                self.assertEqual(item['title'], 'Gövde başlığı')
+
     def test_reading_stays_bounded(self):
         path = self.vault / 'note.md'
         path.write_text('# Heading\n' + 'x' * 100000, encoding='utf-8')

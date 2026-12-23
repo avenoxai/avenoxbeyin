@@ -39,6 +39,9 @@ class MutationQueueTest(unittest.TestCase):
         queue = self.state / mutation.MUTATION_QUEUE_FILE
         queue.write_bytes(queue.read_bytes().rstrip(b'\n'))
         second = mutation.enqueue_mutation(self.state, 'note_create', 'notes/b.md', {'text': 'B'})
+        mutation.enqueue_mutation(self.state, 'note_create', 'notes/b2.md', {'text': 'B2'})
+        self.assertNotIn(b'\n\n', queue.read_bytes())  # a complete last line gets no blank line after it
+        queue.write_bytes(b''.join(queue.read_bytes().splitlines(keepends=True)[:2]))
         self.assertEqual([item['mutation_id'] for item in mutation.list_mutations(self.state)],
                          [first['mutation_id'], second['mutation_id']])
         # A torn row still stops the queue, but repairing that one line loses nothing queued after it.
