@@ -1992,10 +1992,20 @@ class SyncEngine:
         _fsync_parent(path)
         return entry
 
+    def _unsupported_fields(self, message, names):
+        """The refusal with the field names, never a value (#1741). A name that does not look like a
+        field, or that the secret filter matches, may be a value in the wrong place: only counted."""
+        shown = [name for name in sorted(map(str, names)) if re.fullmatch(r'[^\W\d][\w-]{0,39}', name)
+                 and not redact_secrets(name, self.state)[1]][:10]
+        if len(names) > len(shown):
+            shown.append(f'{len(names) - len(shown)} more')
+        return ValueError(message + (': ' + ', '.join(shown) if shown else ''))
+
     def update_task(self, id, expected_revision, changes):
         allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if not isinstance(changes, dict) or set(changes) - allowed:
-            raise ValueError('unsupported task metadata changes')
+            raise self._unsupported_fields('unsupported task metadata changes',
+                                           set(changes) - allowed if isinstance(changes, dict) else ())
         if 'status' in changes and changes['status'] not in TASK_STATUSES:
             raise ValueError('valid explicit task status required')
         if 'visibility' in changes and isinstance(changes['visibility'], str):
@@ -2355,7 +2365,7 @@ class SyncEngine:
         self._refuse_excluded(source)
         allowed = {'id', 'title', 'kind', 'revision', 'status', 'owner', 'project', 'project_id', 'visibility', 'facts', 'next_action', 'priority', 'due_at', 'updated_at', 'created_at', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if set(metadata) - allowed:
-            raise ValueError('unsupported task metadata')
+            raise self._unsupported_fields('unsupported task metadata', set(metadata) - allowed)
         metadata = dict(metadata)
         now_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         if 'updated_at' not in metadata:
