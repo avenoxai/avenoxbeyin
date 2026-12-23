@@ -245,6 +245,7 @@ class IngestHandler(BaseHTTPRequestHandler):
     token: str | None = None
     auth_failures: dict | None = None
     auth_lock = threading.Lock()
+    _refused_early = False  # do_POST answered without reading the body
 
     def _auth_locked(self, client: str) -> bool:
         if self.auth_failures is None:
@@ -305,7 +306,19 @@ class IngestHandler(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
+            if self._refused_early:
+                self._discard_body()
         except (ConnectionError, socket.timeout):
+            pass
+
+    def _discard_body(self):
+        """Read what the client is still sending, so the close does not reset the reply away."""
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self.read_deadline = time.monotonic() + REFUSED_BODY_SECONDS
+            while self.rfile.read1(65536):
+                pass
+        except OSError:
             pass
 
     def _send_json(self, status_code: int, data: dict):
@@ -356,6 +369,7 @@ class IngestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not_found", "message": "Only health and ingest endpoints are exposed."})
 
     def do_POST(self):
+        self._refused_early = True
         if self._browser_write_forbidden():
             self._send_json(403, {"error": "cross_origin_forbidden"})
             return
@@ -411,6 +425,7 @@ class IngestHandler(BaseHTTPRequestHandler):
             self._send_json(413, {"error": "payload_too_large", "message": "Payload exceeds 1MB limit"})
             return
 
+        self._refused_early = False
         try:
             raw = self.rfile.read(length)
             if len(raw) != length:
@@ -471,6 +486,8 @@ READ_TIMEOUT_SECONDS = 5.0
 HEADER_DEADLINE_SECONDS = 5.0
 # Absolute limit for one connection, body included.
 REQUEST_DEADLINE_SECONDS = 30.0
+# After a refusal the unread body is discarded for at most this long before the close.
+REFUSED_BODY_SECONDS = 2.0
 
 
 def _default_connection_cap() -> int:
