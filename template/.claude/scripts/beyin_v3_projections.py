@@ -1259,14 +1259,21 @@ def refresh_gaps(engine, db):
                 gap_item.update(project=row[4], project_id=row[5])
             gaps.append(gap_item)
     coverage = receipt_coverage(db, now=time.time(), state=engine.state)
-    atomic(engine.state/'receipt-gaps.json', json.dumps({
+    payload_text = json.dumps({
         'potential_missing_receipts': len(gaps),
         'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
         'receipt_coverage': coverage,
         'checkpoints': gaps,
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
-    }))
+    })
+    gaps_path = engine.state/'receipt-gaps.json'
+    try:
+        if not gaps_path.is_symlink() and gaps_path.is_file() and gaps_path.read_text(encoding='utf-8') == payload_text:
+            return
+    except OSError:
+        pass
+    atomic(gaps_path, payload_text)
 
 
 def _local_zone():
