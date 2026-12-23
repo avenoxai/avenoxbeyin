@@ -44,5 +44,16 @@ class RecapPrivacyTest(unittest.TestCase):
         self.assertEqual(overdue, [])
 
 
+    def test_task_title_skips_a_tag_line(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE records(id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
+        for row in ({'id': 'a', 'kind': 'task', 'source': 'tasks/fatura.md', 'text': '#gorev #acil\n\n# Faturayı öde\n'},
+                    {'id': 'b', 'kind': 'task', 'source': 'tasks/etiket.md', 'text': '#yalniz-etiket\nmetin\n'}):
+            db.execute('INSERT INTO records(payload) VALUES (?)', (json.dumps(row),))
+        open_tasks, _, _ = recap._collect_tasks(_Store(), db, date(2026, 12, 2), lambda s: True)
+        self.assertEqual(sorted(t['title'] for t in open_tasks), ['Faturayı öde', 'etiket'])
+
+
 if __name__ == '__main__':
     unittest.main()

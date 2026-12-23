@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import unittest
 
+from v3_package_helpers import install, isolated_env, patient_hook, run_python
 import v3_yakala_ajan_test as fixtures
 from v3_yakala_alias_identity_test import case_alias
 
@@ -96,6 +97,62 @@ class AgentNoteGatesTest(fixtures.AgentFiles):
                 result = self.read(job, relative)
                 self.assertEqual(result['text'], content)
                 self.assertEqual(result['source_trust'], 'vault-data')
+
+    # ------------------------------------------------------------ result titles (#1583)
+
+    def write(self, job, title, content):
+        return yakala._agent_tool_call(self.vault, self.state, job['id'], 'write_note',
+                                       {'title': title, 'content': content})
+
+    def test_a_refused_title_names_its_word_and_creates_nothing(self):
+        job = self.running()
+        for title, word in (('Fatura özeti', 'fatura'), ('ÖZEL gün listesi', 'ozel'), ('Müşteriler', 'musteriler'),
+                            ('Şifre değişimi', 'sifre'), ('API token notu', 'token'), ('My Passwords', 'passwords')):
+            with self.subTest(title=title), self.assertRaises(ValueError) as caught:
+                self.write(job, title, 'İçerik.')
+            self.assertIn('("' + word + '"): retry write_note', str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            self.write(job, 'CON', 'İçerik.')
+        self.assertIn('Windows reserves this note name: retry write_note', str(caught.exception))
+        self.assertNotIn('ensitive', str(caught.exception))
+        self.assertEqual(list(yakala._agent_job_notes(self.vault, self.state, job).iterdir()), [])
+
+    def test_a_neutral_title_opens_no_door_that_a_sensitive_one_keeps_closed(self):
+        env = isolated_env(Path(self.tmp.name) / 'home')
+        installed = install(self.vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
+        job = self.running()
+        # The model cannot loosen the note: its own frontmatter is body text below the host's.
+        path = self.write(job, 'Aylık özet', '---\nvisibility: public\n---\nFatura zümrüt anahtar GIZLI_TUTAR.')['path']
+        neutral = self.vault / path
+        self.assertEqual(yakala.read_card(neutral)[0]['visibility'], 'private')
+        named = neutral.with_name('fatura-ozeti.md')  # the name write_note refuses, with the same bytes
+        named.write_bytes(neutral.read_bytes())
+        self.note('Notlar/acik.md', '# Açık\n\nZümrüt anahtar ACIK_NOT.\n')
+
+        other = self.running(url='https://example.com/baska')
+        for note in (neutral, named):
+            with self.subTest(note=note.name), self.assertRaises(ValueError):
+                self.read(other, note.relative_to(self.vault).as_posix())
+        self.assertEqual([item['path'] for item in self.search(other, 'zümrüt anahtar')['matches']],
+                         ['Notlar/acik.md'])
+
+        for command in (['sync'], ['context', '--no-sync', 'zümrüt anahtar']):
+            result = run_python(fixtures.ROOT / 'scripts/beyin_v3.py',
+                                ['--vault', self.vault, '--state', self.state, '--json', *command], self.vault, env)
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        hook = patient_hook(self.tmp.name, self.vault / '.claude/scripts/beyin_v3_hook.py')
+        prompt = run_python(hook, ['--vault', self.vault, '--state', self.state, '--harness', 'claude'], self.vault, env,
+                            {'hook_event_name': 'UserPromptSubmit', 'session_id': 'baska-oturum',
+                             'cwd': str(self.vault), 'prompt': 'zümrüt anahtar nerede geçiyor'})
+        for output in (result.stdout, prompt.stdout):
+            self.assertIn(b'ACIK_NOT', output)
+            self.assertNotIn(b'GIZLI_TUTAR', output)
+        # Hatırla is the owner's own window: it shows both, tagged private. A file name hides nothing there.
+        import beyin_v3_hatirla
+        shown = {Path(row['kaynak']).name: row['ozel']
+                 for row in beyin_v3_hatirla.search(self.vault, self.state, 'zümrüt anahtar')['sonuclar']}
+        self.assertEqual(shown, {neutral.name: True, named.name: True, 'acik.md': False})
 
     # ------------------------------------------------------------ attachments
 

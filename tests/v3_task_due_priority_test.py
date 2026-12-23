@@ -114,6 +114,40 @@ class TaskDuePriorityTest(unittest.TestCase):
                        self.store.retrieve(query, project='A'), self.store.snapshot_context(project='A')):
             self.assertEqual(result['records'][0]['id'], 'shipment')
 
+    def test_candidates_can_use_the_context_due_rule(self):
+        self.record('handbook', text='Kamera sensör temizliği için tek bir kuru bez yeterli.', project='A')
+        self.record('shipment', kind='task', due_at='2020-01-01', project='A',
+                    text='Kamera sensör siparişi bugün yola çıktı.')
+        query = 'Kamera sensör temizliği'
+
+        def order(topic, **options):
+            return [r['id'] for r in self.store.candidates(topic, project='A', **options)]
+        self.assertEqual(order(query, due_tiebreak=True), ['handbook', 'shipment'])
+        # Provider pools keep the fixed bonus; a listing by project name has no topic to rank.
+        self.assertEqual(order(query), ['shipment', 'handbook'])
+        self.assertEqual(order('A', due_tiebreak=True), ['shipment', 'handbook'])
+        # Equal relevance still puts the overdue task first, before a newer note.
+        self.record('fatura-notu', text='Fatura bekliyor.', updated_at='2026-10-20T10:00:00Z', project='A')
+        self.record('fatura-isi', text='Fatura bekliyor.', kind='task', due_at='2020-01-01', project='A')
+        self.assertEqual(order('fatura', due_tiebreak=True), ['fatura-isi', 'fatura-notu'])
+
+    def test_selftest_and_web_search_rank_like_context(self):
+        # #1705: overdue tasks sharing one word with the question filled both lists.
+        import beyin_v3_selftest as selftest
+        import beyin_v3_web as web
+        self.record('kira', text='Atölye kirası 2026 için aylık 9.400 TL.')
+        for index in range(6):
+            self.record(f'is-{index}', source=f'tasks/is-{index}.md', text=f'Atölye için iş {index}.', kind='task',
+                        due_at='2020-01-01')
+        query = 'atölye kirası ne kadar'
+        context = self.store.context_for('claude', query, explicit=True)
+        self.assertEqual(context['records'][0]['id'], 'kira')
+        found = web.Core(self.vault, self.state, None).search(query)['sonuclar']
+        self.assertEqual((found[0]['id'], len(found)), ('kira', 7))
+        selftest.add_question(self.vault, None, query=query, source='notes/kira.md')
+        result = selftest.run_selftest(self.vault, self.state, limit=1)
+        self.assertEqual((result['passed'], result['missed']), (1, []))
+
     def test_no_reserved_slot_for_incidental_overdue_match(self):
         for index in range(7):
             self.record(f'm{index}', text='Conservatory humidity measurements by greenhouse.')

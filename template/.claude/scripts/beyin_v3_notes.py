@@ -4,7 +4,7 @@ The persistent OS lock is vault-local: an MSIX AppData redirect can split even a
 pinned state path between clients. Uncooperative editors do not take this lock.
 """
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import base64
 import errno
@@ -269,6 +269,19 @@ def refuse_unicode_alias(root, source):
         return
 
 
+# What to run instead, by the kind of managed file (#1741). The text never names the file.
+_MANAGED = {
+    'task': 'task-create or task-update writes a task; no command reads one, so open the file itself',
+    'receipt': 'receipt writes a new one and an existing one is never edited; recap lists them, or open the file itself',
+    'view': 'sync writes this view from the receipts; recap lists the same receipts, or open the file itself',
+    'generated': 'the command that generated this file writes it again; to read it, open the file itself',
+}
+
+
+def _managed_source(kind):
+    return ValueError('managed source; use the dedicated V3 command: ' + _MANAGED[kind])
+
+
 def _checked_source(engine, source):
     from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
     _source_name(source, creating=False)
@@ -276,9 +289,10 @@ def _checked_source(engine, source):
     folded = [part.casefold() for part in parts]
     if Path(source).suffix.lower() != '.md':
         raise ValueError('only Markdown sources are supported')
-    if (folded[0] in ('tasks', 'receipts') or
-            folded[:2] in (['daily', 'v3'], ['knowledge', 'v3'])):
-        raise ValueError('managed source; use the dedicated V3 command')
+    if folded[0] in ('tasks', 'receipts'):
+        raise _managed_source(folded[0][:-1])
+    if folded[:2] in (['daily', 'v3'], ['knowledge', 'v3']):
+        raise _managed_source('view')
     if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
             any(part in EXCLUDED_DIRS for part in folded[:-1])):
         raise ValueError('configuration or excluded source rejected')
@@ -347,9 +361,9 @@ def _fsync_parent(path):
 def _human(text):
     from beyin_v3_sync import parse
     metadata, _ = parse(text)
-    if (str(metadata.get('kind', '')).casefold() in ('task', 'receipt', 'receipt-index')
-            or metadata.get('generated')):
-        raise ValueError('managed source; use the dedicated V3 command')
+    kind = str(metadata.get('kind', '')).casefold()
+    if kind in ('task', 'receipt', 'receipt-index') or metadata.get('generated'):
+        raise _managed_source({'receipt-index': 'view'}.get(kind, kind if kind in _MANAGED else 'generated'))
 
 
 def _refuse_tracked_view(engine, source):
@@ -361,8 +375,19 @@ def _refuse_tracked_view(engine, source):
         # Check both schemas so either PR can be installed independently.
         for table in ('receipt_views', 'receipt_flat_views'):
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-            if exists and db.execute(f'SELECT 1 FROM {table} WHERE path=?', (source,)).fetchone():
-                raise ValueError('managed source; use the dedicated V3 command')
+            if not exists:
+                continue
+            # The view keeps its own spelling: on a case-insensitive volume the folder can be Daily.
+            for view, in db.execute(f'SELECT path FROM {table} WHERE path=? COLLATE NOCASE', (source,)):
+                if view == source or _same_file(engine.root / view, engine.root / source):
+                    raise _managed_source('view')
+
+
+def _same_file(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False  # one of the names does not exist, so they are not one file
 
 
 def _bytes(path):
@@ -402,11 +427,13 @@ def locked(engine, timeout=15):
 
 
 @contextmanager
-def vault_locked(vault, timeout=15):
+def vault_locked(vault, timeout=15, *, shared=False):
     """Persistent vault-wide OS lock, also usable without a database/SyncEngine.
 
     Order: note lock -> optional companion lock -> database transaction.
     Recovery already holding the DB may only try this lock with timeout=0.
+    shared is for a reader that may not write here: it waits for a running writer through a
+    read-only handle and creates nothing, so a missing or unreadable lock file is an OSError.
     """
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         raise ValueError('timeout must be a number')
@@ -425,21 +452,22 @@ def vault_locked(vault, timeout=15):
         return
     folder = vault / LOCAL_DIRECTORY
     _unlinked(folder)
-    folder.mkdir(exist_ok=True, mode=0o700)
-    # Also protects existing installs whose top-level .gitignore is user-owned.
-    ignore = folder / '.gitignore'
-    _unlinked(ignore)
-    try:
-        with ignore.open('x', encoding='utf-8') as out:
-            out.write('*\n')
-    except FileExistsError:
-        pass
+    if not shared:
+        folder.mkdir(exist_ok=True, mode=0o700)
+        # Also protects existing installs whose top-level .gitignore is user-owned.
+        ignore = folder / '.gitignore'
+        _unlinked(ignore)
+        try:
+            with ignore.open('x', encoding='utf-8') as out:
+                out.write('*\n')
+        except FileExistsError:
+            pass
     lock = folder / 'writer.lock'
     _unlinked(lock)
     deadline = time.monotonic() + timeout
     while True:
         _unlinked(lock)
-        with lock.open('a+b') as handle:
+        with lock.open('rb' if shared else 'a+b') as handle:
             # Windows can lock byte zero beyond EOF. Do not write a sentinel before
             # acquisition: another handle may already own that byte of an empty file.
             while True:
@@ -450,7 +478,8 @@ def vault_locked(vault, timeout=15):
                         msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
                     else:
                         import fcntl
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        # NFS grants an exclusive lock only to a handle opened for writing.
+                        fcntl.flock(handle.fileno(), (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
                     break
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -483,7 +512,8 @@ def vault_locked(vault, timeout=15):
                 continue
 
             try:
-                held[key] = folder
+                if not shared:  # a shared hold never stands in for the writer's lock
+                    held[key] = folder
                 try:
                     yield folder
                     return
@@ -499,14 +529,37 @@ def vault_locked(vault, timeout=15):
                     fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def _enter_read_lock(stack, engine):
+    """Reading waits for a running writer but needs no right to write (#1679).
+
+    A read-only sandbox refuses to create the lock or open it for writing; the existing lock is
+    then held shared. Where it cannot be opened at all the note is read without it, and False is
+    returned: a writer publishes whole files only and note-edit compares the SHA-256 again.
+    """
+    try:
+        stack.enter_context(locked(engine))
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.EACCES, errno.EROFS):
+            raise
+        try:
+            stack.enter_context(vault_locked(engine.root, shared=True))
+        except (FileNotFoundError, PermissionError):
+            return False
+    return True
+
+
 def read(engine, source):
     from beyin_v3_sync import _hash
     source_path(engine, source)
-    with locked(engine):
+    with ExitStack() as stack:
+        waited = _enter_read_lock(stack, engine)
         path = source_path(engine, source)
         source = path.relative_to(engine.root).as_posix()
         _refuse_tracked_view(engine, source)
         raw = _bytes(path)
+        if raw == b'' and not waited:
+            time.sleep(0.2)  # Without hard links a new note's name is reserved empty for a moment.
+            raw = _bytes(path)
         text = decode_utf8(raw) if raw is not None else None
         if text is not None:
             _human(text)
@@ -573,9 +626,11 @@ def evidence_refs(engine, refs, own_source=None, existing=True):
 
 
 def _index_excluded(engine, source):
-    from beyin_v3_index import dir_key, exclusions as index_exclusions
-    excluded_keys = index_exclusions(engine.state, engine.root)[0] if engine.state else frozenset()
-    return bool(excluded_keys and any(dir_key(part) in excluded_keys for part in Path(source).parts[:-1]))
+    from beyin_v3_index import exclusions as index_exclusions, path_excluded, root_keys
+    if not engine.state:
+        return False
+    excluded_keys, report = index_exclusions(engine.state, engine.root)
+    return path_excluded(source, excluded_keys, root_keys(report))
 
 
 def _idempotency_path(folder, key):
@@ -781,7 +836,7 @@ def _rule_lines(text, *, body_only=False):
             delimiter = marker.group(1)
             if fence is None:
                 fence = delimiter
-            elif delimiter.startswith(fence):
+            elif delimiter.startswith(fence) and not line[marker.end():].strip():
                 fence = None
         elif fence is None and len(line) <= 1000 and RULE.match(line):
             yield line.strip()

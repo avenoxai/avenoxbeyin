@@ -13,7 +13,7 @@ import time
 
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
-from beyin_v3 import (PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
+from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
                       effective_visibility, pack_context, pack_widened)
 
 
@@ -269,8 +269,13 @@ def policy_local_only(vault_root):
     policy = read_remote_policy(vault_root)
     if policy is None:
         return None
-    folders = tuple(_policy_key(folder) + '/' for folder in policy['local_only_folders'])
-    files = {_policy_key(name) for name in policy['local_only_files']}
+    return _path_rule(vault_root, policy['local_only_folders'], policy['local_only_files'])
+
+
+def _path_rule(vault_root, folders, files=(), *, unresolved=True):
+    """True for a source in one of the folders or files; `unresolved` for a path outside the vault."""
+    folders = tuple(_policy_key(folder) + '/' for folder in folders)
+    files = {_policy_key(name) for name in files}
     root = os.path.realpath(vault_root)
 
     def matches(path):
@@ -288,9 +293,9 @@ def policy_local_only(vault_root):
         try:
             real = os.path.relpath(os.path.realpath(os.path.join(root, source)), root)
         except (OSError, ValueError):
-            return True
+            return unresolved
         if os.path.isabs(real) or real == os.pardir or real.startswith(os.pardir + os.sep):
-            return True
+            return unresolved
         return matches(real)
     return local_only
 
@@ -299,7 +304,7 @@ def remote_gate(store):
     """The one remote-send decision: remote_allowed() narrowed by the vault's remote policy.
 
     Every advisor path (context --jev, jev-review, jev-answer, jev-memory, per-turn
-    auto_context) builds this once per call and filters with it right before cards are
+    auto_context) builds this, through advisor_gate(), once per call and filters with it right before cards are
     made, so a record read from the index, the passage index or a cached request meets
     the same decision. Matching is by path, so a note created later in a listed folder is
     covered without frontmatter. It only narrows: nothing remote_allowed() refuses passes.
@@ -314,6 +319,22 @@ def remote_gate(store):
         sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
         return remote_allowed(record) and not any(local_only(source) for source in sources)
     return allowed
+
+
+def advisor_gate(store):
+    """remote_gate() for Jev itself: session logs (daily/) never go to a provider either.
+
+    With or without a policy file, on every advisor path, and also when a search setting
+    (strict_keep) or a homepage brings one in. Apart from remote_gate because the Ruya lab uses
+    that one to read the user's session logs.
+    """
+    allowed = remote_gate(store)
+    session_log = _path_rule(store.vault_root, [folder.rstrip('/') for folder in MemoryStore.STRICT_EXCLUDE], unresolved=False)
+
+    def sendable(record):
+        sources = [record.get('source', '')] + [d.get('source', '') for d in record.get('homepage_dependencies', [])]
+        return allowed(record) and not any(session_log(source) for source in sources)
+    return sendable
 
 
 def remote_policy_status(vault_root):
@@ -414,13 +435,14 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
     if parts is None or len(parts) == 1:
         # None: over the package limit; evaluate reports budget_exceeded before any call.
         advice = client.evaluate(store.state_dir, query, cards, scope='project:' + project,
-                                 source_versions=versions, facets=facets, transport=transport, source_guard=source_guard)
+                                 source_versions=versions, facets=facets, transport=transport, source_guard=source_guard,
+                                 checked_policy=mode)
         return dict(advice, packages=0 if parts is None else 1)
 
     def ask(part):
         return client.evaluate(store.state_dir, query, part, scope='project:' + project,
                                source_versions={c['id']: versions[c['id']] for c in part},
-                               facets=facets, transport=transport, source_guard=source_guard)
+                               facets=facets, transport=transport, source_guard=source_guard, checked_policy=mode)
     # A local single-worker server (laya) would only queue parallel requests.
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=1 if mode.get('provider') == 'laya' else len(parts)) as pool:
@@ -442,8 +464,8 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
                   scores={k: v for a in advices for k, v in a['scores'].items()},
                   facet_scores={j: {k: v for a in advices for k, v in a['facet_scores'].get(j, {}).items()}
                                 for j in range(len(facets))})
-    # OpenRouter reads `on` as `shadow` per answer from an unmeasured model; one such package keeps
-    # the whole pool unapplied rather than reordering only part of it.
+    # OpenRouter, Google and OpenAI read `on` as `shadow` per answer from an unmeasured model; one such
+    # package keeps the whole pool unapplied rather than reordering only part of it.
     unverified = [a for a in advices if a.get('calibration') == 'unverified_for_model']
     if unverified and {a['mode'] for a in advices} <= {'on', 'shadow'}:
         advice.update(mode='shadow', calibration='unverified_for_model')
@@ -467,7 +489,7 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
                              diagnostics=mode.get('diagnostics', []), scores={})
         return result
     try:
-        sendable = remote_gate(store)
+        sendable = advisor_gate(store)
     except ValueError:
         result['jev'] = _clear({'mode': mode['mode']}, 'remote_policy_invalid')
         return result
@@ -502,7 +524,7 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
         result['jev'] = _clear({'mode': mode['mode']}, 'source_or_dependency_changed')
         return result
     advice = _packaged(store, query, cards, project, before, facets, mode, transport,
-                       source_guard=_source_guard(store, records, project))
+                       source_guard=_source_guard(store, records, project, remote))
     current = store.candidates(query, **params, limit=MANUAL_POOL)
     if before != _signature(current) or not _fresh(store, records):
         result = store.retrieve(query, **params, limit=limit, budget_chars=budget_chars)
@@ -547,10 +569,11 @@ AUTO_RESCUE = _JEV['rescue']
 def limits(mode, advice=None):
     """Thresholds for the configured provider and checkpoint (Jev's unless provider is laya).
 
-    OpenRouter's row is chosen by the model that answered (`advice`), not the configured name.
+    OpenRouter's and OpenAI's rows are chosen by the model that answered (`advice`), not the
+    configured name.
     """
-    if mode.get('provider') == 'openrouter':
-        return client.thresholds('openrouter', (advice or {}).get('reported_model'))
+    if mode.get('provider') in ('openrouter', 'openai'):
+        return client.thresholds(mode['provider'], (advice or {}).get('reported_model'))
     return client.thresholds(mode.get('provider'), mode.get('model'))
 
 
@@ -692,7 +715,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             or not isinstance(query, str) or len(query.strip()) < AUTO_MIN_CHARS):
         return context
     try:
-        allowed = remote_gate(store)
+        allowed = advisor_gate(store)
     except ValueError:
         client.log_event(store.state_dir, dict(event='auto_context', mode=mode['mode'], outcome='skipped_remote_policy'))
         return context
@@ -862,7 +885,8 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
         return context
     advice = client.evaluate(store.state_dir, query[:AUTO_PROMPT], cards, scope='project:' + project if project else 'auto', purpose='auto_context',
                              source_versions={k: _signature([r])[r['id']] for k, r in keys.items()},
-                             transport=transport, timeout_cap=wait, source_guard=_source_guard(store, records, project))
+                             transport=transport, timeout_cap=wait, checked_policy=mode,
+                             source_guard=_source_guard(store, records, project, list(keys.values())))
     # Reapply index-only permissions/scope/supersession too, even on transport failure.
     current = _eligible(store, project, ids={r['id'] for r in records})
     surviving = [current[r['id']] for r in records if r['id'] in current]
@@ -876,6 +900,9 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     if advice['degraded'] or advice['mode'] == 'off' or not scores:
         return context
     bar = limits(mode, advice)
+    if not bar['verified']:
+        # Use the historical baseline only to simulate changes in the log.
+        bar = dict(client.thresholds('typesafe', '*'), **bar)
     passed = scores['topical'] >= bar['gate']
     by_record = {r['id']: scores[k] for k, r in keys.items()}
     unscored_strict = known - {r['id'] for r in keys.values()}
@@ -887,7 +914,6 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
              >= (bar['keep'] if r['id'] in known else bar['rescue']))]
     dropped = len([r for r in strict if r not in keep])
     rescued = len([r for r in keep if r['id'] not in known])
-    # Laya never reaches `on` (client.SHADOW_ONLY); unmeasured thresholds would only log as well.
     client.log_event(store.state_dir, dict(outcome, outcome='scored' if bar['verified'] else 'scored_unverified',
                                            gate_passed=passed, dropped=dropped, rescued=rescued))
     audit_cfg = load_audit_config(store.state_dir)
@@ -930,7 +956,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
             },
         }
         _write_audit_log(store.state_dir, audit_entry)
-    if advice['mode'] != 'on' or not bar['verified'] or not (dropped or rescued):
+    if not bar['verified'] or advice['mode'] != 'on' or not (dropped or rescued):
         return context
     if not _fresh(store, records) or client.inspect_config(store.state_dir) != mode:
         return context
@@ -983,12 +1009,38 @@ def _eligible(store, project, ids=None, records=None):
     return {r['id']: r for r in eligible if not r.get('text_truncated')}
 
 
-def _source_guard(store, records, project):
+def _index_rows(store, records):
+    with store._connect() as db:
+        rows = [db.execute('SELECT payload FROM records WHERE id=?', (r['id'],)).fetchone() for r in records]
+    return [json.loads(row[0]) if row else {} for row in rows]
+
+
+def _source_guard(store, records, project, sent=None):
+    """Rechecked right before dispatch: the sources and their index rows are unchanged, and every
+    record that is sent (`sent`, or all of them) may still leave. The row counts on its own because
+    update_task can set remote_allowed there without touching the file."""
+    sent = records if sent is None else sent
+
+    def allowed(rows=sent):
+        try:
+            gate = advisor_gate(store)
+        except ValueError:
+            return False
+        return all(gate(r) for r in rows)
     if not any('homepage_dependencies' in r or 'homepage_scope_sha256' in r for r in records):
-        return lambda: _fresh(store, records)
+        ids = {r['id'] for r in sent}
+
+        def indexed():
+            # A sync can rewrite a row under the same revision, so its permission is read as well.
+            rows = _index_rows(store, records)
+            return (all(row.get('id') == r['id'] and row.get('revision') == r.get('revision') for r, row in zip(records, rows))
+                    and allowed([row for row in rows if row['id'] in ids]))
+        return lambda: indexed() and _fresh(store, records)
     versions = _signature(records)
 
     def ready():
+        if not allowed():
+            return False
         current = _eligible(store, project, ids={r['id'] for r in records})
         return (all(r['id'] in current for r in records) and
                 versions == _signature([current[r['id']] for r in records]) and
@@ -1037,7 +1089,7 @@ def review_candidate(store, proposal, *, project, transport=None):
     enabled = mode['valid'] and mode['mode'] != 'off' and 'review' in mode.get('features', [])
     if enabled:
         try:
-            allowed = remote_gate(store)
+            allowed = advisor_gate(store)
         except ValueError:
             return dict(status='advisory_only', approved=False, memory_written=False,
                         jev=_clear({'mode': mode['mode']}, 'remote_policy_invalid'))
@@ -1061,7 +1113,7 @@ def review_candidate(store, proposal, *, project, transport=None):
     result = client.evaluate(store.state_dir, proposal['claim'], [card], scope='project:' + project,
                              source_versions=versions, purpose='evidence_review',
                              facets=['Do the exact quotes support the entire claim in its original scope?'],
-                             transport=transport, source_guard=_source_guard(store, refs, project))
+                             transport=transport, source_guard=_source_guard(store, refs, project), checked_policy=mode)
     try:
         now = _verified_evidence(store, evidence, project)
         if versions != _signature(now):
@@ -1127,12 +1179,13 @@ def context_limit(mode):
 def _calibration(result, mode, advices=()):
     """Mark decisions made with thresholds nobody measured for this provider.
 
-    OpenRouter is measured per answering model; client.evaluate already read an unmeasured
-    model's `on` as `shadow`, so the mark only explains why nothing was applied.
+    OpenRouter and OpenAI are measured per answering model and Google per configured model;
+    client.evaluate already read an unmeasured model's `on` as `shadow`, so the mark only
+    explains why nothing was applied.
     """
     if not mode.get('valid') or mode.get('mode') == 'off':
         return result
-    if mode.get('provider') == 'openrouter':
+    if mode.get('provider') in ('openrouter', 'google', 'openai'):
         if any(a.get('calibration') == 'unverified_for_model' for a in advices):
             result['calibration'] = 'unverified_for_model'
     elif not limits(mode)['verified']:
@@ -1155,7 +1208,7 @@ def verify_answer(store, claims, *, project, transport=None):
     if enabled:
         _safe(store, claims)
         try:
-            allowed = remote_gate(store)
+            allowed = advisor_gate(store)
         except ValueError:
             allowed = None
     # Validate the whole request before any network call.
@@ -1208,12 +1261,10 @@ def verify_answer(store, claims, *, project, transport=None):
         items[index] = dict(id='k' + str(index), claim=claim['text'],
                             quotes=[c['quote'] for c in claim['citations']], context=context)
     if items:
-        mode = client.inspect_config(store.state_dir)
-
         def ask(indexes):
             advice = client.evaluate(store.state_dir, '', [items[i] for i in indexes], scope='project:' + project,
                                      source_versions={str(i): snapshots[i] for i in indexes},
-                                     purpose='answer_check', transport=transport,
+                                     purpose='answer_check', transport=transport, checked_policy=mode,
                                      source_guard=_source_guard(store, [r for i in indexes for r in references[i]], project))
             if 'budget_exceeded' in advice.get('diagnostics', []) and len(indexes) > 1:
                 # The budget is checked before any network call; halve and retry.
@@ -1247,7 +1298,7 @@ def verify_answer(store, claims, *, project, transport=None):
             else:
                 relation = advice['relations']['k' + str(index)]
                 item.update(relation=relation['choice'], confidence=relation['confidence'])
-                if relation['confidence'] >= limits(mode)['confidence']:
+                if relation['confidence'] >= limits(mode, advice)['confidence']:
                     item['verdict'] = VERDICTS[relation['choice']]
                 else:
                     item.update(verdict='uncertain', diagnostics=['low_confidence'])

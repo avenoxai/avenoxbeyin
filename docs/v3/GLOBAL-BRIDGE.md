@@ -183,8 +183,12 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   Code'un `CLAUDE_CODE_SESSION_ID`, Antigravity'nin `ANTIGRAVITY_CONVERSATION_ID`
   değeriyle). Bu işaretin adı komutun çalıştığı klasörden kurulur, köprünün Stop'u ise
   oturumun klasörüne (Claude Code'da hook'un `cwd` alanı, Antigravity'de ilk çalışma
-  alanı) bakar: komut başka bir klasörde, örneğin projenin bir alt klasöründe çalıştıysa
-  köprünün Stop'u bu yazımı görmez.
+  alanı) bakar. Komut vault içinde çalıştıysa yazım, köprünün `SessionStart`'ta bu oturuma
+  verdiği anahtara sayılır; Stop ve makbuz kanıtı onu görür (#1738). Bunun için runtime
+  klasöründeki `bridged-sessions/` altında yalnız istemci adı ve iki oturum hash'i tutulur
+  (30 gün); aynı oturum vault içinde yeniden başlarsa kayıt silinir. Komut vault dışında
+  başka bir klasörde, örneğin projenin bir alt klasöründe çalıştıysa köprünün Stop'u bu
+  yazımı görmez.
 - `--event SessionStart --event SessionEnd` ile olay kümesi daraltılabilir. `Stop`
   seçilmezse `PostToolUse` handler'ı da kurulmaz. Yeniden kurulum önceki köprü
   handler'larının hepsini kaldırıp seçilen kümeyi yazar.

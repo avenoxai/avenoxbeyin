@@ -60,7 +60,7 @@ python3 beyin.py update --package "/indirilen/beyin-v3-X.Y.Z.zip"
 
 Yerel paketi yalnız güvendiğin kaynaktan al: checksum bütünlüğü kontrol eder; bağımsız bir imza veya kaynak güveninin yerine geçmez.
 
-Bu komutlar vault'taki kodla çalışır; bu makinede kendin kurduğun vault içindir. Başka bir cihazdan, paylaşılan bir kasadan veya klondan gelen bir vault'ta `beyin.py`'yi çalıştırma, içindeki kod doğrulanmamıştır. Açtığın resmi paketin kurucusunu kullan: `python3 scripts/install_v3.py --vault "<vault>" --plan`. Kurucu bu makinede kaydı olmayan kurulum dosyalarını `Unmanaged file conflict` ile korur ve durur.
+Bu komutlar vault'taki kodla çalışır; bu makinede kendin kurduğun vault içindir. Başka bir cihazdan, paylaşılan bir kasadan veya klondan gelen bir vault'ta `beyin.py`'yi çalıştırma, içindeki kod doğrulanmamıştır. Açtığın resmi paketin kurucusunu kullan: `python3 scripts/install_v3.py --vault "<vault>" --plan`. Kurucu bu makinede kaydı olmayan kurulum dosyalarını `Unmanaged file conflict` ile korur ve durur. Eski kayda ulaşılamıyorsa izlenecek adımlar: [Eski state'e artık ulaşılamıyorsa](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa).
 
 ## Tıklanabilir başlatıcılar
 
@@ -221,12 +221,28 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
   her platformda doldurulur, uyarı yalnız Windows'ta verilir; macOS ve Linux'ta bir
   symlink her süreç için aynı yere gider, bölünme doğurmaz.
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
+- `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
+  komutları burada çalışmaz (aşağıdaki sandbox notu).
 - `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
 Bunlar bilgi amaçlıdır; `doctor` durumunu yükseltmezler. Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.
+
+### Sandbox içindeki istemci state klasörünü listeleyemiyorsa (#1680)
+
+Beyin kişisel veri taşıyan klasörlerini (`state`, altındaki `markdown-journal`, kasadaki
+`.beyin-note-write`) yalnız sahibine açık oluşturur. Windows'ta Python 3.12.4 ve sonrası bu
+isteği gerçek bir erişim kuralına çevirir: klasör üst dizinin izinlerini devralmaz, yalnız
+sahibine, yöneticilere ve SYSTEM'e açıktır. Kısıtlı yetkiyle çalışan bir istemci (örneğin Codex'in
+Windows `workspace-write` ortamı) klasör yazılabilir kök olarak verilse bile içini
+listeleyemeyebilir. Bu, bozuk kurulum değildir.
+
+- `doctor` bu durumda sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
+- `note-read` yalnız `.beyin-note-write` kapalıysa çalışır; `state` kapalıysa çalışmaz.
+- Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
+  sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.
 
 ### Yönlendirme öncesi yolla sabitlenmiş eski kurulumlar
 
@@ -329,14 +345,14 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.29.0.zip" --version 3.29.0
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.30.0.zip" --version 3.30.0
 ```
 
 Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.
 
 ## V3.1 sürüm bildirimleri
 
-V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı yerel durum dizinini paylaşan istemcilerde oturum bildirimi kasa ve sürüm başına en fazla bir kez üretilir; bir istemci bildirimi ürettiyse güncellemeyi daha sonra yapmayı seçsen de diğer istemcilerde tekrarlanmaz. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
+V3.0.2 kurulumunu bir kere `python3 beyin.py update` ile güncelle. Yeni bildirim kodu bu ilk geçişten sonra çalışır. Windows'ta `py -3` kullan. Oturum açılışı ağ beklemez; kısa ömürlü worker yalnız resmi GitHub metadata'sını günde en fazla bir kez kontrol eder. İlk kontrolün sonucu sonraki oturum veya `doctor` çağrısında görünür. Aynı yerel durum dizinini paylaşan istemcilerde oturum bildirimi kasa ve sürüm başına 24 saatte en fazla bir kez gösterilir. Hedef sürümü veya daha yenisini kurduğunda ya da `update --dismiss X.Y.Z` ile o sürümü ertelediğinde hatırlatmalar durur. Eski sürümlerin gösterim ve erteleme kayıtları ayırt edilemediği için bu kayıtlardaki sürümler sessiz kalır. Notlar ve prompt'lar bu kontrol için gönderilmez, model çağrısı veya otomatik kurulum yapılmaz.
 
 `update --check --metadata-only` yalnız sürüm bilgisini okur: ZIP indirmez, paket kodu çalıştırmaz ve vault/runtime/cache yazmaz. Tam `update --check` mevcut paket doğrulamasını ve geçici sentetik kurulumu çalıştırmaya devam eder. Metadata sonucu paketin kurulabilirlik kanıtı değildir. Ağ hatası “güncelsin” anlamına gelmez; doctor son başarılı kontrol tarihini ve durumu gösterir.
 

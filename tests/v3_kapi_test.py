@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -13,7 +15,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, install, snapshot
+from v3_package_helpers import HANG_GUARD, clean_environ, install, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -497,7 +499,7 @@ class BridgeKapiTest(Base):
     def run_hook(self, command, payload, cwd):
         # The command exactly as the client stores it, through a shell (PowerShell's encoded form on Windows).
         result = subprocess.run(command, shell=True, input=json.dumps(payload), env=self.env, capture_output=True,
-                                text=True, encoding='utf-8', cwd=cwd, timeout=60)
+                                text=True, encoding='utf-8', cwd=cwd, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -540,6 +542,7 @@ class BridgeKapiTest(Base):
         self.assertIn('"Örnek app"', text)  # the name as written, not escaped
         self.assertIn('ayir', text)
         self.assertIn(str(self.vault / 'beyin.py'), text)
+        self.assertTrue(text.endswith('context "topic" --project \'Örnek app\' --json.'), text)
         self.assertLessEqual(len(text), 1500)
         edit = dict(payload, hook_event_name='PostToolUse', event_id='e-2', tool_name='Edit',
                     tool_input={'file_path': str(self.app / 'README.md')}, cwd=str(self.app))
@@ -572,6 +575,75 @@ class BridgeKapiTest(Base):
         self.assertIn('Denetlenen genel köprüler', result.stdout)
         self.assertEqual(self.run_hook(start, dict(payload, session_id='s-5'), self.app), {})
 
+    def test_linked_note_example_is_retrievable_by_the_granted_project_name(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        project = 'Mavi Çizgi 2'
+        kapi.link(self.vault, self.state, self.app, name=project, confirm=lambda text: 'yes')
+        text = self.start_text(self.app / 'src', 'note-example')
+        example, _ = json.JSONDecoder().raw_decode(text.split('note-create with stdin JSON ', 1)[1])
+        example.update(source='knowledge/concepts/deniz.md', text='Deniz feneri mor olacak.')
+        created = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                                 input=json.dumps(example), cwd=self.app, env=self.env,
+                                 capture_output=True, text=True, encoding='utf-8', timeout=120)
+        self.assertEqual(created.returncode, 0, created.stderr)
+        result = self.cli('context', 'Deniz feneri', '--project', project, '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(example['source'], [r['source'] for r in json.loads(result.stdout)['records']])
+
+    def test_linked_recall_line_works_as_printed_and_stays_above_the_project_summary(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        project = 'Müşteri Şifre Arşiv'
+        kapi.link(self.vault, self.state, self.app, name=project, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
+        note = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                              input=json.dumps({'source': 'knowledge/concepts/liman.md', 'text': 'Liman turuncu olacak.',
+                                                'metadata': {'project': project}}), cwd=self.app, env=self.env,
+                              capture_output=True, text=True, encoding='utf-8', timeout=120)
+        self.assertEqual(note.returncode, 0, note.stderr)
+        text = self.start_text(self.app, 'second')
+        self.assertLess(text.index('For recall'), text.index('Önceki karar'))  # instructions, then vault data
+        line = text.split('For recall within this project: ', 1)[1].split('\n', 1)[0].removesuffix('.')
+        arguments = ['turuncu liman' if value == 'topic' else value for value in shlex.split(line)]
+        self.assertEqual(arguments[-3:], ['--project', project, '--json'])
+        result = self.cli(*arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([row['source'] for row in json.loads(result.stdout)['records']], ['knowledge/concepts/liman.md'])
+
+    def test_linked_note_hint_fits_a_tight_budget_and_respects_the_receipt_gate(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
+        full = self.start_text(self.app, 'second')
+        full, count = re.subn(r'\nFor recall within this project: .* --json\.', '', full)
+        self.assertEqual(count, 1)
+        self.assertIn('"metadata"', full)
+
+        def at(limit):
+            payload = dict(hook_event_name='SessionStart', session_id='third', cwd=str(self.app))
+            result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'),
+                                     '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude',
+                                     '--context-chars', str(limit)], input=json.dumps(payload), env=self.env,
+                                    cwd=self.app, capture_output=True, text=True, encoding='utf-8', timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+            self.assertLessEqual(len(text), limit)
+            return text
+        self.assertIn('"metadata"', at(len(full)))
+        text = at(len(full) - 1)
+        self.assertIn('metadata.project', text)
+        self.assertIn('Önceki karar', text)
+        # Without room for the summary too, the instructions still arrive.
+        text = at(len(text) - 1)
+        self.assertIn('metadata.project', text)
+        self.assertNotIn('Önceki karar', text)
+        (self.vault / '.beyin-parts.json').write_text('{"parts":{"jobs/receipt-gate":"off"}}', encoding='utf-8')
+        disabled = self.start_text(self.app, 'fourth')
+        self.assertIn('Linked folder', disabled)
+        self.assertNotIn('note-create', disabled)
+        self.assertNotIn('metadata', disabled)
+
     def test_linked_cli_write_reaches_stop_from_another_subfolder(self):
         setup = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'antigravity')
         self.assertEqual(setup.returncode, 0, setup.stderr)
@@ -602,6 +674,41 @@ class BridgeKapiTest(Base):
                     self.assertEqual(report.returncode, 0, report.stderr)
                     writes = json.loads(report.stdout)['writes']
                     self.assertEqual([entry['session'] for entry in writes], [session])
+
+    def test_linked_session_that_writes_from_the_vault_root_is_still_that_session(self):
+        # #1738: the agent runs `cd <vault>` first, for the grant's namespace and for both clients.
+        setup = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'antigravity')
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        grant = kapi.read_links(self.state)[0]['id']
+        config = json.loads(bridge.global_hook_path('antigravity').read_text(encoding='utf-8'))['beyin-v3-bridge']
+        for client, variable in [('claude', 'CLAUDE_CODE_SESSION_ID'), ('antigravity', 'ANTIGRAVITY_CONVERSATION_ID')]:
+            with self.subTest(client=client):
+                raw, source = client + '-root', 'notes/kok-' + client + '-kaydi.md'
+                if client == 'claude':
+                    start, stop = self.hook_command('SessionStart'), self.hook_command('Stop')
+                    payload = dict(session_id=raw, cwd=str(self.app / 'src'))
+                else:
+                    start, stop = config['SessionStart'][0]['command'], config['Stop'][0]['command']
+                    payload = dict(conversationId=raw, fullyIdle=True, workspacePaths=[str(self.app)],
+                                   lastUserInput='başla')
+                name = 'hook_event_name' if client == 'claude' else 'hookEventName'
+                opened = json.dumps(self.run_hook(start, dict(payload, **{name: 'SessionStart'}), self.app))
+                session = hashlib.sha256(json.dumps([grant, raw]).encode()).hexdigest()[:24]
+                self.assertIn(session, opened)
+                environment = dict(self.env, **{variable: raw})
+                note = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                                      input=json.dumps({'source': source, 'text': 'project work'}), cwd=self.vault,
+                                      env=environment, capture_output=True, text=True, encoding='utf-8', timeout=120)
+                self.assertEqual(note.returncode, 0, note.stderr)
+                reminder = self.run_hook(stop, dict(payload, **{name: 'Stop'}), self.app)
+                self.assertIn(session, json.dumps(reminder))
+                receipt = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'receipt', '--harness', client,
+                                          '--session', session, '--event-id', 'kok-' + client, '--summary', 'kökten',
+                                          '--ref', source, '--json'], cwd=self.vault, env=environment,
+                                         capture_output=True, text=True, encoding='utf-8', timeout=120)
+                self.assertEqual(receipt.returncode, 0, receipt.stderr)
+                self.assertEqual(json.loads(receipt.stdout)['evidence']['status'], 'verified')
 
     def test_the_next_session_gets_this_projects_receipt_and_no_other_projects_count(self):
         # The user story end to end: link, work, leave a receipt from a subfolder, open a new session.
@@ -683,7 +790,7 @@ class BridgeKapiTest(Base):
         kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
         run = subprocess.run([shutil.which('node'), '--input-type=module', '-e', OPENCODE_DRIVER,
                               str(bridge.global_opencode_plugin_path()), str(self.app), str(self.other)],
-                             capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=60)
+                             capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=self.home, timeout=HANG_GUARD)
         self.assertEqual(run.returncode, 0, run.stderr)
         output = json.loads(run.stdout.strip().splitlines()[-1])
         self.assertIn('Linked folder', output['allowed'][0]['text'])
@@ -789,6 +896,16 @@ class BridgeKapiTest(Base):
         self.assertEqual(self.cli('kapi', 'kaldir').returncode, 0)
         self.assertFalse(skill.exists())
         self.assertFalse((self.state / kapi.RECORD).exists())
+
+    def test_installed_skill_asks_before_an_unlinked_session_writes_to_the_vault(self):
+        # A session with no folder learned the vault command from this global skill and answered a
+        # request for a handoff note by writing cards, notes and a receipt into the vault (#1529).
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        text = kapi.skill_path('claude').read_text(encoding='utf-8')
+        self.assertIn('yazma izni vermez', text)
+        self.assertIn('Klasör bağlı değilse ya da sohbetin klasörü yoksa', text)
+        self.assertIn('yazmadan önce kullanıcıya sor', text)
+        self.assertIn('metni sohbette ver', text)
 
     def test_skill_refresh_can_retry_after_a_write_error(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
@@ -981,7 +1098,7 @@ class BridgeKapiTest(Base):
         result = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_bridge.py'), '--vault',
                                  str(self.vault), '--state', str(self.state), '--harness', 'pi'],
                                 input=json.dumps(payload), env=self.env, capture_output=True, text=True,
-                                encoding='utf-8', cwd=self.app, timeout=60)
+                                encoding='utf-8', cwd=self.app, timeout=HANG_GUARD)
         self.assertEqual((result.returncode, json.loads(result.stdout)), (0, {}))
 
     def test_ayir_and_durum_say_when_a_bridge_root_still_serves_the_folder(self):

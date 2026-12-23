@@ -35,6 +35,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -112,6 +113,19 @@ WORKER_SPAWN_REFUSED_NOTE = (
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
+
+
+def _local_cli(text, platform=os.name, which=shutil.which):
+    """Name the vault CLI in an agent-facing message by a command this machine can run.
+
+    Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
+    other install shadows it. Use the ``py`` launcher there when it is on PATH.
+    """
+    if platform == 'nt' and which('py'):
+        return text.replace('python3 beyin.py', 'py -3 beyin.py')
+    return text
+
+
 RECEIPT_LEARNING_GUIDANCE = (
     " Add a separate line in the receipt summary using 'Öğrenilen: <one sentence>' or 'Learned: <one sentence>'. "
     "If there was no lasting learning, use 'Öğrenilen: yok (<reason>)'."
@@ -271,6 +285,31 @@ def record_error(state, exc):
         pass
 
 
+TIMEOUT_LOG = "context-timeouts.json"
+TIMEOUT_LOG_DAYS = 7
+TIMEOUT_LOG_LIMIT = 200  # times kept; the count doctor shows stops here
+
+
+def recent_timeouts(state, now=None):
+    """Times of the last week's prompts that got no automatic context, oldest first; never raises."""
+    now = time.time() if now is None else now
+    try:
+        saved = json.loads((Path(state) / TIMEOUT_LOG).read_bytes().decode("utf-8"))["at"]
+        return sorted(at for at in saved if isinstance(at, (int, float)) and now - TIMEOUT_LOG_DAYS * 86400 < at <= now)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return []
+
+
+def record_timeout(state):
+    """Outlive hook-error.json (#1534). The notice sends the user to doctor, but that file holds one
+    error and the next good sync removes it, so doctor had nothing left to show."""
+    try:
+        now = time.time()
+        atomic(Path(state) / TIMEOUT_LOG, {"at": (recent_timeouts(state, now) + [now])[-TIMEOUT_LOG_LIMIT:]})
+    except OSError:
+        pass  # a diagnostic, like record_error
+
+
 def failure_notice(exc):
     """The fail-open notice names a damaged settings file or index instead of blaming sync."""
     name = getattr(exc, "beyin_settings_file", None)
@@ -355,6 +394,37 @@ def prompt_text(payload):
         parts = [part if isinstance(part, str) else part.get("text") if isinstance(part, dict) else None for part in prompt]
         return _strip_voice_note("\n".join(part for part in parts if isinstance(part, str)))
     return ""
+
+
+def _retrieval_query(harness, payload):
+    """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
+    text = prompt_text(payload)
+    if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
+        return text
+    header, marker, body = text.partition('<response-annotations>')
+    if not marker or 'Each item contains text selected from an earlier Codex response' not in header:
+        return text
+    # A quoted selection can itself contain a closing tag. Decode the array first.
+    body = body.lstrip()
+    try:
+        items, end = json.JSONDecoder().raw_decode(body)
+    except (ValueError, RecursionError):
+        return text
+    closing, sep, request = body[end:].partition('## My request:')
+    if not sep or closing.strip() != '</response-annotations>' or not isinstance(items, list) or not items:
+        return text
+    comments, selections = [], []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('text'), str):
+            return text
+        comment = item.get('annotation', '')
+        if not isinstance(comment, str):
+            return text
+        comments.append(comment.strip())
+        selections.append(item['text'].strip())
+    # Prefer the user's own words over the earlier answer. A selection can have no comment.
+    query = '\n'.join(filter(None, [*comments, request.strip()]))
+    return query or '\n'.join(selections)
 
 
 def goal_context(vault, state, harness, event, payload):
@@ -454,10 +524,11 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
-def _get_session_receipts(database, harness, session, since):
+def _get_session_receipts(database, harness, session, since, own_id=None):
     """Every receipt of the edit window, oldest first.
 
-    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps. The
+    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
+    key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
     learning check reads all of them: a later receipt can cite the note an earlier one
     lacked, or declare a learning after an earlier 'Öğrenilen: yok' (#1517).
     """
@@ -469,7 +540,9 @@ def _get_session_receipts(database, harness, session, since):
         return []
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
-        rows = db.execute("SELECT payload FROM receipts WHERE instr(payload, ?) > 0", (session,)).fetchall()
+        names = tuple(name for name in (session, own_id) if name)
+        rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
+                          names).fetchall()
     finally:
         db.close()
     found = []
@@ -477,7 +550,7 @@ def _get_session_receipts(database, harness, session, since):
         try:
             receipt = json.loads(raw)
             created = datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp()
-            if receipt.get("harness") == harness and receipt.get("session") == session and created >= since:
+            if receipt.get("harness") == harness and receipt.get("session") in names and created >= since:
                 found.append((created, receipt))
         except Exception:
             continue
@@ -485,9 +558,9 @@ def _get_session_receipts(database, harness, session, since):
     return [receipt for _, receipt in found]
 
 
-def _get_session_receipt(database, harness, session, since):
+def _get_session_receipt(database, harness, session, since, own_id=None):
     """The oldest receipt of the edit window, or None."""
-    receipts = _get_session_receipts(database, harness, session, since)
+    receipts = _get_session_receipts(database, harness, session, since, own_id)
     return receipts[0] if receipts else None
 
 
@@ -798,7 +871,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
-        receipts = _get_session_receipts(db_path, harness, session, since)
+        receipts = _get_session_receipts(db_path, harness, session, since, session_id)
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
@@ -806,7 +879,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if not continued and not _reminded(done, since):
                 # Keep the edit window so a later Stop can check a new receipt for learning.
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
-                          if bridge_cli is not None else RECEIPT_REMINDER.format(harness=harness, session=session))
+                          if bridge_cli is not None else _local_cli(RECEIPT_REMINDER.format(harness=harness, session=session)))
                 result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness,
                                                   window=since)
                 if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
@@ -842,6 +915,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                     cli = _bridge_cli(bridge_cli)
                     reason = (reason.replace("python3 beyin.py", cli) +
                               f" Beyin CLI for this project: {cli}; write the note with note-create.")
+                else:
+                    reason = _local_cli(reason)
                 return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
                                                 window=since)
 
@@ -919,11 +994,16 @@ def _editor_writes(vault, state, payload):
     try:
         from beyin_v3 import _path_redirected
         from beyin_v3_hygiene import edited_paths, sensitive_excluded
-        from beyin_v3_index import applied_keys, dir_key, exclusions
+        from beyin_v3_index import applied_keys, dir_key, exclusions, root_applied_keys, root_keys
         from beyin_v3_source_paths import EXCLUDED_DIRS, scan_skips_dir, scan_skips_file, stamped_copy
         root = Path(vault).resolve()
         paths = edited_paths(payload, limit=20)
-        excluded = applied_keys(exclusions(state, root)[0], EXCLUDED_DIRS) if paths else frozenset()
+        if paths:
+            excluded_raw, report = exclusions(state, root)
+            excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
+            root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+        else:
+            excluded = root_excluded = frozenset()
     except Exception:
         return []
     writes = []
@@ -938,7 +1018,9 @@ def _editor_writes(vault, state, payload):
                 continue
             if any(_path_redirected(parent) for parent in (path, *path.parents[:len(folders) + 1])):
                 continue
-            if scan_skips_file(name) or stamped_copy(name) or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders):
+            if (scan_skips_file(name) or stamped_copy(name)
+                    or any(scan_skips_dir(part, sensitive_excluded) or dir_key(part) in excluded for part in folders)
+                    or (folders and dir_key(folders[0]) in root_excluded)):
                 continue
             relative = path.relative_to(anchor)
             if not _exact_editor_path(anchor, relative.parts):
@@ -1712,6 +1794,7 @@ def _prompt_lookup(store, harness, payload, query, project, limit, notice, *, ca
                 # the standalone job (cache=False) writes nothing to the state folder.
                 if cache:
                     record_error(state, exc)
+                    record_timeout(state)
                     if warnings is not None and _first_warning(state, harness, topic_session, 'context-timeout'):
                         message = ('Beyin: süre sınırı aşıldı, bu isteme otomatik not bağlamı eklenemedi. '
                                    'Tekrarlanırsa beyin.py doctor ile kontrol edin.')
@@ -1735,7 +1818,7 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     """
     from beyin_v3_companion import client_rebudget, receipt_header
     state = store.state_dir
-    query = prompt_text(payload)
+    query = _retrieval_query(harness, payload)
     topic_session = payload.get('session_id', 'unknown')
     if lookup is None:
         if not store.read_only:
@@ -2065,6 +2148,9 @@ def main(*, grant_origin=None, gate=None):
         if event not in EVENTS or os.environ.get("BEYIN_V3_INTERNAL") or os.environ.get("BEYIN_V3_SKIP") == "1" or payload.get('no_memory') is True:
             print(quiet(args.harness, event))
             return
+        if event == 'SessionStart' and not args.metadata_only and (state / 'bridged-sessions').is_dir():
+            from beyin_v3_writelog import remember_bridged
+            remember_bridged(state, args.harness, str(payload.get('session_id')), None)
         if event == 'SessionStart' and not args.metadata_only:
             from beyin_v3_releases import session_start
             notice += session_start(vault, state)
@@ -2327,7 +2413,8 @@ def main(*, grant_origin=None, gate=None):
                     from beyin_v3_learning import open_candidates_summary
                     summary = open_candidates_summary(state, vault=vault)
                     if summary == (None, None):
-                        review_notice += 'Review visible learning candidates with python3 beyin.py learn --list --all.\n'
+                        review_notice += _local_cli(
+                            'Review visible learning candidates with python3 beyin.py learn --list --all.\n')
                     elif summary is not None and summary[0]:
                         count, oldest = summary
                         review_notice += (f'Open learning candidates: {count}'
@@ -2352,7 +2439,7 @@ def main(*, grant_origin=None, gate=None):
                                                     if isinstance(raw, str) else None)
                 except Exception:
                     pass  # Same contract as the review hint: informational only.
-            query = "" if native_start else prompt_text(payload)
+            query = "" if native_start else _retrieval_query(args.harness, payload)
             project = payload.get('project')
             project = project if isinstance(project, str) and project.strip() else None
             session = hashlib.sha256(str(payload.get('session_id', 'unknown')).encode()).hexdigest()[:24]

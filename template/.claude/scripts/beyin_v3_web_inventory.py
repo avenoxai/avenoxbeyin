@@ -104,18 +104,20 @@ def markdown_paths(vault, state):
 
 def markdown_items(vault, state, selected=None):
     from beyin_v3 import _untrusted, effective_visibility, sensitive_source
-    from beyin_v3_index import dir_key, exclusions
+    from beyin_v3_index import exclusions, path_excluded, root_keys
     from beyin_v3_lint import _withheld_metadata
     from beyin_v3_sync import parse
 
     excluded, report = exclusions(state, vault)
+    root_excluded = root_keys(report)
     if report and report.get('error'):
         return
     for root, category, label, name, path, detail in markdown_paths(vault, state):
         if selected is not None and str(path) != selected:
             continue
         relative = path.relative_to(root)
-        if sensitive_source(relative.as_posix()) or any(dir_key(p) in excluded for p in relative.parts[:-1]):
+        if (sensitive_source(relative.as_posix())
+                or path_excluded(relative.as_posix(), excluded, root_excluded if root == vault else frozenset())):
             continue
         data = bounded_read(root, path, 65536)
         if data is None:

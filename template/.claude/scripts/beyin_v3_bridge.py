@@ -648,30 +648,133 @@ def _windows_security_descriptor(path, parts):
     return raw
 
 
-def _copy_windows_security_metadata(source, staged):
-    """Give the staged file the note's own primary group and DACL.
+def _windows_label(path):
+    """The mandatory integrity label entries of path, b'' without one."""
+    raw = _windows_security_descriptor(path, 0x10)  # LABEL_SECURITY_INFORMATION
+    # Only the entries: header flags can differ between two files that carry no label.
+    start = int.from_bytes(raw[12:16], 'little')
+    return raw[start + 8:start + int.from_bytes(raw[start + 2:start + 4], 'little')] if start else b''
 
-    A note that another session wrote keeps that session's primary group (#1518): Remote Control
-    (S4U) and Remote-SSH hand out different groups on the same machine, so a note written by one
-    path cannot be edited from the other. The primary group does not take part in Windows access
-    control, but the security descriptors would still differ and the replacement would drop the
-    note's group. Copying the note's group and DACL makes the replacement keep the note's own
-    access metadata; the comparison that follows still verifies it.
+
+def _windows_owner_name(path):
+    r"""Best-effort Windows account name (DOMAIN\Name or SID string) for path's owner."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        raw = _windows_security_descriptor(path, 0x01)
+        advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+
+        get_owner = advapi.GetSecurityDescriptorOwner
+        get_owner.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        get_owner.restype = wintypes.BOOL
+
+        sid = ctypes.c_void_p()
+        defaulted = wintypes.BOOL()
+        if not get_owner(raw, ctypes.byref(sid), ctypes.byref(defaulted)) or not sid.value:
+            return None
+
+        lookup = advapi.LookupAccountSidW
+        lookup.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_wchar_p,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        lookup.restype = wintypes.BOOL
+
+        name_len = wintypes.DWORD(0)
+        domain_len = wintypes.DWORD(0)
+        sid_type = wintypes.DWORD(0)
+        lookup(
+            None,
+            sid,
+            None,
+            ctypes.byref(name_len),
+            None,
+            ctypes.byref(domain_len),
+            ctypes.byref(sid_type),
+        )
+        if name_len.value:
+            name_buf = ctypes.create_unicode_buffer(name_len.value)
+            domain_buf = ctypes.create_unicode_buffer(max(domain_len.value, 1))
+            if lookup(
+                None,
+                sid,
+                name_buf,
+                ctypes.byref(name_len),
+                domain_buf,
+                ctypes.byref(domain_len),
+                ctypes.byref(sid_type),
+            ):
+                return f'{domain_buf.value}\\{name_buf.value}' if domain_buf.value else name_buf.value
+
+        convert_sid = advapi.ConvertSidToStringSidW
+        convert_sid.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        convert_sid.restype = wintypes.BOOL
+        str_ptr = ctypes.c_void_p()
+        if convert_sid(sid, ctypes.byref(str_ptr)) and str_ptr.value:
+            try:
+                return ctypes.wstring_at(str_ptr.value)
+            finally:
+                kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+                local_free = kernel.LocalFree
+                local_free.argtypes = [ctypes.c_void_p]
+                local_free.restype = ctypes.c_void_p
+                local_free(str_ptr)
+    except Exception:
+        return None
+    return None
+
+
+def _copy_windows_security_metadata(source, staged):
+    r"""Give the staged file the note's own owner (when permitted), primary group and DACL.
+
+    A note that another session wrote keeps that session's primary group (#1518) and
+    possibly its default owner (#1600, e.g. BUILTIN\Administrators vs. the user in
+    elevated vs. non-elevated sessions). Copying the note's group and DACL makes the
+    replacement keep the note's own access metadata. Owner assignment is attempted
+    best-effort: Windows only permits setting owners allowed by the current token,
+    and the comparison that follows still refuses replacement if the owner remains
+    different.
     """
     import ctypes
     from ctypes import wintypes
+
+    set_security = None
+
+    def _apply(parts, descriptor):
+        nonlocal set_security
+        if set_security is None:
+            set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
+            set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
+            set_security.restype = wintypes.BOOL
+        return bool(set_security(str(staged), parts, descriptor))
 
     descriptor = _windows_security_descriptor(source, 0x06)  # group + DACL
     # Write nothing when the staged file already matches. A volume without Windows ACLs
     # (FAT, exFAT, some virtual drives) can refuse SetFileSecurityW, and its notes passed
     # the comparison before this copy existed.
-    if descriptor == _windows_security_descriptor(staged, 0x06):
-        return
-    set_security = ctypes.WinDLL('advapi32', use_last_error=True).SetFileSecurityW
-    set_security.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p]
-    set_security.restype = wintypes.BOOL
-    if not set_security(str(staged), 0x06, descriptor):
-        raise ctypes.WinError(ctypes.get_last_error())
+    if descriptor != _windows_security_descriptor(staged, 0x06):
+        if not _apply(0x06, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    owner = _windows_security_descriptor(source, 0x01)  # owner
+    if owner != _windows_security_descriptor(staged, 0x01):
+        try:
+            # The gate does not see integrity labels. A note with its own label keeps the owner
+            # refusal: the replacement would drop the label and with it a client's access.
+            if _windows_label(source) == _windows_label(staged):
+                _apply(0x01, owner)
+        except OSError:
+            pass
 
 
 def _check_windows_replacement_metadata(source, staged):
@@ -689,8 +792,22 @@ def _check_windows_replacement_metadata(source, staged):
         except OSError:
             owner_only = False
         if owner_only:
-            raise OSError('Windows replacement has a different owner than the source; source preserved. '
-                          'Set the owner to the current user, then rerun: icacls "<file>" /setowner <user>')
+            source_owner = _windows_owner_name(source)
+            staged_owner = _windows_owner_name(staged)
+            target_owner = staged_owner or '<user>'
+            if target_owner.startswith('S-1-'):
+                # An account name that did not resolve; icacls takes a numeric SID only after '*'.
+                target_owner = '*' + target_owner
+            detail = (
+                f' (source: {source_owner}, staged: {staged_owner})'
+                if source_owner and staged_owner
+                else ''
+            )
+            raise OSError(
+                f'Windows replacement has a different owner than the source ({source}){detail}; '
+                f'source preserved. Set the owner to match the current session, then rerun: '
+                f'icacls "{source}" /setowner "{target_owner}"'
+            )
         try:
             group_only = (_windows_security_descriptor(source, 0x05) ==
                           _windows_security_descriptor(staged, 0x05))
@@ -1887,6 +2004,9 @@ def _main(argv=None):
                 grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
+        if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
+            from beyin_v3_writelog import remember_bridged
+            remember_bridged(state, args.harness, original_session, payload['session_id'])
         if payload.get('event_id'):
             payload['event_id'] = json.dumps([args.harness, scope, event, payload['event_id']])
         # The hook reads Antigravity's session from conversationId; keep the namespaced one.
@@ -1944,31 +2064,51 @@ def _main(argv=None):
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'
-        text = (head
-                + (receipt_header(session) if gate else '') +
-                f'harness={args.harness}.\n'
-                + review_notice(vault, state) +
-                f'Beyin CLI: {command}\n'
-                'Prefix commands with that CLI.\n'
-                f'{lookup}'
-                + ('After meaningful authorized work: 1) note-create with stdin JSON '
-                '{"source":"knowledge/concepts/NAME.md","text":"..."} keeps the result or lasting learning, '
-                f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
-                'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
-                'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. '
-                if gate else 'Follow the vault owner workflow for handoff. ')
-                + 'Read vault sources before claiming facts. Do not infer completion from checkpoints. '
-                'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
+        prefix = (head
+                  + (receipt_header(session) if gate else '') +
+                  f'harness={args.harness}.\n'
+                  + review_notice(vault, state) +
+                  f'Beyin CLI: {command}\n'
+                  'Prefix commands with that CLI.\n'
+                  f'{lookup}')
+        if gate:
+            prefix += 'After meaningful authorized work: 1) note-create '
+            note = ('(set metadata.project to the linked name for project notes), ' if link else
+                    'with stdin JSON {"source":"knowledge/concepts/NAME.md","text":"..."} '
+                    'keeps the result or lasting learning, ')
+            suffix = (f'2) receipt --harness {args.harness} --session {session} --event-id EVENT_ID --summary "Work result" --ref PATH --json.\n'
+                      'EVENT_ID unique; PATH an existing vault-relative source such as that note, repeatable; --summary-file FILE reads UTF-8. '
+                      'JSON alternative: --file RECEIPT.json with event_id, summary, refs, session. ')
+        else:
+            note = ''
+            suffix = 'Follow the vault owner workflow for handoff. '
+        suffix += ('Read vault sources before claiming facts. Do not infer completion from checkpoints. '
+                   'Do not copy external project files or transcripts without authorization. No-memory requests take precedence.')
         if link:
+            block = ''
             try:
                 # Only what the grant includes, rendered once at its fixed cap; whole or not at all.
                 from beyin_v3_kapi import project_block
                 extra = project_block(vault, state, link)
-                if extra and len(text) + 2 + len(extra) <= args.context_chars:
-                    text = text + '\n\n' + extra
+                if extra and len(prefix + note + suffix) + 2 + len(extra) <= args.context_chars:
+                    block = '\n\n' + extra
             except Exception:
                 pass
-        elif read_project_context(state):
+            suffix += block
+            if gate:
+                # Keep the short hint if the full example would displace the approved summary.
+                example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
+                           'metadata': {'project': link['project']}}
+                scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
+                          + ' for project notes, ')
+                if len(prefix + scoped + suffix) <= args.context_chars:
+                    note = scoped
+            # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
+            recall = f'\nFor recall within this project: context "topic" --project {shlex.quote(link["project"])} --json.'
+            if len(prefix + note + suffix + recall) <= args.context_chars:
+                suffix = suffix.removesuffix(block) + recall + block
+        text = prefix + note + suffix
+        if not link and read_project_context(state):
             try:
                 proj_info = grant_origin or origin(payload, args.harness, vault)
                 rem_budget = min(1200, max(0, args.context_chars - len(text) - 2))

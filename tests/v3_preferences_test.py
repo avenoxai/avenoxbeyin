@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import HANG_GUARD, inherited_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -30,17 +30,17 @@ class PreferencesTest(unittest.TestCase):
     def cli(self, *args):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
             '--vault', str(self.vault), '--state', str(self.state), *args],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
     def hook(self, event, harness='codex', extra=()):
         payload = {'hook_event_name': event, 'session_id': 'synthetic', 'event_id': event,
                    'conversationId': 'synthetic', 'invocationNum': 0, 'fullyIdle': True}
-        r = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+        r = subprocess.run([sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
             '--vault', str(self.vault), '--state', str(self.state), '--harness', harness, *extra],
             input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
-            env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=20)
+            env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=HANG_GUARD)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
 
@@ -93,7 +93,7 @@ class PreferencesTest(unittest.TestCase):
             result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
                                      '--vault', str(self.vault), '--state', str(self.state),
                                      'preferences', '--daily-layout', 'v3', '--profile', 'manual'],
-                                    capture_output=True, text=True, encoding='utf-8', timeout=20)
+                                    capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(path.read_text(encoding='utf-8'), raw)
             self.assertFalse((self.vault / '.beyin-preferences.json').exists())
@@ -127,7 +127,7 @@ class PreferencesTest(unittest.TestCase):
                                      '--vault', str(self.vault), '--state', str(self.state), '--json',
                                      'preferences', '--exclude-component', 'skills/beyin-doktor',
                                      '--context-chars', '50' if broken is None else '4000'],
-                                    capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+                                    capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertFalse(exclusions.exists(), exclusions.read_text(encoding='utf-8') if exclusions.exists() else '')
             if broken is not None:
@@ -139,14 +139,14 @@ class PreferencesTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
                                  '--vault', str(self.vault), '--state', str(self.state),
                                  'preferences', '--exclude-component', 'skills/beyin-doktor', '--receipt-notice', 'on'],
-                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('receipt-notice.enabled', result.stderr)
         self.assertFalse((self.vault / '.beyin-exclusions.json').exists())
 
     def test_invalid_release_preferences_refuse_before_any_installed_cli_write(self):
         r = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault),
-                            '--state', str(self.state)], capture_output=True, env=inherited_env(), timeout=60)
+                            '--state', str(self.state)], capture_output=True, env=inherited_env(), timeout=HANG_GUARD)
         self.assertEqual(r.returncode, 0, r.stderr)
         release = self.state / 'release-preferences.json'
         release.write_bytes(b'{"schema":1,"notifications":"yes"}')
@@ -156,7 +156,7 @@ class PreferencesTest(unittest.TestCase):
             with self.subTest(extra=extra):
                 result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--json',
                                          '--exclude-component', 'skills/beyin-doktor', '--context-chars', '4600', *extra],
-                                        capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20)
+                                        capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn('invalid_update_preferences', result.stdout + result.stderr)
                 after = [path.read_bytes() if path.exists() else None for path in watched]
@@ -199,7 +199,7 @@ class PreferencesTest(unittest.TestCase):
             r = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                 '--state', str(self.state), 'preferences', '--context-chars', '3000',
                                 '--companion-context-chars', value],
-                               capture_output=True, text=True, encoding='utf-8', timeout=20)
+                               capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
             self.assertNotEqual(r.returncode, 0)
         self.assertEqual((self.state / 'companion-context.json').read_bytes(), before)
         self.assertEqual(json.loads((self.vault / '.beyin-preferences.json').read_text(encoding='utf-8'))['context_chars'],
@@ -235,10 +235,10 @@ class PreferencesTest(unittest.TestCase):
             payload = {'hook_event_name': event, 'session_id': 'synthetic-' + harness, 'event_id': event + harness}
             if prompt:
                 payload['prompt'] = prompt
-            r = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+            r = subprocess.run([sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
                                 '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
                                input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
-                               env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=20)
+                               env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=HANG_GUARD)
             self.assertEqual(r.returncode, 0, r.stderr)
             return json.loads(r.stdout)['hookSpecificOutput']['additionalContext']
         for event, prompt in (('SessionStart', None), ('UserPromptSubmit', 'nerede kalmıştık')):
@@ -391,18 +391,18 @@ class PreferencesTest(unittest.TestCase):
         layout_before = (self.vault / '.beyin-daily-layout.json').read_bytes()
         before = (self.vault / '.beyin-preferences.json').read_bytes()
         r = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault',
-                            str(self.vault), '--state', str(self.state)], capture_output=True, timeout=30)
+                            str(self.vault), '--state', str(self.state)], capture_output=True, timeout=HANG_GUARD)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(before, (self.vault / '.beyin-preferences.json').read_bytes())
         self.assertEqual(layout_before, (self.vault / '.beyin-daily-layout.json').read_bytes())
         installed = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences',
                                     '--daily-layout', 'v3', '--json'], capture_output=True,
-                                   text=True, encoding='utf-8', timeout=20)
+                                   text=True, encoding='utf-8', timeout=HANG_GUARD)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         self.assertEqual(json.loads(installed.stdout)['daily_layout'], 'v3')
         self.assertEqual(before, (self.vault / '.beyin-preferences.json').read_bytes())
         r = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'preferences', '--human'],
-                           capture_output=True, text=True, encoding='utf-8', timeout=20)
+                           capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn('2000 karakter', r.stdout)
         self.assertIn('preferences', self.cli('doctor'))
@@ -448,7 +448,7 @@ class PreferencesTest(unittest.TestCase):
         before = (self.state / 'hygiene.json').read_bytes()
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
                                  '--state', str(self.state), 'preferences', '--max-words', '5', '--promotion', 'off'],
-                                capture_output=True, text=True, encoding='utf-8', timeout=20)
+                                capture_output=True, text=True, encoding='utf-8', timeout=HANG_GUARD)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(before, (self.state / 'hygiene.json').read_bytes(), 'an invalid value changes nothing')
         (self.state / 'hygiene.json').write_text('{"word_cap_warning": "yes"}', encoding='utf-8')
@@ -470,7 +470,7 @@ class PreferencesTest(unittest.TestCase):
         )
         installed = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(self.vault), '--state', str(self.state)],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=30)
+            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
         self.assertEqual(installed.returncode, 0, installed.stderr)
         for cmd in (
             [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), 'preferences', '--help'],
@@ -478,7 +478,7 @@ class PreferencesTest(unittest.TestCase):
         ):
             with self.subTest(cmd=cmd[1]):
                 res = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8',
-                                     env=inherited_env(), timeout=20)
+                                     env=inherited_env(), timeout=HANG_GUARD)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(res.stderr, '')
                 for name in expected_vars:
@@ -493,7 +493,7 @@ class PreferencesTest(unittest.TestCase):
         for encoding in ("cp1252", "cp1254"):
             with self.subTest(encoding=encoding):
                 res = subprocess.run([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", "--help"],
-                                     capture_output=True, env=inherited_env(PYTHONIOENCODING=encoding), timeout=20)
+                                     capture_output=True, env=inherited_env(PYTHONIOENCODING=encoding), timeout=HANG_GUARD)
                 self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
                 self.assertIn("📋", res.stdout.decode("utf-8"))
 
@@ -502,7 +502,7 @@ class PreferencesTest(unittest.TestCase):
         for flag in ("-h", "--hel"):
             with self.subTest(flag=flag):
                 res = subprocess.run([sys.executable, str(ROOT / "scripts/beyin_v3.py"), "preferences", flag],
-                                     capture_output=True, env=inherited_env(PYTHONIOENCODING="cp1254"), timeout=20)
+                                     capture_output=True, env=inherited_env(PYTHONIOENCODING="cp1254"), timeout=HANG_GUARD)
                 self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
                 self.assertIn("📋", res.stdout.decode("utf-8"))
 
@@ -527,7 +527,7 @@ class PreferencesTest(unittest.TestCase):
                     raise
             finally:
                 os.close(reader)
-            _, stderr = process.communicate(timeout=20)
+            _, stderr = process.communicate(timeout=HANG_GUARD)
         shown = b"".join(chunks)
         self.assertEqual(process.returncode, 0, stderr.decode("utf-8", "replace"))
         self.assertIn(b"--person-template", shown)
@@ -540,7 +540,7 @@ class PreferencesTest(unittest.TestCase):
         plain = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
              '--state', str(self.state), 'preferences'],
-            capture_output=True, text=True, encoding='utf-8', env=clean_env, timeout=20)
+            capture_output=True, text=True, encoding='utf-8', env=clean_env, timeout=HANG_GUARD)
         self.assertEqual(plain.returncode, 0, plain.stderr)
         plain_data = json.loads(plain.stdout)
         self.assertNotIn('env_overrides', plain_data)
@@ -552,7 +552,7 @@ class PreferencesTest(unittest.TestCase):
         active = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
              '--state', str(self.state), 'preferences'],
-            capture_output=True, text=True, encoding='utf-8', env=active_env, timeout=20)
+            capture_output=True, text=True, encoding='utf-8', env=active_env, timeout=HANG_GUARD)
         self.assertEqual(active.returncode, 0, active.stderr)
         active_data = json.loads(active.stdout)
         self.assertEqual(active_data['env_overrides'], {'BEYIN_V3_ABSTAIN_COVERAGE': '0.6'})
@@ -722,7 +722,7 @@ class PreferencesTest(unittest.TestCase):
         refused = subprocess.run(
             [sys.executable, '-B', str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
              '--state', str(self.state), 'preferences', '--profile', 'economical', '--context-fill', 'on'],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=20,
+            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD,
         )
         self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
         self.assertIn('context-fill.json', refused.stdout + refused.stderr)

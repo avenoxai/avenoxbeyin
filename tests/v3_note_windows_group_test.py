@@ -1,6 +1,8 @@
 """Windows notes keep their own access metadata when another session wrote them (#1518)."""
+import csv
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,8 @@ from beyin_v3_sync import SyncEngine
 
 FOREIGN_GROUP = 'BUILTIN\\Users'
 FOREIGN_GROUP_SID = 'S-1-5-32-545'
+SYSTEM_OWNER = 'NT AUTHORITY\\SYSTEM'
+SYSTEM_OWNER_SID = 'S-1-5-18'
 
 
 @unittest.skipUnless(os.name == 'nt', 'Windows access metadata')
@@ -53,13 +57,68 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         advapi.ConvertSidToStringSidW(sid, ctypes.byref(text))
         return text.value
 
+    def owner_sid(self, path):
+        """The owner SID of a file."""
+        import ctypes
+        from ctypes import wintypes
+
+        advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        get_security = advapi.GetFileSecurityW
+        get_security.argtypes = [
+            ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        get_security.restype = wintypes.BOOL
+        get_owner = advapi.GetSecurityDescriptorOwner
+        get_owner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.BOOL)]
+        get_owner.restype = wintypes.BOOL
+        convert_sid = advapi.ConvertSidToStringSidW
+        convert_sid.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        convert_sid.restype = wintypes.BOOL
+        local_free = kernel.LocalFree
+        local_free.argtypes = [ctypes.c_void_p]
+        local_free.restype = ctypes.c_void_p
+
+        size = wintypes.DWORD()
+        get_security(str(path), 0x01, None, 0, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(size.value)
+        if not get_security(str(path), 0x01, buffer, len(buffer), ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        sid = ctypes.c_void_p()
+        default = wintypes.BOOL()
+        if not get_owner(ctypes.byref(buffer), ctypes.byref(sid), ctypes.byref(default)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        ptr = ctypes.c_void_p()
+        if not convert_sid(sid, ctypes.byref(ptr)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.wstring_at(ptr.value)
+        finally:
+            local_free(ptr)
+
+    def set_owner(self, path, account):
+        return subprocess.run(['icacls', str(path), '/setowner', account],
+                              capture_output=True, text=True, timeout=60)
+
+    def current_user(self):
+        result = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'],
+                                capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            self.skipTest(f'could not query current user: {(result.stderr or result.stdout).strip()}')
+        rows = list(csv.reader(result.stdout.strip().splitlines()))
+        if not rows or len(rows[0]) < 2:
+            self.skipTest(f'unexpected whoami output: {result.stdout.strip()!r}')
+        return rows[0][0], rows[0][1]
+
     def foreign_primary_group(self, path):
         """Set the primary group another session's writer would hand out."""
         literal = str(path).replace("'", "''")
         script = ("$acl = Get-Acl -LiteralPath '{path}'; "
                   "$acl.SetGroup([System.Security.Principal.NTAccount]'{group}'); "
                   "Set-Acl -LiteralPath '{path}' -AclObject $acl").format(path=literal, group=FOREIGN_GROUP)
-        result = subprocess.run(['pwsh', '-NoProfile', '-Command', script],
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        result = subprocess.run([shell, '-NoProfile', '-Command', script],
                                 capture_output=True, text=True, timeout=120)
         if result.returncode:
             self.skipTest(f'could not set a foreign primary group: {result.stderr.strip()}')
@@ -96,6 +155,36 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         self.assertEqual(_windows_security_descriptor(self.note, 0x07),
                          _windows_security_descriptor(staged, 0x07))
 
+    def test_a_note_owned_by_system_is_refused(self):
+        original_owner = self.owner_sid(self.note)
+        result = self.set_owner(self.note, SYSTEM_OWNER)
+        if result.returncode:
+            self.skipTest(f'could not set note owner to {SYSTEM_OWNER}: {(result.stderr or result.stdout).strip()}')
+        self.addCleanup(self.set_owner, self.note, '*' + original_owner)
+        if self.owner_sid(self.note) != SYSTEM_OWNER_SID:
+            self.skipTest('this host does not keep the SYSTEM owner that was set')
+
+        with self.assertRaisesRegex(OSError, 'different owner') as caught:
+            self.engine.note_edit(self.request())
+        self.assertIn(str(self.note.resolve()), str(caught.exception))
+        self.assertEqual(self.note.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(self.owner_sid(self.note), SYSTEM_OWNER_SID)
+
+    def test_a_note_owned_by_the_user_is_edited_from_an_elevated_session(self):
+        user_account, user_sid = self.current_user()
+        default_owner = self.owner_sid(self.note)
+        if default_owner == user_sid:
+            self.skipTest('session default owner already matches the current user')
+        result = self.set_owner(self.note, user_account)
+        if result.returncode:
+            self.skipTest(f'could not set note owner to {user_account}: {(result.stderr or result.stdout).strip()}')
+        self.addCleanup(self.set_owner, self.note, '*' + default_owner)
+        self.assertEqual(self.owner_sid(self.note), user_sid)
+
+        self.engine.note_edit(self.request())
+        self.assertEqual(self.note.read_bytes(), b'ALPHA\nbeta\n')
+        self.assertEqual(self.owner_sid(self.note), user_sid)
+
 
 class CopyWindowsSecurityMetadataTest(unittest.TestCase):
     """Runs on every platform against a fake advapi32."""
@@ -107,8 +196,13 @@ class CopyWindowsSecurityMetadataTest(unittest.TestCase):
 
         calls = []
         descriptors = {'note.md': source, 'staged.tmp': staged}
+
+        def descriptor(path, parts):
+            # Both files have the same owner: these tests are about the group and DACL.
+            return b'owner' if parts == 0x01 else descriptors[path]
+
         fake = type('Advapi', (), {'SetFileSecurityW': staticmethod(lambda *args: calls.append(args) or 1)})
-        with patch.object(bridge, '_windows_security_descriptor', side_effect=lambda path, parts: descriptors[path]), \
+        with patch.object(bridge, '_windows_security_descriptor', side_effect=descriptor), \
              patch.object(ctypes, 'WinDLL', create=True, return_value=fake):
             bridge._copy_windows_security_metadata('note.md', 'staged.tmp')
         return calls

@@ -130,10 +130,53 @@ def isolate_user_state(module):
     return default_state
 
 
+# Seconds before a child process counts as hung. This is a guard, never a measurement: Windows CI
+# runners have stalled a healthy installer past 60 s, so a test that measures time sets its own limit.
+HANG_GUARD = 300
+
+
 def run_python(script, args, cwd, env, payload=None):
     return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd, env=env,
                           input=json.dumps(payload).encode('utf-8') if payload is not None else None,
-                          capture_output=True, timeout=60)
+                          capture_output=True, timeout=HANG_GUARD)
+
+
+def patient_hook(folder, hook):
+    """A launcher in `folder` for the script `hook` whose waits outlast a stalled runner.
+
+    The hook answers within HOOK_BUDGET (3.8 s) by leaving context out. A test about what it says
+    must not depend on how fast the runner started Python; a test about the budget runs `hook`."""
+    hook = Path(hook)
+    launcher = Path(folder) / 'patient_hook.py'
+    launcher.write_text(f'''import sys
+sys.path.insert(0, {str(hook.parent)!r})
+import beyin_v3_hook as hook
+import beyin_v3_jev as advisor
+hook.HOOK_BUDGET = hook.SYNC_WAIT = 60
+auto_context = advisor.auto_context
+advisor.auto_context = lambda *args, **kwargs: auto_context(*args, **dict(kwargs, timeout_cap=60))
+sys.argv[0] = {str(hook)!r}
+hook.run_installed()
+''', encoding='utf-8')
+    return launcher
+
+
+def patient_install(vault):
+    """patient_hook for a disposable installation whose hook runs behind a client adapter or the CLI."""
+    hook = Path(vault) / '.claude/scripts/beyin_v3_hook.py'
+    source, changed = re.subn(rb'(?m)^(HOOK_BUDGET|SYNC_WAIT) = [0-9.]+', rb'\1 = 60', hook.read_bytes())
+    if changed != 2:
+        raise AssertionError('The hook no longer defines HOOK_BUDGET and SYNC_WAIT as expected')
+    hook.write_bytes(source)
+
+
+def unhurried_advisor(test, advisor):
+    """Let auto_context decide on a stalled runner; a test about its time limit passes timeout_cap."""
+    for limits, values in ((advisor.auto_context.__kwdefaults__, dict(timeout_cap=60.0)),
+                           (advisor.client.DEFAULTS, dict(timeout=10))):  # 10 s: the longest allowed
+        patcher = patch.dict(limits, values)
+        patcher.start()
+        test.addCleanup(patcher.stop)
 
 
 def install(vault, state, env):
@@ -196,3 +239,14 @@ def without_hook_clock(text):
     """Compare hook content across calls without treating a minute rollover as a change."""
     return re.sub(r'(?m)^(Receipt session=[0-9a-f]{24};) now=\d{4}-\d{2}-\d{2} '
                   r'\d{2}:\d{2} [+-]\d{4}; ', r'\1 ', text, count=1)
+
+
+def temp_has_change_time():
+    """Whether the temporary folder's filesystem keeps a change time, asked without the code under test."""
+    if os.name != 'nt':
+        return True
+    import ctypes
+    name = ctypes.create_unicode_buffer(64)
+    root = os.path.splitdrive(os.path.abspath(tempfile.gettempdir()))[0] + '\\'
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name))
+    return bool(ok) and name.value in ('NTFS', 'ReFS')

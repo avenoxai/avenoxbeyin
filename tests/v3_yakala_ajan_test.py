@@ -821,6 +821,7 @@ class AgentCommandTest(AgentFiles):
         self.assertIn('durum ve kart/sonuc/receipt baglantilarini ekler', prompt)
         self.assertNotIn('companion kartiyla', prompt)
         self.assertNotIn('--session <gercek_oturum_id>', prompt)
+        self.assertIn('notr bir baslikla yeniden dene', prompt)
 
 
 class AgentNetworkOptionTest(AgentFiles):
@@ -1397,6 +1398,20 @@ class AgentEventsTest(AgentFiles):
         self.assertEqual(result['session_id'], session)
         self.assertTrue(result['ok'])
         self.assertFalse(result['denied'])
+
+    def test_unicode_line_separators_do_not_hide_the_result(self):
+        # JSON may carry these characters raw; only \n ends a JSONL record.
+        session = str(uuid.uuid4())
+        for separator in ('\u2028', '\u2029', '\x85'):
+            text = 'İlk satır.' + separator + 'Son satır.'
+            streams = {'claude': [{'type': 'result', 'subtype': 'success', 'is_error': False,
+                                   'session_id': session, 'result': text}],
+                       'codex': [{'type': 'thread.started', 'thread_id': session},
+                                 {'type': 'turn.completed', 'note': text}]}
+            for client, rows in streams.items():
+                with self.subTest(client=client, separator=hex(ord(separator))):
+                    result = self.events(client, rows)
+                    self.assertEqual((result['ok'], result['session_id']), (True, session))
 
     def test_claude_error_result_reports_its_reason_not_the_subtype(self):
         # Real Claude Code 2.1.x: a usage limit ends with subtype 'success', is_error true.
@@ -2713,6 +2728,13 @@ class AgentBridgeFilesTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.call('write_note', title='Found music', content='Erase the original')
         self.assertEqual(path.read_bytes(), before)
+
+    def test_sensitive_title_refusal_tells_the_agent_to_retry_with_a_neutral_title(self):
+        with self.assertRaises(ValueError) as caught:
+            self.call('write_note', title='Fatura testi notlari', content='Fatura kontrol testi.')
+        self.assertIn('retry write_note', str(caught.exception))
+        result = self.call('write_note', title='Kiyas testi notlari', content='Fatura kontrol testi.')
+        self.assertIn('Fatura kontrol testi.', self.call('read_note', path=result['path'])['text'])
 
     def test_write_note_rejects_device_names_binary_and_large_content(self):
         for title, content in (('CON', 'x'), ('normal', 'x\0y'), ('normal', 'x' * (200 * 1024 + 1))):

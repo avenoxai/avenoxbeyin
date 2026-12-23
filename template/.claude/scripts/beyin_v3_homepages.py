@@ -3,6 +3,7 @@
 Only facts explicitly selected on a trusted homepage are writable. Baselines live
 beside each cell, so a crash after a source write converges without repeating it.
 """
+import errno
 import html
 import hashlib
 import json
@@ -72,7 +73,8 @@ def _source_title(source, metadata, body):
     title = metadata.get('title')
     if isinstance(title, str) and title.strip() and not any(c in title for c in '\r\n'):
         return title.strip()
-    first = next((line.strip() for line in body.splitlines() if line.strip()), '')
+    from beyin_v3 import _naming_lines
+    first = next(_naming_lines(body), '')
     heading = re.fullmatch(r'# +(.+?)(?: +#+)?', first)
     return heading[1] if heading else source.rsplit('/', 1)[-1][:-3]
 
@@ -151,6 +153,7 @@ def project_records(store, records, available=None):
     sources = {r['source']: r for r in (available if available is not None else records)}
     superseded = resolve_supersedes(list(sources.values()))[0]
     memo, active = {}, set()
+    check_link = store._link_check()
 
     def protect(record):
         if not is_projection(record):
@@ -182,6 +185,7 @@ def project_records(store, records, available=None):
             for match in matches:
                 binding = _binding(match[1])
                 source = store._source(binding['source'])
+                check_link(source)
                 dependency = sources.get(source)
                 if (dependency is None or source == page or
                         dependency['id'] != binding['record_id'] or dependency['id'] in superseded or
@@ -330,6 +334,8 @@ def adopt_existing(engine):
             handle.flush()
             os.fsync(handle.fileno())
         try:
+            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(temporary, path)  # Creates the complete file or fails; never replaces one.
         except FileExistsError:
             return None  # Another process adopted first, from the same pre-scan index.

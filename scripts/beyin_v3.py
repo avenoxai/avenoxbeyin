@@ -134,29 +134,33 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 
     Shell writes have no editor PostToolUse event. These clients expose the real session ID to
     shell subprocesses (CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, PI_SESSION_ID), as
-    their hooks receive it; never guess an ID in a plain shell. External project writes use the
-    same project/session namespace as the global bridge; successful distilled-note writes retain
-    knowledge evidence even though the note mtime precedes this marker. Bookkeeping cannot cost
-    the write itself.
+    their hooks receive it; never guess an ID in a plain shell. When multiple client IDs are
+    present (one client started inside another's shell, in either direction), mark every present
+    session so neither client drops its Stop reminder or Claude/Antigravity `.cli` flag. External
+    project writes use the same project/session namespace as the global bridge; successful
+    distilled-note writes retain knowledge evidence even though the note mtime precedes this
+    marker. Bookkeeping cannot cost the write itself.
     A Claude or Antigravity write also leaves its time in a `.cli` flag: no PostToolUse event
     exists for it, so the next Stop of that session queues it for receipt coverage as an observed edit.
     """
-    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    antigravity = os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
-    pi = os.environ.get("PI_SESSION_ID")
-    session = claude or antigravity or pi
-    if not session or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
+    candidates = [
+        (harness, raw)
+        for harness, env_var in (
+            ("claude", "CLAUDE_CODE_SESSION_ID"),
+            ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+            ("pi", "PI_SESSION_ID"),
+        )
+        if (raw := os.environ.get(env_var))
+    ]
+    if not candidates or os.environ.get("BEYIN_V3_NO_RECEIPT_REMINDER") == "1":
         return
     try:
         _ensure_scripts_path()
         from beyin_v3_preferences import receipt_gate_enabled
         if not receipt_gate_enabled(vault):
             return
-        from beyin_v3_writelog import scoped_session
-        harness = "claude" if claude else "antigravity" if antigravity else "pi"
-        session = scoped_session(session, vault, state=state, harness=harness)
+        from beyin_v3_writelog import session_digest
         folder = Path(state) / "receipt-reminders"
-        name = hashlib.sha256(session.encode("utf-8")).hexdigest()
         now = time.time()
         folder.mkdir(parents=True, exist_ok=True)
 
@@ -165,13 +169,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
             temporary.write_text(json.dumps(value), encoding="utf-8")
             os.replace(temporary, path)
 
-        if claude or antigravity:
-            # First: an unreadable window marker cannot drop it. Claude and Antigravity Stops consume it.
-            put(folder / (name + ".cli"), {"at": now})
-        edited = folder / (name + ".edited")
-        previous = json.loads(edited.read_text(encoding="utf-8")) if edited.exists() else None
-        # The window opened by the first edit stays, as for PostToolUse; only knowledge evidence is added.
-        marker = dict(previous) if previous is not None else {"at": now}
+        has_knowledge = False
         if vault is not None and source:
             # Knowledge evidence is optional: a source that cannot be classified still opens the window.
             try:
@@ -179,11 +177,26 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
                 lexical = Path(vault) / source
                 canonical = lexical.resolve().relative_to(Path(vault).resolve()).as_posix()
                 if not lexical.is_symlink() and lexical.is_file() and is_distillation(vault, canonical):
-                    marker['knowledge'] = True
+                    has_knowledge = True
             except Exception:
                 pass
-        if marker != previous:
-            put(edited, marker)
+
+        for harness, raw_session in candidates:
+            try:
+                name = session_digest(raw_session, vault, state=state, harness=harness)
+                if harness in ("claude", "antigravity"):
+                    # First: an unreadable window marker cannot drop it. Claude and Antigravity Stops consume it.
+                    put(folder / (name + ".cli"), {"at": now})
+                edited = folder / (name + ".edited")
+                previous = json.loads(edited.read_text(encoding="utf-8")) if edited.exists() else None
+                # The window opened by the first edit stays, as for PostToolUse; only knowledge evidence is added.
+                marker = dict(previous) if previous is not None else {"at": now}
+                if has_knowledge:
+                    marker['knowledge'] = True
+                if marker != previous:
+                    put(edited, marker)
+            except Exception:
+                pass  # one unreadable sibling marker cannot drop another present client's reminder
     except Exception:
         pass  # reminder bookkeeping never costs the write that already succeeded
 
@@ -197,7 +210,7 @@ def raw_env_session(harness=None):
     guessed in a plain shell.
     """
     names = (("CODEX_THREAD_ID", "BEYIN_V3_SESSION_ID") if harness == "codex"
-             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "pi"
+             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness in ("pi", "omp")  # OMP's shell exports it too
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
@@ -376,6 +389,17 @@ def _sibling_state_roots(pinned: Path) -> list:
     return found
 
 
+def _listing_refusal(folder):
+    """The PermissionError this process gets for the folder's contents, or None; a missing folder is no refusal."""
+    try:
+        with os.scandir(folder):
+            return None
+    except PermissionError as exc:
+        return exc
+    except OSError:
+        return None
+
+
 def state_location(vault: Path, state: Path, windows=None) -> dict:
     """Compare the pinned state root with the one this process actually reads.
 
@@ -385,7 +409,8 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     up holding half the memory. Information only: it writes nothing, makes no
     model call and does not raise the doctor status. A pin that resolves elsewhere
     is only warned about on Windows: a POSIX symlink resolves the same for every
-    process, so a relocated state behind one is not a split.
+    process, so a relocated state behind one is not a split. The note writer's folder is
+    named when this process may not list it (a sandboxed client, #1680): note writes fail there.
     """
     windows = sys.platform == "win32" if windows is None else windows
     report = {"effective_state": str(state),
@@ -393,6 +418,12 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
               "pin_status": "absent", "pinned_state": None, "pinned_resolves_here_to": None,
               "pinned_in_package_container": False, "pin_resolves_elsewhere": False,
               "installed_at_pinned_state": None, "sibling_state_roots": [], "warnings": []}
+    note_folder = vault / ".beyin-note-write"
+    if _listing_refusal(note_folder) is not None:
+        report["warnings"].append(
+            "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
+            "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
+            "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
     config = vault / ".beyin-runtime.json"
     pinned = None
     if config.is_file():
@@ -617,21 +648,72 @@ def load_sync():
     return SyncEngine
 
 
-# Mirror beyin_v3_jev_client.FEATURES, PROVIDERS and OPENROUTER_MODEL and beyin_v3_laya.CHECKPOINTS;
-# duplicated so argument parsing never imports the optional client. tests/v3_jev_toggle_test.py
-# and tests/v3_jev_openrouter_test.py pin them.
+def note_reader(vault, state):
+    """note-read's engine: with an initialized index nothing in state is created, chmodded or written (#1679).
+
+    Every other case (no index yet, another vault's binding, a damaged database) goes to the
+    ordinary engine, which initializes the runtime or names the problem as before.
+    """
+    SyncEngine = load_sync()
+    from beyin_v3 import MemoryStore
+    try:
+        return SyncEngine.reader(MemoryStore(state, vault, read_only=True))
+    except ValueError:
+        return SyncEngine(vault, state)
+
+
+INDEX_LOCKED_HINT = ("Yerel indeksi su an baska bir islem kullaniyor, buyuk olasilikla suren bir esitleme. Birkac saniye "
+                     "sonra komutu yeniden calistir. Surerse: beyin.py doctor.")
+# The tables a listing's read-only open relies on, as MemoryStore creates them.
+INDEX_SCHEMA = {"records": ["id", "payload"], "receipts": ["id", "payload"], "metadata": ["key", "value"],
+                "events": ["sequence", "event_type", "record_id", "revision", "record"]}
+
+
+def index_locked(exc):
+    """True when SQLite gave up waiting for another process's lock."""
+    return isinstance(exc, sqlite3.OperationalError) and (getattr(exc, "sqlite_errorcode", None) or 0) & 0xff == sqlite3.SQLITE_BUSY
+
+
+def synced_index(store):
+    """True for an index with the core schema this version writes and at least one completed sync."""
+    with store._connect() as db:
+        return (all([row[1] for row in db.execute(f"PRAGMA table_info({table})")] == columns
+                    for table, columns in INDEX_SCHEMA.items())
+                and db.execute("SELECT 1 FROM metadata WHERE key='last_sync_time'").fetchone() is not None)
+
+
+class JevProviders:
+    """Defer the optional client import until Jev is selected, including after registration."""
+
+    def __iter__(self):
+        return iter(jev_client().PROVIDERS)
+
+    def __contains__(self, value):
+        return value in jev_client().PROVIDERS
+
+    def __eq__(self, other):
+        return jev_client().PROVIDERS == other
+
+
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
-JEV_PROVIDERS = ("typesafe", "vercel", "laya", "openrouter")
+JEV_PROVIDERS = JevProviders()
 LAYA_MODELS = ("multilingual", "english")
 OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
+GOOGLE_MODEL = re.compile(r"gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?")
+OPENAI_MODEL = re.compile(r"gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
+
+
+VENDOR_MODEL = re.compile(r"[a-z]{1,16}/[a-z0-9.]{1,8}(?:-[a-z0-9.]{1,8}){0,3}")
 
 
 class JevModels(tuple):
-    """`jev --model` choices: a Laya checkpoint, or a Jev model id for OpenRouter. Any other value
-    is refused by argparse as before (exit 2), and the message still lists the Laya checkpoints."""
+    """`jev --model` choices: a Laya checkpoint, a Jev model id for OpenRouter, a Gemini Decisions
+    model id for Google or a Luna model id for OpenAI. Any other value is refused by argparse as
+    before (exit 2), and the message still lists the Laya checkpoints."""
 
     def __contains__(self, value):
-        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(OPENROUTER_MODEL.fullmatch(value)))
+        return tuple.__contains__(self, value) or (isinstance(value, str) and bool(
+            OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value)))
 
 
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and a query-selected passage of up to "
@@ -653,12 +735,43 @@ OPENROUTER_CALIBRATION = {
     "jev_thresholds_unverified_for_openrouter": ("Model {model} was not measured: its scores are logged like shadow and "
                                                  "never change results. Measured model: {measured}."),
 }
+# Google is used only when saved with --provider google; a missing key never switches providers.
+GOOGLE_NOTICE = ("provider google (chosen with --provider google): the prompt and candidate note titles and "
+                 "excerpts go to {endpoint} (Gemini Decisions API, v1beta), model {model}; key GEMINI_API_KEY.")
+# Gemini's answer names no model, so the configured model decides which thresholds apply.
+GOOGLE_CALIBRATION = {
+    "measured": ("Thresholds were measured on {model}. Gemini answers do not name the model that answered; "
+                 "check shadow mode on your own notes first."),
+    "jev_thresholds_unverified_for_google": ("Model {model} was not measured: its scores are logged like shadow and "
+                                             "never change results. Measured models: {measured}."),
+}
+# OpenAI is used only when saved with --provider openai; a missing key never switches providers.
+OPENAI_NOTICE = ("provider openai (chosen with --provider openai): the prompt and candidate note titles and "
+                 "excerpts go to {endpoint} (OpenAI Decisions API), model {model}; key OPENAI_API_KEY.")
+# OpenAI's answer names its model; no OpenAI model has measured thresholds yet.
+OPENAI_CALIBRATION = {
+    "checked_per_answer": "Scores change results only in answers that report a measured model: {measured}.",
+    "jev_thresholds_unverified_for_openai": ("Model {model} was not measured: its scores are logged like shadow and "
+                                             "never change results, even with jev on. Measured models: {measured}."),
+}
+VERCEL_SAVED_NOTICE = ("provider vercel was saved by 3.29.0 or an older version and works as it did there: it reads "
+                       "TYPESAFE_API_KEY and TYPESAFE_BASE_URL (or the saved base_url) and uses api.typesafe.ai when no address "
+                       "is set. Choosing it again with --provider vercel needs VERCEL_API_KEY and VERCEL_BASE_URL.")
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
 ERROR_HINTS = {
     "laya_shadow_only": ("Laya yalniz golge modda calisir: puanlari olcum icin kaydedilir, gordugun sonucu degistirmez. "
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
+    "provider_not_chosen": ("jev.json icindeki saglayici adi eski surumde yalniz bir etiketti, bu servise veri gonderme secimi "
+                            "degildi; Jev secim yapilana kadar kapali. Bu servis icin: jev shadow --provider <ad>. "
+                            "TypeSafe icin: jev shadow --provider typesafe."),
+    "credential_in_setting": ("Adreste ya da model adinda bir anahtar gorunuyor; bu degerler jev.json'a yazilir ve durum "
+                              "ciktisinda gorunur. Anahtari saglayicinin ortam degiskenine koyun, adresi anahtarsiz verin."),
+    "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmali: gemini-decision-2 (varsayilan, olculen), "
+                             "gemini-decision-1 (olculen) ya da gemini-decision-N[-surum]."),
+    "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmali: gpt-6-luna (varsayilan, olculmedi) "
+                             "ya da gpt-N-luna[-YYYY-AA-GG]."),
     "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
                                  "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
     # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
@@ -674,6 +787,11 @@ STATE_WRITE_REFUSED_HINT = (
     "State klasoru bu istemcide yazilamiyor (sandbox ya da izin); komutun state'e yazan adimi burada "
     "tamamlanamadi. Komutu state klasorune yazabilen bir istemciden ya da normal bir terminalden yeniden "
     "calistir. State konumu: beyin.py doctor -> state_location.")
+# Without the folder's contents every check reads "missing" or "damaged" (or raises, before Python 3.14),
+# and following that advice would reinstall or delete a healthy state (#1680).
+STATE_LISTING_REFUSED_HINT = (
+    "Bu istemci state klasorunu listeleyemiyor (sandbox ya da izin); saglik raporu burada cikarilamaz. Yeniden "
+    "kurmayin, dosya silmeyin, izinleri genisletmeyin; komutu sandbox disinda ya da normal bir terminalde calistirin.")
 # The hook's permission_refused: "this client may not write here", not a full disk or an I/O error.
 STATE_PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
 # An update or rollback replaces the runtime one file at a time. Until recover finishes an interrupted
@@ -835,7 +953,13 @@ def jev_context_mode(vault):
 
 
 def jev_advice(result):
-    laya = result.get("provider") == "laya"
+    provider = result.get("provider")
+    laya = provider == "laya"
+    if provider == "vercel" and "vercel" not in result:
+        # Saved before Vercel had its own variables: the client reads the TypeSafe ones, as then.
+        result["key_variable"] = jev_client().key_variable("typesafe")
+        if result.get("mode") != "off":
+            result["provider_notice"] = VERCEL_SAVED_NOTICE
     if result.get("automatic_model_calls"):
         result["notice"] = JEV_NOTICE_LAYA if laya else JEV_NOTICE
         if result.get("context_mode") and result.get("context_mode") != "turn":
@@ -846,13 +970,33 @@ def jev_advice(result):
     if laya:
         result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
     elif result.get("mode") != "off" and not result.get("key_present"):
-        result["warning"] = OPENROUTER_WARNING if result.get("provider") == "openrouter" else JEV_WARNING
-    if result.get("provider") == "openrouter":
-        block = result.get("openrouter", {})
-        result["provider_notice"] = OPENROUTER_NOTICE.format(endpoint=block.get("endpoint", "?"), model=block.get("model", "?"))
-        if result.get("calibration") in OPENROUTER_CALIBRATION:
-            result["calibration_notice"] = OPENROUTER_CALIBRATION[result["calibration"]].format(
-                model=block.get("model", "?"), measured=block.get("measured_model", "?"))
+        key = result.get("key_variable") or jev_client().key_variable(provider or "typesafe")
+        result["warning"] = f"{key} is not set; calls degrade to local results."
+    block = result.get(provider)
+    if provider == "vercel" and isinstance(block, dict) and not block.get("endpoint"):
+        if block.get("missing"):
+            result["warning"] = (f"Missing or not usable: {', '.join(block['missing'])}. Nothing is sent: "
+                                 "Vercel needs VERCEL_API_KEY and VERCEL_BASE_URL together.")
+    elif not laya and isinstance(block, dict):
+        notice, calibration = {
+            "openrouter": (OPENROUTER_NOTICE, OPENROUTER_CALIBRATION),
+            "google": (GOOGLE_NOTICE, GOOGLE_CALIBRATION),
+            "openai": (OPENAI_NOTICE, OPENAI_CALIBRATION),
+        }.get(provider, (None, {}))
+        endpoint, model = block.get("endpoint", "?"), block.get("model", "?")
+        if notice:
+            result["provider_notice"] = notice.format(endpoint=endpoint, model=model)
+        else:
+            result["provider_notice"] = (
+                f"provider {provider} (chosen with --provider {provider}): the prompt and candidate note titles "
+                f"and excerpts go to {endpoint}, model {model}.")
+        template = calibration.get(result.get("calibration"))
+        if template:
+            measured = block.get("measured_model") or ", ".join(block.get("measured_models", [])) or "none"
+            result["calibration_notice"] = template.format(model=model, measured=measured)
+        elif result.get("auto_context_applied") is False:
+            result["calibration_notice"] = (
+                "Unmeasured model: scores are logged like shadow and never change results, even with jev on.")
     return result
 
 
@@ -2004,7 +2148,20 @@ OBSERVATION_USAGE = ("observation usage: add --type tendency|reaction|correction
                      "[--session SESSION] [--harness HARNESS] | list [--all] | approve ID --confirm CODE | reject ID --reason TEXT")
 
 
-def parser(note_namespace=None, is_json=False, embedded=True):
+def without_typed_values(message, typed):
+    """A usage error for `jev` without the values from the command line.
+
+    argparse repeats what it rejects, and a key can end up after any option (`--key` does not
+    exist, but people try it). A plain lower-case word or a short vendor/model name is no key.
+    """
+    for token in typed:
+        value = token.partition("=")[2] if token.startswith("-") else token
+        if value and not re.fullmatch(r"[a-z_-]{1,24}", value) and not VENDOR_MODEL.fullmatch(value):
+            message = message.replace(repr(value), "(value not repeated)").replace(value, "(value not repeated)")
+    return message
+
+
+def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     class ResultParser(argparse.ArgumentParser):
         def error(self, message):
             # argparse assigns the root command before parsing the subparser.
@@ -2015,6 +2172,8 @@ def parser(note_namespace=None, is_json=False, embedded=True):
             if self.prog.endswith(" observation") or getattr(note_namespace, "command", None) == "observation":
                 # Fixed text: the message never repeats an argument, which can hold the user's words.
                 raise ArgumentParsingError(OBSERVATION_USAGE)
+            if self.prog.endswith(" jev") or getattr(note_namespace, "command", None) == "jev":
+                message = without_typed_values(message, typed)
             if getattr(note_namespace, 'command', None) in NOTE_JSON_COMMANDS:
                 raise NoteUsageError(message)
             if is_json:
@@ -2055,7 +2214,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                                   "calls hook run prompt-context); slower, meant for the background")
     sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
     sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
-    sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
+    doctor_parser = sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
+    doctor_parser.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"), default=None,
+                               help="Target client for read-only --query project-rule diagnosis")
+    doctor_parser.add_argument("--query", default=None,
+                               help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
@@ -2150,6 +2313,11 @@ def parser(note_namespace=None, is_json=False, embedded=True):
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
                           help="Remove a name from the index exclusion list (repeatable)")
+    settings.add_argument("--index-exclude-root-dir", action="append", default=[], metavar="NAME",
+                          help="Keep a top-level directory with this bare name out of the index, at the "
+                               "vault root only (repeatable); applied by the next sync")
+    settings.add_argument("--index-include-root-dir", action="append", default=[], metavar="NAME",
+                          help="Remove a name from the root-only index exclusion list (repeatable)")
     settings.add_argument("--session-goal", choices=("on", "off"), help="Remember a short filtered goal in local session state")
     settings.add_argument("--parallel-sessions", choices=("on", "off"),
                           help="Opt-in one-line notice when another session is open on this vault")
@@ -2275,12 +2443,17 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     jev.add_argument("mode", choices=("status", "off", "shadow", "on"))
     jev.add_argument("--enable", action="append", choices=JEV_FEATURES, default=[])
     jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
-    jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default), laya, a local laya-serve (shadow only), "
-                     "or openrouter (Jev through OpenRouter; used only when chosen here, key OPENROUTER_API_KEY)")
-    jev.add_argument("--base-url", dest="base_url", help="laya only: loopback URL, default http://127.0.0.1:8765")
-    jev.add_argument("--model", choices=JevModels(LAYA_MODELS), metavar="MODEL",
-                     help="laya: pinned checkpoint, multilingual (default) or english; openrouter: Jev model, "
-                     "default typesafe/jev-1.14-20261014 (the measured one), or ~typesafe/jev-latest, typesafe/jev-X.Y[-YYYYMMDD]")
+    # Python 3.14 expands help during add_argument. Attach the dynamic choices
+    # afterwards so only explicit provider selection or Jev help loads the client.
+    provider_option = jev.add_argument("--provider", metavar="PROVIDER")
+    provider_option.choices = JEV_PROVIDERS
+    provider_option.help = ("Choose explicitly: %(choices)s. Keys never select a provider. "
+                            "Unmeasured models run in shadow even with jev on.")
+    jev.add_argument("--base-url", dest="base_url",
+                     help="Laya loopback URL or OpenAI-compatible API base URL (include /v1 if required)")
+    jev.add_argument("--model", metavar="MODEL",
+                     help="Laya checkpoint, OpenRouter Jev, Google gemini-decision-2 or gemini-decision-1, "
+                     "OpenAI, Anthropic, or the model ID accepted by your OpenAI-compatible service")
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
@@ -2467,7 +2640,8 @@ def main(argv=None, return_result=False, outside_check=True):
         sys.stdin.reconfigure(encoding="utf-8-sig")
     args_list = list(sys.argv[1:] if argv is None else argv)
     args = argparse.Namespace()
-    argument_parser = parser(note_namespace=args, is_json="--json" in args_list, embedded=return_result)
+    argument_parser = parser(note_namespace=args, is_json="--json" in args_list, embedded=return_result,
+                             typed=args_list)
     try:
         args = argument_parser.parse_args(args_list, namespace=args)
         receipt_flags = args.command == "receipt" and any(
@@ -2503,6 +2677,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
                     or (not adding and (args.session is not None or args.harness is not None))):
                 argument_parser.error(OBSERVATION_USAGE)
+        if args.command == "doctor" and args.harness is not None and args.query is None:
+            argument_parser.error("--harness requires --query")
         if args.command == "recap":
             # Usage errors, raised before any state is opened or synced.
             if args.days is not None and (args.since is not None or args.until is not None):
@@ -2545,6 +2721,11 @@ def main(argv=None, return_result=False, outside_check=True):
         if context_selftest and args.add_question:
             raise ValueError("--add-question cannot be combined with --mode context")
         read_only_doctor = args.command == "doctor"
+        if read_only_doctor:
+            refusal = _listing_refusal(state)
+            if refusal is not None:
+                refusal.beyin_hint = STATE_LISTING_REFUSED_HINT
+                raise refusal
         read_only_review = args.command == "learn" and args.review
         dry_checkpoint = args.command == "checkpoint" and args.dry_run
         skill_plan = args.command == "skill-import" and args.plan
@@ -2579,7 +2760,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-read", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        if args.command == "note-read":
+            sync = note_reader(vault, state)
         if sync is not None and policy:
             sync.secret_policy = policy
         if writes_source(args) and write_log_client() is not None:
@@ -2596,12 +2779,23 @@ def main(argv=None, return_result=False, outside_check=True):
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
+                # These only list or measure; they neither write the index nor wait for its lock (#1739).
+                read_only_list = (args.command == "audit" or (args.command == "observation" and args.action == "list")
+                                  or (args.command == "learn" and args.list and not args.resolve and not args.candidate))
                 try:
-                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor or read_only_review)
+                    store = engine.MemoryStore(state, vault, read_only=(read_only_context or read_only_doctor
+                                                                        or read_only_review or read_only_list))
+                    if read_only_list and not synced_index(store):
+                        store = engine.MemoryStore(state, vault)
                 except ValueError as exc:
+                    if read_only_list:
+                        if index_locked(exc.__cause__):
+                            raise exc.__cause__ from None  # it has waited for the lock already
+                        # No index yet, or another vault's: open it as before, which creates it or names the problem.
+                        store = engine.MemoryStore(state, vault)
                     # A database file that exists but was never initialized is reported like a
                     # missing index; doctor must not create the schema to answer.
-                    if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
+                    elif not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                         raise
                     if type(exc.__cause__) is sqlite3.DatabaseError and damaged_index(state):
                         doctor_index_damage = exc.__cause__  # named below, with the rebuild step
@@ -2649,6 +2843,7 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "ingest-server":
             _ensure_scripts_path()
             import beyin_v3_ingest_server
+            utf8_output()
             beyin_v3_ingest_server.run_server(vault, host=args.host, port=args.port, token=args.token)
             return 0
         elif args.command == "init":
@@ -2700,9 +2895,11 @@ def main(argv=None, return_result=False, outside_check=True):
                     raise ValueError('inbox-report.json in the runtime state is invalid; fix or remove it first')
                 hygiene.check_inbox_settings(dict(current_inbox, **inbox_changes))
             import beyin_v3_index as index_settings
-            index_changes = bool(args.index_exclude_dir or args.index_include_dir)
+            index_changes = bool(args.index_exclude_dir or args.index_include_dir
+                                 or args.index_exclude_root_dir or args.index_include_root_dir)
             if index_changes:  # validated before anything is saved
-                index_settings.plan(state, vault, args.index_exclude_dir, args.index_include_dir)
+                index_settings.plan_lists(state, vault, args.index_exclude_dir, args.index_include_dir,
+                                          args.index_exclude_root_dir, args.index_include_root_dir)
             if hygiene_changes:  # validated before anything is saved, like the companion limits
                 current_hygiene, hygiene_valid = hygiene.read_settings(state)
                 if not hygiene_valid:
@@ -2860,23 +3057,27 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['inbox_report'], inbox_valid = hygiene.read_inbox_settings(state)
                 if not inbox_valid:
                     result['inbox_report_notice'] = 'inbox-report.json gecersiz; gelen kutusu raporu kapali sayiliyor.'
-            # Machine-local index setting (state/index.json); a release before it ignores the file.
+            # Machine-local index settings (state/index.json and state/index-root.json);
+            # a release before either file ignores it.
             if index_changes:
-                result['index_exclusions'] = {'excluded_dirs': index_settings.save(
-                    state, vault, args.index_exclude_dir, args.index_include_dir)}
+                index_settings.save(state, vault, args.index_exclude_dir, args.index_include_dir,
+                                    args.index_exclude_root_dir, args.index_include_root_dir)
+            index_report = index_settings.exclusions(state, vault)[1]
+            if index_report is not None:  # a vault that never set either keeps its exact output
+                result['index_exclusions'] = {key: value for key, value in index_report.items()
+                                              if key not in ('pruned', 'pruned_dirs')}
+            if index_changes:
                 result['index_exclusions_notice'] = 'Klasor haric tutma listesi kaydedildi; bir sonraki sync ile uygulanir.'
                 result['status'] = 'saved'
-            else:
-                excluded_names, index_error, index_present = index_settings.read(state, vault)
-                if index_present:  # a vault that never set this keeps its exact output
-                    result['index_exclusions'] = {'excluded_dirs': excluded_names}
-                if index_error is not None:
-                    result['index_exclusions']['error'] = index_error
-                    kept = sorted(index_settings.last_applied(state) - {index_settings.dir_key(name) for name in excluded_names})
-                    if kept:
-                        result['index_exclusions']['kept'] = kept
-                    result['index_exclusions_notice'] = ('index.json gecersiz; listede okunabilen adlar ve son taramanin '
-                                                         'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
+            elif index_report is not None and 'error' in index_report:
+                root_error, error = index_report.get('root_error'), index_report['error']
+                bad_file = (index_settings.CONFIG_NAME if root_error is None
+                            else index_settings.ROOT_CONFIG_NAME
+                            if error == f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
+                            else f'{index_settings.CONFIG_NAME} / {index_settings.ROOT_CONFIG_NAME}')
+                result['index_exclusions_notice'] = (
+                    bad_file + ' gecersiz; listede okunabilen adlar ve son taramanin '
+                    'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
             import beyin_v3_parallel as parallel
             if args.parallel_sessions is not None:
@@ -2935,9 +3136,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if env_overrides:
                 result['env_overrides'] = env_overrides
         elif args.command == "jev":
-            laya = {key: value for key, value in (("base_url", args.base_url), ("model", args.model)) if value is not None}
+            options = {key: value for key, value in (("base_url", args.base_url), ("model", args.model)) if value is not None}
             if args.mode == "status":
-                if args.enable or args.disable or args.provider or laya:
+                if args.enable or args.disable or args.provider or options:
                     raise ValueError("jev status reads only; use jev off/shadow/on with --enable/--disable/--provider")
                 result = jev_client().status(state)
                 if args.check:
@@ -2950,8 +3151,19 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 if args.check:
                     raise ValueError("--check works only with jev status")
-                result = jev_client().set_mode(state, args.mode, enable=args.enable, disable=args.disable,
-                                                provider=args.provider, laya=laya or None)
+                try:
+                    result = jev_client().set_mode(state, args.mode, enable=args.enable, disable=args.disable,
+                                                   provider=args.provider, laya=options or None)
+                except ValueError as exc:
+                    # Each provider validates its own model. Preserve the legacy CLI usage error
+                    # for unknown names without restricting model IDs accepted by other providers.
+                    if (args.model is not None and args.model not in JevModels(LAYA_MODELS)
+                            and str(exc) in ("openrouter_model_invalid", "google_model_invalid", "openai_model_invalid",
+                                             "laya_option_invalid", "laya_option_requires_laya_provider")):
+                        shown = "(value not repeated)" if jev_client().is_known_key(state, args.model) else repr(args.model)
+                        argument_parser.error(f"argument --model: invalid choice: {shown} "
+                                              "(choose from 'multilingual', 'english')")
+                    raise
                 result["context_mode"] = jev_context_mode(vault)
                 result = jev_advice(result)
                 result["changed"] = True
@@ -3002,6 +3214,13 @@ def main(argv=None, return_result=False, outside_check=True):
                         switches['error'].removeprefix(parts_module.PARTS_FILE + ': ')), vault / parts_module.PARTS_FILE))
                 elif switches['held']:
                     result['parts_held'] = switches['held']
+            try:  # information only (#1534); absent when no prompt ran out of time
+                from beyin_v3_hook import TIMEOUT_LOG_DAYS, recent_timeouts
+                timeouts = recent_timeouts(state)
+                if timeouts:
+                    result['context_timeouts'] = {'days': TIMEOUT_LOG_DAYS, 'count': len(timeouts), 'last_at': timeouts[-1]}
+            except ImportError:
+                pass  # an interrupted update can leave an older hook module beside this CLI
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
                 if not gate and filename == 'receipt-gaps.json':
                     result[filename] = None
@@ -3024,7 +3243,17 @@ def main(argv=None, return_result=False, outside_check=True):
                                                   if isinstance(local_context, dict)
                                                   and isinstance(local_context.get('enabled'), bool) else None)
             except (OSError, ValueError):
+                local_context = None
                 result['hermes_local_context'] = None
+            result['hermes_module_current'] = None
+            if isinstance(local_context, dict):
+                digest = local_context.get('module_sha256')
+                if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
+                    try:
+                        module = vault / '.claude/scripts/beyin_v3_hermes.py'
+                        result['hermes_module_current'] = hashlib.sha256(module.read_bytes()).hexdigest() == digest
+                    except OSError:
+                        pass
             result['legacy_external_schedules'] = 'not_inspected; review custom OS/compiler schedules before migration'
             try:  # information only: the last scheduled-check run, if the user set one up (#267)
                 _ensure_scripts_path()
@@ -3207,6 +3436,24 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # never hides the rest of doctor
                 result['companion_rules_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
                 result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
+                diagnosis = {'harness': args.harness or 'claude', 'measurement': 'reference_only'}
+                try:
+                    import beyin_v3_companion as companion
+                    prefs = result['preferences']
+                    if prefs is None:
+                        diagnosis['status'] = 'preferences_invalid'
+                    elif prefs['context_mode'] == 'off':
+                        diagnosis['status'] = 'context_off'
+                    else:
+                        from beyin_v3_hook import receipt_context
+                        diagnosis = companion.diagnose_project_rule_query(
+                            engine.MemoryStore(state, vault, read_only=True), diagnosis['harness'], args.query,
+                            prefs['context_chars'], receipt_context(vault, state),
+                            context_mode=prefs['context_mode'], cwd=os.getcwd())
+                except Exception as exc:  # never hides the rest of doctor
+                    diagnosis.update(status='unavailable', error=type(exc).__name__)
+                result['project_rule_diagnosis'] = diagnosis
             try:
                 import beyin_v3_references as references
                 result['instruction_references'] = references.check(vault)
@@ -3250,6 +3497,13 @@ def main(argv=None, return_result=False, outside_check=True):
                         result['knowledge_freshness'] = knowledge_freshness(vault, db, now=time.time())
             except Exception as exc:
                 result['knowledge_freshness'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            try:  # information only (#1740): old paths in receipts are expected and never raise the status
+                if store is not None:
+                    from beyin_v3_projections import missing_receipt_refs
+                    with store._connect() as db:
+                        result['receipt_refs'] = missing_receipt_refs(vault, db)
+            except Exception as exc:
+                result['receipt_refs'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['instruction_conflicts'] = check_instruction_conflicts(vault)
             result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
             # Entries beside the skills that this vault never owned. Information only.
@@ -4161,8 +4415,9 @@ def main(argv=None, return_result=False, outside_check=True):
                 if 'session' not in payload and (session := env_session(harness)):
                     payload['session'] = session
             session = payload.get('session')
-            # Hermes Desktop raw IDs exceed the stored receipt limit (#1415).
-            if isinstance(session, str) and re.fullmatch(r'[a-zA-Z0-9_-]{65,}', session):
+            # A raw ID a receipt cannot store takes the checkpoint's and the hook's key (#1415): Hermes
+            # Desktop IDs are too long, channel IDs such as telegram:42 use characters it refuses.
+            if isinstance(session, str) and session.strip() and not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', session):
                 from beyin_v3_parallel import receipt_session
                 session = receipt_session(session)
             result = sync.receipt(payload["event_id"], payload["summary"],
@@ -4345,9 +4600,11 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
             error["hint"] = exc.beyin_hint
+        elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
+            error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
-        elif args.command in ("sync", "receipt") and state is not None and state_write_refused(exc, state):
+        elif args.command in ("sync", "receipt", "note-read") and state is not None and state_write_refused(exc, state):
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
         elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
             for key, value in RECOVERY_REQUIRED.items():

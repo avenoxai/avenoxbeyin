@@ -42,7 +42,7 @@ kopyalama talimatı değildir.
 | `.presence/` | yalnız `parallel-sessions` açıksa | Açık oturumlar için kısa ömürlü JSON işaretleridir. Oturum kimliği ve zaman damgaları taşır; istem metni ya da çalışma klasörü taşımaz. Git ya da bulut eşitlemesi, bu metadata'yı da taşır. |
 | `knowledge/conversations/` | yalnız chat trace açık ve özet yazılmışsa | Kullanıcı/ajan konuşmasından üretilen Markdown özetleridir; not metni gibi eşitlenir ve içerik taşıyabilir. |
 | `daily/v3/`, `knowledge/v3/` | hayır | Bu görünümler yerel veritabanındaki receipt'lerden üretilir (`beyin_v3_projections.py` `project_receipts()`). Receipt'ler eşitlendiyse aynı saat dilimindeki iki makinede aynı çıkar; dosya adı makinenin yerel günüdür, farklı saat dilimindeki makineler aynı receipt'i farklı güne koyabilir. Git'e alınırlarsa öbür makineden gelen dosya elle düzenlenmiş sayılır (`manual receipt view edit preserved`) ve o görünüm artık güncellenmez. |
-| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makine **aynı sürüme** geçerken onu kendi bloğu sayar ve çakışma vermez; ancak ara sürüm atlanırsa (ör. ilk makine `3.20`'ye geçtikten sonra öbür makine doğrudan daha yeni bir bloğa sahip sürüme geçerse) kurucu bunu yönetilen blok değişikliği (`Reinstall conflict: managed file changed AGENTS.md`) olarak bildirir. Bu durumda `<!-- beyin-v3:start -->`...`<!-- beyin-v3:end -->` dışındaki kullanıcı metnini koruyarak ara sürümle hizalayın ya da bloğu güncelleyin. |
+| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makine **aynı sürüme** geçerken onu kendi bloğu sayar ve çakışma vermez. Ara sürüm atlanırsa da (ör. ilk makine `3.20`'ye geçtikten sonra öbür makine doğrudan daha yeni bir bloğa sahip sürüme geçerse) kurucu 3.7.0 ve sonrasının resmi bloklarını birebir tanır ve yenisiyle değiştirir (#1215). İşaretlerin (`<!-- beyin-v3:start -->`...`<!-- beyin-v3:end -->`) içinde tek karakterlik bir düzenleme varsa, blok parça seçimleriyle (ör. kapalı companion) kısaltılmışsa ya da kurucu bu listeyi taşımayan bir sürümse güncelleme `Reinstall conflict: managed file changed AGENTS.md` ile durur. Bu durumda kendi satırlarını işaretlerin dışına taşı ve bloğu bu makinede kurulu sürümün metnine döndür. |
 | Kurulum dosyaları | hayır | Bir kısmı bu makinenin yollarını taşır (`.beyin-runtime.json`, hook dosyaları, Hermes ve OMP eklentileri); geri kalanı bu makinede kurulu sürüme aittir. Güncellemeyi önce yapan makinenin dosyaları git'le öbürüne geçerse o makinenin kurulum kaydıyla uyuşmaz; yeniden kurulum `Reinstall conflict: managed file changed` hatasıyla durur. |
 
 `--daily-layout flat` seçildiğinde üretilen günlükler `daily/YYYY-MM-DD.md` içindedir.
@@ -319,6 +319,28 @@ python3 beyin.py context --no-sync "aranacak konu"
 
 Bu yalnızca bu iki komut için elle okuma yoludur; dosya sistemi yazma koruması, Hermes kancaları için bir kopya modu veya Syncthing desteği değildir. Mevcut eşitleme uyarılarını temizlemez.
 
+### Dosya eşitlemesinde üretilen görünümleri dışarıda bırakmak
+
+`daily/v3/` ve `knowledge/v3/` için Git kuralı Syncthing gibi dosya eşitlemelerinde de geçerlidir: her
+makine bu görünümleri kendi receipt'lerinden üretir. Eşitlenirlerse ve iki makine farklı metin üretiyorsa
+(örneğin saat dilimleri farklıysa) öbür makinenin dosyası `untracked receipt view preserved` ya da
+`manual receipt view edit preserved` olarak korunur, durum `degraded` kalır ve oturum başında
+`V3 sync needs attention` görünür. Gidermek için:
+
+1. İki makinede de bu iki klasörü eşitlemeden çıkar. Syncthing'de kasa klasöründeki `.stignore` dosyasına
+   şunları ekle; bu dosya eşitlenmez, her makinede ayrı yazılır:
+
+   ```text
+   /daily/v3
+   /knowledge/v3
+   ```
+
+2. Uyarının göründüğü makinede bir kez `python3 beyin.py sync --recover-views` çalıştır. Yabancı görünümler
+   silinmez, yanlarındaki `.archive/` klasörüne taşınır; makine kendi görünümlerini yeniden üretir.
+
+Receipt'ler ve notlar eşitlenmeye devam eder. Bu, makineyi salt okunur yapmaz: orada çalışan ajan
+kasaya yine yazabilir.
+
 ### Last-Session kartlarını başka bir araçla birleştirme
 
 `checkpoint` kartı şu satırlarla sınırlar. `kısa-id` 8, `sahip` ve `revizyon` 64 küçük onaltılık karakterdir.
@@ -496,6 +518,32 @@ Eski state yoksa kurucu kayıtsız bulduğu kurulum dosyalarını (`.beyin-runti
 içlerindeki eski Beyin girdileri, Windows'un PowerShell `-EncodedCommand` biçiminde olsalar da
 kurulumda Beyin'in kendi girdisi olarak tanınır ve yenileriyle değiştirilir; yanlarında
 çalışmayan bir kopya kalmaz.
+
+### Eski state'e artık ulaşılamıyorsa
+
+Kurulumun yapıldığı makine yoksa ya da vault, kapanınca state'i silinen geçici bir ortamda
+kurulduysa `--state` ile verilecek eski klasör de yoktur
+([#1148](https://github.com/avenoxai/avenoxbeyin/issues/1148)). O zaman bu makinede yeni bir
+kayıt oluştur. Kurucu notlarına dokunmaz, yalnız listelediği kurulum dosyalarını yeniden yazar:
+
+1. Vault'un yedeğini al.
+2. Doğrulanmış paketin kurucusunu önce `--plan` ile çalıştır; bu adım hiçbir şey yazmaz:
+
+   ```text
+   python3 scripts/install_v3.py --vault "/yol/Beynim" --plan
+   ```
+
+3. Hata iletisinde `Unmanaged file conflict` ile başlayan her yolu, klasör düzenini koruyarak
+   vault'un **dışındaki** bir klasöre taşı. Silme: bir dosyaya kendi satırını eklediysen o satır
+   yalnız orada kalır. İletide `G\u00fcncelle` gibi görünen ad `Güncelle`dir.
+4. Aynı komutu `--plan` olmadan çalıştır. Kurucu taşıdığın dosyaları bu makinenin yollarıyla yazar.
+5. `python3 beyin.py doctor` çıktısında `hook_paths` durumu `ok` olmalıdır. Kendi satırların varsa
+   kenara aldığın kopyadan geri ekle; skill metninin yeri `.agents/skills-local/<skill>.md`
+   dosyasıdır.
+
+Vault paketle aynı sürümdeyse liste yalnız yol taşıyan birkaç dosyadır. Vault eski bir sürümde
+kaldıysa `.claude/scripts/` altındaki betikler de listeye girer; adımlar aynıdır. Eski sürümün
+`beyin.py update` komutunu bu vault'ta çalıştırma, paketin kurucusunu kullan.
 
 ## Nasıl doğrulandı
 

@@ -19,7 +19,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import windows_runtime_env
+from v3_package_helpers import unhurried_advisor, windows_runtime_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -572,6 +572,7 @@ class GateTest(StoreCase):
 
     def setUp(self):
         super().setUp()
+        unhurried_advisor(self, advisor)
         self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls. RELEVANT')
         self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.')
         self.record('rollback', 'Undo a release: revert the previous commit, then deploy again.')
@@ -747,6 +748,7 @@ spec = importlib.util.spec_from_file_location('hook_under_test', hook)
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
+module.HOOK_BUDGET = 60  # what the turn says, not how fast
 sys.argv = ['hook', '--vault', vault, '--state', state, '--harness', 'claude']
 sys.stdin = io.StringIO(json.dumps({'hook_event_name': 'UserPromptSubmit', 'prompt': 'how do we deploy the quartz site',
                                     'session_id': 'sentetik'}))

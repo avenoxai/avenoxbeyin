@@ -21,7 +21,7 @@ if str(SCRIPTS) not in sys.path:
 import beyin_v3 as runtime  # noqa: E402
 import beyin_v3_preferences as prefs  # noqa: E402
 import beyin_entry  # noqa: E402
-from v3_package_helpers import inherited_env  # noqa: E402
+from v3_package_helpers import inherited_env, patient_hook  # noqa: E402
 
 
 def _make_record(i, text_len, *, metadata=False, extra_text=""):
@@ -282,7 +282,7 @@ class ContextShareEndToEndTest(unittest.TestCase):
         if prompt is not None:
             payload['prompt'] = prompt
         res = subprocess.run(
-            [sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+            [sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
              '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
             input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
             env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=60,

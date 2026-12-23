@@ -36,6 +36,7 @@ spec = importlib.util.spec_from_file_location('hook_under_test', hook)
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
+module.HOOK_BUDGET = 60  # what the turn says, not how fast
 sys.argv = ['hook', '--vault', vault, '--state', state, '--harness', 'claude']
 sys.stdin = io.StringIO(json.dumps(payload))
 buffer = io.StringIO()

@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import os
@@ -43,6 +44,23 @@ class LearningCandidateLedgerTest(unittest.TestCase):
         ledger.write_bytes(raw)
         self.assertEqual(learning.resolve_candidates(self.state, 'session'), 0)
         self.assertEqual(ledger.read_bytes(), raw)
+
+    def test_a_candidate_after_an_unterminated_last_line_starts_on_its_own_line(self):
+        whole = json.dumps({'id': 'whole', 'session': 'one', 'candidate': 'Whole row', 'status': 'candidate'}).encode()
+        ledger = self.state / learning.LEARNING_STATE_FILE
+        for deduplicate in (False, True):
+            for tail, kept in ((b'{"id": "torn", "session": "one", "cand', []), (whole, ['whole'])):
+                with self.subTest(deduplicate=deduplicate, tail=tail):
+                    ledger.unlink(missing_ok=True)
+                    first = learning.stage_candidate(self.state, 'one', 'First candidate')
+                    with ledger.open('ab') as handle:
+                        handle.write(tail)
+                    before = ledger.read_bytes()
+                    added = learning.stage_candidate(self.state, 'one', 'Next candidate', deduplicate=deduplicate)
+                    self.assertEqual([item['id'] for item in learning.list_candidates(self.state)],
+                                     [first['id'], *kept, added['id']])
+                    self.assertEqual(ledger.read_bytes(),
+                                     before + b'\n' + json.dumps(added, ensure_ascii=False).encode() + b'\n')
 
     def test_startup_budget_never_reports_a_partial_count(self):
         first = learning.stage_candidate(self.state, 'one', 'First candidate')
@@ -135,14 +153,51 @@ class LearningCandidateLedgerTest(unittest.TestCase):
         self.assertIsNotNone(res)
         self.assertEqual(res.get('decision'), 'block')
         self.assertIn("Öğrenilen: yok", res.get('reason', ''))
-        # The command in the reminder runs on every platform and names this session, so a
+        # The command in the reminder runs on this platform and names this session, so a
         # harness without a session variable (Codex) stages into the right window.
-        self.assertIn('python3 beyin.py learn --session ' + session_hash + ' --candidate', res['reason'])
-        self.assertNotIn('py -3', res['reason'])
+        self.assertIn(hook._local_cli('python3 beyin.py') + ' learn --session ' + session_hash + ' --candidate',
+                      res['reason'])
 
         # Subsequent Stop passes open (agent answered challenge or routine edit)
         res2 = hook.receipt_reminder(payload_stop, self.state, 'claude', 'Stop', vault=self.vault)
         self.assertIsNone(res2)
+
+    def test_every_vault_reminder_names_the_windows_launcher_and_the_bridge_keeps_its_own(self):
+        windows = functools.partial(hook._local_cli, platform='nt', which=str)
+        reasons = {}
+        with mock.patch.object(hook, '_local_cli', windows):
+            for name, bridge in (('vault', None), ('bridge', 'BRIDGE_CLI')):
+                session_id = 'launcher-' + name
+                session_hash = hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:24]
+                stop = lambda: hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop',
+                                                     vault=self.vault, bridge_cli=bridge)
+                hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'PostToolUse',
+                                      vault=self.vault, bridge_cli=bridge)
+                time.sleep(0.02)
+                reasons[name] = [stop()['reason']]
+                self.engine.receipt(session_id, 'Refactored auth module.\nÖğrenilen: yok', ['notes/task.md'], 'claude',
+                                    session=session_hash)
+                reasons[name].append(stop()['reason'])
+        for command, reason in zip(('receipt', 'learn'), reasons['vault']):
+            self.assertIn('py -3 beyin.py ' + command, reason)
+            self.assertNotIn('python3', reason)
+        for reason in reasons['bridge']:
+            self.assertIn('BRIDGE_CLI', reason)
+            self.assertNotIn('beyin.py', reason)
+
+        # The opening line of a session, through the hook's own entry point.
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        learning.stage_candidate(self.state, 'earlier', 'Sentetik ders', 'notes/task.md')
+        probe = ('import sys; sys.path.insert(0, sys.argv.pop(1)); import beyin_v3_hook as hook; '
+                 'hook.HOOK_BUDGET = hook.SYNC_WAIT = 60; '  # what it says must not depend on the runner's speed
+                 'real = hook._local_cli; hook._local_cli = lambda text: real(text, "nt", str); hook.main()')
+        opened = subprocess.run([sys.executable, '-c', probe, str(ROOT / 'template/.claude/scripts'), '--vault',
+                                 str(self.vault), '--state', str(self.state), '--harness', 'claude'],
+                                input=json.dumps({'hook_event_name': 'SessionStart', 'session_id': 'launcher-opening'}),
+                                capture_output=True, encoding='utf-8', timeout=120,
+                                env=dict(self.env, BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1'))
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        self.assertIn('learning candidates with py -3 beyin.py learn --list --all', opened.stdout)
 
     def test_candidate_staged_as_the_no_learning_reminder_says_is_resolved_by_a_later_receipt(self):
         # #757: the told command had no --source, so the candidate was stored with source ""
@@ -257,7 +312,7 @@ class LearningCandidateLedgerTest(unittest.TestCase):
                 self.engine.receipt('old-cli-' + name, 'İş bitti.\n' + line, ['notes/task.md'], 'claude',
                                     session=session_hash)
                 res = hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop', vault=self.vault)
-                self.assertEqual(res, {'decision': 'block', 'reason': reason})
+                self.assertEqual(res, {'decision': 'block', 'reason': hook._local_cli(reason)})
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         from unittest import mock

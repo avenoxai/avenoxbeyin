@@ -17,6 +17,7 @@ import unittest
 from v3_package_helpers import INSTALLER, ROOT, inherited_env, isolated_env, run_python
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3  # noqa: E402
 import beyin_v3_companion as companion  # noqa: E402
 import beyin_v3_exclusions as exclusions  # noqa: E402
 import beyin_v3_launchers as launchers  # noqa: E402
@@ -109,6 +110,7 @@ class RegistryTest(unittest.TestCase):
 
     def test_seed_and_skill_names_follow_their_sources(self):
         self.assertEqual(parts.PERSON_TEMPLATE, INSTALL.PERSON_TEMPLATE_PATH)
+        self.assertEqual(beyin_v3.MemoryStore.PERSON_TEMPLATE, INSTALL.PERSON_TEMPLATE_PATH)
         self.assertEqual(parts.COMPANION_DIRECTORY, companion.DEFAULT_DIRECTORY)
         self.assertEqual(set(parts.COMPANION_STARTERS), set(companion.STARTERS))
         self.assertEqual(parts.SKILLS, INSTALL.STARTER_SKILLS + tuple(name for name, _ in INSTALL.EMBEDDED_SKILLS))

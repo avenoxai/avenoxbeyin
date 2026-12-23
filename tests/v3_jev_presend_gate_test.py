@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
+
+from v3_package_helpers import unhurried_advisor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -65,6 +68,7 @@ class _Base(unittest.TestCase):
         env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        unhurried_advisor(self, advisor)
 
     def note(self, ident, text, **extra):
         path = self.vault / (ident + '.md')
@@ -267,6 +271,231 @@ class AutoContextBudgetTest(_Base):
 
 
 
+class ChangedBetweenCheckAndDispatchTest(_Base):
+    """What was checked under one setting is never sent under another one."""
+
+    def setUp(self):
+        super().setUp()
+        clock = patch.object(client, 'time', wraps=time)
+        clock.start().monotonic.return_value = 1.0
+        self.addCleanup(clock.stop)
+        os.environ['GEMINI_API_KEY'] = 'synthetic-gemini'
+        self.quote = 'Quartz deploy rollback runs make rollback.'
+        self.row = self.note('server', '# Sunucu\n\n' + self.quote + '\n', project='quartz')
+
+    def evidence(self):
+        return [dict(record_id=self.row['id'], source_sha256=self.row['source_sha256'], quote=self.quote)]
+
+    def proposal(self):
+        return dict(status='proposed', project='quartz', claim='Quartz rollback uses make rollback.', evidence=self.evidence())
+
+    def paths(self):
+        def auto():
+            local = self.store.context_for('claude', 'quartz deploy rollback', strict=True)
+            return advisor.auto_context(self.store, 'claude', 'quartz deploy rollback', local, budget_chars=6000,
+                                        transport=self.transport)
+        claims = [dict(text='Quartz rollback uses make rollback.', citations=self.evidence())]
+        return dict(
+            context=lambda: advisor.advise_context(self.store, 'quartz deploy rollback', project='quartz', transport=self.transport),
+            review=lambda: advisor.review_candidate(self.store, self.proposal(), project='quartz', transport=self.transport),
+            answer=lambda: advisor.verify_answer(self.store, claims, project='quartz', transport=self.transport),
+            memory=lambda: assess_memory(self.store, self.proposal(), project='quartz', transport=self.transport),
+            auto_context=auto)
+
+    def run_with(self, change, path):
+        """Run one advisor path; `change` happens after its checks, as the client is called."""
+        self.calls.clear()
+        real, reached, once = client.evaluate, [], threading.Lock()
+
+        def evaluate(*args, **kwargs):
+            with once:  # a split pool calls from several threads: one change, seen by all of them
+                if not reached:
+                    change()
+                reached.append(True)
+            return real(*args, **kwargs)
+        with patch.object(client, 'evaluate', evaluate):
+            self.paths()[path]()
+        return bool(reached)
+
+    def test_every_path_sends_when_nothing_changes(self):
+        for path in self.paths():
+            with self.subTest(path=path):
+                client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                self.assertTrue(self.run_with(lambda: None, path))
+                self.assertEqual(len(self.calls), 1)
+
+    def test_switching_on_during_a_review_never_sends_unscreened_evidence(self):
+        self.row = self.note('local', '# Sunucu\n\n' + self.quote + '\npassword: ' + MARKER + '\n', project='quartz',
+                             remote_allowed=False)
+        for before in (dict(mode='off'), dict(mode='on', disable=['review'])):
+            for provider in ('typesafe', 'google'):
+                with self.subTest(before=before, provider=provider):
+                    client.set_mode(self.state, **before)
+                    self.assertTrue(self.run_with(
+                        lambda: client.set_mode(self.state, 'shadow', provider=provider, enable=['review']), 'review'))
+                    self.assertFalse(self.calls)
+
+    def test_a_provider_chosen_during_the_checks_gets_nothing_from_that_call(self):
+        for path in self.paths():
+            with self.subTest(path=path):
+                client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), path))
+                self.assertFalse(self.calls)
+
+    def test_a_change_during_the_last_source_check_still_stops_the_request(self):
+        changes = dict(off=lambda: client.set_mode(self.state, 'off'),
+                       provider=lambda: client.set_mode(self.state, 'on', provider='google'),
+                       kill_switch=lambda: (self.state / 'jev.disabled').write_text(''))
+        real = advisor._source_guard
+        for path in self.paths():
+            for name, change in changes.items():
+                with self.subTest(path=path, change=name):
+                    (self.state / 'jev.disabled').unlink(missing_ok=True)
+                    client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                    self.calls.clear()
+                    checks, results = [], []
+
+                    def guard(*args, **kwargs):
+                        check = real(*args, **kwargs)
+
+                        def run():
+                            ready = check()
+                            checks.append(ready)
+                            if len(checks) == 2:  # the check in the dispatch worker
+                                change()
+                            return ready
+                        return run
+                    evaluate = client.evaluate
+                    with patch.object(advisor, '_source_guard', guard), \
+                            patch('beyin_v3_memory_assessment._source_guard', guard), \
+                            patch.object(client, 'evaluate', lambda *a, **k: results.append(evaluate(*a, **k)) or results[-1]):
+                        self.paths()[path]()
+                    self.assertEqual(checks, [True, True])
+                    self.assertFalse(self.calls)
+                    self.assertEqual([(r['diagnostics'], r['network_requests'], r['http_requests']) for r in results],
+                                     [(['configuration_changed'], 0, 0)])
+        (self.state / 'jev.disabled').unlink(missing_ok=True)
+
+    def test_a_key_file_changed_during_the_last_source_check_stops_the_request(self):
+        keyfile = self.state / 'keys.env'
+        real = advisor._source_guard
+        for name, change in (('address', lambda: keyfile.write_text('TYPESAFE_BASE_URL=https://b.invalid')),
+                             ('key', lambda: keyfile.write_text('TYPESAFE_BASE_URL=https://a.invalid\nTYPESAFE_API_KEY=other')),
+                             ('removed', keyfile.unlink), ('nothing', lambda: None)):
+            with self.subTest(change=name), patch.dict(os.environ):
+                del os.environ['TYPESAFE_API_KEY']
+                keyfile.write_text('TYPESAFE_BASE_URL=https://a.invalid\nTYPESAFE_API_KEY=synthetic-key')
+                (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', env_file=str(keyfile))), encoding='utf-8')
+                self.calls.clear()
+                checks = []
+
+                def guard(*args, **kwargs):
+                    check = real(*args, **kwargs)
+
+                    def run():
+                        checks.append(check())
+                        if len(checks) == 2: change()
+                        return checks[-1]
+                    return run
+                with patch.object(advisor, '_source_guard', guard):
+                    result = self.paths()['context']()['jev']
+                self.assertEqual(len(self.calls), int(name == 'nothing'))
+                if name != 'nothing':
+                    self.assertEqual((result['network_requests'], result['http_requests']), (0, 0))
+
+    def test_laya_reads_the_setting_after_the_source_check(self):
+        import beyin_v3_laya as laya
+        client.set_mode(self.state, 'shadow', provider='laya')
+        sent, checks = [], []
+
+        def guard():
+            checks.append(True)
+            if len(checks) == 3:  # before the call, in the worker, then before the first request
+                client.set_mode(self.state, 'off')
+            return True
+        card = dict(id='one', title='A', statement='B', scope='user', domains=['all'])
+        with patch.object(laya, 'post', lambda *args: sent.append(args) or {}):
+            result = client.evaluate(self.state, 'question', [card], source_guard=guard)
+        self.assertEqual((len(checks), sent, result['http_requests']), (3, [], 0))
+        self.assertIn('configuration_changed', result['diagnostics'])
+
+    def test_a_pool_split_into_several_requests_is_bound_too(self):
+        for i in range(5):
+            self.note('extra%d' % i, 'Quartz deploy rollback step %d. ' % i + 'Uzun metin. ' * 60, project='quartz')
+        (self.state / 'jev.json').write_text(json.dumps(dict(mode='on', max_input_chars=6000)), encoding='utf-8')
+        self.assertTrue(self.run_with(lambda: None, 'context'))
+        self.assertGreater(len(self.calls), 1)
+        self.assertTrue(self.run_with(lambda: client.set_mode(self.state, 'on', provider='google'), 'context'))
+        self.assertFalse(self.calls)
+
+    def test_a_folder_rule_written_during_the_checks_is_honoured(self):
+        policy = self.vault / '.beyin-remote.json'
+        for path in self.paths():
+            for text in ('{"local_only_files": ["server.md"]}', '{broken'):
+                with self.subTest(path=path, text=text):
+                    # Saving the setting again also keeps an earlier answer out of the cache.
+                    client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                    try:
+                        self.assertTrue(self.run_with(lambda: policy.write_text(text, encoding='utf-8'), path))
+                    finally:
+                        policy.unlink()
+                    self.assertFalse(self.calls)
+
+    def test_a_note_edited_during_the_checks_is_not_sent(self):
+        client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+        source = self.vault / 'server.md'
+        original = source.read_bytes()
+        for path in self.paths():
+            with self.subTest(path=path):
+                try:
+                    self.assertTrue(self.run_with(
+                        lambda: source.write_bytes(b'---\nremote_allowed: false\n---\n' + original), path))
+                finally:
+                    source.write_bytes(original)
+                self.assertFalse(self.calls)
+
+    def test_a_permission_changed_only_in_the_index_is_honoured(self):
+        # update_task leaves the Markdown file, and so its hash, as it was.
+        for path in self.paths():
+            for change in (dict(remote_allowed=False), dict(sensitivity='sensitive'), dict(visibility='private'),
+                           dict(project='elsewhere')):  # still sendable, but no longer in the scope that was asked
+                with self.subTest(path=path, change=change):
+                    client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                    row = next(r for r in self.store._records() if r['id'] == 'server')
+                    before = {k: row.get(k) for k in change}
+                    try:
+                        self.assertTrue(self.run_with(lambda: self.store.update_task('server', row['revision'], change), path))
+                    finally:
+                        self.store.update_task('server', row['revision'] + 1, dict(dict(
+                            remote_allowed=True, sensitivity='internal', visibility='internal'), **{
+                                k: v for k, v in before.items() if v is not None}))
+                    self.assertFalse(self.calls)
+
+    def test_a_row_rewritten_under_the_same_revision_is_honoured(self):
+        def rewrite(**change):
+            with self.store._connect() as db:
+                [payload] = db.execute("SELECT payload FROM records WHERE id='server'").fetchone()
+                db.execute("UPDATE records SET payload=? WHERE id='server'", (json.dumps(dict(json.loads(payload), **change)),))
+        for path in self.paths():
+            with self.subTest(path=path):
+                client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+                try:
+                    self.assertTrue(self.run_with(lambda: rewrite(remote_allowed=False), path))
+                finally:
+                    rewrite(remote_allowed=True)
+                self.assertFalse(self.calls)
+
+    def test_a_local_only_neighbour_does_not_stop_the_notes_that_may_be_sent(self):
+        self.note('home', 'Quartz deploy rollback at home.', project='quartz')
+        (self.vault / '.beyin-remote.json').write_text('{"local_only_files": ["home.md"]}', encoding='utf-8')
+        client.set_mode(self.state, 'on', provider='typesafe', enable=['auto_context'])
+        for path in ('context', 'auto_context'):
+            with self.subTest(path=path):
+                self.assertTrue(self.run_with(lambda: None, path))
+                self.assertEqual(len(self.calls), 1)
+                self.assertNotIn('at home', self.sent())
+
+
 class HomepageStaysOnTheBudgetPathTest(unittest.TestCase):
     """A workspace homepage among the involved records must not bring back a full-index pass."""
 
@@ -278,6 +507,7 @@ class HomepageStaysOnTheBudgetPathTest(unittest.TestCase):
         env = patch.dict(os.environ, {'TYPESAFE_API_KEY': 'synthetic-key'}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        unhurried_advisor(self, advisor)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.vault = Path(tmp.name) / 'vault'

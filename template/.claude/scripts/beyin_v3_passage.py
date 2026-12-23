@@ -59,6 +59,20 @@ except ImportError:  # Interrupted update with a 3.25.2 core. Only ranking refin
     def _link_weight(shared, link_terms):
         return 1.0
 
+try:
+    from beyin_v3 import asks_about_topic, empty_question, strip_query_fillers
+except ImportError:  # The same for a core that reads every question word as a topic.
+    def asks_about_topic(query):
+        return False
+
+    empty_question = asks_about_topic
+
+try:
+    from beyin_v3 import blank_person_form
+except ImportError:  # The same for a core that searches the blank form.
+    def blank_person_form(record):
+        return False
+
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
 # second 1,285-note vault 0.20 is the lowest floor that keeps everyday and agent-command
@@ -74,7 +88,7 @@ BLOCK_OVERLAP = 200
 DEFAULT_EXCLUDE = ("daily/", "receipts/")
 CONFIG_NAME = "retrieval.json"
 CACHE_NAME = "passages.json"
-CACHE_VERSION = 2  # 2: each passage also stores its head-only tokens
+CACHE_VERSION = 3  # 2: each passage also stores its head-only tokens; 3: a ```code``` line opens no fence
 # A mixed 8.6k-note pool can exceed 100 MiB. Rejecting its last atomic
 # write leaves every future turn rebuilding the same tail.
 CACHE_MAX_BYTES = 128 * 1024 * 1024
@@ -233,34 +247,58 @@ def dotted_record_scores(query, ranked):
             for _, record in ranked}
 
 
+# watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
+_URL_PAGE_ID = re.compile(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
+
+
 def _clean_query_urls(query):
-    """Clean scheme hosts and bare www, generic-TLD or second-level ccTLD hosts.
-    Other dotted words and URL paths remain unchanged."""
-    pattern = r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]*://)(?:[^\s/@]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])"
+    """Clean hosts and drop URL tails through the end of each whitespace-separated token.
+    Bare hosts lose tails only when recognized and followed by a path. A page id stays."""
+    pattern = re.compile(r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]{0,15}://)(?:[^\s/@?#]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])", re.IGNORECASE)
+
+    def recognized(match):
+        labels = (match.group("host") or match.group("bare")).lower().split(".")
+        return (match.group("scheme") or labels[0] == "www"
+                or labels[-1] in {"com", "net", "org", "io", "dev", "app", "ai", "info", "xyz"}
+                or (len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_TLDS))
+
+    def trim(match):
+        token = match.group()
+        if "?" not in token and "#" not in token:
+            return token
+        for host in pattern.finditer(token):
+            if recognized(host) and (host.group("scheme") or token[host.end():host.end() + 1] == "/"):
+                tail = re.search(r"[?#]", token[host.end():])
+                if tail:
+                    start = host.end() + tail.start()
+                    page = "".join(" " + value for value in _URL_PAGE_ID.findall(token, start))
+                    return token[:start] + page + token[len(token.rstrip(")]}>\"'.,;:!")):]
+                break
+        return token
 
     def clean(match):
         host = (match.group("host") or match.group("bare")).lower()
         labels = host.split(".")
-        second_levels = {"co", "com", "net", "org", "gov", "edu", "ac"}
-        if (not match.group("scheme") and labels[0] != "www"
-                and labels[-1] not in {"com", "net", "org", "io", "dev", "app", "ai", "info", "xyz"}
-                and not (len(labels[-1]) == 2 and labels[-2] in second_levels)):
+        if not recognized(match):
             return match.group()
         if len(labels) == 4 and all(label.isdigit() for label in labels):
             return " "
         if len(labels) > 1:
             tld = labels.pop()
-            if len(tld) == 2 and labels[-1] in second_levels:
+            if len(tld) == 2 and labels[-1] in _SECOND_LEVEL_TLDS:
                 labels.pop()
         return " ".join(label for label in labels if label != "www") + " "
 
-    return re.sub(pattern, clean, query, flags=re.IGNORECASE)
+    return pattern.sub(clean, re.sub(r"\S+", trim, query))
 
 
 def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
     query = _clean_query_urls(query)
-    terms, compounds = _query_compounds(query, _strict_terms(_particle_stripped_tokens(query) - ignored))
+    if empty_question(query):
+        return set(), {}
+    topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
+    terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
     owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "-" not in identifier:
@@ -332,7 +370,8 @@ class IndexPending(RuntimeError):
 # trimmed in _heading. One pattern for both let a heading line with a long run of spaces or
 # tabs backtrack quadratically (about 10 s for 40,000 spaces), inside a hook turn.
 _HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
 _SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
 
 
@@ -474,7 +513,8 @@ def split_blocks(text, target=BLOCK_TARGET, overlap=BLOCK_OVERLAP):
         line_start, offset = offset, offset + len(line)
         marker = _FENCE.match(bare)
         if fence is not None:
-            if marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+            if (marker and marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence)
+                    and not bare[marker.end():].strip()):
                 fence = None
             last = line_start + len(bare)
             continue
@@ -610,8 +650,9 @@ def _valid(entry, text):
 # _tokens must rebuild the cache instead of mixing old and new stems. The probe needs a
 # word every new rule changes; the #430 verb and vowel-loss rules left the 3.11 probe alone,
 # and the later active verb, devir and hyphenated name rules left the 3.12 probe alone.
+# No earlier probe word has the Azerbaijani ə, so its folding needs məktəb.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem")
+          " çalışıyor devri claude-mem məktəb")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
@@ -894,7 +935,8 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     for record in eligible:
         source = str(record.get("source", ""))
         key = _path_key(source)
-        excluded = source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
+        excluded = (source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
+                    or blank_person_form(record))
         if (record["id"] in superseded or not _status_allowed(record, allowed_statuses) or
                 key.startswith("receipts/") or (excluded and not _matches_keep(key, strict_keep))):
             continue
@@ -1022,9 +1064,24 @@ def context_for(store, harness, query, project=None, audience="internal", status
         raise ValueError("invalid query or budget")
     if isinstance(statuses, str):
         statuses = [statuses]
+    records, unchanged = store._signed_records()
+    args = (store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending, write)
+    for trusted in (unchanged, None):
+        result = _context_from(*args, records, trusted)
+        # Read what is about to be delivered: a signature misses a rewrite that kept size and
+        # times, and a note can change or turn private while the passages are ranked.
+        delivered = {r["id"] for r in result["records"]}
+        current, _stale = store._eligible(audience, project, records=[r for r in records if r["id"] in delivered])
+        if {r["id"] for r in current} == delivered:
+            return result
+    # Notes changed during both searches: deliver nothing rather than an unverified note.
+    return pack_context([], limit, budget_chars, result["stale_count"])
+
+
+def _context_from(store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending,
+                  write, records, unchanged):
     config = settings(store.state_dir)
-    records = store._records()
-    eligible, stale_count = store._eligible(audience, project, records=records)
+    eligible, stale_count = store._eligible(audience, project, records=records, unchanged=unchanged)
     superseded = store._superseded_ids(records)
     candidates = pool(store, eligible, statuses, config["exclude"], superseded=superseded,
                       strict_keep=config.get("strict_keep", ()))

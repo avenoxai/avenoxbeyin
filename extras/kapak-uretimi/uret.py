@@ -449,7 +449,8 @@ def build_jobs(args, yol):
             if not path.is_file():
                 die(f'{jsonl.name}:{n} "prompt_file" bulunamadı ya da düz bir dosya değil: {p}')
             return str(path)
-        for n, line in enumerate(read_text(jsonl).splitlines(), 1):
+        # splitlines() JSON metnindeki U+2028 ve U+0085'te de böler; kaydı yalnız \n bitirir.
+        for n, line in enumerate(read_text(jsonl).split('\n'), 1):
             if not line.strip():
                 continue
             try:
@@ -1531,7 +1532,8 @@ def agy_ortami():
 def son_json(out):
     """agy'nin JSON sonucu. Önünde ya da arkasında ek bir satır basarsa son JSON satırı alınır."""
     text = out.decode('utf-8', 'replace')
-    for candidate in [text] + text.splitlines()[::-1]:
+    # splitlines() JSON metnindeki U+2028 ve U+0085'te de böler; kaydı yalnız \n bitirir.
+    for candidate in [text] + text.split('\n')[::-1]:
         try:
             value = json.loads(candidate)
         except ValueError:

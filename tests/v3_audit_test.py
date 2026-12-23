@@ -111,6 +111,18 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertIn(conf['newer_term'], ('dogrulandi', 'verified', 'basarili'))
         self.assertIn('tarihsel', finding['recommendation'])
 
+    def test_turkish_durum_field_is_read_like_status(self):
+        # The core reads `durum` when `status` is missing (_status_value); the audit must too.
+        body = ('Yedekleme betigi gece calisan sunucu yedek gorevi rsync hedef klasor '
+                'kontrol raporu e-posta uyarisi.\n')
+        (self.knowledge / 'yedek-eski.md').write_text(
+            '---\ntitle: Yedekleme betigi\ndurum: çalışıyor\ncreated: 2026-11-01\n---\n' + body, encoding='utf-8')
+        (self.knowledge / 'yedek-yeni.md').write_text(
+            '---\ntitle: Yedekleme betigi\ndurum: çalışmıyor\ncreated: 2026-12-01\n---\n' + body, encoding='utf-8')
+        report = audit_module.audit_memory(self.vault, state=self.state)
+        self.assertEqual([finding['type'] for finding in report['findings']], ['status_contradiction'])
+        self.assertEqual(report['findings'][0]['conflict']['newer_term'], 'calismiyor')
+
     def test_superseded_notes_are_not_flagged_as_open_conflicts(self):
         """When newer note explicitly includes supersedes: [older-note], no open conflict is raised."""
         note_old = self.knowledge / 'redis-cluster.md'

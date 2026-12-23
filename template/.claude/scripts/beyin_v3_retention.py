@@ -91,6 +91,7 @@ _FOLDER_TEMP = {
     'antigravity-sessions': re.compile(r'(?:[0-9a-f]{64}|key)\.json\.[0-9a-f]{32}\.tmp'),
     'antigravity-notices': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
     'correction-cues': re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)\.[0-9a-f]{32}\.tmp'),
+    'bridged-sessions': re.compile(r'[0-9a-f]{64}\.json\.[0-9a-f]{32}\.tmp'),
     # beyin_v3_sync.atomic stages every journal entry here; the replay reads only *.json.
     'markdown-journal': re.compile(r'\.beyin-[a-z0-9_]{8}'),
 }
@@ -113,11 +114,13 @@ _VAULT_WRITTEN = ('', 'receipts', 'daily/v3', 'knowledge/v3')
 VAULT_TEMP_MAX_AGE_SECONDS = 15 * 60
 VAULT_SWEEP_LOCK_SECONDS = 5
 # Per-conversation markers and deferred notices the hook and bridge write (#903); never key.json.
-# Each with its maximum age: correction cues stay for their 7-day window (beyin_v3_corrections).
+# Each with its maximum age: correction cues stay for their 7-day window (beyin_v3_corrections),
+# a bridged session's key as long as the write log rows it names (beyin_v3_writelog, #1738).
 _SESSION_MARKERS = {
     'antigravity-sessions': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
     'antigravity-notices': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
     'correction-cues': (re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)'), 7 * 86400),
+    'bridged-sessions': (re.compile(r'[0-9a-f]{64}\.json'), EVENT_RETENTION_DAYS * 86400),
 }
 
 _JEV_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}\.json')

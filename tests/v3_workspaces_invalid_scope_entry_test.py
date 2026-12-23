@@ -31,6 +31,8 @@ BAD_ENTRIES = (
     ("object_project", "notes/beta", {"id": "beta"}),
     ("empty_project", "notes/beta", ""),
 )
+# Past the JSON decoder's nesting limit on every supported Python (3.15 on macOS decodes about 130,000 levels).
+DEEP = 400000
 
 
 class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
@@ -147,7 +149,7 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
 
     def test_deeply_nested_registry_fails_closed_as_an_invalid_registry(self):
         self.write_scopes("notes/gamma", "gamma")
-        (self.vault / workspaces.WORKSPACES_FILE).write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        (self.vault / workspaces.WORKSPACES_FILE).write_text("[" * DEEP + "]" * DEEP, encoding="utf-8")
         named = r"invalid workspace registry \.beyin-workspaces\.json; expected JSON"
         with self.assertRaisesRegex(ValueError, named):
             workspaces.read_workspaces(self.vault)
@@ -159,7 +161,7 @@ class WorkspaceRegistryInvalidScopeEntryTest(unittest.TestCase):
         self.assertNotIn("RecursionError", done.stdout + done.stderr)
 
     def test_scope_file_nested_past_the_decoder_is_invalid_as_a_whole_not_one_skipped_entry(self):
-        deep = "[" * 100000 + "]" * 100000
+        deep = "[" * DEEP + "]" * DEEP
         for label, raw in (("whole_file", deep),
                            ("project_value", '{"folders": {"notes/alpha": "alpha", "notes/beta": ' + deep + "}}")):
             with self.subTest(file=label):

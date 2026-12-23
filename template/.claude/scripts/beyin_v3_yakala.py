@@ -42,6 +42,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,8 @@ STARTER, CARDS = DEFAULT_INBOX.split('/')
 RAW = '.ham'
 FILES = 'dosyalar'
 STATE_FILE = 'yakala.json'
+RECALL_SIDE_STATE_FILE = 'yakala-hatirla.json'
+RECALL_SIDE_SCHEMA = 1
 DEFUDDLE = 'defuddle@0.19.4'  # pinned: npx runs exactly this release
 LAUNCH_LABEL = 'com.avenoxbeyin.yakala'
 MAC_HOTKEY = 'Control+Option+B'  # Option+Command+B is the bookmarks key in Chrome and Safari
@@ -4521,8 +4524,35 @@ class _WindowsMSAA:
         return tuple(value.value for value in values)
 
 
+# The brand that ends an ordinary window's title: "<page> - [<profile> -] <brand>". A private window ends in its own
+# phrase instead ("Mozilla Firefox Gizli Gezinti", "Navigation privée de Mozilla Firefox"); every language differs.
+GECKO_BRANDS = {'firefox': r'Mozilla Firefox|Firefox Developer Edition|Firefox Nightly|Nightly',
+                'zen': r'Zen(?: Browser| Twilight)?|Twilight'}
+
+
+def _gecko_ordinary_window(title, app):
+    """Whether the title is that of an ordinary window. A private or unrecognised window's page is never read."""
+    title = re.sub('[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', title or '').strip()  # direction marks
+    return bool(re.search(r'(?:^|\s[-–—]\s+)(?:' + GECKO_BRANDS[app] + ')$', title))
+
+
+def _gecko_sight(provider, node):
+    """One read of a visible document: (address, title, rectangle), or None.
+
+    Firefox 162 answers every tree walk with a new COM object, so two reads of one document no longer
+    share an IUnknown (#1667). What the document says about itself, and where it stands, still match.
+    """
+    if provider.integer(node, 13) != 15 or provider.integer(node, 14) & (0x800 | 0x8000 | 0x10000):
+        return None  # not a DOCUMENT, or BUSY, INVISIBLE, OFFSCREEN
+    left, top, width, height = provider.rectangle(node)
+    value = _opera_url(provider.text(node, 11))
+    if not value or not (width > 0 and height > 0):
+        return None
+    return value, re.sub(r'\s+', ' ', provider.text(node, 10)).strip(), (left, top, width, height)
+
+
 def _gecko_document(provider, root, limit=512):
-    """Exactly one visible top-level document; stop before iframe/content descendants."""
+    """Exactly one visible top-level document, (node, sight); stop before iframe/content descendants."""
     # Firefox DocAccessible typeChrome -> CHROME_WINDOW -> MSAA APPLICATION (14).
     # Do not special-case chrome:// strings if an unexpected provider reports DOCUMENT instead.
     pending, seen, found = [(root, 0)], set(), []
@@ -4536,12 +4566,10 @@ def _gecko_document(provider, root, limit=512):
         if state & (0x8000 | 0x10000):  # INVISIBLE or OFFSCREEN: hidden tabs are never visited.
             continue
         if role == 15:  # DOCUMENT: count even an internal/unsupported one, never descend into it.
-            if state & 0x800:  # BUSY
+            sight = _gecko_sight(provider, node)
+            if not sight or found:
                 return None
-            value = _opera_url(provider.text(node, 11))
-            if not value or found:
-                return None
-            found.append((node, {'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip()}))
+            found.append((node, sight))
             continue
         pending.extend((child, depth + 1) for child in provider.children(node, limit - len(seen) - len(pending)))
     return found[0] if len(found) == 1 else None
@@ -4564,22 +4592,22 @@ def _win_pointer_in_window(window, at=None):
     return (point.x, point.y) if under and user.GetAncestor(under, 2) == window else None
 
 
-def _gecko_hover(provider, document, at):
-    """A real MSAA link under the point, whose ancestor chain reaches the selected document."""
+def _gecko_hover(provider, target, at):
+    """A real MSAA link under the point, whose ancestor chain reaches a document with the selected one's sight."""
     if at is None:
         return {}
-    target, node = provider.identity(document), provider.at_point(at)
+    node = provider.at_point(at)
     seen, found = set(), []
     for _ in range(64):
         identity = provider.identity(node)
         if identity in seen:
             return {}
         seen.add(identity)
-        if identity == target:
-            return found[0] if len(found) == 1 else {}
         state, role = provider.integer(node, 14), provider.integer(node, 13)
         if state & (0x800 | 0x8000 | 0x10000):  # BUSY (including loading iframes), INVISIBLE, OFFSCREEN.
             return {}
+        if role == 15 and _gecko_sight(provider, node) == target:
+            return found[0] if len(found) == 1 else {}
         if role == 30:  # ROLE_SYSTEM_LINK
             left, top, width, height = provider.rectangle(node)
             if not (width > 0 and height > 0 and left <= at[0] < left + width and top <= at[1] < top + height):
@@ -4587,10 +4615,10 @@ def _gecko_hover(provider, document, at):
             value = _opera_url(provider.text(node, 11))
             if not value or found:
                 return {}
-            # Keep COM identity private but part of equality between the two reads. A new link
-            # node may reuse the same href/name; retained IUnknown refs prevent pointer reuse.
+            # The place stays private but is part of equality between the two reads: a page that moved
+            # under the pointer is read as moved, even where the next link has the same href and name.
             found.append({'value': value, 'name': re.sub(r'\s+', ' ', provider.text(node, 10)).strip(),
-                          '_identity': identity})
+                          '_place': (left, top, width, height)})
         node = provider.parent(node)
     return {}
 
@@ -4598,27 +4626,30 @@ def _gecko_hover(provider, document, at):
 def _gecko_snapshot(window, app, at=None):
     """Two document selections bracket two hit-tests, all inside the existing reader deadline."""
     identity = _win_document_identity(window, app)
-    if app not in WIN_GECKO or not identity:
+    if app not in WIN_GECKO or not identity or not _gecko_ordinary_window(_win_title(window), app):
         return {}
     provider = _WindowsMSAA()
     try:
         first = _gecko_document(provider, provider.root(window))
         if not first:
             return {}
+        held, seen = first
         point = _win_pointer_in_window(window, at)
         hovered = {}
         try:
-            hovered = _gecko_hover(provider, first[0], point)
-            if hovered and (_gecko_hover(provider, first[0], point) != hovered
+            hovered = _gecko_hover(provider, seen, point)
+            if hovered and (_gecko_hover(provider, seen, point) != hovered
                             or _win_pointer_in_window(window, point) != point):
                 hovered = {}
         except Exception:
             hovered = {}
         second = _gecko_document(provider, provider.root(window))
-        if not second or first[1] != second[1] or provider.identity(first[0]) != provider.identity(second[0]) \
+        # The first node is still held: after a navigation or a tab switch it is gone, hidden or changed,
+        # even where the new document has the same address, title and place.
+        if not second or second[1] != seen or _gecko_sight(provider, held) != seen \
                 or _win_document_identity(window, app) != identity:
             return {}
-        result = dict(first[1])
+        result = {'value': seen[0], 'name': seen[1]}
         if hovered:
             result.update(hover_value=hovered['value'], hover_name=hovered['name'])
         return result
@@ -5322,10 +5353,140 @@ def _escape_scope(front, source, popup, own=()):
     window), 'consume' (the source page is in front: close the popup, keep Esc from the page) or
     'pass' (another window was clicked: close the popup and let that window see Esc too).
 
-    `own` holds the popup's other windows (an image preview): their Esc is theirs, not the popup's."""
+    `own` holds the popup's other windows (an image preview, a Hatırla window opened beside it):
+    their Esc is theirs, not the popup's."""
     if not front or front == popup or front in own:
         return None
     return 'consume' if source and front == source else 'pass'
+
+
+RECALL_STARTUP_GRACE = 10.0  # seconds a launched Hatırla may take to show its window before Ctrl+F opens another
+RECALL_WATCH_MS = 200
+
+
+def _recall_process_alive(proc):
+    """Whether a launched Hatırla child process is still running."""
+    poll = getattr(proc, 'poll', None)
+    if not callable(poll):
+        return False
+    try:
+        return poll() is None
+    except OSError:
+        return False
+
+
+def _recall_starting(data, now=None):
+    """Whether the side-by-side Hatırla launched last is still coming up: alive, window never seen, in grace.
+
+    The window's life, not the process's, decides a second Ctrl+F. Hatırla's Esc destroys the window while
+    the process may still finish a sync; once its window was seen and is gone, Ctrl+F opens a new one.
+    """
+    started = data.get('_recall_started')
+    if data.get('_recall_seen') or not isinstance(started, (int, float)):
+        return False
+    if not _recall_process_alive(data.get('_recall_process')):
+        return False
+    return (time.monotonic() if now is None else now) - started < RECALL_STARTUP_GRACE
+
+
+def _find_recall_window(pid, user32=None, *, configure=True):
+    """Return the HWND of our visible Hatırla Tk window owned by `pid` on Windows, or None."""
+    if type(pid) is not int or pid <= 0:
+        return None
+    try:
+        import ctypes
+        if user32 is None:
+            user32 = ctypes.WinDLL('user32')
+        find_ex = getattr(user32, 'FindWindowExW', None)
+        is_visible = getattr(user32, 'IsWindowVisible', None)
+        get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+        if find_ex is None or is_visible is None or get_pid is None:
+            return None
+        if configure:
+            handle = ctypes.c_void_p
+            find_ex.argtypes = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p]
+            find_ex.restype = handle
+            is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+            get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
+        prev, seen = None, set()
+        for _ in range(64):
+            hwnd = find_ex(None, prev, 'TkTopLevel', 'Hatırla')
+            if type(hwnd) is not int or not hwnd or hwnd in seen:
+                return None
+            seen.add(hwnd)
+            prev = hwnd
+            if not is_visible(hwnd):
+                continue
+            actual = ctypes.c_uint32()
+            get_pid(hwnd, ctypes.byref(actual))
+            if actual.value == pid:
+                return hwnd
+        return None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _focus_existing_recall(pid):
+    """Bring our already-open Hatırla window to the foreground on Windows; return its HWND or None.
+
+    None means there is no such window. Windows may refuse the focus change (SetForegroundWindow returns 0);
+    the window is still open then, so its HWND is returned and the caller does not launch another one.
+    """
+    if type(pid) is not int or pid <= 0:
+        return None
+    hwnd = None
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL('user32')
+        hwnd = _find_recall_window(pid, user32)
+        if not hwnd:
+            return None
+        is_iconic = getattr(user32, 'IsIconic', None)
+        if is_iconic is not None:
+            is_iconic.argtypes, is_iconic.restype = [ctypes.c_void_p], ctypes.c_int
+            if is_iconic(hwnd):
+                user32.ShowWindow.argtypes, user32.ShowWindow.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow.argtypes, user32.SetForegroundWindow.restype = [ctypes.c_void_p], ctypes.c_int
+        user32.SetForegroundWindow(hwnd)
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass  # whatever failed after the lookup, a found window stays found
+    return hwnd
+
+
+def _escape_own_windows(root, user32=None, *, configure=True):
+    """Companion window HWNDs whose Esc belongs to them, not the capture popup."""
+    data = getattr(root, '__dict__', {})
+    handles = set(data.get('_preview_windows') or ())
+    if data.get('_recall_side_active'):
+        pid = data.get('_recall_pid')
+        recall = _find_recall_window(pid, user32, configure=configure) if type(pid) is int and pid > 0 else None
+        if recall:
+            handles.add(recall)
+    return handles
+
+
+def _recall_side_env(root, tcl_error=()):
+    """Geometry, window handle and PID of the open capture popup for a side-by-side Hatırla window."""
+    env = {}
+    errors = (AttributeError, OSError, TypeError, ValueError) + (
+        (tcl_error,) if isinstance(tcl_error, type) else tuple(tcl_error))
+    try:
+        vals = (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height())
+        if all(type(v) is int for v in vals) and vals[2] > 0 and vals[3] > 0:
+            env['BEYIN_HATIRLA_YANINDA'] = '%d,%d,%d,%d' % vals
+    except errors:
+        pass
+    try:
+        hwnd = _win_hwnd(root)
+        if type(hwnd) is int and hwnd > 0:
+            env['BEYIN_HATIRLA_YAKALA_HWND'] = str(hwnd)
+            pid = os.getpid()
+            if type(pid) is int and pid > 0:
+                env['BEYIN_HATIRLA_YAKALA_PID'] = str(pid)
+    except errors:
+        pass
+    return env
 
 
 def _win_escape_modified(event):
@@ -5361,6 +5522,15 @@ def _win_escape_guard(root, popup, source, dismiss):
     user32.UnhookWindowsHookEx.argtypes = [handle]
     user32.GetForegroundWindow.restype = handle
     user32.GetAsyncKeyState.argtypes, user32.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
+    find_ex = getattr(user32, 'FindWindowExW', None)
+    if find_ex is not None:
+        find_ex.argtypes, find_ex.restype = [handle, handle, ctypes.c_wchar_p, ctypes.c_wchar_p], handle
+    is_visible = getattr(user32, 'IsWindowVisible', None)
+    if is_visible is not None:
+        is_visible.argtypes, is_visible.restype = [handle], ctypes.c_int
+    get_pid = getattr(user32, 'GetWindowThreadProcessId', None)
+    if get_pid is not None:
+        get_pid.argtypes, get_pid.restype = [handle, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_uint32
     pressed, hook = threading.Event(), None
     active = {'on': True}
     modifiers = set()
@@ -5385,7 +5555,8 @@ def _win_escape_guard(root, popup, source, dismiss):
             # LLKHF_ALTDOWN also protects an Alt held before this hook was installed.
             # Never poll asynchronous key state inside a low-level keyboard callback.
             if key == 0x1B and down and not modifiers and not event[2] & 0x20:
-                scope = _escape_scope(user32.GetForegroundWindow(), source, popup, getattr(root, '__dict__', {}).get('_preview_windows', ()))
+                scope = _escape_scope(user32.GetForegroundWindow(), source, popup,
+                                      _escape_own_windows(root, user32, configure=False))
                 if scope:
                     pressed.set()
                     if scope == 'consume':
@@ -7370,17 +7541,81 @@ def popup(vault, context=None, state=None, root=None, session=None):
     root.bind('<Control-Return>', send_agent)
     root.bind('<Control-KP_Enter>', send_agent)
 
+    recall_activate_bound = {'on': False}
+
+    def enable_recall_side_focus():
+        vars(root)['_recall_side_active'] = True
+        if not recall_activate_bound['on']:
+            recall_activate_bound['on'] = True
+
+            def restore_entry_focus(event):
+                if vars(root).get('_recall_side_active') and getattr(event, 'widget', None) is root:
+                    try:
+                        entry.focus_set()
+                    except tk.TclError:
+                        pass
+            root.bind('<Activate>', restore_entry_focus, add='+')
+
+    def watch_recall_window(proc, pid):
+        """Note once the launched Hatırla's window is visible, so its later closing is told from startup."""
+        deadline = time.monotonic() + RECALL_STARTUP_GRACE
+
+        def check():
+            data = vars(root)
+            if data.get('_recall_process') is not proc or data.get('_recall_seen'):
+                return
+            if _find_recall_window(pid):
+                data['_recall_seen'] = True
+            elif _recall_process_alive(proc) and time.monotonic() < deadline:
+                try:
+                    root.after(RECALL_WATCH_MS, check)
+                except tk.TclError:
+                    pass
+        try:
+            root.after(RECALL_WATCH_MS, check)
+        except tk.TclError:
+            pass
+
     def recall(_event=None):
-        # Hatırla runs as its own process; this window then closes exactly as on Esc.
+        # Hatırla runs as its own process; by default this window closes as on Esc.
         if saving['on'] or result:
             return 'break'
+        active_state = state or resolve_state(vault)
+        side_by_side = windows and read_recall_side(active_state)
+        if side_by_side:
+            pid = vars(root).get('_recall_pid')
+            if pid and _focus_existing_recall(pid):
+                vars(root)['_recall_seen'] = True
+                enable_recall_side_focus()
+                return 'break'
+            if _recall_starting(vars(root)):
+                enable_recall_side_focus()
+                return 'break'
+            # No window: closed (its process may still be finishing a sync) or never came up. A new one opens;
+            # the old process ends on its own.
+            for key in ('_recall_process', '_recall_pid', '_recall_seen', '_recall_started'):
+                vars(root).pop(key, None)
+        launch_env = _recall_side_env(root, tk.TclError) if side_by_side else None
         try:
             import beyin_v3_hatirla as hatirla
-            opened = hatirla.launch(vault, state or resolve_state(vault))
+            if side_by_side:
+                opened = (hatirla.launch(vault, active_state, env=launch_env, return_process=True) if launch_env
+                          else hatirla.launch(vault, active_state, return_process=True))
+            else:
+                opened = hatirla.launch(vault, active_state)
         except ImportError:  # a listener copy without the vault's modules
             opened = False
         if not opened:
             canvas.itemconfigure(status, text='Hatırla açılamadı', fill=P['accent'])
+            return 'break'
+        if side_by_side:
+            vars(root)['_recall_process'] = opened
+            vars(root)['_recall_started'] = time.monotonic()
+            pid = getattr(opened, 'pid', None)
+            if type(pid) is int and pid > 0:
+                vars(root)['_recall_pid'] = pid
+                watch_recall_window(opened, pid)
+            enable_recall_side_focus()
             return 'break'
         result['status'] = 'hatirla'
         if windows:
@@ -7504,6 +7739,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
             root.mainloop()
     finally:
         stop_escape()
+        if windows:
+            for key in ('_recall_side_active', '_recall_process', '_recall_pid'):
+                vars(root).pop(key, None)
         if session:
             session.focus = session.dismiss = None
         _image_done(image)
@@ -9352,6 +9590,48 @@ def _state_path(state):
     return Path(state) / STATE_FILE
 
 
+def _recall_side_path(state):
+    return Path(state) / RECALL_SIDE_STATE_FILE
+
+
+def read_recall_side(state):
+    """Whether Ctrl+F keeps Yakala open and opens Hatırla beside it (Windows-only setting).
+
+    Missing, unreadable, malformed or non-boolean values fall back to False (default off).
+    """
+    if state is None:
+        return False
+    path = _recall_side_path(state)
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return False
+        with path.open('rb') as handle:
+            raw = handle.read(4097)
+        if len(raw) > 4096:
+            return False
+        data = json.loads(raw.decode('utf-8'))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(data, dict) and type(data.get('schema')) is int
+            and data.get('schema') == RECALL_SIDE_SCHEMA and data.get('yaninda') is True)
+
+
+def configure_recall_side(state, mode=None):
+    """Show or update state/yakala-hatirla.json without touching yakala.json or the listener."""
+    state = Path(state).resolve()
+    if mode is not None:
+        if mode not in ('acik', 'kapali'):
+            raise ValueError('Gecersiz deger: acik ya da kapali beklenir.')
+        enabled = mode == 'acik'
+        state.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled}, ensure_ascii=False) + '\n'
+        _atomic_text(_recall_side_path(state), payload, prefix='.yakala-hatirla-')
+        return {'status': 'kaydedildi', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': enabled, 'etkili': os.name == 'nt'}
+    return {'status': 'hatirla_yaninda', 'schema': RECALL_SIDE_SCHEMA, 'yaninda': read_recall_side(state),
+            'etkili': os.name == 'nt'}
+
+
 def _mac_path():
     """Predictable, sanitized PATH for LaunchAgent: active Python dir, Homebrew, and POSIX system bins."""
     ordered = []
@@ -9997,7 +10277,11 @@ def uninstall(vault, state):
     if owns_state and _state_path(state).exists():
         _state_path(state).unlink()
         removed.append(STATE_FILE)
-    if not owns_state and _state_path(state).exists():
+    recall_side = _recall_side_path(state)
+    if owns_state and (recall_side.is_symlink() or recall_side.is_file()):
+        recall_side.unlink(missing_ok=True)
+        removed.append(RECALL_SIDE_STATE_FILE)
+    if not owns_state and (_state_path(state).exists() or recall_side.exists()):
         return {'status': 'kismen_kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True,
                 'not': 'Paylasilan durum klasoru baska bir vault\'a ait olabilir; dinleyici kopyasi ve ayarlar korundu.'}
     return {'status': 'kaldirildi', 'kaldirilan': removed, 'notlar_korundu': True}
@@ -10076,7 +10360,8 @@ def _agent_process_identity(pid):
             return {'pid': pid, 'kind': 'windows-filetime', 'birth': str(created.value)}
         finally:
             kernel.CloseHandle(handle)
-    if sys.platform.startswith('linux'):
+    # Termux reports 'android' (Python 3.13+); its kernel serves the same procfs fields.
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         try:
             # comm can itself contain spaces, parentheses and line breaks. Field 22
             # is index 19 only after the final closing parenthesis of field 2.
@@ -11010,18 +11295,26 @@ def _agent_codex_profile_preflight(vault):
             raise ValueError('Codex izin yapilandirmasi okunamadi; guvenli kok reddi dogrulanamadi, '
                              'ajan baslatilmadi. Config dosyalarini ve erisim izinlerini incele.') from exc
 
-    def check_toml(data, managed):
+    def check_toml(data, managed, *, config):
         try:
             value = tomllib.loads(data.decode('utf-8'))
         except (UnicodeError, ValueError) as exc:
             raise ValueError('Codex izin yapilandirmasi cozumlenemedi; '
                              'ajan baslatilmadi. Config TOML dosyalarini incele.') from exc
+        # Codex burada yalnızca metin değerli ortam değişkenleri okur (0.179.0).
+        # Requirements ve biçimi belirsiz tablolar için özyinelemeli denetimi koru.
+        servers = value.get('mcp_servers') if config else None
+        if isinstance(servers, dict):
+            for server in servers.values():
+                env = server.get('env') if isinstance(server, dict) else None
+                if isinstance(env, dict) and all(isinstance(item, str) for item in env.values()):
+                    del server['env']
         check(value, managed)
 
     for path, managed in _agent_codex_config_files(vault):
         data = read(path)
         if data is not None:
-            check_toml(data, managed)
+            check_toml(data, managed, config=path.name != 'requirements.toml')
 
     # Cloud-managed requirements are another config layer. The local CLI probes
     # can refresh this cache; preflight checks it again after those probes.
@@ -11286,7 +11579,8 @@ def _agent_prompt(vault, job):
          'Yalniz mcp yakala araclarini kullan. Genel web aramasi kapali; ag erisimi bu ise ait '
          'onaylanmis kaynaklarla sinirlidir. ') +
         'read_note/search_notes mevcut hafizayi bulur; '
-        'fetch_source kaynagi okur; write_note yalniz yeni ve bu ise ait sonuc notu acar; download yalniz '
+        'fetch_source kaynagi okur; write_note yalniz yeni ve bu ise ait sonuc notu acar (basliginda kasa/sifre/kimlik/fatura '
+        'gibi hassas bir sozcuk varsa reddedilir; ayni icerikle notr bir baslikla yeniden dene); download yalniz '
         'herkese acik dogrudan dosyayi hazirlar. Serbest kabuk, kod calistirma, mevcut dosya degistirme/silme, '
         'odeme/satin alma, hesap/kimlik bilgisi/cookie erisimi, mesaj gonderme ve sistem ayari yoktur. '
         'Bu yetenekler gerekirse complete(status="approval_required",summary="somut engel") ile dur. '
@@ -11328,7 +11622,8 @@ def _agent_events(path, client):
         if Path(path).stat().st_size > AGENT_OUTPUT_LIMIT:
             result['error'] = 'Ajan ciktisi boyut sinirini asti.'
             return result
-        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
+        # splitlines() also breaks at a raw U+2028 or U+0085 inside a JSON string; only \n ends a record.
+        lines = Path(path).read_text(encoding='utf-8', errors='replace').split('\n')
     except OSError:
         return result
     for line in lines:
@@ -12338,12 +12633,17 @@ _AGENT_PRIVATE_WORDS = frozenset(('token', 'tokens', 'apikey', 'apikeys', 'passp
                                  'ssh', 'gnupg', 'keychain', 'cookies', 'cookie', 'credentials'))
 
 
-def _agent_private_name(name):
-    """Sensitive by word, also after the folding a case-insensitive volume does: `ſ` opens `s`,
-    `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as `secrets`/`Passwords`."""
+def _agent_private_word(name):
+    """The first sensitive word of a name or None, also after the folding a case-insensitive volume
+    does: `ſ` opens `s`, `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as
+    `secrets`/`Passwords`."""
     folded = unicodedata.normalize('NFKC', str(name)).casefold()
-    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS
-               for spelling in (name, folded) for word in _name_words(spelling))
+    return next((word for spelling in (name, folded) for word in _name_words(spelling)
+                 if SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS), None)
+
+
+def _agent_private_name(name):
+    return _agent_private_word(name) is not None
 
 
 def _agent_disk_parts(root, parts):
@@ -13254,7 +13554,7 @@ def _agent_create_binary(path):
 def _agent_rename_noreplace(source, target):
     """OS-exclusive, same-directory rename; no check-then-replace or copy fallback.
 
-    Windows os.rename refuses every existing destination. Linux renameat2 uses
+    Windows os.rename refuses every existing destination. Linux and Android renameat2 use
     RENAME_NOREPLACE; macOS renamex_np uses RENAME_EXCL. A kernel/filesystem lacking
     this operation must report failure, leaving the staged bytes unpublished.
     """
@@ -13264,7 +13564,7 @@ def _agent_rename_noreplace(source, target):
         return
     import ctypes as C
     libc = C.CDLL(None, use_errno=True)
-    if sys.platform.startswith('linux'):
+    if sys.platform.startswith('linux') or sys.platform == 'android':
         rename = getattr(libc, 'renameat2', None)
         if rename is not None:
             rename.argtypes = [C.c_int, C.c_char_p, C.c_int, C.c_char_p, C.c_uint]
@@ -13305,6 +13605,8 @@ def _agent_publish_file(source, target, identity):
     unsupported = {errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EXDEV,
                    errno.ENOTSUP, getattr(errno, 'EOPNOTSUPP', errno.ENOTSUP)}
     try:
+        if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
         os.link(source, target, follow_symlinks=False)
     except (OSError, NotImplementedError) as exc:
         if isinstance(exc, OSError) and exc.errno not in unsupported and getattr(exc, 'winerror', None) not in (1, 50):
@@ -13433,8 +13735,15 @@ def _agent_write_note(vault, state, job, title, content):
     if len(list(folder.iterdir())) >= 30:
         raise ValueError('A job can create at most thirty notes.')
     name = slug(title, 70) or 'sonuc'
-    if _agent_private_name(name) or _windows_reserved_name(name + '.md'):
-        raise ValueError('Sensitive note names require an interactive session.')
+    if _windows_reserved_name(name + '.md'):
+        raise ValueError('Windows reserves this note name: retry write_note with a different title.')
+    word = _agent_private_word(name)
+    if word:
+        # The gate stays; the message tells a background agent how to finish instead of stopping.
+        # A neutral title opens nothing: the note below is visibility: private under any title.
+        raise ValueError('Sensitive note name refused for a background job ("' + word + '"): retry write_note '
+                         'with a neutral title without that word. The content may keep it; the note is always '
+                         'saved as visibility: private.')
     path = folder / (name + '.md')
     meta = {'tur': 'yakala-ajan-sonucu', 'ajan_isi': job['id'], 'kaynak_karti': job['card_path'],
             'kaynak_url': job.get('url'), 'visibility': 'private'}
@@ -15474,6 +15783,8 @@ def main(argv=None, vault=None, state=None):
     add.add_argument('--arac', default='komut')
     recall = command_parser('hatirla', help='Hatirla penceresi: kaydettigini ara, tek alintiyi panoya kopyala')
     recall.add_argument('--grafik', action='store_true', help=argparse.SUPPRESS)  # started from a window, not a terminal
+    recall_side = command_parser('hatirla-yaninda', help='Ctrl+F\'de Yakala penceresini acik tut (yalniz Windows)')
+    recall_side.add_argument('mode', nargs='?', choices=('acik', 'kapali'))
     window = command_parser('pencere', help='Yakalama penceresini ac')
     window.add_argument('--baglam', help=argparse.SUPPRESS)
     window.add_argument('--hazir', action='store_true', help=argparse.SUPPRESS)
@@ -15588,6 +15899,8 @@ def main(argv=None, vault=None, state=None):
     elif command == 'hatirla':
         import beyin_v3_hatirla as hatirla
         result = hatirla.window(vault, state, sys.modules[__name__], graphical=args.grafik)
+    elif command == 'hatirla-yaninda':
+        result = configure_recall_side(state, args.mode)
     elif command == 'pencere':
         if argv is None and sys.platform.startswith('linux'):
             _hand_over(vault, state)  # started by the hotkey from the state copy
@@ -15654,7 +15967,7 @@ def main(argv=None, vault=None, state=None):
         result = clipper_template(find_inbox(vault, state))
     if sys.stdout is None:
         return 0
-    if as_json or command == 'sablon':
+    if as_json or command in ('sablon', 'hatirla-yaninda'):
         # Keep the stream check: literal characters only for a UTF-8 stream, ASCII escapes for a
         # legacy code page, where printing them raw fails the command after it did its work (#268).
         print(_json_text(result, sys.stdout))

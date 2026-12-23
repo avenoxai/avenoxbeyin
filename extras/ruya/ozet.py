@@ -278,7 +278,7 @@ def listele(kok=None):
     """Proje klasörleri, oturum sayısı ve son değişiklik; kullanıcı seçsin diye. Döküm okunmaz."""
     kok = Path(kok) if kok else varsayilan_kok()
     satir = []
-    for d in sorted(p for p in kok.iterdir() if p.is_dir() and not p.is_symlink()) if kok.is_dir() else []:
+    for d in sorted(p for p in kok.iterdir() if _klasor_mu(p)) if kok.is_dir() else []:
         oturumlar = dokumler(d)[0]
         if oturumlar:
             son = max(f.stat().st_mtime for f in oturumlar)
@@ -550,6 +550,7 @@ def ozet_yaz(a):
                 out.append(f"[{ts[:16]}] KULLANICI: {gorunen}{kesik}")
                 # Karar kesilmemiş metne göre verilir: bir kesim maske işaretini düşürüp arkasında
                 # kalan değeri tutabilir (çekirdek Jev kuralı, beyin_v3_jev._holds_secret).
+                # Jev'e yalnız özette görünen metin gider (--mesaj-sinir, --cevap-sinir); README, "Jev'e giden".
                 satir = None if CEKIRDEK_ISARETI in t else jev_satiri(f.stem[:8], ts[:16], gorunen[:1500], onceki)
                 if satir:
                     jev_kayitlari.append(satir)

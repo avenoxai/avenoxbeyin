@@ -57,6 +57,21 @@ def _find_inbox_dir(vault: Path) -> Path:
     return target
 
 
+# An ATX heading opener. A tag line (#alisveris) has no space after the #, so it is text.
+_HEADING_RE = re.compile(r'#{1,6}(?:[ \t]|$)')
+
+
+def _text_title(text: str) -> tuple[str, bool]:
+    """The title a capture's text gives itself, and whether the text already shows it as a heading.
+
+    Lines of tags above it name nothing, unless the capture holds only tags.
+    """
+    from beyin_v3 import _naming_lines
+    line = next(_naming_lines(text), text.splitlines()[0] if text else "Mobil Not")[:60]
+    heading = _HEADING_RE.match(line)
+    return (line[heading.end():].strip(), True) if heading else (line, False)
+
+
 # Every character str.splitlines() treats as a line boundary; frontmatter readers split with it.
 _LINE_BREAKS_RE = re.compile('[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]+')
 
@@ -85,8 +100,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
 
     if isinstance(data, str):
         text = data.strip()
-        first_line = text.splitlines()[0][:60] if text else "Mobil Not"
-        title = first_line.lstrip("# \t")
+        title, titled = _text_title(text)
         url = None
         tags = ["mobil", "yakalama"]
         source = "mobile-ingest"
@@ -94,9 +108,9 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
         # JSON null (an empty Shortcuts field) is no text: str(None) would save the word "None".
         text = str(data.get("text") if data.get("text") is not None else "").strip()
         title = str(data.get("title") if data.get("title") is not None else "").strip()
+        titled = bool(_HEADING_RE.match(text))
         if not title:
-            first_line = text.splitlines()[0][:60] if text else "Mobil Not"
-            title = first_line.lstrip("# \t")
+            title, titled = _text_title(text)
         title = _LINE_BREAKS_RE.sub(' ', title)
         url = data.get("url")
         tags = data.get("tags") or ["mobil", "yakalama"]
@@ -127,7 +141,7 @@ def save_capture(vault: Path, data: dict | str, now: datetime | None = None) -> 
             if clean_tag:
                 lines.append(f"tags: [{clean_tag}]")
     lines.append("---\n")
-    if title and not text.startswith("#"):
+    if title and not titled:
         lines.append(f"# {title}\n")
     if url and str(url) not in text:
         lines.append(f"Kaynak: {url}\n")
@@ -231,6 +245,7 @@ class IngestHandler(BaseHTTPRequestHandler):
     token: str | None = None
     auth_failures: dict | None = None
     auth_lock = threading.Lock()
+    _refused_early = False  # do_POST answered without reading the body
 
     def _auth_locked(self, client: str) -> bool:
         if self.auth_failures is None:
@@ -291,7 +306,23 @@ class IngestHandler(BaseHTTPRequestHandler):
     def handle(self):
         try:
             super().handle()
+            if self._refused_early:
+                self._discard_body()
         except (ConnectionError, socket.timeout):
+            pass
+
+    def _discard_body(self):
+        """Read what the client is still sending, so the close does not reset the reply away.
+
+        No token is needed to get here, so a refused client lingers only while connections are plentiful."""
+        if not self.server.has_spare_room(self.client_address):
+            return
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self.read_deadline = time.monotonic() + REFUSED_BODY_SECONDS
+            while self.rfile.read1(65536):
+                pass
+        except OSError:
             pass
 
     def _send_json(self, status_code: int, data: dict):
@@ -342,6 +373,7 @@ class IngestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not_found", "message": "Only health and ingest endpoints are exposed."})
 
     def do_POST(self):
+        self._refused_early = True
         if self._browser_write_forbidden():
             self._send_json(403, {"error": "cross_origin_forbidden"})
             return
@@ -397,6 +429,7 @@ class IngestHandler(BaseHTTPRequestHandler):
             self._send_json(413, {"error": "payload_too_large", "message": "Payload exceeds 1MB limit"})
             return
 
+        self._refused_early = False
         try:
             raw = self.rfile.read(length)
             if len(raw) != length:
@@ -457,6 +490,8 @@ READ_TIMEOUT_SECONDS = 5.0
 HEADER_DEADLINE_SECONDS = 5.0
 # Absolute limit for one connection, body included.
 REQUEST_DEADLINE_SECONDS = 30.0
+# After a refusal the unread body is discarded for at most this long before the close.
+REFUSED_BODY_SECONDS = 2.0
 
 
 def _default_connection_cap() -> int:
@@ -737,6 +772,14 @@ class IngestServer(ThreadingHTTPServer):
                     return True
             if not self._make_room(key if address_full else None):
                 return False
+
+    def has_spare_room(self, client_address) -> bool:
+        """At most half of each cap is in use; the other half is kept for clients with a capture."""
+        key = self._address_key(client_address)
+        with self._slot_lock:
+            return (len(self._slots) <= MAX_CONNECTIONS // 2 and
+                    (not self._per_address_limited(key) or
+                     self._open_by_address.get(key, 0) <= MAX_CONNECTIONS_PER_ADDRESS // 2))
 
     def _forget(self, request) -> bool:
         slot = self._slots.pop(request, None)

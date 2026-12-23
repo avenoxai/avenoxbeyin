@@ -75,6 +75,19 @@ RELEASED_SKILL_HASHES = {
     "beyin-doktor": ("53ce40e622c22d0869fcd064f5bd9cfc75d8de0b666b992ab31f5722b611117b",),  # v3.0.0-v3.0.2
     "beyin-guncelle": ("21f6e3f0427fcca81e0f114009b805133731d79f4ffc6bd793ab555a8823b0e3",),  # v3.0.0-v3.0.2
 }
+# SHA-256 of the default AGENTS.md block of every release since 3.7.0, when the block stopped carrying a
+# machine path. A shared vault can bring the block of a release this machine never installed (#1215): it
+# holds no user text, so it may be replaced. Every other difference inside the markers still conflicts.
+# A release that changes the block appends its digest here; v3_released_agents_block_test asks for it.
+RELEASED_AGENTS_BLOCKS = frozenset((
+    "2a934afa8bee816462c4298a7f08c3cf800aa088dab90bbf1ec36dcc91bf8cad",  # v3.7.0-v3.10.0
+    "0527c6767e194a7d41821a63d62a1f6798e6e1edd62405e8ae06ed69978ae694",  # v3.11.0, v3.12.0
+    "83d2a1ab71fded5f7c9a5560bab9450e0285ac4131d936a91252dd642e156a92",  # v3.13.0-v3.17.0
+    "cd7672b90a2670d731e9dfb54c50da3520ccf77c3a8eb23fe0b21cdd67215316",  # v3.18.0
+    "496d21e957e96e9ae8fbaea859d509b61ab0fa330bcf37ce768b8265e25bf232",  # v3.19.0
+    "3d8ee30630fc32f28e496d1ce07ba632c251bc90ac93b53a7f4100f55cf0724d",  # v3.20.0
+    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.30.0
+))
 # template/.claude/skills/beyin-doktor/SKILL.md: shipped in the tree but never written by the
 # planner, so an upgraded vault can still hold it at the .claude path.
 OLDER_STOCK_DOCTOR_HASH = "1a07918cabe2177c2b8e0a6405e57eb7d5ac6a9d5bd910c7500c92105a0d55d8"  # v3.0.0, v3.0.1
@@ -782,6 +795,16 @@ def without_companion_audit(text):
             .replace('; büyüyen Last-Session veya Threads için `companion-compact` arşiv düzenini kullan', ''))
 
 
+def person_template_present(vault):
+    """True when a top-level Templates folder already holds Kisi.md, whatever decorates its name (#1269).
+
+    `Templates` and `05 Templates` are the same folder to the person who renamed `📋 Templates`; seeding
+    the stock spelling would bring back, on every update, the folder they moved away from.
+    """
+    return any(re.sub(r"^[\W\d_]+", "", name).casefold() == "templates"
+               and os.path.lexists(vault / name / "Kisi.md") for name in os.listdir(vault))
+
+
 def foreign_skill(vault, manifest, name, content):
     """True when a same-named skill no install recorded is already in the vault (#589).
 
@@ -847,7 +870,8 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
     baseline, current = baseline.replace(b"\r\n", b"\n"), current.replace(b"\r\n", b"\n")
     try:
         if name in ("AGENTS.md", "CLAUDE.md", ".beyin-runtime.json"):
-            return managed.owned_text_unchanged(name, baseline, current, user_excluded)
+            return (managed.owned_text_unchanged(name, baseline, current, user_excluded) or
+                    released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
             return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode()))
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
@@ -874,6 +898,12 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             return owned(baseline) == owned(current)
     except (ValueError, UnicodeError, TypeError, AttributeError): pass
     return False
+
+
+def released_agents_block(text):
+    """The file holds one Beyin block and a release shipped exactly that text (LF line endings)."""
+    blocks = AGENTS_BLOCK.findall(text)
+    return len(blocks) == 1 and digest(blocks[0].encode()) in RELEASED_AGENTS_BLOCKS
 
 
 def comparable(value):
@@ -1570,11 +1600,10 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             for root in SKILL_ROOTS:
                 add(root + "/skills/" + skill_name + "/SKILL.md", skill_bytes)
     # Seed once; a customized template is never a managed upgrade target.
-    person_template = vault / PERSON_TEMPLATE_PATH
     prefs_spec = importlib.util.spec_from_file_location('beyin_install_preferences', ROOT / 'template/.claude/scripts/beyin_v3_preferences.py')
     prefs_module = importlib.util.module_from_spec(prefs_spec); prefs_spec.loader.exec_module(prefs_module)
     if ('seed/person-template' not in disabled and prefs_module.read_person_template(vault) == 'seed'
-            and not person_template.exists() and not person_template.is_symlink()):
+            and not person_template_present(vault)):
         add(PERSON_TEMPLATE_PATH, PERSON_TEMPLATE.encode("utf-8"))
     launcher = ROOT / "template/.claude/scripts/beyin_v3_launchers.py"
     if launcher.exists():
@@ -2135,30 +2164,40 @@ def package_defaults():
     return updater.validate_package(archive)[0]
 
 
-def index_scope(vault, state, add=()):
+def index_scope(vault, state, add=(), root_add=()):
     """The index exclusions this install leaves in place and the vault's private-looking top-level folders.
 
-    One source of truth: the runtime's own <state>/index.json rules (beyin_v3_index) validate the
-    names, exactly as `beyin.py preferences --index-exclude-dir` does. Writes nothing. Without
-    added names an invalid index.json is reported, not raised, so a plain --plan is not refused.
+    One source of truth: the runtime's own <state>/index.json and <state>/index-root.json rules
+    (beyin_v3_index) validate the names, exactly as `beyin.py preferences --index-exclude-dir` /
+    `--index-exclude-root-dir` do. Writes nothing. Without added names an invalid file is reported,
+    not raised, so a plain --plan is not refused.
     """
     directory = str(ROOT / 'template/.claude/scripts')
     sys.path.insert(0, directory)
     try:
         import beyin_v3_index as index_settings
         vault, state = Path(vault).resolve(), Path(state).resolve()
-        if add:
-            names, error = index_settings.plan(state, vault, add), None
+        if add or root_add:
+            names, root_names = index_settings.plan_lists(state, vault, add, (), root_add)
+            error = None if add else index_settings.read(state, vault)[1]
+            root_error = None if root_add else index_settings.read_root(state, vault)[1]
         else:
             names, error, _present = index_settings.read(state, vault)
-        found = index_settings.sensitive_folders(vault, names)
+            root_names, root_error, _root_present = index_settings.read_root(state, vault)
+        found = index_settings.sensitive_folders(vault, names + root_names)
     finally:
         sys.path.remove(directory)
     report = {}
     if names:
         report['excluded_dirs'] = names
+    if root_names:
+        report['root_excluded_dirs'] = root_names
     if error is not None:
         report['error'] = error
+    if root_error is not None:
+        report['root_error'] = root_error
+        if error is None:
+            report['error'] = f'{index_settings.ROOT_CONFIG_NAME}: {root_error}'
     if found['skipped']:
         report['skipped'] = found['skipped']
     if found['review']:
@@ -2179,8 +2218,9 @@ def index_scope(vault, state, add=()):
     return report
 
 
-def index_exclusions(vault, state, add, write=False):
-    """The <state>/index.json list with the added names, through the runtime's own validator and writer.
+def index_exclusions(vault, state, add, write=False, root_add=()):
+    """The <state>/index.json and <state>/index-root.json lists with the added names, through the
+    runtime's own validator and writer.
 
     write=False only validates: a refused name stops the install before anything is changed.
     """
@@ -2188,7 +2228,20 @@ def index_exclusions(vault, state, add, write=False):
     sys.path.insert(0, directory)
     try:
         import beyin_v3_index as index_settings
-        return (index_settings.save if write else index_settings.plan)(Path(state).resolve(), Path(vault).resolve(), add)
+        return (index_settings.save if write else index_settings.plan)(
+            Path(state).resolve(), Path(vault).resolve(), add, (), root_add)
+    finally:
+        sys.path.remove(directory)
+
+
+def index_root_exclusions(vault, state):
+    """The root-only names in <state>/index-root.json; none when the vault never used the list."""
+    directory = str(ROOT / 'template/.claude/scripts')
+    sys.path.insert(0, directory)
+    try:
+        import beyin_v3_index as index_settings
+        root_names, _error, _present = index_settings.read_root(Path(state).resolve(), Path(vault).resolve())
+        return root_names
     finally:
         sys.path.remove(directory)
 
@@ -2385,9 +2438,14 @@ def main():
     parser.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                         help="keep folders of this name out of the index from the first scan on "
                              "(state/index.json, as beyin.py preferences --index-exclude-dir); repeatable")
+    parser.add_argument("--index-exclude-root-dir", action="append", default=[], metavar="NAME",
+                        help="keep a top-level folder of this name out of the index from the first scan on "
+                             "(state/index-root.json, as beyin.py preferences --index-exclude-root-dir); repeatable")
     args = parser.parse_args()
     if args.index_exclude_dir and (args.uninstall or args.reconcile_hooks):
         parser.error("--index-exclude-dir applies to an install or --plan only")
+    if args.index_exclude_root_dir and (args.uninstall or args.reconcile_hooks):
+        parser.error("--index-exclude-root-dir applies to an install or --plan only")
     if args.launcher_add_path and not args.launcher_default:
         parser.error("--launcher-add-path requires --launcher-default")
     if args.launcher_default and (args.uninstall or args.reconcile_hooks or args.plan):
@@ -2419,14 +2477,15 @@ def main():
         included = tuple(name.replace("\\", "/") for name in args.include_component)
         selected_state = args.state or defaults.default_state(args.vault.resolve())
         saved = None
-        if args.index_exclude_dir and not args.plan:
+        if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
             # Written, durably, before install() creates or keeps a single hook: a hook is what
             # starts the first scan, so no crash or full disk may leave hooks without the list.
             # A refused name raises before anything is written. An install that fails later
             # leaves the list in place: it only narrows the index and the same command adds
             # the same names again.
             try:
-                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True)
+                saved = index_exclusions(args.vault, selected_state, args.index_exclude_dir, write=True,
+                                         root_add=args.index_exclude_root_dir)
             except OSError as exc:
                 raise ValueError('The index exclusion list was not written (' + type(exc).__name__ +
                                  '); nothing was installed') from exc
@@ -2437,6 +2496,9 @@ def main():
                          include_components=included, rebind_state=args.rebind_state)
         if saved is not None:
             result['index_exclusions'] = {'excluded_dirs': saved}
+            root_names = index_root_exclusions(args.vault, selected_state)
+            if root_names:
+                result['index_exclusions']['root_excluded_dirs'] = root_names
         if args.launcher_default:
             options = ['install', '--default', args.launcher_default]
             if args.launcher_add_path:
@@ -2448,7 +2510,7 @@ def main():
         if args.plan:
             result = plan_report(result)
             # Kept apart from plan_report: what the first scan would index, not what is written.
-            scope = index_scope(args.vault, selected_state, args.index_exclude_dir)
+            scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
             if scope:
                 result['index_scope'] = scope
         print(json.dumps(result))

@@ -392,6 +392,21 @@ class HostileTreeTest(Base):
         quoted = write(self.base / 'bd-tirnak', {'SKILL.md': b'---\nname: x\n"description":\n  dolu\n---\n'})
         self.assertEqual(self.review(quoted)[1], set())
 
+    def test_empty_yaml_values_are_not_filled(self):
+        # An empty string, null, a comment or a block indicator with no lines under it leaves the
+        # description as empty as a bare `description:`, so the finding must stay.
+        for value in ('""', "''", '~', 'null', 'Null', '# sonra', '""  # sonra', '|', '>-', '|\n\n',
+                      '|\nlicense: MIT', '# sonra\n  # yorum'):
+            content = ('---\nname: x\ndescription: ' + value + '\n---\n').encode()
+            source = write(self.base / ('bos' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
+            self.assertEqual(self.review(source)[1], {'frontmatter'}, value)
+        # A block scalar may open with a blank line or a Markdown heading; both keep the text under them.
+        for value in ('"#"', 'x # not', "'null'", '|\n  satir', 'nullable', '|\n\n  satir', '>-\n  # Başlık', 'null#1',
+                      '# sonra\n  # yorum\n  satir'):
+            content = ('---\nname: x\ndescription: ' + value + '\n---\n').encode()
+            source = write(self.base / ('dolu' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
+            self.assertEqual(self.review(source)[1], set(), value)
+
     def test_quoted_frontmatter_keys_are_read_like_plain_ones(self):
         # YAML allows "hooks": and 'allowed-tools': ; a quoted key must not hide the capability finding.
         for key in ('"hooks"', "'allowed-tools'", '"allowed-tools"'):

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import inherited_env, patient_hook, patient_install, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
@@ -185,7 +185,7 @@ class OpenCodeHarnessTest(unittest.TestCase):
                               capture_output=True, text=True, encoding='utf-8', cwd=self.vault)
 
     def hook(self, harness, payload, *extra):
-        return subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
+        return subprocess.run([sys.executable, str(patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py')), '--vault', str(self.vault),
                                '--state', str(self.state), '--harness', harness, *extra],
                               input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8')
 
@@ -241,6 +241,7 @@ class OpenCodeHarnessTest(unittest.TestCase):
 
     @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
     def test_plugin_maps_opencode_lifecycle_to_adapter_events(self):
+        patient_install(self.vault)
         result = self.drive({'sub-1': 'oc-1'})
         self.assertEqual(result['keys'], ['chat.message', 'event', 'experimental.chat.system.transform',
                                           'experimental.session.compacting', 'tool.execute.after'])
@@ -263,6 +264,7 @@ class OpenCodeHarnessTest(unittest.TestCase):
 
     @unittest.skipUnless(NODE, 'node is required to execute the OpenCode plugin')
     def test_plugin_maps_opencode_2_lifecycle_to_adapter_events(self):
+        patient_install(self.vault)
         result = self.drive({'sub-1': 'oc-1'}, DRIVER_V2)
         self.assertEqual(result['id'], 'beyin-v3')
         self.assertEqual(result['setup'], 'function')

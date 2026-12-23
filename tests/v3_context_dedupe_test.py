@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-from v3_package_helpers import clean_environ, isolated_path
+from v3_package_helpers import clean_environ, isolated_path, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -66,7 +66,7 @@ class ContextDedupeHookTest(unittest.TestCase):
         if source is not None:
             payload['source'] = source
         env = dict(self.env, **(extra_env or {}))
-        result = subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+        result = subprocess.run([sys.executable, str(patient_hook(self.vault.parent, HOOK)), '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=json.dumps(payload), capture_output=True,
                                 text=True, env=env, check=True)
         return json.loads(result.stdout)

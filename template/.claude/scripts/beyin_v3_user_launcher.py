@@ -1,4 +1,5 @@
 """User-scoped command that opens a native client inside the selected vault."""
+import errno
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -254,6 +255,8 @@ def write_file(path, content, create=False, mode=None):
             tmp.chmod(mode)
         if create:
             tmp.chmod(0o700)
+            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+                raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(tmp, path)
         else:
             os.replace(tmp, path)

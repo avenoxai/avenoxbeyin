@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, patient_hook, run_python
 
 MARKER = 'KAHVE-MARKER-S63'
 # Runs beyin.py with os.replace wrapped: records what .beyin-preferences.json holds at the moment it is
@@ -82,7 +82,7 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
     def prompt_hook(self):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 's63', 'cwd': str(self.vault),
                    'prompt': 'where is the espresso machine ' + MARKER}
-        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+        done = run_python(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
                           ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
                           self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))

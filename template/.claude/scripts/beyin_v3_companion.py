@@ -134,6 +134,7 @@ def _initialize(vault, state):
     target.mkdir(parents=True, exist_ok=True)
     if not target.resolve().is_relative_to(Path(vault).resolve()):
         raise ValueError('Companion directory escapes vault')
+    from beyin_v3_note_metadata import create_note
     created = []
     for name, text in STARTERS.items():
         path = target / name
@@ -141,8 +142,7 @@ def _initialize(vault, state):
         if name == 'Core.md' and (target / 'Soul.md').exists():
             continue
         try:
-            with path.open('x', encoding='utf-8') as output:
-                output.write(text)
+            create_note(path, text, newline=None)
             created.append(name)
         except FileExistsError:
             pass
@@ -716,12 +716,15 @@ def _project_companion_dirs(vault, state=None):
     dirs = []
     seen_parents = set()
     excluded_keys = frozenset()
+    root_excluded_keys = frozenset()
     if state is not None:
         try:
-            from beyin_v3_index import exclusions
-            excluded_keys, _ = exclusions(state, vault)
+            from beyin_v3_index import exclusions, root_keys
+            excluded_keys, report = exclusions(state, vault)
+            root_excluded_keys = root_keys(report)
         except Exception:
             excluded_keys = frozenset()
+            root_excluded_keys = frozenset()
     try:
         from beyin_v3_projects import candidate_project_folders
         from beyin_v3_hygiene import sensitive_source
@@ -744,7 +747,8 @@ def _project_companion_dirs(vault, state=None):
                     continue
                 rel_parts = resolved_entry.relative_to(vault).parts
                 key_parts = tuple(dir_key(p) for p in rel_parts)
-                if any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys:
+                if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
+                        or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
                     continue
                 if sensitive_source((resolved_entry / 'Threads.md').relative_to(vault).as_posix()):
                     continue
@@ -1298,7 +1302,8 @@ def without_reasons(text):
 
 
 RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
-FENCE = re.compile(r'[ \t]{0,3}(`{3,}|~{3,})')
+# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
 # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
@@ -1375,7 +1380,8 @@ def rule_starts(text):
     for line in text.split('\n'):
         match = FENCE.match(line)
         if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence):
+            if (match and match[1][0] == fence[0] and len(match[1]) >= len(fence)
+                    and not line[match.end():].strip()):
                 fence = None
         elif match:
             fence = match[1]
@@ -2883,12 +2889,15 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
     The first max_projects found are returned; report, a dict, receives how many there are."""
     vault = Path(vault).resolve()
     excluded_keys = frozenset()
+    root_excluded_keys = frozenset()
     if state is not None:
         try:
-            from beyin_v3_index import exclusions
-            excluded_keys, _ = exclusions(state, vault)
+            from beyin_v3_index import exclusions, root_keys
+            excluded_keys, excl_report = exclusions(state, vault)
+            root_excluded_keys = root_keys(excl_report)
         except Exception:
             excluded_keys = frozenset()
+            root_excluded_keys = frozenset()
     from beyin_v3 import _path_redirected
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import dir_key
@@ -2942,7 +2951,8 @@ def _project_rule_candidates(vault, state=None, max_projects=50, report=None):
                 continue
             rel_parts = resolved_dir.relative_to(vault).parts
             key_parts = tuple(dir_key(p) for p in rel_parts)
-            if any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys:
+            if (any(dir_key(p) in excluded_keys for p in rel_parts) or key_parts in excluded_keys
+                    or (rel_parts and dir_key(rel_parts[0]) in root_excluded_keys)):
                 continue
             p_rel = resolved_dir.relative_to(vault).as_posix()
             # One rule file is counted once; both discovery paths give the directory's on-disk
@@ -3042,3 +3052,96 @@ def project_rules_opening(store, budget, receipt='', max_projects=50, report=Non
             if snapshot['stale_excluded']:
                 results.append({'project': project_names[0], 'source': source, 'status': 'stale'})
     return results
+
+
+# These adapters send the first prompt together with SessionStart; the others open without one.
+PROMPT_OPENING = ('hermes', 'opencode')
+
+
+def _measured_opening_rule(store, match, harness, limit, receipt, query='', identity_bytes=0):
+    """Add how much of the matched project's rules the hook's own opening render shows."""
+    if match['status'] != 'matched':
+        return match
+    record = project_rule_record(store, match['project'])
+    if record is None:
+        return dict(match, rule_status='unavailable')
+
+    def render(budget):
+        report = {}
+        text = context(store, budget, '0' * 24, harness, query, receipt=receipt,
+                       rules_project=match['project'], report=report, identity_bytes=identity_bytes)
+        return text, report
+
+    text, report = render(limit)
+    smaller = client_rebudget(harness, limit, text)
+    if smaller is not None:
+        report = render(smaller)[1]
+    shown = next((item for item in (report.get('project_rules') or [])
+                  if item.get('source') == record['source']), None)
+    if shown is None:
+        return dict(match, source=record['source'], rule_status='no_room', chars=len(record['text']),
+                    share=0, clipped=True, reasons_omitted=False)
+    clipped = bool(shown.get('clipped'))
+    result = dict(match, source=record['source'], rule_status='clipped' if clipped else 'fits',
+                  chars=shown.get('chars', len(record['text'])), share=shown.get('share', 0),
+                  clipped=clipped, reasons_omitted=bool(shown.get('reasons_omitted')))
+    result.update({key: shown[key] for key in ('omitted_rules', 'pinned_omitted') if shown.get(key)})
+    return result
+
+
+def _measured_turn_rule(store, match, limit):
+    """Add how much of the matched project's rules fits the per-prompt share."""
+    if match['status'] != 'matched':
+        return match
+    record = project_rule_record(store, match['project'])
+    if record is None:
+        return dict(match, rule_status='unavailable')
+    chars = len(record['text'])
+    room = max(0, limit // 3 - len(f"Project rules [{record['source']}]\n") - 1)
+    share = len(clip(record['text'], room)) if room else 0
+    return dict(match, source=record['source'], chars=chars, share=share, room=room, clipped=chars > room,
+                rule_status='no_room' if not room else 'clipped' if chars > room else 'fits')
+
+
+def diagnose_project_rule_query(store, harness, query, context_chars, receipt='', *, context_mode='turn', cwd=None):
+    """Read-only reference diagnosis of project-rule matching and budget fit for doctor (#1489).
+
+    Follows the hook's own choices: the opening takes the project of the working directory, a
+    continuity question gets the opening again, and any other prompt needs a trigger that the
+    working directory does not contradict."""
+    from beyin_v3_projects import diagnose_project_query, resolve_active_project
+    try:
+        active = resolve_active_project(store.vault_root, cwd)
+    except Exception:  # as in the hook: an unreadable directory names no project
+        active = None
+    match = diagnose_project_query(store.vault_root, query, store=store)
+    by_folder = {'status': 'matched', 'project': active, 'matched_via': 'folder'} if active is not None else None
+    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars))
+    turn_limit = client_budget(harness, context_chars)
+
+    first_prompt = query if harness in PROMPT_OPENING else ''
+    opening = by_folder or (match['mention'] if first_prompt else {'status': 'no_active_project', 'project': None})
+    identity = codex_identity_bytes(store.vault_root, store.state_dir) if harness == 'codex' else 0
+    opening = _measured_opening_rule(store, opening, harness, opening_limit, receipt, first_prompt, identity)
+
+    if context_mode == 'session':
+        turn = {'status': 'context_mode_session', 'project': None}
+    elif relevant(query):
+        turn = dict(_measured_opening_rule(store, by_folder or match['mention'], harness, opening_limit,
+                                           receipt, query), path='opening')
+    else:
+        turn = match['trigger']
+        if turn['status'] == 'matched' and active not in (None, turn['project']):
+            turn = {'status': 'other_active_project', 'project': None, 'triggered_project': turn['project']}
+        turn = dict(_measured_turn_rule(store, turn, turn_limit), path='trigger')
+
+    return {
+        'status': 'ok',
+        'harness': harness,
+        'measurement': 'reference_only',
+        'active_project': active,
+        'opening_budget': opening_limit,
+        'turn_budget': opening_limit if turn.get('path') == 'opening' else turn_limit,
+        'opening': opening,
+        'turn': turn,
+    }

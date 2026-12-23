@@ -372,10 +372,14 @@ def _enqueue_mutation(
         mutation["target_privacy"] = privacy
 
     queue_file = _queue_path(state_dir)
-    line = json.dumps(mutation, ensure_ascii=False) + "\n"
+    line = (json.dumps(mutation, ensure_ascii=False) + "\n").encode("utf-8")
     # Queued payloads hold note text: owner-only from the first append, like the rewritten file.
-    fd = os.open(queue_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8", newline="") as f:
+    fd = os.open(queue_file, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "a+b") as f:
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = b"\n" + line  # a hand repair or an interrupted write left no line end
         f.write(line)
         f.flush()
         try:
@@ -536,6 +540,7 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
             continue  # the person deleted that copy
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')
     # An exclusive create plus a fresh suffix prevents same-second overwrites.
+    from beyin_v3_note_metadata import create_note
     with locked(engine):
         for _ in range(10):
             relative = original.relative_to(engine.root).with_name(
@@ -549,10 +554,7 @@ def isolate_conflict(vault: str | Path, mutation: dict, sync_engine=None) -> str
                 _unlinked(cursor)
                 cursor = cursor.parent
             try:
-                with target.open('x', encoding='utf-8', newline='') as out:
-                    out.write(content)
-                    out.flush()
-                    os.fsync(out.fileno())
+                create_note(target, content)
                 if engine.writes is not None:
                     engine.writes.append((relative, None, _hash(content), False))
                 return relative
