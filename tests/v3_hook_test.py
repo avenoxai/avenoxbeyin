@@ -545,7 +545,9 @@ class HookInstallerTest(unittest.TestCase):
             self.assertEqual(first['decision'], 'block')
             self.assertIn('receipt --harness ' + harness + ' --session ' + hashlib.sha256(session.encode()).hexdigest()[:24], first['reason'])
             self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', first['reason'])
-            self.assertIn('python3 beyin.py receipt --file RECEIPT_JSON --harness ' + harness, first['reason'])
+            # The hook subprocess sees only the isolated PATH, so ask for the launcher there.
+            cli = load_hook()._local_cli('python3 beyin.py', which=lambda name: shutil.which(name, path=self.env['PATH']))
+            self.assertIn(cli + ' receipt --file RECEIPT_JSON --harness ' + harness, first['reason'])
             self.assertIn('Receipt session=' + hashlib.sha256(session.encode()).hexdigest()[:24] + ';', first['reason'])
             # The Stop checkpoint is queued before any reminder work.
             self.assertEqual(len(list((self.state / 'hook-queue').glob('*.json'))), queued + 1)
@@ -555,6 +557,13 @@ class HookInstallerTest(unittest.TestCase):
         for harness in ('hermes', 'opencode', 'omp'):
             self.lifecycle('PostToolUse', 'other-' + harness, harness)
             self.assertEqual(self.lifecycle('Stop', 'other-' + harness, harness), {})
+
+    def test_reminder_command_uses_the_py_launcher_only_on_windows_that_has_it(self):
+        hook, text = load_hook(), 'run python3 beyin.py receipt'
+        found, missing = (lambda name: name), (lambda name: None)
+        self.assertEqual(hook._local_cli(text, 'nt', found), 'run py -3 beyin.py receipt')
+        self.assertEqual(hook._local_cli(text, 'nt', missing), text)
+        self.assertEqual(hook._local_cli(text, 'posix', found), text)
 
     def test_installed_stop_receipt_reminder_includes_learning_line(self):
         self.install()
