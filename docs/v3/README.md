@@ -9,6 +9,8 @@ V3'te Markdown kaynak, SQLite yerel indeks, Codex/Claude Code/Antigravity, [Herm
 
 [Hedeften işe ve isteğe bağlı Obsidian görünümlerine](examples/obsidian/README.md) · Kurgusal örnek, görev ve bilgi listeleri.
 
+[Ajan imzası](examples/ajan-imzasi/README.md) · Birden fazla ajan kullanan kasalar için isteğe bağlı kural örneği.
+
 [Sorgu değişikliklerini karşılaştırma ve kendi kasanızda ölçüm](QUERY-EXPERIMENTS.md).
 
 Geliştiriciler için: [kaynak ve dağıtım sınırları envanteri](MODULE-BOUNDARIES.md) · [kanıt projeksiyonu](EVIDENCE.md) · [parça sözleşmesi](PARTS.md) · [dış parçalar](DIS-PARCALAR.md).
