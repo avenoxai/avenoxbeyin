@@ -230,3 +230,14 @@ def without_hook_clock(text):
     """Compare hook content across calls without treating a minute rollover as a change."""
     return re.sub(r'(?m)^(Receipt session=[0-9a-f]{24};) now=\d{4}-\d{2}-\d{2} '
                   r'\d{2}:\d{2} [+-]\d{4}; ', r'\1 ', text, count=1)
+
+
+def temp_has_change_time():
+    """Whether the temporary folder's filesystem keeps a change time, asked without the code under test."""
+    if os.name != 'nt':
+        return True
+    import ctypes
+    name = ctypes.create_unicode_buffer(64)
+    root = os.path.splitdrive(os.path.abspath(tempfile.gettempdir()))[0] + '\\'
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name))
+    return bool(ok) and name.value in ('NTFS', 'ReFS')

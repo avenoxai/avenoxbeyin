@@ -20,6 +20,7 @@ import stat
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 
@@ -2113,6 +2114,72 @@ def _check_record_depth(record, label="record"):
         stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
 
 
+SIGNATURE_SCHEMA = 'source-signatures/4'
+
+
+@functools.lru_cache(maxsize=1)
+def _windows_change_time():
+    """A function that gives a path's NTFS/ReFS change time in ns, 0 where the filesystem has none."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def read(path, follow_symlinks=True):
+        # FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS: no data is read.
+        flags = 0x02000000 if follow_symlinks else 0x02200000  # FILE_FLAG_OPEN_REPARSE_POINT
+        handle = kernel.CreateFileW(str(path), 0x80, 7, None, 3, flags, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return time.time_ns()  # unknown: a time that never matches or settles, so the source is read
+        try:
+            info = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO: creation, access, write, change, attributes
+            if not kernel.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)) or info[3] <= 0:
+                return 0
+            return (info[3] - 116444736000000000) * 100  # 1601 to 1970, in 100 ns ticks
+        finally:
+            kernel.CloseHandle(handle)
+    return read
+
+
+def source_stat(path, follow_symlinks=True):
+    """os.stat for a signature. Windows reports the creation time as st_ctime; here it is the
+    change time, which also moves when an edit puts size and mtime back."""
+    st = os.stat(path, follow_symlinks=follow_symlinks)
+    if os.name != 'nt':
+        return st
+    try:
+        changed = _windows_change_time()(path, follow_symlinks)
+    except (ImportError, OSError, AttributeError, ValueError):
+        changed = 0
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+                           st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
+                           change_time=bool(changed))
+
+
+def _has_change_time(st):
+    """False where a rewrite that puts size and mtime back can leave the signature as it was: FAT and
+    exFAT keep no change time. st_ctime is then mtime again, in steps of 10 ms or more."""
+    return getattr(st, 'change_time', True) and (st.st_ctime_ns != st.st_mtime_ns or st.st_ctime_ns % 10_000_000 != 0)
+
+
+def _stat_signature(st):
+    # File ids can exceed SQLite's 64-bit INTEGER (ReFS); they are stored as text.
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, str(st.st_ino))
+
+
+def signature_epoch(*modules):
+    """Identify the code that wrote source_signatures (beyin_v3_sync._SignatureCache)."""
+    parts = [SIGNATURE_SCHEMA]
+    for module in modules:
+        st = os.stat(module)
+        parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
+    return '|'.join(parts)
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2866,6 +2933,48 @@ class MemoryStore:
                 rows.append(json.loads(row[0]))
             return rows
 
+    def _signed_records(self):
+        """Every indexed record, and a check that tells whether a source still has the signature
+        sync settled for exactly that payload. The check is None when no signature can be trusted.
+
+        One statement reads both, so a sync that commits meanwhile cannot pair an old payload
+        with a new signature.
+        """
+        try:
+            # Not imported from beyin_v3_sync: loading that module costs every prompt about 0.1 s.
+            epoch = signature_epoch(os.path.join(_MODULE_DIR, 'beyin_v3_sync.py'), __file__)
+            with self._connect() as db:
+                stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
+                if stored is None or stored[0] != epoch:
+                    return self._records(), None
+                records, signatures = [], {}
+                # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
+                for payload, source, *signature, digest in db.execute(
+                        'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
+                        'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
+                    _check_deadline()
+                    record = json.loads(payload)
+                    if records and records[-1]['id'] == record['id']:
+                        signatures.pop(record['id'], None)  # two sources claim this id: read it
+                        continue
+                    records.append(record)
+                    if source == record.get('source') and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest:
+                        signatures[record['id']] = tuple(signature)
+        except OSError:
+            return self._records(), None
+        except sqlite3.OperationalError as exc:
+            if 'no such table' not in str(exc):
+                raise  # a lock: the caller's fallback waits for it once more, not twice
+            return self._records(), None
+
+        def unchanged(record, path):
+            known = signatures.get(record['id'])
+            if known is None:
+                return False
+            st = source_stat(path)
+            return _has_change_time(st) and known == _stat_signature(st)
+        return records, unchanged
+
     @staticmethod
     def _homepage_dependent(records):
         """True when _homepage_policy resolves these records against the full index."""
@@ -2881,7 +2990,14 @@ class MemoryStore:
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
+    def _skipped_target(self, path):
+        """True when a linked path ends in a private or skipped folder. A note moved there with a
+        link left at its old path keeps the indexed path and bytes until the next sync."""
+        from beyin_v3_source_paths import scan_skips_dir
+        folders = path.resolve().relative_to(self.vault_root).parts[:-1]
+        return any(scan_skips_dir(name, sensitive_excluded) for name in folders)
+
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
@@ -2890,6 +3006,8 @@ class MemoryStore:
         the full index, never just that subset. Ordinary subsets need no table scan.
         max_read bounds the bytes the freshness gate reads in total; past it the gate
         raises ReadBudgetExceeded instead of returning a partial answer.
+        unchanged(record, path) may vouch for a source without reading it. A caller that
+        passes it must check what it delivers again without it.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -2904,6 +3022,10 @@ class MemoryStore:
         eligible = []
         stale_count = 0
         remaining = max_read
+
+        @functools.lru_cache(maxsize=None)
+        def linked(folder):  # each folder once per pass
+            return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -2923,6 +3045,11 @@ class MemoryStore:
             try:
                 self._source(record["source"])
                 path = self.vault_root / record["source"]
+                if (_path_redirected(path) or linked(path.parent)) and self._skipped_target(path):
+                    raise ValueError("source links into a folder that is never indexed")
+                if unchanged is not None and unchanged(record, path):
+                    eligible.append(record)
+                    continue
                 if remaining is None:
                     raw = path.read_bytes()
                 else:

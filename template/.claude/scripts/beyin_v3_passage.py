@@ -1064,9 +1064,24 @@ def context_for(store, harness, query, project=None, audience="internal", status
         raise ValueError("invalid query or budget")
     if isinstance(statuses, str):
         statuses = [statuses]
+    records, unchanged = store._signed_records()
+    args = (store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending, write)
+    for trusted in (unchanged, None):
+        result = _context_from(*args, records, trusted)
+        # Read what is about to be delivered: a signature misses a rewrite that kept size and
+        # times, and a note can change or turn private while the passages are ranked.
+        delivered = {r["id"] for r in result["records"]}
+        current, _stale = store._eligible(audience, project, records=[r for r in records if r["id"] in delivered])
+        if {r["id"] for r in current} == delivered:
+            return result
+    # Notes changed during both searches: deliver nothing rather than an unverified note.
+    return pack_context([], limit, budget_chars, result["stale_count"])
+
+
+def _context_from(store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending,
+                  write, records, unchanged):
     config = settings(store.state_dir)
-    records = store._records()
-    eligible, stale_count = store._eligible(audience, project, records=records)
+    eligible, stale_count = store._eligible(audience, project, records=records, unchanged=unchanged)
     superseded = store._superseded_ids(records)
     candidates = pool(store, eligible, statuses, config["exclude"], superseded=superseded,
                       strict_keep=config.get("strict_keep", ()))

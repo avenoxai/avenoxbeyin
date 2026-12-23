@@ -662,6 +662,37 @@ def note_reader(vault, state):
         return SyncEngine(vault, state)
 
 
+INDEX_LOCKED = {"kind": "index_locked", "reason": "another process holds the index write lock; "
+                "this answer comes from the last completed sync"}
+
+
+def index_locked(exc):
+    """True when SQLite gave up waiting for another process's lock."""
+    return isinstance(exc, sqlite3.OperationalError) and (getattr(exc, "sqlite_errorcode", None) or 0) & 0xff == sqlite3.SQLITE_BUSY
+
+
+def last_index(vault, state, locked):
+    """The index as the last sync left it, for recap, history and journey under another process's lock (#1739)."""
+    SyncEngine = load_sync()
+    from beyin_v3 import MemoryStore
+    try:
+        return SyncEngine.reader(MemoryStore(state, vault, read_only=True, busy_timeout=2))
+    except ValueError:
+        raise locked from None  # nothing to answer from: the lock is still what stopped the command
+
+
+def refresh_or_last_index(sync, vault, state, **options):
+    """(sync result, engine): a source sync, or the last index with an index_locked warning."""
+    if not sync.store.read_only:
+        try:
+            return sync.sync(**options), sync
+        except sqlite3.OperationalError as exc:
+            if not index_locked(exc):
+                raise
+            sync = last_index(vault, state, exc)
+    return {"status": "degraded", "warnings": [dict(INDEX_LOCKED)], "conflicts": []}, sync
+
+
 class JevProviders:
     """Defer the optional client import until Jev is selected, including after registration."""
 
@@ -2740,7 +2771,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        try:
+            sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        except sqlite3.OperationalError as exc:
+            if args.command not in ("recap", "journey", "history") or not index_locked(exc):
+                raise
+            sync = last_index(vault, state, exc)
         if args.command == "note-read":
             sync = note_reader(vault, state)
         if sync is not None and policy:
@@ -2759,12 +2795,19 @@ def main(argv=None, return_result=False, outside_check=True):
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
+                # These only list or measure; they neither write the index nor wait for its lock (#1739).
+                read_only_list = (args.command == "audit" or (args.command == "observation" and args.action == "list")
+                                  or (args.command == "learn" and args.list and not args.resolve and not args.candidate))
                 try:
-                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor or read_only_review)
+                    store = engine.MemoryStore(state, vault, read_only=(read_only_context or read_only_doctor
+                                                                        or read_only_review or read_only_list))
                 except ValueError as exc:
+                    if read_only_list:
+                        # No index yet, or another vault's: open it as before, which creates it or names the problem.
+                        store = engine.MemoryStore(state, vault)
                     # A database file that exists but was never initialized is reported like a
                     # missing index; doctor must not create the schema to answer.
-                    if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
+                    elif not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                         raise
                     if type(exc.__cause__) is sqlite3.DatabaseError and damaged_index(state):
                         doctor_index_damage = exc.__cause__  # named below, with the rebuild step
@@ -3827,14 +3870,15 @@ def main(argv=None, return_result=False, outside_check=True):
             days = (1 if is_daily_human else 7) if args.days is None else args.days
             if not 1 <= days <= 366 or not 1 <= args.limit <= 100:
                 raise ValueError('recap days must be 1..366 and limit must be 1..100')
-            refreshed = sync.sync(index_only=human)
+            refreshed, sync = refresh_or_last_index(sync, vault, state, index_only=human)
+            store = sync.store
             from beyin_v3_projections import is_receipt_view_conflict
             source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
             if source_conflicts:
                 raise RuntimeError('Recap blocked: source sync conflict. Run sync to inspect sources.')
             from beyin_v3_projections import recent_receipts
             allowed = None
-            if human:
+            if human or store.read_only:  # an unsynced index does not know which notes became private
                 _ensure_scripts_path()
                 import beyin_v3_recap as recap_mod
                 allowed = recap_mod.source_filter(vault, state)
@@ -3861,7 +3905,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 warnings, withheld = engine.agent_sync_warnings(refreshed.get('warnings', []))
                 result['partial'] = True
                 if human:
-                    warnings = [w for w in warnings if allowed(w.get('source') or '')]
+                    warnings = [w for w in warnings if w == INDEX_LOCKED or allowed(w.get('source') or '')]
                     warnings = [{'kind': w.get('kind')} for w in warnings]
                 result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
                                          'warning_count': len(warnings), 'truncated': len(warnings) > 20}
@@ -3946,7 +3990,8 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "journey":
             if args.months is not None and not 1 <= args.months <= 120:
                 raise ValueError('journey months must be 1..120')
-            refreshed = sync.sync(index_only=True)
+            refreshed, sync = refresh_or_last_index(sync, vault, state, index_only=True)
+            store = sync.store
             from beyin_v3_projections import is_receipt_view_conflict
             source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
             if source_conflicts:
@@ -3962,7 +4007,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if refreshed.get('status') == 'degraded':
                 allowed = journey_mod.source_filter(vault, state)
                 warnings, _ = engine.agent_sync_warnings(refreshed.get('warnings', []))
-                warnings = [{'kind': w.get('kind')} for w in warnings if allowed(w.get('source') or '')]
+                warnings = [{'kind': w.get('kind')} for w in warnings
+                            if w == INDEX_LOCKED or allowed(w.get('source') or '')]
                 if warnings:
                     result['partial'] = True
                     result['source_sync'] = {'status': 'degraded', 'warnings': warnings[:20],
@@ -4399,7 +4445,7 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "history":
             # History is source-verified, so refresh first like context: an edit
             # made just before this command must not hide the audit trail.
-            refreshed = sync.sync()
+            refreshed, sync = refresh_or_last_index(sync, vault, state)
             if refreshed.get('status') == 'conflict':
                 raise RuntimeError('History blocked: source sync conflict. Run sync with the same vault/state to inspect and reconcile source issues, then retry history.')
             result = sync.store.history(args.record_id)

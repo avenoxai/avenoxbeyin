@@ -27,7 +27,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, temp_has_change_time
 from v3_sync_test import load_module
 from v3_sync_warm_test import LegacySyncEngine
 
@@ -35,7 +35,8 @@ subject = load_module()
 SCRIPTS = Path(subject.__file__).resolve().parent
 CLI = Path(__file__).resolve().parents[1] / 'scripts/beyin_v3.py'
 _real_time_ns = time.time_ns
-NO_CHANGE_TIME = 'Windows os.stat has no change time: st_ctime is the creation time'
+NO_CHANGE_TIME = 'the temporary folder is on a filesystem without a change time'
+HAS_CHANGE_TIME = temp_has_change_time()
 
 
 def put(path, text):
@@ -205,7 +206,7 @@ class StatSignatureTest(unittest.TestCase):
             self.assertEqual(self.oracle.sync(), result)
         self.assertEqual(self.snapshot(self.engine), self.snapshot(self.oracle))
 
-    @unittest.skipIf(os.name == 'nt', NO_CHANGE_TIME)
+    @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
     def test_an_edit_with_its_mtime_put_back_is_indexed(self):
         path = self.write()
         self.settle()
@@ -518,7 +519,7 @@ class StatSignatureTest(unittest.TestCase):
         self.assertEqual(self.record('note')['text'], 'Alpha calibration.\n')
         self.sync_both()
 
-    @unittest.skipIf(os.name == 'nt', NO_CHANGE_TIME)
+    @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
     def test_a_backup_restored_over_an_edit_of_one_size_and_mtime_is_indexed(self):
         path = self.write()
         self.settle()
@@ -586,7 +587,7 @@ class StatSignatureTest(unittest.TestCase):
             self.assertEqual(sorted(set(self.last_reads)), ['note.md'])
             self.assertEqual(self.record('note')['text'], 'Omega calibration.\n')
 
-    @unittest.skipIf(os.name == 'nt', NO_CHANGE_TIME)
+    @unittest.skipUnless(HAS_CHANGE_TIME, NO_CHANGE_TIME)
     def test_a_note_edited_outside_the_vault_between_two_syncs_is_indexed(self):
         path = self.write()
         self.settle()
