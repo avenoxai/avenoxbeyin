@@ -2055,6 +2055,23 @@ def _check_record_depth(record, label="record"):
         stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
 
 
+SIGNATURE_SCHEMA = 'source-signatures/3'
+
+
+def _stat_signature(st):
+    # File ids can exceed SQLite's 64-bit INTEGER (ReFS); they are stored as text.
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, str(st.st_ino))
+
+
+def signature_epoch(*modules):
+    """Identify the code that wrote source_signatures (beyin_v3_sync._SignatureCache)."""
+    parts = [SIGNATURE_SCHEMA]
+    for module in modules:
+        st = os.stat(module)
+        parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
+    return '|'.join(parts)
+
+
 class MemoryStore:
     def __init__(self, state_dir, vault_root, read_only=False, busy_timeout=10):
         self.read_only = bool(read_only)
@@ -2807,6 +2824,42 @@ class MemoryStore:
                 rows.append(json.loads(row[0]))
             return rows
 
+    def _signed_records(self):
+        """Every indexed record, and a check that tells whether a source still has the signature
+        sync settled for exactly that payload. The check is None when no signature can be trusted.
+
+        One statement reads both, so a sync that commits meanwhile cannot pair an old payload
+        with a new signature.
+        """
+        try:
+            # Not imported from beyin_v3_sync: loading that module costs every prompt about 0.1 s.
+            epoch = signature_epoch(os.path.join(_MODULE_DIR, 'beyin_v3_sync.py'), __file__)
+            with self._connect() as db:
+                stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
+                if stored is None or stored[0] != epoch:
+                    return self._records(), None
+                rows = db.execute(
+                    'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
+                    'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id').fetchall()
+        except (sqlite3.OperationalError, OSError):
+            return self._records(), None
+        records, signatures = [], {}
+        for payload, source, *signature, digest in rows:
+            _check_deadline()
+            record = json.loads(payload)
+            if records and records[-1]['id'] == record['id']:
+                signatures.pop(record['id'], None)  # two sources claim this id: read it
+                continue
+            records.append(record)
+            if (digest and source == record.get('source')
+                    and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest):
+                signatures[record['id']] = (source, tuple(signature))
+
+        def unchanged(record, path):
+            known = signatures.get(record['id'])
+            return known is not None and known == (record['source'], _stat_signature(os.stat(path)))
+        return records, unchanged
+
     @staticmethod
     def _homepage_dependent(records):
         """True when _homepage_policy resolves these records against the full index."""
@@ -2822,7 +2875,7 @@ class MemoryStore:
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
@@ -2831,6 +2884,8 @@ class MemoryStore:
         the full index, never just that subset. Ordinary subsets need no table scan.
         max_read bounds the bytes the freshness gate reads in total; past it the gate
         raises ReadBudgetExceeded instead of returning a partial answer.
+        unchanged(record, path) may vouch for a source without reading it. A caller that
+        passes it must check what it delivers again without it.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -2864,6 +2919,9 @@ class MemoryStore:
             try:
                 self._source(record["source"])
                 path = self.vault_root / record["source"]
+                if unchanged is not None and unchanged(record, path):
+                    eligible.append(record)
+                    continue
                 if remaining is None:
                     raw = path.read_bytes()
                 else:

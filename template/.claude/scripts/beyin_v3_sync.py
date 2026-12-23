@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -576,22 +576,12 @@ def numbered_copy_of(name, siblings):
 # the same signature RACY_WINDOW_NS after it was first seen. The second proof compares this
 # clock only with itself, so it also holds where another clock stamps the files (a file
 # server, a VM shared folder) and runs behind this one.
-SIGNATURE_SCHEMA = 'source-signatures/3'
 RACY_WINDOW_NS = 2_000_000_000
-
-
-def _stat_signature(st):
-    # File ids can exceed SQLite's 64-bit INTEGER (ReFS); they are stored as text.
-    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, str(st.st_ino))
 
 
 def _signature_epoch():
     """Identify the code that turns bytes into a record; an install, update or rollback rewrites it."""
-    parts = [SIGNATURE_SCHEMA]
-    for module in (__file__, sys.modules[MemoryStore.__module__].__file__):
-        st = os.stat(module)
-        parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
-    return '|'.join(parts)
+    return signature_epoch(__file__, sys.modules[MemoryStore.__module__].__file__)
 
 
 class _SignatureCache:

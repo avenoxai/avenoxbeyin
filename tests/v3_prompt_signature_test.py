@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""The per-turn search skips sources whose settled sync signature still holds (#1534).
+
+A signature may only save a read: every delivered note is verified on disk. An undelivered
+rewrite that keeps size and times can still affect ranking.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3 as runtime
+import beyin_v3_passage as passage
+import beyin_v3_sync as sync
+
+_time_ns = time.time_ns
+QUERY = 'nebula kalibrasyon planı'
+
+
+def weak_signature(st):
+    """A filesystem whose stat cannot see a rewrite that restores size and mtime."""
+    return (st.st_size, st.st_mtime_ns, 0, '0')
+
+
+class PromptSignatureTest(unittest.TestCase):
+    signature = staticmethod(weak_signature)
+
+    def setUp(self):
+        sandbox = tempfile.TemporaryDirectory(prefix='v3-prompt-signature-')
+        self.addCleanup(sandbox.cleanup)
+        root = Path(sandbox.name).resolve()
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        for module in (runtime, sync):
+            patcher = patch.object(module, '_stat_signature', self.signature)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for number in range(12):
+            self.write(f'other-{number}', f'Bahçe sulama notu {number}: domates ve biber sırası.')
+        self.note = self.write('target', 'Nebula kalibrasyon planı: önce mercek, sonra ayna ölçülür.')
+        self.second = self.write('second', 'Nebula kalibrasyon planı için yedek ayna listesi hazır.')
+        self.engine = sync.SyncEngine(self.vault, root / 'state')
+        self.store = self.engine.store
+        self.minutes = 0
+        self.sync()
+        self.sync()
+
+    def write(self, id, text, visibility='internal'):
+        path = self.vault / f'{id}.md'
+        path.write_bytes(f'---\nid: {id}\nkind: note\nvisibility: {visibility}\n---\n{text}\n'.encode('utf-8'))
+        return path
+
+    def sync(self):
+        """Each sync runs a minute after the previous one, past the racy window."""
+        self.minutes += 1
+        offset = self.minutes * 60_000_000_000
+        with patch.object(sync.time, 'time_ns', side_effect=lambda: _time_ns() + offset):
+            self.engine.sync()
+
+    def rewrite(self, path, old, new):
+        """Replace bytes in place, keeping size and mtime."""
+        st, before = path.stat(), path.read_bytes()
+        after = before.replace(old.encode('utf-8'), new.encode('utf-8'))
+        self.assertNotEqual(after, before)
+        self.assertEqual(len(after), len(before))
+        path.write_bytes(after)
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(weak_signature(path.stat()), weak_signature(st))
+
+    def search(self):
+        """The prompt context and the notes that were read for it."""
+        read, original = [], Path.read_bytes
+
+        def counted(path):
+            if path.suffix == '.md':
+                read.append(path.stem)
+            return original(path)
+        with patch.object(Path, 'read_bytes', counted):
+            result = self.store.context_for('claude', QUERY, strict=True)
+        return result, read
+
+    def full(self):
+        """The same search when no signature is trusted."""
+        with patch.object(self.store, '_signed_records', lambda: (self.store._records(), None)):
+            return self.store.context_for('claude', QUERY, strict=True)
+
+    def assertSameAsFull(self, result):
+        self.assertEqual(json.dumps(result, sort_keys=True), json.dumps(self.full(), sort_keys=True))
+
+    def ids(self, result):
+        return {record['id'] for record in result['records']}
+
+    def test_unchanged_vault_reads_only_what_it_delivers(self):
+        result, read = self.search()
+        self.assertEqual(self.ids(result), {'target', 'second'})
+        self.assertEqual(sorted(read), ['second', 'target'])
+        self.assertSameAsFull(result)
+
+    def test_rewrite_with_same_size_and_times_is_not_delivered(self):
+        self.rewrite(self.note, 'mercek', 'filtre')
+        result, _read = self.search()
+        self.assertEqual(self.ids(result), {'second'})
+        self.assertEqual(result['stale_count'], 1)
+        self.assertSameAsFull(result)
+
+    def test_note_made_private_is_not_delivered(self):
+        # "internal" and "private " have the same length, so size and mtime stay as they were.
+        self.rewrite(self.note, 'visibility: internal', 'visibility: private ')
+        result, _read = self.search()
+        self.assertEqual(self.ids(result), {'second'})
+        self.assertSameAsFull(result)
+        self.write('target', 'Nebula kalibrasyon planı: önce mercek, sonra ayna ölçülür.', 'private')
+        self.sync()
+        self.assertEqual(self.ids(self.search()[0]), {'second'})
+
+    def test_every_match_made_private_delivers_nothing(self):
+        for path in (self.note, self.second):
+            self.rewrite(path, 'visibility: internal', 'visibility: private ')
+        result, _read = self.search()
+        self.assertEqual(result['records'], [])
+        self.assertSameAsFull(result)
+
+    def test_deleted_note_is_not_delivered(self):
+        self.note.unlink()
+        result, read = self.search()
+        self.assertEqual(self.ids(result), {'second'})
+        self.assertEqual(result['stale_count'], 1)
+        self.assertEqual(read, ['second'])
+        self.assertSameAsFull(result)
+
+    def test_note_deleted_during_the_search_is_not_delivered(self):
+        original, calls = self.store._eligible, []
+
+        def eligible(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if not calls:
+                self.note.unlink()
+            calls.append(1)
+            return result
+        with patch.object(self.store, '_eligible', eligible):
+            result = self.store.context_for('claude', QUERY, strict=True)
+        self.assertEqual(self.ids(result), {'second'})
+
+    def test_ordinary_edit_is_read_and_left_out(self):
+        self.write('target', 'Nebula kalibrasyon planı iptal edildi.')
+        result, read = self.search()
+        self.assertEqual(self.ids(result), {'second'})
+        self.assertEqual(read.count('target'), 1)
+        self.assertSameAsFull(result)
+
+    def test_untrusted_signatures_read_every_source(self):
+        def change(sql, *values):
+            with self.store._connect() as db:
+                db.execute(sql, values)
+        cases = {
+            'other code': ("UPDATE metadata SET value='other' WHERE key='source_signature_epoch'",),
+            'unsettled': ("UPDATE source_signatures SET payload_sha256=''",),
+            'payload from another writer': ("UPDATE source_signatures SET payload_sha256=?", '0' * 64),
+            'no table': ('DROP TABLE source_signatures',),
+        }
+        for name, statement in cases.items():
+            with self.subTest(name):
+                change(*statement)
+                result, read = self.search()
+                self.assertEqual(self.ids(result), {'target', 'second'})
+                self.assertEqual(len(set(read)), 14)
+                with self.store._connect() as db:
+                    db.execute("DELETE FROM metadata WHERE key='source_signature_epoch'")
+                self.sync()
+                self.sync()
+
+    def test_next_match_replaces_a_note_made_private(self):
+        def first():
+            return self.ids(self.store.context_for('claude', QUERY, strict=True, limit=1))
+        (top,) = first()
+        paths = {'target': self.note, 'second': self.second}
+        self.rewrite(paths[top], 'visibility: internal', 'visibility: private ')
+        self.assertEqual(first(), paths.keys() - {top})
+
+    def test_read_only_store_and_pending_index_verify_too(self):
+        self.store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True)
+        self.rewrite(self.note, 'visibility: internal', 'visibility: private ')
+        self.assertEqual(self.ids(self.search()[0]), {'second'})
+        with patch.object(passage, 'build', side_effect=passage.IndexPending(0, 14)):
+            result, _read = self.search()
+        self.assertEqual(self.ids(result), {'second'})
+
+    def test_id_claimed_by_two_sources_is_read(self):
+        with self.store._connect() as db:
+            db.execute("INSERT INTO source_signatures SELECT 'copy.md', id, size, mtime_ns, ctime_ns, ino, "
+                       "payload_sha256, seen_ns FROM source_signatures WHERE id='other-0'")
+        result, read = self.search()
+        self.assertEqual(self.ids(result), {'target', 'second'})
+        self.assertEqual(sorted(read), ['other-0', 'second', 'target'])
+
+    def test_undelivered_rewrite_never_reaches_the_prompt(self):
+        for number in range(6):
+            self.rewrite(self.vault / f'other-{number}.md', 'visibility: internal', 'visibility: private ')
+        result = self.store.context_for('claude', 'bahçe sulama domates biber', strict=True)
+        self.assertTrue(result['records'])
+        self.assertFalse(self.ids(result) & {f'other-{number}' for number in range(6)})
+
+    def test_other_callers_still_read_every_source(self):
+        self.rewrite(self.note, 'mercek', 'filtre')
+        eligible, stale = self.store._eligible()
+        self.assertNotIn('target', {record['id'] for record in eligible})
+        self.assertEqual(stale, 1)
+
+
+class FilesystemSignatureTest(PromptSignatureTest):
+    """The same cases with the signature this filesystem really gives."""
+    signature = staticmethod(runtime._stat_signature)
+
+
+if __name__ == '__main__':
+    unittest.main()
