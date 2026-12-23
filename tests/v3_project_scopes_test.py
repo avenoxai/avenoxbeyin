@@ -10,7 +10,7 @@ import tempfile
 import unicodedata
 import unittest
 from unittest.mock import patch
-from v3_package_helpers import clean_environ, inherited_env
+from v3_package_helpers import clean_environ, inherited_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -320,7 +320,7 @@ class ProjectScopesTest(unittest.TestCase):
             payload = {'hook_event_name': event, 'session_id': 'scope-session', 'cwd': str(self.vault),
                        'project': 'oyun', 'prompt': prompt}
             result = subprocess.run(
-                [sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
+                [sys.executable, str(patient_hook(self.vault.parent, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')), '--vault', str(self.vault),
                  '--state', str(state), '--harness', 'codex'], input=json.dumps(payload), env=env,
                 capture_output=True, text=True, encoding='utf-8', timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -355,7 +355,7 @@ class ProjectScopesTest(unittest.TestCase):
         for prompt, expected in [('mutfak dolabı için fiyat geldi', True), ('teklif geldi', False), ('dinosaur sorusu', False)]:
             payload = dict(hook_event_name='UserPromptSubmit', session_id='trigger-test', cwd=str(self.vault),
                            prompt=prompt)
-            proc = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+            proc = subprocess.run([sys.executable, str(patient_hook(self.vault.parent, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
                                    '--vault', str(self.vault), '--state', str(self.store.state_dir),
                                    '--harness', 'codex'], input=json.dumps(payload), env=env,
                                   capture_output=True, text=True, encoding='utf-8', timeout=30)

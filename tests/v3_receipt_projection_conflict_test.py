@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from datetime import datetime, timezone
-from v3_package_helpers import isolated_env
+from v3_package_helpers import isolated_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -57,7 +57,7 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
             'cwd': str(vault),
             'prompt': prompt,
         }
-        command = [sys.executable, str(scripts / 'beyin_v3_hook.py'),
+        command = [sys.executable, str(patient_hook(self.root, scripts / 'beyin_v3_hook.py')),
                    '--vault', str(vault), '--state', str(state), '--harness', 'codex']
         # These tests assert the completed sync's warnings, not the bounded pending-sync path.
         # Queue the real event and drain synchronously, then read the acknowledged event's context.

@@ -79,7 +79,7 @@ with patch.object(client, builder, build), patch.object(client, '_bounded_transp
     if kind == 'manual': advise_context(store, 'Record Value details', project='chosen', transport=transport)
     elif kind == 'auto':
         context = store.context_for('codex', 'Record Value details', project='chosen', strict=True)
-        auto_context(store, 'codex', 'Record Value details', context, project='chosen', budget_chars=8000, transport=transport)
+        auto_context(store, 'codex', 'Record Value details', context, project='chosen', budget_chars=8000, timeout_cap=60, transport=transport)
     elif kind == 'review':
         review_candidate(store, dict(status='proposed', project='chosen', claim='Record has a value.', evidence=evidence), project='chosen', transport=transport)
     else:

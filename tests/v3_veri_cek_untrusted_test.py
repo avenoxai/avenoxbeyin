@@ -17,7 +17,7 @@ import re
 import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, inherited_env, run_python
+from v3_package_helpers import ROOT, inherited_env, patient_hook, run_python
 
 SKILL = ROOT / 'template/.agents/skills/veri-cek/SKILL.md'
 # The beyin skill's documented note-create metadata: what an agent writes when veri-cek names none.
@@ -128,7 +128,7 @@ class VeriCekRawAnswerHookTest(unittest.TestCase):
                     if key not in ('BEYIN_V3_SKIP', 'BEYIN_V3_INTERNAL')}
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'veri-cek-untrusted-0001',
                    'cwd': str(self.vault), 'prompt': PROMPT}
-        result = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+        result = run_python(patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py'),
                             ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
                             self.vault, hook_env, payload)
         self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
@@ -157,7 +157,7 @@ class VeriCekRawAnswerHookTest(unittest.TestCase):
                 with self.subTest(harness=harness, event=event):
                     payload = {'hook_event_name': event, 'session_id': 'veri-cek-durum-%s-%s' % (harness, event),
                                'cwd': str(self.vault), 'source': 'startup', 'prompt': PROMPT}
-                    result = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+                    result = run_python(patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py'),
                                         ['--vault', self.vault, '--state', self.state, '--harness', harness],
                                         self.vault, hook_env, payload)
                     self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))

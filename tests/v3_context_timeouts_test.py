@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot, warm_installed_runtime
+from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot, warm_installed_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -55,7 +55,7 @@ class ContextTimeoutsTest(unittest.TestCase):
 
     def test_doctor_counts_timeouts_the_next_good_sync_used_to_erase(self):
         self.installed()
-        self.assertIn('synthetic', self.prompt(0, self.scripts / 'beyin_v3_hook.py'))
+        self.assertIn('synthetic', self.prompt(0, patient_hook(self.vault.parent, self.scripts / 'beyin_v3_hook.py')))
         self.assertFalse(self.log.exists())  # a prompt that was answered in time leaves nothing
         self.worker()
         healthy = json.loads(self.run_ok(self.vault / 'beyin.py', 'doctor', '--json'))

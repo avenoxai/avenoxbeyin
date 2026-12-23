@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, isolated_env
+from v3_package_helpers import inherited_env, isolated_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -594,7 +594,7 @@ class InstalledTraceTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def hook(self, turn, *extra, **fields):
-        done = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+        done = subprocess.run([sys.executable, str(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')),
                                '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude', *extra],
                               input=json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'synthetic-chat',
                                                 'event_id': str(turn), 'prompt': 'Sentetik zirkon planı konuşalım.', **fields}),
@@ -734,7 +734,7 @@ class InstalledTraceTest(unittest.TestCase):
 
         def ag_hook(event, **fields):
             done = subprocess.run(
-                [sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+                [sys.executable, str(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py')),
                  '--vault', str(self.vault), '--state', str(self.state),
                  '--harness', 'antigravity', '--event', event],
                 input=json.dumps({'hookEventName': event, 'conversationId': conversation,
