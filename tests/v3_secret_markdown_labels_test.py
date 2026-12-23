@@ -139,6 +139,12 @@ class SecretMarkdownLabelsTest(unittest.TestCase):
                 self.assertEqual(shown, expected)
                 self.assertEqual(redact(shown, self.state), (shown, 0))
 
+    def test_a_marked_label_does_not_hide_a_known_form_behind_its_first_word(self):
+        bearer = 'a1' * 12
+        shown, _ = redact('**secret**: kimlik/Bearer ' + bearer, self.state)
+        self.assertNotIn(bearer, shown)
+        self.assertEqual(redact(shown, self.state), (shown, 0))
+
     def test_descriptions_templates_and_other_labels_stay_text(self):
         for text in TEXT:
             with self.subTest(text=text):

@@ -717,8 +717,6 @@ BUILTIN_PATTERNS = (
     # at the end of the encoded signature, preserving URL fragments and markup.
     re.compile(r"""(?i)(?<=[?&])sig=[^&\s#<>"'\x60)]{16,}"""),
     _ASSIGNMENT,
-    _MARKED_ASSIGNMENT,
-    _TABLE_ROW,
     _XML_SECRET,
     _CURL_USER,
     _SHORT_PASSWORD_FLAG,
@@ -886,6 +884,9 @@ BUILTIN_PATTERNS = (
     _prefixed(r"whsec_", r"[A-Za-z0-9+/]{24,100}={0,2}(?![A-Za-z0-9+/=])"),
     _prefixed(r"sb_secret_", r"[A-Za-z0-9_-]{20,100}(?![A-Za-z0-9_-])"),
     _EVM_PRIVATE_KEY,
+    # Last: a value taken here must not hide the first word of a form above (Bearer ...).
+    _MARKED_ASSIGNMENT,
+    _TABLE_ROW,
 )
 
 _PROVIDER_TOKEN_PATTERNS = (
