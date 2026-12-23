@@ -1424,26 +1424,57 @@ _STRICT_FILLER_SURFACES = frozenset((
 ))
 # Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
 _STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
+_ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
+# bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
+_POINTS_BACK = re.compile(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
+
+
+def asks_about_topic(query):
+    """True for "X hakkında ...", "X ile ilgili ..." and "notlarımda X ...": what do the notes say about X?
+
+    Anywhere else the same words belong to the request: "klasörde neler var" asks about a folder,
+    "Hakkında sayfası" and "ilgili testler" describe the next word, and "bu hata hakkında" points
+    at the conversation. Dropping them there leaves one everyday word that any note may contain.
+    """
+    about, previous = False, ""
+    for word in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", query)):
+        if _POINTS_BACK.fullmatch(word.lower()):
+            return False
+        word = _fold(word)
+        about = (about or word in _NOTE_SURFACES
+                 or word in _ABOUT_SURFACES and previous not in ("", "ne")
+                 or word == "ilgili" and previous.endswith(("le", "la")))
+        previous = word
+    return about
+
+
+def empty_question(query):
+    """True for "ne var" or "notlarda neler var": wrappers and stopwords only, so nothing to look up."""
+    words = re.findall(r"[a-z0-9]+", _fold(query))
+    topic = [word for word in words if word not in _STRICT_FILLER_SURFACES | _STRICT_QUESTION_ENDINGS]
+    return len(words) > 1 and _tokens(" ".join(topic)) <= STOPWORDS
 
 
 def strip_query_fillers(query):
     """Drop exact Turkish question wrappers before stemming."""
     # A wrapper cannot erase an explicit topic with the same stem ("not notlarda",
     # "konu konusunda"). Preserve punctuation so compound names retain tokenization.
-    previous = ""
+    endings, previous = _STRICT_QUESTION_ENDINGS if asks_about_topic(query) else (), ""
 
     def drop(match):
         nonlocal previous
         word, before = _fold(match.group()), previous
         previous = word
-        ending = before in ("ne", "neler") and word in _STRICT_QUESTION_ENDINGS
+        ending = before in ("ne", "neler") and word in endings
         return " " if ending or word in _STRICT_FILLER_SURFACES else match.group()
 
     return re.sub(r"[^\W_]+", drop, unicodedata.normalize("NFC", query))
 
 
 def _strict_query_tokens(query):
-    return _tokens(strip_query_fillers(query))
+    tokens = _tokens(strip_query_fillers(query))
+    return tokens & STOPWORDS if empty_question(query) else tokens
 
 
 def _strict_terms(terms):

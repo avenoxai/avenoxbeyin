@@ -106,7 +106,8 @@ class MixedPassageInstallTest(v3_passage_test.Vault):
         self.ingest('guide', '# Quartz\n\nQuartz calibration owner Alpha.', 'notes/guide.md')
         core = v3_passage_test.runtime
         legacy = types.ModuleType('beyin_v3')
-        optional = {'_detail_terms', '_specific_names', '_link_topic', '_link_weight'}
+        optional = {'_detail_terms', '_specific_names', '_link_topic', '_link_weight',
+                    'asks_about_topic', 'empty_question', 'strip_query_fillers'}
         legacy.__dict__.update({key: value for key, value in vars(core).items() if key not in optional})
         spec = importlib.util.spec_from_file_location('mixed_passage', passage.__file__)
         module = importlib.util.module_from_spec(spec)

@@ -33,7 +33,7 @@ import unicodedata
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
     _name_match_score, _query_compounds, _query_roots, _status_allowed,
-    _strict_terms, _tokens, pack_context, pack_widened, strip_query_fillers,
+    _strict_terms, _tokens, pack_context, pack_widened,
 )
 
 try:
@@ -58,6 +58,14 @@ except ImportError:  # Interrupted update with a 3.25.2 core. Only ranking refin
 
     def _link_weight(shared, link_terms):
         return 1.0
+
+try:
+    from beyin_v3 import asks_about_topic, empty_question, strip_query_fillers
+except ImportError:  # The same for a core that reads every question word as a topic.
+    def asks_about_topic(query):
+        return False
+
+    empty_question = asks_about_topic
 
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
@@ -281,7 +289,9 @@ def _clean_query_urls(query):
 def _query_terms(query, ignored):
     """(terms, compounds) of a strict query: _query_compounds plus the query's hyphenated identifiers."""
     query = _clean_query_urls(query)
-    topic = _particle_stripped_tokens(strip_query_fillers(query))
+    if empty_question(query):
+        return set(), {}
+    topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
     terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
     owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):

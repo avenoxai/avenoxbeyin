@@ -81,6 +81,38 @@ class StrictRetrieveTest(unittest.TestCase):
                     context = self.store.context_for('claude', query, strict=True)
                     self.assertEqual([record['source'] for record in context['records']], expected)
 
+    def test_wrapper_words_stay_when_the_notes_are_not_asked_about_a_topic(self):
+        asks = self.module.asks_about_topic
+        for query in ('Quartz hakkında ne var', 'Quartz konusundaki kararlar', 'Quartz ile ilgili neler var',
+                      "Quartz'la ilgili ne yazıyor", 'notlarımda Quartz', 'kayıtlarda Quartz', 'Suna hakkında ne biliyoruz',
+                      'su faturası hakkında ne var'):
+            with self.subTest(query=query):
+                self.assertTrue(asks(query))
+        for query in ('klasörde neler var', 'ekranda ne yazıyor', 'Hakkında sayfasını güncelle', 'ilgili testleri çalıştır',
+                      'şimdi ilgili dosyayı aç', 'dosya ne hakkında', 'bu hata hakkında ne biliyoruz',
+                      'şu dosya hakkında ne var', 'onunla ilgili notlarda ne var', 'bunların hakkında ne biliyoruz'):
+            with self.subTest(query=query):
+                self.assertFalse(asks(query))
+        self.assertIn('var', self.module._strict_query_tokens('JavaScript var hakkında ne biliyoruz'))
+        # Hatırla and --strip-fillers share this text; a title made of these words keeps them.
+        self.assertEqual(self.module.strip_query_fillers('Ne Var Ne Yok'), 'Ne Var Ne Yok')
+
+    def test_everyday_question_does_not_bring_a_note_that_shares_one_word(self):
+        self.ingest('folders', 'Klasör düzeni: indirilenler her cuma boşaltılır.', 'notes/klasor.md')
+        self.ingest('errors', 'Hata kodları tabloda duruyor.', 'notes/hatalar.md')
+        self.ingest('moments', '# Neler\n\nHaftanın güzel anları bu sayfaya yazılır.', 'notes/neler.md')
+        self.ingest('column', '# Ne Var Ne Yok\n\nKöşe yazısı cuma günü çıkıyor.', 'notes/kose.md')
+        for query, expected in (('klasörde ne var', []), ('klasörde neler var', []), ('neler klasörlendi', []),
+                                ('bu hata hakkında ne biliyoruz', []), ('hatada ne yazıyor', []),
+                                ('neler var', []), ('ne var ne yok', []), ('notlarda neler var', []),
+                                ('klasör hakkında ne var', ['notes/klasor.md']),
+                                ('Neler', ['notes/neler.md']),
+                                ('Neler sayfasına haftayı ekle', ['notes/neler.md']),
+                                ('Ne Var Ne Yok köşesi', ['notes/kose.md'])):
+            with self.subTest(query=query):
+                context = self.store.context_for('claude', query, strict=True)
+                self.assertEqual([record['source'] for record in context['records']], expected)
+
     def test_strict_retrieval_preserves_topic_shared_with_a_wrapper(self):
         self.ingest('topic-note', 'Konu bilgisi burada.', 'notes/topic.md')
         self.assertEqual(self.sources('konu', strict=True), ['notes/topic.md'])
