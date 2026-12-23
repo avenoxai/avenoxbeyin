@@ -6,7 +6,9 @@
 
 0.5.7 ve daha eski sürümlerdeki ayrı kaynak dizinlerini ve görevlerin komutlarını yedekleyin. Eski araştırmayı kendiliğinden uzatmıyoruz. Açık hafta varsa bitirin veya durdurun. Özel kurulumda yedekleri ve ayarları koruyun. Yeni deneyi ayrı boş dizinlerle kurun. Yeniden taramada geçmişteki konular tekrar çıkabilir. Zamanlayıcılar varsayılan ayar dosyasını kullanır. Elle çalıştırmada RUYA_CONFIG ayrı bir mutlak yola işaret edebilir. Önceki ayar, izinler ve görevler otomatik taşınmaz.
 
-Kurucu özgün dört dosyalı paketi ve değiştirilmemiş 0.5.7 becerisini tanır. Kasa dışındaki kaynak dizininden `python -I -B upgrade.py KASA` planı gösterir. --apply seçeneği tanınan dosyaları yedekler ve tüm paketi birlikte değiştirir. KASA tam yol olmalı. Farklı yedekler varsa geri dönüş elle inceleme gerektirir.
+Kurucu özgün dört dosyalı paketi ve değiştirilmemiş 0.5.7 becerisini tanır. Kasa dışındaki kaynak dizininden `python -I -B upgrade.py KASA` planı gösterir. --apply seçeneği tanınan dosyaları yedekler ve tüm paketi birlikte değiştirir. KASA tam yol olmalı. Farklı yedekler varsa geri dönüş elle inceleme gerektirir. Yükseltme veya geri dönüş yarıda kesilirse aynı komutu yeniden çalıştırın, kaldığı yerden tamamlar.
+
+Bekleyen haftalık karar paketlerini geçişten önce eski sürümle kapatın. `prepare` ile hazırlanan yeni ayar dosyası eski paketin ayar özetiyle eşleşmez, 0.6.0 o paketi kabul etmez.
 
 ## İzinler ve maliyet
 
@@ -17,6 +19,8 @@ Kurucu özgün dört dosyalı paketi ve değiştirilmemiş 0.5.7 becerisini tan�
 | monthly | Önceki ayı görevler ve tarihli kayıtlarla değerlendirir. Döküm okumaz. Belirsiz proje ayrı proje sayılmaz. |
 | expanded_astra | Yalnız haftalık ve aylık Astra yolunda olağan kişisel kayıtları ve çalışma notlarını genişletir. Core, tanınabilen kopyalar, açık gizlilik işaretleri ve sırlar korunur. Genel V3 ayarı ve Jev'in not kapsamı değişmez. |
 | research | İki ayrı geçici model oturumu, kaynak denetimi, aday kuyruğu ve pasif taslaklar. İki okuyucu aynı model ailesindendir. |
+| continuous | Yalnız yeni başlatılan araştırmada seçilir, ilk haftadan sonra 48 saatte bir sürmesini sağlar. Sonradan kapatılırsa ilk haftayı geçmiş araştırma yeni döngü başlatmaz. |
+| chat | Eklediğiniz kanca, yeni oturumda güncel kartların kısa başlıklarını istemcinin bağlamına verir. research da açık olmalıdır. |
 | research_jev | V3 izinlerinden geçen dar araştırma pasajları için ek sıralama sinyali. |
 | weekly_jev | Astra'nın ilk değerlendirmesinden sonra yalnız seçilmiş, ayıklanmış kullanıcı mesajlarını TypeSafe'e gönderir. Asistan, not ve öneri içeriklerini göndermez. |
 | center | Yedi özel görünümün yönetilen kısımlarını günceller. İnsan kararlarını ve kaynak notlarını değiştirmez. |
@@ -82,6 +86,8 @@ Değerlendirme dosyasındaki `decisions` ve `outcomes` olayları sayar. Aynı ka
 ## Durdurma ve geri dönüş
 
 Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Özgün yedekler satır sonları açısından birbirinden farklıysa otomatik geri dönüş durur. Bu durumda yükseltmede bildirilen yedeği kontrol edin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.
+
+Tamamen kaldırmak için sırayı koruyun. `schedule.ps1` ayar dosyasını okur, bu yüzden önce görevleri durdurun ve `Get-ScheduledTask -TaskName 'Beyin-Ruya-*' | Unregister-ScheduledTask` ile kayıtlarını silin. Eklediğiniz sohbet kancasını çıkarın. Ardından kasadaki `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki üç `ruya` girişini birlikte silin. `~/.ruya` ile `🌙 860-Ruya` sizde kalır, istemiyorsanız ayrıca silin.
 
 ## Testler
 
