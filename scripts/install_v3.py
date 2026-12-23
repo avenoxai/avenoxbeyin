@@ -1358,6 +1358,12 @@ def plan_drift(updater, vault, state, operations):
     return moved
 
 
+def _reject_windows_drive_state(state):
+    # Path("C:/") is spelled "C:" on POSIX.
+    if state is not None and os.name != "nt" and re.match(r"^[A-Za-z]:(?:$|[/\\])", str(state)):
+        raise ValueError("--state cannot be a Windows drive path on POSIX. Pass a local --state path.")
+
+
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
              keep_customized=(), exclude_components=(), include_components=(), rebind_state=False):
@@ -2337,6 +2343,7 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
             exclude_components=(), include_components=(), rebind_state=False):
+    _reject_windows_drive_state(state)
     package = package_defaults()
     if package is not None:
         if version is not None and version != package['version']:
@@ -2456,6 +2463,7 @@ def main():
         parser.error("--rebind-state requires --state: the state folder named in the vault's .beyin-runtime.json")
     os.umask(0o077)
     try:
+        _reject_windows_drive_state(args.state)
         # An explicit state path needs no CLI defaults during a regular install.
         if args.state is None or args.reconcile_hooks:
             spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")

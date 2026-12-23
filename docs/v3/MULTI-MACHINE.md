@@ -204,11 +204,12 @@ yazar ([#249](https://github.com/avenoxai/avenoxbeyin/issues/249)). 3.8.1 ve ön
 kurucusunu çalıştır (`python3 scripts/install_v3.py --vault "<vault>"`; bu makinede özel
 state kullandıysan `--state` ile onu ver), sonra dosyayı `.gitignore`'a ekle.
 
-Aynı veya farklı işletim sisteminden (Windows, Linux, macOS) ya da başka bir kullanıcı hesabından
-gelen varsayılan state yolları (`AppData/Local/beyin-v3/<vault-hash>`, `.local/state/beyin-v3/<vault-hash>`
-veya `Library/Application Support/beyin-v3/<vault-hash>`) yabancı pin sayılır; CLI, lifecycle hook ve Yakala'nın kısayol penceresi ile dinleyicisi bu
-makinenin ve kullanıcının yerel varsayılan state dizinine geri döner. Özel `--state` dizinleri bu
-sezgisel eşlemeden etkilenmez; taşınan vault'ta `doctor` ile pin ve etkin state'i ayrıca doğrula.
+Başka bir işletim sisteminden (Windows, Linux, macOS) ya da kullanıcı hesabından gelen
+varsayılan state yolları yabancı pin sayılır. CLI, lifecycle hook ve Yakala bu makinenin
+yerel varsayılan state dizinini kullanır. POSIX üzerinde bu kural Windows MSIX
+`Packages\...\LocalCache` pinlerini de kapsar. POSIX'te kurucuya veya CLI'ya
+`--state E:\...` ya da `--state C:/...` verilirse komut dizin oluşturmadan hata verir.
+Taşınan vault'ta pin ile etkin state'i `doctor` çıktısında karşılaştırabilirsiniz.
 
 `companion-compact` kilit dosyasını companion klasöründe kalıcı bırakır. Dosyanın
 silinmemesi, POSIX üzerinde kilit tutulurken aynı yolda yeni bir inode açılmasını önler.
