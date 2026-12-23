@@ -912,7 +912,8 @@ def pool(store, eligible, statuses=None, exclude=DEFAULT_EXCLUDE, superseded=Non
     for record in eligible:
         source = str(record.get("source", ""))
         key = _path_key(source)
-        excluded = source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
+        excluded = (source.startswith(store.STRICT_EXCLUDE) or key.startswith(prefixes)
+                    or source == store.PERSON_TEMPLATE)
         if (record["id"] in superseded or not _status_allowed(record, allowed_statuses) or
                 key.startswith("receipts/") or (excluded and not _matches_keep(key, strict_keep))):
             continue
