@@ -513,14 +513,15 @@ def plan(vault, state, projects_dir=None, limit=LIST_DEFAULT):
             pending.append({'session': session, 'date': info['date'].isoformat(),
                             'last_activity': datetime.fromtimestamp(mtime).date().isoformat(),
                             'human_turns': info['human_turns'], 'kib': max(1, round(size / 1024))})
+    from beyin_v3_hook import _local_cli
     counts['pending'] = len(pending)
     enabled = trace.settings(state)['enabled']
     result = {'status': 'dry_run', 'enabled': enabled, 'scope': 'explicit_folder' if explicit else 'vault_cwd',
               'project_folders': len(folders), 'counts': dict(sorted(counts.items())),
               'pending': pending[:limit], 'writes': 0}
     if pending:
-        result['next'] = ('python3 beyin.py chat-trace backfill --session OTURUM --show' if enabled else
-                          'python3 beyin.py chat-trace on')
+        result['next'] = _local_cli('python3 beyin.py chat-trace backfill --session OTURUM --show' if enabled else
+                                    'python3 beyin.py chat-trace on')
     return result
 
 
@@ -548,6 +549,7 @@ def _locate(vault, state, session, projects_dir, collect):
 
 def show(vault, state, session, projects_dir=None, page=1):
     """One bounded page of a cleaned, secret-filtered digest. Nothing is written anywhere."""
+    from beyin_v3_hook import _local_cli
     _require_enabled(state)
     if type(page) is not int or page < 1:
         raise ValueError('backfill --page must be a positive number')
@@ -564,15 +566,15 @@ def show(vault, state, session, projects_dir=None, page=1):
         pages.append(current)
     if page > max(1, len(pages)):
         raise ValueError('backfill --page is past the last page (%d)' % len(pages))
+    command = _local_cli('python3 beyin.py chat-trace backfill --session ') + session
     result = {'status': 'digest', 'session': session, 'date': info['date'].isoformat(),
               'page': page, 'pages': len(pages), 'truncated': info['truncated'],
               'redacted': info['redacted'], 'ledger': _read_ledger(state).get(session, 'pending'),
               'guide': GUIDE, 'messages': pages[page - 1] if pages else [],
-              'write': 'python3 beyin.py chat-trace backfill --session ' + session + ' --file IZ_DOSYASI',
-              'skip': 'python3 beyin.py chat-trace backfill --session ' + session + ' --skip'}
+              'write': command + ' --file IZ_DOSYASI',
+              'skip': command + ' --skip'}
     if page < len(pages):
-        result['next_page'] = ('python3 beyin.py chat-trace backfill --session ' + session +
-                               ' --show --page ' + str(page + 1))
+        result['next_page'] = command + ' --show --page ' + str(page + 1)
     if info['skipped_records']:
         result['skipped_records'] = info['skipped_records']
     return result

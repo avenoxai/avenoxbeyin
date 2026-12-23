@@ -96,8 +96,9 @@ def receipt_advice(sync, receipt):
         return {'reason': kind, 'hint': 'Sonraki iş kaydında ayrı bir satıra “Öğrenilen: <tek cümle>” '
                 'veya “Öğrenilen: yok (gerekçe)” yazın. Önceki kaydı değiştirmeyin.'}
     if kind == 'declared':
+        from beyin_v3_hook import _local_cli
         return {'reason': 'no_concept_ref', 'hint': 'Bu kayıtta kavram notu belirtilmedi. Ders kalıcıysa ve '
-                'daha sonra işlenmediyse python3 beyin.py learn --review ile kaynağı doğrulayın.'}
+                'daha sonra işlenmediyse ' + _local_cli('python3 beyin.py learn --review') + ' ile kaynağı doğrulayın.'}
     return None
 
 
