@@ -478,6 +478,20 @@ class NoteBoundary(unittest.TestCase):
         self.add(f"tasks/{other}.md","Fide.\n\nSaksı. [private]")
         self.assertEqual(hidden(),(True,True))
 
+    def test_a_copy_is_recognised_without_the_marks_of_its_line(self):
+        said="Kırmızı lale soğanı kuzey rafta duruyor"
+        marked=(said+". ^ab12cd",said+" #bahce/lale","- [ ] "+said+" 📅 2026-12-20","- [x] "+said+" ⏳ 2026-12-20 🔺",
+                "- 14:30 "+said,"> [!note] "+said,"3) "+said,"<!-- not --> "+said,said+" [due:: 2026-12-20]",
+                "Kırmızı [lale soğanı](https://a.example/x-y) kuzey rafta duruyor.","Kırmızı <b>lale</b> soğanı kuzey rafta duruyor.",
+                "Kırmızı [[Bitkiler/Lale|lale soğanı]] kuzey rafta duruyor.","Kırmızı lale[^1] soğanı kuzey rafta duruyor.",
+                "Baktım… "+said+".","Baktım — "+said+".","Baktım – "+said+".","Baktım ("+said+") ve döndüm.")
+        tag="lale-soganlari iptal edildi"  # Here the tag is part of what is said.
+        for private,copy in [pair for line in marked for pair in ((line,said+"."),(said+".",line))]+[(tag,"Karar #"+tag),("#"+tag,"Karar "+tag)]:
+            with self.subTest(private=private,copy=copy):
+                self.add("tasks/Gizli.md","---\nvisibility: private\n---\n"+private,visibility="private")
+                self.add("tasks/Kopya.md",copy+"\n\nFide için karar bekliyor.")
+                self.assertEqual(self.sent()[0],"Fide için karar bekliyor.")
+
     def test_what_was_written_from_a_private_note_stays_private_in_a_copy(self):
         self.add("300-Projects/Depo/Plan.md","Depo sayımı bitti.")
         self.add("knowledge/Ozet.md","Sayım farkı üç kasa olarak bulundu.",sources=["[[300-Projects/Depo/Plan.md]]"])

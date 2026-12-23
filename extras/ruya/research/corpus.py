@@ -217,6 +217,18 @@ def unlinked(line):
     return line
 
 
+# What stands in a line without being read as its text: comments, footnotes, fields, block IDs, tags, task dates.
+MARKS = re.compile(r"<!--.*?-->|</?[A-Za-z][^<>]*>|\[\^[^\]\s]+\]|\[\w+::[^\]]*\]|\s\^[\w-]+\s*$|(?<!\S)#[^\s#]+|"
+                   r"[📅⏳🛫➕✅❌🔺⏫🔼🔽⏬]\ufe0f?(?:\s*\d{4}-\d{2}-\d{2})?")
+LEAD = re.compile(r"^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?(?:\[[^\]]\]\s+|\[![\w-]+\][+-]?\s*)?(?:\d{1,2}[:.]\d{2}\s+)?")
+
+
+def visible(line):
+    """The line as somebody copies it from the page: link labels, no list mark, block ID, tag or task date."""
+    line = LINK_RE.sub(lambda m: m[1].split("|")[-1] if m[1] else m[0].split("](", 1)[0].lstrip("!["), line)
+    return LEAD.sub("", MARKS.sub(" ", line))
+
+
 def open_v3(state):
     return sqlite3.connect((state / "memory.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=5)
 
@@ -270,8 +282,8 @@ def _bare(name):
 
 
 STATEMENT, NAME, GROUP = range(3)
-SENTENCE = re.compile(r"[.!?;]\s+")
-PIECE = re.compile(r":\s+|[|·\"“”]")
+SENTENCE = re.compile(r"[.!?;…]\s+")
+PIECE = re.compile(r":\s+|[|·\"“”()—]|\s–\s")
 
 
 def private_phrases(text, *names, whole=True):
@@ -303,13 +315,12 @@ def private_phrases(text, *names, whole=True):
             how, line = GROUP if group else NAME, line.split(":", 1)[-1]
         elif HEADING.match(line) or not re.search(r"\w", LINK_RE.sub("", line)):
             how = NAME
-        if line.lstrip().startswith("<!--"):
-            continue
-        for sentence in {line, *SENTENCE.split(line)}:
-            add(sentence, how)
-            if len(pieces := PIECE.split(sentence)) > 1:
-                for piece in pieces:
-                    add(piece, max(how, NAME))
+        for view in {visible(line)} if line.lstrip().startswith("<!--") else {line, visible(line)}:
+            for sentence in {view, *SENTENCE.split(view)}:
+                add(sentence, how)
+                if len(pieces := PIECE.split(sentence)) > 1:
+                    for piece in pieces:
+                        add(piece, max(how, NAME))
     return tuple(found.items())
 
 
@@ -456,19 +467,20 @@ class Exclusions:
         found = set()
         if not self.private:
             return found
-        tokens, owners = [], []
+        raw, seen = [], []
         for number,line in enumerate((*lines,"")):
-            part = plain_words(line) if line.strip() else ()
-            tokens.extend(part)
-            owners.extend([number]*len(part))
             if line.strip():
+                raw.extend((word,number) for word in plain_words(line))
+                seen.extend((word,number) for word in plain_words(visible(line)))
                 continue
-            for i,token in enumerate(tokens):
-                for offset,phrase in self.private_anchors.get(token,()):
-                    first = i-offset
-                    if first >= 0 and tuple(tokens[first:first+len(phrase)]) == phrase:
-                        found.update(owners[first:first+len(phrase)])
-            tokens, owners = [], []
+            for view in (raw,) if raw == seen else (raw,seen):
+                tokens = [word for word,_ in view]
+                for i,token in enumerate(tokens):
+                    for offset,phrase in self.private_anchors.get(token,()):
+                        first = i-offset
+                        if first >= 0 and tuple(tokens[first:first+len(phrase)]) == phrase:
+                            found.update(owner for _,owner in view[first:first+len(phrase)])
+            raw, seen = [], []
         return found
 
     def private_lines(self, lines, restricted_link):
