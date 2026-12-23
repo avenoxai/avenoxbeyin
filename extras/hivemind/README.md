@@ -108,7 +108,7 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
 
 - Etiketler ve skill kuralları ajana verilen yönergelerdir, teknik bir duvar değildir. Asıl duvar
   istemcinin izin sistemi ve senin onayındır: ajanını hiç sormayan bir izin modunda kovana bağlama.
-  Ayrıntı: [Link ve web sayfası incelerken güvenlik](../../docs/v3/DIS-ICERIK-GUVENLIGI.md).
+  Ayrıntı: [Link ve web sayfası incelerken güvenlik](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/DIS-ICERIK-GUVENLIGI.md).
 - Sır taraması bir listedir. Listede olmayan anahtar biçimlerini, boşlukla yazılmış telefon
   numarasını, adı, adresi, müşteriyi ya da parayı tanımaz. Taslağı okumak senin işin.
 - Anahtar girilmediyse mesajlar şifrelenmez: depoya erişen herkes ve depo sağlayıcısı içeriği
