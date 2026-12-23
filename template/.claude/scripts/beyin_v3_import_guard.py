@@ -14,6 +14,7 @@ import os
 import sys
 
 _PROTECTED = {}  # directory identity -> the path it was protected under
+_CACHE = [None]  # folder outside the vault that keeps this process's compiled Beyin modules
 
 
 def _protected(path):
@@ -50,12 +51,107 @@ class _OwnModulesOnly:
     def find_spec(self, fullname, target=None):
         if not _own(fullname):
             return None
-        return self._finder.find_spec(fullname, target)
+        spec = self._finder.find_spec(fullname, target)
+        if _CACHE[0] is not None and spec is not None:
+            _use_cache(spec)
+        return spec
 
     def invalidate_caches(self):
         invalidate = getattr(self._finder, 'invalidate_caches', None)
         if invalidate is not None:
             invalidate()
+
+
+def _use_cache(spec):
+    """Fetch this module's code through the cache folder outside the vault.
+
+    Python's own .pyc is not used: it checks only the source's time and size, and a file cut short
+    by a full disk would fail every later import. Here the source and the stored code are both
+    compared by hash; whatever does not match is compiled again and replaced."""
+    plain = type(spec.loader)
+    if plain.__name__ != 'SourceFileLoader':
+        return
+
+    class Cached(plain):
+        def get_code(self, fullname):
+            source = self.get_data(self.path)
+            try:
+                import hashlib
+                import marshal
+                key = hashlib.sha256(repr((sys.version, sys.flags.optimize, self.path)).encode('utf-8', 'replace'))
+                path = os.path.join(_CACHE[0], fullname + '.' + key.hexdigest()[:16] + '.bin')
+                key.update(source)
+                key = key.digest()
+            except Exception:
+                return self.source_to_code(source, self.path)
+            try:
+                with open(path, 'rb') as stored:
+                    data = stored.read()
+                if data[:32] == key and data[32:64] == hashlib.sha256(data[64:]).digest():
+                    return marshal.loads(data[64:])
+            except Exception:
+                pass  # missing or unreadable: compile and try to replace it
+            code = self.source_to_code(source, self.path)
+            _store(path, key, hashlib, marshal, code)
+            return code
+
+    spec.loader = Cached(spec.loader.name, spec.loader.path)
+
+
+def _store(path, key, hashlib, marshal, code):
+    """Replace one cache file atomically; a failure only means compiling again next time."""
+    part = path + '.' + str(os.getpid()) + '.tmp'
+    try:
+        body = marshal.dumps(code)
+        with open(part, 'wb') as out:
+            out.write(key + hashlib.sha256(body).digest() + body)
+        os.replace(part, path)
+    except Exception:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+
+
+def _own_folder(path):
+    """A real folder of this user that no other account can write to (Windows: only a real folder)."""
+    info = os.lstat(path)
+    if info.st_mode & 0o170000 != 0o040000:
+        return False
+    return not hasattr(os, 'getuid') or (info.st_uid == os.getuid() and not info.st_mode & 0o022)
+
+
+def cache_in(state, *vaults):
+    """Keep compiled modules in the runtime state folder; returns whether it applies.
+
+    Every prompt starts a new process and the vault gets no bytecode, so without this each one
+    compiles the same modules again. Cached code runs, so the folder must be the user's own and
+    outside the vault, which other devices and tools write to. Otherwise nothing changes."""
+    _CACHE[0] = None
+    if not state or sys.flags.dont_write_bytecode:  # python -B or PYTHONDONTWRITEBYTECODE
+        return False
+    try:
+        if not os.path.isabs(state) or not _own_folder(state):
+            return False
+        real = os.path.realpath(state)
+        for vault in vaults:
+            root = os.path.normcase(os.path.realpath(vault))
+            try:
+                if os.path.normcase(os.path.commonpath((real, root))) == root:
+                    return False
+            except ValueError:  # another drive on Windows
+                continue
+        folder = os.path.join(real, 'module-cache')
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+        if not _own_folder(folder):
+            return False
+    except (OSError, ValueError):
+        return False
+    _CACHE[0] = folder
+    return True
 
 
 def _guard_hooks():
