@@ -15,7 +15,7 @@ from v3_package_helpers import isolated_env, patient_hook
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
 sys.path.insert(0, str(SCRIPTS))
-from beyin_v3_sync import SyncEngine
+from beyin_v3_sync import SyncEngine, render_receipt
 from beyin_v3_projections import is_receipt_view_conflict
 
 
@@ -102,6 +102,31 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
 
     def test_receipt_refuses_oversized_utf8_before_writing(self):
         self.assert_receipt_refused_before_writing('é' * (8 * 1024 * 1024), 'source too large to index')
+
+    def test_recovery_does_not_publish_an_oversized_legacy_receipt(self):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        event = {'event_id': 'legacy-oversized', 'summary': 'é' * (8 * 1024 * 1024),
+                 'refs': ['notes/canary.md'], 'harness': 'codex'}
+        relative = 'receipts/' + hashlib.sha256(event['event_id'].encode()).hexdigest() + '.md'
+        source = self.vault / relative
+        # Use the real intent writer without the new validation in receipt().
+        with patch('beyin_v3_note_metadata.publish_new', side_effect=OSError('interrupted before publish')):
+            with self.assertRaisesRegex(OSError, 'interrupted before publish'):
+                engine._intent(relative, None, render_receipt(event), 'receipt', event)
+        journal, = engine.journal.glob('*.json')
+        before = journal.read_bytes()
+        self.assertFalse(source.exists())
+
+        result = engine.sync()
+        with engine.store._connect() as db:
+            indexed = db.execute('SELECT 1 FROM receipts WHERE id=?', (event['event_id'],)).fetchone()
+        self.assertEqual((source.exists(), journal.exists(), indexed), (False, True, None),
+                         result['conflicts'])
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(len(result['conflicts']), 1)
+        self.assertIn('source too large to index', result['conflicts'][0]['reason'])
 
     def test_clean_control(self):
         """Clean control: canary note indexed, seed and second receipts succeed, hook contains canary."""
