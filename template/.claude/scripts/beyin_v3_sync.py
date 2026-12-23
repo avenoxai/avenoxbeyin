@@ -2547,6 +2547,7 @@ class SyncEngine:
                 if _receipt_lf(path.read_bytes()) != _receipt_lf(content.encode('utf-8')):
                     raise ReceiptConflict('receipt source manually changed')
             else:
+                self._receipt_event(source, expected_summary=summary, raw=content.encode('utf-8'))
                 if not row:
                     self._protect_receipt_refs(db, event)
                 self._intent(source, None, content, 'receipt', event)

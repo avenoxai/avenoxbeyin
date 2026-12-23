@@ -78,6 +78,31 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
             timeout=20,
         )
 
+    def assert_receipt_refused_before_writing(self, summary, message):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+        event_id = 'invalid-receipt'
+        source = self.vault / 'receipts' / (hashlib.sha256(event_id.encode()).hexdigest() + '.md')
+        try:
+            outcome = engine.receipt(event_id, summary, ['notes/canary.md'], 'codex')['status']
+        except ValueError as exc:
+            outcome = str(exc)
+        with engine.store._connect() as db:
+            indexed = db.execute('SELECT 1 FROM receipts WHERE id=?', (event_id,)).fetchone()
+        journal = list((self.state / 'markdown-journal').glob('*.json'))
+        self.assertEqual((source.exists(), bool(journal), indexed), (False, False, None), outcome)
+        self.assertIn(message, outcome)
+
+    def test_receipt_refuses_git_conflict_markers_before_writing(self):
+        self.assert_receipt_refused_before_writing(
+            'Summary\n<<<<<<< HEAD\nfirst\n=======\nsecond\n>>>>>>> branch',
+            'unresolved git conflict markers',
+        )
+
+    def test_receipt_refuses_oversized_utf8_before_writing(self):
+        self.assert_receipt_refused_before_writing('é' * (8 * 1024 * 1024), 'source too large to index')
+
     def test_clean_control(self):
         """Clean control: canary note indexed, seed and second receipts succeed, hook contains canary."""
         engine = SyncEngine(self.vault, self.state)
