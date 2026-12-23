@@ -141,7 +141,7 @@ class AutomaticReview(unittest.TestCase):
         article = dict(id="n1",project="p1",date="2024-03-03",text="Kule rengi seçildi.")
         meta = dict(version=ruya.VERSION, at=self.at.isoformat(), messages=[message["id"]],
                     chat_hash=review.digest([message]), notes=[article], mapping={"n1":{"chunk":"p1"}},
-                    settings=review.digest(self.settings))
+                    settings=review.settings_digest(self.settings))
         self.packet = dict(batch=self.view["batch"],notes={"n1":article["text"]},candidates=[],
                            audit=[], automation=meta)
         self.args = SimpleNamespace(command="review",input=self.folder/"packet.json",enable=True,
@@ -186,10 +186,14 @@ class AutomaticReview(unittest.TestCase):
             self.invoke()
 
     def previous_packet(self, old):
-        import hashlib
-        import json
         meta = self.packet["automation"]
         meta.update(version=old, settings=review.digest(dict(self.settings, version=old)))
+        self.resave(old)
+
+    def resave(self, old=None):
+        import hashlib
+        import json
+        old = old or self.settings["version"]
         self.args.input.write_text(json.dumps(self.packet), encoding="utf8")
         path = self.folder/"status.json"
         status = json.loads(path.read_text())
@@ -259,6 +263,37 @@ class AutomaticReview(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.invoke()
         self.assertFalse(weekly.history(self.project,self.state,enabled=True))
+
+    def test_an_unrelated_grant_does_not_hold_the_packet(self):
+        import json
+        def settings(**change):
+            self.config.write_text(json.dumps(dict(self.settings,**change)),encoding="utf8")
+        settings(chat=True,center=True)
+        self.prepare_close()
+        settings(chat=False,monthly=False)
+        for change in (dict(weekly=False),dict(astra=False),dict(vault=str(self.project)),dict(trial=str(self.project))):
+            with self.subTest(change=change):
+                settings(**change)
+                with self.assertRaises(PermissionError):
+                    self.invoke()
+        settings(chat=False,monthly=False,cli_sha256="1"*64)
+        self.assertEqual(self.invoke()["messages"],1)
+
+    def test_a_packet_is_checked_under_the_scope_it_was_chosen_in(self):
+        import json
+        for chosen,granted,opens in ((False,False,True),(False,True,True),(True,True,True),(True,False,False)):
+            with self.subTest(chosen=chosen,granted=granted):
+                self.previous_packet(self.settings["version"])
+                self.packet["automation"].update(settings=review.settings_digest(self.settings),expanded_astra=chosen)
+                self.resave()
+                self.config.write_text(json.dumps(dict(self.settings,expanded_astra=granted)),encoding="utf8")
+                if opens:
+                    self.invoke()
+                    self.assertEqual((self.check.EXPANDED,self.check.CHOSEN),(chosen,True))
+                    self.check.renew.assert_called()
+                else:
+                    with self.assertRaises(PermissionError):
+                        self.invoke()
 
     def test_changed_chat_policy(self):
         self.check.filter_messages.side_effect=lambda *args:[]

@@ -26,6 +26,7 @@ class NoteBoundary(unittest.TestCase):
         self.identity.write_text(json.dumps(dict(hard=["TangoSim"],aliases=["TestFixture"])),encoding="utf8")
         stack.enter_context(patch.object(n, "IDENTITIES", self.identity))
         stack.enter_context(patch.object(n, "EXPANDED", False))
+        stack.enter_context(patch.object(n, "CHOSEN", False))
         stack.enter_context(patch.object(n, "HISTORY", None))
         stack.enter_context(patch.object(n.weekly.ozet, "motor", return_value=None))
         stack.enter_context(patch.object(n,"_ENGINE",Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))))
@@ -439,6 +440,30 @@ class NoteBoundary(unittest.TestCase):
         self.assertEqual(self.sent()[0],"Sera için fide kararı bekliyor.")
         file.unlink()
         self.assertEqual(self.sent()[0],"Sera için fide kararı bekliyor.")
+
+    def test_a_packet_outlives_an_older_index_and_a_new_v3_row(self):
+        body="Çatı yenileme işi karar bekliyor."
+        self.add("tasks/Tower.md",body)
+        _,notes,links=self.sent()
+        with closing(sqlite3.connect(self.work/"ruya04.sqlite3")) as db,db:
+            db.execute("UPDATE settings SET value='[10,false,\"_Index\"]' WHERE name='policy'")
+        self.assertFalse(n.guard(*self.args,notes,links))
+        n.renew(*self.args,links)
+        self.assertTrue(n.guard(*self.args,notes,links))
+        self.add("tasks/Tower.md",body,indexer="next release")
+        self.assertFalse(n.guard(*self.args,notes,links))
+        n.renew(*self.args,links)
+        self.assertTrue(n.guard(*self.args,notes,links))
+        # The center page now lists the topic of this packet in the words of its own note.
+        self.add("🌙 860-Ruya/Bekleyen Öneriler.md","- [Hafta](file:///x) · Çatı yenileme işi")
+        msg=dict(id="a"*64,session="b"*20,at="2026-12-15T12:00:00+00:00",role="user",text=body)
+        self.assertEqual((self.collect()[0],n.guard(*self.args,notes,links),n.filter_messages(*self.args,[msg])),([],False,[]))
+        with patch.object(n,"CHOSEN",True):
+            n.renew(*self.args,links)
+            self.assertTrue(n.guard(*self.args,notes,links,[msg]))
+            self.add("tasks/Tower.md",body,remote_allowed=False)
+            n.renew(*self.args,links)
+            self.assertFalse(n.guard(*self.args,notes,links))
 
     def test_old_center_and_private_structured_copies(self):
         import corpus

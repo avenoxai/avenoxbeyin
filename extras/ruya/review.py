@@ -12,6 +12,12 @@ def digest(value):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def settings_digest(cfg):
+    """The places a packet belongs to. Grants are asked live, and another model or program changes no evidence."""
+    return digest({key: cfg.get(key) for key in ("version", "vault", "state", "project", "private", "trial",
+                                                 "skill", "auto_dir", "research_dir")})
+
+
 def note_key(key, text):
     return digest(["local-note", key, text])
 
@@ -96,6 +102,7 @@ def bind_automatic(view, packet, validator, vault, state, private):
     if (view["batch"] != packet["batch"] or not isinstance(ids,list)
             or len(ids) != len(wanted) or not all(weekly.ID.fullmatch(k) for k in ids)):
         raise ValueError("Changed automatic review")
+    validator.renew(vault,state,private,meta["mapping"])
     selection = [m for m in view["messages"] if m["id"] in wanted]
     filtered = validator.filter_messages(vault,state,private,selection) if selection else []
     notes, mapping = meta["notes"], meta["mapping"]

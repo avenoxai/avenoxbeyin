@@ -172,9 +172,57 @@ class Flow(unittest.TestCase):
                 with patch.object(r.modelio,"_ask",ask):
                     self.example("weekly",real=True)
                 self.assertEqual(len(self.sent),1)
+                # The packet is bound to the vault and its folders. It closes under the grants of that day.
+                meta=r.load(self.dest/"packet.json")["automation"]
+                for change,same in ((dict(),True),(dict(chat=False,center=True),True),(dict(model="other",cli_sha256="new"),True),
+                                    *((dict([(key,"other")]),False) for key in ("version","vault","state","project",
+                                      "private","trial","skill","auto_dir","research_dir"))):
+                    self.assertEqual(r.review.settings_digest(dict(cfg,**change))==meta["settings"],same,change)
+                self.assertIs(meta["expanded_astra"],False)
                 file.write_text(json.dumps(dict(cfg,weekly=False)))
                 with self.assertRaises(PermissionError):self.example("weekly",real=True)
                 self.assertEqual(len(self.sent),1)
+
+    def test_no_report_is_written_when_the_last_look_at_the_sources_says_no(self):
+        for mode in ("weekly","monthly"):
+            for change in (None,"source",mode,"DUR"):
+                with self.subTest(mode=mode,change=change):
+                    calls=[]
+                    def sources(*args):
+                        calls.append(1)
+                        if len(calls)!=last:return True
+                        on.discard(change)
+                        if change=="DUR":(self.dest/"DUR").touch()
+                        return change!="source"
+                    for last in (0,None):
+                        on={mode,"astra"}
+                        if last is None:last=len(calls)  # the look right before the files are written
+                        calls.clear()
+                        for name in ("REPORT.md","packet.json"):(self.dest/name).unlink(missing_ok=True)
+                        with self.session(on),patch.object(r.notes_auto,"guard",side_effect=sources):
+                            if last and change:
+                                with self.assertRaises(PermissionError):self.example(mode,guarded=True)
+                            else:self.example(mode,guarded=True)
+                        self.assertEqual((self.dest/"REPORT.md").exists(),not (last and change))
+                        self.assertEqual((self.dest/"packet.json").exists(),mode=="weekly" and not (last and change))
+                    (self.dest/"DUR").unlink(missing_ok=True)
+
+    def test_a_source_that_changes_after_the_answer_leaves_no_report(self):
+        fresh=[True]
+        def render(report):
+            fresh[0]=False
+            return "text"
+        with self.session({"monthly","astra"}),patch.object(r.strategy,"render",side_effect=render), \
+             patch.object(r.notes_auto,"guard",side_effect=lambda *args:fresh[0]):
+            with self.assertRaises(PermissionError):self.example("monthly",guarded=True)
+        self.assertFalse((self.dest/"REPORT.md").exists())
+
+    def test_a_packet_names_the_scope_its_notes_were_chosen_in(self):
+        for wide in (False,True):
+            with self.session({"weekly","astra"}|({"expanded_astra"} if wide else set())), \
+                 patch.object(r.notes_auto,"EXPANDED",wide):
+                self.example("weekly")
+            self.assertIs(r.load(self.dest/"packet.json")["automation"]["expanded_astra"],wide)
 
     def example(self,mode,real=False,guarded=False,**coverage):
         monthly=mode=="monthly"

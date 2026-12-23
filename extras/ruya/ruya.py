@@ -102,7 +102,8 @@ def _automatic(a, packet, view):
     compatible = release == VERSION or (VERSION == "0.6.0" and release in ("0.5.3", "0.5.4", "0.5.5", "0.5.6", "0.5.7"))
     if (cfg.get("version") != VERSION or not compatible
             or cfg.get("weekly") is not True or cfg.get("astra") is not True
-            or review.digest(dict(cfg, version=release)) != meta["settings"]
+            or (review.settings_digest(cfg) if release == VERSION else
+                review.digest(dict(cfg, version=release))) != meta["settings"]
             or Path(cfg["skill"]) != Path(__file__).resolve().parent
             or a.state != private/"history" or a.project != Path(cfg["project"])
             or (private/"DUR").exists() or (Path(cfg["auto_dir"])/"DUR").exists()
@@ -120,6 +121,12 @@ def _automatic(a, packet, view):
             or load(path, expected=counts["packet_sha256"]) != packet):
         raise ValueError("Uncommitted or changed packet")
     validator = _adapter(cfg)
+    validator.CHOSEN = True
+    if release == VERSION:
+        # The packet keeps the scope its notes were chosen under. That scope must still be granted.
+        validator.EXPANDED = meta.get("expanded_astra") is True
+        if validator.EXPANDED and cfg.get("expanded_astra") is not True:
+            raise PermissionError("Automation permission or scope changed")
     return review.bind_automatic(view,packet,validator,weekly._directory(cfg["vault"]),
                                  weekly._directory(cfg["state"]),private)
 

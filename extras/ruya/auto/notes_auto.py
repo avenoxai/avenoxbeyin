@@ -36,6 +36,8 @@ _ENGINE = None
 HISTORY = None
 # Set only by an explicitly authorized runner, never by note metadata.
 EXPANDED = False
+# Set only while the evidence of an existing packet is checked, see Permissions.chosen.
+CHOSEN = False
 EXTRA_AREAS = {"companion", "human_knowledge", "arsenal", "body", "mind",
                "archive", "inbox", "other", "private_vault"}
 WEEKLY_AREAS = {"project", "task", "daily", "command", "goals", "knowledge", "connections"}
@@ -77,6 +79,10 @@ class _Index(Corpus):
     @property
     def expanded(self):
         return EXPANDED is True
+
+    @property
+    def chosen(self):
+        return CHOSEN is True
 
     def _identities(self):
         _plain_file(IDENTITIES)
@@ -347,6 +353,18 @@ def collect(vault, state, work, as_of, mode, *, messages=()):
         stats["eligible_passages"] = len(candidates)
         stats["omitted_passages"] = len(candidates)-len(notes)
         return notes, mapping, dict(stats)
+
+
+def renew(vault,state,work,mapping):
+    """Before an older packet is checked: an index of an earlier release, or from before the last
+    V3 sync, says nothing about notes that did not change. The check itself stays the same."""
+    with closing(_open(vault,state,work)) as index:
+        rows = _session(index)[1]
+        live = {rel: index.signature(rows[rel][0][1]) for rel in {m["path"] for m in mapping.values()}
+                if len(rows.get(rel,())) == 1}
+        held = dict(index.db.execute("SELECT path,record_signature FROM docs WHERE source_key=''"))
+        if not index.ready or any(held.get(rel) != value for rel,value in live.items()):
+            index.refresh()
 
 
 def guard(vault,state,work,notes,mapping,messages=()):

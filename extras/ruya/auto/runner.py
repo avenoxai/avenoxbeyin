@@ -222,7 +222,7 @@ def run_review(mode,end,now,dest,*,probe=False):
                 version=config.VERSION, at=now.isoformat(), messages=selected,
                 notes=[n for n in notes if n["id"] in packet["notes"]],
                 mapping={k:mapping[k] for k in packet["notes"]},
-                settings=review.digest(config.SETTINGS),
+                settings=review.settings_digest(config.SETTINGS), expanded_astra=notes_auto.EXPANDED,
                 chat_hash=review.digest([r for r in raw if r["id"] in set(selected)]))
             commit_packet=packet
         sources=dict(notes=mapping,messages={"msg"+str(i+1):dict(at=r["at"],session=r["session"]) for i,r in enumerate(raw)})
