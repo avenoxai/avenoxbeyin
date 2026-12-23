@@ -233,9 +233,13 @@ def dotted_record_scores(query, ranked):
             for _, record in ranked}
 
 
+# watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
+_URL_PAGE_ID = re.compile(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
+
+
 def _clean_query_urls(query):
     """Clean hosts and drop URL tails through the end of each whitespace-separated token.
-    Bare hosts lose tails only when recognized and followed by a path."""
+    Bare hosts lose tails only when recognized and followed by a path. A page id stays."""
     pattern = re.compile(r"(?<![\w.@/-])(?:(?P<scheme>[a-z][a-z0-9+.-]{0,15}://)(?:[^\s/@?#]+@)?(?P<host>[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::\d+)?|(?P<bare>(?:[a-z0-9-]+\.)+[a-z]{2,6}))(?![\w-]|\.[a-z0-9])", re.IGNORECASE)
 
     def recognized(match):
@@ -253,7 +257,8 @@ def _clean_query_urls(query):
                 tail = re.search(r"[?#]", token[host.end():])
                 if tail:
                     start = host.end() + tail.start()
-                    return token[:start] + token[len(token.rstrip(")]}>\"'.,;:!")):]
+                    page = "".join(" " + value for value in _URL_PAGE_ID.findall(token, start))
+                    return token[:start] + page + token[len(token.rstrip(")]}>\"'.,;:!")):]
                 break
         return token
 
