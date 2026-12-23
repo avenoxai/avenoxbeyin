@@ -38,7 +38,8 @@ H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
 CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
-FENCE_PATTERN = re.compile(r" {0,3}(`{3,}|~{3,})")
+# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+FENCE_PATTERN = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
 ARCHIVE_DIR_NAMES = ("arsiv", "arsivler", "archive", "archives")

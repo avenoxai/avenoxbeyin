@@ -822,7 +822,7 @@ def _rule_lines(text, *, body_only=False):
             delimiter = marker.group(1)
             if fence is None:
                 fence = delimiter
-            elif delimiter.startswith(fence):
+            elif delimiter.startswith(fence) and not line[marker.end():].strip():
                 fence = None
         elif fence is None and len(line) <= 1000 and RULE.match(line):
             yield line.strip()
