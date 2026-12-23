@@ -284,7 +284,8 @@ def belirsizlestir(once, d):
     """Koşullu çalışan bölüm bilinen bir değişkeni değiştirdiyse hangi değerin kaldığı bilinmez."""
     for ad in once:
         yeni = d.degisken.get(ad, '')
-        if yeni != once[ad] and not (gecici_mi(posixpath.normpath(yeni)) and gecici_mi(posixpath.normpath(once[ad]))):
+        ikisi_gecici = all(gecici_mi(posixpath.normpath(v)) and not re.search(r'[$\s]', v) for v in (yeni, once[ad]))
+        if yeni != once[ad] and not ikisi_gecici:
             unut(ad, d)
 
 

@@ -138,7 +138,8 @@ INCELEME_DURAN = [
     'for f in /tmp/a /tmp/b; do ls $f; done; while IFS= read -r f; do rm "$f"; done < liste', 'OUT=~/build; [ -n "$CI" ] && OUT=/tmp/a; rm -rf "$OUT"',
     'OUT=~/build; if [ -n "$CI" ]; then OUT=/tmp/a; fi; rm -rf "$OUT"', 'if a; then cd /tmp/a; fi; rm -rf b', 'D=/tmp/a; eval "D=~/x"; rm -rf $D',
     'bash < <(echo "rm a")', 'sqlite3 a.db < <(echo "DELETE FROM a")', "ssh ev 'bash -s' < <(echo 'rm x')", 'time { rm b; }', 'time -p rm b',
-    '((x = 1<<2))\nrm b', 'echo "x > a"; rm a', 'sshpass -p x ssh ev rm a', 'runuser -u x -- rm y', 'git checkout ./', 'time -- rm b']
+    '((x = 1<<2))\nrm b', 'echo "x > a"; rm a', 'sshpass -p x ssh ev rm a', 'runuser -u x -- rm y', 'git checkout ./', 'time -- rm b',
+    'D=/tmp/$Y; [ x ] && D=/tmp/a; rm -rf $D', 'D="/tmp/a /home/y"; [ x ] && D=/tmp/b; rm -rf $D']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
