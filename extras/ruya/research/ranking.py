@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from embedding import EmbeddingError
+from ruya_settings import cleared
 
 FACETS = {
     "direct": "Which candidate provides directly relevant evidence for the same decision or subject as the anchor?",
@@ -152,9 +153,10 @@ def _score_packet(client, live_state, experiment_state, tools, policy, active, q
         remaining = min(timeout, deadline - time.monotonic())
         if remaining <= 0:
             raise ValueError("deadline_exceeded")
-        # The client's own last look reads the copied settings. These are the user's, right before the send.
-        if client.killed(live_state) or client.inspect_config(live_state) != policy:
-            raise ValueError("configuration_changed")
+        # The client has just asked guard() and its copied settings. The user's own switch and grants come last.
+        missing = cleared(lambda: not client.killed(live_state) and client.inspect_config(live_state) == policy, is_active)
+        if missing:
+            raise ValueError("configuration_changed" if missing == "source" else "trial_not_active")
         dispatched.set()
         return client._transport(endpoint, body, key, remaining)
 

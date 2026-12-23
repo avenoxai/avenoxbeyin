@@ -294,6 +294,37 @@ class DailyCycle(unittest.TestCase):
         self.assertIn(COUNTER, StubEmbedding.seen[0])
         self.assertNotIn(PRIVATE, StubEmbedding.seen[0])
 
+    def test_the_jev_request_asks_every_grant_of_its_cycle_last(self):
+        for gone in ("research", "astra", "research_jev", "DUR"):
+            with self.subTest(gone=gone), patch.object(engine.settings, "allowed", side_effect=lambda key: key != gone):
+                self.assertEqual(engine.remote_active(), gone == "DUR")
+        asked = []
+        client = self.jev()
+        client._transport.side_effect = lambda *a: self.fail("sent")
+        client.killed.side_effect = lambda state: asked.append("switch") or False
+
+        def active():
+            asked.append("grants")
+            return asked.count("grants") < 5
+
+        def evaluate(state, query, cards, *, source_guard, transport, **kwargs):
+            self.assertTrue(source_guard())
+            with self.assertRaisesRegex(ValueError, "trial_not_active"):
+                transport("https://api.typesafe.ai/v1/systemone", {}, "key", 3)
+            return dict(http_requests=0)
+        client.evaluate.side_effect = evaluate
+
+        class Tools:
+            def fresh_packet(self, ids):
+                asked.append("sources")
+                return [dict(id=ident) for ident in ids]
+        versions = {key: ranking._digest(dict(id=key)) for key in "ab"}
+        packet, cancelled, _ = ranking._score_packet(client, self.state, self.home, Tools(), {"valid": True}, active,
+                                                     "q", [dict(id="c0")], {"c0": "b"}, versions, "a", 5)
+        self.assertTrue(cancelled)
+        self.assertEqual(packet["http_requests"], 0)
+        self.assertEqual(asked[-3:], ["grants", "switch", "grants"])
+
     def test_research_runs_without_jev_when_only_jev_is_off(self):
         for grant in ("research", "research_jev"):
             with patch.object(engine.settings, "allowed", side_effect=lambda key: key != grant):

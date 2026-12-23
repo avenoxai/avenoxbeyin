@@ -54,6 +54,18 @@ class Consent(unittest.TestCase):
                     cfg.read()
 
 
+class Clearance(unittest.TestCase):
+    def test_the_permission_is_read_after_the_sources(self):
+        asked = []
+        def answer(name, value):
+            return lambda: asked.append(name) or value
+        for source, permission, missing in ((True, True, ""), (False, True, "source"), (True, False, "permission"),
+                                            (1, True, "source"), (True, 1, "permission"), (None, None, "source")):
+            asked.clear()
+            self.assertEqual(cfg.cleared(answer("source", source), answer("permission", permission)), missing)
+            self.assertEqual(asked, ["source", "permission"][:1 + (source is True)])
+
+
 class ModelGate(unittest.TestCase):
     def test_cli_needs_astra_and_pinned_digest(self):
         import modelio

@@ -123,6 +123,39 @@ class Flow(unittest.TestCase):
                     self.assertEqual((len(calls),self.sent),(3,[]))
                     (self.dest/"DUR").unlink(missing_ok=True)
 
+    def test_weekly_consent_is_asked_again_when_the_jev_request_leaves(self):
+        class Client:
+            def __init__(self):self.sent=[]
+            def inspect_config(self,state):return dict(valid=True)
+            def load_config(self,state):
+                return dict(model="m",base_url="https://api.typesafe.ai",mode="on",provider="typesafe",features=["context"],
+                            timeout=3,max_candidates=8,max_questions=8,max_input_chars=9000)
+            def killed(self,state):return False
+            def _environment(self,config):return dict(TYPESAFE_API_KEY="fiction")
+            def _endpoint(self,base):return base+"/v1/systemone"
+            def _bounded_transport(self,send,*args):return send(*args)
+            def _transport(self,*args):
+                self.sent.append(args)
+                raise ValueError("offline")
+        for gone in (None,"weekly","astra","weekly_jev","DUR"):
+            with self.subTest(gone=gone):
+                on={"weekly","astra","weekly_jev"}
+                client=Client()
+                def sources(*args):
+                    # The worker's own scan of the citations. The user acts while it runs.
+                    if self.sent:calls.append(1)
+                    if len(calls)==2:
+                        on.discard(gone)
+                        if gone=="DUR":(self.dest/"DUR").touch()
+                    return True
+                calls=[]
+                with self.session(on),patch.object(r.notes_auto,"guard",side_effect=sources), \
+                     patch.object(r.weekly_jev,"_client",return_value=client):
+                    try:self.example("weekly",real=True,guarded=True)
+                    except PermissionError:pass
+                self.assertEqual((len(calls)>=2,len(client.sent)),(True,int(gone is None)))
+                (self.dest/"DUR").unlink(missing_ok=True)
+
     def test_switching_another_grant_does_not_discard_a_paid_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve()

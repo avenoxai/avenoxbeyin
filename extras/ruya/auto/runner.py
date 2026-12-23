@@ -173,9 +173,9 @@ def inputs(mode, end, now):
 def run_review(mode,end,now,dest,*,probe=False):
     notes,mapping,view,raw,stamp,scope=inputs(mode,end,now)
     elapsed=[]
-    def permitted():
+    def permitted(*extra):
         # The notes were chosen under this scope. Narrowing it stops the run, widening it changes nothing.
-        return (config.permitted(mode,"astra",stops=(HERE,PRIVATE))
+        return (config.permitted(mode,"astra",*extra,stops=(HERE,PRIVATE))
                 and config.allowed("expanded_astra") is notes_auto.EXPANDED)
     def guard():
         return ((probe and config.permitted(stops=(HERE,PRIVATE)) or permitted())
@@ -198,7 +198,7 @@ def run_review(mode,end,now,dest,*,probe=False):
             return result
     commit_packet=None
     if mode=="weekly":
-        meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:config.allowed("weekly_jev"))
+        meter=weekly_jev.Meter(VAULT,STATE,guard,enabled=lambda:permitted("weekly_jev"))
         partial=(scope["chat_status"]!="ok" or bool(scope.get("skipped_private") or scope.get("skipped_links"))
                  or scope["messages_seen"]>scope["eligible_messages"])
         packet, checked=weekly_auto.build(view,notes,ask,jev=meter,tz=TZ,chat_partial=partial)
@@ -264,7 +264,7 @@ def run_review(mode,end,now,dest,*,probe=False):
     else:
         text += "\n\nDönem sonu " + end.isoformat() + "."
     text += " Kaynak anahtarı aynı klasördeki sources.json dosyasında.\n"
-    if not guard(): raise PermissionError("source changed")
+    if config.cleared(guard,permitted): raise PermissionError("source changed")
     if commit_packet is not None:
         atom(dest/"packet.json",commit_packet)
         summary["packet_sha256"]=hashlib.sha256((dest/"packet.json").read_bytes()).hexdigest()

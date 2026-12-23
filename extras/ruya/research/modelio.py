@@ -158,9 +158,12 @@ class Session:
         self.guard=lambda: True
         self.permitted=lambda: settings.permitted('astra')
         self.on_usage=lambda stat: None
-    def _allowed(self):
+    def _quota(self):
         left=remaining()
         if left is None: raise RuntimeError('quota_guard')
+        return left
+    def _allowed(self):
+        left=self._quota()
         if not self.guard(): raise RuntimeError('source_or_trial_changed')
         return left
     def __enter__(self):
@@ -184,9 +187,9 @@ class Session:
         if not isinstance(prompt,str) or len(prompt)>90000: raise ValueError('prompt_overflow')
         if len(self.stats)>=16:raise RuntimeError('turn_budget')
         start=time.monotonic()
-        left=self._allowed()
-        # The guard rereads the sources, and a grant can go meanwhile. Nothing may stand between this and the send.
-        if not self.permitted():raise RuntimeError('permission_withdrawn')
+        left=self._quota()
+        missing=settings.cleared(self.guard,self.permitted)
+        if missing:raise RuntimeError('source_or_trial_changed' if missing=='source' else 'permission_withdrawn')
         result,usage,tid=self._bounded(_ask,self.thread,self._call,self._events,20+len(self.stats),prompt,schema)
         stat=dict(model=MODEL,role=self.role,thread=tid,turn=len(self.stats)+1,seconds=round(time.monotonic()-start,3),
                   remaining=left,input_tokens=usage.get('inputTokens'),cached_input_tokens=usage.get('cachedInputTokens'),output_tokens=usage.get('outputTokens'))

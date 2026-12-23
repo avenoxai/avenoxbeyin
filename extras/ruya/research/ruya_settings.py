@@ -57,5 +57,16 @@ def allowed(key):
 
 
 def permitted(*keys, stops=()):
-    """The one live check for a send or an edit. Ask it last: source checks before it can take seconds."""
+    """The live grants and stop files of one send or edit."""
     return all(allowed(key) for key in keys) and not any((Path(folder)/"DUR").exists() for folder in stops)
+
+
+def cleared(source, permission):
+    """The one gate in front of everything that leaves. Call it, then send, with nothing in between.
+
+    source rereads the notes and can take seconds, so permission (grants, stop file, provider switch)
+    is read after it. Returns what is missing: "" when the text may go, else "source" or "permission".
+    """
+    if source() is not True:
+        return "source"
+    return "" if permission() is True else "permission"

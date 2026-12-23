@@ -25,7 +25,7 @@ def remote_active():
     import trial,sqlite3
     try:
         with closing(trial.db(HOME,'ro')) as reader:
-            return settings.allowed('research') and settings.allowed('research_jev') and in_window(reader) and (HOME/'trial.db').is_file()
+            return settings.permitted('research','astra','research_jev') and in_window(reader) and (HOME/'trial.db').is_file()
     except (ValueError,sqlite3.Error,OSError):return False
 
 def choose(corpus,tools,embed,chunks,day,history,retry):
