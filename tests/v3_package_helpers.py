@@ -161,6 +161,15 @@ hook.run_installed()
     return launcher
 
 
+def patient_install(vault):
+    """patient_hook for a disposable installation whose hook runs behind a client adapter or the CLI."""
+    hook = Path(vault) / '.claude/scripts/beyin_v3_hook.py'
+    source, changed = re.subn(rb'(?m)^(HOOK_BUDGET|SYNC_WAIT) = [0-9.]+', rb'\1 = 60', hook.read_bytes())
+    if changed != 2:
+        raise AssertionError('The hook no longer defines HOOK_BUDGET and SYNC_WAIT as expected')
+    hook.write_bytes(source)
+
+
 def unhurried_advisor(test, advisor):
     """Let auto_context decide on a stalled runner; a test about its time limit passes timeout_cap."""
     for limits, values in ((advisor.auto_context.__kwdefaults__, dict(timeout_cap=60.0)),

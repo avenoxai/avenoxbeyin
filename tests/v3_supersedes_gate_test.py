@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from v3_package_helpers import install, isolated_env, run_python, snapshot  # noqa: E402
+from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot  # noqa: E402
 from v3_passage_test import Vault, runtime  # noqa: E402
 
 QUERY = 'kalibrasyon kovası yedekleme kuralı'
@@ -182,7 +182,7 @@ class InstalledVaultTest(unittest.TestCase):
     def turn(self, prompt):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'supersedes-' + prompt,
                    'prompt': prompt, 'cwd': str(self.vault)}
-        result = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+        result = run_python(patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py'),
                             ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
                             self.vault, self.env, payload)
         self.assertEqual(result.returncode, 0, result.stderr)

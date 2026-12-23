@@ -34,6 +34,9 @@ HOOK_PREFIX = ('Receipt session=000000000000000000000000; choose --harness for t
 
 class Vault(unittest.TestCase):
     def setUp(self):
+        unhurried = patch.object(passage, 'BUILD_SECONDS', 60)  # these tests check answers, not speed
+        unhurried.start()
+        self.addCleanup(unhurried.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-passage-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)

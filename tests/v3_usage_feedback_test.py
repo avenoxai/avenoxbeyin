@@ -17,7 +17,7 @@ import beyin_v3_hook
 from beyin_v3_checkpoint import run_checkpoint
 from beyin_v3_sync import SyncEngine
 
-from tests.v3_package_helpers import inherited_env
+from tests.v3_package_helpers import inherited_env, patient_hook
 
 class TestBeyinV3UsageFeedback(unittest.TestCase):
     def setUp(self):
@@ -95,7 +95,7 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         )
 
     def hook(self, session, event_id, prompt, event="UserPromptSubmit"):
-        script = Path(beyin_v3_hook.__file__)
+        script = patient_hook(self.vault_path.parent, beyin_v3_hook.__file__)
         payload = {"hook_event_name": event, "session_id": session,
                    "event_id": event_id, "prompt": prompt}
         result = subprocess.run(
@@ -380,7 +380,7 @@ class TestBeyinV3UsageFeedback(unittest.TestCase):
         artemis = "knowledge/Artemis Guide.md"
         self.note(artemis, "artemis", "Artemis calibration owner: synthetic antigravity note")
         self.assertEqual(self.cli("sync").returncode, 0)
-        script = Path(beyin_v3_hook.__file__)
+        script = patient_hook(self.vault_path.parent, beyin_v3_hook.__file__)
         env = inherited_env(BEYIN_V3_NO_SPAWN="1", BEYIN_UPDATES_OFF="1", PYTHONIOENCODING="utf-8")
         # Open the Antigravity conversation, then deliver Artemis on the next turn.
         for ev_id, event, text in (

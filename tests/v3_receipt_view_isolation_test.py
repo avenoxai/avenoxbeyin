@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, patient_hook
 from v3_sync_test import load_module
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +125,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                 self.assertEqual(cli.returncode, 0, cli.stderr)
                 self.assertIn('SYNTHETIC_HEALTHY_CANARY', cli.stdout)
                 self.assertNotIn('HIDDEN_', cli.stdout)
-                hook = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+                hook = subprocess.run([sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
                     '--vault', str(self.vault), '--state', str(self.engine.state), '--harness', 'codex'],
                     input=json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 'stripped-' + str(fresh),
                                       'cwd': str(self.vault), 'prompt': 'Nebula calibration'}),
@@ -472,7 +472,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         self.damage_view()
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'no-match',
                    'cwd': str(self.vault), 'prompt': 'zxqvnonmatchingword'}
-        command = [sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+        command = [sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
                    '--vault', str(self.vault), '--state', str(self.state), '--harness', 'codex']
         env = inherited_env(BEYIN_V3_NO_SPAWN='1')
         # This exercises warning delivery, not worker latency. Finish a real sync first:

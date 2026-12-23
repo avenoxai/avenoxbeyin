@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-from v3_package_helpers import ROOT, build_package, install, isolated_env, warm_installed_runtime, without_hook_clock
+from v3_package_helpers import ROOT, build_package, install, isolated_env, patient_hook, patient_install, warm_installed_runtime, without_hook_clock
 
 BUN = shutil.which('bun')
 
@@ -105,7 +105,7 @@ class PiHarnessTest(unittest.TestCase):
                               cwd=self.vault, env=self.env, timeout=60)
 
     def hook(self, event, harness='pi', session_id='pi-1', **extra):
-        return subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'),
+        return subprocess.run([sys.executable, str(patient_hook(self.base, self.vault / '.claude/scripts/beyin_v3_hook.py')),
                                '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
                               input=json.dumps(dict(hook_event_name=event, session_id=session_id, **extra)),
                               capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=30)
@@ -479,6 +479,7 @@ class PiHarnessTest(unittest.TestCase):
 
     @unittest.skipUnless(BUN, 'bun is required to execute the generated Pi extension')
     def test_generated_extension_maps_lifecycle_and_reminder_continuation(self):
+        patient_install(self.vault)
         steps = [dict(event='session_start'),
                  dict(event='before_agent_start', payload=dict(messageType='user', prompt='merhaba')),
                  dict(event='before_agent_start', payload=dict(messageType='user', prompt='klima kargo DHL')),
@@ -531,6 +532,7 @@ class PiHarnessTest(unittest.TestCase):
         env = isolated_env(self.base / 'another-home')
         installed = install(other, state, env)
         self.assertEqual(installed.returncode, 0, installed.stderr)
+        patient_install(other)
         (other / 'notes').mkdir()
         (other / 'notes/train.md').write_text('Tren takvimi Ankara pazartesi.\n', encoding='utf-8')
         sync = subprocess.run([sys.executable, str(other / 'beyin.py'), 'sync'], env=env, capture_output=True)
@@ -580,6 +582,7 @@ class PiHarnessTest(unittest.TestCase):
         other.mkdir()
         other_state = self.base / 'other-state'
         self.assertEqual(install(other, other_state, isolated_env(self.base / 'other-home')).returncode, 0)
+        patient_install(self.vault)
         other_plugin = other / '.pi/extensions/beyin-v3.ts'
         steps = [dict(event='session_start'),
                  dict(event='before_agent_start', payload=dict(messageType='user', prompt='klima kargo DHL'))]

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from v3_package_helpers import isolated_path
+from v3_package_helpers import isolated_path, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -191,7 +191,7 @@ class StrictHookTest(unittest.TestCase):
     def invoke(self, prompt):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'strict-session',
                    'event_id': 'strict-' + prompt[:8], 'cwd': str(self.vault), 'prompt': prompt}
-        result = subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+        result = subprocess.run([sys.executable, str(patient_hook(self.vault.parent, HOOK)), '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=json.dumps(payload), capture_output=True,
                                 text=True, env=self.env, check=True)
         return json.loads(result.stdout)

@@ -376,6 +376,10 @@ class InstalledWriteLogTest(unittest.TestCase):
 
     def test_a_locked_log_costs_a_write_or_receipt_at_most_a_moment(self):
         self.create('notes/seed.md', 'seed', session='lock-s')
+        started = time.monotonic()
+        self.create('notes/free.md', 'written beside a free log', session='lock-s')
+        self.receipt('free-log', ['notes/seed.md'], 'lock-s')
+        unlocked = time.monotonic() - started  # the same two commands: what this machine needs anyway
         holder = sqlite3.connect(self.state / 'writes.sqlite3', isolation_level=None)
         self.addCleanup(holder.close)
         holder.execute('BEGIN EXCLUSIVE')
@@ -388,7 +392,8 @@ class InstalledWriteLogTest(unittest.TestCase):
             holder.execute('ROLLBACK')
         self.assertIn(b'beside a locked log', (self.vault / 'notes/locked.md').read_bytes())
         self.assertEqual((receipt['status'], receipt['evidence']['status']), ('succeeded', 'unknown'))
-        self.assertLess(elapsed, 8)  # the index's busy timeout made these two wait about 33 seconds
+        # The index's busy timeout made these two wait about 33 seconds.
+        self.assertLess(elapsed - unlocked, 8)
 
     def test_compaction_ages_out_receipt_contexts_too(self):
         self.create('notes/r.md', 'receipt target', session='context-s')

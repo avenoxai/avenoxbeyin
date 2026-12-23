@@ -39,6 +39,9 @@ class AutoContextTest(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         unhurried_advisor(self, advisor)
+        indexing = patch.object(passage, 'BUILD_SECONDS', 60)
+        indexing.start()
+        self.addCleanup(indexing.stop)
         self.record('pricing', 'Quartz pricing: deploy the yearly plan at ninety dollars.')
         self.record('deploy', 'Quartz deploy steps: push to main, the site server pulls.')
         # One shared word only: below the strict matcher's bar, inside the loose pool.
@@ -416,7 +419,7 @@ class HookWiringTest(unittest.TestCase):
         argv = ['hook', '--vault', str(vault), '--state', str(state), '--harness', 'claude']
         with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(payload)), \
                 patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1', TYPESAFE_API_KEY='synthetic-key'), clear=True), \
-                redirect_stdout(output):
+                patch.object(hook, 'HOOK_BUDGET', 60), redirect_stdout(output):
             hook.main()
         return json.loads(output.getvalue())
 

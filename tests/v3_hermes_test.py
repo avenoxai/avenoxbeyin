@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import inherited_env, patient_install, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -64,6 +64,7 @@ class HermesHarnessTest(unittest.TestCase):
         (self.vault / 'notes/klima.md').write_text('Klima kargo DHL yasak listesinde.\n', encoding='utf-8')
         install = load(ROOT / 'scripts/install_v3.py', 'test_hermes_install')
         install.install(self.vault, self.state)
+        patient_install(self.vault)
         self.module = load(self.vault / '.claude/scripts/beyin_v3_hermes.py', 'test_hermes_module')
         self.cli('sync')  # like a real vault: sources indexed before the first client turn
         # The host process starts in the vault unless a test moves it: it must never decide

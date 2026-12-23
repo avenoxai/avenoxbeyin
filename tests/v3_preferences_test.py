@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import HANG_GUARD, inherited_env
+from v3_package_helpers import HANG_GUARD, inherited_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -37,7 +37,7 @@ class PreferencesTest(unittest.TestCase):
     def hook(self, event, harness='codex', extra=()):
         payload = {'hook_event_name': event, 'session_id': 'synthetic', 'event_id': event,
                    'conversationId': 'synthetic', 'invocationNum': 0, 'fullyIdle': True}
-        r = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+        r = subprocess.run([sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
             '--vault', str(self.vault), '--state', str(self.state), '--harness', harness, *extra],
             input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
             env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=HANG_GUARD)
@@ -235,7 +235,7 @@ class PreferencesTest(unittest.TestCase):
             payload = {'hook_event_name': event, 'session_id': 'synthetic-' + harness, 'event_id': event + harness}
             if prompt:
                 payload['prompt'] = prompt
-            r = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+            r = subprocess.run([sys.executable, str(patient_hook(self.root, ROOT / 'template/.claude/scripts/beyin_v3_hook.py')),
                                 '--vault', str(self.vault), '--state', str(self.state), '--harness', harness],
                                input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8',
                                env=inherited_env(BEYIN_V3_NO_SPAWN='1'), timeout=HANG_GUARD)
