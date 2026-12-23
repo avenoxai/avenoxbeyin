@@ -236,7 +236,7 @@ class CenterTests(unittest.TestCase):
         self.assertIn("elle karşılaştır",center._overlap_reason(item,hits,model))
 
     def trial_db(self, cards, **meta):
-        """cards are (state, title, kind) rows. Without an interval the window is a pre-0.6.0 one."""
+        """cards are (state, title, kind) rows. Without an interval the window is a pre-0.5.7 one."""
         start = self.now.timestamp() - 3600
         meta = dict(mode="live", version="0.3.0", bind=[str(self.vault), str(self.trial)],
                     start=start, end=start + 604800) | meta
@@ -298,6 +298,14 @@ class CenterTests(unittest.TestCase):
             with self.subTest(hours=hours):
                 (self.trial / "trial.db").unlink(missing_ok=True)
                 self.trial_db([], **({"interval_hours": hours} if hours else {}))
+                self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
+
+    def test_only_a_continuous_window_shows_a_next_run_after_the_first_week(self):
+        start = self.now.timestamp() - 8 * 86400 - 3600
+        for chosen, expected in ((True, "2029-01-02 16.00"), (False, "Plan yok"), (None, "Plan yok")):
+            with self.subTest(chosen=chosen):
+                (self.trial / "trial.db").unlink(missing_ok=True)
+                self.trial_db([], start=start, end=start + 604800, interval_hours=48, continuous=chosen)
                 self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
 
     def test_research_read_only_outcomes_and_freshness(self):

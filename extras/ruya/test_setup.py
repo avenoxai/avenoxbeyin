@@ -69,6 +69,134 @@ class Setup(unittest.TestCase):
         with self.assertRaises(ValueError):
             kur.check(self.vault,dict(cfg,weekly="false"))
 
+    def ready(self):
+        """Settings and files with which every optional feature passes the setup check."""
+        home = self.base/".ruya"
+        with patch.object(Path, "home", return_value=self.base):
+            cfg = kur.draft(self.vault, home)
+        project = self.base/".claude/projects/tek"
+        cli = self.base/"codex"
+        for folder in (project, Path(cfg["trial"]), Path(cfg["private"])):
+            folder.mkdir(parents=True)
+        for file in (cli, Path(cfg["e5_python"]), Path(cfg["e5_dir"])/"model.onnx", Path(cfg["e5_dir"])/"tokenizer.json"):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"fixture")
+        (Path(cfg["trial"])/"remote-identities.json").write_text('{"hard":[],"aliases":[]}')
+        return dict(cfg, **dict.fromkeys(kur.FLAGS, True), project=str(project), cli=str(cli),
+                    cli_sha256=hashlib.sha256(b"fixture").hexdigest())
+
+    def test_check_refuses_each_missing_grant_or_changed_file(self):
+        cfg = self.ready()
+        jev = dict(configured=True, provider="typesafe", mode="shadow", features=dict(context=True),
+                   kill_switch=False, key_present=True)
+        def check(jev=jev, **change):
+            with patch.object(Path, "home", return_value=self.base), \
+                 patch.object(kur.subprocess, "check_output", return_value=json.dumps(jev)):
+                kur.check(self.vault, dict(cfg, **change))
+        check()
+        off = dict.fromkeys(kur.FLAGS, False)
+        for feature, need in (("continuous","research"), ("chat","research"), ("research_jev","research"),
+                              ("weekly_jev","weekly"), ("research","astra"), ("weekly","astra"), ("monthly","astra")):
+            with self.subTest(feature=feature), self.assertRaisesRegex(ValueError, feature + " requires " + need):
+                check(**{**off, feature: True})
+        for change in (dict(version="0.5.7"), dict(vault=str(self.base)), dict(center="false"), dict(chat=None),
+                       dict(state=str(self.base)), dict(auto_dir=str(self.base)), dict(research_dir=str(self.base)),
+                       dict(skill=str(self.base)), dict(project=str(self.base)), dict(cli="codex"),
+                       dict(cli_sha256="0"*64), dict(e5_dir=str(self.base)), dict(e5_python="python.exe")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+        for change in (dict(provider="other"), dict(mode="off"), dict(features=dict(context=False)),
+                       dict(kill_switch=True), dict(key_present=False), dict(configured=False)):
+            with self.subTest(jev=change), self.assertRaisesRegex(ValueError, "Jev"):
+                check(dict(jev, **change))
+        for name, content in (("DUR", ""), ("remote-identities.json", '{"hard":"Örnek"}'), ("remote-identities.json", None)):
+            with self.subTest(file=name, content=content):
+                file = Path(cfg["trial"])/name
+                file.unlink(missing_ok=True) if content is None else file.write_text(content, encoding="utf8")
+                with self.assertRaises(ValueError):
+                    check()
+                file.unlink(missing_ok=True) if name == "DUR" else file.write_text('{"hard":[],"aliases":[]}')
+        check()
+
+    def test_start_needs_apply_both_grants_and_a_new_trial(self):
+        import contextlib
+        import io
+        home, calls = self.base/"trial", []
+        home.mkdir()
+        def start(*arguments, grants=("research","astra")):
+            with patch.object(kur.sys, "argv", ["kur.py", "start", *arguments]), \
+                 patch.object(kur.sys, "path", [str(kur.HERE/"research"), *kur.sys.path]), \
+                 patch.object(kur, "installed", return_value=self.vault), patch.object(kur, "check"), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                import ruya_settings
+                import trial
+                with patch.object(ruya_settings, "allowed", side_effect=grants.__contains__), \
+                     patch.object(trial, "HOME", home), \
+                     patch.object(trial, "init", side_effect=lambda: calls.append("init")), \
+                     patch.object(trial, "start", side_effect=lambda: calls.append("start")), \
+                     patch.object(kur.subprocess, "run", side_effect=lambda command, **_: calls.append(command[-1])):
+                    kur.main()
+        for arguments, grants in (((), ("research","astra")), (("--apply",), ("research",)), (("--apply",), ("astra",))):
+            with self.subTest(arguments=arguments, grants=grants), self.assertRaises(SystemExit):
+                start(*arguments, grants=grants)
+        self.assertEqual(calls, [])
+        start("--apply")
+        self.assertEqual(calls, ["init", "start", "cycle"])
+        (home/"trial.db").touch()
+        with self.assertRaises(FileExistsError):
+            start("--apply")
+        self.assertEqual(calls, ["init", "start", "cycle"])
+
+    def test_model_download_needs_apply_and_the_pinned_digest(self):
+        import contextlib
+        import io
+        import runpy
+        import e5
+        script = str(kur.HERE/"e5.py")
+        reached = dict(side_effect=AssertionError("setup without consent"))
+        with patch.object(kur.sys, "argv", [script]), patch("venv.create", **reached), \
+             patch("subprocess.run", **reached), patch("urllib.request.urlopen", **reached), \
+             patch.object(Path, "home", return_value=self.base), contextlib.redirect_stdout(io.StringIO()) as out:
+            runpy.run_path(script, run_name="__main__")
+        self.assertIn(e5.MODEL, out.getvalue())
+        self.assertFalse((self.base/".ruya").exists())
+        file = self.base/"model.onnx"
+        file.write_bytes(b"fixture")
+        e5.verify(file, hashlib.sha256(b"fixture").hexdigest())
+        with self.assertRaisesRegex(ValueError, "model.onnx"):
+            e5.verify(file, e5.FILES["model.onnx"][1])
+
+    def test_chat_entry_refuses_a_path_the_shell_could_expand(self):
+        import chat_setup
+        with patch.object(chat_setup, "__file__", str(self.base/"Arşiv kasası/chat_setup.py")), \
+             patch.object(chat_setup.sys, "executable", str(self.base/"python")):
+            command = chat_setup.entry("claude")["hooks"][0]["command"]
+        self.assertIn("/Arşiv kasası/research/chat.py\" claude", command)
+        for name in ("$HOME", "a`b", 'a"b', "a;b", "a&b", "%TEMP%"):
+            with self.subTest(name=name), patch.object(chat_setup.sys, "executable", str(self.base/name)), \
+                    self.assertRaises(ValueError):
+                chat_setup.entry("codex")
+
+    def test_install_refuses_a_source_inside_the_vault(self):
+        with patch.object(kur, "HERE", self.vault/"kaynak"), \
+             patch.object(kur.subprocess, "run", side_effect=AssertionError("imported from the vault")), \
+             self.assertRaisesRegex(ValueError, "kasa dışındaki"):
+            kur.install(self.vault, True)
+
+    def test_prepare_refuses_used_or_versioned_storage(self):
+        def prepare():
+            with patch.dict(kur.os.environ, {"RUYA_CONFIG":""}), patch.object(Path, "home", return_value=self.base), \
+                 patch.object(kur, "installed", return_value=self.vault):
+                kur.prepare(True)
+        for folder, reason in ((self.base/".ruya/trial/eski", "trial"), (self.base/".git", "yerel dizin")):
+            folder.mkdir(parents=True)
+            with self.subTest(folder=folder.name), self.assertRaisesRegex(ValueError, reason):
+                prepare()
+            self.assertFalse((self.base/".ruya/settings.json").exists())
+            folder.rmdir()
+        prepare()
+        self.assertTrue((self.base/".ruya/settings.json").is_file())
+
     def test_prepare_preserves_settings(self):
         with patch.dict(kur.os.environ, {"RUYA_CONFIG":""}), patch.object(kur,"installed",return_value=self.vault), patch.object(Path,"home",return_value=self.base):
             file=self.base/".ruya/settings.json"

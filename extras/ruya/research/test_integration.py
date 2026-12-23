@@ -21,6 +21,25 @@ class Boundary(unittest.TestCase):
                 (home/"DUR").touch()
                 self.assertFalse(trial.gate(c,home,stamp+172800))
 
+    def test_start_records_the_continuous_choice_and_never_changes_a_running_window(self):
+        for chosen in (False,True):
+            with self.subTest(chosen=chosen),tempfile.TemporaryDirectory() as folder:
+                home=Path(folder).resolve()
+                trial.init(home)
+                grants=("research","astra")+(("continuous",) if chosen else ())
+                with patch.object(trial,"db",lambda *a,real=trial.db:real(home)),patch.object(trial,"HOME",home), \
+                     patch.object(trial.begin,"__defaults__",(home,0,None)),patch("builtins.print"), \
+                     patch.object(trial.settings,"allowed",side_effect=grants.__contains__):
+                    trial.start()
+                with closing(trial.db(home)) as c:
+                    end=trial.get(c,"end")
+                    self.assertIs(trial.get(c,"continuous"),chosen)
+                    # Granting it later does not extend a window that began without it.
+                    with patch.object(trial.settings,"allowed",return_value=True):
+                        self.assertEqual(bool(trial.claim(c,home,end+60)),chosen)
+                    with c:trial.put(c,"interval_hours",12)
+                    self.assertFalse(trial.gate(c,home,end+60))
+
     def test_week(self):
         with tempfile.TemporaryDirectory() as d:
             h=Path(d).resolve()

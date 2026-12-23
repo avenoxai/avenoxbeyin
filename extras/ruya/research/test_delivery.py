@@ -82,6 +82,34 @@ class Delivery(unittest.TestCase):
             self.assertEqual(self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone(),(0,))
             self.assertTrue(chat.context(payload,"claude"))
 
+    def test_chat_needs_both_grants_and_the_installed_copy(self):
+        import chat
+        from unittest.mock import patch
+        import ruya_settings as cfg
+        paths = {"vault":self.v,"state":self.s,"trial":self.h}
+        payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
+        installed = str(self.v/".agents/skills/ruya/research/chat.py")
+        def call(*grants, file=installed):
+            with patch.object(chat,"__file__",file), patch.object(cfg,"path",side_effect=paths.__getitem__), \
+                 patch.object(cfg,"allowed",side_effect=grants.__contains__), patch.dict(os.environ):
+                for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):os.environ.pop(name,None)
+                return chat.context(payload,"claude")
+        self.assertFalse(call("chat"))
+        self.assertFalse(call("research"))
+        self.assertFalse(call("chat","research",file=str(self.s/"research/chat.py")))
+        self.assertTrue(call("chat","research"))
+
+    def test_only_a_chosen_48_hour_window_outlives_the_first_week(self):
+        start=time.time()-8*86400
+        self.put("start",start)
+        self.put("end",start+7*86400)
+        for chosen,hours in ((None,48),(False,48),(1,48),(True,12),(True,None)):
+            with self.subTest(chosen=chosen,hours=hours):
+                self.put("continuous",chosen)
+                self.put("interval_hours",hours)
+                self.assertFalse(self.call())
+                with self.assertRaisesRegex(ValueError,"inactive"):self.answer("beklet",hours=3)
+
     def test_continuous_delivery_after_the_first_week(self):
         start=time.time()-8*86400
         self.put("start",start)
