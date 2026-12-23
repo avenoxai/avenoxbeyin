@@ -1280,7 +1280,10 @@ _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
 def _fold(text):
-    """The casefolded, accent-free text that _token_counts reads words from."""
+    """The casefolded, accent-free text that _token_counts reads words from.
+
+    NFKD leaves ı and the Azerbaijani ə whole; unfolded, ə would split its word in two.
+    """
     text = str(text)
     if text.isascii():
         return text.lower()
@@ -1294,8 +1297,8 @@ def _fold(text):
         if len(marks) <= 16:
             for mark in marks:
                 text = text.replace(mark, "")
-            return text.replace("ı", "i")
-    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i")
+            return text.replace("ı", "i").replace("ə", "e")
+    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i").replace("ə", "e")
 
 
 def _compounds(text):
