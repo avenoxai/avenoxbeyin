@@ -135,6 +135,51 @@ class TitleMatchSearchTest(unittest.TestCase):
         result = self.store.context_for("claude", "kural", limit=5, explicit=True)
         self.assertEqual([record["id"] for record in result["records"]], ["actual"])
 
+    def test_seeded_person_template_is_found_by_name_not_by_its_helper_text(self):
+        template = (ROOT / "template/📋 Templates/Kisi.md").read_text(encoding="utf-8")
+        # As sync indexes it: the text without the front matter.
+        self.ingest("template", template.split("---\n", 2)[2], "📋 Templates/Kisi.md")
+        self.ingest("person", "## Kaynaklar\n\nToplantı kaydı, kısa özet.", "notes/kisiler/ornek.md", title="Örnek Kişi")
+        for strict in (False, True):
+            for query in ("kaynaklar", "tarih kanal özet", "onay bekleyen çıkarım"):
+                with self.subTest(query=query, strict=strict):
+                    self.assertNotIn("template", self.ids(query, strict=strict))
+                    if strict:
+                        passages = self.store.context_for("claude", query, strict=True)["records"]
+                        self.assertNotIn("template", [record["id"] for record in passages])
+        self.assertIn("person", self.ids("kaynaklar"))
+        self.assertIn("template", self.ids("kisi şablonu"))
+
+    def test_seeded_person_template_is_a_note_once_something_is_written_in_it(self):
+        from beyin_v3_sync import SyncEngine
+        form = self.vault / "📋 Templates/Kisi.md"
+        form.parent.mkdir()
+        blank = (ROOT / "template/📋 Templates/Kisi.md").read_text(encoding="utf-8")
+
+        def found(query):
+            context = self.store.context_for
+            return ["📋 Templates/Kisi.md" in [record["source"] for record in result["records"]] for result in (
+                context("claude", query, explicit=True), context("claude", query, strict=True))]
+
+        # The front matter's empty fields are indexed as facts; their names are no evidence either.
+        for text, query, expected in (
+                (blank, "kurum rol", False), (blank, "son temas", False),
+                (blank + "\n## Doğum günü\n", "doğum günü", False),
+                (blank.replace("## Temaslar\n", "## Temaslar\nEskişehir fuarında görüşüldü.\n"), "eskişehir fuarı", True),
+                (blank.replace("---\n#\n", "---\n# Baran Tekin\n"), "baran tekin", True),
+                (blank.replace("title:", "title: Baran Tekin"), "baran tekin", True),
+                (blank.replace("aliases:", "aliases: [Baran Tekin]"), "baran tekin", True),
+                (blank.replace("  kurum:", "  kurum: Tekin Matbaa"), "tekin matbaa", True)):
+            with self.subTest(query=query, expected=expected):
+                form.write_text(text, encoding="utf-8")
+                SyncEngine(self.vault, self.state).sync()
+                self.assertEqual(found(query), [expected, expected])
+        blank_form = beyin_v3.blank_person_form
+        self.assertTrue(blank_form({"source": "📋 Templates/Kisi.md", "text": "## Temaslar\n"}))
+        # Any other note made of headings stays searchable, and a long file is no longer the seed.
+        self.assertFalse(blank_form({"source": "notes/kisiler/baran.md", "text": "## Temaslar\n"}))
+        self.assertFalse(blank_form({"source": "📋 Templates/Kisi.md", "text": "## Temaslar\n" * 400}))
+
     def test_intentional_rules_queries_keep_content_and_specific_titles(self):
         self.ingest(
             "rules-with-content", "## Mimari Kurallar\n\nKurallar: mimari kararlar belgelenir.",

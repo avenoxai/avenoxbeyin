@@ -165,6 +165,16 @@ class TurkishStemTest(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertEqual(self.stem(word), stem)
 
+    def test_azerbaijani_schwa_stays_inside_its_word(self):
+        tokens = self.module._tokens
+        padding = ' kısa kayıt' * 30  # past 256 characters _fold strips marks another way
+        for schwa, ascii_form in (('qiymət', 'qiymet'), ('müştəri', 'musteri'), ('məktəb', 'mekteb'),
+                                  ('ƏLAQƏ', 'elaqe')):
+            with self.subTest(word=schwa):
+                self.assertEqual(tokens(schwa), tokens(ascii_form))
+                self.assertEqual(len(tokens(schwa)), 1)
+                self.assertEqual(tokens(schwa + padding), tokens(ascii_form + padding))
+
     def test_hyphenated_name_keeps_its_parts_and_its_joined_spelling(self):
         tokens = self.module._tokens
         self.assertEqual(tokens('claude-mem'), {'claude', 'mem'} | tokens('claudemem'))
@@ -287,6 +297,19 @@ class TurkishIssueCaseTest(VaultTestCase):
 
     def test_notlar_returns_the_note_that_says_not(self):
         self.assertEqual(self.ids('notlar'), ['toplanti-notu'])
+
+
+class AzerbaijaniSchwaTest(VaultTestCase):
+    """A keyboard without ə types e; both spellings find the note, by hand and per turn."""
+
+    def test_both_spellings_find_the_note(self):
+        self.ingest('gezinti', 'Məktəb gəzintisi üçün şənbə günü seçildi.', 'notes/gezinti.md')
+        self.ingest('bag', 'Alma ağacı payızda əkiləcək.', 'notes/bag.md')
+        for query in ('məktəb gəzintisi', 'mekteb gezintisi'):
+            for strict in (False, True):
+                with self.subTest(query=query, strict=strict):
+                    found = self.store.context_for('claude', query, strict=strict, explicit=not strict)['records']
+                    self.assertEqual({item['source'] for item in found}, {'notes/gezinti.md'})
 
 
 class TurkishStrictContextTest(VaultTestCase):

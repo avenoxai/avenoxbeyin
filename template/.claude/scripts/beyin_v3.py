@@ -1280,7 +1280,10 @@ _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
 def _fold(text):
-    """The casefolded, accent-free text that _token_counts reads words from."""
+    """The casefolded, accent-free text that _token_counts reads words from.
+
+    NFKD leaves ı and the Azerbaijani ə whole; unfolded, ə would split its word in two.
+    """
     text = str(text)
     if text.isascii():
         return text.lower()
@@ -1294,8 +1297,8 @@ def _fold(text):
         if len(marks) <= 16:
             for mark in marks:
                 text = text.replace(mark, "")
-            return text.replace("ı", "i")
-    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i")
+            return text.replace("ı", "i").replace("ə", "e")
+    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i").replace("ə", "e")
 
 
 def _compounds(text):
@@ -1416,20 +1419,62 @@ STOPWORDS = _tokens("the a an is are was were what which who when where how why 
 _STRICT_FILLER_SURFACES = frozenset((
     "hakkinda", "ilgili", "konusunda", "notlarda", "notlarimizda",
     "neler", "biliyoruz", "okumaliyim",
+    "hakkindaki", "konusundaki", "nelerdir", "notlarimda", "notlarimdaki",
+    "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
+# Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
+_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
+_ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
+# bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
+_POINTS_BACK = re.compile(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
+
+
+def asks_about_topic(query):
+    """True for "X hakkında ...", "X ile ilgili ..." and "notlarımda X ...": what do the notes say about X?
+
+    Anywhere else the same words belong to the request: "klasörde neler var" asks about a folder,
+    "Hakkında sayfası" and "ilgili testler" describe the next word, and "bu hata hakkında" points
+    at the conversation. Dropping them there leaves one everyday word that any note may contain.
+    """
+    about, previous = False, ""
+    for word in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", query)):
+        if _POINTS_BACK.fullmatch(word.lower()):
+            return False
+        word = _fold(word)
+        about = (about or word in _NOTE_SURFACES
+                 or word in _ABOUT_SURFACES and previous not in ("", "ne")
+                 or word == "ilgili" and previous.endswith(("le", "la")))
+        previous = word
+    return about
+
+
+def empty_question(query):
+    """True for "ne var" or "notlarda neler var": wrappers and stopwords only, so nothing to look up."""
+    words = re.findall(r"[a-z0-9]+", _fold(query))
+    topic = [word for word in words if word not in _STRICT_FILLER_SURFACES | _STRICT_QUESTION_ENDINGS]
+    return len(words) > 1 and _tokens(" ".join(topic)) <= STOPWORDS
 
 
 def strip_query_fillers(query):
     """Drop exact Turkish question wrappers before stemming."""
     # A wrapper cannot erase an explicit topic with the same stem ("not notlarda",
     # "konu konusunda"). Preserve punctuation so compound names retain tokenization.
-    return re.sub(r"[^\W_]+", lambda match: (
-        " " if _fold(match.group()) in _STRICT_FILLER_SURFACES else match.group()
-    ), unicodedata.normalize("NFC", query))
+    endings, previous = _STRICT_QUESTION_ENDINGS if asks_about_topic(query) else (), ""
+
+    def drop(match):
+        nonlocal previous
+        word, before = _fold(match.group()), previous
+        previous = word
+        ending = before in ("ne", "neler") and word in endings
+        return " " if ending or word in _STRICT_FILLER_SURFACES else match.group()
+
+    return re.sub(r"[^\W_]+", drop, unicodedata.normalize("NFC", query))
 
 
 def _strict_query_tokens(query):
-    return _tokens(strip_query_fillers(query))
+    tokens = _tokens(strip_query_fillers(query))
+    return tokens & STOPWORDS if empty_question(query) else tokens
 
 
 def _strict_terms(terms):
@@ -1878,6 +1923,19 @@ def _name_candidates(record):
 _STOCK_RULE_TITLE_TERMS = _tokens("kural kurallar")
 _STOCK_RULE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
 NAME_GENERIC_TERMS = _tokens("durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel") | _STOCK_RULE_TITLE_TERMS
+# Hints, section headings and the empty title line of the seeded person form.
+_FORM_GUIDE = re.compile(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
+
+
+def blank_person_form(record):
+    """True for the seeded person form while nothing is written in it.
+
+    A user who fills in the form itself instead of a copy still finds what they wrote."""
+    if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
+        return False
+    text, facts = str(record.get("text") or ""), record.get("facts")
+    return (len(text) < 4096 and not _FORM_GUIDE.sub("", text).strip()
+            and not (any(facts.values()) if isinstance(facts, dict) else facts))
 
 
 def _name_match_score(record, terms):
@@ -2794,6 +2852,7 @@ class MemoryStore:
     # A single query term cannot meet the two-term gate; still exclude incidental long-note hits.
     STRICT_SINGLE_TERM_MIN_WEIGHT = 0.20
     STRICT_EXCLUDE = ("daily/",)  # session logs are records, not knowledge; they match everything
+    PERSON_TEMPLATE = "📋 Templates/Kisi.md"  # blank form seeded by the installer
 
     # Per-turn strict context ranks Markdown passages instead of whole notes and delivers the
     # matching block (#83, beyin_v3_passage.py). An empty passage result is an answer.
@@ -3069,7 +3128,11 @@ class MemoryStore:
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
-            counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
+            facts = record["facts"]
+            if terms and blank_person_form(record):
+                # Its headings, hints and empty fields are not evidence; it is found by name only.
+                search_body, facts = "", {}
+            counts = (count_cache.counts(search_body + " " + _json(facts) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
             if terms and explicit and not strict and not snapshot and _is_task(record):
                 fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS
