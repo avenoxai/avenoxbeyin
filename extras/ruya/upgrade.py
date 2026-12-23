@@ -52,6 +52,11 @@ RELEASES = (BASE, PREVIOUS, *(dict(PREVIOUS, **changed) for changed in (
 SOURCE = Path(__file__).resolve().parent
 
 
+def inside(folder, vault):
+    """Whether folder is the vault or below it, by file identity. One disk can spell a path in several ways."""
+    return any(path.exists() and path.samefile(vault) for path in (folder, *folder.parents))
+
+
 def files(folder, *, normalize=True):
     if folder.resolve(strict=True) != folder or not folder.is_dir():
         raise ValueError("unsafe path")
@@ -122,7 +127,7 @@ def clear_stage(backup):
 def apply(vault, *, write=False, rollback=False):
     if vault.resolve(strict=True) != vault or not (vault/"beyin.py").is_file():
         raise ValueError("expected an absolute vault root")
-    if SOURCE.is_relative_to(vault):
+    if inside(SOURCE, vault):
         # The installed copy would be compared with itself, and an edited skill would pass as unchanged.
         raise ValueError("run upgrade.py from the source checkout outside the vault")
     targets = [vault/s/"skills/ruya" for s in (".agents",".claude",".kiro")]

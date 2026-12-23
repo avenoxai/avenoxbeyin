@@ -374,6 +374,38 @@ lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
                     lab["apply"](vault, write=write, rollback=True)
             self.assertEqual((target/"weekly.py").read_text(encoding="utf8"), "# Kişisel düzenleme\n")
 
+    def test_the_installed_copy_is_recognised_under_another_spelling_of_the_vault(self):
+        # macOS and Windows open one folder under many spellings, and a mount can give it a second path.
+        import runpy
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            vault, other = base/"Kasa", base/"kasa"
+            target = vault/".agents/skills/ruya"
+            shutil.copytree(ROOT/"extras/ruya", target, ignore=shutil.ignore_patterns("__pycache__"))
+            (vault/"beyin.py").touch()
+            (vault/".beyin-runtime.json").touch()
+            (target/"weekly.py").write_text("# Kişisel düzenleme\n", encoding="utf8")
+            backup = vault/".agents/.ruya-backup-a"
+            backup.mkdir()
+            (backup/"SKILL.md").write_text("0.5.7\n", encoding="utf8")
+            lab = runpy.run_path(str(target/"upgrade.py"))
+            self.assertTrue(lab["inside"](target, vault))
+            self.assertTrue(lab["inside"](vault/"yok/henuz", vault))
+            self.assertFalse(lab["inside"](base/"Kasa2", vault))
+            self.assertFalse(lab["inside"](ROOT/"extras/ruya", vault))
+            if not other.exists():
+                self.skipTest("this disk tells the two spellings apart")
+            lab["PREVIOUS"].clear()
+            lab["PREVIOUS"].update(lab["files"](backup))
+            for write in (False, True):
+                with self.assertRaisesRegex(ValueError, "outside the vault"):
+                    lab["apply"](other, write=write, rollback=True)
+            result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(target/"kur.py"), "install", "--vault", str(other)],
+                                    env=inherited_env(), cwd=base, capture_output=True, text=True, encoding="utf8", timeout=120)
+            self.assertIn("kasa dışındaki", result.stderr)
+            self.assertEqual((target/"weekly.py").read_text(encoding="utf8"), "# Kişisel düzenleme\n")
+
     def test_recovery_keeps_a_stage_the_user_touched(self):
         import runpy
         import shutil

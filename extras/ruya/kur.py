@@ -26,10 +26,10 @@ def install(vault, apply):
         raise ValueError("Python 3.11+")
     if not (vault/"beyin.py").is_file() or not (vault/".beyin-runtime.json").is_file():
         raise ValueError("V3 kasası gerekli")
-    if HERE.is_relative_to(vault):
-        raise ValueError("Kurucuyu kasa dışındaki kaynak kopyasından çalıştırın")
     sys.path.insert(0, str(HERE))
     import upgrade
+    if upgrade.inside(HERE, vault):
+        raise ValueError("Kurucuyu kasa dışındaki kaynak kopyasından çalıştırın")
     unfinished = any(upgrade.interrupted(p) for p in targets)
     if unfinished or any(os.path.lexists(p) for p in targets):
         if not unfinished and target.exists() and all(
