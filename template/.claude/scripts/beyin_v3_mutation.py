@@ -372,10 +372,14 @@ def _enqueue_mutation(
         mutation["target_privacy"] = privacy
 
     queue_file = _queue_path(state_dir)
-    line = json.dumps(mutation, ensure_ascii=False) + "\n"
+    line = (json.dumps(mutation, ensure_ascii=False) + "\n").encode("utf-8")
     # Queued payloads hold note text: owner-only from the first append, like the rewritten file.
-    fd = os.open(queue_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8", newline="") as f:
+    fd = os.open(queue_file, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "a+b") as f:
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = b"\n" + line  # a hand repair or an interrupted write left no line end
         f.write(line)
         f.flush()
         try:

@@ -34,6 +34,25 @@ class MutationQueueTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_enqueue_after_an_unterminated_last_line_keeps_every_record_apart(self):
+        first = mutation.enqueue_mutation(self.state, 'note_create', 'notes/a.md', {'text': 'A'})
+        queue = self.state / mutation.MUTATION_QUEUE_FILE
+        queue.write_bytes(queue.read_bytes().rstrip(b'\n'))
+        second = mutation.enqueue_mutation(self.state, 'note_create', 'notes/b.md', {'text': 'B'})
+        self.assertEqual([item['mutation_id'] for item in mutation.list_mutations(self.state)],
+                         [first['mutation_id'], second['mutation_id']])
+        # A torn row still stops the queue, but repairing that one line loses nothing queued after it.
+        with queue.open('ab') as handle:
+            handle.write(b'{"schema": 1, "mutation_')
+        third = mutation.enqueue_mutation(self.state, 'note_create', 'notes/c.md', {'text': 'C'})
+        with self.assertRaisesRegex(ValueError, 'invalid mutation queue line 3; preserve and repair it'):
+            mutation.list_mutations(self.state)
+        lines = queue.read_bytes().splitlines(keepends=True)
+        self.assertEqual(lines[2], b'{"schema": 1, "mutation_\n')
+        queue.write_bytes(b''.join(lines[:2] + lines[3:]))
+        self.assertEqual([item['mutation_id'] for item in mutation.list_mutations(self.state)],
+                         [first['mutation_id'], second['mutation_id'], third['mutation_id']])
+
     def test_empty_note_update_uses_guarded_writer_and_preserves_backup(self):
         import base64
         path = self.vault / 'notes/empty.md'
