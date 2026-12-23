@@ -280,7 +280,7 @@ def _ledger_lock(state_dir: Path, timeout: float = 10.0, step: float = 0.05, *, 
 
 def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) -> dict:
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(record, ensure_ascii=False) + "\n"
+    line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
     with _ledger_lock(file_path.parent):
         if deduplicate:
             try:
@@ -294,7 +294,11 @@ def _atomic_append(file_path: Path, record: dict, *, deduplicate: bool = False) 
                             return dict(existing, idempotent=True)
             except FileNotFoundError:
                 pass
-        with open(file_path, "a", encoding="utf-8", newline="\n") as f:
+        with open(file_path, "a+b") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    line = b"\n" + line  # an interrupted write left no line end; keep both rows readable
             f.write(line)
             f.flush()
             os.fsync(f.fileno())

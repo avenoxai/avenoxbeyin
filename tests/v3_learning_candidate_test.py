@@ -44,6 +44,23 @@ class LearningCandidateLedgerTest(unittest.TestCase):
         self.assertEqual(learning.resolve_candidates(self.state, 'session'), 0)
         self.assertEqual(ledger.read_bytes(), raw)
 
+    def test_a_candidate_after_an_unterminated_last_line_starts_on_its_own_line(self):
+        whole = json.dumps({'id': 'whole', 'session': 'one', 'candidate': 'Whole row', 'status': 'candidate'}).encode()
+        ledger = self.state / learning.LEARNING_STATE_FILE
+        for deduplicate in (False, True):
+            for tail, kept in ((b'{"id": "torn", "session": "one", "cand', []), (whole, ['whole'])):
+                with self.subTest(deduplicate=deduplicate, tail=tail):
+                    ledger.unlink(missing_ok=True)
+                    first = learning.stage_candidate(self.state, 'one', 'First candidate')
+                    with ledger.open('ab') as handle:
+                        handle.write(tail)
+                    before = ledger.read_bytes()
+                    added = learning.stage_candidate(self.state, 'one', 'Next candidate', deduplicate=deduplicate)
+                    self.assertEqual([item['id'] for item in learning.list_candidates(self.state)],
+                                     [first['id'], *kept, added['id']])
+                    self.assertEqual(ledger.read_bytes(),
+                                     before + b'\n' + json.dumps(added, ensure_ascii=False).encode() + b'\n')
+
     def test_startup_budget_never_reports_a_partial_count(self):
         first = learning.stage_candidate(self.state, 'one', 'First candidate')
         ledger = self.state / learning.LEARNING_STATE_FILE
