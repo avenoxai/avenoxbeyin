@@ -22,10 +22,18 @@ class Consent(unittest.TestCase):
                     self.assertTrue(cfg.allowed("astra"))
                     self.assertFalse(cfg.allowed("weekly_jev"))
                     self.assertFalse(cfg.allowed("expanded_astra"))
-                    for update in (dict(astra=False), dict(private=paths["vault"]),
-                                   dict(research_dir=str(root)), dict(weekly_jev=True)):
+                    for update in (dict(astra=False), dict(private=paths["vault"]), dict(model="other"),
+                                   dict(cli_sha256="0"*64), dict(vault=str(root/"other")), dict(research_dir=str(root))):
                         path.write_text(json.dumps({**obj, **update}))
-                        self.assertFalse(cfg.allowed("astra"))
+                        self.assertFalse(cfg.allowed("astra"), update)
+                    # Another grant neither ends this one nor opens itself in a process that started without it.
+                    path.write_text(json.dumps(dict(obj, weekly_jev=True, chat=False)))
+                    self.assertTrue(cfg.allowed("astra"))
+                    self.assertFalse(cfg.allowed("weekly_jev"))
+                    self.assertTrue(cfg.permitted("astra", stops=(root,)))
+                    self.assertFalse(cfg.permitted("astra", "weekly_jev", stops=(root,)))
+                    (root/"DUR").touch()
+                    self.assertFalse(cfg.permitted("astra", stops=(root,)))
                     path.write_text("{")
                     self.assertFalse(cfg.allowed("astra"))
 

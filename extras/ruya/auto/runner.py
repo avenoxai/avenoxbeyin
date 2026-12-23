@@ -35,7 +35,8 @@ def refresh(now, encoder=None):
     TRIAL.mkdir(mode=0o700,parents=True,exist_ok=True)
     import center
     return center.refresh(vault=VAULT, private=PRIVATE, trial=TRIAL, project=PROJECT,
-                          now=now, first=FIRST, encoder=encoder, state=STATE)
+                          now=now, first=FIRST, encoder=encoder, state=STATE,
+                          permitted=lambda:config.permitted("center"))
 
 
 def update_view(now, encoder=None):
@@ -172,9 +173,12 @@ def inputs(mode, end, now):
 def run_review(mode,end,now,dest,*,probe=False):
     notes,mapping,view,raw,stamp,scope=inputs(mode,end,now)
     elapsed=[]
+    def permitted():
+        # The notes were chosen under this scope. Narrowing it stops the run, widening it changes nothing.
+        return (config.permitted(mode,"astra",stops=(HERE,PRIVATE))
+                and config.allowed("expanded_astra") is notes_auto.EXPANDED)
     def guard():
-        return ((probe or (config.allowed(mode) and config.allowed("astra")))
-                and not (HERE/"DUR").exists() and not (PRIVATE/"DUR").exists()
+        return ((probe and config.permitted(stops=(HERE,PRIVATE)) or permitted())
                 and (stamp is None or stamp == snapshot())
                 and notes_auto.guard(VAULT,STATE,PRIVATE,notes,mapping,raw))
     if probe:
@@ -187,6 +191,7 @@ def run_review(mode,end,now,dest,*,probe=False):
         if not guard(): raise PermissionError("authorization changed")
         reader=modelio.Session(mode,None)
         reader.guard=guard
+        reader.permitted=permitted
         with reader:
             result=reader.ask(prompt,schema)
             elapsed.extend([{k:s.get(k) for k in ("seconds","input_tokens","cached_input_tokens","output_tokens")} for s in reader.stats])

@@ -271,6 +271,22 @@ class DailyCycle(unittest.TestCase):
                 self.assertEqual(len(self.model_calls), 1)
         self.assertEqual(self.rows("SELECT count(*) FROM cards"), [(0,)])
 
+    def test_a_grant_withdrawn_during_the_last_source_check_stops_the_model_turn(self):
+        import broker
+        on = {"astra", "research", "center"}
+        real = broker.Broker.guard
+
+        def guard(service):
+            if len(checks) == 1:  # The second look, right before the first prompt leaves.
+                on.discard("research")
+            checks.append(1)
+            return real(service)
+        checks = []
+        with patch.object(broker.Broker, "guard", guard), \
+                patch.object(engine.settings, "allowed", side_effect=on.__contains__):
+            self.assertEqual(engine.cycle()["status"], "blocked")
+        self.assertEqual((len(checks), self.model_calls), (2, []))
+
     def test_private_text_does_not_reach_the_local_embedding_worker(self):
         StubEmbedding.seen.clear()
         self.assertEqual(engine.cycle()["status"], "ok")
@@ -285,6 +301,40 @@ class DailyCycle(unittest.TestCase):
         with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "research_jev"):
             self.assertEqual(engine.cycle()["status"], "ok")
         self.assertEqual(self.jev_calls, [])
+
+    def test_jev_settings_are_read_again_right_before_the_request_leaves(self):
+        class Tools:
+            def __init__(self, change):
+                self.change = change
+
+            def fresh_packet(self, ids):  # The last source scan. The user acts while it runs.
+                self.change()
+                return [dict(id=ident) for ident in ids]
+
+        def attempt(change):
+            client = self.jev()
+            client._transport.side_effect = lambda *a: self.wire.append(a) or {}
+            client.inspect_config.side_effect = lambda state: dict(valid=True, context=self.context)
+            client.killed.side_effect = lambda state: self.killed
+
+            def evaluate(state, query, cards, *, source_guard, transport, **kwargs):
+                if source_guard():
+                    transport("https://api.typesafe.ai/v1/systemone", {}, "key", 3)
+                return dict(http_requests=0)
+            client.evaluate.side_effect = evaluate
+            row = ranking._digest(dict(id="a")), ranking._digest(dict(id="b"))
+            self.context, self.killed, self.wire = True, False, []
+            try:
+                packet, _, _ = ranking._score_packet(
+                    client, self.state, self.home, Tools(change), dict(valid=True, context=True), lambda: True, "q",
+                    [dict(id="c0")], {"c0": "b"}, {"a": row[0], "b": row[1]}, "a", 5)
+                self.assertEqual(packet["http_requests"], len(self.wire))
+            except ValueError as error:
+                self.assertEqual(str(error), "configuration_changed")
+            return len(self.wire)
+        self.assertEqual(attempt(lambda: None), 1)
+        self.assertEqual(attempt(lambda: setattr(self, "context", False)), 0)
+        self.assertEqual(attempt(lambda: setattr(self, "killed", True)), 0)
 
     def test_the_continuous_grant_is_not_asked_for_in_the_first_week(self):
         with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous"):

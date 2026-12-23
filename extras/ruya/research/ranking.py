@@ -152,6 +152,9 @@ def _score_packet(client, live_state, experiment_state, tools, policy, active, q
         remaining = min(timeout, deadline - time.monotonic())
         if remaining <= 0:
             raise ValueError("deadline_exceeded")
+        # The client's own last look reads the copied settings. These are the user's, right before the send.
+        if client.killed(live_state) or client.inspect_config(live_state) != policy:
+            raise ValueError("configuration_changed")
         dispatched.set()
         return client._transport(endpoint, body, key, remaining)
 

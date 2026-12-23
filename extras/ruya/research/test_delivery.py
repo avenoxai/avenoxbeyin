@@ -132,6 +132,58 @@ class Delivery(unittest.TestCase):
             with patch.dict(sys.modules,{"beyin_v3_index":None}):
                 self.assertEqual(self.inspect(key)["reason"],"source")
 
+    def test_grants_are_asked_again_right_before_an_offer_is_recorded(self):
+        def rows():return self.c.execute("SELECT count(*) FROM delivery_log WHERE kind IN ('offered','review_notice')").fetchone()[0]
+        asked=[]
+        def grants(answer):
+            def ask(first_week_over):
+                asked.append((first_week_over,self.checked))
+                return answer
+            return ask
+        import delivery
+        from unittest.mock import patch
+        real=delivery._ruya3_guard
+        def guard(*a):
+            self.checked=True
+            return real(*a)
+        with patch.object(delivery,"_ruya3_guard",side_effect=guard):
+            self.checked=False
+            self.assertFalse(take(self.v,self.s,self.h,"codex",grants=grants(False)))
+            self.assertEqual((rows(),asked),(0,[(False,True)]))
+            self.assertTrue(take(self.v,self.s,self.h,"codex",grants=grants(True)))
+            self.assertEqual(rows(),1)
+        with self.c:
+            self.c.execute("DELETE FROM delivery_log")
+            self.c.execute("UPDATE cards SET state='ready',shown=NULL")
+        def stopped(*a):
+            (self.h/'DUR').touch()
+            return real(*a)
+        with patch.object(delivery,"_ruya3_guard",side_effect=stopped):
+            self.assertFalse(take(self.v,self.s,self.h,"codex",grants=grants(True)))
+        self.assertEqual(rows(),0)
+        (self.h/'DUR').unlink()
+        with self.c:self.c.execute("UPDATE cards SET state='stale'")
+        for answer in (False,True):
+            self.assertEqual(bool(take(self.v,self.s,self.h,"codex",notify_review=True,grants=grants(answer))),answer)
+            self.assertEqual(rows(),int(answer))
+
+    def test_chat_ends_with_the_continuous_grant_after_the_first_week(self):
+        import chat
+        from unittest.mock import patch
+        import ruya_settings as cfg
+        paths={"vault":self.v,"state":self.s,"trial":self.h}
+        start=time.time()-8*86400
+        for key,value in dict(start=start,end=start+7*86400,interval_hours=48,continuous=True).items():self.put(key,value)
+        def call(*grants):
+            with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
+                 patch.object(cfg,"path",side_effect=paths.__getitem__),patch.dict(os.environ), \
+                 patch.object(cfg,"allowed",side_effect=grants.__contains__):
+                for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):os.environ.pop(name,None)
+                return chat.context(dict(hook_event_name="SessionStart",cwd=str(self.v)),"claude")
+        self.assertFalse(call("chat","research"))
+        self.assertEqual(self.c.execute("SELECT state FROM cards").fetchone()[0],"ready")
+        self.assertTrue(call("chat","research","continuous"))
+
     def test_continuous_delivery_after_the_first_week(self):
         start=time.time()-8*86400
         self.put("start",start)

@@ -445,6 +445,19 @@ class CenterTests(unittest.TestCase):
             self.source("tasks/Vana.md")
             self.assertEqual("\n".join(center.render(**args).values()).count("VanaGerekçesi"), 3)
 
+    def test_center_stops_between_two_edits_when_its_grant_goes(self):
+        edited = []
+
+        def cli(vault, command, arg):
+            if command == "note-read":
+                return dict(source=arg, exists=False, content=None, sha256=None)
+            edited.append(arg["source"])
+            return dict(status="written", source=arg["source"], sha256="0")
+
+        with patch.object(center, "_cli", side_effect=cli):
+            result = center.refresh(**self.args, permitted=lambda: len(edited) < 2)
+        self.assertEqual((len(edited), result["status"], result["written"]), (2, "stopped", 2))
+
     def test_managed_block_preserves_human_text_and_conflicts(self):
         notes = {}
 

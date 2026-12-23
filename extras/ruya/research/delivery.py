@@ -1,5 +1,5 @@
 """This whole section from def take onwards is embedded in the installed hook."""
-def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False):
+def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False,grants=None):
     import sqlite3,time,json,re
     from contextlib import closing
     from pathlib import Path
@@ -13,17 +13,22 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
             c.execute('BEGIN IMMEDIATE')
             meta={k:json.loads(v) for k,v in c.execute('SELECT k,v FROM meta')}
             now=time.time()
+            week=meta['end']
             if meta.get('continuous') is True and meta.get('interval_hours') == 48 and meta['end']-meta['start']==604800:
                 meta['end']=float('inf')
             if (meta.get('render_pending') or meta.get('mode')!='live' or meta.get('version')!='0.3.0'
                 or not meta['start']<=now<meta['end'] or meta['bind']!=[str(vault),str(state)]):return ''
+            # Asked last, right before an offer or a notice is recorded. grants gets whether the first week is over.
+            def permitted():
+                at=time.time()
+                return not (home/'DUR').exists() and at<meta['end'] and (grants is None or grants(at>=week) is True)
             # Review-only entries never consume an offer, even on greeting.
             reviewed={row[0] for row in c.execute(
                 "SELECT json_extract(data,'$.id') FROM delivery_log WHERE kind='review_only'")}
             spacing = 48*3600 if meta.get('interval_hours') == 48 else 24*3600
             def notice(blocked):
                 blocked=[key for key in blocked if key not in reviewed]
-                if not blocked or time.monotonic()-start>1 or (home/'DUR').exists() or time.time()>=meta['end']:return ''
+                if not blocked or time.monotonic()-start>1:return ''
                 if not greeting and c.execute("SELECT 1 FROM delivery_log WHERE kind='review_notice' AND at>? LIMIT 1",(now-spacing,)).fetchone():
                     return ''
                 prior={i for (row,) in c.execute("SELECT data FROM delivery_log WHERE kind='review_notice'")
@@ -31,7 +36,7 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 new=[i for i in blocked if i not in prior and re.fullmatch('[0-9a-f]{16}',i)]
                 if not new:return ''
                 msg=f"Rüya · {len(new)} yanıtsız kart için kaynakları kontrol et. Bekleyen Öneriler sayfasına bak.\n"
-                if len(msg.encode())>room:return ''
+                if len(msg.encode())>room or not permitted():return ''
                 c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'review_notice',json.dumps(dict(ids=new,client=client))))
                 return msg
             waiting=((meta.get('previous_offer') or 0)>now-spacing or
@@ -72,9 +77,8 @@ def take(vault,state,home,client,room=1500,*,notify_review=False,greeting=False)
                 msg+='\nUygula / Düzenle / Beklet / Reddet · '+(home/'INCELEME.md').as_posix()+'\n'
                 if len(msg.encode())<=room:break
                 selected.pop()
-            if (home/'DUR').exists() or time.time()>=meta['end']:return ''
             if not selected:return notice(blocked)
-            if time.monotonic()-start>1:return ''
+            if time.monotonic()-start>1 or not permitted():return ''
             ids=[key for key,_ in selected]
             c.executemany("UPDATE cards SET state='offered',shown=?,due=NULL WHERE id=?",[(now,k) for k in ids])
             c.execute("INSERT INTO delivery_log VALUES(?,?,?)",(now,'offered',json.dumps(dict(ids=ids,client=client,ms=round(1000*(time.monotonic()-start))))))

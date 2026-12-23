@@ -624,7 +624,7 @@ def _request(read, title, body, day):
     return dict(request, edits=edits)
 
 
-def refresh(*, vault, private, trial, project, now, first=None, encoder=None, state=None):
+def refresh(*, vault, private, trial, project, now, first=None, encoder=None, state=None, permitted=lambda: True):
     """Call only with explicit opt-in, after committing status, or as a view-only retry."""
     weekly._directory(vault / ROOT, optional=True)
     pages = render(vault=vault, private=private, trial=trial, project=project, now=now, first=first,
@@ -640,6 +640,8 @@ def refresh(*, vault, private, trial, project, now, first=None, encoder=None, st
     remember_center(vault, trial)
     written = 0
     for request in pending:
+        if not permitted():
+            return dict(status="stopped", written=written, unchanged=len(TITLES)-len(pending))
         result = _cli(vault, "note-edit", request)
         if result.get("status") not in ("written", "unchanged") or result["source"] != request["source"]:
             raise RuntimeError("Unverified note update")

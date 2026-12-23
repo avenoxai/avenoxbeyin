@@ -166,13 +166,15 @@ def main():
     vault = installed()
     sys.path.insert(0,str(HERE/"research"))
     import ruya_settings as cfg
-    check(vault, cfg.read(), encode=True)
     if args.action == "start":
+        # Refused before check: its E5 probe takes minutes and needs no answer for a start that cannot happen.
         if not args.apply or not cfg.allowed("research") or not cfg.allowed("astra"):
             parser.error("start --apply requires research + astra")
         import trial
         if (trial.HOME/"trial.db").exists():
             raise FileExistsError("Mevcut araştırma korunuyor. trial.py status")
+    check(vault, cfg.read(), encode=True)
+    if args.action == "start":
         trial.init()
         trial.start()
         subprocess.run([sys.executable,"-E","-s","-B","-X","utf8",

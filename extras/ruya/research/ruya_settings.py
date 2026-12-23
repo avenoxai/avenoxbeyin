@@ -6,6 +6,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
 VERSION = "0.6.0"
+GRANTS = frozenset(("astra", "research", "continuous", "weekly", "monthly", "center",
+                    "research_jev", "weekly_jev", "expanded_astra", "chat"))
 
 
 def read():
@@ -36,8 +38,24 @@ def path(key):
     return Path(SETTINGS.get(key, ROOT/"unconfigured"/key))
 
 
+def _bindings(cfg):
+    return {key: value for key, value in cfg.items() if key not in GRANTS}
+
+
 def allowed(key):
+    """The grant was on at start and still is. Another vault, folder, program or model ends every grant.
+
+    Another grant does not: a paid answer that is already on its way must not be thrown away and
+    bought again because the chat notice was switched off meanwhile. A grant that is switched on
+    later opens nothing in a process that started without it.
+    """
     try:
-        return SETTINGS.get(key) is True and read() == SETTINGS
+        now = read()
+        return SETTINGS.get(key) is True and now.get(key) is True and _bindings(now) == _bindings(SETTINGS)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def permitted(*keys, stops=()):
+    """The one live check for a send or an edit. Ask it last: source checks before it can take seconds."""
+    return all(allowed(key) for key in keys) and not any((Path(folder)/"DUR").exists() for folder in stops)

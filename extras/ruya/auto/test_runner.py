@@ -6,6 +6,7 @@ import json, unittest, tempfile, sys
 sys.path.append(str(Path(__file__).resolve().parent))
 import runner as r
 
+ALLOWED=r.config.allowed
 
 class Flow(unittest.TestCase):
     def setUp(self):
@@ -88,7 +89,61 @@ class Flow(unittest.TestCase):
                 self.example("weekly")
                 self.assertEqual(client.called,bool(extra))
 
-    def example(self,mode,real=False,**coverage):
+    def session(self,on):
+        """The real modelio.Session without a program: what reached turn/start is in self.sent."""
+        import contextlib
+        self.sent=[]
+        def ask(tid,call,events,i,prompt,schema):
+            self.sent.append(prompt)
+            return dict(candidates=[],audit=[]),{},tid
+        stack=contextlib.ExitStack()
+        for name,value in dict(remaining=lambda:50.0,_command=lambda:["fixture"],_ask=ask,
+                               _connect=lambda p,cwd:("t",None,None)).items():
+            stack.enter_context(patch.object(r.modelio,name,value))
+        stack.enter_context(patch.object(r.modelio.subprocess,"Popen",return_value=MagicMock()))
+        stack.enter_context(patch.object(r.config,"allowed",side_effect=on.__contains__))
+        return stack
+
+    def test_a_grant_withdrawn_during_the_last_source_check_stops_the_send(self):
+        for mode in ("weekly","monthly"):
+            for gone in (mode,"astra","DUR","expanded_astra"):
+                with self.subTest(mode=mode,gone=gone):
+                    on={"weekly","monthly","astra","expanded_astra"}
+                    calls=[]
+                    def sources(*args):
+                        # 1: before the session opens, 2: as it opens, 3: right before the prompt leaves.
+                        calls.append(1)
+                        if len(calls)==3:
+                            on.discard(gone)
+                            if gone=="DUR":(self.dest/"DUR").touch()
+                        return True
+                    with self.session(on),patch.object(r.notes_auto,"EXPANDED",True), \
+                         patch.object(r.notes_auto,"guard",side_effect=sources),self.assertRaises(RuntimeError):
+                        self.example(mode,real=True,guarded=True)
+                    self.assertEqual((len(calls),self.sent),(3,[]))
+                    (self.dest/"DUR").unlink(missing_ok=True)
+
+    def test_switching_another_grant_does_not_discard_a_paid_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            cfg=dict({k:str(root/k) for k in ("vault","private","project","skill","state","trial","auto_dir")},
+                     version=r.config.VERSION,research_dir=str(r.config.ROOT),weekly=True,astra=True,chat=True)
+            file=root/"settings.json"
+            file.write_text(json.dumps(cfg))
+            with self.session({"weekly","astra"}),patch.object(r.config,"CONFIG",file), \
+                 patch.object(r.config,"SETTINGS",dict(cfg)),patch.object(r.config,"allowed",ALLOWED):
+                real=r.modelio._ask
+                def ask(*args):
+                    file.write_text(json.dumps(dict(cfg,chat=False)))  # while the answer is in flight
+                    return real(*args)
+                with patch.object(r.modelio,"_ask",ask):
+                    self.example("weekly",real=True)
+                self.assertEqual(len(self.sent),1)
+                file.write_text(json.dumps(dict(cfg,weekly=False)))
+                with self.assertRaises(PermissionError):self.example("weekly",real=True)
+                self.assertEqual(len(self.sent),1)
+
+    def example(self,mode,real=False,guarded=False,**coverage):
         monthly=mode=="monthly"
         note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
         note2="Bahçenin ilk bölümünde vana denetimi tamamlandı."
@@ -113,7 +168,8 @@ class Flow(unittest.TestCase):
             reader=MagicMock(stats=[dict(seconds=3)])
             reader.ask.side_effect=ask
             session=patch.object(r.modelio,"Session",return_value=reader)
-        with patch.object(r,"inputs",return_value=sample),patch.object(r.notes_auto,"guard",return_value=True),session:
+        sources=nullcontext() if guarded else patch.object(r.notes_auto,"guard",return_value=True)
+        with patch.object(r,"inputs",return_value=sample),sources,session:
             end=date(2026,12,31) if monthly else date(2026,12,20)
             counts=r.run_review(mode,end,self.now,self.dest)
             if not real:

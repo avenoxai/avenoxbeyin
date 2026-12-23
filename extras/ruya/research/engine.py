@@ -184,7 +184,8 @@ def cycle():
                 class Checked(modelio.Session):
                     def __init__(self,role,work):
                         super().__init__(role,work)
-                        self.guard=lambda: current() and b.guard() and current()
+                        self.guard=lambda: current() and b.guard()
+                        self.permitted=current
                         self.on_usage=lambda stat:emit('model',**stat)
                     def ask(self,*a):
                         try:return super().ask(*a)

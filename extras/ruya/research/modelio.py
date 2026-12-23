@@ -156,6 +156,7 @@ class Session:
         self.thread=None
         self.p=None
         self.guard=lambda: True
+        self.permitted=lambda: settings.permitted('astra')
         self.on_usage=lambda stat: None
     def _allowed(self):
         left=remaining()
@@ -184,6 +185,8 @@ class Session:
         if len(self.stats)>=16:raise RuntimeError('turn_budget')
         start=time.monotonic()
         left=self._allowed()
+        # The guard rereads the sources, and a grant can go meanwhile. Nothing may stand between this and the send.
+        if not self.permitted():raise RuntimeError('permission_withdrawn')
         result,usage,tid=self._bounded(_ask,self.thread,self._call,self._events,20+len(self.stats),prompt,schema)
         stat=dict(model=MODEL,role=self.role,thread=tid,turn=len(self.stats)+1,seconds=round(time.monotonic()-start,3),
                   remaining=left,input_tokens=usage.get('inputTokens'),cached_input_tokens=usage.get('cachedInputTokens'),output_tokens=usage.get('outputTokens'))

@@ -126,10 +126,12 @@ class Setup(unittest.TestCase):
         def start(*arguments, grants=("research","astra")):
             with patch.object(kur.sys, "argv", ["kur.py", "start", *arguments]), \
                  patch.object(kur.sys, "path", [str(kur.HERE/"research"), *kur.sys.path]), \
-                 patch.object(kur, "installed", return_value=self.vault), patch.object(kur, "check"), \
+                 patch.object(kur, "installed", return_value=self.vault), \
+                 patch.object(kur, "check", side_effect=lambda *_, **__: calls.append("probe")), \
                  contextlib.redirect_stderr(io.StringIO()):
                 import ruya_settings
                 import trial
+                self.assertEqual(set(kur.FLAGS), ruya_settings.GRANTS)
                 with patch.object(ruya_settings, "allowed", side_effect=grants.__contains__), \
                      patch.object(trial, "HOME", home), \
                      patch.object(trial, "init", side_effect=lambda: calls.append("init")), \
@@ -141,11 +143,11 @@ class Setup(unittest.TestCase):
                 start(*arguments, grants=grants)
         self.assertEqual(calls, [])
         start("--apply")
-        self.assertEqual(calls, ["init", "start", "cycle"])
+        self.assertEqual(calls, ["probe", "init", "start", "cycle"])
         (home/"trial.db").touch()
         with self.assertRaises(FileExistsError):
             start("--apply")
-        self.assertEqual(calls, ["init", "start", "cycle"])
+        self.assertEqual(calls, ["probe", "init", "start", "cycle"])
 
     def test_model_download_needs_apply_and_the_pinned_digest(self):
         import contextlib
