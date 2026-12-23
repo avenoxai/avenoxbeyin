@@ -576,6 +576,33 @@ print(json.dumps(result))
         self.assertEqual(json.loads(result.stdout)['status'], 'usage_error')
         self.assertEqual(result.stderr, '')
 
+    def test_managed_source_and_task_metadata_errors_name_remediation_and_fields(self):
+        with self.assertRaisesRegex(ValueError, r'managed source.*task-update'):
+            self.engine.note_read('tasks/filtre.md')
+        with self.assertRaisesRegex(ValueError, r'managed source.*receipt'):
+            self.engine.note_read('receipts/sample.md')
+        with self.assertRaisesRegex(ValueError, r'managed source.*generated'):
+            self.engine.note_read('daily/v3/2026-12-23.md')
+        with self.assertRaisesRegex(ValueError, r'managed source.*task-update'):
+            self.engine.note_edit({'source': 'notes/as-task.md', 'expected_sha256': None,
+                                   'content': '---\nkind: task\n---\nbody\n'})
+
+        with self.assertRaises(ValueError) as created:
+            self.engine.task_create(
+                'tasks/filtre.md',
+                'Filtreyi degistir.',
+                {'id': 'filtre', 'title': 'Filtreyi degistir', 'kind': 'task',
+                 'revision': 1, 'status': 'active', 'owner': 'user',
+                 'visibility': 'internal', 'remote_allowed': False, 'extra_key': 'secret-val'},
+            )
+        self.assertEqual(str(created.exception), 'unsupported task metadata: extra_key, remote_allowed')
+        self.assertNotIn('secret-val', str(created.exception))
+
+        with self.assertRaises(ValueError) as updated:
+            self.engine.update_task('filtre', 1, {'remote_allowed': False, 'bad_field': 'secret-val'})
+        self.assertEqual(str(updated.exception), 'unsupported task metadata changes: bad_field, remote_allowed')
+        self.assertNotIn('secret-val', str(updated.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

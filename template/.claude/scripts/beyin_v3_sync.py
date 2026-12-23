@@ -1994,8 +1994,11 @@ class SyncEngine:
 
     def update_task(self, id, expected_revision, changes):
         allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
-        if not isinstance(changes, dict) or set(changes) - allowed:
+        if not isinstance(changes, dict):
             raise ValueError('unsupported task metadata changes')
+        unknown = sorted(str(key) for key in (set(changes) - allowed))
+        if unknown:
+            raise ValueError('unsupported task metadata changes: ' + ', '.join(unknown))
         if 'status' in changes and changes['status'] not in TASK_STATUSES:
             raise ValueError('valid explicit task status required')
         if 'visibility' in changes and isinstance(changes['visibility'], str):
@@ -2354,8 +2357,9 @@ class SyncEngine:
         _refuse_configuration_source(source)
         self._refuse_excluded(source)
         allowed = {'id', 'title', 'kind', 'revision', 'status', 'owner', 'project', 'project_id', 'visibility', 'facts', 'next_action', 'priority', 'due_at', 'updated_at', 'created_at', 'completion_contract', 'completion_criterion', 'evidence_refs'}
-        if set(metadata) - allowed:
-            raise ValueError('unsupported task metadata')
+        unknown = sorted(str(key) for key in (set(metadata) - allowed))
+        if unknown:
+            raise ValueError('unsupported task metadata: ' + ', '.join(unknown))
         metadata = dict(metadata)
         now_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         if 'updated_at' not in metadata:
