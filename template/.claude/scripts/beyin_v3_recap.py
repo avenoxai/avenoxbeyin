@@ -594,9 +594,6 @@ def collect_daily_summary(
     unreadable_notes = _collect_unreadable_notes(sync_result, allowed)
     over_limit_files, limits_unavailable = _collect_over_limit_files(vault, state, store, allowed)
 
-    sync_result = sync_result or {}
-    index_locked = any(w.get('kind') == 'index_locked' for w in sync_result.get('warnings') or [])
-
     return {
         'days': int(days),
         'date': local_today.isoformat(),
@@ -614,8 +611,7 @@ def collect_daily_summary(
         'open_tasks': open_tasks,
         'overdue_tasks': overdue_tasks,
         'inbox': inbox,
-        'partial': sync_result.get('status') == 'degraded' and not index_locked,
-        **({'index_locked': True} if index_locked else {}),
+        'partial': (sync_result or {}).get('status') == 'degraded',
         'unreadable_notes': unreadable_notes,
         'over_limit_files': over_limit_files,
     }
@@ -695,8 +691,6 @@ def format_human(result: dict) -> str:
     # 1. Bugün yapılanlar / Son N günde yapılanlar
     done_heading = '## Bugün yapılanlar' if days == 1 else f'## Son {days} günde yapılanlar'
     done_lines = [done_heading]
-    if summary.get('index_locked'):
-        done_lines.append('Uyarı: indeks şu an başka bir işlemde kilitli; bu özet son eşitlemedeki kayıtlardan.')
     if summary.get('write_evidence'):
         done_lines.append(evidence_sentence(summary['write_evidence']))
     sessions = summary.get('sessions') or []

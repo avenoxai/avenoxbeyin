@@ -2611,6 +2611,7 @@ class MemoryStore:
             records = [json.loads(row[0]) for row in db.execute(query, params)]
         records = self._homepage_policy(records)
         candidates = {name: [] for name in source_names}
+        check_link = self._link_check()
         stale_count = 0
         for record in records:
             if sensitive_source(record.get("source")):
@@ -2625,6 +2626,7 @@ class MemoryStore:
                 continue
             try:
                 self._source(source)
+                check_link(source)
                 actual = hashlib.sha256((self.vault_root / source).read_bytes()).hexdigest()
                 if actual != record.get("source_sha256"):
                     stale_count += 1
@@ -2948,21 +2950,31 @@ class MemoryStore:
                 if stored is None or stored[0] != epoch:
                     return self._records(), None
                 records, signatures = [], {}
-                # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
-                for payload, source, *signature, digest in db.execute(
-                        'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
-                        'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
-                    _check_deadline()
-                    record = json.loads(payload)
-                    if records and records[-1]['id'] == record['id']:
-                        signatures.pop(record['id'], None)  # two sources claim this id: read it
-                        continue
-                    records.append(record)
-                    if source == record.get('source') and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest:
-                        signatures[record['id']] = tuple(signature)
+                deadline = _context_deadline.get()
+                if deadline is not None:
+                    # SQLite prepares the join before its first row, where no check below runs.
+                    db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+                try:
+                    # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
+                    for payload, source, *signature, digest in db.execute(
+                            'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
+                            'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
+                        _check_deadline()
+                        record = json.loads(payload)
+                        if records and records[-1]['id'] == record['id']:
+                            signatures.pop(record['id'], None)  # two sources claim this id: read it
+                            continue
+                        records.append(record)
+                        if (source == record.get('source')
+                                and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest):
+                            signatures[record['id']] = tuple(signature)
+                finally:
+                    db.set_progress_handler(None, 0)
         except OSError:
             return self._records(), None
         except sqlite3.OperationalError as exc:
+            if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT:
+                raise ContextDeadlineExceeded from None
             if 'no such table' not in str(exc):
                 raise  # a lock: the caller's fallback waits for it once more, not twice
             return self._records(), None
@@ -2990,12 +3002,33 @@ class MemoryStore:
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _skipped_target(self, path):
-        """True when a linked path ends in a private or skipped folder. A note moved there with a
-        link left at its old path keeps the indexed path and bytes until the next sync."""
-        from beyin_v3_source_paths import scan_skips_dir
-        folders = path.resolve().relative_to(self.vault_root).parts[:-1]
-        return any(scan_skips_dir(name, sensitive_excluded) for name in folders)
+    def _link_check(self):
+        """check(source) raises ValueError when the path is a link, or lies in a linked folder, that ends
+        in a folder sync never indexes: private, skipped or listed in index.json. A note moved there with
+        a link left at its old path keeps the indexed path and bytes until the next sync. Links to other
+        folders pass. One check serves one pass: it looks at each folder once, and reads the lists only
+        when it meets a link."""
+        @functools.lru_cache(maxsize=None)
+        def linked(folder):
+            return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
+
+        @functools.lru_cache(maxsize=None)
+        def listed():
+            from beyin_v3_index import exclusions, root_keys
+            keys, report = exclusions(self.state_dir, self.vault_root)
+            return keys, root_keys(report)
+
+        def check(source):
+            path = self.vault_root / source
+            if not (_path_redirected(path) or linked(path.parent)):
+                return
+            from beyin_v3_index import path_excluded
+            from beyin_v3_source_paths import scan_skips_dir
+            target = path.resolve().relative_to(self.vault_root)
+            if (any(scan_skips_dir(name, sensitive_excluded) for name in target.parts[:-1])
+                    or path_excluded(target.as_posix(), *listed())):
+                raise ValueError("source links into a folder that is never indexed")
+        return check
 
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
@@ -3022,10 +3055,7 @@ class MemoryStore:
         eligible = []
         stale_count = 0
         remaining = max_read
-
-        @functools.lru_cache(maxsize=None)
-        def linked(folder):  # each folder once per pass
-            return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
+        check_link = self._link_check()
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3045,8 +3075,7 @@ class MemoryStore:
             try:
                 self._source(record["source"])
                 path = self.vault_root / record["source"]
-                if (_path_redirected(path) or linked(path.parent)) and self._skipped_target(path):
-                    raise ValueError("source links into a folder that is never indexed")
+                check_link(record["source"])
                 if unchanged is not None and unchanged(record, path):
                     eligible.append(record)
                     continue

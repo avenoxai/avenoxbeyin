@@ -842,9 +842,7 @@ def format_human(result: dict) -> str:
         lines.append(f'Tarihi doğrulanamayan {undated_total} kayıt aylık sayıma dahil edilmedi.')
     if missing_receipts > 0:
         lines.append(f'Dosyası artık bulunmayan {missing_receipts} eski iş kaydı sayıma dahil edilmedi.')
-    if any(w.get('kind') == 'index_locked' for w in (result.get('source_sync') or {}).get('warnings', [])):
-        lines.append('Uyarı: indeks şu an başka bir işlemde kilitli; sayılar son eşitlemeden.')
-    elif result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
+    if result.get('partial') or (result.get('source_sync') or {}).get('status') == 'degraded':
         lines.append('Uyarı: bazı kaynaklar okunamadı; sayılar eksik olabilir.')
     for month, count in result.get('opened_threads', {}).items():
         lines.append(f'{month} · Açılış tarihi yazılı konular: {count}')

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Read commands while another process holds the index write lock (#1739).
 
-A listing opens the index read-only and does not wait. recap, history and journey try their source
-sync first, then answer from the last index and say so.
+A listing opens the index read-only and does not wait. recap, history and journey need a source
+sync first: an older index does not know what became private since, so they fail and say why.
 """
 import contextlib
 import importlib.util
 import io
-import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -38,8 +37,9 @@ class IndexLockedTest(unittest.TestCase):
         (self.vault / 'notes').mkdir(parents=True)
         self.note = self.vault / 'notes/pompa.md'
         self.write('internal')
-        # The default 10 s wait is not what these tests measure.
-        for patcher in (clean_environ(), patch.object(runtime.MemoryStore.__init__, '__defaults__', (False, 0.05))):
+        # The default 10 s wait is not what these tests measure. The listings load their own copy of
+        # the runtime; give them this one, so the patches here reach them.
+        for patcher in (clean_environ(), patch.object(cli, 'load_engine', lambda: runtime), patch.object(runtime.MemoryStore.__init__, '__defaults__', (False, 0.05))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -74,7 +74,7 @@ class IndexLockedTest(unittest.TestCase):
             with self.subTest(args):
                 free = self.run_cli(*args)
                 self.assertEqual(free[1:], (0, ''))
-                with self.locked(), patch.object(runtime.MemoryStore, '_require_writable', side_effect=AssertionError):
+                with self.locked(), self.opened_once():
                     self.assertEqual(self.run_cli(*args), free)
 
     def test_a_listing_still_creates_a_missing_index(self):
@@ -93,29 +93,31 @@ class IndexLockedTest(unittest.TestCase):
                 result, code, _errors = self.run_cli(*args)
                 self.assertEqual((code, result['message']), (1, 'runtime belongs to another vault'))
 
-    def test_recap_and_journey_answer_from_the_last_index(self):
-        self.index()
-        for args in (['recap'], ['journey']):
-            with self.subTest(args):
-                free, code, _errors = self.run_cli(*args)
-                self.assertEqual(code, 0)
-                self.assertNotIn('source_sync', free)
-                with self.locked():
-                    result, code, _errors = self.run_cli(*args)
-                self.assertEqual(code, 0, result)
-                self.assertEqual([w['kind'] for w in result.pop('source_sync')['warnings']], ['index_locked'])
-                self.assertTrue(result.pop('partial'))
-                self.assertEqual(result, free)
+    def assertLocked(self, result, code):
+        self.assertEqual((code, result), (1, {'error': 'OperationalError', 'message': 'database is locked',
+                                              'hint': cli.INDEX_LOCKED_HINT}))
 
-    def test_history_answers_from_the_last_index_and_warns_on_stderr(self):
+    @contextlib.contextmanager
+    def opened_once(self):
+        """Each open can wait out the lock, so a second one would double the wait."""
+        original, opened = runtime.MemoryStore.__init__, []
+
+        def init(store, *args, **kwargs):
+            opened.append(1)
+            return original(store, *args, **dict({'busy_timeout': 0.05}, **kwargs))
+        with patch.object(runtime.MemoryStore, '__init__', init):
+            yield
+        self.assertEqual(len(opened), 1)
+
+    def test_recap_history_and_journey_say_that_another_process_is_syncing(self):
         self.index()
-        free, _code, errors = self.run_cli('history', 'pompa')
-        self.assertTrue(free)
-        self.assertEqual(errors, '')
         with self.locked():
-            result, code, errors = self.run_cli('history', 'pompa')
-        self.assertEqual((result, code), (free, 0))
-        self.assertEqual(json.loads(errors)['source_sync']['warnings'], [cli.INDEX_LOCKED])
+            for args in (['recap'], ['recap', '--human'], ['history', 'pompa'], ['journey'], ['journey', '--details']):
+                with self.subTest(args), self.opened_once():
+                    result, code, errors = self.run_cli(*args)
+                    self.assertLocked(result, code)
+                    self.assertEqual(errors, '')
+                    self.assertIn('baska bir islem', human_result(result, args[0]))
 
     def test_a_lock_taken_after_the_index_was_opened(self):
         self.index()
@@ -126,63 +128,55 @@ class IndexLockedTest(unittest.TestCase):
                 return original(engine, *args, **kwargs)
         for args in (['recap'], ['journey'], ['history', 'pompa']):
             with self.subTest(args), patch.object(SyncEngine, 'sync', sync):
-                result, code, errors = self.run_cli(*args)
-                self.assertEqual(code, 0, result)
-                self.assertIn('index_locked', json.dumps(result) + errors)
-        self.write('private')
-        with patch.object(SyncEngine, 'sync', sync):
-            result, code, _errors = self.run_cli('recap')
-        self.assertEqual(code, 0, result)
-        self.assertNotIn('Pompa testi bitti.', json.dumps(result))
+                self.assertLocked(*self.run_cli(*args)[:2])
 
-    def test_a_note_made_private_since_the_last_sync_stays_withheld(self):
+    def test_a_restored_note_that_is_now_private_is_not_shown(self):
         self.index()
-        self.assertIn('Pompa testi bitti.', json.dumps(self.run_cli('recap')[0]))
+        self.note.unlink()
+        SyncEngine(self.vault, self.state).sync()
         self.write('private')
         with self.locked():
-            for args in (['recap'], ['recap', '--human'], ['recap', '--human', '--days', '3']):
-                with self.subTest(args):
+            result, code, _errors = self.run_cli('history', 'pompa')
+        self.assertLocked(result, code)
+
+    def test_a_listing_that_cannot_read_a_locked_index_waits_once(self):
+        self.index()
+        with self.locked('EXCLUSIVE'):
+            for args in LISTINGS:
+                with self.subTest(args), self.opened_once():
+                    self.assertLocked(*self.run_cli(*args)[:2])
+
+    def test_a_listing_opens_an_index_without_a_completed_sync_as_before(self):
+        runtime.MemoryStore(self.state, self.vault)
+        for args in LISTINGS:
+            with self.subTest(args):
+                self.assertEqual(self.run_cli(*args)[1], 0)
+                with self.locked():
+                    self.assertLocked(*self.run_cli(*args)[:2])
+
+    def test_a_listing_opens_an_index_with_an_unknown_core_schema_as_before(self):
+        for table in ('records', 'receipts', 'metadata', 'events'):
+            self.index()
+            with contextlib.closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+                db.execute(f'ALTER TABLE {table} ADD COLUMN generation')
+                db.commit()
+            for args in LISTINGS:
+                with self.subTest(table=table, args=args):
                     result, code, _errors = self.run_cli(*args)
-                    self.assertEqual(code, 0, result)
-                    self.assertNotIn('Pompa testi bitti.', json.dumps(result))
-                    self.assertNotIn('notes/pompa.md', json.dumps(result))
-            self.assertEqual(self.run_cli('history', 'pompa')[:2], ([], 0))
+                    if table == 'metadata':  # 3.30.0 refuses this one when it opens the index
+                        self.assertEqual((code, result['message']),
+                                         (1, 'table metadata has 3 columns but 2 values were supplied'))
+                        continue
+                    self.assertEqual(code, 0)
+                    with self.locked():
+                        self.assertLocked(*self.run_cli(*args)[:2])
+            (self.state / 'memory.sqlite3').unlink()
 
-    def test_people_are_told_too(self):
+    def test_another_database_error_gets_no_lock_hint(self):
         self.index()
-        with self.locked():
-            for args in (['recap', '--human'], ['recap', '--human', '--since', '2026-01-01'], ['journey', '--human']):
-                with self.subTest(args):
-                    result, code, _errors = self.run_cli(*args)
-                    self.assertEqual(code, 0, result)
-                    if 'daily_summary' in result:
-                        from beyin_v3_recap import format_human
-                        text = format_human(result)
-                    else:
-                        text = human_result(result, args[0])
-                    self.assertIn('kilitli', text)
-                    self.assertNotIn('okunamadı', text)
-
-    def test_the_journey_page_is_not_published_from_an_unsynced_index(self):
-        self.index()
-        with self.locked():
-            result, code, _errors = self.run_cli('journey', '--write')
-        self.assertEqual((code, result['error']), (1, 'ValueError'))
-        self.assertFalse((self.vault / 'knowledge/v3/journey.md').exists())
-
-    def test_without_a_readable_index_the_lock_is_still_named(self):
-        self.index()
-        with self.locked('EXCLUSIVE'), patch.object(cli, 'last_index', side_effect=cli.last_index) as last:
+        with patch.object(SyncEngine, 'sync', side_effect=sqlite3.OperationalError('disk I/O error')):
             result, code, _errors = self.run_cli('recap')
-        last.assert_called_once()
-        self.assertEqual((code, result), (1, {'error': 'OperationalError', 'message': 'database is locked'}))
-
-    def test_other_database_errors_are_not_answered_from_the_last_index(self):
-        self.index()
-        for step in ('__init__', 'sync'):
-            with self.subTest(step), patch.object(SyncEngine, step, side_effect=sqlite3.OperationalError('disk I/O error')):
-                result, code, _errors = self.run_cli('recap')
-                self.assertEqual((code, result['message']), (1, 'disk I/O error'))
+        self.assertEqual((code, result), (1, {'error': 'OperationalError', 'message': 'disk I/O error'}))
 
 
 if __name__ == '__main__':

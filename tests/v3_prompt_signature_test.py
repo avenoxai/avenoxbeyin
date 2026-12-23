@@ -218,6 +218,38 @@ class PromptSignatureTest(unittest.TestCase):
         self.link(self.note, moved)
         self.assertEqual(self.ids(self.search()[0]), {'target', 'second'})
 
+    def test_a_link_into_a_folder_the_user_excluded_is_not_delivered(self):
+        moved = self.vault / 'Ortak Depo' / 'target.md'
+        moved.parent.mkdir()
+        os.replace(self.note, moved)
+        self.link(self.note, moved)
+        self.assertEqual(self.ids(self.search()[0]), {'target', 'second'})
+        for name, content in (('index.json', {'excluded_dirs': ['ortak depo']}),
+                              ('index-root.json', {'root_excluded_dirs': ['ortak depo']})):
+            with self.subTest(name):
+                config = self.store.state_dir / name
+                config.write_text(json.dumps(content), encoding='utf-8')
+                self.assertEqual(self.ids(self.search()[0]), {'second'})
+                config.unlink()
+
+    def test_a_companion_snapshot_follows_the_same_link_rule(self):
+        for folder, delivered in (('private', []), ('arsiv', ['Last-Session.md'])):
+            with self.subTest(folder):
+                note = self.vault / 'Echo' / 'Last-Session.md'
+                note.parent.mkdir()
+                note.write_bytes('# Oturum\n\nNebula devir notu.\n'.encode('utf-8'))
+                self.sync()
+                self.assertEqual(len(self.store.source_snapshot(['Last-Session.md'])['records']), 1)
+                moved = self.vault / folder
+                os.replace(note.parent, moved)
+                self.link(note.parent, moved)
+                result = self.store.source_snapshot(['Last-Session.md'])
+                self.assertEqual([Path(record['source']).name for record in result['records']], delivered)
+                self.assertEqual(result['stale_excluded'], 0 if delivered else 1)
+                note.parent.unlink()
+                (moved / 'Last-Session.md').unlink()
+                moved.rmdir()
+
     def link(self, path, target):
         try:
             path.symlink_to(target, target_is_directory=target.is_dir())
@@ -249,6 +281,33 @@ class PromptSignatureTest(unittest.TestCase):
                 patch.object(runtime, '_check_deadline', check):
             self.assertRaises(runtime.ContextDeadlineExceeded, self.store._signed_records)
         self.assertEqual(len(seen), 3)
+
+    def test_the_deadline_ends_a_statement_before_its_first_row(self):
+        # The join sorts out its signatures before the first row, where no check of ours runs.
+        with self.store._connect() as db:
+            payload, = db.execute("SELECT payload FROM records WHERE id='other-0'").fetchone()
+            db.executemany('INSERT INTO records VALUES (?,?)',
+                           [(f'z-{number}', payload.replace('other-0', f'z-{number}')) for number in range(2000)])
+        handlers = []
+
+        class Database(sqlite3.Connection):
+            def set_progress_handler(self, handler, steps):
+                handlers.append(handler)
+                super().set_progress_handler(handler, steps)
+        connect = runtime.sqlite3.connect
+        for left, expected in ((-1, runtime.ContextDeadlineExceeded), (60, None)):
+            with self.subTest(left), patch.object(runtime, '_check_deadline', lambda: None), \
+                    patch.object(runtime.sqlite3, 'connect',
+                                 lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)):
+                token = runtime._context_deadline.set(time.monotonic() + left)
+                try:
+                    if expected:
+                        self.assertRaises(expected, self.store._signed_records)
+                    else:
+                        self.assertEqual(len(self.store._signed_records()[0]), 2014)
+                finally:
+                    runtime._context_deadline.reset(token)
+                self.assertIsNone(handlers[-1])
 
     def test_a_locked_index_is_waited_for_once(self):
         self.store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True, busy_timeout=0.05)
