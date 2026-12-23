@@ -752,7 +752,11 @@ def doctor_attention_count(result):
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
         count += 1
-    if state_location_lines(result.get('state_location')):
+    location = result.get('state_location')
+    if isinstance(location, dict) and any(
+        str(warning).split(':', 1)[0] in ('state_split', 'note_folder_refused')
+        for warning in location.get('warnings') or []
+    ):
         count += 1
     rle = result.get('receipt_line_endings') if isinstance(result.get('receipt_line_endings'), dict) else {}
     if rle.get('status') == 'warning':

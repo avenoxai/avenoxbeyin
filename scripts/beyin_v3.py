@@ -436,15 +436,17 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
         report["pin_status"] = "present" if pinned else "unreadable"
     if pinned is None:
         return report
+    report["pinned_state"] = pinned
     try:
-        resolved = _resolve_state_path(pinned)
+        local_pin = Path(pinned).expanduser()
+        resolved = _resolve_state_path(pinned) if local_pin.is_absolute() else None
     except (OSError, ValueError, RuntimeError):
-        report.update(pinned_state=pinned, installed_at_pinned_state=False)
+        report["installed_at_pinned_state"] = False
         report["warnings"].append(
             "invalid_state_path: the pinned state root cannot be resolved on this machine; "
             "the local default is used. Reinstall here to bind lifecycle commands.")
         return report
-    if not Path(pinned).expanduser().is_absolute():
+    if resolved is None:
         report["warnings"].append(
             "pinned_state_not_absolute: the pinned state root is not an absolute path on this "
             "machine. The installer pins an absolute path, so this one was written by another OS "
@@ -454,11 +456,8 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     elif resolve_state(vault, Path(pinned)) != resolved:
         report['warnings'].append('foreign_default_state: the synced default state belongs to another user or OS; '
                                   'this machine uses its local default. Reinstall here to bind lifecycle commands.')
-    same = os.path.normcase(str(resolved)) == os.path.normcase(pinned)
-    report.update({"pinned_state": pinned, "pinned_resolves_here_to": str(resolved),
-                   "pinned_in_package_container": _in_package_container(pinned),
-                   "pin_resolves_elsewhere": not same,
-                   "installed_at_pinned_state": (resolved / "v3-install.json").is_file()})
+    # This advisory describes the pin text and does not require a local path.
+    report["pinned_in_package_container"] = _in_package_container(pinned)
     if report["pinned_in_package_container"]:
         report["warnings"].append(
             "pinned_in_package_container: the pinned state root runs through an MSIX package "
@@ -466,6 +465,11 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
             "identity and goes away when the package is reset or reinstalled under another "
             "identity. Moving the state to a plain local directory is the durable fix; "
             "see https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/UPDATE.md.")
+    if resolved is None:
+        return report
+    same = os.path.normcase(str(resolved)) == os.path.normcase(pinned)
+    report.update({"pinned_resolves_here_to": str(resolved), "pin_resolves_elsewhere": not same,
+                   "installed_at_pinned_state": (resolved / "v3-install.json").is_file()})
     if report["pin_resolves_elsewhere"] and windows:
         report["warnings"].append(
             "pin_resolves_elsewhere: this process resolves the pinned path to " + str(resolved) +

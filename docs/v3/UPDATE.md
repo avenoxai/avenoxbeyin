@@ -220,13 +220,17 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
 - `pin_resolves_elsewhere`: bu süreç sabitlenmiş dizeyi başka bir dizine çözümlüyor. Alan
   her platformda doldurulur, uyarı yalnız Windows'ta verilir; macOS ve Linux'ta bir
   symlink her süreç için aynı yere gider, bölünme doğurmaz.
+- `pinned_state_not_absolute`: sabitlenen yol bu makinede mutlak değil. Yol çalışma dizinine
+  göre çözümlenmez ve sabitlenen kökte kurulum aranmaz.
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
 - `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
   komutları burada çalışmaz (aşağıdaki sandbox notu).
 - `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
-Bunlar bilgi amaçlıdır; `doctor` durumunu yükseltmezler. Bölünme görürsen hangi yarının
+`state_location` uyarıları JSON sağlık durumunu değiştirmez. İnsan çıktısındaki özet,
+`state_split` veya `note_folder_refused` varsa state konumunu bir dikkat maddesi sayar.
+Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.
 
