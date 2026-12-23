@@ -12632,12 +12632,17 @@ _AGENT_PRIVATE_WORDS = frozenset(('token', 'tokens', 'apikey', 'apikeys', 'passp
                                  'ssh', 'gnupg', 'keychain', 'cookies', 'cookie', 'credentials'))
 
 
-def _agent_private_name(name):
-    """Sensitive by word, also after the folding a case-insensitive volume does: `ſ` opens `s`,
-    `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as `secrets`/`Passwords`."""
+def _agent_private_word(name):
+    """The first sensitive word of a name or None, also after the folding a case-insensitive volume
+    does: `ſ` opens `s`, `ß` opens `ss`, so `ſecrets` and `Paßwords` name the same folders as
+    `secrets`/`Passwords`."""
     folded = unicodedata.normalize('NFKC', str(name)).casefold()
-    return any(SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS
-               for spelling in (name, folded) for word in _name_words(spelling))
+    return next((word for spelling in (name, folded) for word in _name_words(spelling)
+                 if SENSITIVE_WORDS.fullmatch(word) or word in _AGENT_PRIVATE_WORDS), None)
+
+
+def _agent_private_name(name):
+    return _agent_private_word(name) is not None
 
 
 def _agent_disk_parts(root, parts):
@@ -13729,11 +13734,15 @@ def _agent_write_note(vault, state, job, title, content):
     if len(list(folder.iterdir())) >= 30:
         raise ValueError('A job can create at most thirty notes.')
     name = slug(title, 70) or 'sonuc'
-    if _agent_private_name(name) or _windows_reserved_name(name + '.md'):
+    if _windows_reserved_name(name + '.md'):
+        raise ValueError('Windows reserves this note name: retry write_note with a different title.')
+    word = _agent_private_word(name)
+    if word:
         # The gate stays; the message tells a background agent how to finish instead of stopping.
-        raise ValueError('Sensitive note name refused for a background job: retry write_note with a neutral '
-                         'title without words such as secret, password, kasa, sifre, kimlik or fatura; '
-                         'the content may keep them.')
+        # A neutral title opens nothing: the note below is visibility: private under any title.
+        raise ValueError('Sensitive note name refused for a background job ("' + word + '"): retry write_note '
+                         'with a neutral title without that word. The content may keep it; the note is always '
+                         'saved as visibility: private.')
     path = folder / (name + '.md')
     meta = {'tur': 'yakala-ajan-sonucu', 'ajan_isi': job['id'], 'kaynak_karti': job['card_path'],
             'kaynak_url': job.get('url'), 'visibility': 'private'}
