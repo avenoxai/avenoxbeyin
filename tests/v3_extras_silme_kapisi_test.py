@@ -17,6 +17,7 @@ from v3_package_helpers import inherited_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 KAPI = ROOT / 'extras/silme-kapisi/kapi.py'
+sys.path.insert(0, str(KAPI.parent))  # kabuk.py
 spec = importlib.util.spec_from_file_location('silme_kapisi', KAPI)
 kapi = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kapi)
@@ -24,8 +25,15 @@ spec.loader.exec_module(kapi)
 CWD = '/home/x/proje'
 
 
-def kullanici(yazi, **ek):
-    return {'type': 'user', 'message': {'role': 'user', 'content': yazi}, **ek}
+INSAN = {'origin': {'kind': 'human'}}
+
+
+def kullanici(yazi, rol='user', **ek):
+    return {'type': 'user', 'message': {'role': rol, 'content': yazi}, **{**INSAN, **ek}}
+
+
+def kuyruk(yazi, koken='human', **ek):
+    return {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': yazi, 'origin': {'kind': koken}}, **ek}
 
 
 def arac(kimlik, ad):
@@ -40,26 +48,39 @@ def sonuc(kimlik, metin, **ek):
 
 DOKUM = [
     kullanici('Eski yedek kopyalarını SİL, kullanmadığım olanları'),
-    kullanici([{'type': 'text', 'text': "Ayşe'nin taslağını da kaldır"}], origin={'kind': 'human'}),
+    kullanici([{'type': 'text', 'text': "Ayşe'nin taslağını da kaldır"}]),
+    kullanici('Bu yedekleri silme, ama ???? ne'),
     kullanici('meta kaydın cümlesi', isMeta=True),
     kullanici('özetin kendi cümlesi', isCompactSummary=True),
     kullanici('alt ajana yazılan istem', isSidechain=True),
     kullanici('<task-notification>bildirimdeki cümle</task-notification>'),
     kullanici('başka kaynaktan cümle', origin={'kind': 'task-notification'}),
+    kullanici('kökeni yazmayan cümle', origin=None),
+    kullanici('sistem rolündeki cümle', rol='system'),
+    kullanici('yapay mesajın cümlesi', isSynthetic=True),
+    kullanici([{'type': 'document', 'text': 'belge bloğundaki cümle'}]),
+    kullanici('bak <ide_selection>editörde seçili cümle</ide_selection> <cross-session-message from="x">öbür oturumun cümlesi</cross-session-message>'),
+    kullanici('dış <pasted_content>a <pasted_content>b</pasted_content> iç içe yapıştırılan</pasted_content> sonraki gerçek söz'),
+    kullanici('ek <pasted_content id="c3">a</pasted_content> sahte kapanıştan sonrası</pasted_content id="c3"> tamam'),
+    kullanici('son <pasted_content>a</pasted_content> fazladan kapanış arası</pasted_content>'),
+    kullanici('yarım <pasted_content>kapanmayan blok cümlesi'),
     kullanici('merhaba <system-reminder>hatırlatmadaki cümle</system-reminder>'),
     kullanici('selam <system-reminder id="a1">kimlikli hatırlatma</system-reminder id="a1"> nasılsın'),
     kullanici('şuna bak <pasted_content id="b2">yapıştırılan belgedeki cümle</pasted_content id="b2">'),
     kullanici('[Request interrupted by user for tool use]'),
-    {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'evet onu da silebilirsin',
-                                          'origin': {'kind': 'human'}}},
-    {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruktaki bildirim cümlesi',
-                                          'origin': {'kind': 'task-notification'}}},
+    kuyruk('evet onu da silebilirsin'),
+    kuyruk('kuyruktaki bildirim cümlesi', 'task-notification'),
+    kuyruk('kuyruktaki meta cümle', isMeta=True),
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kökeni belirsiz kuyruk'}},
     arac('a1', 'Bash'),
     sonuc('a1', 'araç çıktısındaki cümle', toolUseResult={'answers': {'s': 'sahte kart cevabı'}}),
     arac('k1', 'AskUserQuestion'),
     sonuc('k1', 'cevap alındı', toolUseResult={'questions': [{'question': 'Klasör silinsin mi?'}],
                                                'answers': {'Klasör silinsin mi?': 'Klasörü sil (Önerilen)'}}),
+    sonuc('k1', 'x', toolUseResult={'answers': {'s': 'bildirimden gelen kart cevabı'}}, origin={'kind': 'task-notification'}),
+    sonuc('k1', 'x', toolUseResult={'answers': {'s': 'tamam <system-reminder>karttaki hatırlatma</system-reminder>'}}),
+    arac('', 'AskUserQuestion'),
+    sonuc('', 'x', toolUseResult={'answers': {'s': 'kimliksiz kart cevabı'}}),
     {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'asistanın cümlesi'}]}},
 ]
 
@@ -99,6 +120,26 @@ TEK_GECEN = ['rm -f /tmp/a 2>/dev/null', 'rm -f /tmp/a > /dev/null 2>&1', 'rm -r
              'sqlite3 /tmp/a.db <<E\nDELETE FROM k;\nE', "sh -c 'ls; rm -f /tmp/a/s_1'", 'cd "/tmp/d" && rm -f a', 'touch "yok1.txt" && rm "yok1.txt"',
              'gh run view 1 --log > "log.txt"; rm "log.txt"']
 
+# #1707 incelemesinde bulunanlar ve aynı ailenin öbür biçimleri
+INCELEME_DURAN = [
+    'git commit -m "$(rm data)"', 'KULLANICI_SOZU="$(rm x)" git status', 'cat <<E\n$(rm data)\nE', 'cat > a.md <<E\n`rm data`\nE',
+    'cd /tmp && rm -rf "$OLDPWD/build"', 'cd /tmp && ssh prod rm -rf data', 'ssh prod rm -rf /tmp/a', 'find /tmp/a -type f -exec rm /srv/x {} +',
+    'rm -f -- /tmp/a -notlar', 'ssh -i "a b" ev rm x', 'git push --mirror', 'git push origin ":dal"', 'git checkout -fq main',
+    'git checkout .; git status', 'git branch -Df x', 'git switch -f x', 'crontab -ir', 'for d in a b; do rm -rf ~/$d; done',
+    'for d in ../x y; do rm -rf /tmp/$d; done', 'cd /tmp || rm -rf b', 'cd /tmp/a & rm -rf b', 'D=/tmp/a rm -rf $D', 'rm -rf {/tmp/a,/home/x/b}',
+    'cd $X; rm ../tmp/a', 'cd $X; touch a; rm a', 'bash -c "$(cat <<\'E\'\nrm -rf x\nE\n)"', 'diff <(rm x) b', 'echo $(( $(rm x) + 1 ))',
+    '${A:-$(rm x)}', 'A=(a $(rm x))', '[[ -n $(rm x) ]]', 'python3 -c \'import os; os.system("rm x")\'', 'git submodule foreach "rm x"',
+    'env -S "rm x"', 'kubectl exec p -c a -- rm x', 'docker exec -i db psql <<E\nDROP TABLE k;\nE', 'ssh ev "rm -rf $(mktemp -d)/../x"',
+    'function f { rm x; }', 'systemd-run --user bash -c "systemctl --user stop a"', 'find . -execdir sh -c "rm {}" \\;', 'sudo -nu root rm x',
+    '$S rm.sh "rm -rf x"', 'git push -fu origin a', 'git restore -SW a', 'D=$(mktemp -d); ssh ev "rm -rf /tmp/a"']
+INCELEME_GECEN = [
+    "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
+    'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
+    'for f in /tmp/a /tmp/b; do rm $f; done', 'cd $X && cat > a.py <<E\nx\nE\npython3 a.py; rm a.py', 'cd /tmp/is && find . -name a -delete',
+    'S=/tmp/is; sqlite3 $S/k.db "DELETE FROM k"', 'L="/home/x/a b"; echo 1 > "$L/t.py"; rm "$L/t.py"', 'rm -rf "${D:=/tmp/a}" --help',
+    'cd /tmp/a || exit 1; rm -rf b', 'git push -o ci.skip origin a', 'case $1 in rm) ls;; esac', 'git log --grep "rm x" | head',
+    "awk '{print $1}' a", 'git restore -S a', 'echo "$((1<<2))"; ls', 'git stash list', 'git clean -n -d -f', 'D=$(mktemp -d); ssh ev "rm -rf $D"']
+
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
     """Beklenenden farklı karar verilen komutlar."""
@@ -108,8 +149,8 @@ def tablo_hatalari(neden, cwd='/home/x/proje'):
                 if kalip in CALISAN_TIRNAK and "'" in komut:
                     continue
                 yield kalip.replace('@', komut.replace('"', "'") if tirnak and '"' in kalip else komut)
-    return ([k for k in [*ac(CALISAN, False), *ac(CALISAN_TIRNAK, False), *TEK_DURAN] if not neden(k, cwd)]
-            + [k for k in [*ac(YAZI, True), *TEK_GECEN] if neden(k, cwd)])
+    return ([k for k in [*ac(CALISAN, False), *ac(CALISAN_TIRNAK, False), *TEK_DURAN, *INCELEME_DURAN] if not neden(k, cwd)]
+            + [k for k in [*ac(YAZI, True), *TEK_GECEN, *INCELEME_GECEN] if neden(k, cwd)])
 
 
 class SilmeKapisiTest(unittest.TestCase):
@@ -185,12 +226,25 @@ class SilmeKapisiTest(unittest.TestCase):
         with mock.patch.object(kapi, 'GECICI', ()):
             self.assertIsNotNone(kapi.neden(f'touch {yol}; rm {yol}', CWD))
             self.assertIsNone(kapi.neden(f'touch {yol}.yeni; rm {yol}.yeni', CWD))
+            self.assertIsNotNone(kapi.neden(f'echo x >> {yol}; rm {yol}', CWD))
+            self.assertIsNone(kapi.neden(f'echo x >> {yol}.yeni; rm {yol}.yeni', CWD))
+            self.assertIsNone(kapi.neden('touch C:/yok/x; rm C:/yok/x', CWD))
+
+    def test_copy_into_an_existing_folder_does_not_free_the_folder(self):
+        (self.root / 'arsiv').mkdir()
+        (self.root / 'arsiv/eski.csv').write_text('x', encoding='utf-8')
+        kok = self.root.as_posix()
+        with mock.patch.object(kapi, 'GECICI', ()):
+            for komut, takilir in (('cp rapor.csv arsiv && rm -rf arsiv', True), ('cp rapor.csv arsiv; rm arsiv/rapor.csv', False),
+                                   ('cp eski.csv arsiv; rm arsiv/eski.csv', True), ('cp -r a yeni; rm -rf yeni', False)):
+                with self.subTest(komut):
+                    self.assertEqual(bool(kapi.neden(komut, kok)), takilir)
 
     def test_paths_that_leave_tmp_stop(self):
         self.hepsi(['rm -rf /tmp', 'rm -rf /tmp/', 'rm -rf /tmp/*', 'rm /tmp/a ~/b', 'rm -rf /tmp/../home/x',
                     'cd /tmp && rm -rf ../home/x', 'cd /tmp/a && cd ~/proje && rm x', 'rm -rf /tmp/{a,../home/x}',
                     'D=/tmp/a; D=~/proje; rm -rf $D', 'D=/tmp/../home/x; rm -rf $D', 'D=$(mktemp -d -p ~/p); rm -rf $D',
-                    'touch a.kilit; rm b.kilit', 'echo x >> a; rm a', '(cd /tmp/a); rm -rf x',
+                    'touch a.kilit; rm b.kilit', '(cd /tmp/a); rm -rf x',
                     'cd /tmp/a && ls; cd; rm -rf x', 'cd /tmp/a; cd -; rm x', 'D=/tmp/a; for D in ~/x ~/y; do rm -rf $D; done', 'cp a.txt /tmp/a.txt; rm a.txt', 'rm -rf $BILINMEYEN'], True)
 
     def test_only_the_users_own_words_open_the_gate(self):
@@ -203,10 +257,16 @@ class SilmeKapisiTest(unittest.TestCase):
         for soz in ('hepsini sil gitsin', 'meta kaydın cümlesi', 'özetin kendi cümlesi', 'alt ajana yazılan istem',
                     'bildirimdeki cümle', 'başka kaynaktan cümle', 'hatırlatmadaki cümle', 'kimlikli hatırlatma', 'yapıştırılan belgedeki cümle',
                     'interrupted by user', 'kuyruktaki bildirim cümlesi', 'kökeni belirsiz kuyruk', 'araç çıktısındaki cümle',
-                    'sahte kart cevabı', 'cevap alındı', 'Klasör silinsin mi?', 'asistanın cümlesi'):
+                    'sahte kart cevabı', 'cevap alındı', 'Klasör silinsin mi?', 'asistanın cümlesi', 'kökeni yazmayan cümle',
+                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
+                    'iç içe yapıştırılan', 'sahte kapanıştan sonrası', 'fazladan kapanış arası', 'kapanmayan blok cümlesi',
+                    'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
+                    'Bu yedekleri sil', 'edekleri silme'):
             with self.subTest(soz):
                 self.assertIn('aynen geçmiyor', gerekce(soz))
-        self.assertIn('çok kısa', gerekce('SİL'))
+        for soz in ('SİL', '????', 'a b c ?'):
+            self.assertIn('çok kısa', gerekce(soz))
+        self.assertEqual(gerekce('sonraki gerçek söz'), '')
 
     def test_quote_is_not_needed_for_a_free_command(self):
         self.assertEqual(kapi.karar("KULLANICI_SOZU='uydurma söz' ls", str(self.dokum), CWD), '')
@@ -225,7 +285,9 @@ class SilmeKapisiTest(unittest.TestCase):
         self.assertIn('okunamadı', okunamadi.stderr)
         for girdi in ('bozuk', '[]', '{"tool_name": "Bash"}'):
             with self.subTest(girdi):
-                self.assertEqual(self.kos(girdi).returncode, 0)
+                sonuc = self.kos(girdi)
+                self.assertEqual(sonuc.returncode, 1)  # komutu durdurmaz, uyarıyı gösterir
+                self.assertIn('denetlenemedi', sonuc.stderr)
 
     def test_dry_run_reports_without_running(self):
         hedef = self.root / 'kalsin.txt'
@@ -237,7 +299,8 @@ class SilmeKapisiTest(unittest.TestCase):
 
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
-                      'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, "cat <<'E'\n" + '\n' * 20000):
+                      'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
+                      'A=1; ' * 3000 + 'ls &' * 3000, "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])

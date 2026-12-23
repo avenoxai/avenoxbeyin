@@ -12,315 +12,687 @@ Güvenlik sınırı değildir; dikkatsizliği yakalar. Dosya yazmaz, ağ ve mode
     python3 kapi.py                     (PreToolUse JSON'u stdin'den)
     python3 kapi.py --dene "<komut>"    (komutu çalıştırmadan kararı yazar)
 """
+import itertools
 import json
 import os
 import posixpath
 import re
-import shlex
 import sys
+import unicodedata
+
+from kabuk import Ayristirici, Cozulemedi
 
 EN_AZ = 4  # alıntının en az harf sayısı
+EN_IC = 20  # iç içe kabuk metni (bash -c "ssh ev '...'") sınırı
 GECICI = ('/tmp/', '/private/tmp/')
+MKTEMP = '/tmp/mktemp.XXXXXXXXXX'  # $(mktemp) yerine geçen yol; uzak makinede de yeni yaratılmıştır
 EV = os.path.expanduser('~').replace('\\', '/')
-SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'([^']*)'|"([^"]*)")\s+""")
-# Komutun önüne gelebilenler: değişken ataması ve sudo, env, timeout, xargs gibi sarmalayıcılar.
-SECENEK = r"(?:\s+(?:-\S+(?:\s+(?!rm\b|shred\b)[\w.{}%@:/,$][\w.{}%@:/,$-]*)?|\w+=\S*|\d+[smhd]?|\$\{?\w+\}?)){0,12}"
-ON_EK = (r"(?:(?:\w+=(?:'[^']*'|\"[^\"]*\"|\$\([^)]*\)|(?:\\.|[^\s;&|\\])*)"
-         r"|(?:command|env|nice|ionice|time|timeout|exec|busybox|nohup|setsid|stdbuf|sudo|doas|xargs|parallel)" + SECENEK + r")\s+){0,6}")
-KOMUT_BASI = (r"(?:^|[;&|()`{\n\"']|\b(?=(?:sudo|doas|xargs|parallel)\s)"
-              r"|\b(?:ssh|(?:docker|podman|kubectl|docker\s+compose)\s+exec)\s[^;&|\n'\"]{0,200}?\s(?=(?:/usr)?(?:/bin/)?(?:rm|shred)\s)|\b(?:if|elif|while|until|then|do|else)\s|!\s)[ \t]*" + ON_EK +
-              r"\\?(?:/usr)?(?:/local)?(?:/bin/)?")
-GIT = (r"\bgit(?:\s+(?:-[Cc]|--(?:git-dir|work-tree|namespace))\s+(?:\"[^\"]*\"|'[^']*'|\S+)"
-       r"|\s+--[\w-]+(?:=\S+)?){0,8}\s+")
-KURALLAR = [(re.compile(kalip, bayrak), ad) for kalip, ad, bayrak in (
-    (r"\bfind\b(?!\s+/tmp/(?!\S*\.\.)\w\S*\s+-)[^;&|\n]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*/)?rm\b)", 'find ile silme', 0),
-    (r"\bfd(?:find)?\b[^;&|\n]*\s(?:-[xX]|--exec(?:-batch)?)\s+(?:\S*/)?rm\b", 'fd ile silme', 0),
-    (GIT + r"reset\b[^;&|\n]*--hard", 'git reset --hard', 0),
-    (GIT + r"clean\b[^;&|\n]*\s(?:-[a-zA-Z]*f|--force\b)", 'git clean -f', 0),
-    (GIT + r"push\b[^;&|\n]*(?:--force(?![\w-])|--force-with-lease\b|\s-[a-zA-Z]*f[a-zA-Z]*\b|\s\+\S)", 'git push --force', 0),
-    (GIT + r"push\b[^;&|\n]*\s(?:--delete\b|-d\b|:[\w/])", 'uzak dalı silme', 0),
-    (GIT + r"branch\b[^;&|\n]*(?:\s-[a-zA-Z]*D\b|--delete\b[^;&|\n]*--force\b)", 'git branch -D', 0),
-    (GIT + r"(?:checkout\s+(?:-\S+\s+){0,6}?(?:HEAD[~^\d]*\s+)?(?:--\s|-f\b|--force\b|\.(?:\s|$))|stash\s+(?:drop|clear)\b"
-     r"|restore\s(?:(?![^;&|\n]*(?:--staged|-S\b))|(?=[^;&|\n]*(?:--worktree|-W\b))))",
-     'git değişiklik atma', 0),
-    (GIT + r"rm\b(?![^;&|\n]*--cached)", 'git rm', 0),
-    (r"\bsystemctl(?:\s+-[-\w=]+)*\s+(?:stop|disable|mask)\b", 'systemctl stop/disable/mask', 0),
-    (r"\bcrontab\b[^;&|\n]*\s-r\b", 'crontab -r', 0),
-    (KOMUT_BASI + r"shred\b", 'kalıcı silme', 0),
-    (r"\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b", 'veritabanı silme', re.IGNORECASE),
-)]
-RM = re.compile(KOMUT_BASI + r"(?<!command -[vV] )rm\b(?!\s+--(?:help|version)\s*(?:[;&|\n)]|$))\s*([^;&|\n)`]*)")
-CD = re.compile(r"""\bcd(?:[ \t]+("[^"]*"|'[^']*'|[^\s;&|)]+)|(?=\s*(?:[;&|\n)]|$)))""")
-ATAMA = re.compile(r"""(?:^|[\s;&|(])(\w+)=("[^"]*"|'[^']*'|\$\([^)]*\)|[^\s;&|]*)""")
-MKTEMP = re.compile(r'\$\(mktemp(?:\s+-[a-z]+)*(?:\s+/tmp/\S*|(?<=t)\s+[\w.-]+)?\s*\)')
-HEREDOC = re.compile(r"^(?P<bas>[^\n]*?)<<-?\s*(['\"]?)(?P<etiket>\w+)\2(?P<kuyruk>[^\n]*)\n(?P<govde>.*?)\n[ \t]*(?P=etiket)\s*(?=\n|$)",
-                     re.DOTALL | re.MULTILINE)
-# Heredoc'u çalıştıran programlar; geçici veritabanına giden SQL sayılmaz
-KABUK = re.compile(r"""(?:(?:^|[;&|(\s])(?:(?:/usr)?(?:/local)?/bin/)?(?:(?:bash|sh|zsh|ssh|su|psql|mysql|mariadb|duckdb)(?=[\s"');|&]|$)"""
-                   r"""|sqlite3\b(?!\s+(?:-\w+\s+)*["']?/tmp/(?!\S*\.\.))|sudo\s+-[si]\b)|^\s*["']?\$\{?\w+\}?["']?\s*$)""")
-DONGU = re.compile(r'\b(?:for|read)\s+(?:-\S+\s+)*(\w+)')
-# Kullanıcı mesajının içine istemcinin eklediği metin
-EKLENTI = re.compile(r'<(system-reminder|pasted_content)\b.*?(?:</\1\b[^>]*>|$)|\[Request interrupted by user[^\]]*\]',
-                     re.DOTALL)
+SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'([^']*)'|"([^"$`\\]*)")\s+""")
+ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
+SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
+# Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
+IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
+KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
+
+# Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
+SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
+    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C -S --unset --chdir',
+    'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
+    'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
+    'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
+    'builtin': '', 'time': '-f -o', 'nohup': '', 'setsid': '', 'busybox': ''}.items()}
+ONCE_ARGUMAN = {'timeout', 'flock', 'chroot'}  # komuttan önce bir argüman alır
+SSH_DEGERLI = {'-' + h for h in 'BbcDEeFIiJLlmOoPpQRSWw'}
+KAP_DEGERLI = {'-u', '-w', '-e', '-n', '-c', '-H', '--user', '--workdir', '--env', '--env-file', '--index', '--namespace', '--container', '--context'}
+KABUKLAR = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'}
+VERITABANI = {'psql', 'mysql', 'mariadb', 'sqlite3', 'duckdb'}
+# Yazı argümanları izin listesidir: burada olmayan programın boşluklu argümanı komut sayılır.
+SUZGEC = {'echo', 'printf', 'sed', 'jq', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'sort', 'uniq', 'cut', 'tr', 'column', 'fold'}
+YAZAN = {'echo', 'printf', 'sed', 'jq'}  # argümanı çıktıya geçer; çıktı çalıştırılabilecek yere gidiyorsa komut sayılır
+METIN_PROGRAM = {'notify-send', 'gh', 'test', '[', '[[', 'pytest', 'beyin.py', 'codex', 'claude', 'gemini', 'opencode'}
+METIN_SECENEK = re.compile(r'--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik'
+                           r'|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$')
+GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
+GIT_METIN = {'commit', 'tag', 'notes', 'log', 'grep', 'merge', 'show'}
+
+
+class Durdu(Exception):
+    """Kapıya takılan işlem; metni kullanıcıya gösterilen adıdır."""
+
+
+class Durum:
+    """Komut ilerledikçe bilinenler: çalışma klasörü, değişkenler, bu komutta yaratılan dosyalar."""
+
+    def __init__(self, taban):
+        self.taban, self.degisken, self.akis, self.yaratilan = taban, {}, {}, set()
+        self.uzak, self.derinlik = False, 0
+
+    def kopya(self, uzak=False):
+        yeni = Durum(bilinmeyen_klasor() if uzak else self.taban)
+        yeni.degisken, yeni.akis, yeni.yaratilan = dict(self.degisken), dict(self.akis), set() if uzak else set(self.yaratilan)
+        yeni.uzak, yeni.derinlik = self.uzak or uzak, self.derinlik
+        return yeni
+
+
+class Akis:
+    """Bir komutun çıktısı ya da girdisi olan yazı. yazilar: echo argümanları; govdeler: heredoc."""
+
+    def __init__(self, yazilar=(), govdeler=()):
+        self.yazilar, self.govdeler = list(yazilar), list(govdeler)
+
+    def __add__(self, diger):
+        return Akis(self.yazilar + diger.yazilar, self.govdeler + diger.govdeler) if diger else self
+
+    def __bool__(self):
+        return bool(self.yazilar or self.govdeler)
+
+    def calissin(self, d, govde=True):
+        for yazi in self.yazilar + (self.govdeler if govde else []):
+            yaziyi_denetle(yazi, d)
+
+
+class Soz:
+    """Değerlendirilmiş sözcük. Değeri bilinmeyen parça metinde '$' ile durur."""
+
+    def __init__(self, yazi, akis=None, atama='', bolundu=''):
+        self.yazi, self.akis, self.atama, self.bolundu = yazi, akis or Akis(), atama, bolundu
+
+
+BILINMEZ = Soz('$')
+SAYAC = itertools.count()
+BILINMEYEN_KLASOR = '/?bilinmeyen'
+
+
+def bilinmeyen_klasor():
+    """Nereye gidildiği bilinmeyen cd. Kendi adını taşır; orada yaratılan dosya yine tanınır."""
+    return f'{BILINMEYEN_KLASOR}{next(SAYAC)}'
 
 
 def norm(yazi):
     """Büyük-küçük harf ve boşluk farkını yok sayar (İ ve I dahil)."""
-    return ' '.join(str(yazi).casefold().replace('\u0307', '').split())
+    return ' '.join(unicodedata.normalize('NFC', str(yazi)).casefold().replace('\u0307', '').split())
 
 
-def metni_ayikla(komut):
-    """Dosyaya ya da başka bir programa giden heredoc, commit mesajı ve grep deseni komut değildir."""
-    def heredoc(m):
-        # Metni alan, satırdaki son basit komuttur (cd a; psql <<E) ya da boru hattının devamıdır (cat <<E | bash).
-        bas = re.sub(r"""'[^']*'|"(?:[^"\\]|\\.)*\"""", lambda t: re.sub(r'[;&|]', ' ', t.group(0)), m.group('bas'))
-        alan = re.split(r'&&|\|\||[;&]', bas)[-1]
-        if re.match(r'\s*(?:done|fi|esac|\}|\))', alan):  # döngü ya da grup: metni içindeki komutlar okur
-            alan = m.string[:m.end('bas')]
-        boru = re.split(r'&&|\|\||;|(?<!>)&(?!>)', m.group('kuyruk'))[0]
-        return m.group(0) if KABUK.search(alan) or KABUK.search(boru) else m.group('bas') + m.group('kuyruk')
-    komut = HEREDOC.sub(heredoc, komut)
-    komut = re.sub(r"""\btrap\s+(?:'([^']*)'|"([^"\\]*)")\s+[A-Z0-9]+\b""", lambda m: '; ' + (m.group(1) or m.group(2) or '') + ' ;', komut)
-    komut = re.sub(r"""(\s-[mF]\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*')""", r"\1''", komut)
-    return re.sub(r"""(\b(?:grep|rg|egrep)\b(?:\s+-\S+)*\s+)(?:"(?:[^"\\]|\\.)*"|'[^']*')""", r"\1''", komut)
+# --- yollar ---
 
-
-# Yanlış alarm ayıklaması izin listesiyle çalışır: yalnız yazı olduğu bilinen tırnaklar boşaltılır, tanınmayan her şey komut sayılır.
-METIN_SECENEK = re.compile(r"--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik"
-                           r"|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$")
-METIN_PROGRAM = {'echo', 'printf', 'notify-send', 'gh', 'grep', 'egrep', 'fgrep', 'rg', 'sed', 'jq', 'test', '[', '[[', 'pytest',
-                 'beyin.py'}
-GIT_METIN = {'commit', 'tag', 'notes', 'log'}
-GIT_SECENEK = re.compile(r'-[a-zA-Z]*m$|-[SG]$|--grep$')
-CALISTIRAN = {'bash', 'sh', 'zsh', 'dash', 'ssh', 'eval', 'source', 'xargs', 'parallel', 'tee', 'at', 'batch', 'su', 'sudo',
-              'doas', 'env', 'exec', 'command', 'docker', 'podman', 'find', 'watch', 'systemd-run', 'tmux', 'screen', 'script',
-              'alias', 'codespace', 'crontab', 'trap'}
-ZARARSIZ = {'echo', 'printf', 'cat', 'head', 'tail', 'grep', 'wc', 'sort', 'uniq', 'cut', 'tr', 'jq', 'column', 'fold', 'sed'}  # echo bunlara akabilir
-CIKTI = {'echo', 'printf', 'sed', 'jq'}  # yazıyı çıktıya basar; çıktı çalıştırılabilecek bir yere gidiyorsa komut sayılır
-SARMALAYICI = {'timeout', 'nohup', 'nice', 'ionice', 'time', 'stdbuf', 'setsid'}
-ANAHTAR = {'if', 'then', 'do', 'else', 'elif', 'while', 'until', '!', '{'}
-
-
-def _tirnak_sonu(k, i):
-    """k[i]'de başlayan tırnağın bittiği yer ve içinde komut yerleştirme ($(...) ya da `...`) olup olmadığı."""
-    if k[i] == "'":
-        if i and k[i - 1] == '$':  # $'...' içinde ters bölü kaçışı geçerlidir
-            j = i + 1
-            while k[j] != "'":
-                j += 2 if k[j] == '\\' else 1
-            return j + 1, False
-        return k.index("'", i + 1) + 1, False
-    j, kod = i + 1, False
-    while k[j] != '"':
-        if k[j] == '\\':
-            j += 2
-        elif k[j] == '`':
-            j, kod = k.index('`', j + 1) + 1, True
-        elif k.startswith('$(', j):
-            kod, derinlik, j = True, 1, j + 2
-            while derinlik:
-                if k[j] in '"\'':
-                    j = _tirnak_sonu(k, j)[0]
-                    continue
-                derinlik += (k[j] == '(') - (k[j] == ')')
-                j += 2 if k[j] == '\\' else 1
-        else:
-            j += 1
-    return j + 1, kod
-
-
-def _program(sozcukler):
-    """Basit komutun programı (python3 a/b.py için b.py); değişken, tırnaklı ad ya da satır içi kod ise boş."""
-    kalan = [s for s in sozcukler if s not in ANAHTAR]
-    while kalan and (re.match(r'\w+=', kalan[0]) or kalan[0] in SARMALAYICI):
-        sar = kalan.pop(0) in SARMALAYICI
-        while sar and kalan and re.match(r'-|\d+[smhd]?$', kalan[0]):
-            kalan.pop(0)
-    if kalan and re.fullmatch(r'(?:\S*/)?python[\d.]*', kalan[0]):
-        if kalan[1:2] == ['-m']:
-            return kalan[2] if len(kalan) > 2 else ''
-        kalan = [s for s in kalan[1:] if s in ('-c', '-') or not s.startswith('-')]
-        if not kalan or not kalan[0].endswith('.py'):
-            return ''
-    ad = kalan[0] if kalan else ''
-    return posixpath.basename(ad) if re.match(r'[\w./~[-]|\$\w+/', ad) and '"' not in ad else ''
-
-
-def duz_yaziyi_ayikla(k):
-    """Bilinen yazı argümanlarını (betik --not "...", echo "...", gh --body "...") ve kabuk yorumunu boşaltır; gerisine dokunmaz."""
-    bosalt, hatlar = [], [[]]  # hat: boru hattındaki basit komutlar (sözcükler, tırnaklar, dosyaya yazıyor mu, $(...) içinde mi)
-    sozcukler, tirnaklar, sozcuk, yazar, ic, onceki = [], [], '', False, False, ''
-
-    def kapat(hat_bitti):
-        nonlocal sozcukler, tirnaklar, yazar
-        if sozcukler:
-            hatlar[-1].append((sozcukler, tirnaklar, yazar, ic))
-            sozcukler, tirnaklar, yazar = [], [], False
-            if hat_bitti:
-                hatlar.append([])
-
-    i, n = 0, len(k)
-    try:
-        while i < n:
-            c = k[i]
-            onceki = k[i - 1] if i and k[i - 1] not in ' \t' else onceki
-            if c == '\\':
-                sozcuk += '' if k[i + 1:i + 2] == '\n' else k[i:i + 2]
-                i += 2
-            elif c in '"\'':
-                son, kod = _tirnak_sonu(k, i)
-                hedef = not sozcuk and onceki == '>'  # > "dosya"
-                if not kod and not hedef and (sozcuk in ('', '*', '-S', '-G') or sozcuk.startswith('--') and sozcuk.endswith('=')):
-                    tirnaklar.append((i + 1, son - 1, sozcuk.rstrip('=*') or (sozcukler[-1] if sozcukler else '')))
-                sozcuk += '"'
-                i = son
-            elif c == '#' and not sozcuk and (i == 0 or k[i - 1] in ' \t\n;'):
-                son = k.find('\n', i)
-                son = n if son < 0 else son
-                bosalt.append((i, son))
-                i = son
-            elif c in ' \t\n;&|()`<>':
-                if sozcuk:
-                    sozcukler.append(sozcuk)
-                sozcuk = ''
-                if c == '>' and not re.match(r'>>?\s*(?:&\d|/dev/null|[^\s;&|]+\.(?:md|log)\b)', k[i:i + 200]) and k[i - 1:i] != '>':
-                    yazar = True
-                if c == '&' and (k[i - 1:i] == '>' or k[i + 1:i + 2] == '>'):
-                    pass  # 2>&1, &>
-                elif c == '|' and k[i:i + 2] != '||':
-                    kapat(False)
-                elif c in '\n;&|()`':
-                    kapat(True)
-                    ic = c in '(`'
-                    i += k[i:i + 2] in ('&&', '||')
-                i += 1
-            else:
-                sozcuk += c
-                i += 1
-    except (IndexError, ValueError, RecursionError):
-        return k
-    if sozcuk:
-        sozcukler.append(sozcuk)
-    kapat(True)
-    hepsi = {posixpath.basename(s) for hat in hatlar for komut in hat for s in komut[0]}
-    grup_akar = re.search(r'(?:\)|\}|\b(?:done|fi|esac))\s*(?:\|(?!\|)|\d?>(?!\s*(?:&|/dev/null)))', k)  # done | bash, ) > a.sh
-    for hat in hatlar:
-        if any(posixpath.basename(s) in CALISTIRAN for komut in hat for s in komut[0]):
-            continue
-        for sozler, tirnak, dosyaya, yerlestirme in hat:
-            ad = _program(sozler)
-            if not ad:
-                continue
-            serbest = ad in METIN_PROGRAM
-            akar = (grup_akar or any(komut[2] or _program(komut[0]) not in ZARARSIZ | {ad} for komut in hat)
-                    or ad != 'gh' and yerlestirme or ad in ('echo', 'printf') and hepsi & CALISTIRAN)
-            if ad in CIKTI:
-                serbest = not akar
-            elif ad == 'git' and not GIT_METIN & set(sozler):
-                continue
-            for bas, son, once in tirnak:
-                if ad == 'gh' and once in ('--jq', '-q', '--template') and akar:
-                    continue
-                if serbest or METIN_SECENEK.match(once) or ad == 'git' and GIT_SECENEK.match(once):
-                    bosalt.append((bas, son))
-    for bas, son in sorted(bosalt, reverse=True):
-        k = k[:bas] + k[son:]
-    return k
-
-
-def gecici_db_ayikla(k):
-    """sqlite3 /tmp/deneme.db "DELETE ..." geçici veritabanıdır; kabuk ya da başka veritabanı açan ifade ayıklanmaz."""
-    def bosalt(m):
-        riskli = re.search(r'\$\(|`|attach|\.(?:sh|sys)', m.group(3), re.IGNORECASE)
-        return m.group(0) if riskli or not gecici_mi(posixpath.normpath(m.group(2))) else m.group(1) + "''"
-    return re.sub(r"""(\bsqlite3\s+(?:-\w+\s+)*["']?(/tmp/[^\s"'$]+)["']?\s+)("(?:[^"\\]|\\.)*"|'[^']*')""", bosalt, k)
+def tam_yol(yol, taban):
+    yol = re.sub(r'^~(?=/|$)', lambda _: EV, yol)
+    if not re.match(r'/|[A-Za-z]:[\\/]', yol):  # C:/... Windows'ta mutlaktır
+        if taban.startswith(BILINMEYEN_KLASOR) and '..' in yol:
+            return None
+        yol = posixpath.join(taban, yol)
+    return posixpath.normpath(yol)
 
 
 def gecici_mi(yol):
     """/tmp altında belirli bir yol mu; /tmp'nin kendisi ve tamamı (/tmp/*) geçici sayılmaz."""
-    return any(yol.startswith(kok) and yol[len(kok):].strip('*/') for kok in GECICI)
+    return any(yol.startswith(kok) and yol[len(kok):].strip('*?./') for kok in GECICI)
 
 
-def tam_yol(yol, taban):
-    yol = re.sub(r'^(?:~|\$HOME|\$\{HOME\})(?=/|$)', lambda _: EV, yol.strip('"\''))
-    return posixpath.normpath(posixpath.join(taban or '/bilinmiyor', yol))
+def silinebilir(yazi, d):
+    """Hedef geçici mi ya da bu komutta mı yaratıldı. Bilinmeyen değişken ve uzak makine geçici sayılmaz."""
+    if '$' in yazi or '{' in yazi and ('..' in yazi or yazi.startswith('{') and '/' in yazi):
+        return False
+    yol = tam_yol(yazi, d.taban)
+    return yol is not None and (yol.startswith(MKTEMP) or not d.uzak and (gecici_mi(yol) or yol in d.yaratilan))
 
 
-def gecici_degiskenler(once):
-    """Aynı komutta /tmp yoluna ya da mktemp'e atanan değişkenler; son atama geçerlidir."""
-    sonuc = {}
-    for ad, deger in ATAMA.findall(once):
-        deger = deger.strip('"\'')
-        if gecici_mi(deger):
-            sonuc[ad] = deger
-        elif MKTEMP.fullmatch(deger):
-            sonuc[ad] = '/tmp/mktemp'
+def yaratildi(yazi, d, vardi=True):
+    """Dosyayı bu komutun yarattığını kaydeder; vardi=False ise önceden duran dosya sayılmaz."""
+    yol = tam_yol(yazi, d.taban) if '$' not in yazi and not d.uzak else None
+    if yol and (vardi or not yol.startswith(BILINMEYEN_KLASOR) and not os.path.lexists(yol)):
+        d.yaratilan.add(yol)
+
+
+# --- sözcükler ---
+
+def mktemp_mi(liste):
+    """$(mktemp ...) geçici klasörde mi yaratıyor."""
+    if len(liste) != 1 or len(liste[0][0]) != 1 or getattr(liste[0][0][0], 'sozcukler', None) is None:
+        return False
+    s = [''.join(p[1] for p in w.parcalar if p[0] == 'duz') if all(p[0] == 'duz' for p in w.parcalar) else '$'
+         for w in liste[0][0][0].sozcukler]
+    if s[:1] != ['mktemp'] or any(a.startswith(('-p', '--tmpdir')) or '$' in a for a in s):
+        return False
+    kalip = [a for a in s[1:] if not a.startswith('-')]
+    return not kalip or gecici_mi(posixpath.normpath(kalip[0])) or '/' not in kalip[0] and any(re.match(r'-[a-z]*t', a) for a in s)
+
+
+def degerlendir(sozcuk, d):
+    """Sözcüğü Soz listesine çevirir; içindeki $(...) burada denetlenir."""
+    yazi, akis, bol = '', Akis(), False
+    ilk = sozcuk.parcalar[0] if sozcuk.parcalar else ('duz', '', True)
+    atama = ATAMA.match(ilk[1]) if ilk[0] == 'duz' and not ilk[2] else None
+    for tur, deger, tirnakli in sozcuk.parcalar:
+        if tur == 'duz':
+            yazi += deger
+        elif tur == 'ic':
+            if mktemp_mi(deger):
+                yazi += MKTEMP
+            else:
+                akis += listeyi_denetle(deger, d.kopya(), Akis())
+                yazi += '$'
         else:
-            sonuc.pop(ad, None)
-    for ad in DONGU.findall(once):
-        sonuc.pop(ad, None)
-    return sonuc
+            bilinen = d.degisken.get(deger, {'HOME': EV, 'PWD': d.taban}.get(deger))
+            yazi += '$' + deger if bilinen is None else bilinen
+            akis += d.akis.get(deger)
+            bol |= bilinen is not None and not tirnakli and not atama
+    if bol and re.search(r'\s', yazi):
+        return [Soz(p, akis, bolundu=yazi) for p in yazi.split()]
+    return [Soz(yazi, akis, atama.group(1) if atama else '')]
 
 
-def burada_yaratildi(yol, once, tam):
-    """Aynı komutta daha önce '>', cp ya da (önceden yoksa) touch ile yaratılan dosya."""
-    y, ad, klasor = (re.escape(p) for p in (yol, posixpath.basename(yol), posixpath.dirname(yol)))
-    return bool(re.search(r"(?<!>)>\s*['\"]?" + y + r"['\"]?(?:\s|$)", once)
-                or re.search(r"\btouch\s+(?:[^;&|\n]*\s)?['\"]?" + y + r"['\"]?(?:[\s;&|]|$)", once)
-                and not os.path.lexists(tam)
-                or re.search(r"\bcp\s+(?:[^;&|\n]*\s)?(?:['\"]?\S*/" + ad + r"['\"]?\s+['\"]?" + klasor + r"/?['\"]?"
-                             r"|[^;&|\n]*\s['\"]?" + y + r"['\"]?)\s*(?:[;&|\n]|$)", once))
+def ata(soz, d):
+    ad, deger = soz.atama, soz.yazi.split('=', 1)[1]
+    if ATAMA.match(soz.yazi).group(2):
+        deger = d.degisken.get(ad, '$') + deger
+    d.degisken[ad], d.akis[ad] = deger, soz.akis
 
 
-def rm_tehlikeli(komut, cwd):
-    """rm hedeflerinden biri /tmp dışındaysa ve bu komutta yaratılmadıysa True."""
-    for m in RM.finditer(komut):
-        once = komut[:m.start()]
-        degiskenler = gecici_degiskenler(once)
+def unut(ad, d):
+    d.degisken[ad] = '$' + ad
+    d.akis.pop(ad, None)
 
-        def ac(yol):
-            return re.sub(r'\$\{?(\w+)\}?', lambda x: degiskenler.get(x.group(1), x.group(0)), yol)
-        taban = cwd
-        for c in CD.finditer(once):
-            sonra = once[c.end():]
-            if sonra.count(')') > sonra.count('('):
-                continue  # alt kabuktaki cd dışarıyı etkilemez
-            taban = tam_yol(ac(c.group(1) or '~'), taban) if c.group(1) != '-' else None
-        hedef = re.sub(r'(?:^|(?<=\s))[\d&]?>>?\s*(?:[^\s\'">]+|$)', ' ', m.group(1))  # 2>/dev/null hedef değildir
-        # rm tırnaklı bir metnin sonundaysa (sh -c '... rm -f /tmp/a') kapanan dış tırnak hedefin parçası değildir
-        dis = re.fullmatch(r"""([^'"]*[^'"\s])['"]\s*(?:\d?>>?\s*[^\s'"]+\s*)*""", hedef)
+
+def ayir(sozler, degerli=()):
+    """(seçenekler, kalan): baştaki seçenekler ve ayrı sözcükteki değerleri. '--' sonrası kalandır."""
+    i = 0
+    while i < len(sozler):
+        a = sozler[i].yazi
+        if a == '--':
+            return sozler[:i], sozler[i + 1:]
+        if not a.startswith('-') or a == '-':
+            break
+        i += 1
+        if a in degerli:
+            i += 1
+        elif a[1] != '-':  # -nu root: kümenin son harfi değer alıyorsa
+            sira = next((j for j, h in enumerate(a) if j and '-' + h in degerli), None)
+            i += sira == len(a) - 1
+    return sozler[:i], sozler[i:]
+
+
+def harfler(sozler, degerli=''):
+    """Kısa seçenek harfleri (-fq -> fq); değer alan harften sonrası sayılmaz."""
+    return ''.join(re.split(f'[{degerli}]', s.yazi[1:])[0] if degerli else s.yazi[1:]
+                   for s in sozler if re.match(r'-[a-zA-Z]', s.yazi))
+
+
+# --- denetim ---
+
+def metni_calistir(yazi, d, giris=None):
+    """Kabuk metnini d içinde çalışacakmış gibi denetler."""
+    if d.derinlik >= EN_IC:
+        raise Cozulemedi
+    d.derinlik += 1
+    listeyi_denetle(Ayristirici(yazi).liste(), d, giris or Akis())
+    d.derinlik -= 1
+
+
+def yaziyi_denetle(yazi, d):
+    """Çalıştırılabilecek bir yazı: içinde SQL ya da silen bir kabuk komutu var mı."""
+    if SQL.search(yazi):
+        raise Durdu('veritabanı silme')
+    if IPUCU.search(yazi):
         try:
-            hedefler = [p for p in shlex.split(dis.group(1) if dis else hedef) if not p.startswith('-')]
-        except ValueError:
-            return True
-        if not hedefler or any(('{' in ac(p) and '..' in p)
-                               or not (gecici_mi(tam_yol(ac(p), taban)) or burada_yaratildi(p, once, tam_yol(ac(p), taban)))
-                               for p in hedefler):
-            return True
-    return False
+            metni_calistir(yazi, d.kopya())
+        except (Cozulemedi, RecursionError):
+            if KABA.search(yazi):
+                raise Durdu('çözülemeyen komut') from None
+
+
+def listeyi_denetle(liste, d, giris):
+    """Komutları sırayla denetler; toplam çıktısını döndürür."""
+    cikti, onceki, once = Akis(), ';', None
+    for boru, ayrac in liste:
+        if onceki == '||':  # soldaki başarısızsa çalışır: cd olmamış sayılır, etkisi sonrası için belirsizdir
+            dal = once.kopya()
+            cikti += boruyu_denetle(boru, dal, giris)
+            if dal.taban != once.taban:
+                d.taban = bilinmeyen_klasor()
+            for ad in dal.degisken:
+                if dal.degisken[ad] != once.degisken.get(ad):
+                    unut(ad, d)
+        else:
+            if ayrac == '||':
+                once = d.kopya()
+            cikti += boruyu_denetle(boru, d.kopya() if ayrac == '&' else d, giris)
+        onceki = ayrac
+    return cikti
+
+
+def boruyu_denetle(boru, d, giris):
+    akis = giris
+    for asama in boru:
+        akis = asamayi_denetle(asama, d.kopya() if len(boru) > 1 else d, akis)
+    return akis
+
+
+def asamayi_denetle(asama, d, giris):
+    dosyalar = []
+    for yon in asama.yonler:
+        if yon.govde is not None:
+            giris = Akis(govdeler=[s.yazi for s in degerlendir(yon.govde, d)])
+        elif yon.tur == '<<<':
+            soz = degerlendir(yon.hedef, d)
+            giris = Akis([s.yazi for s in soz])
+        elif '>' in yon.tur:
+            hedef = ' '.join(s.yazi for s in degerlendir(yon.hedef, d))
+            if not (yon.tur == '>&' and re.fullmatch(r'[\d-]*', hedef)):
+                dosyalar.append((yon.tur, hedef))
+    if asama.liste is not None:
+        cikti = listeyi_denetle(asama.liste, d.kopya() if asama.alt_kabuk else d, giris)
+    else:
+        cikti = komutu_denetle([s for w in asama.sozcukler for s in degerlendir(w, d)], d, giris)
+    for tur, hedef in dosyalar:
+        yaratildi(hedef, d, vardi='>>' not in tur)
+        if not re.search(r'\.(?:md|log)$|^/dev/', hedef):
+            cikti.calissin(d, govde=False)
+        cikti = Akis()
+    return cikti
+
+
+def komutu_denetle(sozler, d, giris):
+    """Basit komut. Çıktıya geçen yazıyı döndürür, geri alınması zor bir işse Durdu yükseltir."""
+    atamalar = []
+    while sozler and sozler[0].atama:
+        atamalar.append(sozler.pop(0))
+    if not sozler:
+        for soz in atamalar:
+            ata(soz, d)
+        return Akis()
+    if atamalar:  # A=1 komut: yalnız komutun kendisi görür
+        d = d.kopya()
+        for soz in atamalar:
+            ata(soz, d)
+    if sozler[0].bolundu:  # C='rm x'; $C
+        yaziyi_denetle(sozler[0].bolundu, d)
+    sozler, d, bitti = sarmali_soy(sozler, d, giris)
+    if bitti or not sozler:
+        return Akis()
+    program, args = sozler[0], sozler[1:]
+    program.akis.calissin(d)
+    if re.search(r'\s', program.yazi):
+        yaziyi_denetle(program.yazi, d)
+    ad = posixpath.basename(program.yazi).removesuffix('.exe')
+    if re.fullmatch(r'python[\d.]*', ad):
+        _, kalan = ayir(args, {'-W', '-X'})
+        if args and args[0].yazi == '-m':
+            ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
+        elif kalan and kalan[0].yazi.endswith('.py'):
+            ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
+    kural = KOMUTLAR.get(ad)
+    if kural:
+        return kural(args, d, giris) or Akis()
+    if ad in SUZGEC:
+        if ad not in YAZAN:
+            return giris
+        cikti = Akis([' '.join(s.yazi for s in args)] if ad in ('echo', 'printf') else [s.yazi for s in args])
+        for s in args:
+            cikti += s.akis
+        return cikti if ad in ('echo', 'printf') else cikti + giris
+    if ad in METIN_PROGRAM:
+        return Akis([b.yazi for a, b in zip(args, args[1:]) if a.yazi in ('--jq', '-q', '--template')]) if ad == 'gh' else Akis()
+    if re.fullmatch(r'\$\w*', program.yazi):  # ne olduğu bilinmeyen program girdisini de çalıştırabilir
+        giris.calissin(d)
+    argumanlari_denetle(args, d)
+    giris.calissin(d, govde=False)
+    return Akis()
+
+
+def argumanlari_denetle(args, d):
+    """Tanınmayan programın boşluklu argümanı komut sayılır; --not, --body gibi yazı seçenekleri atlanır."""
+    onceki = ''
+    for soz in args:
+        secenek, esit, deger = soz.yazi.partition('=')
+        if not METIN_SECENEK.match(onceki) and not (esit and METIN_SECENEK.match(secenek)):
+            soz.akis.calissin(d)
+            if re.search(r'\s', soz.yazi):
+                yaziyi_denetle(deger if esit and re.fullmatch(r'-*[\w-]+', secenek) else soz.yazi, d)
+        onceki = soz.yazi
+
+
+def sarmali_soy(sozler, d, giris):
+    """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
+    while sozler:
+        ad = posixpath.basename(sozler[0].yazi)
+        if ad not in SARMAL:
+            break
+        secenekler, kalan = ayir(sozler[1:], SARMAL[ad])
+        if ad == 'command' and set(harfler(secenekler)) & set('vV'):
+            return [], d, True
+        if ad == 'env':
+            for soz in secenekler:
+                if re.search(r'\s', soz.yazi):  # env -S 'rm x'
+                    yaziyi_denetle(re.sub(r'^-\w*S', '', soz.yazi), d)
+        if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
+            giris.calissin(d)
+        kalan = kalan[ad in ONCE_ARGUMAN:]
+        while kalan and ad in ('env', 'sudo') and kalan[0].atama:
+            kalan = kalan[1:]
+        if ad == 'flock' and kalan and kalan[0].yazi == '-c':
+            kalan = kalan[1:]
+        if ad in ('xargs', 'parallel') and kalan:
+            giris.calissin(d, govde=False)
+            kalan = [*kalan, BILINMEZ]  # argümanı stdin'den gelir
+        if kalan and ad in ('parallel', 'watch', 'flock') and re.search(r'\s', kalan[0].yazi):
+            metni_calistir(' '.join(s.yazi for s in kalan), d.kopya())
+            return [], d, True
+        sozler = kalan
+    return sozler, d, False
+
+
+def kabuk_metni(sozler, d, giris, uzak=False):
+    """Sözcükleri birleştirip kabuk olarak denetler (bash -c, ssh, eval, trap)."""
+    yazi = ' '.join(s.yazi for s in sozler)
+    for soz in sozler:
+        soz.akis.calissin(d)
+    if '$' in yazi:  # while read c; do ssh ev "$c"; done <<E
+        giris.calissin(d)
+    metni_calistir(yazi, d.kopya(uzak), giris)
+
+
+def kabuk(args, d, giris):
+    secenekler, kalan = ayir(args, {'-o', '-O', '+o', '--rcfile', '--init-file'})
+    if 'c' in harfler(secenekler, 'oO') and kalan:
+        kabuk_metni(kalan[:1], d, giris)
+    elif kalan and 's' not in harfler(secenekler, 'oO'):
+        argumanlari_denetle(kalan, d)  # betik dosyası; içi görülmez
+    else:
+        giris.calissin(d)
+
+
+def su(args, d, giris):
+    if not any(re.match(r'-c$|--command', s.yazi) for s in args):
+        giris.calissin(d)
+    argumanlari_denetle(args, d)
+
+
+def degerlendirici(args, d, giris):
+    kabuk_metni(args, d, giris)
+
+
+def trap(args, d, giris):
+    if len(args) > 1:
+        kabuk_metni(args[:1], d, giris)
+
+
+def ssh(args, d, giris):
+    kalan = ayir(ayir(args, SSH_DEGERLI)[1][1:], SSH_DEGERLI)[1]  # sunucu adından sonra da seçenek gelebilir
+    if kalan:
+        kabuk_metni(kalan, d, giris, uzak=True)
+    else:
+        giris.calissin(d)
+
+
+def kap(args, d, giris):
+    """docker, podman, kubectl exec: kapsayıcının içinde komut."""
+    yer = next((i for i, s in enumerate(args[:12]) if s.yazi == 'exec'), None)
+    if yer is None:
+        return argumanlari_denetle(args, d)
+    kalan = ayir(args[yer + 1:], KAP_DEGERLI)[1][1:]
+    ayrac = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
+    kalan = kalan[ayrac + 1:] if ayrac is not None else kalan
+    if kalan:
+        komutu_denetle(list(kalan), d.kopya(uzak=True), giris)
+    return None
+
+
+def rm(args, d, giris):
+    """-- sonrasındaki her sözcük hedeftir."""
+    son = next((i for i, s in enumerate(args) if s.yazi == '--'), len(args))
+    if any(s.yazi in ('--help', '--version') for s in args[:son]):
+        return
+    hedefler = [s.yazi for s in args[:son] if not s.yazi.startswith('-') or s.yazi == '-'] + [s.yazi for s in args[son + 1:]]
+    if not hedefler or not all(silinebilir(h, d) for h in hedefler):
+        raise Durdu('rm (/tmp dışı)')
+
+
+def shred(args, d, giris):
+    raise Durdu('kalıcı silme')
+
+
+def find(args, d, giris):
+    i = 0
+    while i < len(args) and args[i].yazi in ('-H', '-L', '-P'):
+        i += 1
+    kokler = []
+    while i < len(args) and not args[i].yazi.startswith('-') and args[i].yazi not in ('(', '!'):
+        kokler.append(args[i].yazi)
+        i += 1
+    gecici = all(silinebilir(k, d) for k in kokler or ['.'])
+    bulunan = posixpath.join(tam_yol(kokler[0] if kokler else '.', d.taban), 'x') if gecici else '$'
+    while i < len(args):
+        a = args[i].yazi
+        i += 1
+        if a == '-delete' and not gecici:
+            raise Durdu('find ile silme')
+        if a in ('-exec', '-execdir', '-ok', '-okdir'):
+            komut = []
+            while i < len(args) and args[i].yazi != ';' and not (args[i].yazi == '+' and komut and komut[-1].yazi == bulunan):
+                komut.append(Soz(args[i].yazi.replace('{}', bulunan), args[i].akis))
+                i += 1
+            alt = d.kopya()
+            alt.taban = bilinmeyen_klasor() if 'dir' in a else alt.taban
+            komutu_denetle(komut, alt, giris)
+
+
+def fd(args, d, giris):
+    yer = next((i for i, s in enumerate(args) if re.fullmatch(r'-[a-zA-Z]*[xX]|--exec(?:-batch)?', s.yazi)), None)
+    if yer is not None:
+        komutu_denetle([*args[yer + 1:], BILINMEZ], d.kopya(), giris)
+
+
+def systemctl(args, d, giris):
+    kalan = ayir(args, {'-H', '-M', '-t', '-p', '-n', '-o', '-s', '--host', '--machine', '--type', '--property'})[1]
+    if kalan and kalan[0].yazi in ('stop', 'disable', 'mask'):
+        raise Durdu('systemctl stop/disable/mask')
+
+
+def crontab(args, d, giris):
+    if 'r' in harfler(args, 'u'):
+        raise Durdu('crontab -r')
+
+
+def git(args, d, giris):
+    args = ayir(args, GIT_DEGERLI)[1]
+    if not args:
+        return
+    alt, kalan = args[0].yazi, args[1:]
+    if alt in GIT_METIN:
+        return
+    son = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
+    sonrasi = [] if son is None else kalan[son + 1:]
+    once = kalan if son is None else kalan[:son]
+    uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
+    kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
+    adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
+    deneme = '--dry-run' in uzun or 'n' in kisa
+    zorla = '--force' in uzun or 'f' in kisa
+    islem = None
+    if alt == 'reset' and '--hard' in uzun:
+        islem = 'git reset --hard'
+    elif alt == 'clean' and zorla and not deneme:
+        islem = 'git clean -f'
+    elif alt == 'push' and not deneme:
+        adlar += [s.yazi for s in sonrasi]
+        if zorla or uzun & {'--force-with-lease', '--mirror'} or any(a.startswith('+') and a[1:] for a in adlar):
+            islem = 'git push --force'
+        elif '--delete' in uzun or 'd' in kisa or any(a.startswith(':') and a[1:] for a in adlar):
+            islem = 'uzak dalı silme'
+    elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
+        islem = 'git branch -D'
+    elif alt == 'checkout':
+        # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
+        yollar = sonrasi if son is not None else adlar[1:] if adlar[:1] and re.match(r'HEAD\b', adlar[0]) else []
+        kaynak_yerel = not adlar or re.match(r'HEAD\b', adlar[0])
+        if zorla or adlar[:1] == ['.'] or kaynak_yerel and (yollar or son is not None):
+            islem = 'git değişiklik atma'
+    elif alt == 'switch' and (zorla or '--discard-changes' in uzun):
+        islem = 'git değişiklik atma'
+    elif alt == 'restore' and (not (uzun & {'--staged'} or 'S' in kisa) or uzun & {'--worktree'} or 'W' in kisa):
+        islem = 'git değişiklik atma'
+    elif alt == 'stash' and adlar[:1] in (['drop'], ['clear']):
+        islem = 'git değişiklik atma'
+    elif alt == 'rm' and '--cached' not in uzun and not deneme:
+        islem = 'git rm'
+    if islem:
+        raise Durdu(islem)
+    argumanlari_denetle(kalan, d)  # git submodule foreach 'rm x'
+
+
+def veritabani(args, d, giris):
+    """Geçici sqlite dosyasında SQL serbesttir; başka veritabanı açan ya da kabuğa çıkan ifade değildir."""
+    yazilar = [s.yazi for s in args]
+    ifade = '\n'.join(yazilar + giris.yazilar + giris.govdeler)
+    dosyalar = [s.yazi for s in ayir(args, {'-cmd', '-separator', '-init'})[1]]
+    if dosyalar and silinebilir(dosyalar[0], d) and not re.search(r'attach|\.(?:sh|sys|open)', ifade, re.IGNORECASE):
+        return
+    if SQL.search(' '.join(yazilar)):
+        raise Durdu('veritabanı silme')
+    argumanlari_denetle(args, d)
+    giris.calissin(d)
+
+
+def sqlite(args, d, giris):
+    # sqlite3 tek tireli uzun seçenek kullanır (-header -column)
+    veritabani([s for s in args if not re.fullmatch(r'-[a-z]+', s.yazi)], d, giris)
+
+
+def sunucu_veritabani(args, d, giris):
+    if SQL.search(' '.join(s.yazi for s in args)):
+        raise Durdu('veritabanı silme')
+    argumanlari_denetle(args, d)
+    giris.calissin(d)
+
+
+def tee(args, d, giris):
+    if any(not re.search(r'\.(?:md|log)$|^/dev/|^-', s.yazi) for s in args):
+        giris.calissin(d, govde=False)
+    return giris
+
+
+def cd(args, d, giris):
+    args = [s for s in args if not re.fullmatch(r'-[LPe@]+|--', s.yazi)]
+    hedef = args[0].yazi if args else '~'
+    yol = None if '$' in hedef or hedef == '-' else tam_yol(hedef, d.taban)
+    d.taban = yol or bilinmeyen_klasor()
+
+
+def popd(args, d, giris):
+    d.taban = bilinmeyen_klasor()
+
+
+def bildir(args, d, giris):
+    for soz in args:
+        if soz.atama:
+            ata(soz, d)
+
+
+def oku(args, d, giris):
+    for soz in args:
+        unut(soz.yazi, d)
+
+
+def dongu(args, d, giris):
+    """for W in a b: değerlerin hepsi geçici yolsa ya da düz adsa yolun bir parçası olarak bilinir sayılır."""
+    if not args:
+        return
+    unut(args[0].yazi, d)
+    degerler = [s.yazi for s in args[2:]]
+    if degerler and not any('$' in a for a in degerler):
+        if all(gecici_mi(posixpath.normpath(a)) for a in degerler):
+            d.degisken[args[0].yazi] = degerler[0]
+        elif all(re.fullmatch(r'[\w-][\w.-]*', a) for a in degerler):
+            d.degisken[args[0].yazi] = '?dongu'  # /tmp/$W/x
+
+
+def touch(args, d, giris):
+    for soz in args:
+        if not soz.yazi.startswith('-'):
+            yaratildi(soz.yazi, d, vardi=False)
+
+
+def cp(args, d, giris):
+    """Hedef önceden yoksa yaratılmış sayılır; var olan klasöre kopyalanan yalnız içindeki dosyadır."""
+    adlar = [s.yazi for s in args if not s.yazi.startswith('-')]
+    if len(adlar) < 2 or any(re.match(r'-\w*[tS]|--(?:target|suffix)', s.yazi) for s in args):
+        return
+    hedef = tam_yol(adlar[-1], d.taban)
+    if adlar[-1].endswith('/') or hedef and os.path.isdir(hedef):
+        for ad in adlar[:-1]:
+            yaratildi(posixpath.join(adlar[-1], posixpath.basename(ad.rstrip('/'))), d, vardi=False)
+    else:
+        yaratildi(adlar[-1], d, vardi=False)
+
+
+KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+            'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
+            'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
+            'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
+            **dict.fromkeys(('export', 'declare', 'local', 'readonly', 'typeset'), bildir), **dict.fromkeys(KABUKLAR, kabuk),
+            **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
 
 
 def neden(komut, cwd=None):
     """Kapıya takılan işlemin adı; komut serbestse None."""
-    komut = gecici_db_ayikla(duz_yaziyi_ayikla(metni_ayikla(komut)).replace('\\\n', ' '))
-    for kalip, ad in KURALLAR:
-        if kalip.search(komut):
-            return ad
-    return 'rm (/tmp dışı)' if rm_tehlikeli(komut, cwd) else None
+    taban = str(cwd).replace('\\', '/') if cwd else '/bilinmiyor'
+    try:
+        metni_calistir(komut, Durum(taban))
+    except Durdu as durdu:
+        return str(durdu)
+    except (Cozulemedi, RecursionError):
+        return 'çözülemeyen komut' if KABA.search(komut) or SQL.search(komut) else None
+    return None
 
 
-def temiz(icerik):
-    """Mesajın metin blokları; istemcinin araya eklediği hatırlatma ve yapıştırılmış içerik çıkarılır."""
-    if isinstance(icerik, list):
-        icerik = ' '.join(str(b.get('text') or '') for b in icerik if isinstance(b, dict))
-    return EKLENTI.sub(' ', icerik if isinstance(icerik, str) else '').strip()
+# --- kullanıcının sözü ---
+
+# İstemcinin mesaja eklediği bloklar: adında tire ya da alt çizgi olan etiketler (system-reminder, ide_selection ...)
+ETIKET = re.compile(r'<(/?)([a-z]+(?:[-_][a-z]+)+|wake|event)\b([^<>]*)>')
+KESINTI = re.compile(r'\[Request interrupted by user[^\]]*\]')
+
+
+def temiz(yazi):
+    """İstemcinin araya eklediği ve kullanıcının yapıştırdığı bloklar çıkarılmış metin.
+
+    İç içe blok dıştakiyle birlikte gider. Kapanışı olmayan blok mesajın sonuna kadar sürer."""
+    etiketler, sonuc, yer, i = list(ETIKET.finditer(yazi)), '', 0, 0
+    while i < len(etiketler):
+        ac = etiketler[i]
+        ad, kimlik = ac.group(2), ac.group(3).strip()
+        if ac.group(1):
+            i += 1
+            continue
+        ayni = [e for e in etiketler[i + 1:] if e.group(2) == ad]
+        if kimlik and any(e.group(1) and e.group(3).strip() == kimlik for e in ayni):  # kapanış açılışın kimliğini taşır
+            son = [e for e in ayni if e.group(1) and e.group(3).strip() == kimlik][-1].end()
+        else:
+            son, derinlik = len(yazi), 1
+            for e in ayni:
+                derinlik += -1 if e.group(1) else 1
+                if derinlik <= 0 and e.group(1):  # fazladan kapanış, yapıştırılan metnin içinden gelmiştir
+                    son = e.end()
+                elif derinlik == 1 and son < len(yazi):
+                    break
+                derinlik = max(derinlik, 0)
+        sonuc += yazi[yer:ac.start()] + ' '
+        yer = son
+        while i < len(etiketler) and etiketler[i].start() < son:
+            i += 1
+    return KESINTI.sub(' ', sonuc + yazi[yer:]).strip()
+
+
+def koken(kayit):
+    deger = kayit.get('origin')
+    return deger.get('kind') if isinstance(deger, dict) else deger
 
 
 def kullanici_sozleri(yol):
     """Kullanıcının yazdığı mesajlar ve AskUserQuestion kartına verdiği cevaplar.
 
-    Aynı 'user' türüyle yazılan ama kullanıcının sözü olmayan kayıtlar atlanır: araç sonuçları, meta
-    kayıtlar, sıkıştırma özeti, alt ajana yazılan istem ve '<' ile başlayan bildirimler."""
+    İzin listesidir: mesajın rolü 'user', kökeni 'human', bloğu 'text' olmalı. Kart cevabı, sorulmuş bir
+    kartın kimliğini taşımalı; o kayıtta köken yazmaz, yazıyorsa insan olmalıdır."""
     kartlar = set()
     with open(yol, encoding='utf-8', errors='replace') as dokum:
         for satir in dokum:
@@ -328,55 +700,61 @@ def kullanici_sozleri(yol):
                 kayit = json.loads(satir)
             except ValueError:
                 continue
-            if not isinstance(kayit, dict):
+            if not isinstance(kayit, dict) or any(kayit.get(a) for a in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')):
                 continue
-            ek = kayit.get('attachment')
-            if kayit.get('type') == 'attachment' and isinstance(ek, dict) and not kayit.get('isSidechain'):
-                # ajan çalışırken yazılan mesaj; kökeni açıkça insan olmalı
-                koken = ek.get('origin')
-                if (ek.get('type') == 'queued_command' and isinstance(koken, dict) and koken.get('kind') == 'human'
-                        and not ek.get('isMeta')):
-                    yield temiz(ek.get('prompt'))
+            ek, mesaj = kayit.get('attachment'), kayit.get('message')
+            if kayit.get('type') == 'attachment' and isinstance(ek, dict):  # ajan çalışırken yazılan mesaj
+                if ek.get('type') == 'queued_command' and koken(ek) == 'human' and not ek.get('isMeta'):
+                    yield from metinler(ek.get('prompt'))
                 continue
-            mesaj = kayit.get('message')
-            icerik = mesaj.get('content') if isinstance(mesaj, dict) else None
+            if not isinstance(mesaj, dict) or mesaj.get('role') != kayit.get('type'):
+                continue
+            icerik = mesaj.get('content')
             bloklar = [b for b in icerik if isinstance(b, dict)] if isinstance(icerik, list) else []
-            if kayit.get('type') == 'assistant':
-                kartlar.update(b.get('id') for b in bloklar
-                               if b.get('type') == 'tool_use' and b.get('name') == 'AskUserQuestion')
-                continue
-            if kayit.get('type') != 'user' or any(kayit.get(a) for a in ('isMeta', 'isCompactSummary', 'isSidechain')):
-                continue
-            sonuclar = [b for b in bloklar if b.get('type') == 'tool_result']
-            if sonuclar:
+            if kayit['type'] == 'assistant':
+                kartlar.update(b['id'] for b in bloklar if b.get('type') == 'tool_use' and b.get('name') == 'AskUserQuestion'
+                               and isinstance(b.get('id'), str) and b['id'])
+            elif kayit['type'] == 'user':
+                sonuclar = [b for b in bloklar if b.get('type') == 'tool_result']
                 sonuc = kayit.get('toolUseResult')
                 cevaplar = sonuc.get('answers') if isinstance(sonuc, dict) else None
-                if isinstance(cevaplar, dict) and all(b.get('tool_use_id') in kartlar for b in sonuclar):
-                    yield from (c for c in cevaplar.values() if isinstance(c, str))
-                continue
-            koken = kayit.get('origin')
-            koken = koken.get('kind') if isinstance(koken, dict) else koken
-            yazi = temiz(icerik)
-            if koken in (None, 'human') and not yazi.startswith('<'):
-                yield yazi
+                if sonuclar:
+                    if (isinstance(cevaplar, dict) and koken(kayit) in (None, 'human')
+                            and all(isinstance(b.get('tool_use_id'), str) and b['tool_use_id'] in kartlar for b in sonuclar)):
+                        yield from (temiz(c) for c in cevaplar.values() if isinstance(c, str))
+                elif koken(kayit) == 'human':
+                    yield from metinler(icerik)
+
+
+def metinler(icerik):
+    if isinstance(icerik, str):
+        yield temiz(icerik)
+    elif isinstance(icerik, list):
+        yield from (temiz(b['text']) for b in icerik if isinstance(b, dict) and b.get('type') == 'text' and isinstance(b.get('text'), str))
+
+
+def soyledi_mi(soz, yazilar):
+    """Alıntı tam sözcüklerle geçmeli: 'yedekleri sil', 'yedekleri silme' içinde sayılmaz."""
+    kalip = re.compile((r'(?<!\w)' if re.match(r'\w', soz) else '') + re.escape(soz) + (r'(?!\w)' if re.search(r'\w$', soz) else ''))
+    return any(kalip.search(norm(yazi)) for yazi in yazilar)
 
 
 def karar(komut, dokum, cwd=None):
     """Komut durdurulacaksa ajana gösterilecek gerekçe, yoksa boş metin."""
-    m = SOZ.match(komut)
-    islem = neden(komut[m.end():] if m else komut, cwd)
+    islem = neden(komut, cwd)
     if not islem:
         return ''
+    m = SOZ.match(komut)
     if not m:
         return (f"DURDU ({islem}): silme kapısı. Kullanıcının bu işi isteyen cümlesini bul ve yeniden oku; 'eski', "
                 "'gereksiz', 'kullanmadığım' gibi sözcükler kapsamı daraltır, hedefler o kapsama uyuyor mu bak. "
                 "Uyuyorsa komutun başına KULLANICI_SOZU='<kullanıcının mesajından aynen parça>' ekleyip yeniden dene. "
                 "Kullanıcı bunu istemediyse çalıştırma, sor. Geçici dosyaları /tmp altında tutarsan rm serbest.")
     soz = norm(m.group(1) if m.group(1) is not None else m.group(2))
-    if len(soz) < EN_AZ:
+    if sum(h.isalpha() for h in soz) < EN_AZ:
         return f'DURDU ({islem}): KULLANICI_SOZU çok kısa (en az {EN_AZ} harf).'
     try:
-        if any(soz in norm(yazi) for yazi in kullanici_sozleri(dokum)):
+        if soyledi_mi(soz, kullanici_sozleri(dokum)):
             return ''
     except (OSError, TypeError, ValueError):
         return f'DURDU ({islem}): oturum dökümü okunamadı, alıntı doğrulanamıyor. Komutu kullanıcı kendisi çalıştırabilir.'
@@ -390,7 +768,7 @@ def main(argv=None):
         if hasattr(akis, 'reconfigure'):
             akis.reconfigure(encoding='utf-8', errors='replace')
     if len(argv) == 2 and argv[0] == '--dene':
-        print(neden(SOZ.sub('', argv[1]), os.getcwd()) or 'serbest')
+        print(neden(argv[1], os.getcwd()) or 'serbest')
         return 0
     try:
         olay = json.load(sys.stdin)
@@ -398,9 +776,9 @@ def main(argv=None):
             return 0
         komut = olay['tool_input']['command']
         gerekce = karar(komut, olay.get('transcript_path'), olay.get('cwd'))
-    except Exception as hata:  # kancanın kendi arızası işi durdurmaz
+    except Exception as hata:  # kancanın kendi arızası komutu durdurmaz; çıkış 1 olduğu için uyarı görünür
         print(f'silme-kapisi: denetlenemedi ({type(hata).__name__})', file=sys.stderr)
-        return 0
+        return 1
     if gerekce:
         print(gerekce, file=sys.stderr)
         return 2

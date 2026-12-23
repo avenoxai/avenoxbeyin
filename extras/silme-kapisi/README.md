@@ -16,12 +16,15 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 ## Neyi durdurur
 
 - `rm`, `find -delete`, `find -exec rm`, `fd -x rm`, `shred`; `sudo`, `xargs`, `timeout`, `ssh ev`, `docker exec` ile gelenler dahil
-- `git reset --hard`, `clean -f`, zorla push, uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `checkout -- / . / -f`, `restore`, `stash drop/clear`, `git rm`
+- `git reset --hard`, `clean -f`, zorla push (`--mirror` dahil), uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `checkout -- / . / -f`, `switch -f`, `restore`, `stash drop/clear`, `git rm`; `--dry-run` serbesttir
 - `systemctl stop/disable/mask`, `crontab -r`
 - `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`
 
-Serbest olanlar: `/tmp` altındaki belirli yollar, aynı komutta `mktemp`, `>`, `touch` ya da `cp` ile yaratılan
-dosya (`touch` için dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
+Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argümanlara bakar. `$(...)`, ters tırnak ve tırnaksız
+heredoc içindeki komutlar ayrıca denetlenir.
+
+Serbest olanlar: bu makinede `/tmp` altındaki belirli yollar (değeri bilinmeyen değişken ya da `ssh` ile uzak makine
+olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (son üçünde dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
 başka bir daldan dosya alma (`git checkout dal -- yol`), `/tmp` altındaki veritabanında SQL.
 
 Yalnız yazı olarak geçen komut durmaz: commit mesajı, `grep` deseni, kabuk yorumu, dosyaya yazılan heredoc,
@@ -31,9 +34,13 @@ tanınmayan programın tırnaklı argümanı komut sayılır. Aynı yazı çalı
 
 ## Kimin sözü sayılır
 
-Yalnız kullanıcının yazdığı mesajlar (ajan çalışırken yazılanlar dahil) ve `AskUserQuestion` kartına verdiği cevaplar. Dökümde aynı `user`
-türüyle duran sıkıştırma özeti, alt ajana yazılan istem, görev bildirimi, `system-reminder`,
-yapıştırılmış içerik ve araç çıktısı sayılmaz; bunlar kullanıcının kendi cümlesi değildir. Büyük-küçük harf ve boşluk farkı önemsizdir, alıntı en az 4 harftir.
+Yalnız kullanıcının yazdığı mesajlar (ajan çalışırken yazılanlar dahil) ve `AskUserQuestion` kartına verdiği cevaplar. Bu bir
+izin listesidir: kaydın rolü `user`, kökeni (`origin`) `human`, bloğu `text` olmalıdır. Sıkıştırma özeti, alt ajana yazılan
+istem, görev bildirimi, başka oturumun mesajı ve araç çıktısı bu yüzden sayılmaz. Mesajın içine eklenen `system-reminder`,
+`ide_selection`, yapıştırılmış içerik gibi bloklar da çıkarılır.
+
+Alıntı tam sözcüklerle eşleşir: "yedekleri silme" diyen mesaj `yedekleri sil` alıntısını doğrulamaz. Büyük-küçük harf ve
+boşluk farkı önemsizdir, alıntıda en az 4 harf bulunmalıdır.
 
 ## Kurulum (Claude Code)
 
@@ -50,24 +57,27 @@ Bir komutun takılıp takılmadığını çalıştırmadan görmek için:
 python3 extras/silme-kapisi/kapi.py --dene "git stash drop"
 ```
 
-Kapıya takılacak işlemler `kapi.py` içindeki `KURALLAR` listesindedir.
+Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundadır.
 
 ## Sınırlar
 
 - **Güvenlik sınırı değildir.** Dikkatsizliği yakalar, kötü niyeti değil. `python -c`, bir betiğin içi ya da
-  başka bir araçla yapılan silmeyi görmez.
+  MCP aracı gibi başka bir araçla yapılan silmeyi görmez. Yalnız Claude Code'da çalışır.
+- `unlink`, `truncate`, `>` ile boşaltma ve `rsync --delete` listede yoktur, durmaz.
+- Süresi dolan kanca komutu durdurmaz (yukarıdaki `timeout`).
+- Bir kez geçen alıntı aynı oturumda başka bir komut için yeniden kullanılabilir.
+- Kullanıcının sözünü aramak yerine yalnız onay kartı çıksın isterseniz Claude Code'un `permissions.ask` listesi yeter.
 - Alıntı, cümlenin gerçekten yazıldığını kanıtlar; hedefin o cümlenin kapsamına girdiğini kanıtlamaz. "başla"
   gibi genel bir söz de kapıyı açar.
 - Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell komutları denetlenmez.
 - Komut metnine bakar: izin listesinde olmayan bir programa yazı olarak verilen `rm` de durdurulabilir (`awk '/git clean -f/'`).
   Heredoc ile dosyaya yazılıp sonra çalıştırılan betiğin içini görmez.
-- `cd` komutunun başarılı olduğunu varsayar; `cd /tmp/yok; rm -rf x` serbest geçer.
-- `claude -p` isteminin kökeni dökümde yazmaz ve kullanıcı sözü sayılır. Oturumu bir betik ya da başka bir ajan
-  başlattıysa sözü de o vermiş olur.
-- Dökümün alan adları Claude Code'un belgelenmiş sözleşmesi değildir. Özet ya da alt ajan işaretinin adı değişirse o
-  metinler kullanıcı sözü sayılmaya başlar.
+- `cd` komutunun başarılı olduğunu varsayar; `cd /tmp/yok; rm -rf x` serbest geçer. `/tmp` altındaki sembolik bağlantıyı izlemez.
+- `claude -p` isteminin kökeni dökümde yazmaz, kullanıcı sözü sayılmaz: betikle başlatılan oturumda kapı alıntıyla açılmaz.
+- Dökümün alan adları Claude Code'un belgelenmiş sözleşmesi değildir. `origin` ya da `answers` adı değişirse alıntılar
+  reddedilir; kapı yanlışlıkla açılmaz.
 - Alt ajanın aldığı istem kullanıcı sözü sayılmaz. Alt ajan alıntı yapamıyorsa silme işini ana oturuma bırakmalıdır.
-- Kancanın kendi arızası komutu durdurmaz. Alıntı verildiği hâlde döküm okunamıyorsa komut durur.
+- Kancanın kendi arızası komutu durdurmaz; çıkış kodu 1 olduğu için uyarı görünür. Alıntı verildiği hâlde döküm okunamıyorsa komut durur.
 
 Dosya yazmaz, kayıt tutmaz, ağ ve model çağrısı yapmaz. Python 3.11+ standart kütüphanesi yeterlidir.
 
