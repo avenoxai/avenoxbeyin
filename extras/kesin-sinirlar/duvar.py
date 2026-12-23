@@ -22,7 +22,8 @@ GUARDS = {
     'git-destructive': 'zorla push, reset --hard, clean -f, filter-branch, filter-repo',
     'no-code-in-vault': 'kasaya kod dosyası yazma',
 }
-ISARET = re.compile(r'<!--\s*beyin-guard:\s*(.*?)\s*-->')
+ISARET = re.compile(r'<!--[ \t]*beyin-guard:([^<>]*)-->')
+CIT = re.compile(r'[ \t]*(`{3,}|~{3,})(.*)')
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
 SARMAL = {'sudo', 'doas', 'command', 'time', 'nohup', 'exec', 'env', 'then', 'do', 'else', 'if', 'while', 'until',
@@ -38,12 +39,15 @@ PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
 
 def isaretler(metin):
     """(satır no, ad) listesi. Kod bloğundaki örnekler sayılmaz."""
-    sonuc, blok = [], False
+    sonuc, blok = [], ''
     for no, satir in enumerate(metin.splitlines(), 1):
-        if satir.lstrip().startswith(('```', '~~~')):
-            blok = not blok
+        cit = CIT.match(satir)
+        if cit and not blok:
+            blok = cit.group(1)
+        elif cit and cit.group(1).startswith(blok) and not cit.group(2).strip():  # en az açılış kadar uzun
+            blok = ''
         elif not blok:
-            sonuc += [(no, ad) for ad in ISARET.findall(satir)]
+            sonuc += [(no, ad.strip()) for ad in ISARET.findall(satir)]
     return sonuc
 
 

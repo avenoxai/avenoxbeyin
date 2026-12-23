@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -145,6 +146,16 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertIn('"git-destructve" tanınmıyor', sonuc.stdout.decode('utf-8'))
         self.assertIn('git-destructive: işaret yok', sonuc.stdout.decode('utf-8'))
 
+        isaret = '<!-- beyin-guard: git-destructive -->'
+        self.assertEqual(duvar.isaretler(f'````\n```\n{isaret}\n```\n{isaret}\n````\n{isaret}\n'), [(7, 'git-destructive')])
+        self.assertEqual(duvar.isaretler(f'```\n```py\n{isaret}\n```\n'), [])
+        self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
+
+    def test_a_broken_marker_does_not_stall_every_tool_call(self):
+        for satir in ('<!-- beyin-guard:' + ' ' * 3000, '<!-- beyin-guard:' + ' x' * 3000, '<!-- beyin-guard: ' * 3000):
+            basla = time.monotonic()
+            self.assertEqual(duvar.isaretler(satir), [])
+            self.assertLess(time.monotonic() - basla, 2, satir[:20])
 
 if __name__ == '__main__':
     unittest.main()
