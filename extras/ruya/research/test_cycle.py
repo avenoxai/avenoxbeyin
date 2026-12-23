@@ -268,6 +268,14 @@ class DailyCycle(unittest.TestCase):
                 self.assertEqual(len(self.model_calls), 1)
         self.assertEqual(self.rows("SELECT count(*) FROM cards"), [(0,)])
 
+    def test_research_runs_without_jev_when_only_jev_is_off(self):
+        for grant in ("research", "research_jev"):
+            with patch.object(engine.settings, "allowed", side_effect=lambda key: key != grant):
+                self.assertFalse(engine.remote_active())
+        with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "research_jev"):
+            self.assertEqual(engine.cycle()["status"], "ok")
+        self.assertEqual(self.jev_calls, [])
+
     def test_the_continuous_grant_is_not_asked_for_in_the_first_week(self):
         with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous"):
             self.assertEqual(engine.cycle()["status"], "ok")

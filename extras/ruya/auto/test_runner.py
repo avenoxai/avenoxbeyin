@@ -68,6 +68,26 @@ class Flow(unittest.TestCase):
         (self.dest/"DUR").touch()
         self.assertEqual(r.execute("weekly","run",self.now)["status"],"stopped")
 
+    def test_each_grant_opens_only_its_own_call(self):
+        def only(*grants):
+            return patch.object(r.config,"allowed",side_effect=grants.__contains__)
+        for mode,grants in (("weekly",("weekly",)),("weekly",("astra","monthly")),
+                            ("monthly",("monthly",)),("monthly",("astra","weekly"))):
+            with self.subTest(mode=mode,grants=grants),only(*grants), \
+                 patch.object(r.sys,"argv",["runner.py","run",mode]), \
+                 patch.object(r.config,"SETTINGS",{"auto_dir":str(r.HERE)}), \
+                 patch.object(r.ozet,"tam_suzgec",return_value=True), \
+                 patch.object(r,"execute",return_value={}) as execute,patch("builtins.print"):
+                with self.assertRaises(PermissionError):self.example(mode)
+                self.assertFalse((self.dest/"REPORT.md").exists())
+                self.assertEqual(r.main(),2)
+                execute.assert_not_called()
+        for extra in ((),("weekly_jev",)):
+            with self.subTest(jev=extra),only("weekly","astra",*extra), \
+                 patch.object(r.weekly_jev,"_client",side_effect=ValueError) as client:
+                self.example("weekly")
+                self.assertEqual(client.called,bool(extra))
+
     def example(self,mode,real=False,**coverage):
         monthly=mode=="monthly"
         note1="Kurgusal bahçede sulamayı iki bölgeye ayırmak gerekiyor."
