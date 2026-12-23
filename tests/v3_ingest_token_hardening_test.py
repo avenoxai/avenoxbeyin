@@ -113,9 +113,11 @@ class CommandLineTokenTest(Base):
         err = (self.root / 'server.err').open('w', encoding='utf-8')
         self.addCleanup(out.close)
         self.addCleanup(err.close)
+        # A redirected Windows console uses the ANSI code page; force one so every platform sees it.
+        env = dict(self.env, PYTHONIOENCODING='cp1254')
         proc = subprocess.Popen([sys.executable, str(CLI), '--vault', str(self.vault), 'ingest-server',
                                  '--host', '127.0.0.1', '--port', str(port), *token_args],
-                                stdout=out, stderr=err, env=self.env, cwd=self.root)
+                                stdout=out, stderr=err, env=env, cwd=self.root)
 
         def stop():
             if proc.poll() is None:
@@ -138,6 +140,15 @@ class CommandLineTokenTest(Base):
                     self.fail('server did not start')
                 time.sleep(0.1)
         return port, stop
+
+    def test_redirected_banner_is_utf8_and_starts_for_a_path_outside_the_code_page(self):
+        self.vault = self.root / 'kasa-\U0001F9E0'
+        self.vault.mkdir()
+        _, stop = self.start_cli()
+        stop()
+        out = (self.root / 'server.out').read_text(encoding='utf-8')
+        self.assertIn('İkinci Beyin Ingest', out)
+        self.assertIn(f'Kasa: {self.vault}', out)
 
     def test_token_value_on_the_command_line_still_starts_with_a_warning(self):
         # Launch entries and scripts written for 3.25.0 pass --token <value>: the server must

@@ -47,6 +47,7 @@ EXIT_CODES = {'ok': 0, 'error': 1, 'already_running': 3, 'needs_attention': 4}
 STATUSES = ('ok', 'needs_attention', 'error')
 ISSUE_LABELS = (('sync_conflict', 'sync cakismasi'), ('sync_degraded', 'sync uyarisi'),
                 ('hook', 'hook uyarisi'), ('skill_or_instruction', 'skill/talimat cakismasi'),
+                ('managed_files', 'yonetilen dosya farki'),
                 ('task', 'gorev kaydi sorunu'), ('validity', 'gecerlilik sorunu'))
 ISSUE_KINDS = tuple(kind for kind, _ in ISSUE_LABELS)
 DELIVERIES = ('shown', 'failed', 'unavailable')
@@ -119,6 +120,9 @@ def issues(sync_result, doctor_result):
     count = len(doctor_result.get('skill_conflicts') or []) + len(doctor_result.get('instruction_conflicts') or [])
     if count:
         found['skill_or_instruction'] = count
+    changes = (doctor_result.get('katman') or {}).get('degisen_yonetilen')
+    if changes:
+        found['managed_files'] = len(changes)
     for kind, key, value in (('task', 'task_completion', 'strict_issue_count'),
                              ('validity', 'validity', 'ignored_rejection_count')):
         report = doctor_result.get(key) or {}
