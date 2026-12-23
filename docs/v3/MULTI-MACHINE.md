@@ -319,6 +319,28 @@ python3 beyin.py context --no-sync "aranacak konu"
 
 Bu yalnızca bu iki komut için elle okuma yoludur; dosya sistemi yazma koruması, Hermes kancaları için bir kopya modu veya Syncthing desteği değildir. Mevcut eşitleme uyarılarını temizlemez.
 
+### Dosya eşitlemesinde üretilen görünümleri dışarıda bırakmak
+
+`daily/v3/` ve `knowledge/v3/` için Git kuralı Syncthing gibi dosya eşitlemelerinde de geçerlidir: her
+makine bu görünümleri kendi receipt'lerinden üretir. Eşitlenirlerse ve iki makine farklı metin üretiyorsa
+(örneğin saat dilimleri farklıysa) öbür makinenin dosyası `untracked receipt view preserved` ya da
+`manual receipt view edit preserved` olarak korunur, durum `degraded` kalır ve oturum başında
+`V3 sync needs attention` görünür. Gidermek için:
+
+1. İki makinede de bu iki klasörü eşitlemeden çıkar. Syncthing'de kasa klasöründeki `.stignore` dosyasına
+   şunları ekle; bu dosya eşitlenmez, her makinede ayrı yazılır:
+
+   ```text
+   /daily/v3
+   /knowledge/v3
+   ```
+
+2. Uyarının göründüğü makinede bir kez `python3 beyin.py sync --recover-views` çalıştır. Yabancı görünümler
+   silinmez, yanlarındaki `.archive/` klasörüne taşınır; makine kendi görünümlerini yeniden üretir.
+
+Receipt'ler ve notlar eşitlenmeye devam eder. Bu, makineyi salt okunur yapmaz: orada çalışan ajan
+kasaya yine yazabilir.
+
 ### Last-Session kartlarını başka bir araçla birleştirme
 
 `checkpoint` kartı şu satırlarla sınırlar. `kısa-id` 8, `sahip` ve `revizyon` 64 küçük onaltılık karakterdir.
