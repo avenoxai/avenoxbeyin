@@ -149,6 +149,14 @@ def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
     return hashlib.sha256(session.encode('utf-8')).hexdigest()[:24]
 
 
+def log_clients(harness):
+    """The two `harness` labels (often the same) under which this client's rows are found.
+
+    OMP's shell exports PI_SESSION_ID, so the CLI logs its writes as `pi` while its receipts say
+    `omp` (#1736). The session key must still match, so no other session's row counts."""
+    return harness, 'pi' if harness == 'omp' else harness
+
+
 def check_source(source):
     """A source selector must be spelled as the writer stores it: relative, forward slashes, no `.` or `..`."""
     parts = PurePosixPath(source).parts if isinstance(source, str) else ()
@@ -237,7 +245,8 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
                 return result
             result['log'] = 'present'
             if key:
-                found = _rows(log, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
+                found = _rows(log, 'session=?' + (' AND harness IN (?,?)' if client else ''),
+                              (key, *log_clients(client)) if client else (key,))
             else:
                 found = _rows(log, 'source=?', (source_key(source),))
         allowed = authorized(store, vault, {row[4] for row in found}, audience)
@@ -511,8 +520,8 @@ def receipt_evidence(store, vault, event, audience='internal'):
         if context is None:
             return dict(result, reason='not available')
         session, cutoff = context
-        rows = {ref: log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
-                                 'AND at<=?', (session, harness, key, cutoff)).fetchall() for ref, key in keys.items()}
+        rows = {ref: log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) AND source=? '
+                                 'AND at<=?', (session, *log_clients(harness), key, cutoff)).fetchall() for ref, key in keys.items()}
     allowed = authorized(store, vault, set(keys.values()), audience)
     if any(key not in allowed for key in keys.values()):
         return dict(result, reason='not available')
@@ -545,8 +554,8 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     with connect_log(store) as log:
         if not _has_log(log):
             return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
-        rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '
-                           'ORDER BY at, rowid', (key, client)).fetchall()
+        rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) '
+                           'ORDER BY at, rowid', (key, *log_clients(client))).fetchall()
     allowed = authorized(store, vault, {row[0] for row in rows}, audience)
     kinds = {}
     for source, kind, after in rows:  # first-row order; ties keep the order the rows were written

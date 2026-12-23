@@ -209,6 +209,37 @@ class InstalledWriteLogTest(unittest.TestCase):
                                 request={'event_id': event, 'summary': 'synthetic', 'refs': [source], **session})
             self.assertEqual(receipt['evidence']['status'], 'verified')
 
+    def test_an_omp_receipt_is_verified_only_by_the_write_of_its_own_shell(self):
+        # OMP's shell exports PI_SESSION_ID, so its rows carry `pi`; its receipts say `omp` (#1736).
+        key = lambda raw: hashlib.sha256(raw.encode()).hexdigest()[:24]
+        self.create('notes/omp.md', 'written in OMP', env={'PI_SESSION_ID': 'omp-one'})
+        self.create('notes/diger-istemci.md', 'written in Claude', session='omp-one')
+
+        def evidence(event_id, harness, raw, ref='notes/omp.md'):
+            return self.json('receipt', '--harness', harness, '--session', key(raw), '--event-id', event_id,
+                             '--summary', 'synthetic', '--ref', ref, env={'PI_SESSION_ID': raw})['evidence']
+        own = evidence('own', 'omp', 'omp-one')
+        self.assertEqual((own['status'], own['refs']), ('verified', {'notes/omp.md': 'written'}))
+        for name, harness, raw, ref in (('other session', 'omp', 'omp-two', 'notes/omp.md'),
+                                        ('other client', 'claude', 'omp-one', 'notes/omp.md'),
+                                        ('row of another client', 'omp', 'omp-one', 'notes/diger-istemci.md'),
+                                        ('pi reads no claude row', 'pi', 'omp-one', 'notes/diger-istemci.md')):
+            with self.subTest(name):
+                self.assertEqual(evidence(name.replace(' ', '-'), harness, raw, ref)['status'], 'claim_only')
+        # Without --session the receipt takes the ID of the OMP shell, never the one of an outer Claude Code.
+        for name, env in (('bare', {}), ('nested', {'CLAUDE_CODE_SESSION_ID': 'outer'})):
+            with self.subTest(name):
+                bare = self.json('receipt', '--harness', 'omp', '--event-id', name, '--summary', 'synthetic', '--ref',
+                                 'notes/omp.md', env=dict(env, PI_SESSION_ID='omp-one'))
+                self.assertEqual(bare['evidence']['status'], 'verified')
+        # The other readers of the log agree with the receipt.
+        listed = self.json('session-writes', '--session-key', key('omp-one'), '--client', 'omp')['writes']
+        self.assertEqual([(row['source'], row['harness']) for row in listed], [('notes/omp.md', 'pi')])
+        self.assertEqual(self.json('session-writes', '--session-key', key('omp-two'), '--client', 'omp')['writes'], [])
+        checkpoint = self.json('checkpoint', '--harness', 'omp', '--session', key('omp-one'), '--file', '-',
+                               env={'PI_SESSION_ID': 'omp-one'}, request={'title': 'OMP', 'summary': 'synthetic'})
+        self.assertEqual([note['source'] for note in checkpoint['touched']['notes']], ['notes/omp.md'])
+
     def test_implicit_nested_receipt_does_not_claim_a_prior_codex_write(self):
         source = 'notes/earlier.md'
         env = {'CODEX_THREAD_ID': 'outer-codex'}

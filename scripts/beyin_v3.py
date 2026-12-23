@@ -211,7 +211,7 @@ def raw_env_session(harness=None):
     guessed in a plain shell.
     """
     names = (("CODEX_THREAD_ID", "BEYIN_V3_SESSION_ID") if harness == "codex"
-             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "pi"
+             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness in ("pi", "omp")  # OMP's shell exports it too
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
