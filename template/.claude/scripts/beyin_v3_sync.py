@@ -508,6 +508,16 @@ def _refuse_configuration_source(source):
         raise ValueError('configuration or excluded source rejected')
 
 
+def _check_task_text_fields(fields, *, require_owner=False):
+    if require_owner or 'owner' in fields:
+        owner = fields.get('owner')
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError('explicit task owner required')
+    for field in ('title', 'project', 'next_action', 'updated_at', 'created_at'):
+        if field in fields and not isinstance(fields[field], str):
+            raise ValueError('task metadata text fields must be strings')
+
+
 def _check_task_dates(fields):
     """Write-path check for due_at/updated_at/created_at given to task-create or task-update.
 
@@ -2002,6 +2012,7 @@ class SyncEngine:
             if folded in VALID_VISIBILITIES:
                 changes = dict(changes, visibility=folded)
         _check_task_dates(changes)
+        _check_task_text_fields(changes)
         changes, redacted = self._protect_metadata(changes)
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -2364,8 +2375,6 @@ class SyncEngine:
         text, redacted = self._protect(text)
         if not isinstance(metadata.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}', metadata['id']):
             raise ValueError('stable task id required')
-        if not isinstance(metadata.get('owner'), str) or not metadata['owner'].strip():
-            raise ValueError('explicit task owner required')
         if metadata.get('status') not in TASK_STATUSES:
             raise ValueError('valid explicit task status required')
         _check_task_dates(metadata)
@@ -2379,9 +2388,7 @@ class SyncEngine:
                 metadata['visibility'] = folded
         if not isinstance(metadata.get('facts', {}), dict) or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid task facts or visibility')
-        for field in ('title', 'project', 'next_action', 'updated_at', 'created_at'):
-            if field in metadata and not isinstance(metadata[field], str):
-                raise ValueError('task metadata text fields must be strings')
+        _check_task_text_fields(metadata, require_owner=True)
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
         metadata.update(kind='task', revision=1)
