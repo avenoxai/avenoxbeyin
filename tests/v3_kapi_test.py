@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -588,6 +589,26 @@ class BridgeKapiTest(Base):
         result = self.cli('context', 'Deniz feneri', '--project', project, '--json')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(example['source'], [r['source'] for r in json.loads(result.stdout)['records']])
+
+    def test_linked_recall_line_works_as_printed_and_stays_above_the_project_summary(self):
+        self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
+        bridge.save_project_context(self.state, True)
+        project = 'Müşteri Şifre Arşiv'
+        kapi.link(self.vault, self.state, self.app, name=project, confirm=lambda text: 'yes')
+        self.receipt_in(self.app, self.start_text(self.app, 'first'), 'Önceki karar')
+        note = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                              input=json.dumps({'source': 'knowledge/concepts/liman.md', 'text': 'Liman turuncu olacak.',
+                                                'metadata': {'project': project}}), cwd=self.app, env=self.env,
+                              capture_output=True, text=True, encoding='utf-8', timeout=120)
+        self.assertEqual(note.returncode, 0, note.stderr)
+        text = self.start_text(self.app, 'second')
+        self.assertLess(text.index('For recall'), text.index('Önceki karar'))  # instructions, then vault data
+        line = text.split('For recall within this project: ', 1)[1].split('\n', 1)[0].removesuffix('.')
+        arguments = ['turuncu liman' if value == 'topic' else value for value in shlex.split(line)]
+        self.assertEqual(arguments[-3:], ['--project', project, '--json'])
+        result = self.cli(*arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([row['source'] for row in json.loads(result.stdout)['records']], ['knowledge/concepts/liman.md'])
 
     def test_linked_note_hint_fits_a_tight_budget_and_respects_the_receipt_gate(self):
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)
