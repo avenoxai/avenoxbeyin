@@ -2111,6 +2111,43 @@ def knowledge_freshness(vault, db, now=None):
     }
 
 
+def missing_receipt_refs(vault, db):
+    """How many receipt refs name a file that is no longer there (#1740). Counts only, for doctor.
+
+    A receipt never changes, so a note that was renamed, moved or deleted leaves its old path in it.
+    With the note its visibility is gone too: the path may be a private one, so none is reported.
+    A source the last sync indexed is not looked up again; every other path costs one stat."""
+    indexed = {source for source, in db.execute('SELECT source FROM markdown_sources')}
+    looked_up = {}
+    total = missing = affected = 0
+    for payload, in db.execute('SELECT payload FROM receipts'):
+        try:
+            event = json.loads(payload)
+            refs = [] if external_work_reason(event) else _event_refs(event)
+        except (ValueError, AttributeError):
+            continue
+        for ref in refs:
+            if ref not in indexed and ref not in looked_up:
+                looked_up[ref] = _vault_path_missing(vault, ref)
+        gone = sum(looked_up.get(ref, False) for ref in refs)
+        total, missing, affected = total + len(refs), missing + gone, affected + bool(gone)
+    return {'refs': total, 'missing': missing, 'receipts': affected}
+
+
+def _vault_path_missing(vault, relative):
+    """Only a path the system says is absent; one that cannot be checked is not called missing."""
+    relative = relative.replace('\\', '/')
+    if relative.startswith('/') or os.path.splitdrive(relative)[0] or '..' in relative.split('/'):
+        return False
+    try:
+        os.stat(os.path.join(vault, relative))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def _fold_tr(text):
     return (text.replace('\u0130', 'i').replace('I', 'i').lower().replace('\u0307', '')
             .translate(str.maketrans('ıüşğöç', 'iusgoc')))

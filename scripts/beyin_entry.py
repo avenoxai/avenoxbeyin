@@ -1616,6 +1616,11 @@ def human_result(result, command, installed_version=None):
                 lines.append('Son bilgi damıtması: ' + time_text + ' (o tarihten beri ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı)')
             else:
                 lines.append('Son bilgi damıtması: henüz kavram notu damıtılmadı (toplam ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı; çalıştıkça oluşur)')
+        gone = result.get('receipt_refs') or {}
+        if gone.get('missing'):
+            lines.append(f"Oturum kayıtlarındaki yollar (bilgi): {gone['refs']} bağlantıdan {gone['missing']} tanesinin dosyası "
+                         f"bulunamadı ({gone['receipts']} kayıtta). Not taşınmış, adı değişmiş ya da silinmiş olabilir; "
+                         'eski kayıtlar değiştirilmez, bir şey yapmanıza gerek yok.')
         scheduled = result.get('scheduled_check') or {}
         if scheduled.get('status') == 'ok':
             lines.append('Zamanlanmış denetim (bilgi): son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, sağlıklı.')

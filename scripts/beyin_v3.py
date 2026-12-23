@@ -3443,6 +3443,13 @@ def main(argv=None, return_result=False, outside_check=True):
                         result['knowledge_freshness'] = knowledge_freshness(vault, db, now=time.time())
             except Exception as exc:
                 result['knowledge_freshness'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            try:  # information only (#1740): old paths in receipts are expected and never raise the status
+                if store is not None:
+                    from beyin_v3_projections import missing_receipt_refs
+                    with store._connect() as db:
+                        result['receipt_refs'] = missing_receipt_refs(vault, db)
+            except Exception as exc:
+                result['receipt_refs'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['instruction_conflicts'] = check_instruction_conflicts(vault)
             result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
             # Entries beside the skills that this vault never owned. Information only.
