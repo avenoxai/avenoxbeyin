@@ -9,6 +9,9 @@ import subprocess
 import sys
 import tempfile
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True  # a __pycache__ here would be imported, and later refused by the upgrade
+
 HERE = Path(__file__).resolve().parent
 VERSION = "0.6.0"
 FLAGS = ("astra", "research", "continuous", "weekly", "monthly", "center",

@@ -103,6 +103,26 @@ class RuyaPackage(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(list(skill.rglob("__pycache__")), [])
 
+    def test_the_installer_leaves_its_source_folder_as_it_was(self):
+        # Without -B too: the source folder is what skill-import copies and the upgrade compares.
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            source, vault = base/"kaynak/ruya", base/"kasa"
+            shutil.copytree(ROOT/"extras/ruya", source, ignore=shutil.ignore_patterns("__pycache__"))
+            vault.mkdir()
+            (vault/"beyin.py").write_text("import sys; print(sys.argv[1:])\n", encoding="utf8")
+            (vault/".beyin-runtime.json").write_text("{}", encoding="utf8")
+            env = inherited_env()
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            env.pop("PYTHONPYCACHEPREFIX", None)
+            before = sorted(str(p) for p in source.rglob("*"))
+            result = subprocess.run([sys.executable, "-I", "-X", "utf8", str(source/"kur.py"), "install", "--vault", str(vault)],
+                                    env=env, cwd=base, capture_output=True, text=True, encoding="utf8", timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("--plan", result.stdout)
+            self.assertEqual(sorted(str(p) for p in source.rglob("*")), before)
+
     def test_upgrade_follows_client_links_to_the_shared_copy(self):
         # Outside Windows skill-import links .claude and .kiro to the .agents copy by default.
         import os
