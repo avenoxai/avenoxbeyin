@@ -2807,6 +2807,7 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "ingest-server":
             _ensure_scripts_path()
             import beyin_v3_ingest_server
+            utf8_output()
             beyin_v3_ingest_server.run_server(vault, host=args.host, port=args.port, token=args.token)
             return 0
         elif args.command == "init":
