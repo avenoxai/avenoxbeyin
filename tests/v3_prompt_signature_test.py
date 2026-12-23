@@ -148,6 +148,37 @@ class PromptSignatureTest(unittest.TestCase):
             result = self.store.context_for('claude', QUERY, strict=True)
         self.assertEqual(self.ids(result), {'second'})
 
+    def test_a_note_made_private_during_the_second_search_is_not_delivered(self):
+        # The first search loses 'target', so a second one reads everything; 'second' turns
+        # private after that read, while its passages are ranked.
+        original, passes = passage.build, []
+
+        def build(*args, **kwargs):
+            passes.append(1)
+            if len(passes) == 1:
+                self.note.unlink()
+            else:
+                self.rewrite(self.second, 'visibility: internal', 'visibility: private ')
+            return original(*args, **kwargs)
+        with patch.object(passage, 'build', build):
+            result = self.store.context_for('claude', QUERY, strict=True)
+        self.assertEqual(len(passes), 2)
+        self.assertEqual(result['records'], [])
+        self.assertTrue(result['abstained'])
+
+    def test_a_search_that_read_everything_is_checked_too(self):
+        with self.store._connect() as db:
+            db.execute("DELETE FROM metadata WHERE key='source_signature_epoch'")
+        original = passage.build
+
+        def build(*args, **kwargs):
+            if self.note.exists():
+                self.note.unlink()
+            return original(*args, **kwargs)
+        with patch.object(passage, 'build', build):
+            result = self.store.context_for('claude', QUERY, strict=True)
+        self.assertEqual(self.ids(result), {'second'})
+
     def test_ordinary_edit_is_read_and_left_out(self):
         self.write('target', 'Nebula kalibrasyon planı iptal edildi.')
         result, read = self.search()

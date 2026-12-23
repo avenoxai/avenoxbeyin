@@ -1024,15 +1024,16 @@ def context_for(store, harness, query, project=None, audience="internal", status
         statuses = [statuses]
     records, unchanged = store._signed_records()
     args = (store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending, write)
-    result = _context_from(*args, records, unchanged)
-    if unchanged is None or not result["records"]:
-        return result
-    # A signature misses a rewrite that kept size and times, such as a note made private.
-    delivered = {r["id"] for r in result["records"]}
-    current, _stale = store._eligible(audience, project, records=[r for r in records if r["id"] in delivered])
-    if {r["id"] for r in current} == delivered:
-        return result
-    return _context_from(*args, records, None)
+    for trusted in (unchanged, None):
+        result = _context_from(*args, records, trusted)
+        # Read what is about to be delivered: a signature misses a rewrite that kept size and
+        # times, and a note can change or turn private while the passages are ranked.
+        delivered = {r["id"] for r in result["records"]}
+        current, _stale = store._eligible(audience, project, records=[r for r in records if r["id"] in delivered])
+        if {r["id"] for r in current} == delivered:
+            return result
+    # Notes changed during both searches: deliver nothing rather than an unverified note.
+    return pack_context([], limit, budget_chars, result["stale_count"])
 
 
 def _context_from(store, query, project, audience, statuses, limit, budget_chars, today, fallback_pending,
