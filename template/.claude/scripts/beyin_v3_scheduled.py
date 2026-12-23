@@ -14,6 +14,9 @@ reach another machine whose health it does not describe. Files:
   whether an OS notification was really seen cannot be known (osascript returns 0 under Focus,
   a Windows toast can drop silently), so the notification is an extra channel, never the only
   one. The first session that claims the line says it once; a healthy run takes it back.
+  It also carries the open topics of Threads.md that got no new date for two weeks (#1401), as
+  counts and at most every REMIND_SECONDS. That is a reminder, never an issue: it changes neither
+  the status nor the exit code and sends no OS notification.
 
 The notification is opt-in (`scheduled-check --notify`) and uses only what the platform ships:
 Windows PowerShell 5.1 toast on Windows, osascript on macOS, notify-send on Linux. It fires on
@@ -51,6 +54,7 @@ ISSUE_LABELS = (('sync_conflict', 'sync cakismasi'), ('sync_degraded', 'sync uya
                 ('task', 'gorev kaydi sorunu'), ('validity', 'gecerlilik sorunu'))
 ISSUE_KINDS = tuple(kind for kind, _ in ISSUE_LABELS)
 DELIVERIES = ('shown', 'failed', 'unavailable')
+THREAD_COUNTS = ('open', 'stale', 'undated', 'days')
 
 
 def _utc(seconds):
@@ -132,6 +136,33 @@ def issues(sync_result, doctor_result):
     return found
 
 
+def thread_counts(vault, state, now):
+    """Counts from triage's own scan of Threads.md: never a title, a date or a path. A topic without a
+    readable date is counted apart, so "0 stale" does not pass for "all current"."""
+    try:
+        from beyin_v3_triage import scan_stale_threads
+        report = scan_stale_threads(Path(vault), now, state=Path(state))
+    except Exception:  # a reminder must never fail the health check
+        return {'status': 'unavailable'}
+    if report['status'] != 'ok':
+        return {'status': report['status']}  # off, absent or unavailable: unknown is not zero
+    return {'status': 'ok', 'open': report['open_count'], 'stale': report['stale_count'],
+            'undated': report['undated_count'], 'days': report['stale_days_threshold']}
+
+
+def known_thread_counts(value):
+    """The counts of a record, or None: only this module's own numbers pass on."""
+    if not isinstance(value, dict):
+        return None
+    counts = {key: value.get(key) for key in THREAD_COUNTS}
+    return counts if all(type(count) is int and 0 <= count < 10 ** 6 for count in counts.values()) else None
+
+
+def thread_message(counts):
+    return ('Beyin: ' + str(counts['stale']) + ' acik konuda en az ' + str(counts['days']) + ' gundur yeni tarih yok (toplam ' +
+            str(counts['open']) + ', tarihsiz ' + str(counts['undated']) + ') - ayrinti: beyin.py triage')
+
+
 def message(status, found, reminder=False):
     """The notification text: issue kinds and counts, never a note title or a path."""
     if status == 'ok':
@@ -210,6 +241,15 @@ def show(text, platform=None):
         return 'failed'
 
 
+def _due(last, now):
+    """True when something was never said, or last said REMIND_SECONDS ago or more (or in the future)."""
+    try:
+        since = now - _seconds(last) if isinstance(last, str) else None
+    except ValueError:
+        since = None
+    return since is None or not 0 <= since < REMIND_SECONDS
+
+
 def decide(previous, status, now):
     """(text or None, reminder): what to tell the user for this run, given the last record.
 
@@ -217,15 +257,10 @@ def decide(previous, status, now):
     problem says so and a first healthy run stays quiet. A failed check changes nothing.
     """
     told = previous.get('told_status') if previous.get('told_status') in STATUSES else 'ok'
-    last = previous.get('told_at')
-    try:
-        since = now - _seconds(last) if isinstance(last, str) else None
-    except ValueError:
-        since = None
     if status == 'needs_attention':
         if told != 'needs_attention':
             return 'attention', False
-        if since is None or not 0 <= since < REMIND_SECONDS:
+        if _due(previous.get('told_at'), now):
             return 'attention', True
     elif status == 'ok' and told == 'needs_attention':
         return 'recovered', False
@@ -265,10 +300,20 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             # The type only: a child's message can quote a note path.
             record['error'] = type(exc).__name__
         record['finished_at'] = _utc(time.time() if now is None else now)
-        for key in ('told_status', 'told_at'):
+        for key in ('told_status', 'told_at', 'threads_told_at'):
             if key in previous:
                 record[key] = previous[key]
         record['notify'] = bool(notify)
+        waiting = _read(state / NOTICE_FILE) or {}
+        notice = dict(waiting)
+        if record['status'] != 'error':
+            record['threads'] = thread_counts(vault, state, started)
+            counts = known_thread_counts(record['threads'])
+            if counts and not counts['stale']:
+                notice.pop('threads', None)  # an unsaid reminder that no longer holds
+            elif counts and ('threads' in notice or _due(previous.get('threads_told_at'), started)):
+                notice['threads'] = thread_message(counts)
+                record['threads_told_at'] = record['finished_at']
         kind, reminder = decide(previous, record['status'], started)
         if kind:
             text = message(record['status'], record.get('issues', {}), reminder)
@@ -276,18 +321,23 @@ def run(vault, state, cli, notify=False, now=None, display=None):
             record['told_at'] = record['finished_at']
             # The session line is the channel that always works; a recovery takes back an unsaid one.
             if kind == 'attention':
-                _write(state / NOTICE_FILE, {'schema': 1, 'at': record['finished_at'], 'text': text})
+                notice['text'] = text
             else:
-                (state / NOTICE_FILE).unlink(missing_ok=True)
+                notice.pop('text', None)
             if notify:
                 delivery = (display or show)(text)
                 record['notification'] = delivery if delivery in DELIVERIES else 'failed'
+        if notice != waiting:
+            if 'text' in notice or 'threads' in notice:
+                _write(state / NOTICE_FILE, dict(notice, schema=1, at=record['finished_at']))
+            else:
+                (state / NOTICE_FILE).unlink(missing_ok=True)
         _write(state / RECORD_FILE, record)
         # A timestamp rounded to a second cannot tell whether this run queued a
         # notice: repeated checks may finish in the same second, and a session
         # may already have consumed the previous notice. Report the actual
         # pending state without adding another persisted setting.
-        result = dict(record, session_notice_pending=_read(state / NOTICE_FILE) is not None)
+        result = dict(record, session_notice_pending='text' in (_read(state / NOTICE_FILE) or {}))
         return result, EXIT_CODES[record['status']]
 
 
@@ -311,6 +361,9 @@ def doctor(state, now=None):
     if isinstance(found, dict):
         shown['issues'] = {kind: count for kind, count in found.items()
                            if kind in ISSUE_KINDS and type(count) is int and 0 < count < 10 ** 6}
+    counts = known_thread_counts(record.get('threads'))
+    if counts:
+        shown['threads'] = counts
     if record.get('error') in ('RuntimeError', 'ValueError', 'TimeoutExpired', 'OSError', 'JSONDecodeError'):
         shown['error'] = record['error']
     elif record['status'] == 'error':
@@ -328,7 +381,7 @@ def doctor(state, now=None):
 
 
 def session_notice(state):
-    """The line for a run that found a problem; said by one session, once.
+    """The line for a run that found a problem, and the one about quiet topics; said by one session, once.
 
     The notice is claimed by renaming it first, so two sessions opening together cannot both
     print it. Only a text this module wrote passes (ASCII, one line, bounded)."""
@@ -344,8 +397,11 @@ def session_notice(state):
         value = _read(claimed) or {}
     finally:
         claimed.unlink(missing_ok=True)
-    text = value.get('text')
-    if not isinstance(text, str) or not text.startswith('Beyin') or len(text) > 300 \
-            or not text.isascii() or '\n' in text or '\r' in text:
-        return ''
-    return 'Zamanlanmis denetim dikkat gerektiren bir sonuc buldu; kullaniciya soyle: ' + text + '\n'
+    lines = ''
+    for key, lead in (('text', 'Zamanlanmis denetim dikkat gerektiren bir sonuc buldu; kullaniciya soyle: '),
+                      ('threads', 'Zamanlanmis denetim acik konulari saydi; kullaniciya soyle, sormadan konu kapatma: ')):
+        text = value.get(key)
+        if isinstance(text, str) and text.startswith('Beyin') and len(text) <= 300 \
+                and text.isascii() and '\n' not in text and '\r' not in text:
+            lines += lead + text + '\n'
+    return lines

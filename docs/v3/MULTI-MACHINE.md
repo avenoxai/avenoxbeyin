@@ -42,7 +42,7 @@ kopyalama talimatı değildir.
 | `.presence/` | yalnız `parallel-sessions` açıksa | Açık oturumlar için kısa ömürlü JSON işaretleridir. Oturum kimliği ve zaman damgaları taşır; istem metni ya da çalışma klasörü taşımaz. Git ya da bulut eşitlemesi, bu metadata'yı da taşır. |
 | `knowledge/conversations/` | yalnız chat trace açık ve özet yazılmışsa | Kullanıcı/ajan konuşmasından üretilen Markdown özetleridir; not metni gibi eşitlenir ve içerik taşıyabilir. |
 | `daily/v3/`, `knowledge/v3/` | hayır | Bu görünümler yerel veritabanındaki receipt'lerden üretilir (`beyin_v3_projections.py` `project_receipts()`). Receipt'ler eşitlendiyse aynı saat dilimindeki iki makinede aynı çıkar; dosya adı makinenin yerel günüdür, farklı saat dilimindeki makineler aynı receipt'i farklı güne koyabilir. Git'e alınırlarsa öbür makineden gelen dosya elle düzenlenmiş sayılır (`manual receipt view edit preserved`) ve o görünüm artık güncellenmez. |
-| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makine **aynı sürüme** geçerken onu kendi bloğu sayar ve çakışma vermez; ancak ara sürüm atlanırsa (ör. ilk makine `3.20`'ye geçtikten sonra öbür makine doğrudan daha yeni bir bloğa sahip sürüme geçerse) kurucu bunu yönetilen blok değişikliği (`Reinstall conflict: managed file changed AGENTS.md`) olarak bildirir. Bu durumda `<!-- beyin-v3:start -->`...`<!-- beyin-v3:end -->` dışındaki kullanıcı metnini koruyarak ara sürümle hizalayın ya da bloğu güncelleyin. |
+| `AGENTS.md`, `CLAUDE.md` | evet | Kullanıcının kendi talimatları da bu dosyalardadır. 3.7.0'dan beri Beyin bloğu makine yolu taşımaz (`python3 beyin.py sync`), aynı sürümü kuran her makinede aynıdır. Önce güncelleyen makinenin bloğu git'le öbürüne gelirse öbür makine **aynı sürüme** geçerken onu kendi bloğu sayar ve çakışma vermez. Ara sürüm atlanırsa da (ör. ilk makine `3.20`'ye geçtikten sonra öbür makine doğrudan daha yeni bir bloğa sahip sürüme geçerse) kurucu 3.7.0 ve sonrasının resmi bloklarını birebir tanır ve yenisiyle değiştirir (#1215). İşaretlerin (`<!-- beyin-v3:start -->`...`<!-- beyin-v3:end -->`) içinde tek karakterlik bir düzenleme varsa, blok parça seçimleriyle (ör. kapalı companion) kısaltılmışsa ya da kurucu bu listeyi taşımayan bir sürümse güncelleme `Reinstall conflict: managed file changed AGENTS.md` ile durur. Bu durumda kendi satırlarını işaretlerin dışına taşı ve bloğu bu makinede kurulu sürümün metnine döndür. |
 | Kurulum dosyaları | hayır | Bir kısmı bu makinenin yollarını taşır (`.beyin-runtime.json`, hook dosyaları, Hermes ve OMP eklentileri); geri kalanı bu makinede kurulu sürüme aittir. Güncellemeyi önce yapan makinenin dosyaları git'le öbürüne geçerse o makinenin kurulum kaydıyla uyuşmaz; yeniden kurulum `Reinstall conflict: managed file changed` hatasıyla durur. |
 
 `--daily-layout flat` seçildiğinde üretilen günlükler `daily/YYYY-MM-DD.md` içindedir.
@@ -318,6 +318,28 @@ python3 beyin.py context --no-sync "aranacak konu"
 İlk komut (`--json` eklemeden) yerel indeksi yeniler; `daily/v3/` veya `knowledge/v3/` görünümlerini üretmez. İkinci komut mevcut indeksi okur; yeni notlar geldikten sonra önce ilk komutu yinele. Yenileme bekleyen bir kaynak işlemi veya çakışma nedeniyle durursa, durumu ana kasada incele; ikinci kopyada normal `sync` veya `recover-views` çalıştırarak devam etme.
 
 Bu yalnızca bu iki komut için elle okuma yoludur; dosya sistemi yazma koruması, Hermes kancaları için bir kopya modu veya Syncthing desteği değildir. Mevcut eşitleme uyarılarını temizlemez.
+
+### Dosya eşitlemesinde üretilen görünümleri dışarıda bırakmak
+
+`daily/v3/` ve `knowledge/v3/` için Git kuralı Syncthing gibi dosya eşitlemelerinde de geçerlidir: her
+makine bu görünümleri kendi receipt'lerinden üretir. Eşitlenirlerse ve iki makine farklı metin üretiyorsa
+(örneğin saat dilimleri farklıysa) öbür makinenin dosyası `untracked receipt view preserved` ya da
+`manual receipt view edit preserved` olarak korunur, durum `degraded` kalır ve oturum başında
+`V3 sync needs attention` görünür. Gidermek için:
+
+1. İki makinede de bu iki klasörü eşitlemeden çıkar. Syncthing'de kasa klasöründeki `.stignore` dosyasına
+   şunları ekle; bu dosya eşitlenmez, her makinede ayrı yazılır:
+
+   ```text
+   /daily/v3
+   /knowledge/v3
+   ```
+
+2. Uyarının göründüğü makinede bir kez `python3 beyin.py sync --recover-views` çalıştır. Yabancı görünümler
+   silinmez, yanlarındaki `.archive/` klasörüne taşınır; makine kendi görünümlerini yeniden üretir.
+
+Receipt'ler ve notlar eşitlenmeye devam eder. Bu, makineyi salt okunur yapmaz: orada çalışan ajan
+kasaya yine yazabilir.
 
 ### Last-Session kartlarını başka bir araçla birleştirme
 

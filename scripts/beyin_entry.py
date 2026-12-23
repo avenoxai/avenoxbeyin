@@ -784,6 +784,14 @@ def doctor_attention_count(result):
     return count
 
 
+def _thread_count_lines(threads, command):
+    """The scheduled check's Threads.md counts (#1401) as one information line, [] when no topic needs a look."""
+    if not isinstance(threads, dict) or not (threads.get('stale') or threads.get('undated')):
+        return []
+    return ['Açık konular (bilgi): toplam {open}, en az {days} gündür yeni tarih almayan {stale}, tarihsiz {undated}. '
+            'Liste: '.format_map(threads) + command + ' triage']
+
+
 def _queue_needs_action(queue):
     """True when the offline queue line names something the user has to run (#965 summary)."""
     if not (queue.get('enabled') or queue.get('queue_exists')):
@@ -1149,6 +1157,7 @@ def human_result(result, command, installed_version=None):
             lines.append(notification[result['notification']])
         if status == 'needs_attention' and result.get('session_notice_pending') is True:
             lines.append('Sonraki ajan oturumunun acilisinda da tek satir olarak soylenecek.')
+        lines.extend(map(turkish_to_ascii, _thread_count_lines(result.get('threads'), 'beyin.py')))
         return '\n'.join(lines)
     if result.get('error'):
         if command == 'update' and update_conflict_text(result.get('message')):
@@ -1693,6 +1702,7 @@ def human_result(result, command, installed_version=None):
                           else 'denetim tamamlanamadı') +
                          '. Ayrıntı için: ' + py_cmd + ' beyin.py ' + detail + '; düzelttikten sonra kaydı yenilemek için: ' +
                          py_cmd + ' beyin.py scheduled-check')
+        lines.extend(_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
         for conflict in result.get('instruction_conflicts', []):
             lines.append('Talimat çelişkisi: ' + plain_text(conflict['file']) + ' içinde V2 derleyici ifadesi var ("' +
                          plain_text(conflict.get('snippet', '')) + '"). Bu metin V3 ajan damıtmasıyla çelişiyor; eski derleyici talimatlarını kaldırın.')

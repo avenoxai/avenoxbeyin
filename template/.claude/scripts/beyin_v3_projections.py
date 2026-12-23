@@ -1112,7 +1112,10 @@ def record_checkpoints(engine, events):
 
 
 def _latest_receipts(db):
-    """Latest receipt time per (harness, session); a missing or unreadable created_at never covers a checkpoint."""
+    """Latest receipt time per (harness, session); a missing or unreadable created_at never covers a checkpoint.
+
+    A checkpoint carries the session's 24-hex key. A receipt may store the client's own ID instead (#1415),
+    so it counts under that ID and under its key."""
     latest = {}
     for (payload,) in db.execute('SELECT payload FROM receipts'):
         try:
@@ -1120,8 +1123,12 @@ def _latest_receipts(db):
             created = datetime.fromisoformat(receipt['created_at']).timestamp()
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
-        key = (receipt.get('harness'), receipt.get('session'))
-        latest[key] = max(created, latest.get(key, created))
+        harness, session = receipt.get('harness'), receipt.get('session')
+        names = {session}
+        if isinstance(session, str) and not re.fullmatch('[0-9a-f]{24}', session):
+            names.add(hashlib.sha256(session.encode()).hexdigest()[:24])
+        for name in names:
+            latest[harness, name] = max(created, latest.get((harness, name), created))
     return latest
 
 

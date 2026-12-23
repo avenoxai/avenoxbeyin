@@ -154,8 +154,8 @@ class CliTest(unittest.TestCase):
         self.assertIn('tamamlanamadi', entry.human_result({'status': 'error', 'error': 'RuntimeError'}, 'scheduled-check'))
 
 
-class NotifyTest(unittest.TestCase):
-    """run() with a stand-in CLI and the notifier replaced: when it speaks, what it says."""
+class RunCase(unittest.TestCase):
+    """run() with a stand-in CLI and the notifier replaced."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix='v3-scheduled-notify-')
@@ -179,6 +179,10 @@ class NotifyTest(unittest.TestCase):
         record, code = scheduled.run(self.vault, self.state, self.cli, notify=notify, now=self.now,
                                      display=self.display)
         return record, code
+
+
+class NotifyTest(RunCase):
+    """When it speaks, what it says."""
 
     def test_only_a_change_or_a_weekly_reminder_speaks(self):
         self.assertEqual(self.step(HEALTHY)[1], 0)
@@ -476,6 +480,144 @@ class InstalledTest(unittest.TestCase):
         self.assertEqual(doctor.returncode, 0, doctor.stderr)
         self.assertEqual(json.loads(doctor.stdout)['scheduled_check']['status'], 'needs_attention')
         self.assertIn('kullaniciya soyle: Beyin: sync cakismasi (1)', self.session_start())
+
+
+THREADS = """# Threads
+
+## Active Threads
+### {private}
+2026-10-01: ilk not
+### \u0130kinci konu
+2026-11-02: bekliyor
+### Yeni konu
+{recent}: bug\u00fcn
+### Tarihsiz konu
+Sonra bak.
+
+## Closed
+### Bitmi\u015f konu
+2026-01-01: kapand\u0131
+"""
+
+
+class ThreadCountsTest(RunCase):
+    """The open topics of Threads.md that got no new date, as counts in the same record and line (#1401)."""
+
+    def setUp(self):
+        super().setUp()
+        path = mock.patch.object(sys, 'path', [str(SCRIPTS), *sys.path])
+        path.start()
+        self.addCleanup(path.stop)
+        self.folder = self.vault / '850-Companion'
+        self.folder.mkdir()
+        self.threads(recent='2027-01-15')  # self.now starts on this day
+
+    def threads(self, recent):
+        (self.folder / 'Threads.md').write_text(THREADS.format(private=PRIVATE, recent=recent), encoding='utf-8')
+
+    def waiting(self):
+        path = self.state / scheduled.NOTICE_FILE
+        return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+
+    def test_quiet_topics_are_counted_said_once_a_week_and_never_an_issue(self):
+        record, code = self.step(HEALTHY)
+        self.assertEqual((code, record['status'], record['issues']), (0, 'ok', {}))
+        self.assertEqual(record['threads'], {'status': 'ok', 'open': 4, 'stale': 2, 'undated': 1, 'days': 14})
+        self.assertFalse(record['session_notice_pending'], 'that field names the health line only')
+        line = scheduled.session_notice(self.state)
+        self.assertEqual(line, 'Zamanlanmis denetim acik konulari saydi; kullaniciya soyle, sormadan konu kapatma: '
+                               'Beyin: 2 acik konuda en az 14 gundur yeni tarih yok (toplam 4, tarihsiz 1)'
+                               ' - ayrinti: beyin.py triage\n')
+        for _ in range(6):
+            self.step(HEALTHY)
+        self.assertEqual(self.waiting(), {}, 'not every night')
+        self.step(HEALTHY)
+        self.assertIn('Beyin: 2 acik konuda', scheduled.session_notice(self.state))
+        self.assertEqual(self.shown, [], 'no OS notification for a reminder')
+        stored = (self.state / scheduled.RECORD_FILE).read_text(encoding='utf-8')
+        for secret in (PRIVATE, '2026-10-01', 'Threads.md'):
+            self.assertNotIn(secret, line + stored)
+
+    def test_an_unsaid_reminder_follows_the_file(self):
+        self.step(HEALTHY)
+        self.assertIn('Beyin: 2 acik konuda', self.waiting()['threads'])
+        text = (self.folder / 'Threads.md').read_text(encoding='utf-8')
+        (self.folder / 'Threads.md').write_text(text.replace('2026-11-02', '2027-01-16'), encoding='utf-8')
+        self.step(HEALTHY)
+        self.assertIn('Beyin: 1 acik konuda', self.waiting()['threads'])
+        (self.folder / 'Threads.md').write_text('# Threads\n\n## Active Threads\n', encoding='utf-8')
+        record, _ = self.step(HEALTHY)
+        self.assertEqual((record['threads']['open'], record['threads']['stale'], self.waiting()), (0, 0, {}))
+
+    def test_the_health_line_and_the_reminder_do_not_take_each_other_back(self):
+        self.step(HEALTHY)
+        record, _ = self.step(TROUBLED)
+        self.assertTrue(record['session_notice_pending'])
+        self.assertEqual(set(self.waiting()), {'schema', 'at', 'text', 'threads'})
+        self.step(HEALTHY)
+        self.assertEqual(set(self.waiting()), {'schema', 'at', 'threads'}, 'the recovery takes back its own line')
+        self.step(TROUBLED)
+        both = scheduled.session_notice(self.state)
+        self.assertEqual([line.split(':')[1] for line in both.splitlines()], [' Beyin', ' Beyin'])
+        self.assertIn('sync cakismasi (2)', both)
+        self.assertEqual(scheduled.session_notice(self.state), '', 'said once')
+
+    def test_a_waiting_line_is_left_alone_and_a_clock_set_back_does_not_silence_it(self):
+        self.step(TROUBLED)
+        path = self.state / scheduled.NOTICE_FILE
+        before = path.read_bytes()
+        with mock.patch.object(scheduled, '_due', return_value=False), \
+                mock.patch.object(scheduled, 'thread_counts', return_value={'status': 'unavailable'}):
+            self.step(TROUBLED)
+        self.assertEqual(path.read_bytes(), before, 'a run with nothing new must not say a claimed line again')
+        scheduled.session_notice(self.state)
+        self.step(HEALTHY, days=-30)
+        self.assertIn('Beyin: 2 acik konuda', self.waiting()['threads'])
+
+    def test_an_unreadable_or_private_file_is_unknown_not_zero(self):
+        self.step(HEALTHY)
+        text = (self.folder / 'Threads.md').read_text(encoding='utf-8')
+        (self.folder / 'Threads.md').write_text('---\nvisibility: private\n---\n' + text, encoding='utf-8')
+        record, code = self.step(HEALTHY)
+        self.assertEqual((record['threads'], code), ({'status': 'unavailable'}, 0))
+        self.assertIn('threads', self.waiting(), 'an unknown count takes nothing back')
+        self.assertNotIn('threads', scheduled.doctor(self.state))
+        with mock.patch.dict(sys.modules, {'beyin_v3_triage': None}):
+            self.assertEqual(self.step(HEALTHY)[0]['threads'], {'status': 'unavailable'})
+        (self.folder / 'Threads.md').unlink()
+        self.assertEqual(self.step(HEALTHY)[0]['threads'], {'status': 'absent'})
+
+    def test_a_failed_check_counts_nothing_and_keeps_the_weekly_rhythm(self):
+        told = self.step(HEALTHY)[0]['threads_told_at']
+        scheduled.session_notice(self.state)
+        (self.cli.parent / 'outputs.json').write_text('{}', encoding='utf-8')
+        self.now += 86400
+        record, code = scheduled.run(self.vault, self.state, self.cli, now=self.now)
+        self.assertEqual((record['status'], code, record['threads_told_at']), ('error', 1, told))
+        self.assertNotIn('threads', record)
+        self.step(HEALTHY)
+        self.assertEqual(self.waiting(), {})
+
+    def test_doctor_and_the_human_lines_show_the_numbers_only(self):
+        record, _ = self.step(HEALTHY)
+        shown = scheduled.doctor(self.state, now=self.now)
+        self.assertEqual(shown['threads'], {'open': 4, 'stale': 2, 'undated': 1, 'days': 14})
+        entry = load('beyin_entry_thread_counts', ROOT / 'scripts/beyin_entry.py')
+        text = entry.human_result(record, 'scheduled-check')
+        self.assertIn('Acik konular (bilgi): toplam 4, en az 14 gundur yeni tarih almayan 2, tarihsiz 1. '
+                      'Liste: beyin.py triage', text)
+        self.assertTrue(text.isascii())
+        report = {'status': 'observed_metadata', 'scheduled_check': shown}
+        self.assertIn('Açık konular (bilgi): toplam 4', entry.human_result(report, 'doctor'))
+        self.assertEqual(entry.doctor_attention_count(report), 0)
+        for threads in ({'open': 4, 'stale': 0, 'undated': 0, 'days': 14}, None):
+            shown['threads'] = threads
+            self.assertNotIn('konular', entry.human_result(report, 'doctor'))
+        for broken in ({'status': 'ok', 'open': PRIVATE, 'stale': 2, 'undated': 1, 'days': 14},
+                       {'status': 'ok', 'open': 4, 'stale': True, 'undated': 1, 'days': 14},
+                       {'status': 'ok', 'open': 4, 'stale': -1, 'undated': 1, 'days': 14}, {'status': 'ok'}, 7):
+            (self.state / scheduled.RECORD_FILE).write_text(json.dumps(dict(record, threads=broken)), encoding='utf-8')
+            self.assertNotIn('threads', scheduled.doctor(self.state))
 
 
 if __name__ == '__main__':
