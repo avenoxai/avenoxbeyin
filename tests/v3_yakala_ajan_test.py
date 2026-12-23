@@ -1398,6 +1398,20 @@ class AgentEventsTest(AgentFiles):
         self.assertTrue(result['ok'])
         self.assertFalse(result['denied'])
 
+    def test_unicode_line_separators_do_not_hide_the_result(self):
+        # JSON may carry these characters raw; only \n ends a JSONL record.
+        session = str(uuid.uuid4())
+        for separator in ('\u2028', '\u2029', '\x85'):
+            text = 'İlk satır.' + separator + 'Son satır.'
+            streams = {'claude': [{'type': 'result', 'subtype': 'success', 'is_error': False,
+                                   'session_id': session, 'result': text}],
+                       'codex': [{'type': 'thread.started', 'thread_id': session},
+                                 {'type': 'turn.completed', 'note': text}]}
+            for client, rows in streams.items():
+                with self.subTest(client=client, separator=hex(ord(separator))):
+                    result = self.events(client, rows)
+                    self.assertEqual((result['ok'], result['session_id']), (True, session))
+
     def test_claude_error_result_reports_its_reason_not_the_subtype(self):
         # Real Claude Code 2.1.x: a usage limit ends with subtype 'success', is_error true.
         result = self.events('claude', [{'type': 'result', 'subtype': 'success', 'is_error': True,

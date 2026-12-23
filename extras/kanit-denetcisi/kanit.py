@@ -65,7 +65,8 @@ def satirlar(yol):
     if boy > OKUMA_SINIRI:
         veri = veri.split(b'\n', 1)[-1]  # yarım kalan ilk satır atılır
     sonuc = []
-    for satir in veri.decode('utf-8', 'replace').splitlines():
+    # splitlines() JSON metnindeki U+2028 ve U+0085'te de böler; kaydı yalnız \n bitirir.
+    for satir in veri.decode('utf-8', 'replace').split('\n'):
         try:
             nesne = json.loads(satir)
         except ValueError:

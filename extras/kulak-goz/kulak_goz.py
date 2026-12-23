@@ -765,7 +765,8 @@ def akis_oku(log):
     """stream-json günlüğünden araç çağrılarını ve son sonucu çıkarır."""
     araclar, gorulen, sonuc = [], set(), {}
     try:
-        satirlar = Path(log).read_text(encoding="utf-8", errors="replace").splitlines()
+        # splitlines() JSON metnindeki U+2028 ve U+0085'te de böler; kaydı yalnız \n bitirir.
+        satirlar = Path(log).read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         satirlar = []
     for satir in satirlar:
