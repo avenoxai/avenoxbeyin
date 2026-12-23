@@ -127,6 +127,17 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(self.calistir(self.dokum()), {})
         self.assertEqual([o['sonuc'] for o in self.olaylar()], ['tamam'])
 
+    def test_yarim_son_satirdan_sonraki_kanit_gecer(self):
+        self.yaz_kurallar('engelle')
+        olay = self.dokum()
+        self.durum.mkdir()
+        yol = self.durum / kanit.KANIT_DOSYASI
+        yarim = b'{"zaman": "2026-01-01T00:00:00Z", "ad": "posta-'
+        yol.write_bytes(yarim)
+        kanit.kaydet(self.durum, 'posta-kontrol', [])
+        self.assertEqual(self.calistir(olay), {})
+        self.assertTrue(yol.read_bytes().startswith(yarim + b'\n{'))
+
     def test_istekten_onceki_kanit_sayilmaz(self):
         self.yaz_kurallar('engelle')
         self.kanit_yaz(self.istek_zamani - timedelta(minutes=30))
