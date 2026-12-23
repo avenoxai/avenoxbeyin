@@ -279,6 +279,52 @@ class AutomaticReview(unittest.TestCase):
         settings(chat=False,monthly=False,cli_sha256="1"*64)
         self.assertEqual(self.invoke()["messages"],1)
 
+    def test_a_deferred_topic_is_decided_without_its_words_once_its_note_is_private(self):
+        import json
+        from datetime import timedelta
+        note = review.note_key("n1", self.packet["notes"]["n1"])
+        early = weekly.preview(self.project,self.state,enabled=True,now=self.at-timedelta(days=3))
+        weekly.close(self.project,self.state,early["batch"],
+                     [dict(topic="Kule rengi",kind="learning",decision="defer",reason="Örnek bekleniyor",source_ids=[note])],
+                     note_ids=[note],enabled=True,confirmed=True,now=self.at-timedelta(days=3))
+        view = weekly.preview(self.project,self.state,enabled=True,now=self.at)
+        self.packet["batch"] = view["batch"]
+        self.packet["automation"].update(messages=[m["id"] for m in view["messages"]],chat_hash=review.digest(view["messages"]))
+        self.resave()
+        allows = self.check.survey.return_value.allows
+        allows.return_value = True
+        open_row = self.invoke()
+        self.assertEqual((open_row["pending"],open_row["decision_order"]),
+                         ([dict(topic="Kule rengi",kind="learning")],["Kule rengi"]))
+        self.assertEqual(allows.call_args.args,([dict(chunk="p1",text="Kule rengi seçildi.")],"Kule rengi","Örnek bekleniyor"))
+        allows.return_value = False
+        row = self.invoke()
+        self.assertNotIn("Kule",json.dumps(row,ensure_ascii=False))
+        label, = row["decision_order"]
+        self.assertEqual(row["pending"],[dict(topic=label,kind="learning")])
+        self.args.show_local = True
+        def printed(command,key):
+            self.args.command = command
+            found = self.invoke()
+            self.assertNotIn("Kule",json.dumps(found,ensure_ascii=False))
+            self.assertNotIn("Örnek bekleniyor",json.dumps(found,ensure_ascii=False))
+            return [d["topic"] for d in (found[key] if key else found[-1]["decisions"])]
+        self.assertEqual((printed("preview","pending"),printed("history",None)),([label],[label]))
+        self.assertRegex(label,"^Gizli konu [0-9a-f]{12}$")
+        self.args.command = "close"
+        for topic,ident,closes in (("Kule rengi",open_row["review_id"],False),("Kule rengi",row["review_id"],False),
+                                   (label,row["review_id"],True)):
+            self.args.answers.write_text(json.dumps(dict(review_id=ident,decisions=[
+                dict(topic=topic,decision="reject",reason="Artık gerekmiyor")])),encoding="utf8")
+            if closes:
+                self.assertNotIn("Kule",json.dumps(self.invoke(),ensure_ascii=False))
+            else:
+                with self.assertRaises(ValueError):
+                    self.invoke()
+        last = weekly.history(self.project,self.state,enabled=True)[-1]["decisions"]
+        self.assertEqual([(d["topic"],d["decision"]) for d in last],[("Kule rengi","reject")])
+        self.assertRegex(*printed("preview","rejected"),"^Gizli konu ")
+
     def test_a_packet_is_checked_under_the_scope_it_was_chosen_in(self):
         import json
         for chosen,granted,opens in ((False,False,True),(False,True,True),(True,True,True),(True,False,False)):

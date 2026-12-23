@@ -25,7 +25,7 @@ for directory in (V3, ROOT/"ruya"):
     if str(directory) not in sys.path:
         sys.path.append(str(directory))
 
-from corpus import (Corpus, ACCESS_RISK, OPT_OUT, PERSONAL, PERSONAL_TOPIC, block_ranges,
+from corpus import (Corpus, Permissions, ACCESS_RISK, OPT_OUT, PERSONAL, PERSONAL_TOPIC, block_ranges,
                     is_alias)
 from tools_read import ToolsRead
 import weekly
@@ -353,6 +353,11 @@ def collect(vault, state, work, as_of, mode, *, messages=()):
         stats["eligible_passages"] = len(candidates)
         stats["omitted_passages"] = len(candidates)-len(notes)
         return notes, mapping, dict(stats)
+
+
+def survey(vault, state):
+    """The live decision over topics of closed weeks. Their notes may come from what expanded_astra opened."""
+    return Permissions(vault, state, engine_root=_ENGINE).survey(expanded=True)
 
 
 def renew(vault,state,work,mapping):

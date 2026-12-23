@@ -88,10 +88,43 @@ def _adapter(cfg):
     return validator
 
 
+def _config():
+    return Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
+
+
+def _shown(a):
+    """Which stored topics may be printed now. What came from a note follows that note, as in the center.
+
+    Only the automation keeps such topics. Without its settings or packets nobody can check them.
+    A folder used by hand holds what the user typed there.
+    """
+    private, known, survey = a.state.parent, {}, None
+    automatic = a.state.name == "history" and any(private.glob("weekly-*"))
+    try:
+        cfg = load(_config())
+        history = Path(cfg["private"])/"history"
+        automatic = automatic or history.exists() and history.samefile(a.state)
+        if automatic:
+            known = review.provenance(private, weekly.reviewed(a.project,a.state,enabled=True),
+                                      lambda path, digest: load(path, expected=digest))
+            survey = _adapter(cfg).survey(weekly._directory(cfg["vault"]), weekly._directory(cfg["state"]))
+    except (ImportError,LookupError,ValueError,TypeError,AttributeError,OSError,sqlite3.Error,RecursionError):
+        survey = None
+    if not automatic:
+        return lambda item: True
+    return lambda item: survey is not None and survey.allows(
+        review.places(item, known), item["topic"], item["reason"]) is True
+
+
+def _printable(items, shown):
+    return [d if shown(d) else dict(d, topic=review.withheld(d), reason="Dayanağı paylaşılamıyor veya doğrulanamıyor")
+            for d in items]
+
+
 def _automatic(a, packet, view):
     meta = packet["automation"]
     path = a.input.absolute()
-    config = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
+    config = _config()
     if not config.is_absolute() or config.stat().st_size > 32768:
         raise PermissionError("Missing automation settings")
     cfg = load(config)
@@ -164,11 +197,17 @@ def run(a):
         return report if a.json else strategy.render(report)
     if op == "history":
         rows = weekly.history(a.project,a.state,enabled=True)
-        return rows if a.show_local else [summary(w) for w in rows]
+        if not a.show_local:
+            return [summary(w) for w in rows]
+        shown = _shown(a)
+        return [dict(w, decisions=_printable(w["decisions"], shown)) for w in rows]
     opts = dict(enabled=True,allow_large=a.allow_large)
     if op == "preview":
         view = weekly.preview(a.project,a.state,**opts)
-        return view if a.show_local else summary(view)
+        if not a.show_local:
+            return summary(view)
+        shown = _shown(a)
+        return dict(view, **{key: _printable(view[key], shown) for key in ("rejected","accepted","pending")})
     packet = load(a.input)
     if "automation" in packet:
         cutoff = weekly._timestamp(packet["automation"]["at"])
@@ -182,7 +221,7 @@ def run(a):
                 a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
             raise ValueError("Review legacy evidence manually")
         view = weekly.preview(a.project,a.state,**opts)
-    result, rows, notes = review.prepare(view,packet)
+    result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
     if op == "review":
         return result
     if op != "close" or not a.confirm:

@@ -5,10 +5,12 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -24,7 +26,7 @@ class CenterTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name).resolve()
+        self.root = root = Path(temp.name).resolve()
         self.private, self.vault, self.trial, self.project = (root / k for k in ("private", "vault", "trial", "project"))
         for p in (self.vault, self.private, self.trial, self.project):
             p.mkdir()
@@ -498,6 +500,8 @@ class CenterTests(unittest.TestCase):
         packet = (folder / "packet.json").read_bytes()
         self.source("tasks/Saksi.md", "---\nvisibility: private\n---\nSaksı toprağı değişti.")
         self.assertEqual(self.words(), chat)
+        self.source("tasks/Saksi.md", "Saksı toprağı değişti.")
+        self.assertEqual(self.words(), everything)
         for name, content in dict(archived=None, edited=packet + b" ", broken=b"{").items():
             with self.subTest(packet=name):
                 (folder / "packet.json").unlink()
@@ -506,10 +510,48 @@ class CenterTests(unittest.TestCase):
                 self.assertEqual(self.words(), chat)
                 if content is None:
                     (folder / "packet.json").touch()
-        # Restored, and the note is open again: the words come back. Nothing was lost.
+        # Restored: the words come back. Nothing was lost.
         (folder / "packet.json").write_bytes(packet)
-        self.source("tasks/Saksi.md", "Saksı toprağı değişti.")
         self.assertEqual(self.words(), everything)
+
+    def test_the_command_line_hides_what_the_center_hides(self):
+        import notes_auto
+        import ruya
+        folder, close = self.closed_week()
+        close()
+        settings = self.root / "settings.json"
+        save(settings, dict(private=str(self.private), vault=str(self.vault), state=str(self.trial)))
+        self.enterContext(patch.dict(os.environ, RUYA_CONFIG=str(settings)))
+        self.enterContext(patch.object(notes_auto, "_ENGINE", center._ENGINE))
+        self.enterContext(patch.object(ruya, "_adapter", return_value=notes_auto))
+
+        def words(command, state=self.private / "history"):
+            args = SimpleNamespace(command=command, enable=True, show_local=True, allow_large=False,
+                                   project=self.project, state=state)
+            printed = json.dumps(ruya.run(args), ensure_ascii=False)
+            for topic in ("Saksılar", "Vanalar", "Fidanlar"):
+                self.assertEqual(topic in printed, topic + " gerekçesi" in printed)
+            return [topic for topic in ("Saksılar", "Vanalar", "Fidanlar") if topic in printed]
+        everything, chat = ["Saksılar", "Vanalar", "Fidanlar"], ["Vanalar", "Fidanlar"]
+        # The clock of the fixture is ahead of the real one, so preview takes the time of the closed week.
+        preview = center.weekly.preview
+        self.enterContext(patch.object(center.weekly, "preview", side_effect=lambda *a, **k: preview(*a, now=self.now, **k)))
+        for command in ("history", "preview"):
+            with self.subTest(command=command):
+                self.source("tasks/Saksi.md", "Saksı toprağı değişti.")
+                self.assertEqual(words(command), everything)
+                self.source("tasks/Saksi.md", "---\nvisibility: private\n---\nSaksı toprağı değişti.")
+                self.assertEqual(words(command), chat)
+        self.source("tasks/Saksi.md", "Saksı toprağı değişti.")
+        settings.rename(self.root / "eski.json")
+        self.assertEqual(words("history"), [])
+        (self.root / "eski.json").rename(settings)
+        folder.rename(self.root / "arsiv")
+        self.assertEqual(words("history"), chat)
+        settings.unlink()
+        # Without the automation there is no vault to ask: the folder holds what the user typed in.
+        shutil.copytree(self.private / "history", self.root / "el")
+        self.assertEqual(words("history", self.root / "el"), everything)
 
     def test_a_topic_is_hidden_when_its_line_or_its_own_words_become_private(self):
         self.closed_week()

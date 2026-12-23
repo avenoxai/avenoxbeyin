@@ -218,24 +218,6 @@ class _Shown:
         return all((bool(survey) and survey.allows(refs, *texts)) == answer for refs, texts, answer in self.asked)
 
 
-def _provenance(private, seen):
-    """What each evidence ID of the automatic weekly packets stands for: a place in a note, or a chat message."""
-    known = {key: [] for key in seen}
-    for file in private.glob("weekly-*/packet.json") if private.exists() else ():
-        try:
-            status = _load(file.with_name("status.json"))
-            data = _load(file, digest=status["counts"].get("packet_sha256") or "" if "version" in status else None)
-            automation = data["automation"]
-            places = {key: [dict(place, text=data["notes"][key])] for key, place in automation["mapping"].items()}
-            known.update({key: [] for key in automation.get("messages", ())})
-            # Decisions are kept under the hashed ID, an open packet uses its own short one.
-            known.update({(data["batch"], key): place for key, place in places.items()})
-            known.update({review.note_key(key, data["notes"][key]): place for key, place in places.items()})
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            continue  # Reviewed by hand, or unreadable: _reports says so on its own page.
-    return known
-
-
 def _research(vault, trial, now, rows, encoder=None, shown=None):
     db = trial / "trial.db"
     if not db.exists():
@@ -426,15 +408,13 @@ def _audit_summary(uncertain, total):
 
 
 def _reports(private, project, now, rows, shown):
-    known = _provenance(private, weekly.reviewed(project, private / "history", enabled=True)
-                        if (private / "history").exists() else ())
+    known = review.provenance(private, weekly.reviewed(project, private / "history", enabled=True)
+                              if (private / "history").exists() else (),
+                              lambda path, digest: _load(path, digest=digest))
 
     def words(item, batch=None):
-        ids = item.get("source_ids") or [None]
-        places = [known.get((batch, key), known.get(key)) for key in ids]
-        refs = None if None in places else [ref for place in places for ref in place]
         texts = [item["topic"]] + ([] if batch else [item["reason"]])
-        if not shown(refs, *texts):
+        if not shown(review.places(item, known, batch), *texts):
             return HIDDEN
         return " · ".join(_label(text, limit) for text, limit in zip(texts, (120, 220)))
     closed, latest = _history(project, private, now, rows, words)
