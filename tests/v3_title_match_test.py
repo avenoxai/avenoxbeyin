@@ -135,6 +135,20 @@ class TitleMatchSearchTest(unittest.TestCase):
         result = self.store.context_for("claude", "kural", limit=5, explicit=True)
         self.assertEqual([record["id"] for record in result["records"]], ["actual"])
 
+    def test_seeded_person_template_is_found_by_name_not_by_its_helper_text(self):
+        template = (ROOT / "template/📋 Templates/Kisi.md").read_text(encoding="utf-8")
+        self.ingest("template", template, "📋 Templates/Kisi.md")
+        self.ingest("person", "## Kaynaklar\n\nToplantı kaydı, kısa özet.", "notes/kisiler/ornek.md", title="Örnek Kişi")
+        for strict in (False, True):
+            for query in ("kaynaklar", "tarih kanal özet", "onay bekleyen çıkarım"):
+                with self.subTest(query=query, strict=strict):
+                    self.assertNotIn("template", self.ids(query, strict=strict))
+                    if strict:
+                        passages = self.store.context_for("claude", query, strict=True)["records"]
+                        self.assertNotIn("template", [record["id"] for record in passages])
+        self.assertIn("person", self.ids("kaynaklar"))
+        self.assertIn("template", self.ids("kisi şablonu"))
+
     def test_intentional_rules_queries_keep_content_and_specific_titles(self):
         self.ingest(
             "rules-with-content", "## Mimari Kurallar\n\nKurallar: mimari kararlar belgelenir.",

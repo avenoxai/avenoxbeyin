@@ -2794,6 +2794,7 @@ class MemoryStore:
     # A single query term cannot meet the two-term gate; still exclude incidental long-note hits.
     STRICT_SINGLE_TERM_MIN_WEIGHT = 0.20
     STRICT_EXCLUDE = ("daily/",)  # session logs are records, not knowledge; they match everything
+    PERSON_TEMPLATE = "📋 Templates/Kisi.md"  # blank form seeded by the installer
 
     # Per-turn strict context ranks Markdown passages instead of whole notes and delivers the
     # matching block (#83, beyin_v3_passage.py). An empty passage result is an answer.
@@ -3069,6 +3070,9 @@ class MemoryStore:
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
+            elif terms and record["source"] == self.PERSON_TEMPLATE:
+                # The seeded blank form's headings and hints are not evidence; it is found by name only.
+                search_body = ""
             counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
             if terms and explicit and not strict and not snapshot and _is_task(record):
