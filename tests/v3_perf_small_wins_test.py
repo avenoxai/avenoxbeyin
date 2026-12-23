@@ -1,8 +1,12 @@
+import json
+import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unicodedata
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "template" / ".claude" / "scripts"
@@ -58,6 +62,59 @@ class SmallWinsPerfTest(unittest.TestCase):
                 projections.refresh_gaps(eng, db)
             st2 = gaps_path.stat()
             self.assertEqual((st1.st_ino, st1.st_mtime_ns), (st2.st_ino, st2.st_mtime_ns))
+
+    def synced(self, folder):
+        vault, state = Path(folder) / "vault", Path(folder) / "state"
+        vault.mkdir()
+        state.mkdir()
+        (vault / "note.md").write_text("---\ntitle: A\nvisibility: internal\n---\nBody\n", encoding="utf-8")
+        engine = sync_mod.SyncEngine(vault, state)
+        engine.sync()
+        return engine, state / "receipt-gaps.json"
+
+    def test_a_warm_sync_writes_no_gaps_file_but_a_change_does(self):
+        with tempfile.TemporaryDirectory() as td:
+            engine, gaps = self.synced(td)
+            written = []
+            real = sync_mod.atomic
+            with patch.object(sync_mod, "atomic", lambda path, *a, **k: (written.append(Path(path).name), real(path, *a, **k))[1]):
+                engine.sync()
+                self.assertNotIn("receipt-gaps.json", written)
+                gaps.write_text("{}", encoding="utf-8")
+                engine.sync()
+            self.assertIn("receipt-gaps.json", written)
+            self.assertEqual(json.loads(gaps.read_text(encoding="utf-8"))["checkpoints"], [])
+
+    def test_a_damaged_gaps_file_is_written_over(self):
+        with tempfile.TemporaryDirectory() as td:
+            engine, gaps = self.synced(td)
+            intact = gaps.read_bytes()
+            gaps.write_bytes(b"\xff\xfe{")
+            engine.sync()
+            self.assertEqual(gaps.read_bytes(), intact)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_an_unchanged_gaps_file_others_can_read_is_made_private_again(self):
+        with tempfile.TemporaryDirectory() as td:
+            engine, gaps = self.synced(td)
+            gaps.chmod(0o644)
+            engine.sync()
+            self.assertEqual(stat.S_IMODE(gaps.stat().st_mode), 0o600)
+
+    def test_a_link_with_the_same_content_is_replaced_by_a_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            engine, gaps = self.synced(td)
+            elsewhere = Path(td) / "elsewhere.json"
+            gaps.replace(elsewhere)
+            try:
+                gaps.symlink_to(elsewhere)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            if os.name != "nt" and os.chmod in os.supports_follow_symlinks:
+                os.chmod(gaps, 0o600, follow_symlinks=False)  # macOS: the link itself can carry the private mode
+            engine.sync()
+            self.assertFalse(gaps.is_symlink())
+            self.assertEqual(gaps.read_bytes(), elsewhere.read_bytes())
 
     def test_homepages_reconcile_prefilter_noop(self):
         with tempfile.TemporaryDirectory() as td:

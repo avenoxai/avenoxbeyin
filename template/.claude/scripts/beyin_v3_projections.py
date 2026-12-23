@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 import tempfile
 import math
@@ -1235,6 +1236,17 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False):
     }
 
 
+def _holds_privately(path, text):
+    """Whether a regular file only its owner can open already holds this text."""
+    try:
+        mode = path.lstat().st_mode
+        # atomic() leaves 0600 behind; a file opened up since then has to be written again.
+        return (stat.S_ISREG(mode) and (os.name == 'nt' or stat.S_IMODE(mode) == 0o600)
+                and path.read_text(encoding='utf-8') == text)
+    except (OSError, ValueError):  # ValueError: damaged bytes are written over, as before
+        return False
+
+
 def refresh_gaps(engine, db):
     atomic = engine.projection_helpers()[1]
     _checkpoint_schema(db, state=engine.state)
@@ -1259,7 +1271,7 @@ def refresh_gaps(engine, db):
                 gap_item.update(project=row[4], project_id=row[5])
             gaps.append(gap_item)
     coverage = receipt_coverage(db, now=time.time(), state=engine.state)
-    payload_text = json.dumps({
+    content = json.dumps({
         'potential_missing_receipts': len(gaps),
         'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
         'receipt_coverage': coverage,
@@ -1267,13 +1279,10 @@ def refresh_gaps(engine, db):
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
     })
-    gaps_path = engine.state/'receipt-gaps.json'
-    try:
-        if not gaps_path.is_symlink() and gaps_path.is_file() and gaps_path.read_text(encoding='utf-8') == payload_text:
-            return
-    except OSError:
-        pass
-    atomic(gaps_path, payload_text)
+    # Every sync ends here, mostly with the same content; a rewrite costs a disk flush.
+    path = engine.state/'receipt-gaps.json'
+    if not _holds_privately(path, content):
+        atomic(path, content)
 
 
 def _local_zone():
