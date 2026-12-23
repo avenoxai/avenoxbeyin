@@ -1568,7 +1568,8 @@ def receipt_view_plan(engine, db, warnings):
 
 
 _VOID_HTML_TAGS = frozenset({'br', 'hr'})
-_BARE_OPEN_TAG = re.compile(r'<([a-zA-Z][\w-]*)>')
+# Markdown shows an escaped '<' as text already (C:\Users\<name>\); '\&lt;' would show as "&lt;".
+_BARE_OPEN_TAG = re.compile(r'(?<!\\)((?:\\\\)*)<([a-zA-Z][\w-]*)>')
 _CLOSE_TAG = re.compile(r'</([a-zA-Z][\w-]*)\s*>')
 
 
@@ -1590,10 +1591,10 @@ def _literal_unclosed_tags(summary):
     closed = {match.group(1).lower() for i in plain_indices for match in _CLOSE_TAG.finditer(parts[i])}
 
     def replace(match):
-        tag = match.group(1)
+        slashes, tag = match.groups()
         if tag.lower() in _VOID_HTML_TAGS or tag.lower() in closed:
             return match.group(0)
-        return f'&lt;{tag}&gt;'
+        return f'{slashes}&lt;{tag}&gt;'
 
     for i in plain_indices:
         parts[i] = _BARE_OPEN_TAG.sub(replace, parts[i])

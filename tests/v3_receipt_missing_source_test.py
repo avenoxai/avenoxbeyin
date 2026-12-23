@@ -86,6 +86,20 @@ class MissingReceiptSourceViewTest(unittest.TestCase):
             self.assertEqual(self._views_text().count(expected), 2)
             self.assertEqual(source.read_bytes(), original)
 
+    def test_only_an_unclosed_unescaped_tag_becomes_literal(self):
+        load_module()
+        literal = sys.modules['beyin_v3_projections']._literal_unclosed_tags
+        for summary, expected in (
+                ('List<T> ve a<b>c', 'List&lt;T&gt; ve a&lt;b&gt;c'),
+                ('<EM>vurgu</em> <i>x</I> <BR>', '<EM>vurgu</em> <i>x</I> <BR>'),
+                # Markdown already shows an escaped '<' as text; an entity after a backslash shows as '&lt;'.
+                (r'C:\Users\<ad>\Desktop', r'C:\Users\<ad>\Desktop'),
+                (r'\\<ad> ve \\\<ad>', r'\\&lt;ad&gt; ve \\\<ad>'),
+                ('a < b > c <!-- not --> <Şifre> <a@b.co>', 'a < b > c <!-- not --> <Şifre> <a@b.co>'),
+                ('``kod `<x>` `` <müşteri>', '``kod `<x>` `` &lt;müşteri&gt;')):
+            with self.subTest(summary):
+                self.assertEqual(literal(summary), expected)
+
     def test_missing_receipt_file_avoids_broken_lint_links_and_recovers_when_restored(self):
         self.beyin('sync')
         r1 = self.beyin('receipt', '--event-id', 'synthetic-open-receipt',
