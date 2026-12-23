@@ -17,6 +17,7 @@ from beyin_v3_hygiene import (
     _inbox_folder,
     CODE_DIRS,
     inbox_report,
+    read_head,
     read_inbox_settings,
 )
 
@@ -125,9 +126,7 @@ def _parse_timestamp(val: str) -> float | None:
 def _note_frontmatter_timestamp(path: Path, front_keys: tuple[str, ...], onerror=None) -> float | None:
     """Timestamp from frontmatter keys, prioritizing explicit metadata for sync immunity."""
     try:
-        with path.open(encoding='utf-8', errors='replace') as handle:
-            head = handle.read(4096)
-        values = _front_values(head, front_keys, fold_values=False)
+        values = _front_values(read_head(path), front_keys, fold_values=False)
         for k in front_keys:
             raw = values.get(k)
             if raw:
@@ -457,7 +456,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                 try:
                     front, body = parse(text)
                 except (TypeError, ValueError, RecursionError):
-                    front, body = _front_values(text[:4096], ('status', 'durum'), fold_values=False), text
+                    front, body = _front_values(text, ('status', 'durum'), fold_values=False), text
                 if not isinstance(front, dict):
                     front = {}
                 record = dict(front, kind='task')
@@ -480,7 +479,7 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
                     continue
 
                 # Title
-                raw_title_val = _front_values(text[:4096], ('title', 'baslik'), fold_values=False)
+                raw_title_val = _front_values(text, ('title', 'baslik'), fold_values=False)
                 title = raw_title_val.get('title') or raw_title_val.get('baslik') or ''
                 if not title:
                     title = _heading_title(body.splitlines())
@@ -711,8 +710,7 @@ def scan_stale_threads(vault: Path, now: float, stale_days: int = 14, state: Pat
         if not _scan_allowed(source, vault, excluded, root_excluded=root_excluded):
             return dict(report, status='unavailable', reason='excluded_or_unreadable_source')
         text = source.read_text(encoding='utf-8').lstrip('\ufeff')
-        # The fast scanner reads 4096 chars. Recheck the full normalized header so
-        # BOM-prefixed or long privacy metadata cannot leak topic titles/dates.
+        # Recheck the full normalized header so BOM-prefixed or long privacy metadata cannot leak topic titles/dates.
         values = _front_values(text, ('visibility', 'trust', 'trusted'))
         from beyin_v3 import _untrusted
         if values.get('visibility') == 'private' or _untrusted(values):
@@ -807,8 +805,7 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
                 if age <= digest_days:
                     title = ''
                     try:
-                        with file_path.open(encoding='utf-8', errors='replace') as handle:
-                            head = handle.read(2048)
+                        head = read_head(file_path)
                         val = _front_values(head, ('title', 'baslik'), fold_values=False)
                         title = val.get('title') or val.get('baslik') or ''
                         if not title:
@@ -913,7 +910,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                         in_active = True
                         has_active_section = True
                         continue
-                    elif in_active and re.match(r'(?i)^##\s+(?:closed|kapan|onceki|önceki|arsiv|arşiv)', sline):
+                    elif in_active and re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
                         in_active = False
                         break
                     elif in_active:
@@ -922,7 +919,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 if not has_active_section:
                     for line in lines:
                         sline = line.strip()
-                        if re.match(r'(?i)^##\s+(?:closed|kapan|onceki|önceki|arsiv|arşiv)', sline):
+                        if re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
                             break
                         active_lines.append(line)
 

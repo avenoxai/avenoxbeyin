@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install, without_hook_clock
+from v3_package_helpers import inherited_env, install, patient_install, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -39,6 +39,7 @@ class HookClockTest(unittest.TestCase):
     def installed(self):
         result = install(self.vault, self.state, self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
+        patient_install(self.vault)
         (self.vault / 'notes').mkdir(exist_ok=True)
         (self.vault / 'notes/calibration.md').write_text(
             '---\n{"id":"clock-calibration","visibility":"internal"}\n---\n'

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import tempfile
@@ -474,8 +475,8 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
         """Recreate a V3.12.0 view: hash-named links, an unwithheld CRLF summary, LF wrapper."""
         text = first_line + '\nSecond line'
         legacy = text.replace('\n', '\r\n').encode()
-        # The current view escapes /<placeholder>/ path segments; V3.12.0 wrote them raw.
-        rendered = text.replace('/<', '/&lt;').replace('>/', '&gt;/').encode()
+        # The current view escapes unclosed bare <tag> tokens; V3.12.0 wrote them raw.
+        rendered = re.sub(r'<([a-zA-Z][\w-]*)>', r'&lt;\1&gt;', text).encode()
         first = self.cli('receipt', '--harness', 'claude', payload={
             'event_id': 'r1', 'summary': text, 'refs': [ref]})
         source = self.vault / first['source']
@@ -522,6 +523,19 @@ class ReceiptNewlineIdentityTest(unittest.TestCase):
             self.assertIn(b'New recorded result', raw)
             self.assertIn(b'projects/&lt;proje&gt;/', raw)
             self.assertNotIn(b'projects/<proje>/', raw)
+
+    def test_released_engine_view_with_bare_tag_recovers_after_newline_drift(self):
+        # V3.12.0 wrote bare <time> raw; only the current rendering escapes it.
+        self.seed_released(first_line='blog <time> + RELATED')
+        for view in self.views():
+            view.write_bytes(view.read_bytes().replace(b'\r\n', b'\n'))
+        second = self.receipt('r2', 'New recorded result')
+        self.assertNotIn('source_sync', second)
+        for view in self.views():
+            raw = view.read_bytes()
+            self.assertIn(b'New recorded result', raw)
+            self.assertIn(b'blog &lt;time&gt; + RELATED', raw)
+            self.assertNotIn(b'blog <time> + RELATED', raw)
 
     def test_released_engine_view_with_real_edit_stays_preserved(self):
         self.seed_released()

@@ -498,7 +498,8 @@ class LocalRemoteRunsNothingTest(unittest.TestCase):
             stop()
         self.assertNotIn("Gönderildi", out, err)
         self.assertEqual(self.git(self.shared, "rev-parse", "refs/heads/main").stdout, before)
-        for name, content in (("config", config), ("config.worktree", b""), ("commondir", b".\n")):
+        # A slow reader can get the content twice in one read, so each one must mean the same when repeated.
+        for name, content in (("config", config), ("config.worktree", b""), ("commondir", b"./")):
             with self.subTest(name=name):
                 stop = self.serve_fifo(self.shared / name, content)
                 try:

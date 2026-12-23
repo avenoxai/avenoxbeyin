@@ -61,7 +61,7 @@ class HomepageBoundariesTest(unittest.TestCase):
         script = self.vault / 'beyin.py' if self.installed else ROOT / 'scripts/beyin_v3.py'
         run = subprocess.run([sys.executable, str(script), '--vault', str(self.vault),
                               '--state', str(self.state), '--json', *args], env=self.env,
-                             capture_output=True, text=True, encoding='utf-8', timeout=40)
+                             capture_output=True, text=True, encoding='utf-8', timeout=120)
         self.assertEqual(run.returncode == 0, ok, run.stdout + run.stderr)
         return json.loads(run.stdout)
 

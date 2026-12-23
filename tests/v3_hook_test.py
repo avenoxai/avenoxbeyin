@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, without_hook_clock
+from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -107,6 +107,8 @@ class HookInstallerTest(unittest.TestCase):
         sys.path.insert(0, str(SCRIPTS))
         self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
         self.hook = load_hook()
+        # These tests check what a turn says, not how fast; a test about HOOK_BUDGET runs HOOK.
+        self.launcher = patient_hook(self.root, HOOK)
         self.payload = {'hook_event_name': 'SessionEnd', 'session_id': 'synthetic-session',
                         'event_id': 'synthetic-event', 'cwd': str(self.vault),
                         'prompt': 'SYNTHETIC_TRANSCRIPT_CANARY_NEVER_PERSIST'}
@@ -123,7 +125,7 @@ class HookInstallerTest(unittest.TestCase):
         return engine
 
     def invoke(self, payload, harness='codex', script=None, extra=None):
-        result = subprocess.run([sys.executable, str(script or HOOK), '--vault', str(self.vault),
+        result = subprocess.run([sys.executable, str(script or self.launcher), '--vault', str(self.vault),
                                  '--state', str(self.state), '--harness', harness] + (extra or []),
                                 input=json.dumps(payload), text=True, encoding='utf-8', capture_output=True,
                                 cwd=self.vault, env=self.env, timeout=HANG_GUARD)
@@ -545,7 +547,9 @@ class HookInstallerTest(unittest.TestCase):
             self.assertEqual(first['decision'], 'block')
             self.assertIn('receipt --harness ' + harness + ' --session ' + hashlib.sha256(session.encode()).hexdigest()[:24], first['reason'])
             self.assertIn('--event-id EVENT_ID --summary "Work result" --ref PATH', first['reason'])
-            self.assertIn('python3 beyin.py receipt --file RECEIPT_JSON --harness ' + harness, first['reason'])
+            # The hook subprocess sees only the isolated PATH, so ask for the launcher there.
+            cli = load_hook()._local_cli('python3 beyin.py', which=lambda name: shutil.which(name, path=self.env['PATH']))
+            self.assertIn(cli + ' receipt --file RECEIPT_JSON --harness ' + harness, first['reason'])
             self.assertIn('Receipt session=' + hashlib.sha256(session.encode()).hexdigest()[:24] + ';', first['reason'])
             # The Stop checkpoint is queued before any reminder work.
             self.assertEqual(len(list((self.state / 'hook-queue').glob('*.json'))), queued + 1)
@@ -555,6 +559,13 @@ class HookInstallerTest(unittest.TestCase):
         for harness in ('hermes', 'opencode', 'omp'):
             self.lifecycle('PostToolUse', 'other-' + harness, harness)
             self.assertEqual(self.lifecycle('Stop', 'other-' + harness, harness), {})
+
+    def test_reminder_command_uses_the_py_launcher_only_on_windows_that_has_it(self):
+        hook, text = load_hook(), 'run python3 beyin.py receipt'
+        found, missing = (lambda name: name), (lambda name: None)
+        self.assertEqual(hook._local_cli(text, 'nt', found), 'run py -3 beyin.py receipt')
+        self.assertEqual(hook._local_cli(text, 'nt', missing), text)
+        self.assertEqual(hook._local_cli(text, 'posix', found), text)
 
     def test_installed_stop_receipt_reminder_includes_learning_line(self):
         self.install()
@@ -742,7 +753,7 @@ class HookInstallerTest(unittest.TestCase):
         self.seed()
 
         def raw(data):
-            result = subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+            result = subprocess.run([sys.executable, str(self.launcher), '--vault', str(self.vault), '--state', str(self.state),
                                      '--harness', 'claude'], input=data, capture_output=True, cwd=self.vault,
                                     env=self.env, timeout=HANG_GUARD)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -766,7 +777,7 @@ class HookInstallerTest(unittest.TestCase):
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'bom-session', 'event_id': 'bom-1',
                    'prompt': 'Nebula calibration owner'}
         bom_data = b'\xef\xbb\xbf' + json.dumps(payload).encode('utf-8')
-        result = subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+        result = subprocess.run([sys.executable, str(self.launcher), '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=bom_data, capture_output=True, cwd=self.vault,
                                 env=self.env, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2950,7 +2961,7 @@ subprocess.Popen = SlowWorker
 import beyin_v3_preferences
 beyin_v3_preferences.claim_check = lambda *args, **kwargs: True
 sys.argv[0] = {str(HOOK)!r}
-runpy.run_path({str(HOOK)!r}, run_name='__main__')
+runpy.run_path({str(HOOK if exclusive else self.launcher)!r}, run_name='__main__')
 ''', encoding='utf-8')
         self.env.pop('BEYIN_V3_NO_SPAWN')
         return wrapper
@@ -3391,6 +3402,7 @@ class HookReadOnlyStateTest(unittest.TestCase):
         self.state.mkdir()
         self.env = inherited_env()
         self.env['BEYIN_V3_NO_SPAWN'] = '1'
+        self.launcher = patient_hook(self.root, HOOK)
 
     def seed(self):
         """Commit one synthetic source while the state is still writable."""
@@ -3405,7 +3417,7 @@ class HookReadOnlyStateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
 
     def run_hook(self, payload, *extra, script=None, env=None):
-        return subprocess.run([sys.executable, str(script or HOOK), '--vault', str(self.vault),
+        return subprocess.run([sys.executable, str(script or self.launcher), '--vault', str(self.vault),
                                '--state', str(self.state), '--harness', 'claude', *extra],
                               input=json.dumps(payload), text=True, encoding='utf-8', capture_output=True,
                               cwd=str(self.vault), env=env or self.env, timeout=HANG_GUARD)
@@ -3534,7 +3546,7 @@ def refused(*args, **kwargs):
     raise PermissionError(1, 'Operation not permitted')
 subprocess.Popen = refused
 sys.argv[0] = {str(HOOK)!r}
-runpy.run_path({str(HOOK)!r}, run_name='__main__')
+runpy.run_path({str(self.launcher)!r}, run_name='__main__')
 ''', encoding='utf-8')
         return wrapper
 

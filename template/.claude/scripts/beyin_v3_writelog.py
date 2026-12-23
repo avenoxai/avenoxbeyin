@@ -144,9 +144,52 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
     return json.dumps([scope, raw])
 
 
-def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
+def _bridged_path(state, raw):
+    return Path(state) / 'bridged-sessions' / (hashlib.sha256(raw.encode('utf-8')).hexdigest() + '.json')
+
+
+def remember_bridged(state, harness, raw, session):
+    """The bridge's SessionStart: this client's raw ID is the namespaced `session` of an outside project (#1738).
+
+    Hashes only, like the hook queue: no path and no raw ID. `session` None forgets it, because a
+    session that starts inside the vault has the vault's own key."""
+    try:
+        path = _bridged_path(state, raw)
+        if session is None:
+            path.unlink(missing_ok=True)
+        else:
+            from beyin_v3_hook import atomic
+            atomic(path, {'harness': harness, 'session': hashlib.sha256(session.encode('utf-8')).hexdigest()})
+    except (OSError, ValueError):
+        pass  # without it a command run in the vault root keeps the vault's own key, as before
+
+
+def session_digest(raw, vault=None, cwd=None, *, state=None, harness=None):
+    """The hash that names a session's reminder markers; its first 24 characters are the write-log key.
+
+    An agent may run a command in the vault root although its session was opened in a bridged outside
+    project. It is still that session, so the key the bridge gave it applies, not the vault's (#1738)."""
     session = scoped_session(raw, vault, cwd, state=state, harness=harness)
-    return hashlib.sha256(session.encode('utf-8')).hexdigest()[:24]
+    if session == raw and state is not None:
+        try:
+            known = json.loads(_bridged_path(state, raw).read_text(encoding='utf-8'))
+            if harness in (None, known['harness']) and _SHA256.fullmatch(known['session']):
+                return known['session']
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    return hashlib.sha256(session.encode('utf-8')).hexdigest()
+
+
+def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
+    return session_digest(raw, vault, cwd, state=state, harness=harness)[:24]
+
+
+def log_clients(harness):
+    """The two `harness` labels (often the same) under which this client's rows are found.
+
+    OMP's shell exports PI_SESSION_ID, so the CLI logs its writes as `pi` while its receipts say
+    `omp` (#1736). The session key must still match, so no other session's row counts."""
+    return harness, 'pi' if harness == 'omp' else harness
 
 
 def check_source(source):
@@ -237,7 +280,8 @@ def report(store, vault, key=None, source=None, client=None, audience='internal'
                 return result
             result['log'] = 'present'
             if key:
-                found = _rows(log, 'session=?' + (' AND harness=?' if client else ''), (key, client) if client else (key,))
+                found = _rows(log, 'session=?' + (' AND harness IN (?,?)' if client else ''),
+                              (key, *log_clients(client)) if client else (key,))
             else:
                 found = _rows(log, 'source=?', (source_key(source),))
         allowed = authorized(store, vault, {row[4] for row in found}, audience)
@@ -511,8 +555,8 @@ def receipt_evidence(store, vault, event, audience='internal'):
         if context is None:
             return dict(result, reason='not available')
         session, cutoff = context
-        rows = {ref: log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness=? AND source=? '
-                                 'AND at<=?', (session, harness, key, cutoff)).fetchall() for ref, key in keys.items()}
+        rows = {ref: log.execute('SELECT kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) AND source=? '
+                                 'AND at<=?', (session, *log_clients(harness), key, cutoff)).fetchall() for ref, key in keys.items()}
     allowed = authorized(store, vault, set(keys.values()), audience)
     if any(key not in allowed for key in keys.values()):
         return dict(result, reason='not available')
@@ -545,8 +589,8 @@ def touched(store, vault, key, client, audience='internal', limit=20):
     with connect_log(store) as log:
         if not _has_log(log):
             return {'status': 'unknown', 'reason': 'no write log', 'limits': TOUCHED_LIMITS}
-        rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness=? '
-                           'ORDER BY at, rowid', (key, client)).fetchall()
+        rows = log.execute('SELECT source, kind, after_sha256 FROM write_log WHERE session=? AND harness IN (?,?) '
+                           'ORDER BY at, rowid', (key, *log_clients(client))).fetchall()
     allowed = authorized(store, vault, {row[0] for row in rows}, audience)
     kinds = {}
     for source, kind, after in rows:  # first-row order; ties keep the order the rows were written

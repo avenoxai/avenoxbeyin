@@ -34,6 +34,9 @@ HOOK_PREFIX = ('Receipt session=000000000000000000000000; choose --harness for t
 
 class Vault(unittest.TestCase):
     def setUp(self):
+        unhurried = patch.object(passage, 'BUILD_SECONDS', 60)  # these tests check answers, not speed
+        unhurried.start()
+        self.addCleanup(unhurried.stop)
         self.tmp = tempfile.TemporaryDirectory(prefix='v3-passage-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -567,6 +570,26 @@ class ConfigAndCacheTest(Vault):
         blob.pop('pool', None)
         cache.write_text(json.dumps(blob), encoding='utf-8')
         self.assertEqual(self.sources('zirkon çalışıyor mu'), ['knowledge/zirkon.md'])
+
+    def test_cache_from_before_the_schwa_fold_is_rebuilt(self):
+        # 3.30.0 split "məktəb" at each ə under a probe that has no ə.
+        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
+                 ' çalışıyor devri claude-mem D-68')
+        old_params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
+                      hashlib.sha256(' '.join(sorted(passage._passage_tokens(probe))).encode()).hexdigest()[:16]]
+        self.assertNotEqual(old_params, passage._PARAMS)
+        self.ingest('gezinti', 'Məktəb üçün şənbə günü seçildi.', 'knowledge/gezinti.md')
+        self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
+        cache = self.store.state_dir / passage.CACHE_NAME
+        blob = json.loads(cache.read_text(encoding='utf-8'))
+        split = {'mektep': 'm kt b', 'senb': 's nb'}
+        blob['params'] = old_params
+        blob['records'] = {key: [[head, start, end, ' '.join(split.get(t, t) for t in tokens.split()), head_only]
+                                 for head, start, end, tokens, head_only in entries]
+                           for key, entries in blob['records'].items()}
+        blob.pop('pool', None)
+        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
 
     def test_changed_record_is_reindexed(self):
         self.ingest('a', 'Zirkon kovası için karar.', 'knowledge/a.md')

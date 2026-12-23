@@ -548,6 +548,62 @@ def companion_opening_lines(opening):
     return lines
 
 
+def project_rule_match_text(match):
+    """One matched, ambiguous or missing project of the doctor --query diagnosis."""
+    if match.get('status') == 'ambiguous':
+        return f'{match.get("conflict_count", 2)} proje eşleşti; çakışma nedeniyle hiçbiri seçilmedi.'
+    if match.get('status') != 'matched':
+        return 'eşleşen proje yok.'
+    project, rule = plain_text(match.get('project')), match.get('rule_status')
+    fit = {'fits': 'tam sığıyor', 'clipped': 'kırpılıyor', 'no_room': 'yer kalmadığı için sığmıyor'}.get(rule)
+    if fit is None:
+        return f'{project} eşleşti, ancak kural dosyası erişilebilir veya güncel değil.'
+    return (f'{project} eşleşti ({plain_text(match.get("source") or "")}); {fit} '
+            f'({match.get("share", 0)}/{match.get("chars", 0)} kr).')
+
+
+def project_rule_diagnosis_lines(diagnosis):
+    """Plain Turkish read-only diagnosis lines for doctor --query (#1489)."""
+    if not isinstance(diagnosis, dict) or not diagnosis:
+        return []
+    harness = plain_text(diagnosis.get('harness') or 'claude')
+    status = diagnosis.get('status')
+    if status == 'preferences_invalid':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): ayarlar geçersiz olduğu için ölçülemedi.']
+    if status == 'context_off':
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): bağlam modu kapalı olduğu için ölçülemedi.']
+    if status == 'unavailable':
+        err = plain_text(diagnosis.get('error') or 'bilinmeyen hata')
+        return [f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm): tamamlanamadı ({err}).']
+
+    lines = [
+        f'Proje kuralı sorgu teşhisi ({harness}, yalnız referans ölçüm; gerçek istemci teslimatı kanıtı değildir):'
+    ]
+    opening = diagnosis.get('opening') or {}
+    prefix = f'  - Açılış ({diagnosis.get("opening_budget", "?")} kr bütçe): '
+    if opening.get('status') == 'no_active_project':
+        lines.append(prefix + 'komutun çalıştığı klasör bir projeye ait değil; açılışta proje kuralı gelmez.')
+    else:
+        lines.append(prefix + project_rule_match_text(opening))
+
+    turn = diagnosis.get('turn') or {}
+    status = turn.get('status')
+    prefix = f'  - Bu istem ({diagnosis.get("turn_budget", "?")} kr bütçe): '
+    if turn.get('path') == 'opening':
+        prefix += 'süreklilik sorusu olduğu için açılış yolunu kullanır; '
+    if status == 'not_triggered':
+        lines.append(prefix + 'tetiklenmedi; proje Kurallar.md dosyasında eşleşen "tetikler" alanı olmadığı için '
+                     'proje kuralı otomatik eklenmez.')
+    elif status == 'context_mode_session':
+        lines.append(prefix + 'bağlam modu "session" olduğu için proje kuralı otomatik eklenmez.')
+    elif status == 'other_active_project':
+        lines.append(prefix + f'{plain_text(turn.get("triggered_project"))} tetiklendi, ancak çalışma klasörü '
+                     f'{plain_text(diagnosis.get("active_project"))} projesine ait olduğu için kuralı eklenmez.')
+    else:
+        lines.append(prefix + project_rule_match_text(turn))
+    return lines
+
+
 def doctor_sync_status(result):
     if 'sync_status' in result:
         return result['sync_status']
@@ -719,12 +775,21 @@ def doctor_attention_count(result):
                 'hook': bool(result.get('hook-error.json')) or
                         (isinstance(result.get('hook_paths'), dict) and result['hook_paths'].get('status') == 'stale'),
                 'skill_or_instruction': bool(result.get('skill_conflicts') or result.get('instruction_conflicts')),
+                'managed_files': bool(result.get('katman', {}).get('degisen_yonetilen')),
                 'task': bool(tc.get('strict_issue_count') or tc.get('error')),
                 'validity': bool(val.get('ignored_rejection_count') or val.get('error'))}
         kinds = [kind for kind in found if kind in live]
         if any(not live[kind] for kind in kinds) or (not kinds and count == 0):
             count += 1
     return count
+
+
+def _thread_count_lines(threads, command):
+    """The scheduled check's Threads.md counts (#1401) as one information line, [] when no topic needs a look."""
+    if not isinstance(threads, dict) or not (threads.get('stale') or threads.get('undated')):
+        return []
+    return ['Açık konular (bilgi): toplam {open}, en az {days} gündür yeni tarih almayan {stale}, tarihsiz {undated}. '
+            'Liste: '.format_map(threads) + command + ' triage']
 
 
 def _queue_needs_action(queue):
@@ -740,6 +805,7 @@ def _queue_needs_action(queue):
 # beyin_v3_scheduled.ISSUE_LABELS in doctor --human wording; an unknown kind is not shown.
 _SCHEDULED_ISSUES = (('sync_conflict', 'eşitleme çakışması'), ('sync_degraded', 'eşitleme uyarısı'),
                      ('hook', 'kanca uyarısı'), ('skill_or_instruction', 'beceri/talimat çakışması'),
+                     ('managed_files', 'yönetilen dosya farkı'),
                      ('task', 'görev kaydı sorunu'), ('validity', 'geçerlilik sorunu'))
 
 
@@ -1091,6 +1157,7 @@ def human_result(result, command, installed_version=None):
             lines.append(notification[result['notification']])
         if status == 'needs_attention' and result.get('session_notice_pending') is True:
             lines.append('Sonraki ajan oturumunun acilisinda da tek satir olarak soylenecek.')
+        lines.extend(map(turkish_to_ascii, _thread_count_lines(result.get('threads'), 'beyin.py')))
         return '\n'.join(lines)
     if result.get('error'):
         if command == 'update' and update_conflict_text(result.get('message')):
@@ -1614,6 +1681,11 @@ def human_result(result, command, installed_version=None):
                 lines.append('Son bilgi damıtması: ' + time_text + ' (o tarihten beri ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı)')
             else:
                 lines.append('Son bilgi damıtması: henüz kavram notu damıtılmadı (toplam ' + str(kf.get('receipts_since', 0)) + ' oturum kaydı; çalıştıkça oluşur)')
+        gone = result.get('receipt_refs') or {}
+        if gone.get('missing'):
+            lines.append(f"Oturum kayıtlarındaki yollar (bilgi): {gone['refs']} bağlantıdan {gone['missing']} tanesinin dosyası "
+                         f"bulunamadı ({gone['receipts']} kayıtta). Not taşınmış, adı değişmiş ya da silinmiş olabilir; "
+                         'eski kayıtlar değiştirilmez, bir şey yapmanıza gerek yok.')
         scheduled = result.get('scheduled_check') or {}
         if scheduled.get('status') == 'ok':
             lines.append('Zamanlanmış denetim (bilgi): son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, sağlıklı.')
@@ -1621,11 +1693,14 @@ def human_result(result, command, installed_version=None):
             # Its sync findings come from a sync this report does not run: name them, how to see them and how to clear the record.
             found = scheduled.get('issues') if isinstance(scheduled.get('issues'), dict) else {}
             kinds = ', '.join(label + ' (' + str(found[kind]) + ')' for kind, label in _SCHEDULED_ISSUES if kind in found)
+            # sync does not list managed file changes; doctor does. A mixed record still starts with sync.
+            detail = 'doctor' if set(found) == {'managed_files'} else 'sync'
             lines.append('Zamanlanmış denetim: son kontrol ' + str(scheduled.get('age_hours', '?')) + ' saat önce, ' +
                          ('dikkat gerekiyor' + (' (' + kinds + ')' if kinds else '') if scheduled['status'] == 'needs_attention'
                           else 'denetim tamamlanamadı') +
-                         '. Ayrıntı için: ' + py_cmd + ' beyin.py sync; düzelttikten sonra kaydı yenilemek için: ' +
+                         '. Ayrıntı için: ' + py_cmd + ' beyin.py ' + detail + '; düzelttikten sonra kaydı yenilemek için: ' +
                          py_cmd + ' beyin.py scheduled-check')
+        lines.extend(_thread_count_lines(scheduled.get('threads'), py_cmd + ' beyin.py'))
         for conflict in result.get('instruction_conflicts', []):
             lines.append('Talimat çelişkisi: ' + plain_text(conflict['file']) + ' içinde V2 derleyici ifadesi var ("' +
                          plain_text(conflict.get('snippet', '')) + '"). Bu metin V3 ajan damıtmasıyla çelişiyor; eski derleyici talimatlarını kaldırın.')
@@ -1742,6 +1817,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f'Proje Kurallar.md ölçümü ilk {checked} dosyayla sınırlı (bilgi): {total} dosyanın '
                          f'{total - checked} tanesi ölçülmedi.')
         lines += companion_opening_lines(result.get('companion_opening'))
+        lines += project_rule_diagnosis_lines(result.get('project_rule_diagnosis'))
         references = result.get('instruction_references') or {}
         if references.get('status') == 'unavailable':
             lines.append('Talimat ve beceri bağlantı denetimi tamamlanamadı (bilgi): ' +

@@ -35,7 +35,9 @@ import beyin_v3_projections  # noqa: E402
 import beyin_v3_sync  # noqa: E402
 from v3_package_helpers import inherited_env  # noqa: E402
 
-DEEP = 100000  # past the JSON decoder's nesting limit on every supported Python
+# Past the JSON decoder's nesting limit on every supported Python: from 3.14 it follows the C stack
+# size, and Python 3.15 on macOS decodes about 130,000 levels.
+DEEP = 400000
 
 
 def load_entry():
@@ -642,7 +644,7 @@ class OlderEngineBesideTest(unittest.TestCase):
                 'import beyin_v3\n'
                 'assert not hasattr(beyin_v3, "load_json") and not hasattr(beyin_v3, "MAX_REVISION")\n'
                 'import beyin_v3_sync, beyin_v3_projections, beyin_v3_workspaces, beyin_v3_projects\n'
-                'deep = "[" * 100000\n'
+                'deep = "[" * 400000\n'
                 'for module in (beyin_v3_projections, beyin_v3_workspaces):\n'
                 '    try:\n'
                 '        module.load_json(deep)\n'

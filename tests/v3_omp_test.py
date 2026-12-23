@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import inherited_env, patient_install, without_hook_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 BUN = shutil.which('bun')
@@ -198,6 +198,7 @@ class OMPHarnessTest(unittest.TestCase):
                               input=json.dumps(payload), capture_output=True, text=True, encoding='utf-8')
 
     def drive(self, cwd=None):
+        patient_install(self.vault)
         # Pass fixture isolation explicitly: inherited_env drops a flag whose value
         # matches the suite's original environment, even after setUp set it again.
         env = inherited_env(PLUGIN_PATH=str(self.hook_file), OMP_CWD=str(cwd or self.vault),

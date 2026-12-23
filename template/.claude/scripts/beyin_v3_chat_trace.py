@@ -289,7 +289,7 @@ def hint(state, harness, payload):
             if event and event == value['last_event']:
                 return ''
             # A receipt closes the counted turns before this prompt, not this new turn.
-            if _get_session_receipt(Path(state) / 'memory.sqlite3', harness, session, value['since']):
+            if _get_session_receipt(Path(state) / 'memory.sqlite3', harness, session, value['since'], raw_session):
                 value.update(covered=value['turns'], since=now, next_due=value['turns'] + 2)
             value['turns'] += 1
             value['last_event'] = event

@@ -35,6 +35,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -112,6 +113,19 @@ WORKER_SPAWN_REFUSED_NOTE = (
 # Refusals that mean "this client may not write here", not "the sync failed": the existing index is
 # still readable afterwards. A full disk or an I/O error has its own failure path (#417).
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
+
+
+def _local_cli(text, platform=os.name, which=shutil.which):
+    """Name the vault CLI in an agent-facing message by a command this machine can run.
+
+    Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
+    other install shadows it. Use the ``py`` launcher there when it is on PATH.
+    """
+    if platform == 'nt' and which('py'):
+        return text.replace('python3 beyin.py', 'py -3 beyin.py')
+    return text
+
+
 RECEIPT_LEARNING_GUIDANCE = (
     " Add a separate line in the receipt summary using 'Öğrenilen: <one sentence>' or 'Learned: <one sentence>'. "
     "If there was no lasting learning, use 'Öğrenilen: yok (<reason>)'."
@@ -510,10 +524,11 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
-def _get_session_receipts(database, harness, session, since):
+def _get_session_receipts(database, harness, session, since, own_id=None):
     """Every receipt of the edit window, oldest first.
 
-    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps. The
+    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
+    key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
     learning check reads all of them: a later receipt can cite the note an earlier one
     lacked, or declare a learning after an earlier 'Öğrenilen: yok' (#1517).
     """
@@ -525,7 +540,9 @@ def _get_session_receipts(database, harness, session, since):
         return []
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
-        rows = db.execute("SELECT payload FROM receipts WHERE instr(payload, ?) > 0", (session,)).fetchall()
+        names = tuple(name for name in (session, own_id) if name)
+        rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
+                          names).fetchall()
     finally:
         db.close()
     found = []
@@ -533,7 +550,7 @@ def _get_session_receipts(database, harness, session, since):
         try:
             receipt = json.loads(raw)
             created = datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp()
-            if receipt.get("harness") == harness and receipt.get("session") == session and created >= since:
+            if receipt.get("harness") == harness and receipt.get("session") in names and created >= since:
                 found.append((created, receipt))
         except Exception:
             continue
@@ -541,9 +558,9 @@ def _get_session_receipts(database, harness, session, since):
     return [receipt for _, receipt in found]
 
 
-def _get_session_receipt(database, harness, session, since):
+def _get_session_receipt(database, harness, session, since, own_id=None):
     """The oldest receipt of the edit window, or None."""
-    receipts = _get_session_receipts(database, harness, session, since)
+    receipts = _get_session_receipts(database, harness, session, since, own_id)
     return receipts[0] if receipts else None
 
 
@@ -854,7 +871,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
-        receipts = _get_session_receipts(db_path, harness, session, since)
+        receipts = _get_session_receipts(db_path, harness, session, since, session_id)
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
@@ -862,7 +879,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             if not continued and not _reminded(done, since):
                 # Keep the edit window so a later Stop can check a new receipt for learning.
                 reason = (BRIDGE_RECEIPT_REMINDER.format(cli=_bridge_cli(bridge_cli), harness=harness, session=session)
-                          if bridge_cli is not None else RECEIPT_REMINDER.format(harness=harness, session=session))
+                          if bridge_cli is not None else _local_cli(RECEIPT_REMINDER.format(harness=harness, session=session)))
                 result = _receipt_reminder_result(done, pending_receipt, event, deferred, reason, harness=harness,
                                                   window=since)
                 if result and event == 'Stop' and harness in ('claude', 'codex') and bridge_cli is None:
@@ -898,6 +915,8 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
                     cli = _bridge_cli(bridge_cli)
                     reason = (reason.replace("python3 beyin.py", cli) +
                               f" Beyin CLI for this project: {cli}; write the note with note-create.")
+                else:
+                    reason = _local_cli(reason)
                 return _receipt_reminder_result(kdone, pending_knowledge, event, deferred, reason, harness=harness,
                                                 window=since)
 
@@ -2129,6 +2148,9 @@ def main(*, grant_origin=None, gate=None):
         if event not in EVENTS or os.environ.get("BEYIN_V3_INTERNAL") or os.environ.get("BEYIN_V3_SKIP") == "1" or payload.get('no_memory') is True:
             print(quiet(args.harness, event))
             return
+        if event == 'SessionStart' and not args.metadata_only and (state / 'bridged-sessions').is_dir():
+            from beyin_v3_writelog import remember_bridged
+            remember_bridged(state, args.harness, str(payload.get('session_id')), None)
         if event == 'SessionStart' and not args.metadata_only:
             from beyin_v3_releases import session_start
             notice += session_start(vault, state)
@@ -2391,7 +2413,8 @@ def main(*, grant_origin=None, gate=None):
                     from beyin_v3_learning import open_candidates_summary
                     summary = open_candidates_summary(state, vault=vault)
                     if summary == (None, None):
-                        review_notice += 'Review visible learning candidates with python3 beyin.py learn --list --all.\n'
+                        review_notice += _local_cli(
+                            'Review visible learning candidates with python3 beyin.py learn --list --all.\n')
                     elif summary is not None and summary[0]:
                         count, oldest = summary
                         review_notice += (f'Open learning candidates: {count}'

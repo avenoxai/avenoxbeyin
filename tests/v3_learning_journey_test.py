@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python, snapshot, warm_installed_runtime
+from v3_package_helpers import install, isolated_env, patient_hook, run_python, snapshot, warm_installed_runtime
 
 
 class LearningJourneyTest(unittest.TestCase):
@@ -33,7 +33,7 @@ class LearningJourneyTest(unittest.TestCase):
                         '--summary', summary, *options)
 
     def hook(self, session, **kwargs):
-        script = self.vault / '.claude/scripts/beyin_v3_hook.py'
+        script = patient_hook(self.vault.parent, self.vault / '.claude/scripts/beyin_v3_hook.py')
         event = dict(hook_event_name='UserPromptSubmit', session_id=session,
                      event_id='turn-' + session, cwd=str(self.vault), **kwargs)
         call = run_python(script, ['--vault', self.vault, '--state', self.state, '--harness', 'codex'],

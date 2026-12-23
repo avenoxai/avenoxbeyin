@@ -75,6 +75,19 @@ RELEASED_SKILL_HASHES = {
     "beyin-doktor": ("53ce40e622c22d0869fcd064f5bd9cfc75d8de0b666b992ab31f5722b611117b",),  # v3.0.0-v3.0.2
     "beyin-guncelle": ("21f6e3f0427fcca81e0f114009b805133731d79f4ffc6bd793ab555a8823b0e3",),  # v3.0.0-v3.0.2
 }
+# SHA-256 of the default AGENTS.md block of every release since 3.7.0, when the block stopped carrying a
+# machine path. A shared vault can bring the block of a release this machine never installed (#1215): it
+# holds no user text, so it may be replaced. Every other difference inside the markers still conflicts.
+# A release that changes the block appends its digest here; v3_released_agents_block_test asks for it.
+RELEASED_AGENTS_BLOCKS = frozenset((
+    "2a934afa8bee816462c4298a7f08c3cf800aa088dab90bbf1ec36dcc91bf8cad",  # v3.7.0-v3.10.0
+    "0527c6767e194a7d41821a63d62a1f6798e6e1edd62405e8ae06ed69978ae694",  # v3.11.0, v3.12.0
+    "83d2a1ab71fded5f7c9a5560bab9450e0285ac4131d936a91252dd642e156a92",  # v3.13.0-v3.17.0
+    "cd7672b90a2670d731e9dfb54c50da3520ccf77c3a8eb23fe0b21cdd67215316",  # v3.18.0
+    "496d21e957e96e9ae8fbaea859d509b61ab0fa330bcf37ce768b8265e25bf232",  # v3.19.0
+    "3d8ee30630fc32f28e496d1ce07ba632c251bc90ac93b53a7f4100f55cf0724d",  # v3.20.0
+    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.30.0
+))
 # template/.claude/skills/beyin-doktor/SKILL.md: shipped in the tree but never written by the
 # planner, so an upgraded vault can still hold it at the .claude path.
 OLDER_STOCK_DOCTOR_HASH = "1a07918cabe2177c2b8e0a6405e57eb7d5ac6a9d5bd910c7500c92105a0d55d8"  # v3.0.0, v3.0.1
@@ -857,7 +870,8 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
     baseline, current = baseline.replace(b"\r\n", b"\n"), current.replace(b"\r\n", b"\n")
     try:
         if name in ("AGENTS.md", "CLAUDE.md", ".beyin-runtime.json"):
-            return managed.owned_text_unchanged(name, baseline, current, user_excluded)
+            return (managed.owned_text_unchanged(name, baseline, current, user_excluded) or
+                    released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
             return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode()))
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
@@ -884,6 +898,12 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             return owned(baseline) == owned(current)
     except (ValueError, UnicodeError, TypeError, AttributeError): pass
     return False
+
+
+def released_agents_block(text):
+    """The file holds one Beyin block and a release shipped exactly that text (LF line endings)."""
+    blocks = AGENTS_BLOCK.findall(text)
+    return len(blocks) == 1 and digest(blocks[0].encode()) in RELEASED_AGENTS_BLOCKS
 
 
 def comparable(value):

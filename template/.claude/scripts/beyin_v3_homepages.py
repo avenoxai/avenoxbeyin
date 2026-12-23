@@ -153,6 +153,7 @@ def project_records(store, records, available=None):
     sources = {r['source']: r for r in (available if available is not None else records)}
     superseded = resolve_supersedes(list(sources.values()))[0]
     memo, active = {}, set()
+    check_link = store._link_check()
 
     def protect(record):
         if not is_projection(record):
@@ -184,6 +185,7 @@ def project_records(store, records, available=None):
             for match in matches:
                 binding = _binding(match[1])
                 source = store._source(binding['source'])
+                check_link(source)
                 dependency = sources.get(source)
                 if (dependency is None or source == page or
                         dependency['id'] != binding['record_id'] or dependency['id'] in superseded or

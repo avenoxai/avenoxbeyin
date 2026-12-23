@@ -12,7 +12,8 @@ import unicodedata
 from urllib.parse import unquote
 
 # A fence closes only on a run of the same character at least as long; an unclosed one runs to the end.
-FENCE_START = re.compile(r'^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})[^\n]*\n', re.MULTILINE)
+# A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
+FENCE_START = re.compile(r'^[ \t]*(?P<run>(?P<ch>[`~])(?P=ch){2,})(?:(?<=~)[^\n]*|[^`\n]*)\n', re.MULTILINE)
 FENCE = re.compile(FENCE_START.pattern + r'.*?(?:^[ \t]*(?P=run)(?P=ch)*[ \t]*$|\Z)', re.MULTILINE | re.DOTALL)
 # A masked comment can occur within a Markdown label, but must not splice a link or target.
 # No class runs over the next candidate's opener ('[' in a label, '<' in <...>): a line of them stays linear.

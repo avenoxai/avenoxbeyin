@@ -252,6 +252,16 @@ class StateRetentionTest(unittest.TestCase):
         self.assertFalse(again.exists())
         self.assertEqual(retention.sweep_session_markers(self.state), 0)
 
+    def test_bridged_session_keys_go_with_the_write_log_rows_they_name(self):
+        folder = self.state / 'bridged-sessions'
+        old = self.stale(folder / (HEX64 + '.json'), age=retention.EVENT_RETENTION_DAYS * DAY + 60)
+        temp = self.stale(folder / (HEX64 + '.json.' + HEX32 + '.tmp'))
+        kept = [self.stale(folder / ('c' * 64 + '.json'), age=retention.EVENT_RETENTION_DAYS * DAY - 60),
+                self.stale(folder / 'not.json', age=60 * DAY)]
+        self.assertEqual(retention.stale_session_markers(self.state), [old])
+        self.assertEqual(retention.stale_temp_files(self.state), [temp])
+        self.assertTrue(all(path.exists() for path in kept))
+
     def test_session_marker_sweep_ignores_missing_and_linked_folders(self):
         self.assertEqual(retention.sweep_session_markers(self.state), 0)
         if os.name == 'nt':
