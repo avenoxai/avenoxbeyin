@@ -196,21 +196,32 @@ def origin(payload, harness, vault=None):
     return dict(project=name, project_id=hashlib.sha256(str(cwd).encode()).hexdigest()[:24])
 
 
+PROJECT_CONTEXT_FILE = 'project-context.json'
+
+
+def project_context_setting(state):
+    """Return (enabled, valid) for the machine-local setting."""
+    path = Path(state) / PROJECT_CONTEXT_FILE
+    try:
+        if not os.path.lexists(path):
+            return False, True
+        if path.is_symlink() or not path.is_file():
+            return False, False
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (ValueError, OSError, RecursionError):
+        return False, False
+    valid = isinstance(data, dict) and type(data.get('enabled')) is bool
+    return data['enabled'] if valid else False, valid
+
+
 def read_project_context(state):
     """Machine-local opt-in (default off); outside the vault so rollback never sees a new preference key."""
-    path = Path(state) / 'project-context.json'
-    if not path.is_file() or path.is_symlink():
-        return False
-    try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (ValueError, OSError):
-        return False
-    return isinstance(data, dict) and data.get('enabled') is True
+    return project_context_setting(state)[0]
 
 
 def save_project_context(state, enabled):
     """Save machine-local project-context setting atomically."""
-    path = Path(state) / 'project-context.json'
+    path = Path(state) / PROJECT_CONTEXT_FILE
     from beyin_v3_sync import atomic
     atomic(path, json.dumps({'schema': 1, 'enabled': bool(enabled)}))
     return bool(enabled)

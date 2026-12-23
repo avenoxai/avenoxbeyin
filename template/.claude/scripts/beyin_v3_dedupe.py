@@ -75,9 +75,9 @@ def _session_file(state, harness, session, create=False):
     return None if _is_link_or_reparse(path) else path
 
 
-def read_settings(state):
+def read_settings(state, *, use_env=True):
     """Return (enabled, valid). Missing file: off and valid. Damaged file: off and invalid."""
-    if os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
+    if use_env and os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
         return True, True
     path = Path(state) / SETTINGS_FILE
     if not path.exists() and not path.is_symlink():
@@ -90,7 +90,7 @@ def read_settings(state):
                 or type(data.get('enabled')) is not bool:
             raise ValueError('shape')
         return data['enabled'], True
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return False, False
 
 

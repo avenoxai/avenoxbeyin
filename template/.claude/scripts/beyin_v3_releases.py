@@ -220,8 +220,12 @@ def atomic_json(path, value):
 
 def preferences(state, enabled=None):
     path = Path(state) / 'release-preferences.json'
-    value = read_json(path)
-    if value is None: value = {'schema': 1, 'notifications': True}
+    if os.path.lexists(path):
+        if not path.is_file():
+            raise ReleaseError('invalid_update_preferences')
+        value = read_json(path)
+    else:
+        value = {'schema': 1, 'notifications': True}
     if (not isinstance(value, dict) or value.get('schema') != 1
             or type(value.get('notifications')) is not bool or set(value) != {'schema', 'notifications'}):
         raise ReleaseError('invalid_update_preferences')
@@ -286,7 +290,7 @@ def status(vault, state, now=None):
         # Do not leak or display arbitrary extra fields from a user-edited cache.
         m = value['release']
         return dict(compare(installed_version(vault), {'version': m['version'], 'release_url': m['release_url']}), checked_at=checked)
-    except (ValueError, OSError, TypeError, KeyError):
+    except (ValueError, OSError, TypeError, KeyError, RecursionError):
         return {'status': 'unavailable', 'reason': 'invalid_update_state'}
 
 

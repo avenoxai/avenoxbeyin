@@ -12,6 +12,13 @@ Alanlar: `auto_sync` boolean; `interval_minutes` 0–1440 (0 her olay); `context
 
 Dosya okunamazsa (elle düzenlemede kalan virgül, iki makineden gelen git çakışması, yarım kopya) kanca otomatik vault bağlamı vermez ve nedenini dosya adıyla söyler; `doctor` dosyayı `damaged_files` altında onarım adımıyla listeler ve raporun geri kalanını sürdürür. Tek alan değiştirmek (`--context-mode turn` gibi) bilinmeyen değerlerle birleşemeyeceği için reddedilir. Açıkça bir profil seçmek (`preferences --profile normal`) bozuk dosyayı silmeden `.beyin-preferences.json.invalid-<zaman>` adıyla yanına saklar ve profili yazar; eski dosyadaki sır süzgeci tercihi okunabiliyorsa korunur, okunamıyorsa açık yazılır. Yeni değerler önce doğrulanır ve yazılır, bozuk dosya ancak tek bir atomik değişimle yerini bırakır: reddedilen bir değer (`--context-chars 500` gibi) ya da yazılamayan bir dosya bozuk dosyayı olduğu gibi bırakır, arada varsayılan ayarlar hiç devreye girmez. Kayıt (receipt) ve not yazımı bu sürede durmaz; sır süzgeci açık sayılır. İlgisiz bir ayarı değiştirirken bozuk `.beyin-note-language.json`, `.beyin-daily-layout.json` ya da `.beyin-person-template.json` engel olmaz, `settings_notices` altında adıyla bildirilir; o ayarın kendisini değiştirmek bozuk dosyayı yine ezmez.
 
+Bozuk `release-preferences.json` sürüm bildirimini kapalı gösterir. `preferences` dosyayı
+adıyla bildirerek diğer ayarları gösterir. `doctor` dosyayı `damaged_files` alanında onarım
+adımıyla listeler. Bu dosya bozukken `preferences` ile ayar kaydetmek için önce dosyayı
+düzeltin veya yedeğe taşıyın. `parallel-sessions.json`, `context-dedupe.json`,
+`project-context.json` ve `hermes-platforms.json` için aynı koruma, ilgili ayarı değiştiren
+komutlarda devreye girer. `--hermes-reset-platforms` mevcut platform ayar dosyasını açıkça siler.
+
 Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, context_chars=2000. Manuel: auto_sync=false ve context_mode=off. Mevcut ayarların yalnız bir alanını değiştirmek için örneğin `preferences --interval-minutes 30`; profil seçmek otomatik kontrol ve bağlam alanlarını o profile sıfırlar, bağımsız sır süzgeci tercihini korur. Aralık değiştirmek kapalı kontrolü açmaz.
 
 ## Günlük receipt düzeni

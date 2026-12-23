@@ -44,7 +44,7 @@ def read_settings(state):
                 or type(data.get('enabled')) is not bool:
             raise ValueError('shape')
         return data['enabled'], True
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return False, False
 
 

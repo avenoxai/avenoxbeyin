@@ -89,6 +89,43 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         output = json.loads(done.stdout.decode('utf-8'))
         return output.get('hookSpecificOutput', {}).get('additionalContext', '')
 
+    def test_damaged_release_preferences_are_readable_and_reported(self):
+        path = self.state / 'release-preferences.json'
+        path.write_bytes(b'{broken')
+        with self.subTest(command='preferences'):
+            code, out = self.beyin('--json', 'preferences')
+            self.assertEqual(code, 0, out)
+            self.assertIn(path.name, json.loads(out)['update_notifications_notice'])
+            code, out = self.beyin('--human', 'preferences')
+            self.assertEqual(code, 0, out)
+            self.assertIn(path.name, out)
+        with self.subTest(command='doctor'):
+            report = self.doctor()
+            self.damaged(report, path.name)
+            self.assertIn(path.name, self.human_doctor())
+        with self.subTest(command='update-notifications'):
+            code, out = self.beyin('--json', 'preferences', '--update-notifications', 'on')
+            self.assertEqual(code, 1, out)
+            self.assertIn(path.name, out)
+        self.assertEqual(path.read_bytes(), b'{broken')
+
+    def test_damaged_machine_settings_are_preserved_before_other_saves(self):
+        for name, flags in (
+            ('parallel-sessions.json', ('--parallel-sessions', 'on')),
+            ('context-dedupe.json', ('--context-dedupe', 'off')),
+            ('project-context.json', ('--project-context', 'on')),
+            ('hermes-platforms.json', ('--hermes-attended-platform', 'slack')),
+        ):
+            with self.subTest(name=name):
+                path = self.state / name
+                path.write_bytes(b'{broken')
+                code, out = self.beyin('--json', 'preferences', '--context-mode', 'off', *flags)
+                self.assertEqual((code, path.read_bytes()), (1, b'{broken'), out)
+                self.assertIn(name, out)
+                code, out = self.beyin('--json', 'preferences')
+                self.assertEqual(code, 0, out)
+                self.assertNotEqual(json.loads(out)['preferences']['context_mode'], 'off')
+
     def test_damaged_preferences_are_named_and_a_profile_replaces_them(self):
         self.assertEqual(self.beyin('--json', 'preferences', '--profile', 'normal')[0], 0)
         self.assertIn(MARKER, self.prompt_hook())
