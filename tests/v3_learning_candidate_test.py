@@ -1,3 +1,4 @@
+import functools
 import hashlib
 import json
 import os
@@ -143,6 +144,43 @@ class LearningCandidateLedgerTest(unittest.TestCase):
         # Subsequent Stop passes open (agent answered challenge or routine edit)
         res2 = hook.receipt_reminder(payload_stop, self.state, 'claude', 'Stop', vault=self.vault)
         self.assertIsNone(res2)
+
+    def test_every_vault_reminder_names_the_windows_launcher_and_the_bridge_keeps_its_own(self):
+        windows = functools.partial(hook._local_cli, platform='nt', which=str)
+        reasons = {}
+        with mock.patch.object(hook, '_local_cli', windows):
+            for name, bridge in (('vault', None), ('bridge', 'BRIDGE_CLI')):
+                session_id = 'launcher-' + name
+                session_hash = hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:24]
+                stop = lambda: hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop',
+                                                     vault=self.vault, bridge_cli=bridge)
+                hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'PostToolUse',
+                                      vault=self.vault, bridge_cli=bridge)
+                time.sleep(0.02)
+                reasons[name] = [stop()['reason']]
+                self.engine.receipt(session_id, 'Refactored auth module.\nÖğrenilen: yok', ['notes/task.md'], 'claude',
+                                    session=session_hash)
+                reasons[name].append(stop()['reason'])
+        for command, reason in zip(('receipt', 'learn'), reasons['vault']):
+            self.assertIn('py -3 beyin.py ' + command, reason)
+            self.assertNotIn('python3', reason)
+        for reason in reasons['bridge']:
+            self.assertIn('BRIDGE_CLI', reason)
+            self.assertNotIn('beyin.py', reason)
+
+        # The opening line of a session, through the hook's own entry point.
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        learning.stage_candidate(self.state, 'earlier', 'Sentetik ders', 'notes/task.md')
+        probe = ('import sys; sys.path.insert(0, sys.argv.pop(1)); import beyin_v3_hook as hook; '
+                 'hook.HOOK_BUDGET = hook.SYNC_WAIT = 60; '  # what it says must not depend on the runner's speed
+                 'real = hook._local_cli; hook._local_cli = lambda text: real(text, "nt", str); hook.main()')
+        opened = subprocess.run([sys.executable, '-c', probe, str(ROOT / 'template/.claude/scripts'), '--vault',
+                                 str(self.vault), '--state', str(self.state), '--harness', 'claude'],
+                                input=json.dumps({'hook_event_name': 'SessionStart', 'session_id': 'launcher-opening'}),
+                                capture_output=True, encoding='utf-8', timeout=120,
+                                env=dict(self.env, BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1'))
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        self.assertIn('learning candidates with py -3 beyin.py learn --list --all', opened.stdout)
 
     def test_candidate_staged_as_the_no_learning_reminder_says_is_resolved_by_a_later_receipt(self):
         # #757: the told command had no --source, so the candidate was stored with source ""
