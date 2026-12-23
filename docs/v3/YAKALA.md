@@ -901,6 +901,9 @@ Bridge gizli/hassas yolları, sembolik bağları ve Windows junction'larını re
 Bu karar istenen yazıma göre değil, diskteki klasör ve dosya adına göre verilir: büyük/küçük harf
 ayırmayan bir diskte `ſecrets/` ya da `Paßwords/` gibi bir yazım gerçek `secrets/` klasörünü açmaz.
 Ajan kendisine verilen karti adi ne olursa olsun okur; diger hassas notlara erisim degismez.
+Sonuç notunun başlığında `fatura`, `müşteri` ya da `özel` gibi hassas bir sözcük varsa not açılmaz;
+hata bu sözcüğü söyler ve ajan aynı içeriği nötr bir başlıkla yazar. Not her başlıkta
+`visibility: private` kalır: hook bağlamına ve başka işlere açılmaz, Hatırla'da "özel" etiketiyle görünür.
 `remote_allowed: false`, hassas `sensitivity` veya engellenmiş `kaynak_guveni` metadata'sı olan
 notları okumaz. `visibility: private` notlar hook bağlamına girmediği gibi bu işe de açılmaz;
 yalnız işin kendi kartı, ham metni, ekleri ve kendi sonuç notları okunur. Yakala bir karta

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import HANG_GUARD, inherited_env, patient_install
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +32,7 @@ class KiroIntegrationTest(unittest.TestCase):
         result = subprocess.run([sys.executable, str(script), *map(str, args)],
                                 input=json.dumps(payload) if payload is not None else None,
                                 text=True, encoding="utf-8", capture_output=True,
-                                cwd=self.vault, env=env or self.env, timeout=30)
+                                cwd=self.vault, env=env or self.env, timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -62,6 +62,7 @@ class KiroIntegrationTest(unittest.TestCase):
 
     def test_prompt_context_is_plain_text_and_quiet_events_print_nothing(self):
         self.install()
+        patient_install(self.vault)
         note = self.vault / "notes/compass.md"
         note.parent.mkdir()
         note.write_text("The synthetic violet compass 🧭 points to the library.\n", encoding="utf-8")
@@ -82,7 +83,7 @@ class KiroIntegrationTest(unittest.TestCase):
                            if h["trigger"] == "UserPromptSubmit")
             actual = subprocess.run(command, shell=True, input="\ufeff" + json.dumps({"session_id": "kiro-shell"}),
                                     text=True, encoding="utf-8", capture_output=True,
-                                    cwd=self.vault, env=env, timeout=30)
+                                    cwd=self.vault, env=env, timeout=HANG_GUARD)
             self.assertEqual(actual.returncode, 0, actual.stderr)
             self.assertIn("violet compass", actual.stdout)
         quiet = self.run_python(adapter, *args, "--event", "Stop",
@@ -198,7 +199,7 @@ class KiroIntegrationTest(unittest.TestCase):
         hook_file.write_bytes(original)
         result = subprocess.run([sys.executable, str(INSTALLER), "--vault", str(self.vault),
                                  "--state", str(self.state)], text=True, capture_output=True,
-                                cwd=self.vault, env=self.env, timeout=30)
+                                cwd=self.vault, env=self.env, timeout=HANG_GUARD)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unmanaged file conflict .kiro/hooks/beyin-v3.json", result.stderr)
         self.assertEqual(hook_file.read_bytes(), original)

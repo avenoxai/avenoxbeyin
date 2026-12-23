@@ -161,6 +161,15 @@ hook.run_installed()
     return launcher
 
 
+def patient_install(vault):
+    """patient_hook for a disposable installation whose hook runs behind a client adapter or the CLI."""
+    hook = Path(vault) / '.claude/scripts/beyin_v3_hook.py'
+    source, changed = re.subn(rb'(?m)^(HOOK_BUDGET|SYNC_WAIT) = [0-9.]+', rb'\1 = 60', hook.read_bytes())
+    if changed != 2:
+        raise AssertionError('The hook no longer defines HOOK_BUDGET and SYNC_WAIT as expected')
+    hook.write_bytes(source)
+
+
 def unhurried_advisor(test, advisor):
     """Let auto_context decide on a stalled runner; a test about its time limit passes timeout_cap."""
     for limits, values in ((advisor.auto_context.__kwdefaults__, dict(timeout_cap=60.0)),
@@ -230,3 +239,14 @@ def without_hook_clock(text):
     """Compare hook content across calls without treating a minute rollover as a change."""
     return re.sub(r'(?m)^(Receipt session=[0-9a-f]{24};) now=\d{4}-\d{2}-\d{2} '
                   r'\d{2}:\d{2} [+-]\d{4}; ', r'\1 ', text, count=1)
+
+
+def temp_has_change_time():
+    """Whether the temporary folder's filesystem keeps a change time, asked without the code under test."""
+    if os.name != 'nt':
+        return True
+    import ctypes
+    name = ctypes.create_unicode_buffer(64)
+    root = os.path.splitdrive(os.path.abspath(tempfile.gettempdir()))[0] + '\\'
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name))
+    return bool(ok) and name.value in ('NTFS', 'ReFS')

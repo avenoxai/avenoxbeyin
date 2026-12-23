@@ -108,7 +108,7 @@ onun ajanı kandırılmış olabilir. Paket bu yüzden iki onay ve birkaç tekni
 
 - Etiketler ve skill kuralları ajana verilen yönergelerdir, teknik bir duvar değildir. Asıl duvar
   istemcinin izin sistemi ve senin onayındır: ajanını hiç sormayan bir izin modunda kovana bağlama.
-  Ayrıntı: [Link ve web sayfası incelerken güvenlik](../../docs/v3/DIS-ICERIK-GUVENLIGI.md).
+  Ayrıntı: [Link ve web sayfası incelerken güvenlik](https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/DIS-ICERIK-GUVENLIGI.md).
 - Sır taraması bir listedir. Listede olmayan anahtar biçimlerini, boşlukla yazılmış telefon
   numarasını, adı, adresi, müşteriyi ya da parayı tanımaz. Taslağı okumak senin işin.
 - Anahtar girilmediyse mesajlar şifrelenmez: depoya erişen herkes ve depo sağlayıcısı içeriği
@@ -168,8 +168,10 @@ da değiştirilmiş mesajı sana doğrulanmış gibi gösteremez. Bütün anahta
    dosyaya yazılır ve komut dosyanın yolunu söyler; `--pano` eklersen dosya yerine panoya gider.
    Anahtarı (`HM3-...`) karşı tarafa **kovanın dışından** iletir, sonra dosyayı silersin.
 2. Diğeri kendi terminalinde `python3 -I <paket>/hivemind.py anahtar --kovan <kovan> --gir`
-   çalıştırır ve anahtarı girer; yazarken görünmez. Anahtar eksik ya da bir harfi hatalıysa komut
-   bunu anlar ve üç kereye kadar yeniden sorar. Yazmak yerine `--gir --pano` panodan, `--gir --dosya
+   çalıştırır ve ortak anahtarı tek satır halinde girer. Yazarken görünmez. Parmak izi yalnızca
+   karşılaştırma içindir. Boş girişte veya parmak izi biçiminde bir değer girildiğinde komut
+   bunu belirtir. `HM3` veya `HM2` ile başlayan ama tanınmayan bir anahtarda eksik ya da hatalı harf
+   olduğunu söyler. Toplam üç deneme hakkı vardır. Yazmak yerine `--gir --pano` panodan, `--gir --dosya
    <yol>` bir dosyadan okur.
 3. İki tarafta görünen **parmak izi** aynı olmalıdır (`anahtar` komutu yalın haliyle gösterir).
 

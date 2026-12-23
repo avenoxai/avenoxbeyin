@@ -421,6 +421,60 @@ class WriteFieldErrorsTest(unittest.TestCase):
         self.assertEqual(code_missing, 1)
         self.assertEqual(missing['error'], 'KeyError')
 
+    # --- refusals name the next step (#1741) ---
+
+    def test_unsupported_task_metadata_names_the_fields_and_never_a_value(self):
+        secret = 'sk-ant-api03-' + 'Ab1Cd2Ef3Gh4Ij5Kl6Mn7'
+        created = {'source': 'tasks/filtre.md', 'text': 'Filtreyi değiştir.', 'metadata': self.task_meta}
+        self.assertEqual(self.invoke('task-create', created)[1], 0)
+        cases = (({'remote_allowed': 'DEGER'}, 'remote_allowed'),
+                 ({'remote_allowed': 'DEGER', 'öncelik': 'DEGER'}, 'remote_allowed, öncelik'),
+                 ({'Müşteri Ayşe 5000 TL': 'DEGER', secret: 'DEGER', 'x' * 41: 'DEGER', 'etiket': 'DEGER'}, 'etiket, 3 more'),
+                 ({secret: 'DEGER'}, '1 more'),
+                 ({f'alan{i:02}': 'DEGER' for i in range(12)}, ', '.join(f'alan{i:02}' for i in range(10)) + ', 2 more'))
+        for extra, named in cases:
+            with self.subTest(named):
+                with self.assertRaises(ValueError) as refused:
+                    self.engine.task_create('tasks/yeni.md', 'Metin.', dict(self.task_meta, id='yeni', **extra))
+                self.assertEqual(str(refused.exception), 'unsupported task metadata: ' + named)
+                with self.assertRaises(ValueError) as refused:
+                    self.engine.update_task(self.task_meta['id'], 1, dict(extra, status='done'))
+                self.assertEqual(str(refused.exception), 'unsupported task metadata changes: ' + named)
+        result, code = self.invoke('task-create', dict(created, source='tasks/yeni.md',
+                                                       metadata=dict(self.task_meta, id='yeni', remote_allowed=False)))
+        self.assertEqual((code, result['message']), (1, 'unsupported task metadata: remote_allowed'))
+        self.assertFalse((self.vault / 'tasks/yeni.md').exists())
+        with self.assertRaisesRegex(ValueError, '^unsupported task metadata changes$'):
+            self.engine.update_task(self.task_meta['id'], 1, ['status'])
+
+    def test_managed_source_refusal_says_what_to_run_for_each_kind(self):
+        self.write('notes/a.md')
+        self.write('notes/gorev.md', b'---\nkind: task\n---\nx\n')
+        self.write('notes/makbuz.md', b'---\nkind: receipt\n---\nx\n')
+        self.write('notes/gorunum.md', b'---\nkind: receipt-index\ngenerated: true\n---\nx\n')
+        self.write('notes/uretilmis.md', b'---\ngenerated: true\n---\nx\n')
+        cases = {'task-create or task-update': ('tasks/a.md', 'Tasks/a.md', 'notes/gorev.md'),
+                 'receipt writes a new one': ('receipts/a.md', 'notes/makbuz.md'),
+                 'sync writes this view': ('daily/v3/2026-12-23.md', 'knowledge/v3/outcomes.md', 'notes/gorunum.md'),
+                 'the command that generated this file': ('notes/uretilmis.md',)}
+        for step, sources in cases.items():
+            for source in sources:
+                with self.subTest(source):
+                    result, code = self.invoke('note-read', {}, source)
+                    self.assertEqual(code, 1, result)
+                    self.assertTrue(result['message'].startswith('managed source; use the dedicated V3 command: ' + step),
+                                    result['message'])
+                    self.assertIn('open the file itself', result['message'])
+
+    def test_a_tracked_flat_daily_view_is_named_as_a_view(self):
+        self.write('daily/2026-12-23.md', b'x\n')
+        with self.engine.store._connect() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS receipt_flat_views(path TEXT PRIMARY KEY, hash TEXT)')
+            db.execute("INSERT INTO receipt_flat_views VALUES ('daily/2026-12-23.md', '')")
+        result, code = self.invoke('note-read', {}, 'daily/2026-12-23.md')
+        self.assertEqual(code, 1, result)
+        self.assertIn('sync writes this view', result['message'])
+
     # --- Real CLI subprocess JSON channels ---
 
     def test_cli_subprocess_contracts_for_aliases_and_errors(self):

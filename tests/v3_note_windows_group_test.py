@@ -2,6 +2,7 @@
 import csv
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -116,7 +117,8 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         script = ("$acl = Get-Acl -LiteralPath '{path}'; "
                   "$acl.SetGroup([System.Security.Principal.NTAccount]'{group}'); "
                   "Set-Acl -LiteralPath '{path}' -AclObject $acl").format(path=literal, group=FOREIGN_GROUP)
-        result = subprocess.run(['pwsh', '-NoProfile', '-Command', script],
+        shell = shutil.which('pwsh') or shutil.which('powershell')
+        result = subprocess.run([shell, '-NoProfile', '-Command', script],
                                 capture_output=True, text=True, timeout=120)
         if result.returncode:
             self.skipTest(f'could not set a foreign primary group: {result.stderr.strip()}')

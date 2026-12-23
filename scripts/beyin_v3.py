@@ -159,7 +159,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         from beyin_v3_preferences import receipt_gate_enabled
         if not receipt_gate_enabled(vault):
             return
-        from beyin_v3_writelog import scoped_session
+        from beyin_v3_writelog import session_digest
         folder = Path(state) / "receipt-reminders"
         now = time.time()
         folder.mkdir(parents=True, exist_ok=True)
@@ -183,8 +183,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 
         for harness, raw_session in candidates:
             try:
-                session = scoped_session(raw_session, vault, state=state, harness=harness)
-                name = hashlib.sha256(session.encode("utf-8")).hexdigest()
+                name = session_digest(raw_session, vault, state=state, harness=harness)
                 if harness in ("claude", "antigravity"):
                     # First: an unreadable window marker cannot drop it. Claude and Antigravity Stops consume it.
                     put(folder / (name + ".cli"), {"at": now})
@@ -211,7 +210,7 @@ def raw_env_session(harness=None):
     guessed in a plain shell.
     """
     names = (("CODEX_THREAD_ID", "BEYIN_V3_SESSION_ID") if harness == "codex"
-             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "pi"
+             else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness in ("pi", "omp")  # OMP's shell exports it too
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
@@ -661,6 +660,26 @@ def note_reader(vault, state):
         return SyncEngine.reader(MemoryStore(state, vault, read_only=True))
     except ValueError:
         return SyncEngine(vault, state)
+
+
+INDEX_LOCKED_HINT = ("Yerel indeksi su an baska bir islem kullaniyor, buyuk olasilikla suren bir esitleme. Birkac saniye "
+                     "sonra komutu yeniden calistir. Surerse: beyin.py doctor.")
+# The tables a listing's read-only open relies on, as MemoryStore creates them.
+INDEX_SCHEMA = {"records": ["id", "payload"], "receipts": ["id", "payload"], "metadata": ["key", "value"],
+                "events": ["sequence", "event_type", "record_id", "revision", "record"]}
+
+
+def index_locked(exc):
+    """True when SQLite gave up waiting for another process's lock."""
+    return isinstance(exc, sqlite3.OperationalError) and (getattr(exc, "sqlite_errorcode", None) or 0) & 0xff == sqlite3.SQLITE_BUSY
+
+
+def synced_index(store):
+    """True for an index with the core schema this version writes and at least one completed sync."""
+    with store._connect() as db:
+        return (all([row[1] for row in db.execute(f"PRAGMA table_info({table})")] == columns
+                    for table, columns in INDEX_SCHEMA.items())
+                and db.execute("SELECT 1 FROM metadata WHERE key='last_sync_time'").fetchone() is not None)
 
 
 class JevProviders:
@@ -2195,7 +2214,11 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
                                   "calls hook run prompt-context); slower, meant for the background")
     sub.add_parser("recover-views", help="Archive conflicting receipt views and regenerate from immutable receipts")
     sub.add_parser("skill-sync", help="Reconcile project-local shared skills")
-    sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
+    doctor_parser = sub.add_parser("doctor", help="Read local hook health and pending metadata counts")
+    doctor_parser.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"), default=None,
+                               help="Target client for read-only --query project-rule diagnosis")
+    doctor_parser.add_argument("--query", default=None,
+                               help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
@@ -2654,6 +2677,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
                     or (not adding and (args.session is not None or args.harness is not None))):
                 argument_parser.error(OBSERVATION_USAGE)
+        if args.command == "doctor" and args.harness is not None and args.query is None:
+            argument_parser.error("--harness requires --query")
         if args.command == "recap":
             # Usage errors, raised before any state is opened or synced.
             if args.days is not None and (args.since is not None or args.until is not None):
@@ -2754,12 +2779,23 @@ def main(argv=None, return_result=False, outside_check=True):
             database = state / "memory.sqlite3"
             doctor_without_index = read_only_doctor and not (database.exists() or database.is_symlink())
             if engine and not doctor_without_index:
+                # These only list or measure; they neither write the index nor wait for its lock (#1739).
+                read_only_list = (args.command == "audit" or (args.command == "observation" and args.action == "list")
+                                  or (args.command == "learn" and args.list and not args.resolve and not args.candidate))
                 try:
-                    store = engine.MemoryStore(state, vault, read_only=read_only_context or read_only_doctor or read_only_review)
+                    store = engine.MemoryStore(state, vault, read_only=(read_only_context or read_only_doctor
+                                                                        or read_only_review or read_only_list))
+                    if read_only_list and not synced_index(store):
+                        store = engine.MemoryStore(state, vault)
                 except ValueError as exc:
+                    if read_only_list:
+                        if index_locked(exc.__cause__):
+                            raise exc.__cause__ from None  # it has waited for the lock already
+                        # No index yet, or another vault's: open it as before, which creates it or names the problem.
+                        store = engine.MemoryStore(state, vault)
                     # A database file that exists but was never initialized is reported like a
                     # missing index; doctor must not create the schema to answer.
-                    if not read_only_doctor or str(exc) != "read-only runtime is not initialized":
+                    elif not read_only_doctor or str(exc) != "read-only runtime is not initialized":
                         raise
                     if type(exc.__cause__) is sqlite3.DatabaseError and damaged_index(state):
                         doctor_index_damage = exc.__cause__  # named below, with the rebuild step
@@ -2807,6 +2843,7 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "ingest-server":
             _ensure_scripts_path()
             import beyin_v3_ingest_server
+            utf8_output()
             beyin_v3_ingest_server.run_server(vault, host=args.host, port=args.port, token=args.token)
             return 0
         elif args.command == "init":
@@ -3399,6 +3436,24 @@ def main(argv=None, return_result=False, outside_check=True):
             except Exception as exc:  # never hides the rest of doctor
                 result['companion_rules_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
                 result['companion_opening'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            if args.query is not None:  # its own guard: a failed diagnosis keeps the results above
+                diagnosis = {'harness': args.harness or 'claude', 'measurement': 'reference_only'}
+                try:
+                    import beyin_v3_companion as companion
+                    prefs = result['preferences']
+                    if prefs is None:
+                        diagnosis['status'] = 'preferences_invalid'
+                    elif prefs['context_mode'] == 'off':
+                        diagnosis['status'] = 'context_off'
+                    else:
+                        from beyin_v3_hook import receipt_context
+                        diagnosis = companion.diagnose_project_rule_query(
+                            engine.MemoryStore(state, vault, read_only=True), diagnosis['harness'], args.query,
+                            prefs['context_chars'], receipt_context(vault, state),
+                            context_mode=prefs['context_mode'], cwd=os.getcwd())
+                except Exception as exc:  # never hides the rest of doctor
+                    diagnosis.update(status='unavailable', error=type(exc).__name__)
+                result['project_rule_diagnosis'] = diagnosis
             try:
                 import beyin_v3_references as references
                 result['instruction_references'] = references.check(vault)
@@ -3442,6 +3497,13 @@ def main(argv=None, return_result=False, outside_check=True):
                         result['knowledge_freshness'] = knowledge_freshness(vault, db, now=time.time())
             except Exception as exc:
                 result['knowledge_freshness'] = {'status': 'unavailable', 'error': type(exc).__name__}
+            try:  # information only (#1740): old paths in receipts are expected and never raise the status
+                if store is not None:
+                    from beyin_v3_projections import missing_receipt_refs
+                    with store._connect() as db:
+                        result['receipt_refs'] = missing_receipt_refs(vault, db)
+            except Exception as exc:
+                result['receipt_refs'] = {'status': 'unavailable', 'error': type(exc).__name__}
             result['instruction_conflicts'] = check_instruction_conflicts(vault)
             result['skill_conflicts'] = health.get('sync', {}).get('skill_conflicts', [])
             # Entries beside the skills that this vault never owned. Information only.
@@ -4538,6 +4600,8 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = DAMAGED_REPAIRS["memory.sqlite3"]
         elif isinstance(getattr(exc, "beyin_hint", None), str):
             error["hint"] = exc.beyin_hint
+        elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
+            error["hint"] = INDEX_LOCKED_HINT
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command in ("sync", "receipt", "note-read") and state is not None and state_write_refused(exc, state):

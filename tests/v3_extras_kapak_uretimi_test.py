@@ -1153,6 +1153,25 @@ class ReviewRegressionTest(Base):
                 uret.build_jobs(JobsTest.args(self, jobs=str(sub / "jobs.jsonl")), "api")
             self.assertIn("aynı iş adı", err.getvalue())
 
+    def test_unicode_line_separators_stay_inside_one_job(self):
+        # JSON may carry these characters raw; only a line break ends a JSONL record.
+        sub = self.tmp / "j"; sub.mkdir()
+        for separator in ("\u2028", "\u2029", "\x85"):
+            with self.subTest(separator=hex(ord(separator))):
+                prompts = ["ilk" + separator + "son", "ikinci"]
+                (sub / "jobs.jsonl").write_bytes("\r\n".join(
+                    json.dumps({"id": i, "prompt": p}, ensure_ascii=False) for i, p in enumerate(prompts)).encode())
+                jobs = uret.build_jobs(JobsTest.args(self, jobs=str(sub / "jobs.jsonl")), "api")
+                self.assertEqual([job["prompt"] for job in jobs], prompts)
+
+    def test_unicode_line_separators_do_not_hide_the_agy_result_beside_an_extra_line(self):
+        for separator in ("\u2028", "\u2029", "\x85"):
+            result = {"status": "SUCCESS", "response": "ilk" + separator + "son"}
+            line = json.dumps(result, ensure_ascii=False)
+            for out in (line, "uyarı\r\n" + line + "\r\n", line + "\nbitti\n"):
+                with self.subTest(separator=hex(ord(separator)), out=out):
+                    self.assertEqual(uret.son_json(out.encode()), result)
+
     def test_jsonl_fields_of_the_wrong_type_fail_with_a_message(self):
         sub = self.tmp / "j"; sub.mkdir()
         for row in ({"prompt": "p", "size": 1024}, {"prompt": ["p"]}, {"prompt": "p", "refs": "r.png"}):

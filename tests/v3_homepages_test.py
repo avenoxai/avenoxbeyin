@@ -84,6 +84,25 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(before, {p:p.read_bytes() for p in before})
         self.assertEqual(stats, {p:p.stat().st_mtime_ns for p in before})
 
+    def test_a_source_that_became_a_link_is_judged_where_it_ends(self):
+        def page():
+            return [r for r in self.engine.store._eligible()[0] if r['source'] == 'notes/Ana Sayfa.md']
+        self.cli('sync')
+        self.assertIn('12 Kasım', page()[0]['text'])
+        source = self.vault/'notes/aksam.md'
+        for folder, delivered in (('arsiv', 1), ('private', 0)):
+            with self.subTest(folder):
+                moved = self.vault/folder/'aksam.md'
+                moved.parent.mkdir()
+                os.replace(source, moved)
+                try:
+                    source.symlink_to(moved)
+                except OSError as exc:
+                    self.skipTest(f'symlinks unavailable: {exc.errno}')
+                self.assertEqual(len(page()), delivered)
+                source.unlink()
+                os.replace(moved, source)
+
     def test_canonical_cli_edit_updates_only_correct_row(self):
         other = (self.vault/'notes/gunduz.md').read_bytes()
         self.source_edit('gorusme', '13 Kasım', cli=True)

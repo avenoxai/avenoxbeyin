@@ -2,7 +2,9 @@
 """Missing receipt source files on disk avoid broken wikilinks in generated daily/outcomes views (#899)."""
 import hashlib
 import json
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -63,6 +65,104 @@ class MissingReceiptSourceViewTest(unittest.TestCase):
             expected = summary.replace('<proje>', '&lt;proje&gt;', 1).replace('<other>', '&lt;other&gt;')
             self.assertEqual(self._views_text().count(expected), 2)
             self.assertEqual(source.read_bytes(), original)
+
+    def test_unclosed_bare_tags_are_literal_in_both_views_only(self):
+        self.beyin('sync')
+        summary = (
+            'blog <time> + `.agents/skills-local/<skill>.md` and .agents/skills-local/<skill>.md '
+            'plus /resume <id> and `<time>` with <br> <hr> <em>vurgu</em> '
+            'and <section> `</section>` <https://example.com>'
+        )
+        receipt = self.beyin('receipt', '--event-id', 'unclosed-bare-tags',
+                             '--summary', summary, '--ref', 'notlar/genel.md')
+        source = self.vault / receipt['source']
+        original = source.read_bytes()
+        self.assertIn(summary, original.decode('utf-8'))
+        expected = (
+            'blog &lt;time&gt; + `.agents/skills-local/<skill>.md` and .agents/skills-local/&lt;skill&gt;.md '
+            'plus /resume &lt;id&gt; and `<time>` with <br> <hr> <em>vurgu</em> '
+            'and &lt;section&gt; `</section>` <https://example.com>'
+        )
+        for _ in range(2):
+            self.beyin('sync')
+            self.assertEqual(self._views_text().count(expected), 2)
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_only_an_unclosed_unescaped_tag_becomes_literal(self):
+        load_module()
+        literal = sys.modules['beyin_v3_projections']._literal_unclosed_tags
+        for summary, expected in (
+                ('List<T> ve a<b>c', 'List&lt;T&gt; ve a&lt;b&gt;c'),
+                ('<EM>vurgu</em> <i>x</I> <BR>', '<EM>vurgu</em> <i>x</I> <BR>'),
+                # Markdown already shows an escaped '<' as text; an entity after a backslash shows as '&lt;'.
+                (r'C:\Users\<ad>\Desktop', r'C:\Users\<ad>\Desktop'),
+                (r'\\<ad> ve \\\<ad>', r'\\&lt;ad&gt; ve \\\<ad>'),
+                ('a < b > c <!-- not --> <Şifre> <a@b.co>', 'a < b > c <!-- not --> <Şifre> <a@b.co>'),
+                ('``kod `<x>` `` <müşteri>', '``kod `<x>` `` &lt;müşteri&gt;')):
+            with self.subTest(summary):
+                self.assertEqual(literal(summary), expected)
+
+    def doctor(self, *extra):
+        done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'doctor', *extra], cwd=self.vault,
+                              env=self.env, capture_output=True, timeout=120)
+        return done.returncode, done.stdout.decode('utf-8')
+
+    def test_doctor_counts_receipt_paths_whose_file_is_gone_and_names_none(self):
+        self.beyin('sync')
+        for event, refs in (('r1', ('notlar/genel.md', 'notlar/gizli.md')), ('r2', ('notlar/genel.md',)),
+                            ('r3', ('notlar/gizli.md',))):
+            self.beyin('receipt', '--event-id', event, '--summary', 'İş bitti.', *(x for ref in refs for x in ('--ref', ref)))
+        self.beyin('receipt', '--event-id', 'dis', '--summary', 'Dış iş.', '--evidence', 'none', '--reason', 'Yerel dosya yok')
+        self.beyin('sync')
+        code, before = self.doctor('--json')
+        before = json.loads(before)
+        self.assertEqual(before['receipt_refs'], {'refs': 4, 'missing': 0, 'receipts': 0})
+        headline = self.doctor('--human')[1].splitlines()[0]
+        self.assertNotIn('Oturum kayıtlarındaki yollar', self.doctor('--human')[1])
+        receipts = {path.name: path.read_bytes() for path in (self.vault / 'receipts').iterdir()}
+
+        (self.vault / 'notlar/genel.md').rename(self.vault / 'notlar/yeni-ad.md')
+        self.beyin('sync')
+        after_code, raw = self.doctor('--json')
+        after = json.loads(raw)
+        self.assertEqual(after['receipt_refs'], {'refs': 4, 'missing': 2, 'receipts': 2})
+        self.assertEqual((after_code, after['status']), (code, before['status']))
+        (self.vault / 'notlar/gizli.md').unlink()
+        self.beyin('sync')
+        self.assertEqual(json.loads(self.doctor('--json')[1])['receipt_refs'], {'refs': 4, 'missing': 4, 'receipts': 3})
+        human = self.doctor('--human')[1]
+        self.assertIn('Oturum kayıtlarındaki yollar (bilgi): 4 bağlantıdan 4 tanesinin dosyası bulunamadı (3 kayıtta).', human)
+        self.assertEqual(human.splitlines()[0], headline)  # information, not one more item to fix
+        for text in (raw, human):  # a gone note's visibility is unknown: no path, private or not
+            self.assertNotIn('genel.md', text)
+            self.assertNotIn('gizli.md', text)
+        self.assertEqual({path.name: path.read_bytes() for path in (self.vault / 'receipts').iterdir()}, receipts)
+
+    def test_only_an_absent_vault_path_counts_as_missing(self):
+        load_module()
+        missing = sys.modules['beyin_v3_projections']._vault_path_missing
+        for relative, expected in (('notlar/genel.md', False), ('notlar\\genel.md', False), ('notlar/yok.md', True),
+                                   ('yok/genel.md', True), ('notlar/genel.md/alt.md', True), ('/yok.md', False),
+                                   ('../yok.md', False), ('notlar/\0.md', False)):
+            with self.subTest(relative):
+                self.assertIs(missing(self.vault, relative), expected)
+        with patch('os.stat', side_effect=PermissionError):
+            self.assertIs(missing(self.vault, 'notlar/yok.md'), False)
+
+    def test_each_unindexed_receipt_path_is_looked_up_once_and_an_indexed_one_never(self):
+        load_module()
+        projections = sys.modules['beyin_v3_projections']
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.execute('CREATE TABLE markdown_sources(source TEXT)')
+            db.execute('CREATE TABLE receipts(id TEXT, payload TEXT)')
+            db.execute("INSERT INTO markdown_sources VALUES ('notlar/genel.md')")
+            db.executemany('INSERT INTO receipts VALUES (?,?)', [
+                (name, json.dumps({'event_id': name, 'summary': 'x', 'refs': ['notlar/genel.md', 'notlar/yok.md']}))
+                for name in ('a', 'b')] + [('bozuk', '{'), ('liste', '[]')])
+            with patch.object(projections, '_vault_path_missing', return_value=True) as looked_up:
+                self.assertEqual(projections.missing_receipt_refs(self.vault, db),
+                                 {'refs': 4, 'missing': 2, 'receipts': 2})
+        looked_up.assert_called_once_with(self.vault, 'notlar/yok.md')
 
     def test_missing_receipt_file_avoids_broken_lint_links_and_recovers_when_restored(self):
         self.beyin('sync')

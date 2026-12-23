@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, patient_install, run_python
 
 
 def snapshot(root):
@@ -27,6 +27,7 @@ class PromptJobTest(unittest.TestCase):
         cls.env = isolated_env(root / 'home')
         cls.vault.mkdir()
         install(cls.vault, cls.state, cls.env).check_returncode()
+        patient_install(cls.vault)
         (cls.vault / 'Kuzey.md').write_bytes(b'# Kuzey\nTurnusol feneri mora boyanacak.\n')
         (cls.vault / 'Uzun.md').write_text('# Bulut\n' + 'Zümrüt merdivenleri dikkatle çıkın. ' * 450,
                                            encoding='utf-8')

@@ -33,9 +33,11 @@ def installed_runtime(vault):
     old_bytecode = sys.dont_write_bytecode
     sys.dont_write_bytecode = True
     try:
-        yield tuple(importlib.import_module(name) for name in (
+        modules = tuple(importlib.import_module(name) for name in (
             'beyin_v3', 'beyin_v3_sync', 'beyin_v3_hook',
             'beyin_v3_continuity', 'beyin_v3_passage'))
+        modules[2].HOOK_BUDGET = 60  # read counts must not depend on the runner; budget tests patch it
+        yield modules
     finally:
         sys.dont_write_bytecode = old_bytecode
         sys.path.remove(directory)

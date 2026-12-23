@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -566,9 +566,8 @@ def numbered_copy_of(name, siblings):
 
 
 # Warm syncs skip reading a source whose bytes were already indexed (#233). The signature is
-# size, mtime, ctime and file id: on POSIX ctime moves with every content or utime change, on
-# Windows st_ctime is the creation time and st_ino the file index, so an atomic save (a new
-# file) changes both. FAT and exFAT have no change time (st_ctime follows mtime there) and
+# size, mtime, change time and file id: the change time moves with every content or utime
+# change (on Windows source_stat reads it, as st_ctime is the creation time there). FAT and exFAT have no change time (st_ctime follows mtime there) and
 # FAT keeps 2 s timestamps, HFS+ and some cloud drives 1 s: a second write in the same tick
 # can leave the whole signature as it was. So, as in git's racy-clean rule, a signature is trusted
 # only for bytes read RACY_WINDOW_NS after the source last changed, and that is established
@@ -576,22 +575,12 @@ def numbered_copy_of(name, siblings):
 # the same signature RACY_WINDOW_NS after it was first seen. The second proof compares this
 # clock only with itself, so it also holds where another clock stamps the files (a file
 # server, a VM shared folder) and runs behind this one.
-SIGNATURE_SCHEMA = 'source-signatures/3'
 RACY_WINDOW_NS = 2_000_000_000
-
-
-def _stat_signature(st):
-    # File ids can exceed SQLite's 64-bit INTEGER (ReFS); they are stored as text.
-    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, str(st.st_ino))
 
 
 def _signature_epoch():
     """Identify the code that turns bytes into a record; an install, update or rollback rewrites it."""
-    parts = [SIGNATURE_SCHEMA]
-    for module in (__file__, sys.modules[MemoryStore.__module__].__file__):
-        st = os.stat(module)
-        parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
-    return '|'.join(parts)
+    return signature_epoch(__file__, sys.modules[MemoryStore.__module__].__file__)
 
 
 class _SignatureCache:
@@ -1161,7 +1150,7 @@ class SyncEngine:
                     # shows up as a changed signature.
                     if view_identities and self._source_identity(Path(entry.path)) in view_identities:
                         return None
-                    st = os.stat(entry.path, follow_symlinks=False)
+                    st = source_stat(entry.path, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
                         return None
                     key = cache.lookup(relative, st)
@@ -1281,7 +1270,7 @@ class SyncEngine:
                         continue
                     # A note can change during the view identity check. Only a
                     # fresh stat after that check may authorize a cache hit.
-                    st = os.stat(resolved, follow_symlinks=False)
+                    st = source_stat(resolved, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
                         raise ValueError('source changed while scanning')
                     if cache is not None:
@@ -1992,10 +1981,20 @@ class SyncEngine:
         _fsync_parent(path)
         return entry
 
+    def _unsupported_fields(self, message, names):
+        """The refusal with the field names, never a value (#1741). A name that does not look like a
+        field, or that the secret filter matches, may be a value in the wrong place: only counted."""
+        shown = [name for name in sorted(map(str, names)) if re.fullmatch(r'[^\W\d][\w-]{0,39}', name)
+                 and not redact_secrets(name, self.state)[1]][:10]
+        if len(names) > len(shown):
+            shown.append(f'{len(names) - len(shown)} more')
+        return ValueError(message + (': ' + ', '.join(shown) if shown else ''))
+
     def update_task(self, id, expected_revision, changes):
         allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if not isinstance(changes, dict) or set(changes) - allowed:
-            raise ValueError('unsupported task metadata changes')
+            raise self._unsupported_fields('unsupported task metadata changes',
+                                           set(changes) - allowed if isinstance(changes, dict) else ())
         if 'status' in changes and changes['status'] not in TASK_STATUSES:
             raise ValueError('valid explicit task status required')
         if 'visibility' in changes and isinstance(changes['visibility'], str):
@@ -2355,7 +2354,7 @@ class SyncEngine:
         self._refuse_excluded(source)
         allowed = {'id', 'title', 'kind', 'revision', 'status', 'owner', 'project', 'project_id', 'visibility', 'facts', 'next_action', 'priority', 'due_at', 'updated_at', 'created_at', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if set(metadata) - allowed:
-            raise ValueError('unsupported task metadata')
+            raise self._unsupported_fields('unsupported task metadata', set(metadata) - allowed)
         metadata = dict(metadata)
         now_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
         if 'updated_at' not in metadata:

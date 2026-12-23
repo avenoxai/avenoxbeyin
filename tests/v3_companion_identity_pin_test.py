@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -89,6 +90,11 @@ class IdentityPinTest(unittest.TestCase):
 
     def test_vault_without_pins_opens_as_before(self):
         plain = self.store({'Core.md': identity(False)})
+        # The opening names the current minute; the two builds must not straddle a rollover.
+        header = companion.receipt_header
+        frozen = patch.object(companion, 'receipt_header', return_value=header('0' * 24))
+        frozen.start()
+        self.addCleanup(frozen.stop)
         for budget in (2000, *BUDGETS):
             with self.subTest(budget=budget):
                 text = companion.context(plain, budget, '0' * 24, 'claude')

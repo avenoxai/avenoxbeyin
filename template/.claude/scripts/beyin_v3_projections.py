@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 import tempfile
 import math
@@ -1111,7 +1112,10 @@ def record_checkpoints(engine, events):
 
 
 def _latest_receipts(db):
-    """Latest receipt time per (harness, session); a missing or unreadable created_at never covers a checkpoint."""
+    """Latest receipt time per (harness, session); a missing or unreadable created_at never covers a checkpoint.
+
+    A checkpoint carries the session's 24-hex key. A receipt may store the client's own ID instead (#1415),
+    so it counts under that ID and under its key."""
     latest = {}
     for (payload,) in db.execute('SELECT payload FROM receipts'):
         try:
@@ -1119,8 +1123,12 @@ def _latest_receipts(db):
             created = datetime.fromisoformat(receipt['created_at']).timestamp()
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             continue
-        key = (receipt.get('harness'), receipt.get('session'))
-        latest[key] = max(created, latest.get(key, created))
+        harness, session = receipt.get('harness'), receipt.get('session')
+        names = {session}
+        if isinstance(session, str) and not re.fullmatch('[0-9a-f]{24}', session):
+            names.add(hashlib.sha256(session.encode()).hexdigest()[:24])
+        for name in names:
+            latest[harness, name] = max(created, latest.get((harness, name), created))
     return latest
 
 
@@ -1235,6 +1243,17 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False):
     }
 
 
+def _holds_privately(path, text):
+    """Whether a regular file only its owner can open already holds this text."""
+    try:
+        mode = path.lstat().st_mode
+        # atomic() leaves 0600 behind; a file opened up since then has to be written again.
+        return (stat.S_ISREG(mode) and (os.name == 'nt' or stat.S_IMODE(mode) == 0o600)
+                and path.read_text(encoding='utf-8') == text)
+    except (OSError, ValueError):  # ValueError: damaged bytes are written over, as before
+        return False
+
+
 def refresh_gaps(engine, db):
     atomic = engine.projection_helpers()[1]
     _checkpoint_schema(db, state=engine.state)
@@ -1259,14 +1278,18 @@ def refresh_gaps(engine, db):
                 gap_item.update(project=row[4], project_id=row[5])
             gaps.append(gap_item)
     coverage = receipt_coverage(db, now=time.time(), state=engine.state)
-    atomic(engine.state/'receipt-gaps.json', json.dumps({
+    content = json.dumps({
         'potential_missing_receipts': len(gaps),
         'no_observed_edit': sum(1 for item in gaps if item.get('no_observed_edit')),
         'receipt_coverage': coverage,
         'checkpoints': gaps,
         'scope_limits': {'missing_prompt_event': 'terminal_only; receipt attribution may be incomplete'},
         'meaning': 'Checkpoint without a matching structured receipt; may be trivial or deliberately omitted. No summary inferred.'
-    }))
+    })
+    # Every sync ends here, mostly with the same content; a rewrite costs a disk flush.
+    path = engine.state/'receipt-gaps.json'
+    if not _holds_privately(path, content):
+        atomic(path, content)
 
 
 def _local_zone():
@@ -1567,12 +1590,19 @@ def receipt_view_plan(engine, db, warnings):
     return _receipt_view_contents(engine, db, warnings, plan_only=True)
 
 
-def _literal_path_placeholders(summary):
-    """Obsidian treats a bare path segment like /<project>/ as an open HTML tag."""
+_VOID_HTML_TAGS = frozenset({'br', 'hr'})
+# Markdown shows an escaped '<' as text already (C:\Users\<name>\); '\&lt;' would show as "&lt;".
+_BARE_OPEN_TAG = re.compile(r'(?<!\\)((?:\\\\)*)<([a-zA-Z][\w-]*)>')
+_CLOSE_TAG = re.compile(r'</([a-zA-Z][\w-]*)\s*>')
+
+
+def _literal_unclosed_tags(summary):
+    """Obsidian treats an unclosed bare <tag> like /<project>/ or <time> as an open HTML tag."""
     parts = re.split(r'(`+)', summary)
     # An unmatched run is literal text, not a code span extending to the end.
     last = {parts[i]: i for i in range(1, len(parts), 2)}
     delimiter = None
+    plain_indices = []
     for i, part in enumerate(parts):
         if i % 2:
             if delimiter is None and last[part] > i:
@@ -1580,7 +1610,17 @@ def _literal_path_placeholders(summary):
             elif delimiter == part:
                 delimiter = None
         elif delimiter is None:
-            parts[i] = re.sub(r'(?<=/)<([a-zA-Z][\w-]*)>(?=/)', r'&lt;\1&gt;', part)
+            plain_indices.append(i)
+    closed = {match.group(1).lower() for i in plain_indices for match in _CLOSE_TAG.finditer(parts[i])}
+
+    def replace(match):
+        slashes, tag = match.groups()
+        if tag.lower() in _VOID_HTML_TAGS or tag.lower() in closed:
+            return match.group(0)
+        return f'{slashes}&lt;{tag}&gt;'
+
+    for i in plain_indices:
+        parts[i] = _BARE_OPEN_TAG.sub(replace, parts[i])
     return ''.join(parts)
 
 
@@ -1622,8 +1662,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             continue
         withheld = plan_only or event['event_id'] in protected or bool(hidden.intersection(_event_refs(event)))
         summary = WITHHELD_SUMMARY if withheld else event['summary']
-        if not released_format and '/<' in summary:
-            summary = _literal_path_placeholders(summary)
+        if not released_format and '<' in summary:
+            summary = _literal_unclosed_tags(summary)
         # The agent-chosen event id usually names the same work as the summary, so a
         # withheld receipt keeps the bare hash link, as recap shows no event id either.
         grouped[day].append((_receipt_instant(event['created_at']), event['created_at'], source, summary,
@@ -2011,9 +2051,14 @@ def is_distilled_note(relative):
 
 
 def _note_frontmatter(path):
-    """Frontmatter text from a note's first 4096 bytes ('' without one); raises OSError."""
+    """Frontmatter text of a note ('' without a closed one); raises OSError."""
     with path.open('rb') as handle:  # frontmatter only; a whole (possibly evicted) note is never read
-        head = handle.read(4096).decode('utf-8-sig', errors='ignore')
+        raw = handle.read(4096)
+        # A header longer than that is read until it closes, doubling up to 2 MiB.
+        while (raw.removeprefix(b'\xef\xbb\xbf').startswith(b'---') and raw.find(b'\n---', 3) == -1
+               and len(raw) < 1024 * 1024 and (more := handle.read(len(raw)))):
+            raw += more
+    head = raw.decode('utf-8-sig', errors='ignore')
     end_idx = head.find('\n---', 3) if head.startswith('---') else -1
     return head[3:end_idx] if end_idx != -1 else ''
 
@@ -2092,6 +2137,43 @@ def knowledge_freshness(vault, db, now=None):
         'total_receipts': total_receipts,
         'latest_source': latest_source,
     }
+
+
+def missing_receipt_refs(vault, db):
+    """How many receipt refs name a file that is no longer there (#1740). Counts only, for doctor.
+
+    A receipt never changes, so a note that was renamed, moved or deleted leaves its old path in it.
+    With the note its visibility is gone too: the path may be a private one, so none is reported.
+    A source the last sync indexed is not looked up again; every other path costs one stat."""
+    indexed = {source for source, in db.execute('SELECT source FROM markdown_sources')}
+    looked_up = {}
+    total = missing = affected = 0
+    for payload, in db.execute('SELECT payload FROM receipts'):
+        try:
+            event = json.loads(payload)
+            refs = [] if external_work_reason(event) else _event_refs(event)
+        except (ValueError, AttributeError):
+            continue
+        for ref in refs:
+            if ref not in indexed and ref not in looked_up:
+                looked_up[ref] = _vault_path_missing(vault, ref)
+        gone = sum(looked_up.get(ref, False) for ref in refs)
+        total, missing, affected = total + len(refs), missing + gone, affected + bool(gone)
+    return {'refs': total, 'missing': missing, 'receipts': affected}
+
+
+def _vault_path_missing(vault, relative):
+    """Only a path the system says is absent; one that cannot be checked is not called missing."""
+    relative = relative.replace('\\', '/')
+    if relative.startswith('/') or os.path.splitdrive(relative)[0] or '..' in relative.split('/'):
+        return False
+    try:
+        os.stat(os.path.join(vault, relative))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def _fold_tr(text):

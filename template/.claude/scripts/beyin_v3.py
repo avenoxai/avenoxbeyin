@@ -20,6 +20,7 @@ import stat
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unicodedata
 import urllib.parse
 
@@ -1280,7 +1281,10 @@ _COMPOUND = re.compile("[a-z0-9]+(?:[-\u2010][a-z0-9]+)+")
 
 
 def _fold(text):
-    """The casefolded, accent-free text that _token_counts reads words from."""
+    """The casefolded, accent-free text that _token_counts reads words from.
+
+    NFKD leaves ı and the Azerbaijani ə whole; unfolded, ə would split its word in two.
+    """
     text = str(text)
     if text.isascii():
         return text.lower()
@@ -1294,8 +1298,8 @@ def _fold(text):
         if len(marks) <= 16:
             for mark in marks:
                 text = text.replace(mark, "")
-            return text.replace("ı", "i")
-    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i")
+            return text.replace("ı", "i").replace("ə", "e")
+    return "".join(c for c in text if not unicodedata.combining(c)).replace("ı", "i").replace("ə", "e")
 
 
 def _compounds(text):
@@ -1416,20 +1420,62 @@ STOPWORDS = _tokens("the a an is are was were what which who when where how why 
 _STRICT_FILLER_SURFACES = frozenset((
     "hakkinda", "ilgili", "konusunda", "notlarda", "notlarimizda",
     "neler", "biliyoruz", "okumaliyim",
+    "hakkindaki", "konusundaki", "nelerdir", "notlarimda", "notlarimdaki",
+    "notlarimizdaki", "notlardaki", "kayitlarda", "kayitlarimda",
 ))
+# Topics on their own ("var" is a keyword), wrappers only right after "ne"/"neler".
+_STRICT_QUESTION_ENDINGS = frozenset(("var", "yaziyor"))
+_NOTE_SURFACES = frozenset(word for word in _STRICT_FILLER_SURFACES if word.startswith(("notlar", "kayitlar")))
+_ABOUT_SURFACES = frozenset(("hakkinda", "hakkindaki", "konusunda", "konusundaki"))
+# bu, şu, o and their case forms, unfolded: "su" is water and Suna is a name.
+_POINTS_BACK = re.compile(r"(?:bu|şu|o)(?:n(?:un|unla|a|u|da|dan|lar\w*))?")
+
+
+def asks_about_topic(query):
+    """True for "X hakkında ...", "X ile ilgili ..." and "notlarımda X ...": what do the notes say about X?
+
+    Anywhere else the same words belong to the request: "klasörde neler var" asks about a folder,
+    "Hakkında sayfası" and "ilgili testler" describe the next word, and "bu hata hakkında" points
+    at the conversation. Dropping them there leaves one everyday word that any note may contain.
+    """
+    about, previous = False, ""
+    for word in re.findall(r"[^\W_]+", unicodedata.normalize("NFC", query)):
+        if _POINTS_BACK.fullmatch(word.lower()):
+            return False
+        word = _fold(word)
+        about = (about or word in _NOTE_SURFACES
+                 or word in _ABOUT_SURFACES and previous not in ("", "ne")
+                 or word == "ilgili" and previous.endswith(("le", "la")))
+        previous = word
+    return about
+
+
+def empty_question(query):
+    """True for "ne var" or "notlarda neler var": wrappers and stopwords only, so nothing to look up."""
+    words = re.findall(r"[a-z0-9]+", _fold(query))
+    topic = [word for word in words if word not in _STRICT_FILLER_SURFACES | _STRICT_QUESTION_ENDINGS]
+    return len(words) > 1 and _tokens(" ".join(topic)) <= STOPWORDS
 
 
 def strip_query_fillers(query):
     """Drop exact Turkish question wrappers before stemming."""
     # A wrapper cannot erase an explicit topic with the same stem ("not notlarda",
     # "konu konusunda"). Preserve punctuation so compound names retain tokenization.
-    return re.sub(r"[^\W_]+", lambda match: (
-        " " if _fold(match.group()) in _STRICT_FILLER_SURFACES else match.group()
-    ), unicodedata.normalize("NFC", query))
+    endings, previous = _STRICT_QUESTION_ENDINGS if asks_about_topic(query) else (), ""
+
+    def drop(match):
+        nonlocal previous
+        word, before = _fold(match.group()), previous
+        previous = word
+        ending = before in ("ne", "neler") and word in endings
+        return " " if ending or word in _STRICT_FILLER_SURFACES else match.group()
+
+    return re.sub(r"[^\W_]+", drop, unicodedata.normalize("NFC", query))
 
 
 def _strict_query_tokens(query):
-    return _tokens(strip_query_fillers(query))
+    tokens = _tokens(strip_query_fillers(query))
+    return tokens & STOPWORDS if empty_question(query) else tokens
 
 
 def _strict_terms(terms):
@@ -1878,6 +1924,19 @@ def _name_candidates(record):
 _STOCK_RULE_TITLE_TERMS = _tokens("kural kurallar")
 _STOCK_RULE_HEADING = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(?:kural|kurallar)(?:[ \t]+#+)?[ \t]*\r?$", re.I | re.M)
 NAME_GENERIC_TERMS = _tokens("durum proje projeler not notlar karar kararlar arsiv sablon genel ozet guncel") | _STOCK_RULE_TITLE_TERMS
+# Hints, section headings and the empty title line of the seeded person form.
+_FORM_GUIDE = re.compile(r"<!--.*?-->|^##[^\n]*|^#[ \t\r]*$", re.DOTALL | re.MULTILINE)
+
+
+def blank_person_form(record):
+    """True for the seeded person form while nothing is written in it.
+
+    A user who fills in the form itself instead of a copy still finds what they wrote."""
+    if record.get("source") != MemoryStore.PERSON_TEMPLATE or record.get("title") or record.get("aliases"):
+        return False
+    text, facts = str(record.get("text") or ""), record.get("facts")
+    return (len(text) < 4096 and not _FORM_GUIDE.sub("", text).strip()
+            and not (any(facts.values()) if isinstance(facts, dict) else facts))
 
 
 def _name_match_score(record, terms):
@@ -2053,6 +2112,72 @@ def _check_record_depth(record, label="record"):
             raise ValueError("%s nested too deeply (at most %d levels)" % (label, MAX_RECORD_DEPTH))
         children = value.values() if isinstance(value, dict) else value
         stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list, tuple)))
+
+
+SIGNATURE_SCHEMA = 'source-signatures/4'
+
+
+@functools.lru_cache(maxsize=1)
+def _windows_change_time():
+    """A function that gives a path's NTFS/ReFS change time in ns, 0 where the filesystem has none."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                   wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def read(path, follow_symlinks=True):
+        # FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS: no data is read.
+        flags = 0x02000000 if follow_symlinks else 0x02200000  # FILE_FLAG_OPEN_REPARSE_POINT
+        handle = kernel.CreateFileW(str(path), 0x80, 7, None, 3, flags, None)
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return time.time_ns()  # unknown: a time that never matches or settles, so the source is read
+        try:
+            info = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO: creation, access, write, change, attributes
+            if not kernel.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)) or info[3] <= 0:
+                return 0
+            return (info[3] - 116444736000000000) * 100  # 1601 to 1970, in 100 ns ticks
+        finally:
+            kernel.CloseHandle(handle)
+    return read
+
+
+def source_stat(path, follow_symlinks=True):
+    """os.stat for a signature. Windows reports the creation time as st_ctime; here it is the
+    change time, which also moves when an edit puts size and mtime back."""
+    st = os.stat(path, follow_symlinks=follow_symlinks)
+    if os.name != 'nt':
+        return st
+    try:
+        changed = _windows_change_time()(path, follow_symlinks)
+    except (ImportError, OSError, AttributeError, ValueError):
+        changed = 0
+    return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
+                           st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
+                           change_time=bool(changed))
+
+
+def _has_change_time(st):
+    """False where a rewrite that puts size and mtime back can leave the signature as it was: FAT and
+    exFAT keep no change time. st_ctime is then mtime again, in steps of 10 ms or more."""
+    return getattr(st, 'change_time', True) and (st.st_ctime_ns != st.st_mtime_ns or st.st_ctime_ns % 10_000_000 != 0)
+
+
+def _stat_signature(st):
+    # File ids can exceed SQLite's 64-bit INTEGER (ReFS); they are stored as text.
+    return (st.st_size, st.st_mtime_ns, st.st_ctime_ns, str(st.st_ino))
+
+
+def signature_epoch(*modules):
+    """Identify the code that wrote source_signatures (beyin_v3_sync._SignatureCache)."""
+    parts = [SIGNATURE_SCHEMA]
+    for module in modules:
+        st = os.stat(module)
+        parts.append(f'{st.st_size}:{st.st_mtime_ns}:{st.st_ino}')
+    return '|'.join(parts)
 
 
 class MemoryStore:
@@ -2486,6 +2611,7 @@ class MemoryStore:
             records = [json.loads(row[0]) for row in db.execute(query, params)]
         records = self._homepage_policy(records)
         candidates = {name: [] for name in source_names}
+        check_link = self._link_check()
         stale_count = 0
         for record in records:
             if sensitive_source(record.get("source")):
@@ -2500,6 +2626,7 @@ class MemoryStore:
                 continue
             try:
                 self._source(source)
+                check_link(source)
                 actual = hashlib.sha256((self.vault_root / source).read_bytes()).hexdigest()
                 if actual != record.get("source_sha256"):
                     stale_count += 1
@@ -2794,6 +2921,7 @@ class MemoryStore:
     # A single query term cannot meet the two-term gate; still exclude incidental long-note hits.
     STRICT_SINGLE_TERM_MIN_WEIGHT = 0.20
     STRICT_EXCLUDE = ("daily/",)  # session logs are records, not knowledge; they match everything
+    PERSON_TEMPLATE = "📋 Templates/Kisi.md"  # blank form seeded by the installer
 
     # Per-turn strict context ranks Markdown passages instead of whole notes and delivers the
     # matching block (#83, beyin_v3_passage.py). An empty passage result is an answer.
@@ -2806,6 +2934,58 @@ class MemoryStore:
                 _check_deadline()
                 rows.append(json.loads(row[0]))
             return rows
+
+    def _signed_records(self):
+        """Every indexed record, and a check that tells whether a source still has the signature
+        sync settled for exactly that payload. The check is None when no signature can be trusted.
+
+        One statement reads both, so a sync that commits meanwhile cannot pair an old payload
+        with a new signature.
+        """
+        try:
+            # Not imported from beyin_v3_sync: loading that module costs every prompt about 0.1 s.
+            epoch = signature_epoch(os.path.join(_MODULE_DIR, 'beyin_v3_sync.py'), __file__)
+            with self._connect() as db:
+                stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
+                if stored is None or stored[0] != epoch:
+                    return self._records(), None
+                records, signatures = [], {}
+                deadline = _context_deadline.get()
+                if deadline is not None:
+                    # SQLite prepares the join before its first row, where no check below runs.
+                    db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+                try:
+                    # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
+                    for payload, source, *signature, digest in db.execute(
+                            'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
+                            'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
+                        _check_deadline()
+                        record = json.loads(payload)
+                        if records and records[-1]['id'] == record['id']:
+                            signatures.pop(record['id'], None)  # two sources claim this id: read it
+                            continue
+                        records.append(record)
+                        if (source == record.get('source')
+                                and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest):
+                            signatures[record['id']] = tuple(signature)
+                finally:
+                    db.set_progress_handler(None, 0)
+        except OSError:
+            return self._records(), None
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT:
+                raise ContextDeadlineExceeded from None
+            if 'no such table' not in str(exc):
+                raise  # a lock: the caller's fallback waits for it once more, not twice
+            return self._records(), None
+
+        def unchanged(record, path):
+            known = signatures.get(record['id'])
+            if known is None:
+                return False
+            st = source_stat(path)
+            return _has_change_time(st) and known == _stat_signature(st)
+        return records, unchanged
 
     @staticmethod
     def _homepage_dependent(records):
@@ -2822,7 +3002,35 @@ class MemoryStore:
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
-    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None):
+    def _link_check(self):
+        """check(source) raises ValueError when the path is a link, or lies in a linked folder, that ends
+        in a folder sync never indexes: private, skipped or listed in index.json. A note moved there with
+        a link left at its old path keeps the indexed path and bytes until the next sync. Links to other
+        folders pass. One check serves one pass: it looks at each folder once, and reads the lists only
+        when it meets a link."""
+        @functools.lru_cache(maxsize=None)
+        def linked(folder):
+            return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
+
+        @functools.lru_cache(maxsize=None)
+        def listed():
+            from beyin_v3_index import exclusions, root_keys
+            keys, report = exclusions(self.state_dir, self.vault_root)
+            return keys, root_keys(report)
+
+        def check(source):
+            path = self.vault_root / source
+            if not (_path_redirected(path) or linked(path.parent)):
+                return
+            from beyin_v3_index import path_excluded
+            from beyin_v3_source_paths import scan_skips_dir
+            target = path.resolve().relative_to(self.vault_root)
+            if (any(scan_skips_dir(name, sensitive_excluded) for name in target.parts[:-1])
+                    or path_excluded(target.as_posix(), *listed())):
+                raise ValueError("source links into a folder that is never indexed")
+        return check
+
+    def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
         rejected_only inverts the rejection gate alone, for rejected_matches: the same
@@ -2831,6 +3039,8 @@ class MemoryStore:
         the full index, never just that subset. Ordinary subsets need no table scan.
         max_read bounds the bytes the freshness gate reads in total; past it the gate
         raises ReadBudgetExceeded instead of returning a partial answer.
+        unchanged(record, path) may vouch for a source without reading it. A caller that
+        passes it must check what it delivers again without it.
         """
         if audience not in ("public", "internal", "private"):
             raise ValueError("invalid audience")
@@ -2845,6 +3055,7 @@ class MemoryStore:
         eligible = []
         stale_count = 0
         remaining = max_read
+        check_link = self._link_check()
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -2864,6 +3075,10 @@ class MemoryStore:
             try:
                 self._source(record["source"])
                 path = self.vault_root / record["source"]
+                check_link(record["source"])
+                if unchanged is not None and unchanged(record, path):
+                    eligible.append(record)
+                    continue
                 if remaining is None:
                     raw = path.read_bytes()
                 else:
@@ -3069,7 +3284,11 @@ class MemoryStore:
             if terms and _fold(Path(record["source"]).stem) in ("kural", "kurallar"):
                 # The stock Markdown section label is structure, not body evidence.
                 search_body = _STOCK_RULE_HEADING.sub("", search_body)
-            counts = (count_cache.counts(search_body + " " + _json(record["facts"]) + " " + title_text + " " + alias_text + " " + source_stem)
+            facts = record["facts"]
+            if terms and blank_person_form(record):
+                # Its headings, hints and empty fields are not evidence; it is found by name only.
+                search_body, facts = "", {}
+            counts = (count_cache.counts(search_body + " " + _json(facts) + " " + title_text + " " + alias_text + " " + source_stem)
                       if terms else Counter())
             if terms and explicit and not strict and not snapshot and _is_task(record):
                 fields = " ".join(record[key] for key in TASK_SEARCH_FIELDS

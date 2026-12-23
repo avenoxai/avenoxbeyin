@@ -225,6 +225,21 @@ class StreamAndFindingsTest(unittest.TestCase):
                         {"ad": "list_dir", "parametre": {"Path": str(cwd)}}):
                 self.assertEqual(len(kg.ihlal_bul([bad], target, cwd)), 1, bad)
 
+    def test_unicode_line_separators_do_not_split_a_stream_record(self):
+        # JSON may carry these characters raw; only \n ends a JSONL record.
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "log.jsonl"
+            for separator in ("\u2028", "\u2029", "\x85"):
+                with self.subTest(separator=hex(ord(separator))):
+                    answer = "ilk" + separator + "son"
+                    rows = [{"step_update": {"step_type": "tool", "tool_name": "run_command",
+                                             "tool_info": {"parameters": {"CommandLine": answer}}}},
+                            {"event": "result", "result": {"status": "SUCCESS", "response": answer}}]
+                    log.write_bytes("\r\n".join(json.dumps(row, ensure_ascii=False) for row in rows).encode())
+                    tools, result = kg.akis_oku(log)
+                    self.assertEqual([tool["parametre"] for tool in tools], [{"CommandLine": answer}])
+                    self.assertEqual(result, {"status": "SUCCESS", "response": answer})
+
     def test_file_url_with_space_and_symlinked_folder_is_not_a_violation(self):
         with tempfile.TemporaryDirectory(prefix="kg ws ") as tmp:
             cwd = Path(tmp); target = cwd / "dilim-01.mp4"; target.write_bytes(b"x")

@@ -367,6 +367,12 @@ outside the vault, and vault sessions recorded before the marker existed or
 closed before a prompt was observed. `without_prompt_with_receipt` counts how
 many of them wrote a receipt anyway.
 
+`doctor` also reports `receipt_refs`: how many paths the receipts name, how many of
+them have no file any more, and in how many receipts. A receipt never changes, so a
+renamed, moved or deleted note leaves its old path behind; this is information and
+never raises the status. Paths are not listed: once the note is gone, nothing says
+whether it was private.
+
 ## Validation boundary
 
 Synthetic tests cover byte preservation, idempotent watermarking, inflight

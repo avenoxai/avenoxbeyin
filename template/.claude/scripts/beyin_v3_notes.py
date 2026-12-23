@@ -269,6 +269,19 @@ def refuse_unicode_alias(root, source):
         return
 
 
+# What to run instead, by the kind of managed file (#1741). The text never names the file.
+_MANAGED = {
+    'task': 'task-create or task-update writes a task; no command reads one, so open the file itself',
+    'receipt': 'receipt writes a new one and an existing one is never edited; recap lists them, or open the file itself',
+    'view': 'sync writes this view from the receipts; recap lists the same receipts, or open the file itself',
+    'generated': 'the command that generated this file writes it again; to read it, open the file itself',
+}
+
+
+def _managed_source(kind):
+    return ValueError('managed source; use the dedicated V3 command: ' + _MANAGED[kind])
+
+
 def _checked_source(engine, source):
     from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES
     _source_name(source, creating=False)
@@ -276,9 +289,10 @@ def _checked_source(engine, source):
     folded = [part.casefold() for part in parts]
     if Path(source).suffix.lower() != '.md':
         raise ValueError('only Markdown sources are supported')
-    if (folded[0] in ('tasks', 'receipts') or
-            folded[:2] in (['daily', 'v3'], ['knowledge', 'v3'])):
-        raise ValueError('managed source; use the dedicated V3 command')
+    if folded[0] in ('tasks', 'receipts'):
+        raise _managed_source(folded[0][:-1])
+    if folded[:2] in (['daily', 'v3'], ['knowledge', 'v3']):
+        raise _managed_source('view')
     if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
             any(part in EXCLUDED_DIRS for part in folded[:-1])):
         raise ValueError('configuration or excluded source rejected')
@@ -347,9 +361,9 @@ def _fsync_parent(path):
 def _human(text):
     from beyin_v3_sync import parse
     metadata, _ = parse(text)
-    if (str(metadata.get('kind', '')).casefold() in ('task', 'receipt', 'receipt-index')
-            or metadata.get('generated')):
-        raise ValueError('managed source; use the dedicated V3 command')
+    kind = str(metadata.get('kind', '')).casefold()
+    if kind in ('task', 'receipt', 'receipt-index') or metadata.get('generated'):
+        raise _managed_source({'receipt-index': 'view'}.get(kind, kind if kind in _MANAGED else 'generated'))
 
 
 def _refuse_tracked_view(engine, source):
@@ -366,7 +380,7 @@ def _refuse_tracked_view(engine, source):
             # The view keeps its own spelling: on a case-insensitive volume the folder can be Daily.
             for view, in db.execute(f'SELECT path FROM {table} WHERE path=? COLLATE NOCASE', (source,)):
                 if view == source or _same_file(engine.root / view, engine.root / source):
-                    raise ValueError('managed source; use the dedicated V3 command')
+                    raise _managed_source('view')
 
 
 def _same_file(first, second):
@@ -822,7 +836,7 @@ def _rule_lines(text, *, body_only=False):
             delimiter = marker.group(1)
             if fence is None:
                 fence = delimiter
-            elif delimiter.startswith(fence):
+            elif delimiter.startswith(fence) and not line[marker.end():].strip():
                 fence = None
         elif fence is None and len(line) <= 1000 and RULE.match(line):
             yield line.strip()

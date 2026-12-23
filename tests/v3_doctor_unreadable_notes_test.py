@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, install, isolated_env, patient_hook, run_python, snapshot
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 ENTRY_PATH = ROOT / 'scripts/beyin_entry.py'
@@ -64,7 +64,7 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
             'prompt': prompt,
         }
         done = run_python(
-            self.vault / '.claude/scripts/beyin_v3_hook.py',
+            patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
             ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
             self.vault,
             self.env,
@@ -341,7 +341,7 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.drain_hook()
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'synthetic-unreadable-964-turn',
                    'event_id': 'evt-964-turn', 'prompt': 'devekusu besleme plani nedir?'}
-        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+        done = run_python(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
                           ['--vault', self.vault, '--state', self.state, '--harness', 'claude'],
                           self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
@@ -373,7 +373,7 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
     def session_start_output(self, harness):
         payload = {'hook_event_name': 'SessionStart', 'session_id': f'synthetic-unreadable-964-{harness}',
                    'event_id': f'evt-964-start-{harness}', 'prompt': 'Zirkon kayitlari'}
-        done = run_python(self.vault / '.claude/scripts/beyin_v3_hook.py',
+        done = run_python(patient_hook(self.root, self.vault / '.claude/scripts/beyin_v3_hook.py'),
                           ['--vault', self.vault, '--state', self.state, '--harness', harness],
                           self.vault, self.env, payload=payload)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
