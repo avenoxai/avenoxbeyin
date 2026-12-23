@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 GUARDS = {
     'git-destructive': 'zorla push, reset --hard, clean -f, filter-branch, filter-repo',
@@ -26,11 +27,16 @@ ISARET = re.compile(r'<!--[ \t]*beyin-guard:([^<>]*)-->')
 CIT = re.compile(r'[ \t]*(`{3,}|~{3,})(.*)')
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
-SARMAL = {'sudo', 'doas', 'command', 'time', 'nohup', 'exec', 'env', 'then', 'do', 'else', 'if', 'while', 'until',
-          '!', '{'}
+# Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
+SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -S', 'timeout': '-k -s', 'nice': '-n',
+          'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'xargs': '-I -n -P -L -s -d -E -a', 'exec': '-a',
+          **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
+                           'until', '!', '{'), '')}
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
 CD = {'cd', 'pushd', 'chdir', 'set-location', 'sl'}
 YAZAN = {'out-file', 'set-content', 'add-content'}
+PS_YOL = {'-filepath', '-path', '-literalpath'}
+PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
 HEREDOC = re.compile(r"^(?P<bas>[^\n]*?)<<-?[ \t]*(['\"]?)(?P<son>\w+)\2(?P<kalan>[^\n]*)\n.*?^[ \t]*(?P=son)[ \t]*$",
                      re.DOTALL | re.MULTILINE)
@@ -132,9 +138,15 @@ def program(sozcuk):
 
 def soy(sozcukler):
     """Baştaki değişken atamalarını ve sudo, env, then gibi sarmalayıcıları atar."""
-    i = 0
-    while i < len(sozcukler) and (program(sozcukler[i]) in SARMAL or re.match(r'\w+=', sozcukler[i])
-                                  or (i and sozcukler[i].startswith('-'))):
+    i, sarmal = 0, None
+    while i < len(sozcukler):
+        sozcuk = sozcukler[i]
+        if program(sozcuk) in SARMAL:
+            sarmal = program(sozcuk)
+        elif sarmal and sozcuk.startswith('-'):
+            i += sozcuk in SARMAL[sarmal].split()
+        elif not (re.match(r'\w+=', sozcuk) or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
+            break
         i += 1
     return sozcukler[i:]
 
@@ -147,14 +159,17 @@ def git_nedeni(argumanlar):
     if i >= len(argumanlar):
         return None
     alt, kalan = argumanlar[i], argumanlar[i + 1:]
-    kisa = ''.join(a[1:] for a in kalan if re.fullmatch(r'-[a-zA-Z]+', a))
-    if alt == 'push' and ('f' in kisa or any(a.startswith('--force') or a == '--mirror' or re.match(r'\+.', a)
-                                              for a in kalan)):
+    if '--' in kalan and alt != 'push':  # sonrası dosya adıdır; push'ta '+dal' yine zorlar
+        kalan = kalan[:kalan.index('--')]
+    # clean -e<desen> ve push -o<değer> kümesinin kalanı seçenek harfi değildir
+    kisa = ''.join(re.split('e' if alt == 'clean' else 'o', a[1:])[0] for a in kalan if re.match(r'-[a-zA-Z]', a))
+    if 'n' in kisa and alt in ('push', 'clean') or '--dry-run' in kalan:
+        return None
+    if alt == 'push' and ('f' in kisa or any(re.match(r'--force(?:-with-lease(?:=|$)|$)|--mirror$|\+.', a) for a in kalan)):
         return 'zorla push'
     if alt == 'reset' and '--hard' in kalan:
         return 'git reset --hard'
-    if (alt == 'clean' and ('f' in kisa or '--force' in kalan)
-            and 'n' not in kisa and '--dry-run' not in kalan):
+    if alt == 'clean' and ('f' in kisa or '--force' in kalan):
         return 'git clean -f'
     if alt in ('filter-branch', 'filter-repo'):
         return f'git {alt}'
@@ -181,15 +196,15 @@ def kasada_kod(yol, kasa, serbest=()):
     if yol is None or os.path.splitext(yol)[1].lower() not in KOD:
         return False
     try:
-        goreli = os.path.relpath(os.path.normcase(yol), os.path.normcase(os.path.realpath(kasa)))
+        goreli = os.path.relpath(*(os.path.normcase(unicodedata.normalize('NFC', y)) for y in (yol, os.path.realpath(kasa))))
     except ValueError:  # Windows'ta başka sürücü
         return False
     parcalar = goreli.replace('\\', '/').split('/')
-    if parcalar[0].startswith('.'):  # kasa dışı (..) ya da .claude, .agents gibi yönetilen klasör
+    if any(p.startswith('.') for p in parcalar[:-1]):  # kasa dışı (..) ya da .claude, .agents gibi klasör
         return False
     if len(parcalar) == 1 and (parcalar[0] == 'beyin.py' or parcalar[0].endswith('.cmd')):
         return False
-    klasorler = [os.path.normcase(s).replace('\\', '/').strip('/').split('/') for s in serbest]
+    klasorler = [os.path.normcase(unicodedata.normalize('NFC', s)).replace('\\', '/').strip('/').split('/') for s in serbest]
     return not any(parcalar[:len(k)] == k for k in klasorler)
 
 
@@ -197,11 +212,27 @@ def yazma_hedefleri(ad, argumanlar):
     if ad == 'tee':
         return [a for a in argumanlar if not a.startswith('-')]
     if ad in YAZAN:
-        for i, a in enumerate(argumanlar[:-1]):
-            if a.lower() in ('-filepath', '-path', '-literalpath'):
-                return [argumanlar[i + 1]]
-        return argumanlar[:1] if argumanlar and not argumanlar[0].startswith('-') else []
+        kucuk = [a.lower() for a in argumanlar]
+        if '-whatif' in kucuk:
+            return []
+        i, hedef = 0, None
+        while i < len(argumanlar):
+            if kucuk[i] in PS_YOL:
+                hedef = ''.join(argumanlar[i + 1:i + 2])
+                break
+            if kucuk[i].startswith('-'):
+                i += kucuk[i] not in PS_ANAHTAR
+            elif hedef is None:
+                hedef = argumanlar[i]
+            i += 1
+        return (hedef or '').split(',')
     return []
+
+
+def kabuga_gider(m):
+    """Heredoc'u okuyan komut (cd a; bash <<E) ya da boru hattının devamı (cat <<E | bash) bir kabuk mu."""
+    okuyan = re.split(r'[;&|]', m.group('bas'))[-1] + ' ' + re.split(r'&&|\|\||;', m.group('kalan'))[0]
+    return any(program(s) in KABUK for s in okuyan.replace('|', ' ').split())
 
 
 def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=0):
@@ -210,15 +241,14 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
         komut = PS_METIN.sub("''", komut)
     else:
         # Kabuğa verilmeyen heredoc gövdesi komut değil metindir.
-        komut = HEREDOC.sub(lambda m: m.group(0) if any(program(s) in KABUK for s in m.group('bas').split())
-                            else m.group('bas') + m.group('kalan'), komut)
-    yigin = []
+        komut = HEREDOC.sub(lambda m: m.group(0) if kabuga_gider(m) else m.group('bas') + m.group('kalan'), komut)
+    yigin, onceki = [], None
     for olay in parcala(komut, powershell):
         if olay[0] == '(':
-            yigin.append(cwd)
+            yigin.append((cwd, onceki))
             continue
         if olay[0] == ')':
-            cwd = yigin.pop() if yigin else cwd
+            cwd, onceki = yigin.pop() if yigin else (cwd, onceki)
             continue
         if olay[0] == 'yaz':
             hedefler = [olay[1]]
@@ -227,9 +257,9 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
             if not sozcukler:
                 continue
             ad, argumanlar = program(sozcukler[0]), sozcukler[1:]
-            if ad in CD:
-                yer = [a for a in argumanlar if a == '-' or not a.startswith('-')]
-                cwd = coz(yer[0], cwd) if yer and yer[0] != '-' else None
+            if ad in CD or ad == 'popd':
+                yer = [a for a in argumanlar if a == '-' or not a.startswith('-')] or ['~']
+                cwd, onceki = onceki if ad == 'popd' or yer[0] == '-' else coz(yer[0], cwd), cwd
                 continue
             if ad == 'git' and 'git-destructive' in acik:
                 neden = git_nedeni(argumanlar)

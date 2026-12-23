@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -74,6 +75,17 @@ class KesinSinirlarTest(unittest.TestCase):
             'git commit -F - <<EOF\ngit reset --hard anlatımı\nEOF', "git commit -m 'a; git push -f'"))
         self.hepsi(None, ("git commit -m @'\ngit push --force\n'@",), arac='PowerShell')
 
+    def test_wrappers_and_piped_heredocs_do_not_hide_git(self):
+        self.hepsi('git-destructive', (
+            'sudo -u ali git reset --hard', 'timeout 60 git push -f', 'timeout -k 5 1.5m git push -f', 'nice -n 5 git push -f',
+            'env -u A B=1 git push -f', 'ls | xargs -n 1 git push -f', 'sudo -n git push -f', 'sudo -- git push -f',
+            'cat <<E | bash\ngit reset --hard\nE', 'cat <<E | sudo bash -s\ngit reset --hard\nE',
+            'git clean -fd -enotlar', 'git push -fo ci.skip', 'git push origin -- +main'))
+        self.hepsi(None, (
+            'git push --dry-run --force', 'git push -nf', 'git push -o ci.fast origin main', 'git push -oforce origin main',
+            'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
+            'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
+
     def test_code_written_into_the_vault_stops(self):
         self.hepsi('no-code-in-vault', (
             'echo x > a.py', 'echo x >> notlar/a.sh', 'echo x > "notlar/a b.py"', 'echo x | tee -a a.js', 'echo x &> a.py',
@@ -83,6 +95,19 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('no-code-in-vault', ("'x' | Out-File a.ps1", "Set-Content -Path notlar/a.py -Value 'x'",
                                         "'x' > notlar\\a.py" if os.name == 'nt' else "'x' > notlar/a.py"),
                    arac='PowerShell')
+
+    def test_directory_is_followed_back(self):
+        yer = self.proje.as_posix()
+        self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))
+        self.hepsi(None, (f'cd {yer} && cd - && cd - && echo x > a.py', 'cd - && echo x > a.py', 'cd && echo x > a.py'))
+
+    def test_powershell_parameters_do_not_hide_the_target(self):
+        self.hepsi('no-code-in-vault', (
+            'Set-Content -Force a.ps1 -Value x', 'Add-Content -Encoding utf8 a.ps1 x', "'x' | Out-File -Append a.py",
+            'Set-Content -Path a.md,b.py -Value x', 'Set-Content a.py,b.md x', 'Set-Content -Value x -LiteralPath a.py', 'Set-Content a.py -Value b.md'),
+            arac='PowerShell')
+        self.hepsi(None, ('Set-Content -Path a.py -Value x -WhatIf', 'Set-Content a.md -Value b.py', 'Set-Content -Value b.py a.md',
+                          'Set-Content', 'Set-Content -Path'), arac='PowerShell')
 
     def test_other_writes_pass(self):
         self.hepsi(None, (
@@ -105,11 +130,32 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertIsNone(yaz(self.kasa / '.agents/skills/x/a.py'))
         self.assertIsNone(yaz(self.kasa / 'Video-Motoru/a.py', serbest=['Video-Motoru']))
         self.assertTrue(yaz(self.kasa / 'Video-Motoru-2/a.py', serbest=['Video-Motoru']))
+        self.assertIsNone(yaz(self.kasa / 'notlar/.araclar/a.py'))
+        self.assertTrue(yaz(self.kasa / '.yardimci.py'))  # noktayla başlayan dosya, klasör değil
+
+    def test_turkish_folder_names_match_in_either_unicode_form(self):
+        nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
+        for yol, serbest in ((nfc, nfd), (nfd, nfc)):
+            self.assertTrue(duvar.kasada_kod(str(self.kasa / yol / 'a.py'), str(self.kasa)))
+            self.assertFalse(duvar.kasada_kod(str(self.kasa / yol / 'a.py'), str(self.kasa), [serbest]))
+            self.assertTrue(duvar.kasada_kod(str(self.root / yol / 'a.py'), str(self.root / serbest)))
 
     def test_only_marked_guards_are_active(self):
         self.assertIsNone(self.bak('git push -f', acik={'no-code-in-vault'}))
         self.assertIsNone(self.bak('echo x > a.py', acik={'git-destructive'}))
+        yaz = {'tool_name': 'Write', 'tool_input': {'file_path': str(self.kasa / 'a.py')}, 'cwd': str(self.kasa)}
+        self.assertIsNone(duvar.karar(yaz, {'git-destructive'}, str(self.kasa)))
         self.assertEqual(duvar.isaretler('```\n<!-- beyin-guard: git-destructive -->\n```\n- Force-push yok.\n'), [])
+        isaret = '<!-- beyin-guard: git-destructive -->'
+        self.assertEqual(duvar.isaretler(f'````\n```\n{isaret}\n```\n{isaret}\n````\n{isaret}\n'), [(7, 'git-destructive')])
+        self.assertEqual(duvar.isaretler(f'```\n```py\n{isaret}\n```\n'), [])
+        self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
+
+    def test_a_broken_marker_does_not_stall_every_tool_call(self):
+        for satir in ('<!-- beyin-guard:' + ' ' * 3000, '<!-- beyin-guard:' + ' x' * 3000, '<!-- beyin-guard: ' * 3000):
+            basla = time.monotonic()
+            self.assertEqual(duvar.isaretler(satir), [])
+            self.assertLess(time.monotonic() - basla, 2, satir[:20])
 
     def test_hook_exit_codes(self):
         push = {'tool_name': 'Bash', 'tool_input': {'command': 'git push -f'}, 'cwd': str(self.kasa)}
@@ -146,16 +192,6 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertIn('"git-destructve" tanınmıyor', sonuc.stdout.decode('utf-8'))
         self.assertIn('git-destructive: işaret yok', sonuc.stdout.decode('utf-8'))
 
-        isaret = '<!-- beyin-guard: git-destructive -->'
-        self.assertEqual(duvar.isaretler(f'````\n```\n{isaret}\n```\n{isaret}\n````\n{isaret}\n'), [(7, 'git-destructive')])
-        self.assertEqual(duvar.isaretler(f'```\n```py\n{isaret}\n```\n'), [])
-        self.assertEqual(duvar.isaretler(f'~~~\n```\n{isaret}\n~~~\n{isaret}\n'), [(5, 'git-destructive')])
-
-    def test_a_broken_marker_does_not_stall_every_tool_call(self):
-        for satir in ('<!-- beyin-guard:' + ' ' * 3000, '<!-- beyin-guard:' + ' x' * 3000, '<!-- beyin-guard: ' * 3000):
-            basla = time.monotonic()
-            self.assertEqual(duvar.isaretler(satir), [])
-            self.assertLess(time.monotonic() - basla, 2, satir[:20])
 
 if __name__ == '__main__':
     unittest.main()
