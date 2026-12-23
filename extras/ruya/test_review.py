@@ -45,6 +45,21 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review.prepare(self.view,dict(packet,audit=bad))
 
+    def lines(self, text):
+        return [row["line"] for row in task_audit.inventory({"n":text})]
+
+    def test_finished_items_are_not_open_in_any_list_style(self):
+        for mark in ("-","*","+","1.","12)"):
+            for box in ("[x]","[X]"):
+                with self.subTest(mark=mark,box=box):
+                    self.assertEqual(self.lines(f"{mark} {box} Sıradaki yayın\n{mark} [ ] Sıradaki sürüm"),[2])
+
+    def test_inline_code_line_does_not_hide_later_items(self):
+        self.assertEqual(self.lines("```npm test``` ile dene\n- [ ] Rüzgar yönünü kontrol et"),[2])
+        for opener,inner,closer in (("```md","```kod```","```"),("````","```","````"),("~~~ a`b","~~~ metin","~~~~")):
+            with self.subTest(opener=opener):
+                self.assertEqual(self.lines(f"{opener}\n{inner}\n- [ ] Örnek\n{closer}\n- [ ] Gerçek iş"),[5])
+
     def test_sensitive(self):
         packet = dict(self.packet,notes={"a":"Herkese açık.\npassword=birdeneme"})
         with self.assertRaises(ValueError):
