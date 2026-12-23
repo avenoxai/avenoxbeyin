@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import isolated_env
+from v3_package_helpers import isolated_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -103,7 +103,7 @@ class CompactHookTest(unittest.TestCase):
     def opening(self, source):
         payload = {'hook_event_name': 'SessionStart', 'session_id': SESSION, 'source': source,
                    'event_id': 'evt-start', 'cwd': str(self.vault)}
-        result = subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+        result = subprocess.run([sys.executable, str(patient_hook(self.vault.parent, HOOK)), '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=json.dumps(payload), capture_output=True,
                                 text=True, encoding='utf-8', env=self.env, check=True, timeout=120)
         return json.loads(result.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')

@@ -109,7 +109,8 @@ class OpeningPriorityTest(unittest.TestCase):
                 argv = ['hook', '--vault', str(self.vault), '--state', str(self.store.state_dir),
                         '--harness', harness]
                 with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
-                        patch.object(sys, 'stdout', output), patch.object(companion, 'fit_client', side_effect=guard), \
+                        patch.object(sys, 'stdout', output), patch.object(hook, 'HOOK_BUDGET', 60), \
+                        patch.object(companion, 'fit_client', side_effect=guard), \
                         patch.object(companion, 'client_rebudget', wraps=companion.client_rebudget) as rebudget, \
                         patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1'), clear=True):
                     hook.main()

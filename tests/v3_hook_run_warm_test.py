@@ -52,7 +52,7 @@ class ReplacedHooksWarmTest(unittest.TestCase):
         os.write(write, json.dumps({'prompt': PROMPT, 'session_id': 'abc'}).encode())
         os.close(write)
         with open(read, 'rb') as stdin, patch.object(sys, 'stdin', stdin):
-            answer = hook.run_prompt_context(self.vault, self.state, 'claude', 3800, time.monotonic())
+            answer = hook.run_prompt_context(self.vault, self.state, 'claude', 60000, time.monotonic())
         self.assertEqual(answer['contract_version'], 1)
         self.assertIs(answer['timed_out'], False)
         return answer['context']

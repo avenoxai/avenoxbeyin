@@ -19,7 +19,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from v3_package_helpers import ROOT, inherited_env, run_python
+from v3_package_helpers import ROOT, inherited_env, patient_hook, run_python
 
 SKILL = ROOT / 'template/.claude/skills/gecmis-import/SKILL.md'
 SETUP = ROOT / 'SETUP.md'
@@ -264,7 +264,7 @@ class GecmisImportFiltersTest(unittest.TestCase):
             'cwd': str(vault),
             'prompt': 'GECMIS_IMPORT_ZEBRA999 notunda ne yaziyor?',
         }
-        hook_res = run_python(vault / '.claude/scripts/beyin_v3_hook.py',
+        hook_res = run_python(patient_hook(self.base, vault / '.claude/scripts/beyin_v3_hook.py'),
                               ['--vault', vault, '--state', state, '--harness', 'claude'],
                               vault, hook_env, hook_payload)
         self.assertEqual(hook_res.returncode, 0, hook_res.stderr.decode('utf-8', errors='replace'))

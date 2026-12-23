@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, patient_install
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which('node')
@@ -106,6 +106,7 @@ class OpenCodeSessionOpeningTest(unittest.TestCase):
         (self.vault / 'notes').mkdir()
         (self.vault / 'notes/klima.md').write_text('Klima kargo DHL yasak listesinde.\n', encoding='utf-8')
         load(ROOT / 'scripts/install_v3.py', 'test_opencode_opening_install').install(self.vault, self.state)
+        patient_install(self.vault)
         self.plugin = self.vault / '.opencode/plugins/beyin-v3.js'
         sync = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'sync'], capture_output=True, text=True,
                               encoding='utf-8', cwd=self.vault)

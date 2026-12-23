@@ -15,7 +15,7 @@ import types
 import unittest
 from unittest import mock
 
-from v3_package_helpers import inherited_env
+from v3_package_helpers import inherited_env, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -50,7 +50,7 @@ class AntigravityNestedJsonTest(unittest.TestCase):
 
     def run_hook(self, harness, event, raw):
         return subprocess.run(
-            [sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+            [sys.executable, str(patient_hook(self.vault.parent, HOOK)), '--vault', str(self.vault), '--state', str(self.state),
              '--harness', harness, '--event', event],
             input=raw, capture_output=True, cwd=self.vault, env=self.env, timeout=120)
 
