@@ -913,7 +913,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                         in_active = True
                         has_active_section = True
                         continue
-                    elif in_active and re.match(r'(?i)^##\s+(?:closed|kapan|onceki|önceki|arsiv|arşiv)', sline):
+                    elif in_active and re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
                         in_active = False
                         break
                     elif in_active:
@@ -922,7 +922,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                 if not has_active_section:
                     for line in lines:
                         sline = line.strip()
-                        if re.match(r'(?i)^##\s+(?:closed|kapan|onceki|önceki|arsiv|arşiv)', sline):
+                        if re.match(r'(?i)^##\s+(?:closed|kapan|kapal|onceki|önceki|arsiv|arşiv)', sline):
                             break
                         active_lines.append(line)
 
