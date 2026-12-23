@@ -31,6 +31,24 @@ PREVIOUS = {
     "test_weekly.py": "811e3947ffa0ce1a6316d32c2c98d3f2255be95de7dcc153497dd8026769f148",
     "weekly.py": "9c274dbf8ff61fa17b79d80f7320814056017f83eaed1ea94d15fe347992ca68"
 }
+# 0.5.7 was the version of four trees on one day. The rest differ from 3.30.0 in these files only.
+RELEASES = (BASE, PREVIOUS, *(dict(PREVIOUS, **changed) for changed in (
+    {  # 1ee84149, the author's 0.5.7
+        "README.md": "43baa1925fcc23d51278e732a612f9482dbcea414703b40b7c90fb526236f32c",
+        "jev_onele.py": "a0adc8d6770b9be00ea283bfff981733e06b0ce94ef17100f5d23b3e4990357e",
+        "ozet.py": "f9e5855623df1a81308ad03e702e3113218e6233e6576e88aac5be636ce80288",
+        "strategy.py": "c70da62b70d7388dba2fcb85fe9a04e7e6c8218e441c558bd1f0cd7327f7d741",
+        "test_strategy.py": "b47772537280b7daf09a398dd9cd5db9f040509dbb42bb0e400c2968908fd647",
+    },
+    {  # e55302ae, its first merge into main
+        "README.md": "43baa1925fcc23d51278e732a612f9482dbcea414703b40b7c90fb526236f32c",
+        "strategy.py": "c70da62b70d7388dba2fcb85fe9a04e7e6c8218e441c558bd1f0cd7327f7d741",
+        "test_strategy.py": "b47772537280b7daf09a398dd9cd5db9f040509dbb42bb0e400c2968908fd647",
+    },
+    {  # e2cb4627, the commit after it
+        "README.md": "43baa1925fcc23d51278e732a612f9482dbcea414703b40b7c90fb526236f32c",
+    },
+)))
 SOURCE = Path(__file__).resolve().parent
 
 
@@ -89,9 +107,24 @@ def interrupted(target):
     return left[0] if left else None
 
 
+def clear_stage(backup):
+    """Delete the unused copy of a killed swap, but only while it is still exactly a copy."""
+    stage = stage_of(backup)
+    origins = [SOURCE, *(p for p in backup.parent.glob(".ruya-backup-*"))]
+    try:
+        left = files(stage, normalize=False)
+        if any(files(origin, normalize=False) == left for origin in origins):
+            shutil.rmtree(stage)
+    except (OSError, ValueError):
+        pass  # Edited, unknown or locked: it stays for the user, and no later run uses it.
+
+
 def apply(vault, *, write=False, rollback=False):
     if vault.resolve(strict=True) != vault or not (vault/"beyin.py").is_file():
         raise ValueError("expected an absolute vault root")
+    if SOURCE.is_relative_to(vault):
+        # The installed copy would be compared with itself, and an edited skill would pass as unchanged.
+        raise ValueError("run upgrade.py from the source checkout outside the vault")
     targets = [vault/s/"skills/ruya" for s in (".agents",".claude",".kiro")]
     # Outside Windows skill-import links the other clients to the .agents copy.
     # Such a link follows the swap; a link to anything else stays a manual case.
@@ -104,20 +137,20 @@ def apply(vault, *, write=False, rollback=False):
     if write:
         for target, backup in held.items():
             backup.rename(target)
-            shutil.rmtree(stage_of(backup), ignore_errors=True)
+            clear_stage(backup)
     current = files(SOURCE)
     # A run killed between two clients leaves finished and waiting copies. Both are verified
     # packages, so running the command again finishes the rest. Any other mix stays manual.
     waiting = [p for p, pack in found.items() if (pack == current) == rollback]
     originals = [pack for pack in found.values() if pack != current]
-    if not (waiting or held) or any(pack not in (BASE, PREVIOUS) or pack != originals[0] for pack in originals):
+    if not (waiting or held) or any(pack not in RELEASES or pack != originals[0] for pack in originals):
         raise ValueError("unexpected installation, inspect manually")
     old_pack = originals[0] if originals else None
     plan = []
     for target in waiting:
         source = SOURCE
         if rollback:
-            backups = [p for p in target.parents[1].glob(".ruya-backup-*") if files(p) in (BASE, PREVIOUS)]
+            backups = [p for p in target.parents[1].glob(".ruya-backup-*") if files(p) in RELEASES]
             if not backups:
                 raise ValueError("identify the original backup manually")
             source = min(backups)

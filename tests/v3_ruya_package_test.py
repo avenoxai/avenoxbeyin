@@ -283,7 +283,8 @@ lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
             lab["PREVIOUS"].update(files(shared))
             with patch.dict(apply.__globals__, SOURCE=package):
                 first, second = map(Path, apply(vault, write=True))
-                for empty in (vault, base):  # Already current, and no Rüya at all.
+                (base/"bos").mkdir()
+                for empty in (vault, base/"bos"):  # Already current, and no Rüya at all.
                     (empty/"beyin.py").touch()
                     with self.assertRaisesRegex(ValueError, "unexpected installation"):
                         apply(empty, write=True)
@@ -329,6 +330,80 @@ lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
                 except OSError:
                     return
                 self.assertIsNone(lab["interrupted"](shared))
+
+    def test_every_0_5_7_tree_on_main_is_known(self):
+        # Four trees carried that version on 22 December. Only the last one was in a release.
+        import runpy
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        readmes = [pack["README.md"][:8] for pack in lab["RELEASES"]]
+        self.assertEqual(readmes, ["2b77d95d", "94d0f665", "43baa192", "43baa192", "43baa192"])
+        for pack in lab["RELEASES"][2:]:
+            self.assertEqual(pack.keys(), lab["PREVIOUS"].keys())
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            target = vault/".agents/skills/ruya"
+            target.mkdir(parents=True)
+            (target/"SKILL.md").write_text("fixture", encoding="utf8")
+            for index in range(len(lab["RELEASES"])):
+                pack = lab["RELEASES"][index]
+                kept = dict(pack)
+                pack.clear()
+                pack.update(lab["files"](target))
+                self.assertEqual(lab["apply"](vault), [str(target)], index)
+                pack.clear()
+                pack.update(kept)
+
+    def test_the_installed_copy_cannot_vouch_for_itself(self):
+        import runpy
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve()
+            (vault/"beyin.py").touch()
+            target = vault/".agents/skills/ruya"
+            shutil.copytree(ROOT/"extras/ruya", target, ignore=shutil.ignore_patterns("__pycache__"))
+            (target/"weekly.py").write_text("# Kişisel düzenleme\n", encoding="utf8")
+            backup = vault/".agents/.ruya-backup-a"
+            backup.mkdir()
+            (backup/"SKILL.md").write_text("0.5.7\n", encoding="utf8")
+            lab = runpy.run_path(str(target/"upgrade.py"))
+            lab["PREVIOUS"].clear()
+            lab["PREVIOUS"].update(lab["files"](backup))
+            for write in (False, True):
+                with self.assertRaisesRegex(ValueError, "outside the vault"):
+                    lab["apply"](vault, write=write, rollback=True)
+            self.assertEqual((target/"weekly.py").read_text(encoding="utf8"), "# Kişisel düzenleme\n")
+
+    def test_recovery_keeps_a_stage_the_user_touched(self):
+        import runpy
+        import shutil
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        edits = {"none": lambda stage: None,
+                 "edited": lambda stage: (stage/"SKILL.md").write_text("Yeni\nEk not\n", encoding="utf8"),
+                 "added": lambda stage: (stage/"notum.md").write_text("Müşteri\n", encoding="utf8"),
+                 "folder": lambda stage: (stage/"notlar").mkdir()}
+        for name, edit in edits.items():
+            with self.subTest(stage=name), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                vault, package = base/"kasa", base/"paket"
+                target = vault/".agents/skills/ruya"
+                backup, stage = vault/".agents/.ruya-backup-a", vault/".agents/.ruya-stage-a"
+                target.parent.mkdir(parents=True)
+                (vault/"beyin.py").touch()
+                for folder, text in ((package, "Yeni\n"), (backup, "Eski\n")):
+                    folder.mkdir(parents=True)
+                    (folder/"SKILL.md").write_text(text, encoding="utf8")
+                shutil.copytree(package, stage)
+                edit(stage)
+                before = sorted(p.name for p in stage.iterdir())
+                lab["BASE"].clear()
+                lab["BASE"].update(lab["files"](backup))
+                with patch.dict(lab["apply"].__globals__, SOURCE=package):
+                    lab["apply"](vault, write=True)
+                self.assertEqual(lab["files"](target), lab["files"](package))
+                self.assertEqual(stage.exists(), name != "none")
+                if name != "none":
+                    self.assertEqual(sorted(p.name for p in stage.iterdir()), before)
 
     def test_research(self):
         self.suite("ruya/research")
