@@ -1,4 +1,4 @@
-"""Rüya 0.5.7. No scheduling, model calls or source edits at import or invocation."""
+"""Rüya 0.6.0. No scheduling, model calls or source edits at import or invocation."""
 from __future__ import annotations
 import argparse
 from datetime import date
@@ -18,7 +18,7 @@ import review
 import strategy
 import weekly
 
-VERSION = "0.5.7"
+VERSION = "0.6.0"
 
 
 def parse():
@@ -88,10 +88,43 @@ def _adapter(cfg):
     return validator
 
 
+def _config():
+    return Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
+
+
+def _shown(a):
+    """Which stored topics may be printed now. What came from a note follows that note, as in the center.
+
+    Only the automation keeps such topics. Without its settings or packets nobody can check them.
+    A folder used by hand holds what the user typed there.
+    """
+    private, known, survey = a.state.parent, {}, None
+    automatic = a.state.name == "history" and any(private.glob("weekly-*"))
+    try:
+        cfg = load(_config())
+        history = Path(cfg["private"])/"history"
+        automatic = automatic or history.exists() and history.samefile(a.state)
+        if automatic:
+            known = review.provenance(private, weekly.reviewed(a.project,a.state,enabled=True),
+                                      lambda path, digest: load(path, expected=digest))
+            survey = _adapter(cfg).survey(weekly._directory(cfg["vault"]), weekly._directory(cfg["state"]))
+    except (ImportError,LookupError,ValueError,TypeError,AttributeError,OSError,sqlite3.Error,RecursionError):
+        survey = None
+    if not automatic:
+        return lambda item: True
+    return lambda item: survey is not None and survey.allows(
+        review.places(item, known), item["topic"], item["reason"]) is True
+
+
+def _printable(items, shown):
+    return [d if shown(d) else dict(d, topic=review.withheld(d), reason="Dayanağı paylaşılamıyor veya doğrulanamıyor")
+            for d in items]
+
+
 def _automatic(a, packet, view):
     meta = packet["automation"]
     path = a.input.absolute()
-    config = Path(os.environ.get("RUYA_CONFIG", Path.home()/".ruya/settings.json"))
+    config = _config()
     if not config.is_absolute() or config.stat().st_size > 32768:
         raise PermissionError("Missing automation settings")
     cfg = load(config)
@@ -99,10 +132,11 @@ def _automatic(a, packet, view):
     # Only these releases share the same packet and evidence contract.
     # Pin the reader too, so a subsequent release needs a fresh decision.
     release = meta["version"]
-    compatible = release == VERSION or (VERSION == "0.5.7" and release in ("0.5.3", "0.5.4", "0.5.5", "0.5.6"))
+    compatible = release == VERSION or (VERSION == "0.6.0" and release in ("0.5.3", "0.5.4", "0.5.5", "0.5.6", "0.5.7"))
     if (cfg.get("version") != VERSION or not compatible
             or cfg.get("weekly") is not True or cfg.get("astra") is not True
-            or review.digest(dict(cfg, version=release)) != meta["settings"]
+            or (review.settings_digest(cfg) if release == VERSION else
+                review.digest(dict(cfg, version=release))) != meta["settings"]
             or Path(cfg["skill"]) != Path(__file__).resolve().parent
             or a.state != private/"history" or a.project != Path(cfg["project"])
             or (private/"DUR").exists() or (Path(cfg["auto_dir"])/"DUR").exists()
@@ -120,6 +154,12 @@ def _automatic(a, packet, view):
             or load(path, expected=counts["packet_sha256"]) != packet):
         raise ValueError("Uncommitted or changed packet")
     validator = _adapter(cfg)
+    validator.CHOSEN = True
+    if release == VERSION:
+        # The packet keeps the scope its notes were chosen under. That scope must still be granted.
+        validator.EXPANDED = meta.get("expanded_astra") is True
+        if validator.EXPANDED and cfg.get("expanded_astra") is not True:
+            raise PermissionError("Automation permission or scope changed")
     return review.bind_automatic(view,packet,validator,weekly._directory(cfg["vault"]),
                                  weekly._directory(cfg["state"]),private)
 
@@ -157,11 +197,17 @@ def run(a):
         return report if a.json else strategy.render(report)
     if op == "history":
         rows = weekly.history(a.project,a.state,enabled=True)
-        return rows if a.show_local else [summary(w) for w in rows]
+        if not a.show_local:
+            return [summary(w) for w in rows]
+        shown = _shown(a)
+        return [dict(w, decisions=_printable(w["decisions"], shown)) for w in rows]
     opts = dict(enabled=True,allow_large=a.allow_large)
     if op == "preview":
         view = weekly.preview(a.project,a.state,**opts)
-        return view if a.show_local else summary(view)
+        if not a.show_local:
+            return summary(view)
+        shown = _shown(a)
+        return dict(view, **{key: _printable(view[key], shown) for key in ("rejected","accepted","pending")})
     packet = load(a.input)
     if "automation" in packet:
         cutoff = weekly._timestamp(packet["automation"]["at"])
@@ -175,7 +221,7 @@ def run(a):
                 a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
             raise ValueError("Review legacy evidence manually")
         view = weekly.preview(a.project,a.state,**opts)
-    result, rows, notes = review.prepare(view,packet)
+    result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
     if op == "review":
         return result
     if op != "close" or not a.confirm:

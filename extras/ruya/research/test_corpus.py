@@ -1,0 +1,495 @@
+"""Synthetic acceptance of local coverage and outward evidence boundaries."""
+
+import hashlib
+import os
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+import unittest.mock
+
+from corpus import Corpus
+from tools_read import ToolsRead
+from broker import Broker
+from concurrent.futures import ThreadPoolExecutor
+
+
+ENGINE = Path(os.environ.get("BEYIN_ENGINE_ROOT", Path.cwd()/"template"/".claude"/"scripts"))
+
+
+class TestCorpus(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="ruya-corpus-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.vault = self.base / "Vault"
+        self.state = self.base / "State"
+        self.vault.mkdir()
+        self.state.mkdir()
+        self.sqlite = self.state / "memory.sqlite3"
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            for table in ("records", "receipts"):
+                db.execute(f"create table {table}(id text primary key, payload text)")
+        self.corpus = Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
+        self.addCleanup(self.corpus.close)
+
+    def note(self, path, content, **fields):
+        file = self.vault / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content.encode("utf-8"))
+        payload = dict(source=path, kind="note", visibility="internal",
+                       source_sha256=hashlib.sha256(file.read_bytes()).hexdigest(), **fields)
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("insert or replace into records values(?, ?)", (path, json.dumps(payload)))
+        return file
+
+    def key(self, name):
+        return self.corpus.search(name, 4)[0]
+
+    def test_policy_rebuild_keeps_ids_and_rolls_back_on_error(self):
+        from unittest.mock import patch
+        c = self.corpus
+        self.note("knowledge/Orchard.md","Kayısıormanı için sulama kararı onaylandı.")
+        c.refresh()
+        before = c.candidate_ids()
+        self.assertTrue(before)
+        with c.db:
+            c.db.execute("UPDATE settings SET value='old' WHERE name='policy'")
+            c.db.execute("INSERT INTO terms VALUES('obsolete', 'old', 'OldCanary')")
+        with patch.object(c, "_store", side_effect=RuntimeError("interrupted")):
+            with self.assertRaises(RuntimeError):
+                c.refresh()
+        self.assertFalse(c.candidate_ids())
+        self.assertEqual(c.db.execute("SELECT count(*) FROM terms WHERE id='obsolete'").fetchone()[0], 1)
+        c.refresh()
+        self.assertEqual(before,c.candidate_ids())
+        self.assertEqual(c.db.execute("SELECT count(*) FROM terms WHERE id='obsolete'").fetchone()[0], 0)
+        self.assertTrue(c.search("Kayısıormanı"))
+
+    def test_full_coverage_packets_and_tools(self):
+        self.note("knowledge/Outside.md", "# Örnek yöntem\n\n" +
+                  "\n\n".join(f"ordinary block {i}" for i in range(150)) +
+                  "\n\n## Eşik\n\nBenzersiz denemeşablonu ve karşı örnek.\n\n## Ek bağlantılar\n\n[[GizliKayıt]]\n\n[[Diğer]]")
+        self.note("knowledge/Diğer.md", "# Followup\n\nikinci öğrenim")
+        self.note("knowledge/GizliKayıt.md", "---\nVisibility: PRIVATE\n---\n# GizliKayıt\n\nkratercanary")
+        self.note("🛠️ 600-Arsenal/Mixed.md", "# Karışık\n\nmerhabacanary\n\naddress@example.invalid")
+        self.note("daily/2026-01-01.md", "---\nremote_allowed: false\n---\n# Günlük\n\ntakvimcanary")
+        self.note("daily/2026-01-02.md", "# Deneme\n\nserbestgünlük")
+        self.note("🔮 850-Companion/Core.md", "# Companion\n\nyöncanary")
+        self.note("tasks/task.md", "# Yerel görev\n\ngörevcanary", project="Fixture independent scope")
+        receipt_file = self.vault / "receipts" / "r.md"
+        receipt_file.parent.mkdir()
+        receipt_file.write_text("---\nevent_id: fixture-event\n---\n# Makbuz\n\nmakbuzcanary",
+                                encoding="utf-8")
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("insert into receipts values('receipt-1', ?)",
+                       (json.dumps(dict(event_id="fixture-event", summary="shadow-duplicate")),))
+        report = self.corpus.refresh()
+        self.assertEqual(report["areas"]["receipt"]["v3_records_mapped"], 1)
+        self.assertEqual(report["areas"]["receipt"]["searchable"], 1)
+        self.assertEqual(len(self.corpus.search("shadow-duplicate")), 0)
+        outside = self.key("denemeşablonu")
+        self.assertGreater(outside.start, 300)
+        self.assertEqual(outside.section, "Eşik")
+        self.assertEqual(outside.evidence["path"], "knowledge/Outside.md")
+        private = self.key("kratercanary")
+        tools = ToolsRead(self.corpus, semantic_search=lambda *a, **kw: [(private.id, .9999), (outside.id, .8)])
+        safe_part = self.key("merhabacanary")
+        packet = tools.packet([private.id, outside.id, safe_part.id])
+        self.assertEqual([item["id"] for item in packet], [outside.id, safe_part.id])
+        sensitive_page = tools.call("read", {"doc_id": safe_part.doc_id})
+        self.assertNotIn("example.invalid", json.dumps(sensitive_page))
+        self.assertTrue(any(row.get("withheld") for row in sensitive_page["lines"]))
+        self.assertNotIn(outside.source_hash, json.dumps(packet))
+        self.assertNotIn("path", packet[0]["evidence"])
+        results = tools.call("search", {"query": "denemeşablonu", "mode": "hybrid"})
+        self.assertEqual(results["hits"][0]["id"], outside.id)
+        self.assertFalse(any(hit["id"] == private.id for hit in results["hits"]))
+        self.assertEqual(tools.call("read", {"doc_id": private.doc_id}), {"error": "unavailable"})
+        self.assertEqual(tools.call("read", {"doc_id": "d_" + "0" * 32}), {"error": "unavailable"})
+        seen_lines = []
+        start = 1
+        while start:
+            page = tools.call("read", {"doc_id": outside.doc_id, "start": start, "limit": 27})
+            seen_lines.extend(page["lines"])
+            start = page["next_start"]
+        self.assertEqual(len(seen_lines), page["total_lines"])
+        self.assertTrue(any(row.get("withheld") for row in seen_lines))
+        self.assertNotIn("GizliKay", json.dumps(seen_lines, ensure_ascii=False))
+        self.assertNotIn("GizliKayıt", json.dumps(seen_lines, ensure_ascii=False))
+        self.assertTrue(any("karşı örnek" in row.get("text", "") for row in seen_lines))
+        related = tools.call("related", {"doc_id": outside.doc_id})
+        self.assertEqual([item["doc_id"] for item in related["hits"]], [self.key("ikinci").doc_id])
+        self.assertTrue(tools.call("nearby", {"chunk_id": outside.id})["hits"])
+        compared = tools.call("compare", {"left_doc_id": outside.doc_id, "right_doc_id": self.key("ikinci").doc_id})
+        self.assertEqual(compared["left"]["evidence"]["version"], packet[0]["evidence"]["version"])
+        for token in ("takvimcanary", "yöncanary", "görevcanary", "makbuzcanary"):
+            self.assertTrue(self.corpus.search(token))
+            self.assertFalse(tools.call("search", {"query": token, "mode": "text"})["hits"])
+        self.assertTrue(tools.call("search", {"query": "serbestgünlük", "mode": "text"})["hits"])
+
+    def test_incremental_live_policy_revocation_move_and_removal(self):
+        rel = "knowledge/Scope.md"
+        source = self.note(rel, "# İş\n\nscopefixture\n\nlongpagepartial " + "a" * 11000)
+        self.corpus.refresh()
+        chunk = self.key("scopefixture")
+        tools = ToolsRead(self.corpus)
+        self.assertTrue(tools.packet([chunk.id]))
+        long_page = tools.call("read", {"doc_id": chunk.doc_id, "start": 5})
+        self.assertGreater(long_page["next_offset"], 0)
+        again = tools.call("read", {"doc_id": chunk.doc_id, "start": long_page["next_start"],
+                                    "offset": long_page["next_offset"]})
+        self.assertEqual(again["lines"][0]["offset"], long_page["next_offset"])
+        self.assertEqual(self.corpus.refresh()["operations"], {"unchanged": 1})
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            record = json.loads(db.execute("select payload from records").fetchone()[0])
+            record["remote_allowed"] = False
+            db.execute("update records set payload=?", (json.dumps(record),))
+        self.assertFalse(tools.packet([chunk.id]))
+        self.assertTrue(self.corpus.get_chunk(chunk.id))
+        self.assertEqual(self.corpus.refresh()["operations"], {"changed": 1})
+        self.note(rel, "# İş\n\nscopefixture")
+        self.assertIsNone(self.corpus.get_chunk(chunk.id))
+        self.assertFalse(tools.packet([chunk.id]))
+        self.assertEqual(self.corpus.refresh()["operations"], {"changed": 1})
+        new_chunk = self.key("scopefixture")
+        self.assertEqual(new_chunk.id, chunk.id)
+        self.assertTrue(tools.packet([chunk.id]))
+        policy = self.vault / ".beyin-remote.json"
+        policy.write_text('{"local_only_folders":["Knowledge"]}', encoding="utf-8")
+        self.assertFalse(tools.packet([chunk.id]))
+        policy.write_text('{invalid}', encoding="utf-8")
+        self.assertFalse(tools.packet([chunk.id]))
+        policy.unlink()
+        self.assertTrue(tools.packet([chunk.id]))
+        self.note("knowledge/Moved.md", source.read_text(encoding="utf-8"))
+        source.unlink()
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("delete from records where id=?", (rel,))
+        self.assertIsNone(self.corpus.get_chunk(chunk.id))
+        self.assertEqual(self.corpus.refresh()["operations"], {"added": 1, "removed": 1})
+        self.assertNotEqual(self.key("scopefixture").doc_id, chunk.doc_id)
+
+    def test_broker_citations_guard_and_thread_handoff(self):
+        first = self.note("knowledge/Methods.md", "# Bilgi\n\nörnekolay\n\nprivate@example.invalid")
+        self.note("knowledge/Counter.md", "# Örnek\n\nkarşıkanıt")
+        self.note("knowledge/Local.md", "---\nremote_allowed: false\n---\nyerelkanıt")
+        self.corpus.refresh()
+        example, counter, local = (self.key(term) for term in ("örnekolay", "karşıkanıt", "yerelkanıt"))
+        service = Broker(self.corpus, ToolsRead(self.corpus))
+        self.assertEqual([item["id"] for item in service.packet([example.id, local.id])], [example.id])
+        packet = service.call("compare", {"doc_id": example.doc_id, "other_id": counter.doc_id})
+        self.assertNotIn("private@example.invalid", json.dumps(packet))
+        for key in ("left", "right"):
+            citation = packet[key]["citations"][0]
+            ref = service.refs[citation["id"]]
+            self.assertEqual((ref["doc_id"], ref["start"], ref["end"], ref["text"]),
+                             tuple(citation[field] for field in ("doc_id", "start", "end", "text")))
+            self.assertNotIn("path", citation)
+        self.assertEqual(service.call("read", {"doc_id": local.doc_id}), {"error": "unavailable"})
+        with ThreadPoolExecutor(1) as executor:
+            self.assertTrue(executor.submit(service.guard).result())
+            self.assertTrue(executor.submit(service.tools.fresh_packet, [example.id]).result())
+            first.write_text("# Still here\n\nEdited", encoding="utf-8")
+            self.assertFalse(executor.submit(service.guard).result())
+
+    def test_identity_paths_urls_and_private_derivatives_are_withheld(self):
+        (self.base / "remote-identities.json").write_text(
+            '{"hard":["Synthetic Accountperson"],"aliases":["FictitiousName"]}', encoding="utf-8")
+        self.note("knowledge/MixedSafe.md",
+                  "# Evidence\n\nFictitiousName developed useful method\n\nSynthetic Accountperson: handle\n\n"
+                  "An unread URL https://example.invalid/private-query\n\nA path F:/unshared/local\n\n"
+                  "A named account @fixtureuser\n\nkan tahlili örnek\n\nreliable other line")
+        self.note("knowledge/PrivateBase.md", "---\nvisibility: private\n---\n# Base\n\nprivatecanary")
+        self.note("knowledge/connections/Derivative.md", "---\nsources: ['[[PrivateBase]]']\n---\n"
+                  "# Derived\n\nprivatecanaryderived")
+        self.corpus.refresh()
+        tools = ToolsRead(self.corpus)
+        shared = self.key("reliable")
+        answer = tools.call("read", {"doc_id": shared.doc_id})
+        safe = json.dumps(answer, ensure_ascii=False)
+        for value in ("Synthetic Accountperson", "FictitiousName", "example.invalid", "unshared",
+                      "@fixtureuser", "kan tahlili"):
+            self.assertNotIn(value, safe)
+        self.assertIn("[operator] developed useful method", safe)
+        derivative = self.key("privatecanaryderived")
+        self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
+
+    def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
+        self.note("tasks/Mixed.md", "# Maaşım 45200 lira oldu.\n\nGüvenilir komşu metni.\n\n"
+                  "Bu ay maaşım 45200 lira oldu.\n\n## Erişim kodum 594823\n\n"
+                  "API anahtarım gizliyumurta.\n\nBakiye 30241 TL.")
+        for _ in range(2):
+            self.corpus.refresh()
+            local = self.key("45200")
+            self.assertTrue(local)
+            self.assertFalse(self.corpus._fts_ids("45200",10,True))
+            self.assertFalse(self.corpus.search("45200",remote=True))
+            self.assertTrue(self.corpus.search("komşu",remote=True))
+            tools = ToolsRead(self.corpus)
+            output = str((tools.call("read",dict(doc_id=local.doc_id)),
+                          tools.packet(self.corpus.candidate_ids())))
+            for value in ("45200","594823","gizliyumurta","30241"):
+                self.assertNotIn(value,output)
+
+    def test_inline_opt_out_and_sensitive_tag_stay_local(self):
+        self.note("knowledge/Shared.md", "# Paylaşım\n\nortakkanarya Müşteri Arşiv")
+        self.note("knowledge/Inline.md", "# Şifre\n\nsatirkanarya [private] Müşteri")
+        self.note("knowledge/Tagged.md", "---\ntags: [sensitive]\n---\n# Arşiv\n\netiketkanarya",
+                  tags=["sensitive"])
+        self.corpus.refresh()
+        self.assertTrue(self.corpus.search("ortakkanarya", remote=True))
+        for word in ("satirkanarya", "etiketkanarya"):
+            self.assertTrue(self.corpus.search(word, 4))
+            self.assertFalse(self.corpus.search(word, remote=True))
+
+    def packets(self):
+        """Every passage a prompt or a Jev request could carry now, as one text."""
+        self.corpus.refresh()
+        return json.dumps(ToolsRead(self.corpus).packet(sorted(self.corpus.candidate_ids())), ensure_ascii=False)
+
+    def test_every_spelling_of_a_private_tag_stays_local(self):
+        self.note("knowledge/Shared.md", "---\ntags: [sera, sulama]\n---\n# Sera\n\nortakkanarya bahçe")
+        spellings = ("tag: sensitive", "Tags: [sensitive]", "TAG: Gizli", "tags: sera, Kisisel", "tags: 'sera #private'",
+                     "tags: ['#Sensitive/aile']", "Tags:\n  - sera\n  - KİŞİSEL", "etiketler: [hassas]", "tag: local-only")
+        for number, line in enumerate(spellings):
+            self.note(f"knowledge/Etiket{number}.md", f"---\n{line}\n---\n# Not {number}\n\ngizlikanarya{number} Müşteri")
+        sent = self.packets()
+        self.assertIn("ortakkanarya", sent)
+        self.assertEqual([line for number, line in enumerate(spellings) if f"gizlikanarya{number}" in sent], [])
+
+    def test_every_other_owner_mark_stays_local(self):
+        marks = ("workspace: aile", "Embargo: 2027-01-01", "kisisel: evet", "sensitivity: high", "remote_allowed: bazen",
+                 "type: Person", "tags: [untrusted]", "review_only: true")
+        for number, line in enumerate(marks):
+            self.note(f"knowledge/Isaret{number}.md", f"---\n{line}\n---\n# Not {number}\n\ngizlikanarya{number} Müşteri")
+        self.note("knowledge/Normal.md", "---\nsensitivity: internal\n---\n# Not\n\nortakkanarya bahçe")
+        sent = self.packets()
+        self.assertIn("ortakkanarya", sent)
+        self.assertEqual([line for number, line in enumerate(marks) if f"gizlikanarya{number}" in sent], [])
+
+    def test_a_sentence_of_a_private_note_stays_local_in_its_copy(self):
+        self.note("knowledge/Kayit.md", "# Beş\n\nLacivert çan çiçeği balkonda açtı.", tags=["sensitive"])
+        private = {
+            "knowledge/Etiket.md": "---\ntags: [sensitive]\n---\n# Bir\n\nMor menekşe saksısı satıldı. Kırmızı lale soğanı kuzey rafta duruyor.",
+            "knowledge/Tur.md": "---\ntype: person\n---\n# İki\n\nSarı papatya tarlası güneyde kaldı.",
+            "knowledge/Ic.md": "# Üç\n\nBeyaz zambak fidesi pazartesi gelecek. [private]\n\nTuruncu kadife çiçeği herkese açık.",
+            "Müşteriler/Ada.md": "# Dört\n\nEflatun leylak dalı salonda kurutuldu."}
+        for path, text in private.items():
+            self.note(path, text)
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("delete from records where id like 'Müşteriler/%'")  # V3 indexes nothing below such a folder.
+        self.note("knowledge/Dis.md", "---\nkind: capture\n---\n# Dış\n\nPembe sardunya yayını herkese açık bir kaynak.")
+        self.note("knowledge/Kopya.md", "# Kopya\n\nKırmızı lale soğanı kuzey rafta duruyor.\n\n"
+                  "Not: Sarı papatya tarlası güneyde kaldı.\n\nBeyaz zambak fidesi pazartesi gelecek.\n\n"
+                  "Eflatun leylak dalı salonda kurutuldu.\n\nLacivert çan çiçeği balkonda açtı.\n\nTuruncu kadife çiçeği herkese açık.\n\n"
+                  "Pembe sardunya yayını herkese açık bir kaynak.\n\nYeşil nane saksısı mutfakta büyüyor.")
+        sent = self.packets()
+        for word in ("lale", "papatya", "zambak", "leylak", "menekşe", "çan çiçeği"):
+            self.assertNotIn(word, sent)
+        for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
+            self.assertIn(word, sent)
+
+    def test_a_sentence_in_a_status_field_or_below_a_name_field_stays_local(self):
+        self.note("knowledge/Durum.md", "---\nvisibility: private\ndurum: Nergis soğanı gizlice söküldü\n---\nx")
+        self.note("knowledge/Cizgi.md", "---\nproject: Bahçe\nSümbül saksısı gizlice taşındı\n---\nx [private]")
+        self.note("knowledge/Kopya.md", "# Kopya\n\nNergis soğanı gizlice söküldü.\n\nSümbül saksısı gizlice taşındı.\n\n"
+                  "Yeşil nane saksısı mutfakta büyüyor.")
+        sent = self.packets()
+        for word in ("Nergis", "Sümbül"):
+            self.assertNotIn(word, sent)
+        self.assertIn("nane", sent)
+
+    def test_folder_exclusions_count_before_the_next_sync(self):
+        self.note("300-Projects/Sera/Plan.md", "# Sera\n\nserakanarya sulama")
+        self.note("300-Projects/Depo/Plan.md", "# Depo\n\ndepokanarya sayım")
+        self.corpus.refresh()
+        chunk = self.key("depokanarya")
+        service = Broker(self.corpus, ToolsRead(self.corpus))
+        self.assertTrue(service.packet([chunk.id]))
+        self.assertTrue(service.guard())
+        for name, content in (("index.json", {"excluded_dirs": ["depo"]}),
+                              ("index-root.json", {"root_excluded_dirs": ["300-Projects"]})):
+            with self.subTest(setting=name):
+                file = self.state / name
+                file.write_text(json.dumps(content), encoding="utf-8")
+                self.assertFalse(ToolsRead(self.corpus).packet([chunk.id]))
+                self.assertFalse(service.guard())
+                self.assertNotIn("depokanarya", self.packets())
+                file.unlink()
+        self.assertIn("depokanarya", self.packets())
+
+    def test_a_stored_title_follows_its_note(self):
+        from corpus import Permissions
+        self.note("knowledge/Lale.md", "# Lale\n\nSoğan dikildi.")
+        self.note("knowledge/Kayitsiz.md", "# Kayıtsız\n\nSoğan.")
+        def shown(rel="knowledge/Lale.md"):
+            return Permissions(self.vault, self.state, engine_root=ENGINE).survey().allows([rel])
+        self.assertTrue(shown())
+        (self.vault / "knowledge/Lale.md").write_text("# Lale\n\nÖneri uygulandı.", encoding="utf-8")
+        self.assertTrue(shown())  # An applied suggestion changes its note.
+        for text in ("---\nvisibility: private\n---\nx", "---\ntag: sensitive\n---\nx", "x [kaydetme]", "---\n: [\n---\nx"):
+            with self.subTest(text=text):
+                (self.vault / "knowledge/Lale.md").write_text(text, encoding="utf-8")
+                self.assertFalse(shown())
+        self.note("knowledge/Lale.md", "# Lale", remote_allowed=False)
+        self.assertFalse(shown())
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("delete from records where id='knowledge/Kayitsiz.md'")
+        self.assertFalse(shown("knowledge/Kayitsiz.md"))
+        self.assertFalse(shown(None))
+
+    def survey(self, **kwargs):
+        from corpus import Permissions
+        return Permissions(self.vault, self.state, engine_root=ENGINE).survey(**kwargs)
+
+    def test_a_hand_written_homepage_list_is_followed_instead_of_ending_the_run(self):
+        (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["Depo"]}', encoding="utf-8")
+        self.note("Depo/Plan.md", "# Plan\n\ndepokanarya sayım")
+        self.note("knowledge/Vana.md", "# Vana\n\nvanakanarya sulama")
+        for name, value in dict(Yerel="[Depo/Plan.md]", Acik="[knowledge/Vana.md]", Bozuk="[Yok.md]", Bos="").items():
+            self.note(f"knowledge/{name}.md", f"---\nhomepage_dependencies: {value}\n---\n# {name}\n\n{name}kanarya sulama")
+        sent = self.packets()
+        self.assertEqual([name for name in ("Yerel", "Acik", "Bozuk", "Bos") if name + "kanarya" in sent], ["Acik", "Bos"])
+        survey = self.survey()
+        self.assertEqual([survey.allows([f"knowledge/{name}.md"]) for name in ("Yerel", "Acik", "Bozuk")], [False, True, False])
+
+    def test_a_stored_sentence_needs_a_known_place_and_open_origins(self):
+        self.note("knowledge/Kok.md", "# Kök\n\nSoğan dikildi.")
+        self.note("knowledge/Dal.md", "# Dal\n\nFide büyüdü.\n\nRafta [[Kok]] duruyor.", sources=["Kok.md"])
+        self.note("knowledge/Halka1.md", "# Bir", sources=["Halka2.md"])
+        self.note("knowledge/Halka2.md", "# İki", sources=["Halka1.md"])
+        self.note("knowledge/Kayip.md", "# Kayıp", sources=["https://example.invalid/x"])
+        def shown(refs, *texts, **kwargs):
+            return self.survey().allows(refs, *texts, **kwargs)
+        self.assertTrue(shown(["knowledge/Dal.md"], "Fide büyüdü"))
+        self.assertTrue(shown([], "Yalnız sohbetten gelen konu"))
+        for refs in (None, [None], ["knowledge/Yok.md"], ["knowledge/Halka1.md"], ["knowledge/Kayip.md"], [{}], ["../dis.md"]):
+            with self.subTest(refs=refs):
+                self.assertFalse(shown(refs, "Fide büyüdü"))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertFalse(shown([], "Karar: kuzey raftaki orkide satılacak"))
+        self.assertTrue(shown([], "Kuzey raftaki lale satılacak"))
+        self.note("850-Companion/Core.md", "- Şehir · Lüleburgaz merkez")
+        self.assertTrue(shown([], "Lüleburgaz merkez gezisi"))
+        self.assertFalse(shown([], "Lüleburgaz merkez gezisi", outward=True))
+        self.note("knowledge/Kok.md", "# Kök\n\nSoğan dikildi. [private]")
+        self.assertFalse(shown(["knowledge/Dal.md"], "Fide büyüdü"))
+        (self.vault / ".beyin-remote.json").write_text("{", encoding="utf-8")
+        self.assertFalse(shown([], "Yalnız sohbetten gelen konu"))
+
+    def test_a_line_withheld_since_the_refresh_does_not_answer_a_search(self):
+        self.note("knowledge/Sera.md", "# Sera\n\nKuzey raftaki orkide satılacak.\nVana iki kez kontrol edildi.")
+        self.corpus.refresh()
+        self.assertTrue(self.corpus.search("orkide", remote=True))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertFalse(self.corpus.search("orkide", remote=True))
+        hit, = self.corpus.search("vana orkide", remote=True)
+        self.assertNotIn("orkide", hit.text)
+
+    def test_only_the_lines_that_were_read_decide_over_a_stored_sentence(self):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "# Sera\n\nVana iki kez kontrol edildi.\nKuzey raftaki orkide satılacak.\nRafta [[Ek]] duruyor.")
+        self.note("knowledge/Ek.md", "# Ek")
+        ref = dict(path=rel, start=3, end=5, source_hash=hashlib.sha256(file.read_bytes()).hexdigest())
+        ways = dict(all=ref, sent=dict(ref, sent=[0]), text=dict(ref, text="Vana iki kez kontrol edildi."),
+                    link=dict(ref, sent=[0, 2]), changed=dict(ref, source_hash="0" * 64))
+        def answers():
+            survey = self.survey()
+            return {name: survey.allows([value]) for name, value in ways.items()}
+        self.assertEqual(answers(), dict.fromkeys(ways, True))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertEqual(answers(), dict(all=False, sent=True, text=True, link=True, changed=True))
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        self.assertEqual(answers(), dict(all=False, sent=True, text=True, link=False, changed=True))
+
+    def test_a_line_beside_a_private_or_lost_link_decides_over_a_stored_sentence(self):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "# Sera\n\nRafta [[Defter]] duruyor.\n\nVana iki kez kontrol edildi.\n\nKaynak: [[Ek]]")
+        ek, defter = self.note("knowledge/Ek.md", "# Ek"), self.note("knowledge/Defter.md", "# Defter")
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        paragraph, shelf = (dict(path=rel, start=n, end=n, source_hash=digest) for n in (5, 3))
+        def answers():
+            survey = self.survey()
+            return [survey.allows([ref]) for ref in (paragraph, shelf)]
+        self.assertEqual(answers(), [True, True])
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        self.assertEqual(answers(), [False, True])
+        self.note("knowledge/Ek.md", "# Ek")
+        defter.unlink()
+        self.assertEqual(answers(), [True, False])
+
+    def test_a_kept_sentence_and_a_second_name_of_a_file_are_asked_too(self):
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "# Sera\n\nYeni metin.")
+        old = dict(path=rel, start=3, end=3, source_hash="0" * 64, text="Kuzey raftaki orkide satılacak.")
+        self.assertTrue(self.survey().allows([old]))
+        self.note("knowledge/Ozel.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
+        self.assertFalse(self.survey().allows([old]))
+        self.assertTrue(self.survey().allows([rel]))
+        os.link(file, self.base / "ikinci.md")
+        self.assertFalse(self.survey().allows([rel]))
+
+    def test_a_file_written_a_moment_ago_is_read_again(self):
+        import corpus
+        from dataclasses import replace
+        self.note("knowledge/Saat.md", "# Saat")
+        source = corpus.Permissions(self.vault, self.state, engine_root=ENGINE)
+        key = str(source.vault / "knowledge/Saat.md")
+        self.assertFalse(source.note("knowledge/Saat.md").settled)
+        corpus._NOTES[key] = replace(corpus._NOTES[key], title="Eski")
+        self.assertEqual(source.note("knowledge/Saat.md").title, "Saat")
+        with unittest.mock.patch.object(corpus.time, "time_ns", return_value=corpus.time.time_ns() + 10**10):
+            source.note("knowledge/Saat.md")
+        corpus._NOTES[key] = replace(corpus._NOTES[key], title="Bellek")
+        self.assertEqual(source.note("knowledge/Saat.md").title, "Bellek")
+        self.note("knowledge/Saat.md", "# Yeni saat")
+        self.assertEqual(source.note("knowledge/Saat.md").title, "Yeni saat")
+
+    def test_status_counters_and_navigation_edges_are_not_derivatives(self):
+        import corpus
+        perf = "🌙 860-Ruya/Performans.md"
+        center = "🌙 860-Ruya/Bekleyen Öneriler.md"
+        self.note(perf,"- 2026-03-12 10.20 · 0.3.0 · tamamlandı · kart 5 · Jev istekleri 41")
+        self.note(center,"- b9371661463e1adc · Portakalbahçesi yeni çiçek açtı")
+        self.note("tasks/Mirror.md","Portakalbahçesi yeni çiçek açtı")
+        self.note("tasks/Extract.md","Mevsimliközet yazıldı.\n\nKaynak: [[Mirror]]")
+        self.note("knowledge/Index.md","# Katılımcılar\n\n[[Mirror]]\n[[Extract]]\n[[New]]")
+        self.note("knowledge/New.md","Meşruduyuru raporu tamamlandı.\n\n[[Index]]")
+        self.note("tasks/Sibling.md","Kataloggüncellemesi tamamlandı. [[Index]] ile devam.")
+        self.note("daily/2026-01-01.md","Sabahgünlüğü tamamlandı. [[Index]] açık.")
+        self.note("receipts/abcd.md","Raporluörnek tamamlandı.",refs=["tasks/Sibling.md"])
+        self.note("850-Companion/Threads.md","Farklı konular tamamlandı. [[Index]]")
+        self.note("tasks/Meta.md","Gerçektürev alındı.",sources=["tasks/Mirror.md"])
+        self.note("tasks/Chain.md","Zincirtürev alındı.",source_note="tasks/Meta.md")
+        self.corpus.history = self.base/"history"
+        corpus.remember_center(self.vault,self.corpus.history)
+        # Legacy installations before the fix stored the generic status as a fingerprint.
+        signal = corpus.sha("tamamlandı".encode())
+        with closing(sqlite3.connect(self.corpus.history/"center-fingerprints.sqlite3")) as db,db:
+            db.execute("INSERT OR IGNORE INTO phrases VALUES(?,?,?)",(signal,1,signal))
+        for _ in range(2):
+            self.corpus.refresh()
+            for word in ("Portakalbahçesi","Mevsimliközet","Gerçektürev","Zincirtürev"):
+                self.assertFalse(self.corpus.search(word))
+            for word in ("Meşruduyuru","Kataloggüncellemesi","Sabahgünlüğü","Raporluörnek","Katılımcılar","Farklı"):
+                self.assertTrue(self.corpus.search(word))
+            self.assertTrue(self.corpus.search("Meşruduyuru",remote=True))
+
+    def test_existing_reader_opens_during_writer_transaction(self):
+        self.note("knowledge/Current.md", "# Test\n\ntransactionfixture")
+        self.corpus.refresh()
+        self.corpus.db.execute("BEGIN IMMEDIATE")
+        # A second process would similarly get the last committed snapshot.
+        second = Corpus(self.vault, self.state, self.base / "test-index.sqlite3", engine_root=ENGINE)
+        try:
+            self.assertTrue(second.search("transactionfixture"))
+        finally:
+            second.close()
+            self.corpus.db.rollback()
+
+
+if __name__ == "__main__":
+    unittest.main()

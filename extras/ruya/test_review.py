@@ -141,7 +141,7 @@ class AutomaticReview(unittest.TestCase):
         article = dict(id="n1",project="p1",date="2024-03-03",text="Kule rengi seçildi.")
         meta = dict(version=ruya.VERSION, at=self.at.isoformat(), messages=[message["id"]],
                     chat_hash=review.digest([message]), notes=[article], mapping={"n1":{"chunk":"p1"}},
-                    settings=review.digest(self.settings))
+                    settings=review.settings_digest(self.settings))
         self.packet = dict(batch=self.view["batch"],notes={"n1":article["text"]},candidates=[],
                            audit=[], automation=meta)
         self.args = SimpleNamespace(command="review",input=self.folder/"packet.json",enable=True,
@@ -186,10 +186,14 @@ class AutomaticReview(unittest.TestCase):
             self.invoke()
 
     def previous_packet(self, old):
-        import hashlib
-        import json
         meta = self.packet["automation"]
         meta.update(version=old, settings=review.digest(dict(self.settings, version=old)))
+        self.resave(old)
+
+    def resave(self, old=None):
+        import hashlib
+        import json
+        old = old or self.settings["version"]
         self.args.input.write_text(json.dumps(self.packet), encoding="utf8")
         path = self.folder/"status.json"
         status = json.loads(path.read_text())
@@ -215,7 +219,7 @@ class AutomaticReview(unittest.TestCase):
 
     def test_previous_packets_require_unchanged_chat_settings_and_status(self):
         import json
-        for old in ("0.5.3", "0.5.4", "0.5.5", "0.5.6"):
+        for old in ("0.5.3", "0.5.4", "0.5.5", "0.5.6", "0.5.7"):
             with self.subTest(release=old):
                 self.previous_packet(old)
                 self.invoke()
@@ -247,7 +251,7 @@ class AutomaticReview(unittest.TestCase):
                     self.invoke()
                 self.file.write_bytes(initial)
                 self.assertFalse(weekly.history(self.project,self.state,enabled=True))
-        for other in ("0.5.2", "0.5.8"):
+        for other in ("0.5.2", "0.6.1"):
             self.previous_packet(other)
             with self.assertRaises(PermissionError):
                 self.invoke()
@@ -259,6 +263,83 @@ class AutomaticReview(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.invoke()
         self.assertFalse(weekly.history(self.project,self.state,enabled=True))
+
+    def test_an_unrelated_grant_does_not_hold_the_packet(self):
+        import json
+        def settings(**change):
+            self.config.write_text(json.dumps(dict(self.settings,**change)),encoding="utf8")
+        settings(chat=True,center=True)
+        self.prepare_close()
+        settings(chat=False,monthly=False)
+        for change in (dict(weekly=False),dict(astra=False),dict(vault=str(self.project)),dict(trial=str(self.project))):
+            with self.subTest(change=change):
+                settings(**change)
+                with self.assertRaises(PermissionError):
+                    self.invoke()
+        settings(chat=False,monthly=False,cli_sha256="1"*64)
+        self.assertEqual(self.invoke()["messages"],1)
+
+    def test_a_deferred_topic_is_decided_without_its_words_once_its_note_is_private(self):
+        import json
+        from datetime import timedelta
+        note = review.note_key("n1", self.packet["notes"]["n1"])
+        early = weekly.preview(self.project,self.state,enabled=True,now=self.at-timedelta(days=3))
+        weekly.close(self.project,self.state,early["batch"],
+                     [dict(topic="Kule rengi",kind="learning",decision="defer",reason="Örnek bekleniyor",source_ids=[note])],
+                     note_ids=[note],enabled=True,confirmed=True,now=self.at-timedelta(days=3))
+        view = weekly.preview(self.project,self.state,enabled=True,now=self.at)
+        self.packet["batch"] = view["batch"]
+        self.packet["automation"].update(messages=[m["id"] for m in view["messages"]],chat_hash=review.digest(view["messages"]))
+        self.resave()
+        allows = self.check.survey.return_value.allows
+        allows.return_value = True
+        open_row = self.invoke()
+        self.assertEqual((open_row["pending"],open_row["decision_order"]),
+                         ([dict(topic="Kule rengi",kind="learning")],["Kule rengi"]))
+        self.assertEqual(allows.call_args.args,([dict(chunk="p1",text="Kule rengi seçildi.")],"Kule rengi","Örnek bekleniyor"))
+        allows.return_value = False
+        row = self.invoke()
+        self.assertNotIn("Kule",json.dumps(row,ensure_ascii=False))
+        label, = row["decision_order"]
+        self.assertEqual(row["pending"],[dict(topic=label,kind="learning")])
+        self.args.show_local = True
+        def printed(command,key):
+            self.args.command = command
+            found = self.invoke()
+            self.assertNotIn("Kule",json.dumps(found,ensure_ascii=False))
+            self.assertNotIn("Örnek bekleniyor",json.dumps(found,ensure_ascii=False))
+            return [d["topic"] for d in (found[key] if key else found[-1]["decisions"])]
+        self.assertEqual((printed("preview","pending"),printed("history",None)),([label],[label]))
+        self.assertRegex(label,"^Gizli konu [0-9a-f]{12}$")
+        self.args.command = "close"
+        for topic,ident,closes in (("Kule rengi",open_row["review_id"],False),("Kule rengi",row["review_id"],False),
+                                   (label,row["review_id"],True)):
+            self.args.answers.write_text(json.dumps(dict(review_id=ident,decisions=[
+                dict(topic=topic,decision="reject",reason="Artık gerekmiyor")])),encoding="utf8")
+            if closes:
+                self.assertNotIn("Kule",json.dumps(self.invoke(),ensure_ascii=False))
+            else:
+                with self.assertRaises(ValueError):
+                    self.invoke()
+        last = weekly.history(self.project,self.state,enabled=True)[-1]["decisions"]
+        self.assertEqual([(d["topic"],d["decision"]) for d in last],[("Kule rengi","reject")])
+        self.assertRegex(*printed("preview","rejected"),"^Gizli konu ")
+
+    def test_a_packet_is_checked_under_the_scope_it_was_chosen_in(self):
+        import json
+        for chosen,granted,opens in ((False,False,True),(False,True,True),(True,True,True),(True,False,False)):
+            with self.subTest(chosen=chosen,granted=granted):
+                self.previous_packet(self.settings["version"])
+                self.packet["automation"].update(settings=review.settings_digest(self.settings),expanded_astra=chosen)
+                self.resave()
+                self.config.write_text(json.dumps(dict(self.settings,expanded_astra=granted)),encoding="utf8")
+                if opens:
+                    self.invoke()
+                    self.assertEqual((self.check.EXPANDED,self.check.CHOSEN),(chosen,True))
+                    self.check.renew.assert_called()
+                else:
+                    with self.assertRaises(PermissionError):
+                        self.invoke()
 
     def test_changed_chat_policy(self):
         self.check.filter_messages.side_effect=lambda *args:[]

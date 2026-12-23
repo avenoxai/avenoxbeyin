@@ -47,13 +47,14 @@ def write_session(folder, session, *texts):
 class Stub:
     """A 127.0.0.1 listener that records each request and answers with a fixed reply."""
 
-    def __init__(self, test, code=200, location=None):
+    def __init__(self, test, code=200, location=None, before=lambda: None):
         self.hits = []
         stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def _any(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                before()
                 stub.hits.append({"auth": self.headers.get("Authorization"), "body": raw.decode("utf-8", "replace")})
                 body = b"" if location else json.dumps({"answers": {"kalici": {"noul": 0.9}}}).encode()
                 self.send_response(code)
@@ -311,6 +312,19 @@ class RuyaJevGuardsTest(unittest.TestCase):
         self.assertIn("jev.disabled", result.stderr)
         self.assertEqual(stub.hits, [])
         self.assertEqual(list(vault.rglob("__pycache__")), [])  # the vault engine is loaded, not cached
+
+    def test_kill_switch_stops_the_messages_still_waiting(self):
+        vault, state = self.install()
+        write_session(self.projects / "-home-u-kasa", "eeeeeeee5555", *(f"Karar {i}: vana {i} değişecek." for i in range(40)))
+        info = self.summary()
+        self.preview(info)
+        stub = Stub(self, before=lambda: (state / "jev.disabled").write_text("", encoding="utf-8"))
+        result = self.send(info, stub.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # At most what the six workers already had on the way. The rest is reported as not scored.
+        self.assertTrue(1 <= len(stub.hits) <= 6, len(stub.hits))
+        report = json.loads(result.stdout)
+        self.assertEqual(report["hata"], report["mesaj"] - len(stub.hits))
 
     def test_a_runtime_pin_saved_with_a_bom_still_names_the_vault_state(self):
         # beyin.py accepts a .beyin-runtime.json saved by Notepad or PowerShell (UTF-8 BOM). Rüya used to
