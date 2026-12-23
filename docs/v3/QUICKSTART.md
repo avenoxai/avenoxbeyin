@@ -237,10 +237,10 @@ was removed is counted in `missing_source_omitted`; references that no longer ex
 or that point at `visibility: private` or untrusted notes are withheld and counted in
 `refs_withheld`, the same boundary internal `context` applies. Like `context`, the
 command synchronizes local sources first (refreshing the generated `daily/v3/`
-views); it creates no receipt or note and calls no model. When another process holds
-the index lock, `recap` and `journey` answer from the last completed sync: `partial` is
-true and `source_sync.warnings` names `index_locked`. `observation list`, `learn --list`
-and `audit` do not wait for that lock.
+views); it creates no receipt or note and calls no model. When another process
+keeps the index locked, `recap`, `history` and `journey` fail after about 10 seconds with
+a hint to run them again. `observation list`, `learn --list` and `audit` do not wait for
+that lock once a sync has completed.
 
 On a terminal, or with `python3 beyin.py recap --human`, the installed command
 shows today's activity, pending work, and items needing attention in Turkish;
