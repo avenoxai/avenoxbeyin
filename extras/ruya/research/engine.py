@@ -16,12 +16,16 @@ def sample_rows(chunks,allowed):
         yield dict(id=x.id,doc_id=x.doc_id,area=area,date=str(x.date or '')[:10],kind=x.kind or area,
                    event_id=x.evidence.get('event') or '',text=x.text)
 
+def in_window(c):
+    # The stored choice opens the later weeks. The grant itself must still be on when one is used.
+    return gate(c) and (time.time()<get(c,'end',0) or settings.allowed('continuous'))
+
 def remote_active():
     # Called both on the model thread and inside the Jev transport worker.
     import trial,sqlite3
     try:
         with closing(trial.db(HOME,'ro')) as reader:
-            return settings.allowed('research') and settings.allowed('research_jev') and gate(reader) and (HOME/'trial.db').is_file()
+            return settings.allowed('research') and settings.allowed('research_jev') and in_window(reader) and (HOME/'trial.db').is_file()
     except (ValueError,sqlite3.Error,OSError):return False
 
 def choose(corpus,tools,embed,chunks,day,history,retry):
@@ -139,14 +143,14 @@ def cycle():
     with closing(db()) as c:
         if gate(c) and get(c,'render_pending'):
             with c:queue_store.display(c,VAULT,HOME)
-        claimed=claim(c)
+        claimed=claim(c) if in_window(c) else None
         if not claimed:return dict(status='not_due')
         run,day=claimed
         folder=HOME/run;folder.mkdir()
         summary=dict(version=VERSION,release=settings.VERSION,run=run,day=day)
         def emit(name,**fields):
             with c:log(c,run,name,**fields)
-        def current():return settings.allowed('research') and settings.allowed('astra') and gate(c) and (HOME/'trial.db').is_file()
+        def current():return settings.allowed('research') and settings.allowed('astra') and in_window(c) and (HOME/'trial.db').is_file()
         try:
             if modelio.remaining() is None:raise research.TrialStopped('quota_guard')
             if not (HOME/'remote-identities.json').is_file():raise research.TrialStopped('identity_policy_missing')

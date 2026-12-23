@@ -238,6 +238,40 @@ class DailyCycle(unittest.TestCase):
         self.assertFalse(delivery.take(self.vault, self.state, self.home, "codex"))
         self.assertEqual(list(self.home.glob("taslak/*/SKILL.md")), [])
 
+    def test_a_withdrawn_continuous_grant_ends_research_after_the_first_week(self):
+        with closing(trial.db(self.home)) as db, db:
+            begin = trial.get(db, "start") - 8 * 86400
+            for key, value in dict(start=begin, end=begin + trial.WEEK, continuous=True).items():
+                trial.put(db, key, value)
+        withdrawn = patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous")
+        with withdrawn:
+            self.assertFalse(engine.remote_active())
+            self.assertEqual(engine.cycle(), dict(status="not_due"))
+        self.assertEqual(self.rows("SELECT count(*) FROM runs"), [(0,)])
+        self.assertFalse(self.model_calls or self.jev_calls)
+        self.assertTrue(engine.remote_active())
+        self.assertEqual(engine.cycle()["status"], "ok")
+
+    def test_a_grant_withdrawn_during_a_cycle_stops_the_next_model_turn(self):
+        with closing(trial.db(self.home)) as db, db:
+            begin = trial.get(db, "start") - 8 * 86400
+            for key, value in dict(start=begin, end=begin + trial.WEEK, continuous=True).items():
+                trial.put(db, key, value)
+        for grant in ("astra", "research", "continuous"):
+            with self.subTest(grant=grant):
+                self.model_calls, self.opened = [], []
+                with closing(trial.db(self.home)) as db, db:
+                    db.execute("DELETE FROM runs")
+                with patch.object(engine.settings, "allowed",
+                                  side_effect=lambda key: key != grant or not self.model_calls):
+                    self.assertEqual(engine.cycle()["status"], "blocked")
+                self.assertEqual(len(self.model_calls), 1)
+        self.assertEqual(self.rows("SELECT count(*) FROM cards"), [(0,)])
+
+    def test_the_continuous_grant_is_not_asked_for_in_the_first_week(self):
+        with patch.object(engine.settings, "allowed", side_effect=lambda key: key != "continuous"):
+            self.assertEqual(engine.cycle()["status"], "ok")
+
     def test_audited_skill_delivery_and_same_day_claim(self):
         summary = engine.cycle()
         self.assertEqual((summary.get("status"), summary.get("published")), ("ok", 1), summary)
