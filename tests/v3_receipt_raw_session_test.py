@@ -80,6 +80,9 @@ class RawSessionReceiptTest(unittest.TestCase):
         self.assertEqual((report['receipt_coverage']['covered'], report['receipt_coverage']['total']), (1, 2))
 
     def test_chat_trace_counts_the_turns_as_covered(self):
+        # Only a turn a human typed is counted; the client says so in its environment.
+        os.environ['CLAUDE_CODE_ENTRYPOINT'] = 'claude-desktop'
+        os.environ.pop('CLAUDE_CODE_SESSION_ATTENDED', None)
         chat_trace.configure(self.state, enabled=True)
         ask = lambda turn: chat_trace.hint(self.state, 'claude', {'session_id': OWN, 'turn_id': str(turn), 'prompt': f'Soru {turn}'})
         ask(1)

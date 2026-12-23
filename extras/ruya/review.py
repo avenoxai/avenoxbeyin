@@ -12,8 +12,46 @@ def digest(value):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def settings_digest(cfg):
+    """The places a packet belongs to. Grants are asked live, and another model or program changes no evidence."""
+    return digest({key: cfg.get(key) for key in ("version", "vault", "state", "project", "private", "trial",
+                                                 "skill", "auto_dir", "research_dir")})
+
+
 def note_key(key, text):
     return digest(["local-note", key, text])
+
+
+def provenance(private, seen, load):
+    """What each evidence ID of the automatic weekly packets stands for: a place in a note, or a chat message.
+
+    load(path, digest) reads one local JSON file. seen holds the chat messages of closed weeks.
+    """
+    known = {key: [] for key in seen}
+    for file in private.glob("weekly-*/packet.json") if private.exists() else ():
+        try:
+            status = load(file.with_name("status.json"), None)
+            data = load(file, status["counts"].get("packet_sha256") or "" if "version" in status else None)
+            automation = data["automation"]
+            places = {key: [dict(place, text=data["notes"][key])] for key, place in automation["mapping"].items()}
+            known.update({key: [] for key in automation.get("messages", ())})
+            # Decisions are kept under the hashed ID, an open packet uses its own short one.
+            known.update({(data["batch"], key): place for key, place in places.items()})
+            known.update({note_key(key, data["notes"][key]): place for key, place in places.items()})
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # Reviewed by hand, or unreadable: nobody can say where its evidence came from.
+    return known
+
+
+def places(item, known, batch=None):
+    """The note places behind a stored topic, or None when one of them is unknown."""
+    found = [known.get((batch, key), known.get(key)) for key in item.get("source_ids") or [None]]
+    return None if None in found else [ref for place in found for ref in place]
+
+
+def withheld(item):
+    """The name of a topic whose own words may not be printed. It stays the same until the decision."""
+    return "Gizli konu " + digest(["withheld", item["source_ids"], item["topic"]])[:12]
 
 
 def _plain(value, cap):
@@ -96,6 +134,7 @@ def bind_automatic(view, packet, validator, vault, state, private):
     if (view["batch"] != packet["batch"] or not isinstance(ids,list)
             or len(ids) != len(wanted) or not all(weekly.ID.fullmatch(k) for k in ids)):
         raise ValueError("Changed automatic review")
+    validator.renew(vault,state,private,meta["mapping"])
     selection = [m for m in view["messages"] if m["id"] in wanted]
     filtered = validator.filter_messages(vault,state,private,selection) if selection else []
     notes, mapping = meta["notes"], meta["mapping"]
@@ -108,7 +147,8 @@ def bind_automatic(view, packet, validator, vault, state, private):
                 sessions=len({m["session"] for m in filtered}), checked_packet=digest(packet))
 
 
-def prepare(view, packet):
+def prepare(view, packet, shown=lambda item: True):
+    """shown says whether the stored topic of a deferred item may be printed now."""
     if "automation" in packet and view.get("checked_packet") != digest(packet):
         raise PermissionError("Automatic packet requires source checks")
     if packet["batch"] != view["batch"]:
@@ -128,10 +168,11 @@ def prepare(view, packet):
             ids = [mapping.get(k,k) for k in item["source_ids"]]
             rows.append(dict(topic=item["topic"],kind=item["kind"],source_ids=ids,group=name))
     for old in pending.values():
-        rows.append(dict(topic=old["topic"], kind=old["kind"], source_ids=old["source_ids"], group="pending"))
+        rows.append(dict(topic=old["topic"], kind=old["kind"], source_ids=old["source_ids"], group="pending",
+                         **({} if shown(old) else {"label": withheld(old)})))
     rid = digest([view["project"], view["batch"], packet, rows])
-    held = [dict(topic=p["topic"],kind=p["kind"]) for p in view["pending"]]
-    result = dict(**groups, audit=audit, pending=held, review_id=rid, decision_order=[r["topic"] for r in rows])
+    held = [dict(topic=_name(r),kind=r["kind"]) for r in rows if r["group"] == "pending"]
+    result = dict(**groups, audit=audit, pending=held, review_id=rid, decision_order=[_name(r) for r in rows])
     if "research" in packet:
         import overlap
         research = packet["research"]
@@ -143,6 +184,10 @@ def prepare(view, packet):
     return result, rows, tuple(mapping.values())
 
 
+def _name(row):
+    return row.get("label", row["topic"])
+
+
 def decisions_for(result, rows, answers):
     if result["review_id"] != answers["review_id"] or result["excluded"]:
         raise ValueError("Stale review or unresolved exclusions")
@@ -151,7 +196,7 @@ def decisions_for(result, rows, answers):
         raise ValueError("Incomplete decisions")
     saved = []
     for row, choice in zip(rows, choices):
-        if choice["topic"] != row["topic"] or (row["group"] == "uncertain" and choice["decision"] != "reject"):
+        if choice["topic"] != _name(row) or (row["group"] == "uncertain" and choice["decision"] != "reject"):
             raise ValueError("Review order or evidence")
         saved.append(dict(topic=row["topic"], kind=row["kind"], source_ids=row["source_ids"],
                           decision=choice["decision"], reason=choice["reason"]))

@@ -24,7 +24,8 @@ GUARDS = {
     'no-code-in-vault': 'kasaya kod dosyası yazma',
 }
 ISARET = re.compile(r'<!--[ \t]*beyin-guard:([^<>]*)-->')
-CIT = re.compile(r'[ \t]*(`{3,}|~{3,})(.*)')
+# Satır başındaki ```kod``` satır içi koddur: backtick çitin devamında backtick bulunmaz (#1713).
+CIT = re.compile(r'[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)')
 KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat .cmd .go .rs .java .kt .c .cc .cpp '
                 '.h .hpp .cs .rb .php .lua .swift .ipynb'.split())
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)

@@ -81,8 +81,10 @@ def ayarlar():
     if m["kasa"] and not m["durum"]:
         sys.exit("Kasanın state klasörü bulunamadı (.beyin-runtime.json okunamadı ya da state yolu çözülemedi); "
                  "Jev acil kapatması okunamadığı için gönderim yapılmadı. Ayrıntı için: beyin.py doctor")
-    kaynak = (kaynak_adi(m["durum"]) if m["durum"]
-              else "env" if os.environ.get("BEYIN_JEV_DISABLE") == "1" else None)
+    def kapali():
+        return (kaynak_adi(m["durum"]) if m["durum"]
+                else "env" if os.environ.get("BEYIN_JEV_DISABLE") == "1" else None)
+    kaynak = kapali()
     if kaynak == "file":
         sys.exit("Jev acil kapatması açık (state klasöründe jev.disabled); gönderim yapılmadı.")
     if kaynak:
@@ -95,7 +97,19 @@ def ayarlar():
     except ValueError:
         sys.exit("TYPESAFE_BASE_URL kabul edilmedi: yalnız https ya da bu makinedeki (localhost, 127.0.0.1, [::1]) "
                  "http adresi olabilir; kullanıcı adı, sorgu ve parça içeremez. Gönderim yapılmadı.")
-    return key, adres, acici(adres)  # açıcı yönlendirmeyi reddeder; anahtar başka adrese gitmez
+    return key, adres, Acici(acici(adres), kapali)  # açıcı yönlendirmeyi reddeder; anahtar başka adrese gitmez
+
+
+class Acici:
+    """Acil kapatmayı her istekten hemen önce yeniden sorar: sıradaki mesajlar kapatmadan sonra gitmez."""
+
+    def __init__(self, acici, kapali):
+        self.acici, self.kapali = acici, kapali
+
+    def open(self, istek, timeout):
+        if self.kapali():
+            raise PermissionError("Jev acil kapatması açık")
+        return self.acici.open(istek, timeout=timeout)
 
 
 def sor(key, adres, kayit, acici):

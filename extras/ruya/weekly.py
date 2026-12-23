@@ -111,6 +111,12 @@ def history(project, state, *, enabled=False):
         return _read(state, key)[1]
 
 
+def reviewed(project, state, *, enabled=False):
+    """IDs of the chat messages in closed weeks. Any other evidence of a decision came from a note."""
+    with _scope(project, state, enabled) as (_, state, key):
+        return _read(state, key)[2]
+
+
 def _records(path):
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode) or getattr(before, "st_reparse_tag", 0) or before.st_nlink != 1:
