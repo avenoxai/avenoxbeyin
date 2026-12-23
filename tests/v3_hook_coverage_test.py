@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from v3_package_helpers import inherited_env, isolated_path
+from v3_package_helpers import inherited_env, isolated_path, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -140,13 +140,14 @@ class HookVault(unittest.TestCase):
                 handle.write(text + '\n')
         from beyin_v3_sync import SyncEngine
         SyncEngine(self.vault, self.state).sync()
+        self.hook = patient_hook(root, HOOK)  # these tests compare what a turn says, not how fast
         self.turn = 0
 
     def invoke(self, prompt, **extra):
         self.turn += 1
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': f'coverage-{self.turn}',
                    'event_id': f'coverage-{self.turn}', 'cwd': str(self.vault), 'prompt': prompt}
-        result = subprocess.run([sys.executable, str(HOOK), '--vault', str(self.vault), '--state', str(self.state),
+        result = subprocess.run([sys.executable, str(self.hook), '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=json.dumps(payload), capture_output=True,
                                 text=True, encoding='utf-8', env=dict(self.env, **extra), timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -210,8 +211,7 @@ class HookFieldNeverCostsARecordTest(HookVault):
                 f'sys.path.insert(0, {str(SCRIPTS)!r})\n'
                 'import beyin_v3\n'
                 'beyin_v3.query_term_coverage = lambda query, records: ([], [])\n'
-                f'sys.argv = [{str(HOOK)!r}] + sys.argv[1:]\n'
-                f'runpy.run_path({str(HOOK)!r}, run_name="__main__")\n')
+                f'runpy.run_path({str(self.hook)!r}, run_name="__main__")\n')
         result = subprocess.run([sys.executable, '-c', code, '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=json.dumps(payload), capture_output=True,
                                 text=True, encoding='utf-8', env=self.env, timeout=120)
