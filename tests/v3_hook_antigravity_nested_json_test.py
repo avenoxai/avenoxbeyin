@@ -24,8 +24,9 @@ KIRO = SCRIPTS / 'beyin_v3_kiro.py'
 LEGACY_ANTIGRAVITY = ('antigravity_hooks.py', 'flush.py', '_portalock.py')
 
 # Deep enough for the recursion guard of every supported interpreter (3.11's counter and the
-# stack-based check of 3.14), and still far below the hook's 1,000,000 character read limit.
-DEPTH = 100_000
+# stack-based check of 3.14+, which on macOS lets about 130,000 levels through), and still below
+# the hook's 1,000,000 character read limit.
+DEPTH = 400_000
 
 
 def nested_payload(event, **fields):
