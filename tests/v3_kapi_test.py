@@ -675,6 +675,41 @@ class BridgeKapiTest(Base):
                     writes = json.loads(report.stdout)['writes']
                     self.assertEqual([entry['session'] for entry in writes], [session])
 
+    def test_linked_session_that_writes_from_the_vault_root_is_still_that_session(self):
+        # #1738: the agent runs `cd <vault>` first, for the grant's namespace and for both clients.
+        setup = self.cli('kapi', 'kur', '--istemci', 'claude', '--istemci', 'antigravity')
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        grant = kapi.read_links(self.state)[0]['id']
+        config = json.loads(bridge.global_hook_path('antigravity').read_text(encoding='utf-8'))['beyin-v3-bridge']
+        for client, variable in [('claude', 'CLAUDE_CODE_SESSION_ID'), ('antigravity', 'ANTIGRAVITY_CONVERSATION_ID')]:
+            with self.subTest(client=client):
+                raw, source = client + '-root', 'notes/kok-' + client + '-kaydi.md'
+                if client == 'claude':
+                    start, stop = self.hook_command('SessionStart'), self.hook_command('Stop')
+                    payload = dict(session_id=raw, cwd=str(self.app / 'src'))
+                else:
+                    start, stop = config['SessionStart'][0]['command'], config['Stop'][0]['command']
+                    payload = dict(conversationId=raw, fullyIdle=True, workspacePaths=[str(self.app)],
+                                   lastUserInput='başla')
+                name = 'hook_event_name' if client == 'claude' else 'hookEventName'
+                opened = json.dumps(self.run_hook(start, dict(payload, **{name: 'SessionStart'}), self.app))
+                session = hashlib.sha256(json.dumps([grant, raw]).encode()).hexdigest()[:24]
+                self.assertIn(session, opened)
+                environment = dict(self.env, **{variable: raw})
+                note = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'note-create', '--json'],
+                                      input=json.dumps({'source': source, 'text': 'project work'}), cwd=self.vault,
+                                      env=environment, capture_output=True, text=True, encoding='utf-8', timeout=120)
+                self.assertEqual(note.returncode, 0, note.stderr)
+                reminder = self.run_hook(stop, dict(payload, **{name: 'Stop'}), self.app)
+                self.assertIn(session, json.dumps(reminder))
+                receipt = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), 'receipt', '--harness', client,
+                                          '--session', session, '--event-id', 'kok-' + client, '--summary', 'kökten',
+                                          '--ref', source, '--json'], cwd=self.vault, env=environment,
+                                         capture_output=True, text=True, encoding='utf-8', timeout=120)
+                self.assertEqual(receipt.returncode, 0, receipt.stderr)
+                self.assertEqual(json.loads(receipt.stdout)['evidence']['status'], 'verified')
+
     def test_the_next_session_gets_this_projects_receipt_and_no_other_projects_count(self):
         # The user story end to end: link, work, leave a receipt from a subfolder, open a new session.
         self.assertEqual(self.cli('kapi', 'kur', '--istemci', 'claude').returncode, 0)

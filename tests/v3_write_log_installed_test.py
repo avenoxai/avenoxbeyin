@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
-from v3_package_helpers import install, isolated_env  # noqa: E402
+from v3_package_helpers import HANG_GUARD, install, isolated_env  # noqa: E402
 
 # Loaded only by a child that names this folder in PYTHONPATH: it slows the reads of one note,
 # as a slow or remote disk would, without touching the installed runtime.
@@ -239,6 +239,65 @@ class InstalledWriteLogTest(unittest.TestCase):
         checkpoint = self.json('checkpoint', '--harness', 'omp', '--session', key('omp-one'), '--file', '-',
                                env={'PI_SESSION_ID': 'omp-one'}, request={'title': 'OMP', 'summary': 'synthetic'})
         self.assertEqual([note['source'] for note in checkpoint['touched']['notes']], ['notes/omp.md'])
+
+    def bridge_hook(self, event, cwd, session):
+        """The installed global bridge command, run through the shell as Claude Code runs it."""
+        settings = json.loads((self.root / 'home/.claude/settings.json').read_text(encoding='utf-8'))
+        done = subprocess.run(settings['hooks'][event][0]['hooks'][0]['command'], shell=True, cwd=str(cwd), env=self.env,
+                              input=json.dumps({'hook_event_name': event, 'session_id': session, 'cwd': str(cwd)}),
+                              text=True, encoding='utf-8', capture_output=True, timeout=HANG_GUARD)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def bridged_start(self, cwd, session):
+        text = self.bridge_hook('SessionStart', cwd, session)['hookSpecificOutput']['additionalContext']
+        return text.split('Receipt session=')[1][:24]
+
+    def bridged_projects(self):
+        projects = self.root / 'projeler'
+        mine, other = projects / 'Müşteri işi', projects / 'diğer'
+        mine.mkdir(parents=True)
+        other.mkdir()
+        self.cli('bridge', '--harness', 'claude', '--project-root', str(projects), '--install')
+        return mine, other
+
+    def evidence(self, event_id, session_key, ref, **kwargs):
+        return self.json('receipt', '--harness', 'claude', '--session', session_key, '--event-id', event_id,
+                         '--summary', 'synthetic', '--ref', ref, **kwargs)['evidence']['status']
+
+    def test_a_bridged_session_that_writes_from_the_vault_root_is_still_that_session(self):
+        # #1738: `cd <vault> && beyin.py note-create` in a session opened in an outside project.
+        mine, other = self.bridged_projects()
+        key = self.bridged_start(mine, 'raw-one')
+        self.create('notes/pompa.md', 'pompa testi', session='raw-one')
+        reminder = self.bridge_hook('Stop', mine, 'raw-one')
+        self.assertEqual(reminder.get('decision'), 'block')
+        self.assertIn(key, reminder['reason'])
+        self.assertEqual(self.evidence('from-vault', key, 'notes/pompa.md', session='raw-one'), 'verified')
+        self.assertEqual(self.evidence('from-project', key, 'notes/pompa.md', session='raw-one', cwd=mine), 'verified')
+        # No other session, project or client earns it.
+        second = self.bridged_start(mine, 'raw-two')
+        self.assertEqual(self.evidence('second', second, 'notes/pompa.md', session='raw-two'), 'claim_only')
+        self.assertEqual(self.evidence('elsewhere', 'raw-one', 'notes/pompa.md', session='raw-one', cwd=other), 'claim_only')
+        self.create('notes/codex-notu.md', 'codex', env={'CODEX_THREAD_ID': 'raw-one'})
+        rows = self.json('session-writes', '--source', 'notes/codex-notu.md')['writes']
+        self.assertEqual([(row['session'], row['harness']) for row in rows],
+                         [(hashlib.sha256(b'raw-one').hexdigest()[:24], 'codex')])
+        # A session the bridge never opened keeps the vault's own key.
+        self.create('notes/yerel.md', 'yerel', session='raw-local')
+        self.assertEqual(self.evidence('local', hashlib.sha256(b'raw-local').hexdigest()[:24], 'notes/yerel.md',
+                                       session='raw-local'), 'verified')
+
+    def test_a_bridged_session_resumed_inside_the_vault_uses_the_vault_key_again(self):
+        mine, _ = self.bridged_projects()
+        outside = self.bridged_start(mine, 'moved')
+        started = self.hook(payload={'hook_event_name': 'SessionStart', 'session_id': 'moved', 'source': 'resume',
+                                     'cwd': str(self.vault)})
+        self.assertEqual(started.returncode, 0, started.stderr)
+        self.create('notes/tasinan.md', 'kasada yazildi', session='moved')
+        inside = hashlib.sha256(b'moved').hexdigest()[:24]
+        self.assertEqual(self.evidence('inside', inside, 'notes/tasinan.md', session='moved'), 'verified')
+        self.assertEqual(self.evidence('outside', outside, 'notes/tasinan.md', session='moved'), 'claim_only')
 
     def test_implicit_nested_receipt_does_not_claim_a_prior_codex_write(self):
         source = 'notes/earlier.md'

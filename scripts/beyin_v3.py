@@ -159,7 +159,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
         from beyin_v3_preferences import receipt_gate_enabled
         if not receipt_gate_enabled(vault):
             return
-        from beyin_v3_writelog import scoped_session
+        from beyin_v3_writelog import session_digest
         folder = Path(state) / "receipt-reminders"
         now = time.time()
         folder.mkdir(parents=True, exist_ok=True)
@@ -183,8 +183,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 
         for harness, raw_session in candidates:
             try:
-                session = scoped_session(raw_session, vault, state=state, harness=harness)
-                name = hashlib.sha256(session.encode("utf-8")).hexdigest()
+                name = session_digest(raw_session, vault, state=state, harness=harness)
                 if harness in ("claude", "antigravity"):
                     # First: an unreadable window marker cannot drop it. Claude and Antigravity Stops consume it.
                     put(folder / (name + ".cli"), {"at": now})

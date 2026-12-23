@@ -2129,6 +2129,9 @@ def main(*, grant_origin=None, gate=None):
         if event not in EVENTS or os.environ.get("BEYIN_V3_INTERNAL") or os.environ.get("BEYIN_V3_SKIP") == "1" or payload.get('no_memory') is True:
             print(quiet(args.harness, event))
             return
+        if event == 'SessionStart' and not args.metadata_only and (state / 'bridged-sessions').is_dir():
+            from beyin_v3_writelog import remember_bridged
+            remember_bridged(state, args.harness, str(payload.get('session_id')), None)
         if event == 'SessionStart' and not args.metadata_only:
             from beyin_v3_releases import session_start
             notice += session_start(vault, state)

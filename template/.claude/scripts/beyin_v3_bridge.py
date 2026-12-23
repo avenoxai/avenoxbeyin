@@ -2004,6 +2004,9 @@ def _main(argv=None):
                 grant_origin = origin({'cwd': str(owner)}, args.harness, vault)
         original_session = payload['session_id']
         payload['session_id'] = json.dumps([scope, payload.get('session_id', 'unknown')])
+        if event == 'SessionStart' and args.harness != 'opencode':  # its shell exports no session ID
+            from beyin_v3_writelog import remember_bridged
+            remember_bridged(state, args.harness, original_session, payload['session_id'])
         if payload.get('event_id'):
             payload['event_id'] = json.dumps([args.harness, scope, event, payload['event_id']])
         # The hook reads Antigravity's session from conversationId; keep the namespaced one.

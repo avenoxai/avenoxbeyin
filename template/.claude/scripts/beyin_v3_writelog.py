@@ -144,9 +144,44 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
     return json.dumps([scope, raw])
 
 
-def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
+def _bridged_path(state, raw):
+    return Path(state) / 'bridged-sessions' / (hashlib.sha256(raw.encode('utf-8')).hexdigest() + '.json')
+
+
+def remember_bridged(state, harness, raw, session):
+    """The bridge's SessionStart: this client's raw ID is the namespaced `session` of an outside project (#1738).
+
+    Hashes only, like the hook queue: no path and no raw ID. `session` None forgets it, because a
+    session that starts inside the vault has the vault's own key."""
+    try:
+        path = _bridged_path(state, raw)
+        if session is None:
+            path.unlink(missing_ok=True)
+        else:
+            from beyin_v3_hook import atomic
+            atomic(path, {'harness': harness, 'session': hashlib.sha256(session.encode('utf-8')).hexdigest()})
+    except (OSError, ValueError):
+        pass  # without it a command run in the vault root keeps the vault's own key, as before
+
+
+def session_digest(raw, vault=None, cwd=None, *, state=None, harness=None):
+    """The hash that names a session's reminder markers; its first 24 characters are the write-log key.
+
+    An agent may run a command in the vault root although its session was opened in a bridged outside
+    project. It is still that session, so the key the bridge gave it applies, not the vault's (#1738)."""
     session = scoped_session(raw, vault, cwd, state=state, harness=harness)
-    return hashlib.sha256(session.encode('utf-8')).hexdigest()[:24]
+    if session == raw and state is not None:
+        try:
+            known = json.loads(_bridged_path(state, raw).read_text(encoding='utf-8'))
+            if harness in (None, known['harness']) and _SHA256.fullmatch(known['session']):
+                return known['session']
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    return hashlib.sha256(session.encode('utf-8')).hexdigest()
+
+
+def session_key(raw, vault=None, cwd=None, *, state=None, harness=None):
+    return session_digest(raw, vault, cwd, state=state, harness=harness)[:24]
 
 
 def log_clients(harness):
