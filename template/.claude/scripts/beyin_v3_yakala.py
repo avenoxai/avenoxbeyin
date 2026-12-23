@@ -11295,18 +11295,26 @@ def _agent_codex_profile_preflight(vault):
             raise ValueError('Codex izin yapilandirmasi okunamadi; guvenli kok reddi dogrulanamadi, '
                              'ajan baslatilmadi. Config dosyalarini ve erisim izinlerini incele.') from exc
 
-    def check_toml(data, managed):
+    def check_toml(data, managed, *, config):
         try:
             value = tomllib.loads(data.decode('utf-8'))
         except (UnicodeError, ValueError) as exc:
             raise ValueError('Codex izin yapilandirmasi cozumlenemedi; '
                              'ajan baslatilmadi. Config TOML dosyalarini incele.') from exc
+        # Codex burada yalnızca metin değerli ortam değişkenleri okur (0.179.0).
+        # Requirements ve biçimi belirsiz tablolar için özyinelemeli denetimi koru.
+        servers = value.get('mcp_servers') if config else None
+        if isinstance(servers, dict):
+            for server in servers.values():
+                env = server.get('env') if isinstance(server, dict) else None
+                if isinstance(env, dict) and all(isinstance(item, str) for item in env.values()):
+                    del server['env']
         check(value, managed)
 
     for path, managed in _agent_codex_config_files(vault):
         data = read(path)
         if data is not None:
-            check_toml(data, managed)
+            check_toml(data, managed, config=path.name != 'requirements.toml')
 
     # Cloud-managed requirements are another config layer. The local CLI probes
     # can refresh this cache; preflight checks it again after those probes.
