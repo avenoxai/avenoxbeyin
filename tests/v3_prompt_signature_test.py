@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -338,6 +339,29 @@ class FilesystemSignatureTest(PromptSignatureTest):
 
     def rare(self):
         return self.store.context_for('claude', 'zorblax', strict=True)
+
+    def test_a_filesystem_without_a_change_time_is_searched_as_before(self):
+        def stats(st, **fields):
+            return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_ino=0, st_reparse_tag=0, **fields)
+
+        def fat(path, follow_symlinks=True):
+            st = os.stat(path, follow_symlinks=follow_symlinks)
+            tick = st.st_mtime_ns - st.st_mtime_ns % 2_000_000_000
+            return stats(st, st_mtime_ns=tick, st_ctime_ns=tick)
+
+        def windows(path, follow_symlinks=True):
+            st = os.stat(path, follow_symlinks=follow_symlinks)
+            return stats(st, st_mtime_ns=st.st_mtime_ns, st_ctime_ns=1_700_000_000_000_000_001, change_time=False)
+        for source_stat in (fat, windows):
+            with self.subTest(source_stat.__name__), patch.object(runtime, 'source_stat', source_stat), \
+                    patch.object(sync, 'source_stat', source_stat):
+                self.crowd()
+                with self.store._connect() as db:
+                    settled, = db.execute("SELECT count(*) FROM source_signatures WHERE payload_sha256!=''").fetchone()
+                self.assertEqual(settled, 21)  # sync still skips every note
+                result = self.rare()
+                self.assertEqual(self.ids(result), {'rare'})
+                self.assertEqual(result['stale_count'], 6)
 
     @unittest.skipUnless(temp_has_change_time(), 'the temporary folder is on a filesystem without a change time')
     def test_undelivered_rewrite_no_longer_affects_ranking(self):

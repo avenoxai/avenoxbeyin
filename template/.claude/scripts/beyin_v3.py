@@ -2098,7 +2098,14 @@ def source_stat(path, follow_symlinks=True):
     except (ImportError, OSError, AttributeError, ValueError):
         changed = 0
     return SimpleNamespace(st_mode=st.st_mode, st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_ino=st.st_ino,
-                           st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0))
+                           st_ctime_ns=changed or st.st_ctime_ns, st_reparse_tag=getattr(st, 'st_reparse_tag', 0),
+                           change_time=bool(changed))
+
+
+def _has_change_time(st):
+    """False where a rewrite that puts size and mtime back can leave the signature as it was: FAT and
+    exFAT keep no change time. st_ctime is then mtime again, in steps of 10 ms or more."""
+    return getattr(st, 'change_time', True) and (st.st_ctime_ns != st.st_mtime_ns or st.st_ctime_ns % 10_000_000 != 0)
 
 
 def _stat_signature(st):
@@ -2903,7 +2910,10 @@ class MemoryStore:
 
         def unchanged(record, path):
             known = signatures.get(record['id'])
-            return known is not None and known == _stat_signature(source_stat(path))
+            if known is None:
+                return False
+            st = source_stat(path)
+            return _has_change_time(st) and known == _stat_signature(st)
         return records, unchanged
 
     @staticmethod
