@@ -47,8 +47,13 @@ def zaman(deger):
 def ekle(dizin, dosya, kayit):
     dizin.mkdir(parents=True, exist_ok=True)
     yol = dizin / dosya
-    with open(yol, 'a', encoding='utf-8') as cikti:
-        cikti.write(json.dumps(kayit, ensure_ascii=False) + '\n')
+    satir = (json.dumps(kayit, ensure_ascii=False) + '\n').encode('utf-8')
+    with open(yol, 'a+b') as cikti:
+        if cikti.seek(0, os.SEEK_END):
+            cikti.seek(-1, os.SEEK_END)
+            if cikti.read(1) != b'\n':
+                satir = b'\n' + satir  # yarım kalmış son satır yeni kaydı yutmasın
+        cikti.write(satir)
     if os.name != 'nt':
         os.chmod(yol, 0o600)
 
