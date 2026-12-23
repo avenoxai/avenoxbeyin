@@ -26,6 +26,9 @@ HOME, PENDING, ACCEPT, REJECT, WEEK, MONTH, PERF = TITLES
 START = "<!-- ruya:center:start -->"
 END = "<!-- ruya:center:end -->"
 UNKNOWN = "ölçülmedi"
+HIDDEN = "dayanak notu artık paylaşılamıyor, metin gizli"
+# Test harnesses can select the real V3 code inside a synthetic vault.
+_ENGINE = None
 STATUS = {"ok": "tamamlandı", "running": "sürüyor", "blocked": "engellendi",
           "failed": "başarısız", "error": "başarısız", "stopped": "durduruldu"}
 OUTCOMES = {"faydali": "faydalı", "gereksiz": "gereksiz", "yanlis": "yanlış", "belirsiz": "belirsiz",
@@ -184,6 +187,38 @@ def _overlap_reason(item, hits, encoder):
     return f"{len(hits)} eşleşme · {source} · " + delivery._ruya3_labels()[reason]
 
 
+def _sources(vault, state):
+    """May the stored words of a card or topic still be shown? Asks the notes they came from, now."""
+    live, known = [], {}
+
+    def note(path):
+        if path not in known:
+            try:
+                if not live:
+                    from corpus import Permissions
+                    live.append(Permissions(vault, state, engine_root=_ENGINE))
+                known[path] = live[0].shareable(path)
+            except (ImportError, OSError, TypeError, ValueError, RecursionError, sqlite3.Error):
+                known[path] = False
+        return known[path]
+    return lambda paths: bool(paths) and all(map(note, paths))
+
+
+def _packets(private):
+    """Note paths behind each topic of the automatic weekly packets, by batch."""
+    found = {}
+    for file in private.glob("weekly-*/packet.json") if private.exists() else ():
+        try:
+            data = _load(file)
+            mapping = data["automation"]["mapping"]
+            for item in data["candidates"]:
+                paths = [mapping[key]["path"] for key in item["source_ids"] if key in mapping]
+                found.setdefault((data["batch"], weekly._topic(item["topic"])), []).extend(paths)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # Reviewed by hand, or unreadable: _reports says so on its own page.
+    return found
+
+
 def _research(vault, trial, now, rows, encoder=None):
     db = trial / "trial.db"
     if not db.exists():
@@ -223,6 +258,9 @@ def _research(vault, trial, now, rows, encoder=None):
             rows["runs"].append(f"{stamp(started)} · {release} · {STATUS.get(state,'bilinmiyor')} · "
                                 f"kart {delivered} · karantina olayı {held} · Jev istekleri {_num(data.get('jev'))} · "
                                 f"puanlanan {_num(data.get('jev_scored'))} · Astra tokenları {_tokens(usage)}")
+        sources = _sources(vault, meta["bind"][1])
+        shown = {key: sources([ref.get("path") for ref in json.loads(raw).get("refs") or ()])
+                 for key, raw in c.execute("SELECT id,body FROM cards WHERE state IN ('accepted','rejected','edited','closed')")}
         reasons = {}
         for at, kind, raw in c.execute(
                 "SELECT at,kind,data FROM delivery_log WHERE kind IN ('answer','outcome') ORDER BY at"):
@@ -231,6 +269,8 @@ def _research(vault, trial, now, rows, encoder=None):
             if not re.fullmatch("[a-f0-9]{16}", key):
                 continue
             note = _label(item["note"], 220) if item.get("note") else "gerekçe kaydı yok"
+            if not shown.get(key, True):
+                note = HIDDEN
             if kind == "answer":
                 reasons[key] = f"{stamp(at)} · {note}"
             elif item.get("choice") in OUTCOMES:
@@ -245,7 +285,8 @@ def _research(vault, trial, now, rows, encoder=None):
             origin = {"card": "Kart", "draft": "Taslak", "legacy": "Arşiv"}.get(entry["origin"])
             if origin and tag:
                 section = REJECT if entry["choice"] == "reddet" else "closed"
-                rows[section].append(f"{stamp(at)} · {origin} {key} · {tag} · {_label(entry['note'], 220)}")
+                note = _label(entry["note"], 220) if shown.get(key, True) else HIDDEN
+                rows[section].append(f"{stamp(at)} · {origin} {key} · {tag} · {note}")
         check = None
         entries = []
         for key, state, raw, snap, due in c.execute(
@@ -276,8 +317,8 @@ def _research(vault, trial, now, rows, encoder=None):
                                 message = delivery._ruya3_labels()[reason]
                                 if section == "reviews":
                                     if reason == "overlap":
-                                        message = _overlap_reason(item, detail["hits"],
-                                                                  encoder if len(entries)<12 else None)
+                                        local = len(entries)<12 and encoder and sources([path for path, _ in detail["hits"]])
+                                        message = _overlap_reason(item, detail["hits"], encoder if local else None)
                                     entries.append((item, key + suffix + " · " + message))
                                 else:
                                     rows[section].append(key + " · " + message)
@@ -288,7 +329,7 @@ def _research(vault, trial, now, rows, encoder=None):
                 if not fresh:
                     rows["unverified"].append(key + (" · ertelendi" if state == "hold" else " · yanıt yok"))
                     continue
-            label = f"{key} · {_label(item.get('title'))}"
+            label = f"{key} · " + (_label(item.get("title")) if shown.get(key, True) else HIDDEN)
             if item.get("kind") == "conflict":
                 label = "Hatırlatma · Plan çelişkisi · " + label
             reason = reasons.get(key, "gerekçe kaydı yok")
@@ -310,8 +351,8 @@ def _research(vault, trial, now, rows, encoder=None):
         return (rows["runs"][0].split(" · kart")[0] if rows["runs"] else "Kayıt yok"), upcoming
 
 
-def _history(project, private, now, rows):
-    closed, latest = set(), {}
+def _history(project, private, now, rows, words):
+    closed, latest, latest_batch = set(), {}, {}
     state = private / "history"
     if not state.exists():
         return closed, latest
@@ -323,10 +364,11 @@ def _history(project, private, now, rows):
             latest[key] = (when, d)
             if d["decision"] in ("accept", "reject"):
                 group = "accepted" if d["decision"] == "accept" else "rejected"
-                rows[group].insert(0, f"{_clock(when)} · {_label(d['topic'])} · {_label(d['reason'], 220)}")
-    for when, d in latest.values():
+                rows[group].insert(0, f"{_clock(when)} · {words(week['batch'], d['topic'], d['reason'])}")
+            latest_batch[key] = week["batch"]
+    for key, (when, d) in latest.items():
         if d["decision"] == "defer":
-            rows["held"].append(f"{_clock(when)} · {_label(d['topic'])} · {_label(d['reason'], 220)}")
+            rows["held"].append(f"{_clock(when)} · {words(latest_batch[key], d['topic'], d['reason'])}")
     return closed, latest
 
 
@@ -366,8 +408,15 @@ def _audit_summary(uncertain, total):
     return f"Belirsiz iş satırı {uncertain}/{total}" if total else "Denetlenecek iş satırı yok"
 
 
-def _reports(private, project, now, rows):
-    closed, latest = _history(project, private, now, rows)
+def _reports(private, project, now, rows, sources):
+    packets = _packets(private)
+
+    def words(batch, topic, reason=None):
+        paths = packets.get((batch, weekly._topic(topic)))
+        if paths and not sources(paths):
+            return HIDDEN
+        return _label(topic) + ("" if reason is None else " · " + _label(reason, 220))
+    closed, latest = _history(project, private, now, rows, words)
     seen = set()
     for folder in sorted(private.iterdir(), reverse=True) if private.exists() else ():
         match = re.fullmatch(r"(weekly|monthly)-(\d{4}-\d{2}-\d{2})", folder.name)
@@ -443,10 +492,10 @@ def _reports(private, project, now, rows):
                 continue
             if item["confidence"] != "low":
                 seen.add(key)
-                rows["candidates"].append(f"{link} · {_label(item['topic'])}")
+                rows["candidates"].append(f"{link} · {words(data['batch'], item['topic'])}")
 
 
-def render(*, vault, private, trial, project, now, first=None, encoder=None):
+def render(*, vault, private, trial, project, now, first=None, encoder=None, state=None):
     """Materialize private summaries in memory, with no note writes."""
     if now.utcoffset() is None:
         raise ValueError("Time zone required")
@@ -459,7 +508,7 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None):
             raise ValueError("Use separate private report directories")
     rows = defaultdict(list)
     last, upcoming = _research(vault, trial, now, rows, encoder)
-    _reports(private, project, now, rows)
+    _reports(private, project, now, rows, _sources(vault, state))
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
@@ -575,10 +624,11 @@ def _request(read, title, body, day):
     return dict(request, edits=edits)
 
 
-def refresh(*, vault, private, trial, project, now, first=None, encoder=None):
+def refresh(*, vault, private, trial, project, now, first=None, encoder=None, state=None):
     """Call only with explicit opt-in, after committing status, or as a view-only retry."""
     weekly._directory(vault / ROOT, optional=True)
-    pages = render(vault=vault, private=private, trial=trial, project=project, now=now, first=first, encoder=encoder)
+    pages = render(vault=vault, private=private, trial=trial, project=project, now=now, first=first,
+                   encoder=encoder, state=state)
     pending = []
     # Preflight all seven pages and publish the index last. Each CAS can fail independently.
     for title in (*TITLES[1:], HOME):

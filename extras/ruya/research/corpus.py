@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlsplit
 
 
 SCHEMA = 1
-INDEX_POLICY = 10
+INDEX_POLICY = 11
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
@@ -50,13 +50,18 @@ ACCESS_RISK = re.compile(
     r"passphrase|recovery code|session cookie|access[_ -]?token|access[_ -]?key|secret|bearer|authorization|salary|balance|bank account)\w*"
     r"|(?<!\w)(?:TRY|USD|EUR|TL|[₺$€])\s*\d|\d\s*(?:TRY|USD|EUR|TL|lira|[₺$€])"
 )
-REMOTE_BLOCK_TAGS = {"private", "local-only", "local_only", "nosave", "personal", "sensitive",
-                     "gizli", "kisisel", "untrusted", "remote_disabled", "blocked", "yayinlama"}
-REMOTE_BLOCK_KEYS = {"sensitive", "private", "kisisel", "personal", "embargo",
-                     "workspace", "workspace_id", "workspace_readers", "scope",
-                     "valid_from", "valid_until", "review_only", "remote_disabled"}
-REMOTE_BLOCK_TYPES = {"receipt", "person", "identification", "personal", "transcript",
-                      "capture", "mail", "email", "account", "private", "chat_trace"}
+TAG_KEYS = {"tag", "tags", "etiket", "etiketler"}
+# What the owner of a note keeps private. The note itself and any copy of its sentences stay local.
+PRIVATE_TAGS = {"private", "local-only", "local_only", "nosave", "personal", "sensitive", "hassas",
+                "gizli", "kisisel", "remote_disabled", "blocked", "yayinlama"}
+PRIVATE_KEYS = {"sensitive", "private", "kisisel", "personal", "embargo",
+                "workspace", "workspace_id", "workspace_readers", "remote_disabled"}
+PRIVATE_TYPES = {"person", "identification", "personal", "transcript",
+                 "mail", "email", "account", "private", "chat_trace"}
+PRIVATE_MARK = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only)\]|<!--\s*(?:private|local.only)\b[^>]*>?")
+# Reasons of trust, scope or age. The note is not sent, but a sentence it shares is nobody's secret.
+REMOTE_BLOCK_KEYS = {"scope", "valid_from", "valid_until", "review_only"}
+REMOTE_BLOCK_TYPES = {"receipt", "capture"}
 LOCAL_AREAS = {"receipt", "runtime", "hidden"}
 PRIVATE_COMPANION = re.compile(r"(?i)^(?:core|soul|journal|last-session|threads|kurallar)(?:[ ._-]|$)")
 DEPENDENCY_KEYS = ("sources", "source_notes", "source_note", "evidence_refs", "homepage_dependencies")
@@ -358,20 +363,27 @@ class Exclusions:
         if gate is None:
             return
         # Never trust a prior allow decision for a newly added or updated source.
-        known = dict(corpus.db.execute(
-            "SELECT path,sha FROM docs WHERE reason NOT IN "
-            "('metadata_scope_or_remote_policy','unusable_frontmatter') AND source_key=''"))
+        docs = {path:(digest,reason) for path,digest,reason in corpus.db.execute(
+            "SELECT path,sha,reason FROM docs WHERE source_key=''")}
+        records = [record for record in records if record.get("source")]
+        # V3 keeps no record of a note below a sensitive folder. Its sentences are no less private.
+        named = {record["source"] for record in records}
+        records += [dict(source=rel,visibility="private") for rel,(_,reason) in docs.items()
+                    if reason == "sensitive_path" and rel not in named and not rel.startswith(".")]
         for record in records:
-            rel = record.get("source")
-            if not rel or CENTER_NAME.search(rel):
+            rel = record["source"]
+            if CENTER_NAME.search(rel):
                 continue
-            if gate(record):
-                if rel in known and known[rel] == record.get("source_sha256"):
+            digest,reason = docs.get(rel,(None,None))
+            if reason != "sensitive_path" and not corpus.withheld(record,gate):
+                if digest == record.get("source_sha256") and reason not in (
+                        "metadata_scope_or_remote_policy", "unusable_frontmatter", "inline_opt_out_or_personal_path"):
                     continue
                 try:
                     raw = corpus.file_bytes(rel).decode("utf-8-sig")
                     meta,_,_,invalid = corpus.parse(raw)
-                    if not invalid and gate(dict(meta,source=rel)):
+                    if not invalid and not corpus.withheld(dict(meta,source=rel),gate):
+                        self.marked(raw)
                         continue
                     record = dict(record,text=raw)
                 except (ValueError, OSError, RecursionError):
@@ -386,9 +398,20 @@ class Exclusions:
                 except (OSError, ValueError):
                     continue
             lines = text.splitlines()
-            for line in lines[first_body_line(lines):]:
-                if len(line) >= 18 and not line.startswith(("<!--", "---", "#", "|")):
-                    self.remember(line,self.private,minimum=18)
+            self.keep(lines[first_body_line(lines):])
+
+    def keep(self, lines):
+        for line in lines:
+            if len(line) >= 18 and not line.startswith(("<!--", "---", "#", "|")):
+                self.remember(line,self.private,minimum=18)
+                for sentence in re.split(r"[.!?;]\s+", line):
+                    self.remember(sentence,self.private,minimum=18)
+
+    def marked(self, text):
+        """An inline mark keeps its own paragraph private, also where the paragraph was copied."""
+        for paragraph in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
+            if PRIVATE_MARK.search(paragraph):
+                self.keep(PRIVATE_MARK.sub(" ", paragraph).strip().split("\n"))
 
     def echoes(self, text, restricted):
         historic = restricted is self.center and self.historic
@@ -487,30 +510,123 @@ class Exclusions:
         return self.omitted
 
 
-class Corpus:
-    @property
-    def expanded(self):
-        # Daily readers share candidate generation with Jev and never expand.
-        return False
+class Permissions:
+    """The one privacy decision. Prompts, fingerprints of private text and local pages all ask it live."""
 
-    def __init__(self, vault, state, index_path, *, engine_root=None, history=None):
+    def __init__(self, vault, state, *, engine_root=None):
         self.vault = Path(vault).resolve()
         self.state = Path(state).resolve()
-        self.index_path = Path(index_path).resolve()
-        self.history = Path(history) if history is not None else self.index_path.parent
         runtime = Path(engine_root or self.vault / ".claude" / "scripts").resolve()
         if not (runtime / "beyin_v3_sync.py").is_file():
             raise ValueError("A current Beyin runtime is required")
         if str(runtime) not in sys.path:
             sys.path.insert(0, str(runtime))
         import beyin_v3 as policy
+        import beyin_v3_index as index
         from beyin_v3_jev import remote_gate
         from beyin_v3_sync import _parse_frontmatter, redact_secrets
         self.policy = policy
+        self.index = index
         self.remote_gate = remote_gate
         self.parse = _parse_frontmatter
         self.redact = redact_secrets
         self.vault_root = self.vault
+        self._pages = None
+
+    def excluded_folders(self):
+        """V3's own folder exclusions as they are now, not as the last sync applied them."""
+        keys, report = self.index.exclusions(self.state, self.vault)
+        return keys, self.index.root_keys(report)
+
+    def policy_context(self):
+        try:
+            gate, folders = self.remote_gate(self), self.excluded_folders()
+            def allowed(facts):
+                return gate(facts) and not self.index.path_excluded(facts.get("source") or "", *folders)
+            return allowed, self.policy.read_project_scopes(self.vault), None
+        except (OSError, ValueError):
+            return None, None, "invalid_remote_or_scope_policy"
+
+    def tags(self, facts):
+        """Every tag, under any spelling of the key: a list, one string, commas, spaces, # and a/b."""
+        found, queue = set(), [value for key, value in facts.items() if self.policy.sensitive_fold(key).strip() in TAG_KEYS]
+        while queue:
+            value = queue.pop()
+            if isinstance(value, (list, tuple, set, dict)):
+                queue.extend(value)
+            elif isinstance(value, str):
+                found.update(self.policy.sensitive_fold(tag.lstrip("#").split("/", 1)[0])
+                             for tag in re.split(r"[\s,;]+", value) if tag)
+        return found
+
+    def withheld(self, facts, gate):
+        """Whether the owner, the remote policy or a folder exclusion keeps this note to itself."""
+        keys = {self.policy.sensitive_fold(key).strip(): value for key, value in facts.items()}
+        kinds = {self.policy._fold_privacy_token(str(keys.get(key, ""))) for key in ("kind", "type")}
+        return bool(not gate(facts) or kinds & PRIVATE_TYPES or keys.keys() & PRIVATE_KEYS
+                    or keys.get("remote_allowed", True) is not True
+                    or keys.get("sensitivity", "normal") not in ("public", "internal", "normal")
+                    or self.tags(facts) & PRIVATE_TAGS)
+
+    def shareable(self, rel):
+        """For a title that is already stored: may its source note still be shown and named?
+
+        The note may have changed since, as an applied suggestion changes it. A note that was made
+        private, excluded, moved or deleted no longer lends its words to a page.
+        """
+        if self._pages is None:
+            self._pages = self.policy_context()[0], defaultdict(list)
+            for _, record in lookup_rows(self.state)[0]:
+                self._pages[1][record.get("source")].append(record)
+        gate, records = self._pages
+        if (gate is None or not isinstance(rel, str) or not records.get(rel) or self.policy.sensitive_source(rel)
+                or self.policy.sensitive_excluded(Path(rel).stem)):
+            return False
+        try:
+            text = self.file_bytes(rel).decode("utf-8-sig")
+            meta, _, _, invalid = self.parse(text)
+        except (OSError, ValueError, RecursionError):
+            return False
+        return not (invalid or PRIVATE_MARK.search(text)
+                    or any(self.withheld(dict(facts, source=rel), gate) for facts in (meta, *records[rel])))
+
+    def file_bytes(self, rel):
+        path = self.vault / rel
+        if path == self.vault or self.vault not in path.parents or ".." in Path(rel).parts:
+            raise ValueError("outside_vault")
+        for parent in (path, *path.parents):
+            if parent == self.vault:
+                break
+            if is_alias(parent.lstat()):
+                raise ValueError("alias")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("noncanonical_file")
+        with path.open("rb") as stream:
+            start_info = os.fstat(stream.fileno())
+            raw = stream.read()
+            end_info = os.fstat(stream.fileno())
+        current = path.lstat()
+        # Windows handle.stat and path.lstat expose different change/creation times.
+        if (not all(os.path.samestat(info, item) for item in (start_info, end_info, current))
+                or len({(item.st_size, item.st_mtime_ns)
+                        for item in (info, start_info, end_info, current)}) != 1
+                or info.st_ctime_ns != current.st_ctime_ns
+                or start_info.st_ctime_ns != end_info.st_ctime_ns):
+            raise ValueError("source_changed_during_read")
+        return raw
+
+
+class Corpus(Permissions):
+    @property
+    def expanded(self):
+        # Daily readers share candidate generation with Jev and never expand.
+        return False
+
+    def __init__(self, vault, state, index_path, *, engine_root=None, history=None):
+        super().__init__(vault, state, engine_root=engine_root)
+        self.index_path = Path(index_path).resolve()
+        self.history = Path(history) if history is not None else self.index_path.parent
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.index_path, timeout=30)
         self.db.row_factory = sqlite3.Row
@@ -576,32 +692,6 @@ class Corpus:
         return purpose + hmac.new(self.key, (purpose + "\0" + value).encode("utf-8"),
                                   "sha256").hexdigest()[:32]
 
-    def file_bytes(self, rel):
-        path = self.vault / rel
-        if path == self.vault or self.vault not in path.parents or ".." in Path(rel).parts:
-            raise ValueError("outside_vault")
-        for parent in (path, *path.parents):
-            if parent == self.vault:
-                break
-            if is_alias(parent.lstat()):
-                raise ValueError("alias")
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("noncanonical_file")
-        with path.open("rb") as stream:
-            start_info = os.fstat(stream.fileno())
-            raw = stream.read()
-            end_info = os.fstat(stream.fileno())
-        current = path.lstat()
-        # Windows handle.stat and path.lstat expose different change/creation times.
-        if (not all(os.path.samestat(info, item) for item in (start_info, end_info, current))
-                or len({(item.st_size, item.st_mtime_ns)
-                        for item in (info, start_info, end_info, current)}) != 1
-                or info.st_ctime_ns != current.st_ctime_ns
-                or start_info.st_ctime_ns != end_info.st_ctime_ns):
-            raise ValueError("source_changed_during_read")
-        return raw
-
     def scan(self, omissions):
         for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
             path = Path(root)
@@ -635,12 +725,6 @@ class Corpus:
                 subpath = path / name
                 if subpath.suffix.casefold() in NOTE_SUFFIXES:
                     yield subpath.relative_to(self.vault).as_posix()
-
-    def policy_context(self):
-        try:
-            return self.remote_gate(self), self.policy.read_project_scopes(self.vault), None
-        except (OSError, ValueError):
-            return None, None, "invalid_remote_or_scope_policy"
 
     def _identities(self):
         config = self.index_path.parent / "remote-identities.json"
@@ -689,20 +773,16 @@ class Corpus:
         # The live metadata may tighten the index record, never relax it.
         for facts in (metadata, record, combined):
             normal_keys = {self.policy.sensitive_fold(key): val for key, val in facts.items()}
-            if (self.policy._untrusted(facts) or not gate(dict(facts, source=rel))
+            if (self.policy._untrusted(facts) or self.withheld(dict(facts, source=rel), gate)
                     or (not self.expanded and scopes and self.policy.record_scope(dict(facts, source=rel), scopes) is not None)
                     or (not self.expanded and not scopes and bool(facts.get("project")))
                     or self.policy._fold_privacy_token(str(facts.get("kind", ""))) in REMOTE_BLOCK_TYPES
                     or self.policy._fold_privacy_token(str(facts.get("type", ""))) in REMOTE_BLOCK_TYPES
                     or str(facts.get("tur", "")).lower().startswith("yakala")
                     or set(normal_keys).intersection(REMOTE_BLOCK_KEYS)
-                    or ("remote_allowed" in normal_keys and normal_keys["remote_allowed"] is not True)
-                    or ("sensitivity" in normal_keys and normal_keys["sensitivity"] not in
-                        ("public", "internal", "normal"))
                     or ("kaynak_guveni" in normal_keys and normal_keys["kaynak_guveni"] not in
                         ("guvenilir", "güvenilir", "trusted", "public", "internal"))
-                    or any(self.policy.sensitive_fold(tag.split("/", 1)[0].lstrip("#")) in REMOTE_BLOCK_TAGS
-                           for tag in list_strings(facts.get("tags")))):
+                    or "untrusted" in self.tags(facts)):
                 return "metadata_scope_or_remote_policy"
         if not metadata and raw_text.startswith("---"):
             return "ambiguous_metadata"
@@ -871,6 +951,10 @@ class Corpus:
             settings["secret-patterns"] = (secret_patterns.stat().st_mtime_ns, secret_patterns.stat().st_size)
         except OSError:
             settings["secret-patterns"] = None
+        try:
+            settings["excluded-folders"] = [sorted(names) for names in self.excluded_folders()]
+        except (OSError, ValueError):
+            settings["excluded-folders"] = None
         settings["identity-patterns"] = None if identities is None else [
             pattern.pattern if pattern else "" for pattern in identities]
         # V3 reads credential policy itself on every outward operation.

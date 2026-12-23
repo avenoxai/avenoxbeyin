@@ -27,6 +27,8 @@ COUNTER = "tuzlulukcanary"
 
 
 class StubEmbedding:
+    seen = []
+
     def __init__(self, directory, model):
         self.texts = {}
 
@@ -38,6 +40,7 @@ class StubEmbedding:
 
     def refresh(self, texts):
         self.texts = texts
+        self.seen.append("\n".join(texts.values()))
         return {"indexed": len(texts)}
 
     def search(self, query, limit, **kwargs):
@@ -268,6 +271,13 @@ class DailyCycle(unittest.TestCase):
                 self.assertEqual(len(self.model_calls), 1)
         self.assertEqual(self.rows("SELECT count(*) FROM cards"), [(0,)])
 
+    def test_private_text_does_not_reach_the_local_embedding_worker(self):
+        StubEmbedding.seen.clear()
+        self.assertEqual(engine.cycle()["status"], "ok")
+        self.assertEqual(len(StubEmbedding.seen), 1)
+        self.assertIn(COUNTER, StubEmbedding.seen[0])
+        self.assertNotIn(PRIVATE, StubEmbedding.seen[0])
+
     def test_research_runs_without_jev_when_only_jev_is_off(self):
         for grant in ("research", "research_jev"):
             with patch.object(engine.settings, "allowed", side_effect=lambda key: key != grant):
@@ -317,7 +327,7 @@ class DailyCycle(unittest.TestCase):
     def test_open_cards_are_compared_before_new_cards_are_published(self):
         import semantic_review
         with patch.object(semantic_review, "review_open",
-                          side_effect=lambda *a: self.assertEqual(self.rows("SELECT * FROM cards"), [])) as triage:
+                          side_effect=lambda *a, **_: self.assertEqual(self.rows("SELECT * FROM cards"), [])) as triage:
             self.assertEqual(engine.cycle()["published"], 1)
         self.assertEqual(triage.call_args.args[1:4], (self.vault, self.state, self.home))
         self.assertIsInstance(triage.call_args.args[4], StubEmbedding)

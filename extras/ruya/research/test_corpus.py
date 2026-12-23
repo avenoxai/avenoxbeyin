@@ -244,6 +244,92 @@ class TestCorpus(unittest.TestCase):
             self.assertTrue(self.corpus.search(word, 4))
             self.assertFalse(self.corpus.search(word, remote=True))
 
+    def packets(self):
+        """Every passage a prompt or a Jev request could carry now, as one text."""
+        self.corpus.refresh()
+        return json.dumps(ToolsRead(self.corpus).packet(sorted(self.corpus.candidate_ids())), ensure_ascii=False)
+
+    def test_every_spelling_of_a_private_tag_stays_local(self):
+        self.note("knowledge/Shared.md", "---\ntags: [sera, sulama]\n---\n# Sera\n\nortakkanarya bahçe")
+        spellings = ("tag: sensitive", "Tags: [sensitive]", "TAG: Gizli", "tags: sera, Kisisel", "tags: 'sera #private'",
+                     "tags: ['#Sensitive/aile']", "Tags:\n  - sera\n  - KİŞİSEL", "etiketler: [hassas]", "tag: local-only")
+        for number, line in enumerate(spellings):
+            self.note(f"knowledge/Etiket{number}.md", f"---\n{line}\n---\n# Not {number}\n\ngizlikanarya{number} Müşteri")
+        sent = self.packets()
+        self.assertIn("ortakkanarya", sent)
+        self.assertEqual([line for number, line in enumerate(spellings) if f"gizlikanarya{number}" in sent], [])
+
+    def test_every_other_owner_mark_stays_local(self):
+        marks = ("workspace: aile", "Embargo: 2027-01-01", "kisisel: evet", "sensitivity: high", "remote_allowed: bazen",
+                 "type: Person", "tags: [untrusted]", "review_only: true")
+        for number, line in enumerate(marks):
+            self.note(f"knowledge/Isaret{number}.md", f"---\n{line}\n---\n# Not {number}\n\ngizlikanarya{number} Müşteri")
+        self.note("knowledge/Normal.md", "---\nsensitivity: internal\n---\n# Not\n\nortakkanarya bahçe")
+        sent = self.packets()
+        self.assertIn("ortakkanarya", sent)
+        self.assertEqual([line for number, line in enumerate(marks) if f"gizlikanarya{number}" in sent], [])
+
+    def test_a_sentence_of_a_private_note_stays_local_in_its_copy(self):
+        self.note("knowledge/Kayit.md", "# Beş\n\nLacivert çan çiçeği balkonda açtı.", tags=["sensitive"])
+        private = {
+            "knowledge/Etiket.md": "---\ntags: [sensitive]\n---\n# Bir\n\nMor menekşe saksısı satıldı. Kırmızı lale soğanı kuzey rafta duruyor.",
+            "knowledge/Tur.md": "---\ntype: person\n---\n# İki\n\nSarı papatya tarlası güneyde kaldı.",
+            "knowledge/Ic.md": "# Üç\n\nBeyaz zambak fidesi pazartesi gelecek. [private]\n\nTuruncu kadife çiçeği herkese açık.",
+            "Müşteriler/Ada.md": "# Dört\n\nEflatun leylak dalı salonda kurutuldu."}
+        for path, text in private.items():
+            self.note(path, text)
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("delete from records where id like 'Müşteriler/%'")  # V3 indexes nothing below such a folder.
+        self.note("knowledge/Dis.md", "---\nkind: capture\n---\n# Dış\n\nPembe sardunya yayını herkese açık bir kaynak.")
+        self.note("knowledge/Kopya.md", "# Kopya\n\nKırmızı lale soğanı kuzey rafta duruyor.\n\n"
+                  "Not: Sarı papatya tarlası güneyde kaldı.\n\nBeyaz zambak fidesi pazartesi gelecek.\n\n"
+                  "Eflatun leylak dalı salonda kurutuldu.\n\nLacivert çan çiçeği balkonda açtı.\n\nTuruncu kadife çiçeği herkese açık.\n\n"
+                  "Pembe sardunya yayını herkese açık bir kaynak.\n\nYeşil nane saksısı mutfakta büyüyor.")
+        sent = self.packets()
+        for word in ("lale", "papatya", "zambak", "leylak", "menekşe", "çan çiçeği"):
+            self.assertNotIn(word, sent)
+        for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
+            self.assertIn(word, sent)
+
+    def test_folder_exclusions_count_before_the_next_sync(self):
+        self.note("300-Projects/Sera/Plan.md", "# Sera\n\nserakanarya sulama")
+        self.note("300-Projects/Depo/Plan.md", "# Depo\n\ndepokanarya sayım")
+        self.corpus.refresh()
+        chunk = self.key("depokanarya")
+        service = Broker(self.corpus, ToolsRead(self.corpus))
+        self.assertTrue(service.packet([chunk.id]))
+        self.assertTrue(service.guard())
+        for name, content in (("index.json", {"excluded_dirs": ["depo"]}),
+                              ("index-root.json", {"root_excluded_dirs": ["300-Projects"]})):
+            with self.subTest(setting=name):
+                file = self.state / name
+                file.write_text(json.dumps(content), encoding="utf-8")
+                self.assertFalse(ToolsRead(self.corpus).packet([chunk.id]))
+                self.assertFalse(service.guard())
+                self.assertNotIn("depokanarya", self.packets())
+                file.unlink()
+        self.assertIn("depokanarya", self.packets())
+
+    def test_a_stored_title_follows_its_note(self):
+        from corpus import Permissions
+        self.note("knowledge/Lale.md", "# Lale\n\nSoğan dikildi.")
+        self.note("knowledge/Kayitsiz.md", "# Kayıtsız\n\nSoğan.")
+        def shown(rel="knowledge/Lale.md"):
+            return Permissions(self.vault, self.state, engine_root=ENGINE).shareable(rel)
+        self.assertTrue(shown())
+        (self.vault / "knowledge/Lale.md").write_text("# Lale\n\nÖneri uygulandı.", encoding="utf-8")
+        self.assertTrue(shown())  # An applied suggestion changes its note.
+        for text in ("---\nvisibility: private\n---\nx", "---\ntag: sensitive\n---\nx", "x [kaydetme]", "---\n: [\n---\nx"):
+            with self.subTest(text=text):
+                (self.vault / "knowledge/Lale.md").write_text(text, encoding="utf-8")
+                self.assertFalse(shown())
+        self.note("knowledge/Lale.md", "# Lale", remote_allowed=False)
+        self.assertFalse(shown())
+        with closing(sqlite3.connect(self.sqlite)) as db, db:
+            db.execute("delete from records where id='knowledge/Kayitsiz.md'")
+        self.assertFalse(shown("knowledge/Kayitsiz.md"))
+        self.assertFalse(shown(None))
+
     def test_status_counters_and_navigation_edges_are_not_derivatives(self):
         import corpus
         perf = "🌙 860-Ruya/Performans.md"

@@ -122,6 +122,20 @@ def _ruya3_policy(vault):
             for name in ('.beyin-remote.json','.beyin-projects.json','.beyin-preferences.json')]
 
 
+def _ruya3_excluded(vault,state):
+    """V3's folder exclusions as they are now. A setting that cannot be read keeps every card back."""
+    import os,sys
+    if not any(os.path.lexists(state/name) for name in ('index.json','index-root.json')):return lambda path:False
+    scripts=str(vault/'.claude/scripts')
+    if scripts not in sys.path:sys.path.insert(0,scripts)
+    try:
+        from beyin_v3_index import exclusions,path_excluded,root_keys
+        keys,report=exclusions(state,vault)
+        roots=root_keys(report)
+    except Exception:return lambda path:True
+    return lambda path:path_excluded(path,keys,roots)
+
+
 def _ruya3_words(s):
     import re
     return {w[:7] for w in re.findall(r'[^\W_]{4,}',s.lower().replace('ı','i').replace('\u0307',''))
@@ -256,6 +270,7 @@ def _ruya3_guard(c,vault,state):
     from pathlib import Path
     current=_ruya3_inventory(vault)
     policy=_ruya3_policy(vault)
+    excluded=_ruya3_excluded(vault,state)
     cache={}; checked={}
     def changes(snap):
         if snap not in cache:
@@ -271,7 +286,7 @@ def _ruya3_guard(c,vault,state):
             cache[snap]=deltas
         return cache[snap]
     def sources(item):
-        if item['policy']!=policy:return False
+        if item['policy']!=policy or any(excluded(ref['path']) for ref in item['refs']):return False
         for ref in item['refs']:
             path=ref['path']
             if path not in current:return False

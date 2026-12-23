@@ -307,6 +307,24 @@ class NoteBoundary(unittest.TestCase):
                        role="user",text=text)
             self.assertFalse(n.filter_messages(*self.args,[msg]))
 
+    def test_weekly_prompt_leaves_out_tags_copies_and_excluded_folders(self):
+        self.add("tasks/Etiket.md","---\ntag: sensitive\n---\nKaranfil siparişi için karar bekliyor.")
+        self.add("tasks/Asil.md","---\ntags: [sensitive]\n---\nKiraz fidanı için karar bekliyor.")
+        self.add("tasks/Kopya.md","Kiraz fidanı için karar bekliyor.")
+        self.add("300-Projects/Depo/Plan.md","Depo sayımı için karar bekliyor.")
+        self.add("tasks/Acik.md","Limon ağacı için karar bekliyor.")
+        for expanded in (False,True):
+            with self.subTest(expanded=expanded),patch.object(n,"EXPANDED",expanded):
+                notes,links,_=self.collect()
+                self.assertEqual({row["text"] for row in notes},
+                                 {"Depo sayımı için karar bekliyor.","Limon ağacı için karar bekliyor."})
+                self.assertTrue(n.guard(*self.args,notes,links))
+                file=self.state/"index.json"
+                file.write_text('{"excluded_dirs":["Depo"]}',encoding="utf8")
+                self.assertFalse(n.guard(*self.args,notes,links))
+                self.assertEqual([row["text"] for row in self.collect()[0]],["Limon ağacı için karar bekliyor."])
+                file.unlink()
+
     def test_old_center_and_private_structured_copies(self):
         import corpus
         center = "🌙 860-Ruya/Rüya Merkezi.md"

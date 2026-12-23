@@ -38,7 +38,7 @@ def compare(item, hits, encoder):
     return "distant" if best < .83 else "uncertain"
 
 
-def review_open(c, vault, state, home, encoder, current):
+def review_open(c, vault, state, home, encoder, current, *, shareable=lambda path: True):
     import queue_store
     try:
         check = _ruya3_guard(c, vault, state)
@@ -54,7 +54,7 @@ def review_open(c, vault, state, home, encoder, current):
         try:
             item = json.loads(raw)
             info = check.inspect(key, item, snap)
-            if info["reason"] != "overlap":
+            if info["reason"] != "overlap" or not all(shareable(path) for path, _ in info["hits"]):
                 continue
             remaining -= 1
             result = compare(item, info["hits"], encoder)

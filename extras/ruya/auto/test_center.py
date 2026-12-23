@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -30,8 +31,20 @@ class CenterTests(unittest.TestCase):
         self.now = datetime(2028, 12, 31, 17, tzinfo=timezone.utc)
         self.args = dict(vault=self.vault, private=self.private, trial=self.trial,
                          project=self.project, now=self.now, first={"monthly": date(2029, 2, 1)})
+        self.enterContext(patch.object(center, "_ENGINE", os.environ["BEYIN_ENGINE_ROOT"]))
         self.enterContext(patch.object(center.ozet, "tam_suzgec", return_value=True))
         self.enterContext(patch.object(center.ozet, "gizli_var", return_value=False))
+
+    def source(self, rel, text="Yaprak ölçüldü.", **fields):
+        """A real note with its V3 record; the state folder is the trial folder in this suite."""
+        file = self.vault / rel
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+        with closing(sqlite3.connect(self.trial / "memory.sqlite3")) as db, db:
+            for table in ("records", "receipts"):
+                db.execute(f"CREATE TABLE IF NOT EXISTS {table}(id TEXT PRIMARY KEY, payload TEXT)")
+            db.execute("INSERT OR REPLACE INTO records VALUES(?,?)",
+                       (rel, json.dumps(dict(source=rel, kind="note", visibility="internal", **fields))))
 
     def weekly(self):
         path = self.private / "weekly-2028-12-31"
@@ -253,11 +266,11 @@ class CenterTests(unittest.TestCase):
                           [(f"{i:016x}", start, state, json.dumps(dict(title=title, kind=kind, refs=[{}],
                             target="Vana", action="Bak"))) for i, (state, title, kind) in enumerate(cards)])
 
-    def guard(self, reasons):
+    def guard(self, reasons, path="Gizli.md"):
         """A freshness guard whose verdict for each card is keyed by its title."""
         def check(item, snap):
             return reasons[item["title"]] == "fresh"
-        hits = [("Gizli.md", ("", "Saklı satır iptal edildi.", ""))]
+        hits = [(path, ("", "Saklı satır iptal edildi.", ""))]
         check.inspect = lambda key, item, snap: dict(reason=reasons[item["title"]], hits=hits, group="b" * 16)
         return patch.object(center.delivery, "_ruya3_guard", return_value=check)
 
@@ -288,10 +301,15 @@ class CenterTests(unittest.TestCase):
         self.trial_db([("ready", title, "link") for title in titles])
         model = Mock()
         model.encode.return_value = [[1., 0.], [0., 1.]]
-        with self.guard(dict.fromkeys(titles, "overlap")):
+        self.source("Kural.md")
+        with self.guard(dict.fromkeys(titles, "overlap"), "Kural.md"):
             page = center.render(**self.args, encoder=model)[center.PENDING]
         self.assertEqual(model.encode.call_count, 12)
         self.assertEqual((page.count("benzerliği düşük"), page.count("Anlamı doğrulanamadı")), (12, 2))
+        self.source("Kural.md", "---\nvisibility: private\n---\nSaklı satır iptal edildi.")
+        with self.guard(dict.fromkeys(titles, "overlap"), "Kural.md"):
+            center.render(**self.args, encoder=model)
+        self.assertEqual(model.encode.call_count, 12)
 
     def test_next_research_time_follows_the_cadence_of_the_window(self):
         for hours, expected in ((None, "2029-01-01 04.00"), (48, "2029-01-02 16.00")):
@@ -324,9 +342,10 @@ class CenterTests(unittest.TestCase):
                  start=when, end=when + 604800)
         c.executemany("INSERT INTO meta VALUES(?,?)", [(k, json.dumps(v)) for k, v in m.items()])
         c.execute("INSERT INTO runs VALUES(?,?,?,?)", (code, when, "ok", '{"published":1,"jev":4}'))
+        self.source("knowledge/Leaf.md")
         for i, state in enumerate(("accepted", "ready", "small", "stale", "rejected", "edited")):
             c.execute("INSERT INTO cards VALUES(?,?,?,?,?,?)",
-                      (f"{i:016x}", when, state, json.dumps(dict(title=f"Leaf{i}", kind="link", refs=[{}],
+                      (f"{i:016x}", when, state, json.dumps(dict(title=f"Leaf{i}", kind="link", refs=[dict(path="knowledge/Leaf.md")],
                        reason="PrivateFinding")), "s", None))
         for kind, num, choice, note in [("answer", 4, "reddet", "Geçersiz"), ("outcome", 0, "faydali", "Azaldı")]:
             c.execute("INSERT INTO delivery_log VALUES(?,?,?)", (when, kind,
@@ -353,6 +372,78 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Azaldı", pages["Performans"])
         for forbidden in ("Leaf2", "Leaf3", "PrivateFinding"):
             self.assertNotIn(forbidden, "\n".join(pages.values()))
+
+    def test_a_decided_card_loses_its_words_when_its_note_turns_private(self):
+        notes = {"accepted": "knowledge/Kabul.md", "rejected": "knowledge/Ret.md", "edited": "knowledge/Taslak.md"}
+        self.trial_db([])
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            for i, (state, rel) in enumerate(notes.items()):
+                self.source(rel)
+                key = f"{i:016x}"
+                c.execute("INSERT INTO cards VALUES(?,?,?,?,'s',NULL)", (key, 1., state, json.dumps(
+                    dict(title=f"Kasımpatı{i}", kind="link", refs=[dict(path="knowledge/Kabul.md"), dict(path=rel)]))))
+                for kind, choice in (("answer", "uygula"), ("outcome", "faydali")):
+                    c.execute("INSERT INTO delivery_log VALUES(?,?,?)",
+                              (1., kind, json.dumps(dict(id=key, choice=choice, note=f"Gerekçe{i}"))))
+        merged = "\n".join(center.render(**self.args).values())
+        for i in range(3):
+            self.assertIn(f"Kasımpatı{i}", merged)
+            self.assertIn(f"Gerekçe{i}", merged)
+        # An applied change leaves the title. A private, excluded or deleted note takes it back.
+        (self.vault / notes["rejected"]).write_text("Öneri uygulandı.", encoding="utf-8")
+        self.assertIn("Kasımpatı1", "\n".join(center.render(**self.args).values()))
+        self.source(notes["rejected"], "---\ntag: sensitive\n---\nYaprak.")
+        (self.vault / notes["edited"]).unlink()
+        pages = center.render(**self.args)
+        merged = "\n".join(pages.values())
+        self.assertIn("Kasımpatı0", merged)
+        for i in (1, 2):
+            self.assertNotIn(f"Kasımpatı{i}", merged)
+            self.assertNotIn(f"Gerekçe{i}", merged)
+            self.assertIn(f"{i:016x} · " + center.HIDDEN, merged)
+        self.assertIn("1 kabul · 1 ret · 3 sonuç bildirimi", merged)
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            c.execute("UPDATE cards SET state='closed' WHERE id=?", (f"{1:016x}",))
+            c.execute("INSERT INTO delivery_log VALUES(?,?,?)", (2., "feedback", json.dumps(
+                dict(id=f"{1:016x}", choice="kapsam", origin="card", note="Gerekçe1"))))
+        merged = "\n".join(center.render(**self.args).values())
+        self.assertIn(f"Kart {1:016x} · Kapsam dışı · " + center.HIDDEN, merged)
+        self.assertNotIn("Gerekçe1", merged)
+        (self.trial / "index.json").write_text('{"excluded_dirs":["Arşiv"]}', encoding="utf-8")
+        self.assertIn("Kasımpatı0", "\n".join(center.render(**self.args).values()))
+        self.source("Arşiv/Kabul.md")
+        with closing(sqlite3.connect(self.trial / "trial.db")) as c, c:
+            c.execute("UPDATE cards SET body=replace(body,'knowledge/Kabul.md','Arşiv/Kabul.md')")
+        self.assertNotIn("Kasımpatı0", "\n".join(center.render(**self.args).values()))
+
+    def test_weekly_topics_follow_the_notes_they_came_from(self):
+        path = self.weekly()
+        self.source("tasks/Saksi.md")
+        self.source("tasks/Vana.md")
+        packet = dict(batch="a" * 64, notes={"n1": "x", "n2": "y"}, automation=dict(mapping={
+            "n1": dict(path="tasks/Saksi.md"), "n2": dict(path="tasks/Vana.md")}), candidates=[
+            dict(topic="Saksı", confidence="high", kind="open", source_ids=["n1"]),
+            dict(topic="Vana", confidence="high", kind="open", source_ids=["n2", "b" * 64]),
+            dict(topic="Sohbet", confidence="high", kind="open", source_ids=["b" * 64])])
+        save(path / "packet.json", packet)
+        args = dict(self.args, state=self.trial)
+        page = center.render(**args)[center.PENDING]
+        for topic in ("Saksı", "Vana", "Sohbet"):
+            self.assertIn(topic, page)
+        self.source("tasks/Vana.md", "---\nvisibility: private\n---\nVana.")
+        page = center.render(**args)[center.PENDING]
+        self.assertIn("Saksı", page)
+        self.assertNotIn("Vana", page)
+        self.assertIn(center.HIDDEN, page)
+        self.assertIn("**3** haftalık inceleme adayı", page)
+        decided = [dict(closed_at="2028-12-31T13:00:00+00:00", batch="a" * 64, decisions=[
+            dict(topic="Vana", decision=decision, reason="VanaGerekçesi")]) for decision in ("accept", "reject", "defer")]
+        (self.private / "history").mkdir()
+        with patch.object(center.weekly, "history", return_value=decided):
+            merged = "\n".join(center.render(**args).values())
+            self.assertNotIn("Vana", merged)
+            self.source("tasks/Vana.md")
+            self.assertEqual("\n".join(center.render(**args).values()).count("VanaGerekçesi"), 3)
 
     def test_managed_block_preserves_human_text_and_conflicts(self):
         notes = {}

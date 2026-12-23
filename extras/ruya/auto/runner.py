@@ -35,7 +35,7 @@ def refresh(now, encoder=None):
     TRIAL.mkdir(mode=0o700,parents=True,exist_ok=True)
     import center
     return center.refresh(vault=VAULT, private=PRIVATE, trial=TRIAL, project=PROJECT,
-                          now=now, first=FIRST, encoder=encoder)
+                          now=now, first=FIRST, encoder=encoder, state=STATE)
 
 
 def update_view(now, encoder=None):

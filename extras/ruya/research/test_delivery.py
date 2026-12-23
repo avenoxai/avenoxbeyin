@@ -110,6 +110,28 @@ class Delivery(unittest.TestCase):
                 self.assertFalse(self.call())
                 with self.assertRaisesRegex(ValueError,"inactive"):self.answer("beklet",hours=3)
 
+    def test_a_card_from_a_folder_excluded_in_v3_is_not_offered(self):
+        import sys
+        from unittest.mock import patch
+        file=self.s/"index.json"
+        with patch.object(sys,"path",[os.environ["BEYIN_ENGINE_ROOT"],*sys.path]):
+            for content,held in (('{"excluded_dirs":["fener"]}',False),('{"excluded_dirs":["Arşiv","knowledge2"]}',False)):
+                file.write_text(content,encoding="utf8")
+                self.assertEqual(self.inspect()["reason"]=="source",held)
+            other=self.v/"Depo"
+            self.dir.rename(other)
+            for ref in self.refs.values():ref["path"]=ref["path"].replace("knowledge/","Depo/")
+            key=self.publish()["ids"][0]
+            self.assertEqual(self.inspect(key)["reason"],"fresh")
+            file.write_text('{"excluded_dirs":["depo"]}',encoding="utf8")
+            self.assertEqual(self.inspect(key)["reason"],"source")
+            self.assertFalse(self.call())
+            file.unlink()
+            (self.s/"index-root.json").write_text('{"root_excluded_dirs":["Depo"]}',encoding="utf8")
+            self.assertEqual(self.inspect(key)["reason"],"source")
+            with patch.dict(sys.modules,{"beyin_v3_index":None}):
+                self.assertEqual(self.inspect(key)["reason"],"source")
+
     def test_continuous_delivery_after_the_first_week(self):
         start=time.time()-8*86400
         self.put("start",start)
@@ -557,6 +579,9 @@ class Delivery(unittest.TestCase):
         model.encode.side_effect=RuntimeError()
         self.assertIn('Anlamı doğrulanamadı',cycle())
         model.encode.side_effect=None
+        calls=model.encode.call_count
+        semantic_review.review_open(self.c,self.v,self.s,self.h,model,lambda:True,shareable=lambda path:path!='knowledge/calendar.md')
+        self.assertEqual(model.encode.call_count,calls)
         self.assertIn('benzerliği düşük',cycle())
         self.assertNotIn('faturaları',cycle())
         path.write_text('Fener kontrolü artık kış planında yok.',encoding='utf8')
