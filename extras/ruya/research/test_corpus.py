@@ -292,6 +292,16 @@ class TestCorpus(unittest.TestCase):
         for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
             self.assertIn(word, sent)
 
+    def test_a_sentence_in_a_status_field_or_below_a_name_field_stays_local(self):
+        self.note("knowledge/Durum.md", "---\nvisibility: private\ndurum: Nergis soğanı gizlice söküldü\n---\nx")
+        self.note("knowledge/Cizgi.md", "---\nproject: Bahçe\nSümbül saksısı gizlice taşındı\n---\nx [private]")
+        self.note("knowledge/Kopya.md", "# Kopya\n\nNergis soğanı gizlice söküldü.\n\nSümbül saksısı gizlice taşındı.\n\n"
+                  "Yeşil nane saksısı mutfakta büyüyor.")
+        sent = self.packets()
+        for word in ("Nergis", "Sümbül"):
+            self.assertNotIn(word, sent)
+        self.assertIn("nane", sent)
+
     def test_folder_exclusions_count_before_the_next_sync(self):
         self.note("300-Projects/Sera/Plan.md", "# Sera\n\nserakanarya sulama")
         self.note("300-Projects/Depo/Plan.md", "# Depo\n\ndepokanarya sayım")

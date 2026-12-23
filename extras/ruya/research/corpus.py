@@ -74,8 +74,8 @@ DEPENDENCY_KEYS = ("sources", "source_notes", "source_note", "evidence_refs", "h
 ORIGIN_KEYS = (*DEPENDENCY_KEYS, "derived_from")
 LINKED_KEYS = (*ORIGIN_KEYS, "dependencies", "refs")
 # These say where a note belongs. What they name is private only if the named thing is.
-GROUP_KEYS = {"project", "proje", "area", "alan", "category", "kategori", "type", "tur", "status", "durum", "tag",
-              "tags", "etiket", "etiketler", "up", "parent", "related", "ilgili"}
+GROUP_KEYS = {"project", "proje", "area", "alan", "category", "kategori", "tag", "tags", "etiket", "etiketler", "up",
+              "parent", "related", "ilgili"}
 NAME_KEYS = ("title", "baslik", "aliases", "alias")
 MAX_BLOCK = 1050
 PAGE_CHARS = 4200
@@ -312,6 +312,8 @@ def private_phrases(text, *names, whole=True):
             key, colon, _ = line.partition(":")
             if colon and re.match(r"\w", key):
                 group = " ".join(plain_words(key)) in GROUP_KEYS
+            elif re.match(r"[^\s-]", line):  # neither indented nor a list item: the value has ended
+                group = False
             how, line = GROUP if group else NAME, line.split(":", 1)[-1]
         elif HEADING.match(line) or not re.search(r"\w", LINK_RE.sub("", line)):
             how = NAME
