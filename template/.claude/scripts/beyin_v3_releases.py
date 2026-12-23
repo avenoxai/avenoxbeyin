@@ -223,7 +223,10 @@ def preferences(state, enabled=None):
     if os.path.lexists(path):
         if not path.is_file():
             raise ReleaseError('invalid_update_preferences')
-        value = read_json(path)
+        try:
+            value = read_json(path)
+        except RecursionError as exc:
+            raise ReleaseError('invalid_update_preferences') from exc
     else:
         value = {'schema': 1, 'notifications': True}
     if (not isinstance(value, dict) or value.get('schema') != 1
@@ -290,7 +293,7 @@ def status(vault, state, now=None):
         # Do not leak or display arbitrary extra fields from a user-edited cache.
         m = value['release']
         return dict(compare(installed_version(vault), {'version': m['version'], 'release_url': m['release_url']}), checked_at=checked)
-    except (ValueError, OSError, TypeError, KeyError, RecursionError):
+    except (ValueError, OSError, TypeError, KeyError):
         return {'status': 'unavailable', 'reason': 'invalid_update_state'}
 
 

@@ -95,9 +95,9 @@ def read_platforms(state=None, vault=None):
     path = None
     if state:
         path = Path(state) / SETTINGS_FILE
-    if not path or not os.path.lexists(path):
+    if not path or not path.exists():
         return {"attended": [], "unattended": []}, True
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink():
         return {"attended": [], "unattended": []}, False
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -110,7 +110,7 @@ def read_platforms(state=None, vault=None):
         attended = _clean_platforms(data.get("attended", []))
         unattended = _clean_platforms(data.get("unattended", []))
         return {"attended": attended, "unattended": unattended}, True
-    except (ValueError, OSError, TypeError, RecursionError):
+    except (ValueError, OSError, TypeError):
         return {"attended": [], "unattended": []}, False
 
 

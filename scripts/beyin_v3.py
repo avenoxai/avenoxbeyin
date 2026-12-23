@@ -2941,25 +2941,6 @@ def main(argv=None, return_result=False, outside_check=True):
                         'fix or remove it first') from exc
                 update_notifications = {'effective': False}
                 release_notice = 'release-preferences.json gecersiz; surum bildirimi kapali sayiliyor.'
-            from beyin_v3_bridge import PROJECT_CONTEXT_FILE, project_context_setting, save_project_context
-            import beyin_v3_parallel as parallel
-            import beyin_v3_dedupe as dedupe
-            project_on, project_valid = project_context_setting(state)
-            if args.project_context is not None and not project_valid:
-                raise ValueError(PROJECT_CONTEXT_FILE + ' in the runtime state is invalid; fix or remove it first')
-            if args.parallel_sessions is not None and not parallel.read_settings(state)[1]:
-                raise ValueError(parallel.SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
-            if args.context_dedupe is not None and not dedupe.read_settings(state, use_env=False)[1]:
-                raise ValueError(dedupe.SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
-            hermes_changes = args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms
-            try:
-                import beyin_v3_hermes as hermes_settings
-            except ImportError:
-                if hermes_changes:
-                    raise ValueError("Hermes platform settings module is unavailable; reinstall the vault")
-                hermes_settings = None
-            if hermes_changes and not args.hermes_reset_platforms and not hermes_settings.read_platforms(state, vault)[1]:
-                raise ValueError(hermes_settings.SETTINGS_FILE + ' in the runtime state is invalid; fix or remove it first')
             # Context-fill config (issue #685): machine-local in state/context-fill.json
             import beyin_v3_context_fill as context_fill
             fill_changes = {}
@@ -3071,12 +3052,11 @@ def main(argv=None, return_result=False, outside_check=True):
             result['update_notifications'] = update_notifications
             if release_notice:
                 result['update_notifications_notice'] = release_notice
+            from beyin_v3_bridge import read_project_context, save_project_context
             if args.project_context is not None:
-                project_on = save_project_context(state, args.project_context == 'on')
+                save_project_context(state, args.project_context == 'on')
                 result['status'] = 'saved'
-            result['project_context'] = 'on' if project_on else 'off'
-            if not project_valid:
-                result['project_context_notice'] = PROJECT_CONTEXT_FILE + ' gecersiz; proje baglami kapali sayiliyor.'
+            result['project_context'] = 'on' if read_project_context(state) else 'off'
             # Machine-local and rollback-safe like companion limits: never a .beyin-preferences.json key.
             if hygiene_changes:
                 result['hygiene'] = hygiene.save_settings(state, hygiene_changes)
@@ -3114,6 +3094,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     bad_file + ' gecersiz; listede okunabilen adlar ve son taramanin '
                     'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
+            import beyin_v3_parallel as parallel
             if args.parallel_sessions is not None:
                 parallel.save_settings(state, args.parallel_sessions == 'on')
                 result['status'] = 'saved'
@@ -3126,6 +3107,7 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.session_goal is not None:
                 result['status'] = 'saved'
             # Machine-local context deduplication (#363)
+            import beyin_v3_dedupe as dedupe
             if args.context_dedupe is not None:
                 dedupe.save_settings(state, args.context_dedupe == 'on')
                 result['status'] = 'saved'
@@ -3146,8 +3128,9 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.receipt_notice is not None:
                 result['status'] = 'saved'
             # Machine-local Hermes platform settings (state/hermes-platforms.json, #350)
-            if hermes_settings is not None:
-                if hermes_changes:
+            try:
+                import beyin_v3_hermes as hermes_settings
+                if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms:
                     result['hermes_platforms'] = hermes_settings.save_platforms(
                         state,
                         attended=args.hermes_attended_platform,
@@ -3161,6 +3144,9 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['hermes_platforms'] = {**h_conf, 'effective_unattended': effective}
                     if not h_valid:
                         result['hermes_platforms_notice'] = 'hermes-platforms.json gecersiz; varsayilan platformlar kullaniliyor.'
+            except ImportError:
+                if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms:
+                    raise ValueError("Hermes platform settings module is unavailable; reinstall the vault")
             env_overrides = read_env_overrides()
             if env_overrides:
                 result['env_overrides'] = env_overrides

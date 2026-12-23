@@ -226,17 +226,13 @@ class ParallelSessionsTest(unittest.TestCase):
         self.assertIn('1 oturum daha acik: #' + receipt_short('valid'), lines[0])
         self.assertEqual(set(json.loads(own.read_text(encoding='utf-8'))), MARKER_KEYS, 'a damaged own marker is replaced')
         # A damaged switch reads as off: no line, no crash, reported by preferences and doctor.
-        settings = self.state / 'parallel-sessions.json'
-        damaged = '{"enabled": "yes"}'
-        settings.write_text(damaged, encoding='utf-8')
+        (self.state / 'parallel-sessions.json').write_text('{"enabled": "yes"}', encoding='utf-8')
         self.assertEqual(self.notice(self.hook('UserPromptSubmit', 'after-damage')), [])
         self.assertFalse((self.markers / marker_name('claude', 'after-damage')).exists())
         prefs = self.cli('preferences')
         self.assertEqual(prefs['parallel_sessions'], 'off')
         self.assertIn('gecersiz', prefs['parallel_sessions_notice'])
         self.assertFalse(self.cli('doctor')['parallel_sessions']['valid'])
-        self.assertEqual(settings.read_text(encoding='utf-8'), damaged)
-        settings.unlink()  # Explicit repair before enabling the switch for the link check.
         # A marker folder that is a symlink is never followed.
         if hasattr(os, 'symlink'):
             self.enable()

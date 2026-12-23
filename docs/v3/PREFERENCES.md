@@ -14,10 +14,7 @@ Dosya okunamazsa (elle düzenlemede kalan virgül, iki makineden gelen git çak�
 
 Bozuk `release-preferences.json` sürüm bildirimini kapalı gösterir. `preferences` dosyayı
 adıyla bildirerek diğer ayarları gösterir. `doctor` dosyayı `damaged_files` alanında onarım
-adımıyla listeler. Bu dosya bozukken `preferences` ile ayar kaydetmek için önce dosyayı
-düzeltin veya yedeğe taşıyın. `parallel-sessions.json`, `context-dedupe.json`,
-`project-context.json` ve `hermes-platforms.json` için aynı koruma, ilgili ayarı değiştiren
-komutlarda devreye girer. `--hermes-reset-platforms` mevcut platform ayar dosyasını açıkça siler.
+adımıyla listeler. Ayar kaydetmek için önce dosyayı düzeltin veya yedeğe taşıyın.
 
 Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, context_chars=2000. Manuel: auto_sync=false ve context_mode=off. Mevcut ayarların yalnız bir alanını değiştirmek için örneğin `preferences --interval-minutes 30`; profil seçmek otomatik kontrol ve bağlam alanlarını o profile sıfırlar, bağımsız sır süzgeci tercihini korur. Aralık değiştirmek kapalı kontrolü açmaz.
 
