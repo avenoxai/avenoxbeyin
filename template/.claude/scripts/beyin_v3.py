@@ -2918,6 +2918,13 @@ class MemoryStore:
         from beyin_v3_homepages import project_records
         return project_records(self, records, self._records() if available is None else available)
 
+    def _skipped_target(self, path):
+        """True when a linked path ends in a private or skipped folder. A note moved there with a
+        link left at its old path keeps the indexed path and bytes until the next sync."""
+        from beyin_v3_source_paths import scan_skips_dir
+        folders = path.resolve().relative_to(self.vault_root).parts[:-1]
+        return any(scan_skips_dir(name, sensitive_excluded) for name in folders)
+
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
@@ -2943,6 +2950,10 @@ class MemoryStore:
         eligible = []
         stale_count = 0
         remaining = max_read
+
+        @functools.lru_cache(maxsize=None)
+        def linked(folder):  # each folder once per pass
+            return folder != self.vault_root and (_path_redirected(folder) or linked(folder.parent))
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -2962,6 +2973,8 @@ class MemoryStore:
             try:
                 self._source(record["source"])
                 path = self.vault_root / record["source"]
+                if (_path_redirected(path) or linked(path.parent)) and self._skipped_target(path):
+                    raise ValueError("source links into a folder that is never indexed")
                 if unchanged is not None and unchanged(record, path):
                     eligible.append(record)
                     continue

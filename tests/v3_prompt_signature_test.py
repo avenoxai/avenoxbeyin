@@ -54,6 +54,7 @@ class PromptSignatureTest(unittest.TestCase):
 
     def write(self, id, text, visibility='internal'):
         path = self.vault / f'{id}.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(f'---\nid: {id}\nkind: note\nvisibility: {visibility}\n---\n{text}\n'.encode('utf-8'))
         return path
 
@@ -178,6 +179,47 @@ class PromptSignatureTest(unittest.TestCase):
         with patch.object(passage, 'build', build):
             result = self.store.context_for('claude', QUERY, strict=True)
         self.assertEqual(self.ids(result), {'second'})
+
+    def test_a_link_into_a_folder_sync_never_indexes_is_not_delivered(self):
+        for folder in ('private', 'node_modules'):
+            with self.subTest(folder):
+                moved = self.vault / folder / 'target.md'
+                moved.parent.mkdir()
+                os.replace(self.note, moved)
+                self.link(self.note, moved)
+                result, _read = self.search()
+                self.assertEqual(self.ids(result), {'second'})
+                self.assertEqual(result['stale_count'], 1)
+                self.note.unlink()
+                os.replace(moved, self.note)
+
+    def test_a_linked_folder_is_followed_to_where_it_ends(self):
+        for folder, delivered in (('private', {'second'}), ('arsiv', {'second', 'deep'})):
+            with self.subTest(folder):
+                note = self.write('konu/alt/deep', 'Nebula kalibrasyon planı derin ayna notu.')
+                note.write_bytes(note.read_bytes().replace(b'konu/alt/deep', b'deep'))
+                self.sync()
+                self.sync()
+                moved = self.vault / folder
+                os.replace(self.vault / 'konu', moved)
+                self.link(self.vault / 'konu', moved)
+                self.assertEqual(self.ids(self.search()[0]) - {'target'}, delivered)
+                (self.vault / 'konu').unlink()
+                os.replace(moved, self.vault / 'konu')
+
+    def test_a_link_to_an_ordinary_folder_is_still_delivered(self):
+        moved = self.vault / 'arsiv' / 'target.md'
+        moved.parent.mkdir()
+        os.replace(self.note, moved)
+        self.link(self.note, moved)
+        self.assertEqual(self.ids(self.search()[0]), {'target', 'second'})
+
+    def link(self, path, target):
+        try:
+            path.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as exc:
+            os.replace(target, path)
+            self.skipTest(f'symlinks unavailable: {exc.errno}')
 
     def test_ordinary_edit_is_read_and_left_out(self):
         self.write('target', 'Nebula kalibrasyon planı iptal edildi.')
