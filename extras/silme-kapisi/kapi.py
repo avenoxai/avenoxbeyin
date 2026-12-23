@@ -645,6 +645,7 @@ def dongu(args, d, giris):
         return
     unut(args[0].yazi, d)
     degerler = [s.yazi for s in args[2:]]
+    d.akis[args[0].yazi] = Akis(degerler)  # for k in "rm a" "rm b"; do $k; done
     if degerler and not any('$' in a for a in degerler):
         if all(gecici_mi(posixpath.normpath(a)) for a in degerler):
             d.degisken[args[0].yazi] = degerler[0]
