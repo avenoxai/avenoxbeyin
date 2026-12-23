@@ -182,6 +182,9 @@ CHANGED_CASES = {
     # and names the value after it, as Token: does; 3.17.0 left that value in clear.
     "İstanbul ofisindeki sunucunun token'ı: Zq9Wm2Lp7Rt4Kx8V":
         ('İstanbul ofisindeki sunucunun [REDACTED]', 1),
+    # A table cell that is only a label names the value cell after it (#1753).
+    '| DB_PASSWORD | Xy7kL9amN2pQ4zR8 | prod |':
+        ('| DB_PASSWORD | [REDACTED] | prod |', 1),
 }
 CURRENT_CASES = [(text, *CHANGED_CASES.get(text, (output, count)))
                  for text, output, count in BASELINE]
