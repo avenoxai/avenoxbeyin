@@ -229,7 +229,8 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
 `state_location` uyarıları JSON sağlık durumunu değiştirmez. İnsan çıktısındaki özet,
-`state_split` veya `note_folder_refused` varsa state konumunu bir dikkat maddesi sayar.
+gösterilen yerel state uyarılarını tek bir dikkat maddesi olarak sayar. Bu makinede mutlak olmayan
+sabitlenmiş yol ve varsa onun paket kapsayıcısı bilgisi bu sayıya girmez.
 Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.

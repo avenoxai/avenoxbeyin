@@ -258,11 +258,13 @@ def terminal_text(value):
     return str(value if value is not None else '?').replace('\r\n', '\n').translate(_TERMINAL_CONTROLS)
 
 
-def state_location_lines(location):
+def state_location_lines(location, *, include_foreign_pin=True):
     """Doctor lines for the state_location warnings (#113); information only, never a status."""
     if not isinstance(location, dict):
         return []
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
+    if not include_foreign_pin and 'pinned_state_not_absolute' in codes:
+        codes.difference_update(('pinned_state_not_absolute', 'pinned_in_package_container'))
     prefix = 'State konumu (bilgi): '  # docs/v3/UPDATE.md step 7 tells users to look for this prefix
     lines = []
     if 'note_folder_refused' in codes:
@@ -752,11 +754,7 @@ def doctor_attention_count(result):
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
         count += 1
-    location = result.get('state_location')
-    if isinstance(location, dict) and any(
-        str(warning).split(':', 1)[0] in ('state_split', 'note_folder_refused')
-        for warning in location.get('warnings') or []
-    ):
+    if state_location_lines(result.get('state_location'), include_foreign_pin=False):
         count += 1
     rle = result.get('receipt_line_endings') if isinstance(result.get('receipt_line_endings'), dict) else {}
     if rle.get('status') == 'warning':

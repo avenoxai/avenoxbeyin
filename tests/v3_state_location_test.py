@@ -295,6 +295,20 @@ beyin_v3_hook.main()
             self.assertIn("State konumu (bilgi)", output)
             self.assertIn("Her şey yolunda", output)
 
+    def test_installed_doctor_counts_empty_local_pin(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        done = install(self.vault, self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.pin(str(self.state / "missing-install"))
+        args = ["--state", str(self.state), "doctor"]
+        done = run_python(self.vault / "beyin.py", [*args, "--json"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("pinned_state_empty", self.codes(json.loads(done.stdout)["state_location"]))
+        done = run_python(self.vault / "beyin.py", [*args, "--human"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Bakmanız gereken 2 şey var.", done.stdout.decode("utf-8"))
+
     def test_human_doctor_counts_actionable_state_location_warnings(self):
         spec = importlib.util.spec_from_file_location("state_location_entry", ROOT / "scripts/beyin_entry.py")
         entry = importlib.util.module_from_spec(spec)
