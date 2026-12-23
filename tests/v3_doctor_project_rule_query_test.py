@@ -245,41 +245,63 @@ runpy.run_path({str(CLI)!r}, run_name='__main__')
 
     def test_budget_measurement_follows_the_hook_at_each_limit(self):
         folder = self.vault / 'projects/Atlas'
-        core = next(self.vault.glob('*/Core.md'))
-        starter = core.read_text(encoding='utf-8')
-
-        def codex_identity_room():
-            # The one handler setting that moves Core.md out of the measured opening.
-            path = self.vault / '.codex/hooks.json'
-            hooks = json.loads(path.read_text(encoding='utf-8'))
-            for group in hooks['hooks']['SessionStart']:
-                for handler in group['hooks']:
-                    handler['additionalContextLimit'] = 4500
-            path.write_text(json.dumps(hooks), encoding='utf-8')
-
         plain, turkish = '- Sade kural burada durur.\n', '- şğüöçı İĞÜŞÖÇ ğüşöçı.\n'
-        # (client, context_chars, opening chars, rule line, rule length, long Core.md, opening, turn)
-        cases = (('claude', 4000, 0, plain, 2000, False, 'fits', 'clipped'),  # a prompt gives rules a third
-                 ('claude', 12000, 0, plain, 3500, False, 'fits', 'clipped'),  # of what the client shows
-                 ('claude', 12000, 3000, plain, 2900, False, 'clipped', 'fits'),  # a separate opening budget
-                 ('codex', 12000, 0, turkish, 6500, False, 'clipped', 'clipped'),  # Codex counts bytes
-                 ('codex', 12000, 0, plain, 8400, True, 'fits', 'clipped'))  # Core.md in its own block
-        for harness, chars, opening_chars, line, length, long_core, opening, turn in cases:
+        # (client, context_chars, opening chars, rule line, rule length, opening, turn)
+        cases = (('claude', 4000, 0, plain, 2000, 'fits', 'clipped'),  # a prompt gives rules a third
+                 ('claude', 12000, 0, plain, 3500, 'fits', 'clipped'),  # of what the client shows
+                 ('claude', 12000, 3000, plain, 2900, 'clipped', 'fits'),  # a separate opening budget
+                 ('codex', 12000, 0, turkish, 6500, 'clipped', 'clipped'))  # Codex counts bytes
+        for harness, chars, opening_chars, line, length, opening, turn in cases:
             with self.subTest(harness=harness, chars=chars, opening=opening_chars, length=length):
                 saved = self._run_cli('preferences', '--context-chars', chars, '--companion-context-chars', opening_chars)
                 self.assertEqual(saved.returncode, 0, saved.stderr.decode('utf-8', errors='replace'))
-                core.write_text('# Core\n' + '- Kimlik satiri.\n' * 250 if long_core else starter, encoding='utf-8',
-                                newline='\n')
-                if long_core:
-                    codex_identity_room()
-                body = '# Atlas\n' + line * (length // len(line)) + '- Son kural.'
-                self._seed_project('Atlas', '---\n{"tetikler": ["Atlas"]}\n---\n' + body + '\n')
+                body = self._seed_atlas_rules(line, length // len(line))
                 diag = self._diagnose('Atlas işi', harness, folder)
                 for key, event, expected in (('opening', 'SessionStart', opening), ('turn', 'UserPromptSubmit', turn)):
                     text = self._hook_text(event, 'Atlas işi', harness, folder)
                     self.assertIn('[projects/Atlas/Kurallar.md]\n', text)
                     self.assertEqual('fits' if body in text else 'clipped', expected, (key, 'hook'))
                     self.assertEqual(diag[key]['rule_status'], expected, (key, 'diagnosis'))
+
+    def _seed_atlas_rules(self, line, count):
+        body = '# Atlas\n' + line * count + '- Son kural.'
+        self._seed_project('Atlas', '---\n{"tetikler": ["Atlas"]}\n---\n' + body + '\n')
+        return body
+
+    def test_budget_measurement_counts_the_separate_codex_identity_block(self):
+        # The block moves the limit by about a hundred bytes, less than the opening text itself
+        # differs between systems: find the last rule file that fits here instead of naming a length.
+        folder = self.vault / 'projects/Atlas'
+        core = next(self.vault.glob('*/Core.md'))
+        core.write_text('# Core\n' + '- Kimlik satiri.\n' * 250, encoding='utf-8', newline='\n')
+        path = self.vault / '.codex/hooks.json'
+        hooks = json.loads(path.read_text(encoding='utf-8'))
+        for group in hooks['hooks']['SessionStart']:
+            for handler in group['hooks']:
+                handler['additionalContextLimit'] = 4500  # moves Core.md out of the measured opening
+        path.write_text(json.dumps(hooks), encoding='utf-8')
+        saved = self._run_cli('preferences', '--context-chars', 12000, '--companion-context-chars', 0)
+        self.assertEqual(saved.returncode, 0, saved.stderr.decode('utf-8', errors='replace'))
+        line = '- Sade kural burada durur.\n'
+
+        def shown(count):
+            body = self._seed_atlas_rules(line, count)
+            text = self._hook_text('SessionStart', 'Atlas işi', 'codex', folder)
+            self.assertEqual(text.count('- Kimlik satiri.'), 250, 'Core.md has its own block')
+            return 'fits' if body in text else 'clipped'
+
+        fits, clipped = 200, 400
+        self.assertEqual((shown(fits), shown(clipped)), ('fits', 'clipped'))
+        while clipped - fits > 1:
+            middle = (fits + clipped) // 2
+            if shown(middle) == 'fits':
+                fits = middle
+            else:
+                clipped = middle
+        for count, expected in ((fits, 'fits'), (clipped, 'clipped')):
+            self._seed_atlas_rules(line, count)
+            diag = self._diagnose('Atlas işi', 'codex', folder)
+            self.assertEqual(diag['opening']['rule_status'], expected, (count, 'diagnosis'))
 
     def test_settings_and_budgets_without_room_are_named(self):
         self._seed_project('Atlas', '---\n{"tetikler": ["Atlas"]}\n---\n# Atlas\n- Atlas kuralı.\n')
