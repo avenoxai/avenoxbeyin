@@ -510,10 +510,11 @@ def receipt_context(vault, state, *, learning_review=None):
     return f"\nLatest receipt ({one_line(source)}; historical agent claim, not independently verified):\n" + content
 
 
-def _get_session_receipts(database, harness, session, since):
+def _get_session_receipts(database, harness, session, since, own_id=None):
     """Every receipt of the edit window, oldest first.
 
-    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps. The
+    Same (harness, session, created_at) match as beyin_v3_projections.refresh_gaps: `session` is the
+    key this hook prints, `own_id` the client's own ID, which a receipt stores as given (#1415). The
     learning check reads all of them: a later receipt can cite the note an earlier one
     lacked, or declare a learning after an earlier 'Öğrenilen: yok' (#1517).
     """
@@ -525,7 +526,9 @@ def _get_session_receipts(database, harness, session, since):
         return []
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
     try:
-        rows = db.execute("SELECT payload FROM receipts WHERE instr(payload, ?) > 0", (session,)).fetchall()
+        names = tuple(name for name in (session, own_id) if name)
+        rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
+                          names).fetchall()
     finally:
         db.close()
     found = []
@@ -533,7 +536,7 @@ def _get_session_receipts(database, harness, session, since):
         try:
             receipt = json.loads(raw)
             created = datetime.fromisoformat(receipt.get("created_at", "1970-01-01T00:00:00+00:00")).timestamp()
-            if receipt.get("harness") == harness and receipt.get("session") == session and created >= since:
+            if receipt.get("harness") == harness and receipt.get("session") in names and created >= since:
                 found.append((created, receipt))
         except Exception:
             continue
@@ -541,9 +544,9 @@ def _get_session_receipts(database, harness, session, since):
     return [receipt for _, receipt in found]
 
 
-def _get_session_receipt(database, harness, session, since):
+def _get_session_receipt(database, harness, session, since, own_id=None):
     """The oldest receipt of the edit window, or None."""
-    receipts = _get_session_receipts(database, harness, session, since)
+    receipts = _get_session_receipts(database, harness, session, since, own_id)
     return receipts[0] if receipts else None
 
 
@@ -854,7 +857,7 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         since = float(marker["at"])
         session = digest[:24]  # the queued checkpoint's session value
         db_path = Path(state) / "memory.sqlite3"
-        receipts = _get_session_receipts(db_path, harness, session, since)
+        receipts = _get_session_receipts(db_path, harness, session, since, session_id)
         if not receipts:
             if next_prompt and not pending_receipt.is_file():
                 pending_knowledge.unlink(missing_ok=True)
