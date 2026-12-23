@@ -277,6 +277,34 @@ class CodexPermissionReviewTest(AgentFiles):
                 finally:
                     path.unlink()
 
+    def test_mcp_env_exception_covers_only_the_top_level_string_table_in_every_config_layer(self):
+        name = 'allowed_permission_profiles'  # a policy key in unmanaged layers too
+        environment = (f'[mcp_servers.x.env]\n{name} = "v"', f'mcp_servers.x.env = {{ {name} = "v" }}',
+                       f'mcp_servers.x.env.{name} = "v"', f'"mcp_servers"."x"."env"."{name}" = "v"',
+                       f'[mcp_servers.env.env]\n{name} = "v"')
+        policy = (f'[mcp_servers.env]\n{name} = "v"',  # a server called env is not an env table
+                  f'[env]\n{name} = "v"',
+                  f'[profiles.work.mcp_servers.x.env]\n{name} = "v"',
+                  f'[mcp_servers.x.env.nested]\n{name} = "v"',
+                  f'[mcp_servers.x.http_headers]\n{name} = "v"',
+                  f'mcp_servers = [{{ env = {{ {name} = "v" }} }}]',
+                  f'[[mcp_servers.x.env]]\n{name} = "v"',
+                  f'[mcp_servers.x.env]\n{name} = "v"\n[mcp_servers.y]\n{name} = "v"')
+        fragment = (self.home / 'work.config.toml', False)
+        self.codex_config_files.return_value = (*self.sources, fragment)
+        for path, _ in (*self.sources, fragment):
+            for text in (*environment, *policy):
+                with self.subTest(source='/'.join(path.parts[-2:]), text=text):
+                    self.write_config(path, text)
+                    try:
+                        if text in environment and path.name != 'requirements.toml':
+                            self.assertEqual(self.preflight(), ())
+                        else:
+                            with self.assertRaisesRegex(ValueError, name + '.*ajan baslatilmadi'):
+                                self.preflight()
+                    finally:
+                        path.unlink()
+
     def test_managed_default_selectors_are_refused_but_user_legacy_defaults_still_work(self):
         for key, value in (('default_permissions', '":workspace"'), ('sandbox_mode', '"workspace-write"')):
             for path, managed in self.sources:
