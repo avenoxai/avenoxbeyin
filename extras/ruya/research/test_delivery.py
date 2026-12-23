@@ -66,6 +66,22 @@ class Delivery(unittest.TestCase):
             self.assertTrue(chat.context(payload,"codex"))
             self.assertFalse(chat.context(payload,"codex"))
 
+    def test_chat_honors_the_memory_opt_outs_without_spending_the_offer(self):
+        import chat
+        from unittest.mock import patch
+        import ruya_settings as cfg
+        paths = {"vault":self.v,"state":self.s,"trial":self.h}
+        payload = dict(hook_event_name="SessionStart",cwd=str(self.v))
+        with patch.object(chat,"__file__",str(self.v/".agents/skills/ruya/research/chat.py")), \
+             patch.object(cfg,"path",side_effect=paths.__getitem__), \
+             patch.object(cfg,"allowed",return_value=True), patch.dict(os.environ):
+            for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):os.environ.pop(name,None)
+            self.assertFalse(chat.context(dict(payload,no_memory=True),"claude"))
+            for name in ("BEYIN_V3_SKIP","BEYIN_V3_INTERNAL"):
+                with patch.dict(os.environ,{name:"1"}):self.assertFalse(chat.context(payload,"claude"))
+            self.assertEqual(self.c.execute("SELECT count(*) FROM delivery_log WHERE kind='offered'").fetchone(),(0,))
+            self.assertTrue(chat.context(payload,"claude"))
+
     def test_continuous_delivery_after_the_first_week(self):
         start=time.time()-8*86400
         self.put("start",start)
