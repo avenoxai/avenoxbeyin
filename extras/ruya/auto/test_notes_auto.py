@@ -395,6 +395,89 @@ class NoteBoundary(unittest.TestCase):
         for word in ("lale","rafta","fidan","ihlamur","zambak","sümbül","orkide","menekşe"):
             self.assertNotIn(word,text)
 
+    def test_a_private_note_that_only_names_a_project_costs_nothing(self):
+        name="İkinci Beyin Kurulumu"
+        private="---\nvisibility: private\n"
+        forms=dict(
+            group=f"{private}project: {name}\n---\nHava güzeldi.",
+            grouplist=f"{private}related:\n  - \"[[{name}]]\"\n---\nHava güzeldi.",
+            title=f"{private}title: {name}\n---\nHava güzeldi.",
+            heading=f"{private}---\n## {name}\n\nHava güzeldi.",
+            cell=f"{private}---\n| {name} | 3 saat |",
+            label=f"{private}---\n{name}: bugün üç saat.",
+            quote=f"{private}---\nBugün \"{name}\" işine baktım.",
+            link=f"{private}---\n- [[{name}]]",
+            bullet=f"{private}---\n- {name}",
+            spacedkey=f"---\nSon Tarih: 3 Ocak\nproject: {name}\n---\n# {name}\n\nHava güzeldi.",
+            looselist=f"---\nproject: {name}\ntags:\n- a\n---\n# {name}\n\nHava güzeldi.",
+            rule=f"---\n# {name}\n\nHava güzeldi.")
+        plan=f"{name} için vana kararı bekliyor."
+        # What a note belongs to is no text of its own, also when no ordinary note is called that.
+        self.add("tasks/Vana.md",plan)
+        _,notes,links=self.sent()
+        for form in ("group","grouplist"):
+            with self.subTest(bearer=None,form=form):
+                self.add("daily/2026-12-09.md",forms[form])
+                self.assertTrue(n.guard(*self.args,notes,links))
+                self.assertEqual(self.sent()[0],plan)
+        for rel in ("tasks/Vana.md","daily/2026-12-09.md"):
+            (self.vault/rel).unlink()
+            self.forget(rel)
+        note="<!-- Bu bölüm kendiliğinden güncellenir -->\n\n"  # Two notes of one template are no copies.
+        forms={form:body.replace("Hava güzeldi.",note+"Hava güzeldi.") for form,body in forms.items()}
+        ordinary=dict(folder=f"300-Projects/12 {name}/Plan.md",file=f"300-Projects/beyin/{name}.md",
+                      property="300-Projects/beyin/Plan.md",alias="300-Projects/beyin/Plan.md")
+        for bearer,rel in ordinary.items():
+            head=dict(property=f"---\ntitle: {name}\n---\n",alias=f"---\naliases: [{name}]\n---\n").get(bearer,"")
+            self.add(rel,head+note+plan)
+            self.add("300-Projects/Sera/Not.md",f"Sera için fide kararı bekliyor.\n\nRafta [[{Path(rel).stem}]] duruyor, karar bekliyor.")
+            for expanded in (False,True):
+                with patch.object(n,"EXPANDED",expanded):
+                    text,notes,links=self.sent()
+                    self.assertIn(plan,text)
+                    self.assertIn("Rafta",text)
+                    for form,body in forms.items():
+                        if form=="bullet" and bearer!="folder":
+                            continue  # A whole line can be a statement. Only a folder name never is.
+                        with self.subTest(bearer=bearer,form=form,expanded=expanded):
+                            file=self.add("daily/2026-12-09.md",body)
+                            self.forget("daily/2026-12-09.md")
+                            self.assertTrue(n.guard(*self.args,notes,links))
+                            self.assertEqual(self.sent()[0],text)
+                            file.unlink()
+            (self.vault/rel).unlink()
+            self.forget(rel)
+
+    def test_a_name_that_private_notes_alone_bear_stays_private(self):
+        name,other="Zambak bahçesi satış görüşmesi","Orkide siparişi iptal kararı"
+        self.add("300-Projects/Sera/Not.md",f"Komşu karar bekliyor.\n\nKarar bekliyor {name}.\n\nKarar bekliyor {other}.")
+        def hidden():
+            text=self.sent()[0]
+            self.assertIn("Komşu",text)
+            return "Zambak" not in text,"Orkide" not in text
+        self.assertEqual(hidden(),(False,False))
+        # The project is known from its private folder. Its notes name it only as their group.
+        (self.state/"index.json").write_text(json.dumps(dict(excluded_dirs=[name])),encoding="utf8")
+        self.add(f"300-Projects/{name}/Plan.md",f"---\nproject: {name}\n---\nVana.")
+        self.assertEqual(hidden(),(True,False))
+        self.add("tasks/Gizli.md",f"---\nvisibility: private\n---\n# {other}\n\nMenekşe tohumu depoda bekletiliyor.",visibility="private")
+        self.assertEqual(hidden(),(True,True))
+        # A first heading, or a copy that repeats a private statement, does not make the name ordinary.
+        self.add("tasks/Kopya.md",f"# {other}\n\nFide.")
+        self.assertEqual(hidden(),(True,True))
+        self.add(f"tasks/{other}.md",f"---\ntitle: {other}\n---\nMenekşe tohumu depoda bekletiliyor.")
+        self.assertEqual(hidden(),(True,True))
+        self.add(f"receipts/{other}.md","Fide.")
+        self.assertEqual(hidden(),(True,True))
+        self.add(f"tasks/{other}.md","Fide.")
+        self.assertEqual(hidden(),(True,False))
+        self.add("tasks/Gizli.md",f"---\nvisibility: private\n---\n{other}.\n\n# {other}",visibility="private")
+        self.assertEqual(hidden(),(True,True))
+        self.add("tasks/Gizli.md",f"---\nvisibility: private\n---\n# {other}",visibility="private")
+        self.assertEqual(hidden(),(True,False))
+        self.add(f"tasks/{other}.md","Fide.\n\nSaksı. [private]")
+        self.assertEqual(hidden(),(True,True))
+
     def test_what_was_written_from_a_private_note_stays_private_in_a_copy(self):
         self.add("300-Projects/Depo/Plan.md","Depo sayımı bitti.")
         self.add("knowledge/Ozet.md","Sayım farkı üç kasa olarak bulundu.",sources=["[[300-Projects/Depo/Plan.md]]"])

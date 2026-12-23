@@ -18,6 +18,7 @@ import sys
 import time
 import unicodedata
 from functools import lru_cache
+from itertools import dropwhile
 from urllib.parse import unquote, urlsplit
 
 
@@ -72,6 +73,10 @@ DEPENDENCY_KEYS = ("sources", "source_notes", "source_note", "evidence_refs", "h
 # These say where the text came from. The rest name what a note is about or has touched.
 ORIGIN_KEYS = (*DEPENDENCY_KEYS, "derived_from")
 LINKED_KEYS = (*ORIGIN_KEYS, "dependencies", "refs")
+# These say where a note belongs. What they name is private only if the named thing is.
+GROUP_KEYS = {"project", "proje", "area", "alan", "category", "kategori", "type", "tur", "status", "durum", "tag",
+              "tags", "etiket", "etiketler", "up", "parent", "related", "ilgili"}
+NAME_KEYS = ("title", "baslik", "aliases", "alias")
 MAX_BLOCK = 1050
 PAGE_CHARS = 4200
 
@@ -257,30 +262,55 @@ def plain_words(text):
     return re.findall(r"[^\W_]+", plain)
 
 
+@lru_cache(maxsize=None)
+def _bare(name):
+    """A name in words, also without its number or date: "12 Name", "2026-12-10 Name"."""
+    found = tuple(plain_words(name))
+    return {found, tuple(dropwhile(str.isdigit, found))}
+
+
+STATEMENT, NAME, GROUP = range(3)
+SENTENCE = re.compile(r"[.!?;]\s+")
+PIECE = re.compile(r":\s+|[|·\"“”]")
+
+
 def private_phrases(text, *names, whole=True):
-    """Every line, sentence, cell and labelled value of a private note, or only of its marked paragraphs."""
+    """What a private note holds, or only its marked paragraphs, and how it stands there.
+
+    A line or sentence is a STATEMENT. A heading, property, cell, label, quote or bare link can also be
+    the NAME of something everybody may know, and a GROUP is what the note belongs to.
+    """
     found = {}
 
-    def add(value):
+    def add(value, how):
         phrase = tuple(plain_words(value))
         if len(" ".join(phrase)) >= 18 and any(c.isalpha() for word in phrase for c in word):
-            found[phrase] = None
+            found[phrase] = min(how, found.get(phrase, how))
 
     if not whole:
         text = "\n\n".join(PRIVATE_MARK.sub(" ", part) for part in re.split(r"\n\s*\n", text.replace("\r\n", "\n"))
                            if PRIVATE_MARK.search(part))
     for name in names:
-        add(name)
-    lines = text.splitlines()
+        add(name, NAME)
+    lines, group = text.splitlines(), False
     start = first_body_line(lines)
     for number, line in enumerate(lines):
+        how = STATEMENT
         if number < start:
-            line = line.split(":", 1)[-1]
-        elif line.lstrip().startswith("<!--"):
+            key, colon, _ = line.partition(":")
+            if colon and re.match(r"\w", key):
+                group = " ".join(plain_words(key)) in GROUP_KEYS
+            how, line = GROUP if group else NAME, line.split(":", 1)[-1]
+        elif HEADING.match(line) or not re.search(r"\w", LINK_RE.sub("", line)):
+            how = NAME
+        if line.lstrip().startswith("<!--"):
             continue
-        for value in (line, *re.split(r"[.!?;:]\s+|[|·\"“”]", line)):
-            add(value)
-    return tuple(found)
+        for sentence in {line, *SENTENCE.split(line)}:
+            add(sentence, how)
+            if len(pieces := PIECE.split(sentence)) > 1:
+                for piece in pieces:
+                    add(piece, max(how, NAME))
+    return tuple(found.items())
 
 
 # Status and outcome counters are shared vocabulary, not identifying evidence.
@@ -412,12 +442,14 @@ class Exclusions:
             # Token boundaries avoid matching a similar but distinct title.
             self.anchors[max(tokens,key=len)].append(plain)
 
-    def hide(self, phrases):
-        for phrase in phrases:
+    def hide(self, phrases, folders=()):
+        """Hides the statements private_phrases found and returns the rest. Nobody states the name of a folder."""
+        for phrase in (phrase for phrase, how in phrases if how == STATEMENT and phrase not in folders):
             if phrase not in self.private:
                 self.private.add(phrase)
                 anchor = max(phrase,key=len)
                 self.private_anchors[anchor].append((phrase.index(anchor),phrase))
+        return [row for row in phrases if row[1] != STATEMENT]
 
     def copied(self, lines):
         """Which lines repeat private text, also where the copy is wrapped or joined differently."""
@@ -591,7 +623,7 @@ class Survey:
         self.source, self.gate, self.records = source, gate, records
         self.exclusions, self.expanded = exclusions, expanded
         self.notes, self.private, self._answers, self._blocked = {}, set(), {}, {}
-        self._paths, self._names = defaultdict(set), defaultdict(set)
+        self._paths, self._files, self._titles = defaultdict(set), defaultdict(set), defaultdict(set)
         if gate is None:
             return  # Without a readable policy nothing may leave, so there is nothing to compare either.
         for rel in (*source.scan(Counter()), *records):  # V3 also knows notes below a nested checkout.
@@ -599,20 +631,42 @@ class Survey:
                 self.notes[rel] = note
         for rel, note in self.notes.items():
             self._paths[canonical(rel)].add(rel)
-            for name in (note.title, *(record.get("title") for record in records.get(rel, ())),
-                         Path(rel).stem if rel.casefold().endswith(".md") else None):
+            if rel.casefold().endswith(".md"):
+                self._files[canonical(Path(rel).stem)].add(rel)
+            for name in (note.title, *(record.get("title") for record in records.get(rel, ()))):
                 if name and isinstance(name, str):
-                    self._names[canonical(name)].add(rel)
+                    self._titles[canonical(name)].add(rel)
         self.private = {rel for rel, note in self.notes.items() if self._kept(rel, note)}
         self._spread()
-        for rel in self.private:
-            exclusions.hide(source.phrases(rel, self.notes[rel]))
+        self._hide_private_text()
+
+    def _hide_private_text(self):
+        """Statements are private wherever they are repeated, a name only while private notes alone bear it.
+
+        An ordinary note lends its folders, its file name, title: and aliases. Its first heading does not
+        count, and a note that repeats private statements lends nothing: both may be copies of a private note.
+        """
+        def folders(rel):
+            return {words for part in Path(rel).parts[:-1] for words in _bare(part)}
+        hide, names = self.exclusions.hide, []
+        lenders = [rel for rel, note in self.notes.items() if rel not in self.private and not note.marked
+                   and not rel.startswith(".") and area_for(rel) not in LOCAL_AREAS]
+        ordinary = set().union(*map(folders, lenders))
         for rel, note in self.notes.items():
-            if note.marked and rel not in self.private:
-                exclusions.hide(source.phrases(rel, note, whole=False))
-        for rel, rows in records.items():
+            if note.marked or rel in self.private:
+                names += hide(self.source.phrases(rel, note, whole=rel in self.private), ordinary)
+        for rel, rows in self.records.items():
             for record in rows:
-                self._remember_record(rel, record)
+                names += hide(self._record_phrases(rel, record), ordinary)
+        private = set().union(*map(folders, self.private))
+        names = {phrase for phrase, how in names if how == NAME or phrase in private}
+        for rel in lenders:
+            own = folders(rel) | {words for name in (Path(rel).stem, *(
+                name for key in NAME_KEYS for name in self.source._dependency_values(self.notes[rel].meta.get(key))))
+                for words in _bare(name)}
+            if not names.isdisjoint(own) and not self.exclusions.copied(self.source.file_text(rel).splitlines()):
+                names -= own
+        hide([(phrase, STATEMENT) for phrase in names])
 
     def _kept(self, rel, note):
         policy, area = self.source.policy, area_for(rel)
@@ -628,16 +682,16 @@ class Survey:
         except (AttributeError, LookupError, TypeError, ValueError, RecursionError):
             return True
 
-    def _remember_record(self, rel, record):
+    def _record_phrases(self, rel, record):
         """Private text V3 still holds for a note that was edited, moved or deleted since."""
         text, note = record.get("text"), self.notes.get(rel)
         if CENTER_NAME.search(rel) or note and (rel not in self.private or record.get("source_sha256") == note.digest):
-            return
-        if note or self._withheld(rel, record):
-            if isinstance(text, str) and text:
-                self.exclusions.hide(private_phrases(text, str(record.get("title") or "")))
-            if not note:
-                self.exclusions.restricted_names.update((source_name(rel), source_name(Path(rel).stem)))
+            return ()
+        if not note and not self._withheld(rel, record):
+            return ()
+        if not note:
+            self.exclusions.restricted_names.update((source_name(rel), source_name(Path(rel).stem)))
+        return private_phrases(text, str(record.get("title") or "")) if isinstance(text, str) and text else ()
 
     def _spread(self):
         derived = defaultdict(set)
@@ -658,7 +712,7 @@ class Survey:
                 for key in keys for entry in self.source._dependency_values(facts.get(key))]
 
     def targets(self, rel, link):
-        """The notes a link can mean, as the index resolves it: a path, else a title or file name."""
+        """The notes a link can mean: a path, else a file name, else a title."""
         link = path_link(link.strip().removeprefix("[[").removesuffix("]]"))
         near = os.path.normpath(Path(rel).parent / link).replace("\\", "/") if link else "/"
         if near.startswith(("../", "/")) or ":" in near:
@@ -669,8 +723,9 @@ class Survey:
         found = set().union(*(self._paths[path] for path in paths if path in self._paths))
         if found or "/" in link or "\\" in link:
             return found
-        return self._names.get(canonical(Path(link).name).removesuffix(".md"), set()) | self._names.get(
-            canonical(Path(link).stem), set())
+        names = {canonical(Path(link).name).removesuffix(".md"), canonical(Path(link).stem)}
+        return set().union(*(self._files.get(name, ()) for name in names)) or set().union(
+            *(self._titles.get(name, ()) for name in names))
 
     def _known(self, rel, entry):
         found = self.targets(rel, entry)
@@ -844,18 +899,20 @@ class Permissions:
         _NOTES[str(path)] = found
         return found
 
+    def file_text(self, rel):
+        try:
+            text = (self.vault / rel).read_bytes().decode("utf-8-sig", "replace")
+        except OSError:
+            return ""
+        # A canvas keeps the lines of a card in one JSON string.
+        return text.replace("\\n", "\n") if rel.casefold().endswith(".canvas") else text
+
     def phrases(self, rel, note, *, whole=True):
         key = str(self.vault / rel), whole
         held = _PHRASES.get(key)
         if held and note.settled and held[0] == note.stamp:
             return held[1]
-        try:
-            text = (self.vault / rel).read_bytes().decode("utf-8-sig", "replace")
-        except OSError:
-            return ()
-        if rel.casefold().endswith(".canvas"):
-            text = text.replace("\\n", "\n")  # A canvas keeps the lines of a card in one JSON string.
-        found = private_phrases(text, *((note.title, Path(rel).stem) if whole else ()), whole=whole)
+        found = private_phrases(self.file_text(rel), *((note.title, Path(rel).stem) if whole else ()), whole=whole)
         _PHRASES[key] = note.stamp, found
         return found
 
@@ -1613,9 +1670,11 @@ class Corpus(Permissions):
                                     ", ".join("?" for _ in as_paths), tuple(as_paths)))
         if docs or "/" in link or "\\" in link:
             return docs
-        rows = self.db.execute("SELECT * FROM docs WHERE lower(title)=lower(?) OR lower(path) LIKE ?",
-                               (Path(link).stem, "%/" + Path(link).name.casefold().removesuffix(".md") + ".md"))
-        return list(rows)
+        name = Path(link).name.casefold().removesuffix(".md")
+        rows = list(self.db.execute("SELECT * FROM docs WHERE lower(title)=lower(?) OR lower(path) LIKE ?",
+                                    (Path(link).stem, "%/" + name + ".md")))
+        # The file of that name is meant, not another note with the same title.
+        return [row for row in rows if Path(row["path"]).stem.casefold() == name] or rows
 
     def safe_line(self, doc_id, line, session):
         """Preserve plain source text and suppress lines with unverifiable linked provenance."""

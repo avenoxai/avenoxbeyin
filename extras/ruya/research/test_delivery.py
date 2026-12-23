@@ -199,6 +199,22 @@ class Delivery(unittest.TestCase):
         (self.h/'remote-identities.json').write_text('{"hard":["mercek"],"aliases":[]}',encoding='utf8')
         self.assertEqual(self.inspect()['reason'],'source')
 
+    def test_a_card_about_a_project_outlives_a_private_note_that_names_it(self):
+        name='Fener ve mercek kontrolü'
+        self.note(f'300-Projects/{name}/Plan.md','Kule envanteri.')
+        self.card.update(action=name+' için önce test et')
+        self.k=self.publish()['ids'][0]
+        def named(head):self.note('daily/2026-12-10.md',f'---\n{head}\n---\n## {name}\n\nHava güzeldi.')
+        # A newer note about the project is compared with the card, whoever may read that note.
+        named('kind: note')
+        expected=self.inspect()['reason']
+        self.assertEqual(expected,'overlap')
+        for head in (f'visibility: private\nproject: {name}',f'Son Tarih: 3 Ocak\nproject: {name}'):
+            with self.subTest(head=head):
+                named(head)
+                self.assertEqual(self.inspect()['reason'],expected)
+                self.assertIn('Fener kontrolü',self.page())
+
     def test_a_line_that_was_withheld_from_the_start_does_not_hold_the_card(self):
         self.note('knowledge/ozel.md','---\ntag: gizli\n---\nKule bekçisi pazartesi taşınıyor.\n\nYedek mercek dolapta duruyor.')
         path=self.note('knowledge/s.md','Kule bekçisi pazartesi taşınıyor.\n\nDeniz feneri denemesi iyi sonuç verdi.\nYedek mercek kırıldı.')
