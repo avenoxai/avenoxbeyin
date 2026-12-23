@@ -96,7 +96,7 @@ Yerel okuyucu veya kullanıcı, SKILL.md'deki göreve göre ayıklanmış kanıt
 
 Kullanılabilen türler ve denetim durumları SKILL.md'de. Not anahtarı en çok 160, ayıklanmış metin en çok 4000 karakter. Aktif 0.3 araştırmasından ayrıca kullanıcıca seçilmiş en çok 100 kısa kartı isteğe bağlı `research` listesiyle verin. Her kart yalnız `target`, `reason`, `action` içerir. Tam veri tabanı veya kart dökümü vermeyin. `possible_overlap` araştırma içi ve araştırma ile haftalık arasında olası eşleşmeleri sıfır tabanlı indislerle verir. Haftalık sıra proposals, open, uncertain. Ortak terimler çelişkiyi de gösterebilir. Otomatik birleştirme yapılmaz, araştırma yanıtları kendi kuyruğundan verilir.
 
-`review` sonucunda hariç kalanları düzeltin veya çıkarın, yeniden inceleyin. Sonuçtaki `review_id` ve `decision_order` sırasını kullanın. Partideki mesaj, öneri ya da sağlanan not değiştiğinde eski onay kullanılamaz. Notların gerçek dosyada güncelliğini uygulamadan önce ayrıca doğrulayın. Kaynak seçimi ve anlamsal doğruluk okuyucunun sorumluluğundadır.
+`review` sonucunda hariç kalanları düzeltin veya çıkarın, yeniden inceleyin. Sonuçtaki `review_id` ve `decision_order` sırasını kullanın. Partideki mesaj, öneri ya da sağlanan not değiştiğinde eski onay kullanılamaz. Otomasyon kaydında notu sonradan özel olan ertelenmiş konu `Gizli konu` ile başlayan bir adla gelir, yanıtta aynı adı yazın. Notların gerçek dosyada güncelliğini uygulamadan önce ayrıca doğrulayın. Kaynak seçimi ve anlamsal doğruluk okuyucunun sorumluluğundadır.
 
 ~~~json
 {"review_id":"İNCELEME_KİMLİĞİ","decisions":[{"topic":"Vana teslimi","decision":"defer","reason":"Önce depo yanıtı bekleniyor."}]}
