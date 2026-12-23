@@ -138,7 +138,7 @@ INCELEME_DURAN = [
     'for f in /tmp/a /tmp/b; do ls $f; done; while IFS= read -r f; do rm "$f"; done < liste', 'OUT=~/build; [ -n "$CI" ] && OUT=/tmp/a; rm -rf "$OUT"',
     'OUT=~/build; if [ -n "$CI" ]; then OUT=/tmp/a; fi; rm -rf "$OUT"', 'if a; then cd /tmp/a; fi; rm -rf b', 'D=/tmp/a; eval "D=~/x"; rm -rf $D',
     'bash < <(echo "rm a")', 'sqlite3 a.db < <(echo "DELETE FROM a")', "ssh ev 'bash -s' < <(echo 'rm x')", 'time { rm b; }', 'time -p rm b',
-    '((x = 1<<2))\nrm b', 'echo "x > a"; rm a', 'sshpass -p x ssh ev rm a', 'runuser -u x -- rm y', 'git checkout ./']
+    '((x = 1<<2))\nrm b', 'echo "x > a"; rm a', 'sshpass -p x ssh ev rm a', 'runuser -u x -- rm y', 'git checkout ./', 'time -- rm b']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -148,7 +148,7 @@ INCELEME_GECEN = [
     "awk '{print $1}' a", 'git restore -S a', 'echo "$((1<<2))"; ls', 'git stash list', 'git clean -n -d -f', 'D=$(mktemp -d); ssh ev "rm -rf $D"',
     'curl -s u | jq . > o.json; python3 a.py o.json; rm o.json', 'node s.js > s.log 2>&1 & P=$!; kill $P; rm -f s.log', '(ls > o.txt); rm o.txt',
     'git stash push -m "git reset --hard oncesi"', 'git stash save "rm x oncesi"', 'if a; then D=$(mktemp -d); rm -rf $D; fi',
-    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b']
+    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'ls && echo a > yok.txt; rm yok.txt']
 
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
@@ -240,6 +240,17 @@ class SilmeKapisiTest(unittest.TestCase):
             self.assertIsNone(kapi.neden(f'echo x >> {yol}.yeni; rm {yol}.yeni', CWD))
             self.assertIsNone(kapi.neden('touch C:/yok/x; rm C:/yok/x', CWD))
 
+    def test_conditional_write_does_not_free_a_file_that_already_existed(self):
+        (self.root / 'var.env').write_text('x', encoding='utf-8')
+        kok = self.root.as_posix()
+        with mock.patch.object(kapi, 'GECICI', ()):
+            for komut in ('[ -f @ ] || echo A > @; rm @', '[ ! -f @ ] && echo A > @; npm test; rm @', 'f() { echo a > @; }; rm @',
+                          'if [ ! -f @ ]; then echo A > @; fi; rm @', 'case a in b) echo A > @;; esac; rm @', 'for f in a; do echo A > @; done; rm @',
+                          'false && (echo A > @); rm @', 'false && { echo A > @; }; rm @', '[ -f @ ] || echo A | sort > @; rm @'):
+                with self.subTest(komut):
+                    self.assertIsNotNone(kapi.neden(komut.replace('@', 'var.env'), kok))
+                    self.assertIsNone(kapi.neden(komut.replace('@', 'yok.env'), kok))
+
     def test_copy_into_an_existing_folder_does_not_free_the_folder(self):
         (self.root / 'arsiv').mkdir()
         (self.root / 'arsiv/eski.csv').write_text('x', encoding='utf-8')
@@ -311,7 +322,7 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_long_commands_stay_fast(self):
         for komut in ('echo ' + 'a ' * 20000, 'x=1 ' * 5000 + 'rm b', "cat <<'E'\n" + 'satır\n' * 5000,
                       'git ' + '--a ' * 5000, 'sudo -n 10 ' * 3000, 'A=1 -n 10 ' * 3000, '\n' * 20000, 'echo ' + '"a" ' * 20000, 'echo "' + 'a ' * 50000, 'echo ' + '"$(' * 3000, 'echo ' + '`' * 9999, '(' * 9999, 'rm {' * 5000, 'if ' * 9999, '${' * 9999, 'cd a; ' * 3000,
-                      'A=1; ' * 3000 + 'ls &' * 3000, "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000):
+                      'A=1; ' * 3000 + 'ls &' * 3000, 'eval ' * 19 + 'rm x', "bash -c '" + 'echo "a b"; ' * 5000 + "'", '<<E ' * 3000, "cat <<'E'\n" + '\n' * 20000):
             basla = time.monotonic()
             kapi.neden(komut, CWD)
             self.assertLess(time.monotonic() - basla, 3, komut[:20])

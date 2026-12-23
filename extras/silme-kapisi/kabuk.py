@@ -112,7 +112,7 @@ class Ayristirici:
             return 'bitti'
         if ad == 'time':
             self.bosluk()
-            self.i += 3 if self.bak('-p ') else 0
+            self.i += 3 if self.bak('-p ') or self.bak('-- ') else 0
         if ad in ATLA or ad in KAPAT.values():
             return None
         if ad in KAPAT:
@@ -153,7 +153,7 @@ class Ayristirici:
                 self.i += 1
                 self.bosluk()
             govde = self.asama('') if self.i < self.n else None
-            return Kayit(liste=[([govde], ';')], alt_kabuk=True, kosullu=False, yonler=[]) if isinstance(govde, Kayit) else None
+            return Kayit(liste=[([govde], ';')], alt_kabuk=True, kosullu=True, yonler=[]) if isinstance(govde, Kayit) else None
         return self.kuyruk(Kayit(liste=None, sozcukler=[ilk], yonler=[]))
 
     def kuyruk(self, asama):

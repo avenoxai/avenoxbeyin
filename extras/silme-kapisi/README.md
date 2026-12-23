@@ -24,7 +24,7 @@ Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argüma
 heredoc içindeki komutlar ayrıca denetlenir.
 
 Serbest olanlar: `rm` ve `find` için bu makinede `/tmp` altındaki belirli yollar (değeri bilinmeyen değişken ya da `ssh`
-ile uzak makine olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (son üçünde dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
+ile uzak makine olunca değil), aynı komutta `mktemp`, `>`, `>>`, `touch` ya da `cp` ile yaratılan dosya (`>>`, `touch`, `cp` ve koşula bağlı `>` için dosya önceden yoksa), çöp kutusuna taşıma (`gio trash`, `trash-put`), `git rm --cached`, `git restore --staged`,
 başka bir daldan dosya alma (`git checkout dal -- yol`), `/tmp` altındaki veritabanında SQL.
 
 Yalnız yazı olarak geçen komut durmaz: commit mesajı, `grep` deseni, kabuk yorumu, dosyaya yazılan heredoc,
@@ -73,6 +73,7 @@ Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundad
 - Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell komutları denetlenmez.
 - Komut metnine bakar: izin listesinde olmayan bir programa yazı olarak verilen `rm` de durdurulabilir (`awk '/git clean -f/'`).
   Heredoc ile dosyaya yazılıp sonra çalıştırılan betiğin içini görmez.
+- `if`/`case` dallarını sırayla okur; dallar arasındaki değişken ve `cd` farkını izlemez.
 - `cd` komutunun başarılı olduğunu varsayar; `cd /tmp/yok; rm -rf x` serbest geçer. `/tmp` altındaki sembolik bağlantıyı
   ve `source` ile yüklenen dosyanın değişkenleri değiştirmesini izlemez.
 - `claude -p` isteminin kökeni dökümde yazmaz, kullanıcı sözü sayılmaz: betikle başlatılan oturumda kapı alıntıyla açılmaz.

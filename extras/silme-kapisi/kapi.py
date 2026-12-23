@@ -53,7 +53,7 @@ METIN_PROGRAM = {'notify-send', 'gh', 'test', '[', '[[', 'pytest', 'beyin.py', '
 METIN_SECENEK = re.compile(r'--(?:not|notes?|neden|body|title|message|msg|metin|mesaj|aciklama|description|desc|subject|konu|baslik'
                            r'|ders|kanit|text|yorum|ozet|summary|reason|comment|karar|cevap|soru|dene)$')
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
-YEREL_KAYNAK = re.compile(r'HEAD\b|@(?:$|[~^{])')
+YEREL_KAYNAK = re.compile(r'HEAD\b|@(?:$|[~^])')
 GIT_METIN = {'commit', 'tag', 'notes', 'log', 'grep', 'merge', 'show'}
 
 
@@ -67,12 +67,13 @@ class Durum:
     def __init__(self, taban):
         self.taban, self.degisken, self.akis, self.yaratilan = taban, {}, {}, set()
         self.uzak, self.derinlik = False, 0
+        self.kosullu = False  # && || if döngü işlev: bu bölüm hiç çalışmayabilir
 
     def kopya(self, uzak=False):
         yeni = Durum(bilinmeyen_klasor() if uzak else self.taban)
         yeni.degisken, yeni.akis = dict(self.degisken), dict(self.akis)
         yeni.yaratilan = set() if uzak else self.yaratilan  # dosya alt kabuktan sonra da durur
-        yeni.uzak, yeni.derinlik = self.uzak or uzak, self.derinlik
+        yeni.uzak, yeni.derinlik, yeni.kosullu = self.uzak or uzak, self.derinlik, self.kosullu
         return yeni
 
 
@@ -247,10 +248,15 @@ def yaziyi_denetle(yazi, d):
 
 def listeyi_denetle(liste, d, giris):
     """Komutları sırayla denetler; toplam çıktısını döndürür."""
-    cikti, onceki, once = Akis(), ';', None
-    for boru, ayrac in liste:
+    cikti, onceki, once, dis_kosul = Akis(), ';', None, d.kosullu
+    for sira, (boru, ayrac) in enumerate(liste):
+        if onceki not in ('&&', '||'):
+            d.kosullu = dis_kosul
+        elif not (onceki == '&&' and yalniz_cd(liste[sira - 1][0])):  # cd başarılı sayılır
+            d.kosullu = True
         if onceki == '||':  # soldaki başarısızsa çalışır: cd olmamış sayılır, etkisi sonrası için belirsizdir
             dal = once.kopya()
+            dal.kosullu = True
             cikti += boruyu_denetle(boru, dal, giris)
             if dal.taban != once.taban:
                 d.taban = bilinmeyen_klasor()
@@ -265,13 +271,20 @@ def listeyi_denetle(liste, d, giris):
             if degisken is not None:
                 belirsizlestir(degisken, d)
         onceki = ayrac
+    d.kosullu = dis_kosul
     return cikti
+
+
+def yalniz_cd(boru):
+    sozcukler = getattr(boru[0], 'sozcukler', None)
+    return len(boru) == 1 and bool(sozcukler) and sozcukler[0].parcalar[:1] == [('duz', 'cd', False)]
 
 
 def belirsizlestir(once, d):
     """Koşullu çalışan bölüm bilinen bir değişkeni değiştirdiyse hangi değerin kaldığı bilinmez."""
     for ad in once:
-        if d.degisken.get(ad) != once[ad]:
+        yeni = d.degisken.get(ad, '')
+        if yeni != once[ad] and not (gecici_mi(posixpath.normpath(yeni)) and gecici_mi(posixpath.normpath(once[ad]))):
             unut(ad, d)
 
 
@@ -298,14 +311,17 @@ def asamayi_denetle(asama, d, giris):
                 dosyalar.append((yon.tur, hedef))
     if asama.liste is not None:
         degisken, taban = dict(d.degisken), d.taban
-        cikti = listeyi_denetle(asama.liste, d.kopya() if asama.alt_kabuk else d, giris)
+        ic = d.kopya() if asama.alt_kabuk else d
+        dis_kosul, ic.kosullu = d.kosullu, d.kosullu or asama.kosullu
+        cikti = listeyi_denetle(asama.liste, ic, giris)
+        d.kosullu = dis_kosul
         if asama.kosullu:
             belirsizlestir(degisken, d)
             d.taban = d.taban if d.taban == taban else bilinmeyen_klasor()
     else:
         cikti = komutu_denetle([s for w in asama.sozcukler for s in degerlendir(w, d)], d, giris)
     for tur, hedef in dosyalar:
-        yaratildi(hedef, d, vardi='>>' not in tur)
+        yaratildi(hedef, d, vardi='>>' not in tur and not d.kosullu)
         if not re.search(r'\.(?:md|log)$|^/dev/', hedef):
             cikti.calissin(d, govde=False)
         cikti = Akis()
@@ -405,14 +421,14 @@ def sarmali_soy(sozler, d, giris):
     return sozler, d, False
 
 
-def kabuk_metni(sozler, d, giris, uzak=False):
+def kabuk_metni(sozler, d, giris, uzak=False, ayni_kabuk=False):
     """Sözcükleri birleştirip kabuk olarak denetler (bash -c, ssh, eval, trap)."""
     yazi = ' '.join(s.yazi for s in sozler)
     for soz in sozler:
         soz.akis.calissin(d)
     if '$' in yazi:  # while read c; do ssh ev "$c"; done <<E
         giris.calissin(d)
-    metni_calistir(yazi, d.kopya(uzak), giris)
+    metni_calistir(yazi, d if ayni_kabuk else d.kopya(uzak), giris)
 
 
 def kabuk(args, d, giris):
@@ -432,8 +448,7 @@ def su(args, d, giris):
 
 
 def degerlendirici(args, d, giris):
-    kabuk_metni(args, d, giris)
-    metni_calistir(' '.join(s.yazi for s in args), d, giris)  # eval bu kabukta çalışır; atamaları kalır
+    kabuk_metni(args, d, giris, ayni_kabuk=True)  # eval'in atamaları ve cd'si kalır
 
 
 def trap(args, d, giris):
@@ -688,14 +703,15 @@ def temiz(yazi):
 
     İç içe blok dıştakiyle birlikte gider. Kapanışı olmayan blok mesajın sonuna kadar sürer."""
     etiketler, sonuc, yer, i = list(ETIKET.finditer(yazi)), '', 0, 0
+    son_kapanis = {(e.group(2), e.group(3).strip()): e for e in etiketler if e.group(1)}  # aynı kimliğin sonuncusu
     while i < len(etiketler):
         ac = etiketler[i]
         ad, kimlik = ac.group(2), ac.group(3).strip()
         if ac.group(1) or kimlik.endswith('/'):
             i += 1
             continue
-        son = next((e.end() for e in reversed(etiketler) if e.group(1) and (e.group(2), e.group(3).strip()) == (ad, kimlik)
-                    and e.start() > ac.start()), None) if kimlik else None  # kapanış açılışın kimliğini taşır
+        kapanis = son_kapanis.get((ad, kimlik)) if kimlik else None  # kapanış açılışın kimliğini taşır
+        son = kapanis.end() if kapanis and kapanis.start() > ac.start() else None
         if son is None:
             son, derinlik = len(yazi), 1
             for e in itertools.islice(etiketler, i + 1, None):
