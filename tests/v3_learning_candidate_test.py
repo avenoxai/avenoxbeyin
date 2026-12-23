@@ -135,10 +135,10 @@ class LearningCandidateLedgerTest(unittest.TestCase):
         self.assertIsNotNone(res)
         self.assertEqual(res.get('decision'), 'block')
         self.assertIn("Öğrenilen: yok", res.get('reason', ''))
-        # The command in the reminder runs on every platform and names this session, so a
+        # The command in the reminder runs on this platform and names this session, so a
         # harness without a session variable (Codex) stages into the right window.
-        self.assertIn('python3 beyin.py learn --session ' + session_hash + ' --candidate', res['reason'])
-        self.assertNotIn('py -3', res['reason'])
+        self.assertIn(hook._local_cli('python3 beyin.py') + ' learn --session ' + session_hash + ' --candidate',
+                      res['reason'])
 
         # Subsequent Stop passes open (agent answered challenge or routine edit)
         res2 = hook.receipt_reminder(payload_stop, self.state, 'claude', 'Stop', vault=self.vault)
@@ -257,7 +257,7 @@ class LearningCandidateLedgerTest(unittest.TestCase):
                 self.engine.receipt('old-cli-' + name, 'İş bitti.\n' + line, ['notes/task.md'], 'claude',
                                     session=session_hash)
                 res = hook.receipt_reminder({'session_id': session_id}, self.state, 'claude', 'Stop', vault=self.vault)
-                self.assertEqual(res, {'decision': 'block', 'reason': reason})
+                self.assertEqual(res, {'decision': 'block', 'reason': hook._local_cli(reason)})
 
     def test_stop_walks_the_knowledge_tree_only_when_a_reminder_is_due(self):
         from unittest import mock
