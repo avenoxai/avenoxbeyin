@@ -312,7 +312,11 @@ class IngestHandler(BaseHTTPRequestHandler):
             pass
 
     def _discard_body(self):
-        """Read what the client is still sending, so the close does not reset the reply away."""
+        """Read what the client is still sending, so the close does not reset the reply away.
+
+        No token is needed to get here, so a refused client lingers only while connections are plentiful."""
+        if not self.server.has_spare_room(self.client_address):
+            return
         try:
             self.connection.shutdown(socket.SHUT_WR)
             self.read_deadline = time.monotonic() + REFUSED_BODY_SECONDS
@@ -768,6 +772,14 @@ class IngestServer(ThreadingHTTPServer):
                     return True
             if not self._make_room(key if address_full else None):
                 return False
+
+    def has_spare_room(self, client_address) -> bool:
+        """At most half of each cap is in use; the other half is kept for clients with a capture."""
+        key = self._address_key(client_address)
+        with self._slot_lock:
+            return (len(self._slots) <= MAX_CONNECTIONS // 2 and
+                    (not self._per_address_limited(key) or
+                     self._open_by_address.get(key, 0) <= MAX_CONNECTIONS_PER_ADDRESS // 2))
 
     def _forget(self, request) -> bool:
         slot = self._slots.pop(request, None)

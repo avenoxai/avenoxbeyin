@@ -85,6 +85,46 @@ class IngestRefusalDeliveryTest(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(server._slots, {})
 
+    def test_the_answer_ends_at_once_and_only_a_refusal_lingers(self):
+        def answer(client):  # read to the end of the stream; the 10 s client timeout is far below the wait
+            received = b''
+            while chunk := client.recv(65536):
+                received += chunk
+            return int(received.split(b' ', 2)[1])
+
+        with patch.multiple(ingest_server, REFUSED_BODY_SECONDS=60.0, READ_TIMEOUT_SECONDS=60.0):
+            server = self.serve()
+            refused = self.connect(server, 'Content-Length: 30')
+            self.assertEqual(answer(refused), 401)
+            self.assertEqual(len(server._slots), 1)  # still open, waiting for the body
+            refused.close()
+            accepted = self.connect(server, f'Authorization: Bearer {TOKEN}', 'Content-Length: 5')
+            accepted.sendall(b'selam')
+            self.assertEqual(answer(accepted), 201)
+            deadline = time.monotonic() + 10
+            while server._slots and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(server._slots, {})  # the client has not closed its side
+
+    def test_refused_clients_that_stay_open_do_not_take_the_place_of_a_capture(self):
+        # Any client reaches a refusal without a token; lingering ones must not fill the caps.
+        limits = {'total': patch.object(ingest_server, 'MAX_CONNECTIONS', 8),
+                  'per address': patch.object(ingest_server.IngestServer, '_per_address_limited',
+                                              staticmethod(lambda key: True))}
+        for name, patcher in limits.items():
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                stack.enter_context(patcher)
+                stack.enter_context(patch.multiple(ingest_server, REFUSED_BODY_SECONDS=60.0, READ_TIMEOUT_SECONDS=60.0))
+                server = self.serve()
+                for _ in range(12):
+                    self.connect(server, 'Content-Length: 30')
+                deadline = time.monotonic() + 10
+                while len(server._slots) > 4 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                client = self.connect(server, f'Authorization: Bearer {TOKEN}', 'Content-Length: 5')
+                client.sendall(b'selam')
+                self.assertEqual(int(client.recv(4096).split(b' ', 2)[1]), 201)
+
 
 if __name__ == '__main__':
     unittest.main()
