@@ -497,6 +497,32 @@ içlerindeki eski Beyin girdileri, Windows'un PowerShell `-EncodedCommand` biçi
 kurulumda Beyin'in kendi girdisi olarak tanınır ve yenileriyle değiştirilir; yanlarında
 çalışmayan bir kopya kalmaz.
 
+### Eski state'e artık ulaşılamıyorsa
+
+Kurulumun yapıldığı makine yoksa ya da vault, kapanınca state'i silinen geçici bir ortamda
+kurulduysa `--state` ile verilecek eski klasör de yoktur
+([#1148](https://github.com/avenoxai/avenoxbeyin/issues/1148)). O zaman bu makinede yeni bir
+kayıt oluştur. Kurucu notlarına dokunmaz, yalnız listelediği kurulum dosyalarını yeniden yazar:
+
+1. Vault'un yedeğini al.
+2. Doğrulanmış paketin kurucusunu önce `--plan` ile çalıştır; bu adım hiçbir şey yazmaz:
+
+   ```text
+   python3 scripts/install_v3.py --vault "/yol/Beynim" --plan
+   ```
+
+3. Hata iletisinde `Unmanaged file conflict` ile başlayan her yolu, klasör düzenini koruyarak
+   vault'un **dışındaki** bir klasöre taşı. Silme: bir dosyaya kendi satırını eklediysen o satır
+   yalnız orada kalır. İletide `G\u00fcncelle` gibi görünen ad `Güncelle`dir.
+4. Aynı komutu `--plan` olmadan çalıştır. Kurucu taşıdığın dosyaları bu makinenin yollarıyla yazar.
+5. `python3 beyin.py doctor` çıktısında `hook_paths` durumu `ok` olmalıdır. Kendi satırların varsa
+   kenara aldığın kopyadan geri ekle; skill metninin yeri `.agents/skills-local/<skill>.md`
+   dosyasıdır.
+
+Vault paketle aynı sürümdeyse liste yalnız yol taşıyan birkaç dosyadır. Vault eski bir sürümde
+kaldıysa `.claude/scripts/` altındaki betikler de listeye girer; adımlar aynıdır. Eski sürümün
+`beyin.py update` komutunu bu vault'ta çalıştırma, paketin kurucusunu kullan.
+
 ## Nasıl doğrulandı
 
 Windows 11, Git 2.55 (`core.autocrlf=true`), Python 3.13, `main` @ db1f23d. Yerel bir çıplak
