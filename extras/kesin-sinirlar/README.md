@@ -45,13 +45,18 @@ Bu paket yapılan bir işi durdurur. Unutulan işi ölçmek için [Kanıt denet�
 ## Sınırlar
 
 - **Güvenlik sınırı değildir.** Unutkanlığı yakalar, kötü niyeti değil. Betik ya da `python -c` içinden yapılan
-  işi, git takma adlarını, `cp`/`mv` ile taşınan dosyayı ve çift tırnak içindeki `$(...)` komutunu görmez.
+  işi, MCP araçlarını, git takma adlarını, `eval`, `ssh` ya da `docker exec` ile çalışan komutu, `cp`, `mv`,
+  `sed -i`, `curl -o` ya da `Copy-Item` ile yazılan dosyayı ve çift tırnak ya da heredoc içindeki `$(...)` komutunu görmez.
+- `rm`, `git checkout -- .`, `git branch -D` gibi silmeleri durdurmaz; yalnız tablodaki işleri tanır.
+- Tek bir komutu yasaklamak istiyorsanız Claude Code'un `permissions.deny` listesi yeter
+  (`"Bash(git reset --hard *)"`). Bu paket aynı işin farklı yazımlarını (`git push origin +dal`, `git push -uf`)
+  ve kasaya kod yazmayı da tanır, kuralı `Kurallar.md`'de tek yerde tutar.
 - Komut metnini okur, tam bir kabuk çözümleyicisi değildir. `cd`'yi izler; hedefinde değişken olan yolu
   bilemediği için serbest bırakır.
 - İşaretler ajanın düzenleyebildiği bir dosyadadır. Ajan işareti silerse engel kalkar.
 - Yalnız Claude Code. Diğer istemcilerde kural bugünkü gibi metin olarak kalır.
 - Kancanın kendi arızası (bozuk girdi, okunamayan kural dosyası, eksik bayrak) işi durdurmaz; çıkış 1 ile stderr'e
-  yazar.
+  yazar. Claude Code süresi dolan kancayı da engel saymaz.
 
 Dosya yazmaz, kayıt tutmaz, ağ ve model çağrısı yapmaz. Python 3.11+ standart kütüphanesi yeterlidir.
 
