@@ -2881,26 +2881,29 @@ class MemoryStore:
                 stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
                 if stored is None or stored[0] != epoch:
                     return self._records(), None
-                rows = db.execute(
-                    'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
-                    'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id').fetchall()
-        except (sqlite3.OperationalError, OSError):
+                records, signatures = [], {}
+                # Row by row, as in _records: Windows has no alarm that could interrupt a fetchall.
+                for payload, source, *signature, digest in db.execute(
+                        'SELECT r.payload, s.source, s.size, s.mtime_ns, s.ctime_ns, s.ino, s.payload_sha256 '
+                        'FROM records r LEFT JOIN source_signatures s ON s.id=r.id ORDER BY r.id'):
+                    _check_deadline()
+                    record = json.loads(payload)
+                    if records and records[-1]['id'] == record['id']:
+                        signatures.pop(record['id'], None)  # two sources claim this id: read it
+                        continue
+                    records.append(record)
+                    if source == record.get('source') and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest:
+                        signatures[record['id']] = tuple(signature)
+        except OSError:
             return self._records(), None
-        records, signatures = [], {}
-        for payload, source, *signature, digest in rows:
-            _check_deadline()
-            record = json.loads(payload)
-            if records and records[-1]['id'] == record['id']:
-                signatures.pop(record['id'], None)  # two sources claim this id: read it
-                continue
-            records.append(record)
-            if (digest and source == record.get('source')
-                    and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest):
-                signatures[record['id']] = (source, tuple(signature))
+        except sqlite3.OperationalError as exc:
+            if 'no such table' not in str(exc):
+                raise  # a lock: the caller's fallback waits for it once more, not twice
+            return self._records(), None
 
         def unchanged(record, path):
             known = signatures.get(record['id'])
-            return known is not None and known == (record['source'], _stat_signature(source_stat(path)))
+            return known is not None and known == _stat_signature(source_stat(path))
         return records, unchanged
 
     @staticmethod

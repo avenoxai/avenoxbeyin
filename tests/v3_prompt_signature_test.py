@@ -7,6 +7,7 @@ rewrite that keeps size and times can still affect ranking.
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
@@ -221,6 +222,40 @@ class PromptSignatureTest(unittest.TestCase):
             os.replace(target, path)
             self.skipTest(f'symlinks unavailable: {exc.errno}')
 
+    def test_the_deadline_is_checked_while_the_index_is_read(self):
+        # Windows has no alarm that could interrupt a read of all rows at once.
+        seen, connect = [], runtime.sqlite3.connect
+
+        class Rows(sqlite3.Cursor):
+            def __next__(self):
+                row = super().__next__()
+                seen.append(1)
+                return row
+
+            def fetchall(self):
+                return list(self)
+
+        class Database(sqlite3.Connection):
+            def execute(self, *args):
+                return self.cursor(Rows).execute(*args)
+
+        def check():
+            if len(seen) >= 3:
+                raise runtime.ContextDeadlineExceeded
+        with patch.object(runtime.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)), \
+                patch.object(runtime, '_check_deadline', check):
+            self.assertRaises(runtime.ContextDeadlineExceeded, self.store._signed_records)
+        self.assertEqual(len(seen), 3)
+
+    def test_a_locked_index_is_waited_for_once(self):
+        self.store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True, busy_timeout=0.05)
+        lock = sqlite3.connect(self.store.database, isolation_level=None)
+        self.addCleanup(lock.close)
+        lock.execute('BEGIN EXCLUSIVE')
+        with patch.object(self.store, '_records') as again, self.assertRaises(sqlite3.OperationalError):
+            self.store._signed_records()
+        again.assert_not_called()
+
     def test_ordinary_edit_is_read_and_left_out(self):
         self.write('target', 'Nebula kalibrasyon planı iptal edildi.')
         result, read = self.search()
@@ -244,6 +279,7 @@ class PromptSignatureTest(unittest.TestCase):
                 result, read = self.search()
                 self.assertEqual(self.ids(result), {'target', 'second'})
                 self.assertEqual(len(set(read)), 14)
+                self.assertTrue(result.evidence)  # still the passage search, not the whole-note fallback
                 with self.store._connect() as db:
                     db.execute("DELETE FROM metadata WHERE key='source_signature_epoch'")
                 self.sync()
