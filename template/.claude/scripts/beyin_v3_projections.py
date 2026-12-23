@@ -1567,12 +1567,18 @@ def receipt_view_plan(engine, db, warnings):
     return _receipt_view_contents(engine, db, warnings, plan_only=True)
 
 
-def _literal_path_placeholders(summary):
-    """Obsidian treats a bare path segment like /<project>/ as an open HTML tag."""
+_VOID_HTML_TAGS = frozenset({'br', 'hr'})
+_BARE_OPEN_TAG = re.compile(r'<([a-zA-Z][\w-]*)>')
+_CLOSE_TAG = re.compile(r'</([a-zA-Z][\w-]*)\s*>')
+
+
+def _literal_unclosed_tags(summary):
+    """Obsidian treats an unclosed bare <tag> like /<project>/ or <time> as an open HTML tag."""
     parts = re.split(r'(`+)', summary)
     # An unmatched run is literal text, not a code span extending to the end.
     last = {parts[i]: i for i in range(1, len(parts), 2)}
     delimiter = None
+    plain_indices = []
     for i, part in enumerate(parts):
         if i % 2:
             if delimiter is None and last[part] > i:
@@ -1580,7 +1586,17 @@ def _literal_path_placeholders(summary):
             elif delimiter == part:
                 delimiter = None
         elif delimiter is None:
-            parts[i] = re.sub(r'(?<=/)<([a-zA-Z][\w-]*)>(?=/)', r'&lt;\1&gt;', part)
+            plain_indices.append(i)
+    closed = {match.group(1).lower() for i in plain_indices for match in _CLOSE_TAG.finditer(parts[i])}
+
+    def replace(match):
+        tag = match.group(1)
+        if tag.lower() in _VOID_HTML_TAGS or tag.lower() in closed:
+            return match.group(0)
+        return f'&lt;{tag}&gt;'
+
+    for i in plain_indices:
+        parts[i] = _BARE_OPEN_TAG.sub(replace, parts[i])
     return ''.join(parts)
 
 
@@ -1622,8 +1638,8 @@ def _receipt_view_contents(engine, db, warnings=None, *, include_human_daily=Fal
             continue
         withheld = plan_only or event['event_id'] in protected or bool(hidden.intersection(_event_refs(event)))
         summary = WITHHELD_SUMMARY if withheld else event['summary']
-        if not released_format and '/<' in summary:
-            summary = _literal_path_placeholders(summary)
+        if not released_format and '<' in summary:
+            summary = _literal_unclosed_tags(summary)
         # The agent-chosen event id usually names the same work as the summary, so a
         # withheld receipt keeps the bare hash link, as recap shows no event id either.
         grouped[day].append((_receipt_instant(event['created_at']), event['created_at'], source, summary,
