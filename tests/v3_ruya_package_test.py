@@ -15,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 SUITE_TIMEOUT = 600
 
 
-class RuyaLab(unittest.TestCase):
+class RuyaPackage(unittest.TestCase):
     def suite(self, path):
         with tempfile.TemporaryDirectory() as tmp:
             env = inherited_env(BEYIN_ENGINE_ROOT=str(ROOT/"template/.claude/scripts"),
                                 RUYA_CONFIG=str(Path(tmp)/"absent.json"))
             result = subprocess.run(
-                [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT/"tests"/"ruya_lab_discover.py"), "discover",
+                [sys.executable, "-I", "-B", "-X", "utf8", str(ROOT/"tests"/"ruya_discover.py"), "discover",
                  "-s", str(ROOT/"extras"/path), "-p", "test_*.py"],
                 env=env, cwd=tmp, capture_output=True, text=True, encoding="utf8", timeout=SUITE_TIMEOUT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -29,7 +29,7 @@ class RuyaLab(unittest.TestCase):
 
     def test_upgrade_accepts_windows_newlines_but_not_changed_escape_sequences(self):
         import runpy
-        files = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))["files"]
+        files = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))["files"]
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp).resolve()
             script = folder/"example.py"
@@ -40,14 +40,14 @@ class RuyaLab(unittest.TestCase):
             script.write_bytes(b'line = "\\n"\n')
             self.assertNotEqual(files(folder), original)
 
-    def test_imported_guide_does_not_require_the_adjacent_lab_directory(self):
-        guide = (ROOT/"extras/ruya/README.md").read_text(encoding="utf8")
-        self.assertNotIn("](../ruya-lab/", guide)
-        self.assertRegex(guide, r"https://github\.com/avenoxai/avenoxbeyin/blob/[0-9a-f]{40}/extras/ruya-lab/README\.md")
+    def test_guide_ships_with_automation(self):
+        package = ROOT / "extras/ruya"
+        self.assertIn("](OTOMASYON.md)", (package/"README.md").read_text("utf8"))
+        self.assertTrue((package/"OTOMASYON.md").is_file())
 
     def test_rollback_refuses_ambiguous_original_bytes(self):
         import runpy
-        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp).resolve()
             (vault/"beyin.py").touch()
@@ -69,7 +69,7 @@ class RuyaLab(unittest.TestCase):
     def test_rollback_refuses_ambiguous_bytes_whichever_backup_sorts_first(self):
         # "g" sorts after every UUID hex name, so the real backup is the first candidate here.
         import runpy
-        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp).resolve()
             (vault/"beyin.py").touch()
@@ -100,14 +100,14 @@ class RuyaLab(unittest.TestCase):
             result = subprocess.run([sys.executable, "-I", "-X", "utf8", str(skill/"ruya.py"), "projects", "--enable"],
                                     env=env, cwd=base, capture_output=True, text=True, encoding="utf8", timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(sorted(p.name for p in skill.iterdir() if p.is_dir()), [])
+            self.assertEqual(list(skill.rglob("__pycache__")), [])
 
     def test_upgrade_follows_client_links_to_the_shared_copy(self):
         # Outside Windows skill-import links .claude and .kiro to the .agents copy by default.
         import os
         import runpy
         import shutil
-        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp).resolve()
             (vault/"beyin.py").touch()
@@ -140,7 +140,7 @@ class RuyaLab(unittest.TestCase):
 
     def test_roundtrip(self):
         import runpy
-        lab = runpy.run_path(str(ROOT/"extras/ruya-lab/upgrade.py"))
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
         apply = lab["apply"]
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp).resolve()
@@ -162,13 +162,13 @@ class RuyaLab(unittest.TestCase):
             self.assertEqual(lab["files"](target),lab["BASE"])
 
     def test_research(self):
-        self.suite("ruya-lab/research")
+        self.suite("ruya/research")
 
     def test_reviews(self):
         self.suite("ruya")
 
     def test_automation(self):
-        self.suite("ruya-lab/auto")
+        self.suite("ruya/auto")
 
 
 if __name__ == "__main__":

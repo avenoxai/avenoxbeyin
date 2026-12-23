@@ -1,3 +1,7 @@
+# 0.6.0
+
+Tek Rüya paketi, E5 kurulumu ve Jev rehberi, isteğe bağlı sürekli 48 saat, Windows görevleri, sohbet bağlantısı ve ayrı review_only sayımı. Eski deneyler kendiliğinden uzamaz.
+
 # Rüya sürüm geçmişi
 
 ## 0.5.7 · 21 Aralık 2026

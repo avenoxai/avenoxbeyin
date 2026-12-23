@@ -197,10 +197,12 @@ def _research(vault, trial, now, rows, encoder=None):
         c.execute("PRAGMA query_only=ON")
         c.execute("BEGIN")
         meta = {k: json.loads(v) for k, v in c.execute(
-            "SELECT k,v FROM meta WHERE k IN ('bind','version','start','end','mode','render_pending','interval_hours')")}
+            "SELECT k,v FROM meta WHERE k IN ('bind','version','start','end','mode','render_pending','interval_hours','continuous')")}
         if Path(meta["bind"][0]) != vault:
             raise ValueError("Wrong trial vault")
         start, end = meta["start"], meta["end"]
+        if meta.get("continuous") is True and meta.get("interval_hours")==48 and end-start==604800:
+            end = math.inf
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
         period = meta.get("interval_hours", 12) * 3600
         next_time = start + max(0, math.floor((now.timestamp() - start) / period) + 1) * period

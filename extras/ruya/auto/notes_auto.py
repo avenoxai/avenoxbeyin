@@ -19,7 +19,7 @@ import sys
 import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
-V3 = ROOT / "ruya-lab/research"
+V3 = ROOT / "ruya/research"
 IDENTITIES = V3 / "live" / "remote-identities.json"
 for directory in (V3, ROOT/"ruya"):
     if str(directory) not in sys.path:

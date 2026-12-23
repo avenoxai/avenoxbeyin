@@ -35,7 +35,9 @@ class EvaluateTest(unittest.TestCase):
                 ):
                     data = dict(id=key, choice=choice, origin=origin, note="private-sentinel")
                     conn.execute("INSERT INTO delivery_log VALUES(?,?,?)", (START, kind, json.dumps(data)))
+                conn.execute("INSERT INTO delivery_log VALUES(?,?,?)",(START,"review_only","{}"))
                 report = _delivery(conn, home, START, START+1)
+                self.assertEqual(report["log_counts"]["review_only"],1)
             self.assertEqual(report["decisions"], {"beklet":1, "uygula":1, "reddet":1})
             self.assertEqual(report["latest_card_decisions"], {"answer:uygula":1, "feedback:reddet":1})
             self.assertEqual(report["archived_feedback"], {"legacy:reddet":1, "draft:not":1})
@@ -56,7 +58,9 @@ class EvaluateTest(unittest.TestCase):
                                             ("5"*16, "reddet", "Müşteri Şifre Arşivi")):
                     data = dict(id=key, choice=choice, origin=origin)
                     conn.execute("INSERT INTO delivery_log VALUES(?,?,?)", (START, "feedback", json.dumps(data)))
+                conn.execute("INSERT INTO delivery_log VALUES(?,?,?)",(START,"review_only","{}"))
                 report = _delivery(conn, home, START, START+1)
+                self.assertEqual(report["log_counts"]["review_only"],1)
             self.assertEqual(report["decisions"], {"kapsam":1})
             self.assertEqual(report["latest_card_decisions"], {"feedback:kapsam":1})
             self.assertEqual(report["archived_feedback"], {})

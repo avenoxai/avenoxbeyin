@@ -1,22 +1,12 @@
-# Rüya 0.5.7 · Araştırma ve inceleme
+# Rüya 0.6.0 · Otomasyon
 
-**Kapalı başlar.** [Elle inceleme](../ruya/README.md) için model, ek Python paketi veya görev gerekmez. Bu klasör zamanlayıcı kurmaz. Bir özelliğin ayarını açmak izin verir, çalıştırmak için ilgili komut gerekir. Temel V3 aramasını ve sohbet kancasını değiştirmez.
+Önce [tek kurulum rehberini](README.md) uygulayın. Aşağıda bağımsız çalıştırma ve yükseltme ayrıntıları var. Programları kurulu Rüya dizininden çağırın. Ek görevler ve sohbet bağlantısı açık seçim gerektirir.
 
-## Kısa başlangıç
+## Geçiş
 
-Ajanına “Rüya için önce yerel kurulum planını göster” diyebilirsin. Kaynak dizini bulunan bir bilgisayarda, [elle inceleme](../ruya/README.md) için aşağıdaki ilk adım yeterli. Otomatik araştırma ayrı izinlerle açılır ve model kotası veya ücret kullanabilir.
+0.5.7 ve daha eski sürümlerdeki ayrı kaynak dizinlerini ve görevlerin komutlarını yedekleyin. Eski araştırmayı kendiliğinden uzatmıyoruz. Açık hafta varsa bitirin veya durdurun. Özel kurulumda yedekleri ve ayarları koruyun. Yeni deneyi ayrı boş dizinlerle kurun. Yeniden taramada geçmişteki konular tekrar çıkabilir. Zamanlayıcılar varsayılan ayar dosyasını kullanır. Elle çalıştırmada RUYA_CONFIG ayrı bir mutlak yola işaret edebilir. Önceki ayar, izinler ve görevler otomatik taşınmaz.
 
-[0.5.7 değişiklikleri ve yükseltme notları](CHANGELOG.md)
-
-## Kurulum
-
-Python 3.11+ ile bir kaynak kopyasını kasa dışında tutun. Komutlarda çalışma dizini bu klasör, KASA ve diğer büyük harfli yer tutucular tırnak içinde mutlak yollardır.
-
-1. Kurulu güncel V3 kasasını eşitleyin. İlk kurulumda kasanın kökünde `python beyin.py skill-import --source PAKET --plan` çalıştırın. PAKET bu depodaki `extras/ruya` dizinidir. Planı inceleyip aynı komutu `--plan` olmadan çalıştırın. Yalnız elle inceleyecekseniz burada durun.
-2. Mevcut dört dosyalı resmî pakette ikinci içe aktarma ad çakışması verir. İstemcileri ve Rüya görevlerini durdurun. `python -I -B upgrade.py KASA` ile hedefleri görün, ardından `--apply` ekleyin. Yardımcı yalnız doğrulanmış özgün dosyaları olan istemci dizinlerini taşır, özgün kopyaları skills dışında saklar. Fazladan dosya, özel değişiklik veya farklı sürüm varsa durur. İçe aktarma geçmişini ve eski inceleme notlarını değiştirmez. Eski özet aracı kendi izini korur. Yeni incelemenin ilk penceresi son yedi gündür. İlkinde ortak konular yeniden görünebilir.
-3. Otomasyon için yalnız hesap sahibinin eriştiği, depo, kasa, sohbet ve bulut dışında iki ayrı yerel dizin oluşturun. `trial` araştırmayı, `private` dönem raporları ile karar geçmişini taşır. Dizinde içerik, konuşma eşlemesi ve yerel yollar bulunabilir. Vektör dosyası Windows DPAPI kullanır, diğer dosyalar için işletim sistemi erişim izinleri gerekir.
-4. [Örnek ayarları](settings.example.json) kendi ev dizininizde `.ruya/settings.json` olarak saklayın veya `RUYA_CONFIG` ile ayrı bir mutlak dosya seçin. Her yolu kendi kurulumunuza göre değiştirin. `skill` kurulu ruya klasörü, `project` Claude projeleri altındaki seçili **tek** dizin, `state` doğru V3 durum dizinidir. Yanlış veya başka kasanın durum dizinini kullanmayın. `auto_dir` ve `research_dir` bu klasördeki güvenilir kod dizinlerine bağlanır. Bu ayarlar yürütülebilir program seçtiğinden başkasından gelen dosyayı çalıştırmayın.
-5. `trial/remote-identities.json` dosyasını yerelde oluşturun. Örnek `{"hard":["Örnek Soyadı"],"aliases":["KurguKullanıcı"]}` içindeki adları değiştirin. İlk grupta eşleşen metin elenir, ikinci grupta takma ad uygulanır. Önce hangi not ve proje içeriklerini paylaşma izniniz olduğunu belirleyin. Otomatik maskeleme anonimlik garantisi vermez.
+Kurucu özgün dört dosyalı paketi ve değiştirilmemiş 0.5.7 becerisini tanır. Kasa dışındaki kaynak dizininden `python -I -B upgrade.py KASA` planı gösterir. --apply seçeneği tanınan dosyaları yedekler ve tüm paketi birlikte değiştirir. KASA tam yol olmalı. Farklı yedekler varsa geri dönüş elle inceleme gerektirir.
 
 ## İzinler ve maliyet
 
@@ -54,9 +44,9 @@ python -I -B -X utf8 auto/runner.py view
 
 `probe` yerel seçimi ve güncelliği dener, özel indeks yazabilir. `run` için hem astra hem ilgili dönem etkin olmalıdır. Dönem başına ilk başarılı sonuç korunur. Başarısız model denemesi en fazla bir kez tekrar edilebilir ve ücret doğurabilir. `view` için `center` izni gerekir. Bu komut yalnız görünümü yeniler. Özel rapor oluşmadıysa boş takvimi gösterir. Kaynak not, erişim kuralı veya yönetilen metin değiştiğinde işlemin durma nedenini araştırın. Merkezi yeniden kurmak için ücretli akışı tekrarlamayın.
 
-Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.5.7, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3, 0.5.4, 0.5.5 ve 0.5.6 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
+Özel raporun yanındaki packet.json ile kurulu becerinin review ve close komutlarını çalıştırın. Aynı project yolunu ve state için **private/history** yolunu kullanın. Yalnız o koşudaki seçilmiş iletiler kapatılır. Sohbet taraması başarısız olursa yalnız notları içeren rapordan karar paketi oluşturulmaz. Tarama başarılı ama uygun ileti yoksa notlar yine bir karar paketine bağlanabilir. 0.6.0, diğer tüm ayarlar ve kanıtlar doğrulanırsa 0.5.3, 0.5.4, 0.5.5, 0.5.6 ve 0.5.7 paketlerini de inceleyebilir. Kullanıcının her öneri için açık kararı gerekir. Onay, uygulama ve sonraki fayda bildirimi ayrı kayıtlardır.
 
-## Yedi günlük araştırma
+## Araştırma ve ilk hafta ölçümü
 
 Araştırma işçisi Windows gerektirir. Ayrı ve kalıcı bir Python ortamında numpy, onnxruntime, tokenizers ve pywin32 kullanır. Başka bir deneyin geçici ortamını seçerseniz o ortam kaldırıldığında araştırma durur. Güvenilir yerel çok dilli E5-base ONNX modelinin 768 boyutlu model.onnx ve tokenizer.json dosyalarını e5_dir altına koyun. e5_python bu ortamın yorumlayıcısıdır. Ağırlıklar dağıtıma girmez. Çevrimdışı işçi öneklerle kodlar, 192 token sınırı ve ortalama havuzlama kullanır.
 
@@ -69,7 +59,7 @@ python -E -s -B -X utf8 research/evaluate.py --home TRIAL
 python -E -s -B -X utf8 research/queue_store.py --vault KASA --home TRIAL show
 ~~~
 
-Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. Yeni deneyde ilk cycle hemen, sonraki çağrılar 48 saatte bir yapılabilir. 168 saatte dört fırsat vardır. Son aralık 24 saat sürer. Öneri sunumları arasında da 48 saat beklenir. Eski deneyler 12 saatlik araştırma ve 24 saatlik sunum aralığını korur. Harici zamanlayıcıyı ayrıca ayarlayın. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
+Sadece yeni dizinde init ve start çalıştırın. Başlamadan önce `research` ve `astra` izinlerini, CLI özetini ve kimlik filtresini kontrol edin. `cycle` bir zaman aralığını ayırdıktan sonra başarısız olursa o aralık yeniden kullanılmaz. Yeni deneyde ilk cycle hemen, sonraki çağrılar 48 saatte bir yapılabilir. İlk raporda 168 saatte dört fırsat vardır. continuous kapalıysa son aralık 24 saat sürer. Açıksa aynı takvim devam eder. Öneri sunumları arasında da 48 saat beklenir. Eski deneyler 12 saatlik araştırma ve 24 saatlik sunum aralığını korur. Harici zamanlayıcıyı ayrıca ayarlayın. Atlanan fırsatlar geriye doldurulmaz. Sonuç raporunda 0.3.0 deneme veri biçimi korunur. Yeni koşular ayrıca yazılım sürümünü kaydeder. show görünümü ve eskiyen durumları günceller. Salt ölçüm için evaluate kullanın. Teslim için delivery.take yerel bağlayıcıdır, çağrısı teklif hakkını tüketebilir. Temel kancaya otomatik eklenmez. Görünüm teslim sayılmaz.
 
 Karar için show yerine kullanıcının açık seçimiyle `answer KART beklet --hours 24`, `answer KART reddet --note GEREKÇE` veya `answer KART uygula` kullanın. Ayrı sonuç örneği `outcome KART faydali --note KANIT`. Kaynak düzenlemesi ve beceri etkinleştirmesi ayrıca onay gerektirir.
 
@@ -81,7 +71,7 @@ Elle çalıştırılan `runner.py view --local-compare`, araştırma izni varsa 
 
 Akran denetimi aynı kapsam ve eylemdeki mevcut kararı yeni bulgu olarak sunmaz. Plan çelişkisi hatırlatması için önceki karar ve güncel plan iki bağımsız kanıtla gösterilmelidir. Açık kartın aynı kanıt ve işlemle tekrarı ikinci teklif oluşturmaz. Yeni eylem ayrı değerlendirilir. Yerel inceleyici, kaynakları denetledikten sonra açık kart için özel veritabanında `queue_store.record_review` ile gerekçe ve varsa önceki kartı bağlayabilir. Girdi olarak `delivery._ruya3_guard(...).inspect(...)` ile alınan belirli sürümün belirtecini kullanır. Bu sınıflandırma kullanıcı adına karar kaydetmez.
 
-Güncelliği doğrulanamayan kartın metni ve bağlantıları gizlenir. Kimliği bekleyenler sayfasında kalır. Kaynak tekrar doğrulanmadan uygulama yapılamaz. Yerel bağlayıcıda `delivery.take(..., notify_review=True)` seçeneği, günlük sunum sınırına uyarak bu kartlar için yalnızca sayıyı bir kez hatırlatır. Selamlama için `greeting=True` verilirse günlük sınırın içinde de yeni yanıtsız kayıtların yalnızca sayısı bir defa iletilir. Hatırlatma, gösterim veya karar sayılmaz.
+Güncelliği doğrulanamayan kartın metni ve bağlantıları gizlenir. Kimliği bekleyenler sayfasında kalır. Kaynak tekrar doğrulanmadan uygulama yapılamaz. Yerel bağlayıcıda `delivery.take(..., notify_review=True)` seçeneği, sunum aralığına uyarak bu kartlar için yalnızca sayıyı bir kez hatırlatır. Selamlama için `greeting=True` verilirse günlük sınırın içinde de yeni yanıtsız kayıtların yalnızca sayısı bir defa iletilir. Hatırlatma, gösterim veya karar sayılmaz.
 
 Kullanıcının açık yanıtı bir uygulama talimatı değilse `close KART not --note GEREKÇE` ile kapatılır. Seçenekler `reddet`, `not`, `test`, `kosullu`, `kapsam`. Bu işlem eski kanıta dayanarak kaynak düzenlemez. Gerekçeler yerel kalır. `archive_feedback` daha önceki taslak ve arşiv kararlarını yeni kart üretmeden kaydeder. Aynı kanıtla yinelenen hedef ve eylem, bilinen ifade değişiklikleriyle birlikte süzülür. Eylem değiştiğinde veya karşı kanıt geldiğinde önceki kararın kapsamını kontrol edin. İsteğe bağlı, en az üç sözcükten oluşan yerel eşleşme kümeleri farklı ifade edilmiş tekrarları azaltır. Anlam eşitliği garanti edilmez.
 

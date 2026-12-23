@@ -146,7 +146,7 @@ def cycle():
         summary=dict(version=VERSION,release=settings.VERSION,run=run,day=day)
         def emit(name,**fields):
             with c:log(c,run,name,**fields)
-        def current():return settings.allowed('research') and gate(c) and (HOME/'trial.db').is_file()
+        def current():return settings.allowed('research') and settings.allowed('astra') and gate(c) and (HOME/'trial.db').is_file()
         try:
             if modelio.remaining() is None:raise research.TrialStopped('quota_guard')
             if not (HOME/'remote-identities.json').is_file():raise research.TrialStopped('identity_policy_missing')
