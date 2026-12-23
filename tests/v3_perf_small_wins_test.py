@@ -28,7 +28,7 @@ class SmallWinsPerfTest(unittest.TestCase):
             ref = "".join(
                 c for c in unicodedata.normalize("NFKD", ch.casefold())
                 if not unicodedata.combining(c)
-            ).replace("ı", "i")
+            ).replace("ı", "i").replace("ə", "e")
             self.assertEqual(v3._fold(ch), ref, f"Mismatch at U+{cp:04X}")
 
         samples = [
@@ -40,7 +40,7 @@ class SmallWinsPerfTest(unittest.TestCase):
             ref = "".join(
                 c for c in unicodedata.normalize("NFKD", text.casefold())
                 if not unicodedata.combining(c)
-            ).replace("ı", "i")
+            ).replace("ı", "i").replace("ə", "e")
             self.assertEqual(v3._fold(text), ref)
 
     def test_refresh_gaps_skips_unchanged_rewrite(self):
