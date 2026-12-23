@@ -106,6 +106,7 @@ DEFAULT_CAP = 500
 # archive advice instead of split advice (#707). Companion copies stay exempt from the cap.
 HANDOFF_NAMES = {'threads.md', 'last-session.md'}  # casefolded: Threads.MD is the same handoff file
 FRONT = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*(?:\r?\n|\Z)', re.S)
+FRONT_LIMIT = 1024 * 1024  # characters; a header that has not closed by here is not read further
 # Codex reports apply_patch edits as tool_input.command; the file names are in the patch headers.
 PATCH_PATHS = re.compile(r'(?m)^\*\*\* (?:Add File|Update File|Move to): (.+?)\s*$')
 # A folder or file name shown in a hook notice is not text the user wrote: a shared vault, a
@@ -333,6 +334,24 @@ def _front_header(text):
     if end is None:
         return None, []
     return '\n'.join(lines[1:end]).strip(), lines[1:end]
+
+
+def read_head(path, size=4096):
+    """The first `size` characters of a note, extended past its closing `---` when the frontmatter is longer.
+
+    A body is never read whole: without frontmatter only `size` characters are read, and an
+    unterminated header stops within twice FRONT_LIMIT.
+    """
+    with path.open(encoding='utf-8-sig', errors='replace') as handle:
+        head = handle.read(size)
+        if head.startswith('---'):
+            while _front_header(head)[0] is None and len(head) < FRONT_LIMIT:
+                chunk = handle.read(len(head))  # doubling keeps the repeated header check linear
+                if not chunk:
+                    return head
+                head += chunk
+            head += handle.read(size)  # the heading below the header may be the title
+    return head
 
 
 def _front_values(text, keys):
@@ -878,9 +897,7 @@ def _capture_time(path):
     if fold(path.stem) in ('inbox', 'index', 'gelenkutusu'):
         return None
     modified = path.stat().st_mtime
-    with path.open(encoding='utf-8-sig', errors='replace') as handle:
-        head = handle.read(4096)
-    values = _front_values(head, ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))
+    values = _front_values(read_head(path), ('created', 'tur', 'durum', 'yakalandi', 'type', 'kind'))
     if values.get('type') == 'index' or values.get('kind') == 'index' or values.get('tur') == 'indeks':
         return None
     if values.get('tur') == 'yakala' and values.get('durum') == 'islendi':
