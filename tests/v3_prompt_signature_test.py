@@ -250,6 +250,33 @@ class PromptSignatureTest(unittest.TestCase):
             self.assertRaises(runtime.ContextDeadlineExceeded, self.store._signed_records)
         self.assertEqual(len(seen), 3)
 
+    def test_the_deadline_ends_a_statement_before_its_first_row(self):
+        # The join sorts out its signatures before the first row, where no check of ours runs.
+        with self.store._connect() as db:
+            payload, = db.execute("SELECT payload FROM records WHERE id='other-0'").fetchone()
+            db.executemany('INSERT INTO records VALUES (?,?)',
+                           [(f'z-{number}', payload.replace('other-0', f'z-{number}')) for number in range(2000)])
+        handlers = []
+
+        class Database(sqlite3.Connection):
+            def set_progress_handler(self, handler, steps):
+                handlers.append(handler)
+                super().set_progress_handler(handler, steps)
+        connect = runtime.sqlite3.connect
+        for left, expected in ((-1, runtime.ContextDeadlineExceeded), (60, None)):
+            with self.subTest(left), patch.object(runtime, '_check_deadline', lambda: None), \
+                    patch.object(runtime.sqlite3, 'connect',
+                                 lambda *args, **kwargs: connect(*args, factory=Database, **kwargs)):
+                token = runtime._context_deadline.set(time.monotonic() + left)
+                try:
+                    if expected:
+                        self.assertRaises(expected, self.store._signed_records)
+                    else:
+                        self.assertEqual(len(self.store._signed_records()[0]), 2014)
+                finally:
+                    runtime._context_deadline.reset(token)
+                self.assertIsNone(handlers[-1])
+
     def test_a_locked_index_is_waited_for_once(self):
         self.store = runtime.MemoryStore(self.store.state_dir, self.vault, read_only=True, busy_timeout=0.05)
         lock = sqlite3.connect(self.store.database, isolation_level=None)
