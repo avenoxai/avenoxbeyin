@@ -219,14 +219,15 @@ onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve
 
 Önbellek yoksa ya da başka bir sürümün biçimindeyse (ilk kurulum, yeni bilgisayar, güncelleme),
 yahut son ısıtmadan sonra bir istem süre sınırını aştıysa eşitleme işçisi işini bitirince
-önbelleği arka planda bir kez tamamlar (#1534). Yalnız `context_mode: turn` iken çalışır. Oturum
+önbelleği arka planda bir kez tamamlar (#1534). En çok 100 notluk yeni kasada bunu ilk istem kendisi yapar, süreç
+açılmaz. Yalnız `context_mode: turn` iken çalışır. Oturum
 açılışında ya da istemde başlayan ısıtma, bekleyen kancadan işlemci almamak için üç saniye bekler.
 `passage-warm.lock` aynı anda tek ısıtma çalıştırır; `passage-warm.json` yalnız zamanı ve önbellek
 biçimini, not sayısını ve sonucu saklar. Biten bir ısıtma bir saat, önbellek 128 MiB sınırını
 aşıyorsa bir gün, yarıda kaldıysa ya da kaydedilen önbellek sonradan silindiyse beş dakika yeniden
 denenmez. Kayıp önbelleğin yerine bir istem yarım bir dosya yazmışsa o da kayıp sayılır. İndekse 500'den
 çok not eklenirse beklenmez. İstemler küçük değişiklikleri dosyaya yazmaz; silinen, gizlenen ve düzenlenen
-notların eski kelimelerini günde bir çalışan ısıtma dosyadan çıkarır. `beyin.py sync --passages` bunu hemen yapar. Isıtma,
+notların eski kelimelerini günde bir çalışan ısıtma dosyadan çıkarır. Kaydı olmayan hazır bir önbellekte gün, işçinin onu ilk gördüğü andan sayılır. `beyin.py sync --passages` bunu hemen yapar. Isıtma,
 imzası değişmemiş notu dosyadan yeniden okumaz. Az notlu bir projenin istemi, büyük kasanın kayıtlı
 kelimelerinin üzerine yazmaz. Arada başka bir oturumun yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
 
