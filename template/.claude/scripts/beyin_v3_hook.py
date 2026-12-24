@@ -360,10 +360,17 @@ def _cache_bytes(state):
         return 0
 
 
+def _note_warm(state, wait, indexed, saved=False):
+    from beyin_v3_passage import CACHE_VERSION, _PARAMS
+    atomic(Path(state) / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
+                                    "bytes": _cache_bytes(state) if saved else 0,
+                                    "format": [CACHE_VERSION, _PARAMS]})
+
+
 def passage_warm_due(state):
     """Whether prompts lack a usable passage cache: none in this version's format (first install, new
     computer, update), a prompt ran out of time since the last warm-up, or that was a day ago. Reads a
-    few small files."""
+    few small files, and notes the time when it first meets a cache that prompts built themselves."""
     from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
     try:
         last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
@@ -375,8 +382,14 @@ def passage_warm_due(state):
         ended, wait, indexed, saved, size = 0.0, 0.0, 0, False, 0
     # A prompt after a lost cache writes a new one with the few notes it had time for: still lost.
     now, current = time.time(), cache_current(state) and 2 * _cache_bytes(state) >= size
-    if current and 0 <= now - ended < WARM_CLEAN_SECONDS and not any(at > ended for at in recent_timeouts(state, now)):
-        return False
+    if current and not any(at > ended for at in recent_timeouts(state, now)):
+        if not ended:
+            # No run yet and nothing missing: the day until the first cleaning begins now. Without this every
+            # new vault started a process with nothing to do.
+            _note_warm(state, 0, _indexed_notes(state))
+            return False
+        if 0 <= now - ended < WARM_CLEAN_SECONDS:
+            return False
     if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
         return True
     # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
@@ -389,7 +402,7 @@ def warm_passages(vault, state, delay=0):
     """One background warm-up of passages.json: never two at a time, never again without a new reason."""
     from beyin_v3 import MemoryStore
     from beyin_v3_learning import _ledger_lock
-    from beyin_v3_passage import CACHE_VERSION, _PARAMS, warm
+    from beyin_v3_passage import warm
 
     with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
         if not passage_warm_due(state):
@@ -399,16 +412,10 @@ def warm_passages(vault, state, delay=0):
         time.sleep(delay)
         store = MemoryStore(state, vault, read_only=True)
         indexed = _indexed_notes(state)
-
-        def note(wait, saved=False):
-            atomic(state / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
-                                      "bytes": _cache_bytes(state) if saved else 0,
-                                      "format": [CACHE_VERSION, _PARAMS]})
-
-        note(WARM_CUT_SECONDS)  # first, so a state folder that refuses this cannot loop
+        _note_warm(state, WARM_CUT_SECONDS, indexed)  # first, so a state folder that refuses this cannot loop
         result = warm(store)
-        note(WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS,
-             saved=result["status"] == "complete")
+        _note_warm(state, WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS, indexed,
+                   saved=result["status"] == "complete")
 
 
 def _background_options():

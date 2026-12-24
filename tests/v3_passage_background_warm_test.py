@@ -201,6 +201,40 @@ class BackgroundWarmTest(unittest.TestCase):
         self.assertEqual((blob['block_df'], blob['source_df']), full[:2])
         self.assertTrue(self.complete())
 
+    def test_a_cache_that_prompts_built_starts_no_process_and_is_cleaned_after_a_day(self):
+        # A new vault, or one updated from a release that kept no record: nothing is missing, nothing to clean yet.
+        # On Windows the needless process kept the folders of short tests open.
+        (self.vault / 'notes/gone.md').write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
+        self.prompt()
+        self.assertTrue(passage.cache_current(self.state))
+        self.assertEqual(self.worker(), [])
+        (self.vault / 'notes/gone.md').unlink()
+        SyncEngine(self.vault, self.state).sync()
+        with self.later(hook.WARM_CLEAN_SECONDS - 60):
+            self.assertEqual(self.worker(), [])
+        with self.later(hook.WARM_CLEAN_SECONDS + 60):
+            self.assertEqual(len(self.worker()), 1)
+            hook.warm_passages(self.vault, self.state)
+            self.assertEqual(self.worker(), [])
+        self.assertNotIn('deletedword', self.cache.read_text(encoding='utf-8'))
+
+    def test_the_first_note_of_the_time_delays_no_other_reason(self):
+        for reason in (lambda: hook.record_timeout(self.state), self.cache.unlink):
+            for name in (hook.WARM_LOG, hook.TIMEOUT_LOG):
+                (self.state / name).unlink(missing_ok=True)
+            self.prompt()
+            self.assertFalse(hook.passage_warm_due(self.state))
+            time.sleep(0.01)
+            reason()
+            self.assertTrue(hook.passage_warm_due(self.state))
+        # 3.32.0 kept a record of its own runs, which never took a word out.
+        self.prompt()
+        saved = dict(self.log(), at=time.time() - hook.WARM_CLEAN_SECONDS - 60, wait=hook.WARM_RETRY_SECONDS, saved=True)
+        del saved['bytes']
+        hook.atomic(self.state / hook.WARM_LOG, saved)
+        self.assertTrue(hook.passage_warm_due(self.state))
+
     def test_the_passages_command_takes_a_deleted_note_out_at_once(self):
         (self.vault / 'notes/gone.md').write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
         (self.vault / 'notes/other.md').write_text('---\nproject: alfa\n---\n# Quartz\n\nprojectword\n', encoding='utf-8')
