@@ -2234,7 +2234,9 @@ class SyncEngine:
         """A new note must not take another record's id: sync quarantines every copy of an id."""
         row = db.execute('SELECT m.source FROM records r LEFT JOIN markdown_sources m ON m.id=r.id '
                          'WHERE r.id=?', (record_id,)).fetchone()
-        # A row whose file was moved or deleted since the last sync no longer holds its id.
+        # A row whose file is gone since the last sync does not hold its id.
+        # shortcut: only the index is read, so an id in a file sync has not indexed (moved or added
+        # outside) is not seen; look at the sources too if that comes up.
         if row and (row[0] is None or (row[0] != source and (self.root / row[0]).is_file())):
             raise ValueError('record id already in use; edit that note or choose another id '
                              '(run sync first if its id was just changed)')

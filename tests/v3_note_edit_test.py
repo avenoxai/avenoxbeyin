@@ -501,7 +501,7 @@ class NoteEditTest(unittest.TestCase):
                 name = write.__name__
                 write(f'notes/{name}.md', name + '-1')
                 self.assertTrue(write(f'notes/{name}.md', name + '-1')['idempotent'])
-                # Moved or deleted outside, not synced yet: the index row alone does not hold the id.
+                # Deleted outside, not synced yet: the index row alone does not hold the id.
                 (self.vault / f'notes/{name}.md').unlink()
                 write(f'notes/{name}-moved.md', name + '-2')
                 self.assertEqual([r['source'] for r in self.engine.store.retrieve('zirkon')['records']],
