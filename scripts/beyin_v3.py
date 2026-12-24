@@ -1864,6 +1864,18 @@ def read_json(filename: str):
                              + "; nothing was written, send standard UTF-8 (lone surrogates and CESU-8 are rejected)") from exc
 
 
+def read_text_input(path, option, limit=-1, encoding="utf-8-sig", newline=None):
+    """One caller-named text file. A decode error names the option and the file."""
+    try:
+        with Path(path).open(encoding=encoding, newline=newline) as stream:
+            return stream.read(limit)
+    except UnicodeDecodeError as exc:
+        _ensure_scripts_path()
+        from beyin_v3_notes import Utf8InputError, utf8_problem
+        raise Utf8InputError(f"{option} {path} is not valid UTF-8: {utf8_problem(exc.object, exc.start)}; "
+                             "nothing was written, save the file as standard UTF-8 and run the command again") from exc
+
+
 class OutsideSecretRefused(ValueError):
     pass
 
@@ -1900,12 +1912,10 @@ def _read_input(args, option, kind):
         return read_json(args.file if args.file is not None else "-")
     if kind == "text":
         # Same as receipt flag mode: utf-8-sig drops a PowerShell BOM, line endings are kept.
-        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-            return stream.read()
+        return read_text_input(args.summary_file, "--summary-file", newline="")
     if args.file == "-":
         return sys.stdin.read(4097)
-    with Path(args.file).open(encoding="utf-8") as handle:
-        return handle.read(4097)
+    return read_text_input(args.file, "--file", 4097, encoding="utf-8")
 
 
 def state_inside_vault(state, vault):
@@ -3899,8 +3909,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     return inputs.pop('--file')
                 if args.file == '-':
                     return sys.stdin.read(4097)  # main() already reads stdin as utf-8-sig
-                with Path(args.file).open(encoding='utf-8-sig') as handle:
-                    return handle.read(4097)
+                return read_text_input(args.file, '--file', 4097)
 
             backfill_only = (args.show or args.skip or args.page is not None
                              or args.projects_dir is not None or args.limit is not None)
@@ -4486,8 +4495,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     if "--summary-file" in inputs:
                         summary = inputs.pop("--summary-file")
                     else:
-                        with args.summary_file.open(encoding="utf-8-sig", newline="") as stream:
-                            summary = stream.read()
+                        summary = read_text_input(args.summary_file, "--summary-file", newline="")
                 payload = {"event_id": args.event_id, "summary": summary, "refs": args.ref}
                 if args.evidence:
                     payload.update(evidence=args.evidence, reason=args.reason)
