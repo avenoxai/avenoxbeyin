@@ -1193,7 +1193,7 @@ def human_result(result, command, installed_version=None):
             '" ver. Kasa artik yalniz bu makinedeyse yolu da yenilemek icin: beyin.py --state "' +
             plain_text(kept.get('hooks_state')) + '" hook-reconcile --force']
         if status == 'pin_kept':
-            return '\n'.join(['Hook yollari guncel, ama .beyin-runtime.json hala baska bir isletim sistemini gosteriyor.'] + kept_lines)
+            return '\n'.join(['Hicbir dosya degistirilmedi; .beyin-runtime.json hala baska bir isletim sistemini gosteriyor.'] + kept_lines)
         if status in ('ok', 'noop'):
             return '\n'.join(['Hook yollari zaten guncel; hicbir dosya degistirilmedi.'] + kept_lines)
         if status == 'not_installed':
@@ -2450,8 +2450,12 @@ def _leading_values(argv):
 
     Read as the installed CLI's argparse reads them: a unique prefix (--v, --st) names the flag, the
     last value wins, and a separate value does not start with a dash."""
-    values, i = {}, 0
+    values, short_json, i = {}, [], 0
     while i < len(argv):
+        if argv[i] in ('--j', '--js', '--jso'):  # argparse reads these as --json; only the CLI takes them
+            short_json.append(argv[i])
+            i += 1
+            continue
         typed, inline, value = argv[i].partition('=')
         flag = next((name for name in _GLOBAL_VALUE_FLAGS if len(typed) > 2 and name.startswith(typed)), None)
         if flag is None:
@@ -2465,27 +2469,38 @@ def _leading_values(argv):
             raise UsageError(flag + ' bos olamaz.')
         values[flag] = value
         i += 1
-    return values, argv[i:]
+    return values, short_json + argv[i:]
 
 
 def _refuse_other_vaults_state(cli, vault, state):
-    """Stop before a state folder given with --state is written while it serves another vault (#1769).
+    """Stop before an entry command with leading flags writes to a state that serves another vault (#1769).
 
-    The index names its vault; a folder installed but never synced names it in the update backup, which
-    rollback and recover compare themselves. An empty or new folder is free."""
-    engine = cli.load_engine()
-    try:
-        engine.MemoryStore(state, vault, read_only=True)
-        return
-    except ValueError as exc:
-        other = str(exc) == 'runtime belongs to another vault'
-    if not other:
+    A pending update names its vault, and so does the last one; the engine is loaded only when neither
+    names this vault, because an interrupted or broken update can leave it unusable and recover and
+    rollback must still run. An empty or new folder is free."""
+    def recorded(name):
         try:
-            owner = json.loads((state / 'last-update.json').read_text(encoding='utf-8')).get('vault')
+            owner = json.loads((state / name).read_text(encoding='utf-8')).get('vault')
         except (OSError, ValueError, AttributeError):
-            return
-        other = isinstance(owner, str) and not engine.same_vault_spelling(owner, str(vault))
-    if other:
+            return None
+        if not isinstance(owner, str):
+            return None
+        try:
+            return owner == str(vault) or Path(owner).samefile(vault)
+        except (OSError, ValueError):
+            return False
+
+    mine = recorded('update-journal.json')
+    if mine is None:
+        mine = recorded('last-update.json')
+        if not mine:
+            try:
+                cli.load_engine().MemoryStore(state, vault, read_only=True)
+                mine = True
+            except ValueError as exc:
+                if str(exc) == 'runtime belongs to another vault':
+                    mine = False
+    if mine is False:
         raise ValueError('Bu state klasoru baska bir kasaya ait, hicbir sey yazilmadi: ' + str(state) +
                          '. Kasa tasindiysa kurucuyu ayni --state ve --rebind-state ile calistirin; degilse bos '
                          'bir klasor ya da bu kasanin klasorunu verin.')
@@ -2619,8 +2634,7 @@ def main(argv=None):
                     # The bridge messages and the skill Kapi writes name beyin.py without a state.
                     raise UsageError('Kapinin yazdigi komutlar --state tasimaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
                                      ' yalniz bu makinede beyin.py komutunun kendi sectigi klasorle calisir: ' + str(own))
-                if command not in ('rollback', 'recover'):
-                    _refuse_other_vaults_state(cli, vault, state)
+            _refuse_other_vaults_state(cli, vault, state)
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala

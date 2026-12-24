@@ -1831,7 +1831,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     result = {
-        "status": "reconciled" if total_reconciled > 0 else "noop",
+        "status": "reconciled" if total_reconciled > 0 else "pin_kept" if kept_pin else "noop",
         "checked": paths_report.get("checked", 0),
         "reconciled_count": total_reconciled,
         "files": reconciled_files,

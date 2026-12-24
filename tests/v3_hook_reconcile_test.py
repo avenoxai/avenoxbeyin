@@ -626,6 +626,15 @@ class HookReconcileTest(unittest.TestCase):
         self.assertIn(theirs, text)
         self.assertIn('--force', text)
         self.assertEqual(runtime.read_bytes(), before)
+        # An adapter this system has no install record for stays stale: still nothing to call current.
+        adapter = self.vault / '.pi/extensions/beyin-v3.ts'
+        installed = adapter.read_bytes()
+        here_json = json.dumps(str(self.vault.resolve())).encode('utf-8')
+        self.assertIn(here_json, installed)
+        adapter.write_bytes(installed.replace(here_json, json.dumps(str(self.root / 'eski kasa')).encode('utf-8')))
+        self.assertEqual(json.loads(self.reconcile('hook-reconcile'))['status'], 'pin_kept')
+        self.assertNotIn('guncel', self.reconcile('hook-reconcile', '--human'))
+        adapter.write_bytes(installed)
         # The vault moved here for good: one explicit flag takes the pin over too.
         forced = json.loads(self.reconcile('hook-reconcile', '--force'))
         self.assertNotIn('kept_state_pin', forced)

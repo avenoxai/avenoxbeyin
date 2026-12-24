@@ -858,6 +858,57 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         self.assertEqual(fresh.returncode, 0, fresh.stderr)
         self.assertTrue((self.root / 'yepyeni').is_dir())
 
+    def test_a_copied_vault_cannot_claim_the_pinned_state_of_the_original(self):
+        # --vault alone reaches the entry commands too, and the copy still pins the original's state.
+        vault, state = self.second_vault('asil-kasa')
+        copy = self.root / 'kopya-kasa'
+        shutil.copytree(vault, copy)
+        before = snapshot(state)
+        for command in (['kapi', 'kur', '--istemci', 'claude'], ['update', '--dismiss', '9.9.9'], ['recover'], ['rollback']):
+            with self.subTest(command=command):
+                result = run_python(copy / 'beyin.py', ['--vault', str(copy), '--json', *command], copy, self.env)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('baska bir kasaya ait', json.loads(result.stderr)['message'])
+                self.assertEqual(snapshot(state), before)
+
+    def test_ownership_is_read_before_any_lock_and_from_a_pending_update(self):
+        vault, _ = self.second_vault('dorduncu-kasa')
+        indexed, pending = self.root / 'yalniz-indeks', self.root / 'yalniz-gunluk'
+        made = run_python(vault / 'beyin.py', ['--state', str(indexed), 'init'], vault, self.env)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        pending.mkdir()
+        (pending / 'update-journal.json').write_text(json.dumps({'vault': str(vault), 'operations': []}), encoding='utf-8')
+        for state in (indexed, pending):
+            before = snapshot(state)
+            for command in (['recover'], ['rollback'], ['update', '--dismiss', '9.9.9']):
+                with self.subTest(state=state.name, command=command):
+                    result = self.run_entry('--state', str(state), '--json', *command)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn('baska bir kasaya ait', json.loads(result.stderr)['message'])
+                    self.assertEqual(snapshot(state), before)
+
+    def test_own_state_is_recognized_without_the_engine(self):
+        # rollback and recover are the way out of a release whose engine does not load.
+        entry = self.load_entry_module('v3_entry_state_owner')
+        def broken():
+            raise ImportError('half replaced engine')
+        cli = SimpleNamespace(load_engine=broken)
+        entry._refuse_other_vaults_state(cli, self.vault, self.state)
+        pending = self.root / 'kendi-gunlugu'
+        pending.mkdir()
+        (pending / 'update-journal.json').write_text(json.dumps({'vault': str(self.vault)}), encoding='utf-8')
+        entry._refuse_other_vaults_state(cli, self.vault, pending)
+
+    def test_short_json_flag_does_not_hide_the_other_values(self):
+        vault, state = self.second_vault('besinci-kasa')
+        before = snapshot(self.state)
+        refused = self.run_entry('--j', '--vault', str(vault), 'jev', 'off')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn(str(vault), json.loads(refused.stderr)['message'])
+        self.assertEqual(snapshot(self.state), before)
+        both = self.run_entry('--vault', str(vault), '--js', '--state', str(state), 'jev', 'status')
+        self.assertEqual(both.returncode, 0, both.stderr)
+
     def test_another_vault_never_gets_the_pinned_state(self):
         # jev and a few others write to the state without opening the index, which would name its vault.
         vault, state = self.second_vault('ucuncu-kasa')
