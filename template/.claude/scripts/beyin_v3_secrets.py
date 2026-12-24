@@ -356,7 +356,7 @@ _PROSE_WORD_LIMIT = 16
 
 def _reads_as_prose(value):
     """True when a value reads as a word or as a placeholder, not as a secret."""
-    text = value.strip()
+    text = _composed(value).strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in _VALUE_MARKS:
         text = text[1:-1].strip()
     text = text.rstrip(" \t.,;:!?")
@@ -377,7 +377,10 @@ def _reads_as_prose(value):
 
 
 def _is_prose_token(match):
-    """True when an assignment match is a bare token label that names a word."""
+    """True when an assignment match is a bare token label that names a word, or a value that
+    reaches eight characters only because its letters are decomposed (`değişti`)."""
+    if len(_composed(match.group("value"))) < 8:
+        return True
     if match.group("sep") != ":":
         return False
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
@@ -950,6 +953,16 @@ _ESCAPE_OR_ENTITY = re.compile(
     r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
 
 
+# A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
+# some copied texts hold it. Each of these pairs composes to one letter, so the probe reads the
+# label rules' spelling (şifre, özel) and a custom literal in either form.
+_DECOMPOSED = re.compile('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|I\u0307')
+
+
+def _composed(text):
+    return _DECOMPOSED.sub(lambda match: unicodedata.normalize('NFC', match[0]), text)
+
+
 def _is_hidden(c):
     return unicodedata.category(c) == 'Cf' or _INVISIBLE.match(c) is not None
 
@@ -978,9 +991,9 @@ def _without_format(text, positions=None):
     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
     escape of token punctuation is dropped and a numeric character reference for a
     printable character or a blank is read as that character (a line break reference as
-    a space). positions receives the original index
-    of every probe character (a decoded reference maps to its '&') only when the
-    probe differs from text. Linear in the text length.
+    a space), and a decomposed Turkish letter is composed. positions receives the original
+    index of every probe character (a decoded reference maps to its '&', a composed letter to
+    its base letter) only when the probe differs from text. Linear in the text length.
     """
     if text.isascii():
         if '\\' not in text and '&#' not in text:
@@ -1008,6 +1021,14 @@ def _without_format(text, positions=None):
             parts.append(visible[end:])
             mapped.extend(index[end:])
             visible, index = ''.join(parts), mapped
+    marks = [match.end() - 1 for match in _DECOMPOSED.finditer(visible)]
+    if marks:
+        mapped, end = [], 0
+        for mark in marks:
+            mapped.extend(index[end:mark])
+            end = mark + 1
+        mapped.extend(index[end:])
+        visible, index = _composed(visible), mapped
     if len(visible) == len(text):
         return text
     if positions is not None:
@@ -1208,7 +1229,7 @@ def _is_status_line(text, start, end):
         return False
     if end < len(text) and not text.startswith(('\n', '\r\n'), end):
         return False
-    label, _, word = text[start:end - 1].partition(': ')
+    label, _, word = _composed(text[start:end - 1]).partition(': ')
     return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
@@ -1253,6 +1274,8 @@ def _sub_normalized(pattern, text, positions, status_source=None):
 def _restore_original(text, spans, collect=None):
     merged = []
     for start, stop, value in sorted(spans):
+        if _DECOMPOSED.match(text, stop - 1):
+            stop += 1  # The mark of a masked last letter goes with it.
         if merged and start < merged[-1][1]:
             previous = merged[-1]
             merged[-1] = (previous[0], max(stop, previous[1]), previous[2])
@@ -1433,8 +1456,9 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
             if literal_probe is None:
                 positions = []
                 literal_probe = _without_format(result, positions), positions
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect,
-                                      prepared=literal_probe)
+            # The literal as written too: its last letter may stand before a mark in the text.
+            pattern = re.compile(re.escape(normalized) + '|' + re.escape(literal))
+            result, matches = _redact(result, (pattern,), collect=collect, prepared=literal_probe)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)
