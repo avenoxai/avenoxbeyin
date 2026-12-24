@@ -1074,6 +1074,31 @@ class SecretFilterTest(unittest.TestCase):
                 self.assertEqual(redact(text, self.state), (text, 0))
                 self.assertIsNone(_safe(store, {'statement': text}))
 
+    def test_curl_user_is_found_in_every_option_form(self):
+        """A flag cluster, an attached value, the proxy option and a command continued on the next line."""
+        value, url = 'admin:Xy7kL9amQ2', ' https://api.example.com'
+        forms = ('curl -su {}', 'curl -sSLu {}', 'curl -u{}', 'curl -su{}', 'curl -#u {}', 'curl -U{}',
+                 'curl --proxy-user {}', 'curl --proxy-user={}', 'curl -X POST \\\n  -u {}', 'curl -sS \\\r\n-su {}',
+                 'curl \\\n  -H "Accept: */*" \\\n  --user \\\n  {}', 'curl -usage -u {}', 'curl --proxy-user ops -u {}',
+                 'curl -su ops --user {}')
+        for form in forms:
+            for quoted in ('{}', '"{}"', "'{}'"):
+                text, masked = form.format(quoted.format(value)) + url, form.format('[REDACTED]') + url
+                with self.subTest(text=text):
+                    self.assertEqual(redact(text, self.state), (masked, 1))
+                    self.assertNotIn('Xy7kL9amQ2', redact(json.dumps(text), self.state)[0])
+        for form in ('curl -u{} -U{}', 'curl --proxy-user {} -su {}', 'curl -x http://p.test -U {} \\\n --user={}',
+                     'curl -H "X: \u200b" -u {} -s -U {}'):
+            text = form.format('ops:FakePass63', 'proxy:FakePass84') + url
+            with self.subTest(both=text):
+                self.assertEqual(redact(text, self.state), (form.format('[REDACTED]', '[REDACTED]') + url, 2))
+        for text in ('curl -su admin' + url, 'curl -uadmin' + url, 'curl -su user:pass' + url, 'curl -uuser:$PASS' + url,
+                     'curl -su "admin:${DB_PASS}"' + url, 'curl --proxy-user user:changeme' + url,
+                     'curl -ou:sonuc.txt' + url, 'curl -Tu:dosya' + url, 'curl -sS' + url + ' \\\n\ngit push -u origin:main',
+                     'curl -sS' + url + '\n-u origin:main', 'curl -s' + url + ' && python -su foo:bar'):
+            with self.subTest(kept=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
     def test_curl_user_after_earlier_quoted_secret_is_still_redacted(self):
         """An earlier quoted header, URL query or JSON body secret must not break curl -u redaction."""
         sample_a = 'Synth3ticVal11aa'
@@ -1429,6 +1454,8 @@ class SecretFilterTest(unittest.TestCase):
                      'curl ' + 'a ' * 20000,
                      'curl -u ' + 'a' * 100000,
                      'curl -u "' + 'a' * 100000,
+                     'curl -u' + 'a' * 100000, 'curl -' + 's' * 100000, 'curl -su' * 12000, 'curl \\\n' * 15000,
+                     'curl ' + '-ua ' * 25000, 'curl' + ' \\\n' * 30000 + 'x',
                      'privkey' + ' ' * 100000 + 'x', 'private key ' * 20000,
                      'privkey=' + 'a' * 100000, 'privkey' + ' =' * 50000,
                      'özel anahtar ' + '\\' * 100000 + '"',
