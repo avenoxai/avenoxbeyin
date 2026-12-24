@@ -2570,7 +2570,8 @@ def via_stdlib(url):
 
         def handle_data(self, data):
             if self.in_title:
-                self.title += data
+                if self.title or not data.isspace():  # a blank <title> names nothing
+                    self.title += data
             elif not self.depth:
                 self.parts.append(data)
 
@@ -13585,7 +13586,8 @@ def _agent_fetch_source(url):
 
         def handle_data(self, data):
             if self.in_title:
-                self.title.append(data)
+                if self.title or not data.isspace():  # a blank <title> names nothing
+                    self.title.append(data)
             elif not self.skip:
                 self.parts.append(data)
 

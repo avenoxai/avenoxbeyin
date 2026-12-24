@@ -151,6 +151,34 @@ class PageTitleTest(unittest.TestCase):
                 self.assertTrue(text.splitlines()[0].startswith(first), text[:80])
                 self.assertNotIn('ikonu', text)
 
+    def read_both(self, page):
+        """The (title, text) of the agent's reader and the whole text of the plain one, for the same page."""
+        fetched = {'url': 'https://kaynak.example/', 'body': page.encode(), 'bytes': len(page),
+                   'sha256': '0' * 64, 'content_type': 'text/html'}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched), \
+                patch.object(yakala, '_fetch_html', return_value=page):
+            agent = yakala._agent_fetch_source(fetched['url'])
+            return agent['title'], agent['text'], yakala.via_stdlib(fetched['url'])
+
+    def test_a_blank_title_does_not_hide_the_filled_one(self):
+        body = '<p>' + 'Govde metni. ' * 30 + '</p>'
+        for blank in ('', ' ', '\n  '):
+            with self.subTest(blank=blank):
+                title, text, plain = self.read_both(
+                    '<html><head><title>' + blank + '</title><title>Dolu</title></head>' + body + '</html>')
+                self.assertEqual(title, 'Dolu')
+                self.assertTrue(text.startswith('Govde metni.'), text[:80])
+                self.assertTrue(plain.startswith('# Dolu\n\nGovde metni.'), plain[:80])
+
+    def test_the_item_titles_of_a_feed_stay_in_the_text(self):
+        items = ''.join('<item><title>Yazi %d</title><p>%s</p></item>' % (n, 'Govde metni. ' * 20) for n in (1, 2))
+        title, text, plain = self.read_both('<rss><channel><title>Blog</title>' + items + '</channel></rss>')
+        self.assertEqual(title, 'Blog')
+        self.assertTrue(plain.startswith('# Blog\n'), plain[:80])
+        for name in ('Yazi 1', 'Yazi 2'):
+            self.assertIn(name, text)
+            self.assertIn(name, plain)
+
 
 class SlowSource:
     """A loopback stand-in for a public source that answers as slowly as it likes."""
