@@ -281,6 +281,18 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result['text'], 'Önce\n\nAd | Şehir | Rol\nAyşe |  | Müdür / Arşiv\n'
                                          'Çağrı | İzmir | Satış\n\nSonra')
 
+    def test_a_merged_cell_keeps_the_later_values_under_their_own_column(self):
+        def cell(text, span=None):
+            merged = f'<w:tcPr><w:gridSpan w:val="{span}"/></w:tcPr>' if span else ''
+            return f'<w:tc>{merged}<w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>'
+        result = extract_docx(document(
+            '<w:tbl><w:tr>' + cell('2026 satışları', 4) + '</w:tr>'
+            '<w:tr>' + cell('Ürün') + cell('Ocak') + cell('Şubat') + cell('Mart') + '</w:tr>'
+            '<w:tr>' + cell('Elma') + cell('kapalı', 2) + cell('30') + '</w:tr>'
+            '<w:tr>' + cell('Armut') + cell('5', 'x') + cell('6', 0) + cell('7') + '</w:tr></w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'issues': [], 'text':
+                                  '2026 satışları\nÜrün | Ocak | Şubat | Mart\nElma | kapalı |  | 30\nArmut | 5 | 6 | 7'})
+
     def test_positional_tab_separates_text_like_a_tab(self):
         # Word writes an absolute-position tab (right-aligned page numbers, Ad<ptab>Tarih) as w:ptab.
         run = ('<w:r><w:t>Giriş</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>'
