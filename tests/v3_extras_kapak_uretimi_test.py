@@ -464,6 +464,7 @@ class JobsTest(Base):
                                          str(self.tmp / "o"), "--kuru"])
                 self.assertEqual(code, 2, err)
                 self.assertIn("istek boş", err)
+                self.assertIn("--ortak tek başına istek sayılmaz", err)  # the brief was given: say what is missing
         jobs.write_text(json.dumps({"id": "kapak", "prompt": "sahne"}), encoding="utf-8")
         code, out, err = run_main(["api", "--jobs", str(jobs), "--ortak", str(brief), "--out",
                                    str(self.tmp / "o"), "--kuru"])
