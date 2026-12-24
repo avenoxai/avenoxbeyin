@@ -917,7 +917,8 @@ def _following_open_list(lines, start, moved):
 
     A deeper-indented line belongs to the item above it: a wrapped line joins that item's text,
     a nested item stays with its parent in the archive, and the next sibling is still read, so
-    no item is carried cut short and none after it is silently left behind."""
+    no item is carried cut short and none after it is silently left behind. An open box under a
+    checked parent joins that parent's text: a finished parent alone would not be carried."""
     items, indent, nested = [], None, False
     for index in range(start, len(lines)):
         if index not in moved:
@@ -930,8 +931,12 @@ def _following_open_list(lines, start, moved):
         if indent is not None and column > indent:
             if _open_fence(body):
                 break
-            if ITEM.match(body):
-                nested = True
+            child = ITEM.match(body)
+            if child:
+                text = body[child.end():].strip()
+                nested = not (text.startswith('[ ]') and CHECKED_BOX.match(items[-1]))
+                if not nested:
+                    items[-1] += ' ' + text
             elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
                 items[-1] += ' ' + body.strip()
             continue

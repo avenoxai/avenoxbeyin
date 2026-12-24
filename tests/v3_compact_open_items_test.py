@@ -386,6 +386,20 @@ class OpenItemNoiseTest(unittest.TestCase):
         self.assertIn('- Açık: [x] sesi denetle, [ ] MIXED_ITEM müziği seç. (kart:', threads)
         self.assertNotIn('DONE_ONLY', threads)
 
+    def test_an_open_child_of_a_checked_item_is_still_carried(self):
+        report, threads = self.carry('**Açık:**', '- [x] videoyu yükle.',
+                                     '  - [ ] CHILD_ONE kapağı', '    seç.',
+                                     '  - [x] DONE_CHILD başlığı', '    yaz.',
+                                     '  - [ ] CHILD_TWO açıklamayı yaz.',
+                                     '- [x] DONE_PARENT sesi denetle.', '  - [x] DONE_NESTED müziği seç.',
+                                     '- [ ] OPEN_PARENT kurguyu bitir.', '  - [ ] OPEN_NESTED sahneyi kes.')
+        self.assertEqual(report['open_items_carried'], 2)
+        self.assertIn('- Açık: [x] videoyu yükle. [ ] CHILD_ONE kapağı seç. [ ] CHILD_TWO açıklamayı yaz. (kart:',
+                      threads)
+        self.assertIn('- Açık: [ ] OPEN_PARENT kurguyu bitir. (kart:', threads)
+        for left_in_archive in ('DONE_', 'OPEN_NESTED'):
+            self.assertNotIn(left_in_archive, threads)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
