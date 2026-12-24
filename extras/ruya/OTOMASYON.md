@@ -6,7 +6,7 @@
 
 0.5.7 ve daha eski sürümlerdeki ayrı kaynak dizinlerini ve görevlerin komutlarını yedekleyin. Eski araştırmayı kendiliğinden uzatmıyoruz. Açık hafta varsa bitirin veya durdurun. Özel kurulumda yedekleri ve ayarları koruyun. Yeni deneyi ayrı boş dizinlerle kurun. Yeniden taramada geçmişteki konular tekrar çıkabilir. Zamanlayıcılar varsayılan ayar dosyasını kullanır. Elle çalıştırmada RUYA_CONFIG ayrı bir mutlak yola işaret edebilir. Önceki ayar, izinler ve görevler otomatik taşınmaz.
 
-Kurucu özgün dört dosyalı paketi ve değiştirilmemiş 0.5.7 becerisini tanır. Kasa dışındaki kaynak dizininden `python -I -B upgrade.py KASA` planı gösterir. --apply seçeneği tanınan dosyaları yedekler ve tüm paketi birlikte değiştirir. KASA tam yol olmalı. Farklı yedekler varsa geri dönüş elle inceleme gerektirir. Yükseltme veya geri dönüş yarıda kesilirse aynı komutu yeniden çalıştırın, kaldığı yerden tamamlar.
+Kurucu, Beyin 3.28.2 ve 3.29.0 ile gelen dört dosyalı Rüya paketini ve Rüya 0.5.7 becerisini değiştirilmemişse yedekleyip yükseltir. Daha eski dört dosyalı paketler, özel dosyalar ve birbirinden farklı istemci kopyaları elle inceleme gerektirir. Kasa dışındaki kaynak dizininden `python -I -B upgrade.py KASA` planı gösterir. --apply seçeneği tanınan dosyaları yedekler ve tüm paketi birlikte değiştirir. KASA tam yol olmalı. Farklı yedekler varsa geri dönüş elle inceleme gerektirir. Yükseltme veya geri dönüş yarıda kesilirse aynı komutu yeniden çalıştırın, kaldığı yerden tamamlar.
 
 Bekleyen haftalık karar paketlerini geçişten önce eski sürümle kapatın. `prepare` ile hazırlanan yeni ayar dosyası eski paketin ayar özetiyle eşleşmez, 0.6.0 o paketi kabul etmez.
 
