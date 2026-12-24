@@ -111,6 +111,13 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('git-destructive', ('cmd /s/c "git reset --hard"', 'cmd /c"git push -f"', 'cmd /cgit clean -fd'))
         self.hepsi(None, ('cmd /s/c "echo git reset --hard"', 'cmd /c"git status"', 'cmd /t:0c git reset --hard'))
 
+    def test_text_that_cmd_echoes_is_not_a_command(self):
+        self.hepsi(None, ('cmd /c "echo (git reset --hard) yasak > a.md"', 'cmd /c "echo yasak; git push -f > a.md"',
+                          'cmd /c "cd notlar && @echo it\'s (git push -f) >> a.md"', 'cmd /c "rem (git push -f)"'))
+        self.hepsi('git-destructive', ('cmd /c "echo a & git reset --hard"', 'cmd /c "echo (a) 2>&1 && git push -f"',
+                                       'cmd /c "(git reset --hard)"', 'cmd /c "echo a | git push -f"'))
+        self.hepsi('no-code-in-vault', ('cmd /c "echo (x) > a.py"',))
+
     def test_a_very_long_line_inside_another_command_is_quick(self):
         # Tek satırda heredoc olmaz; iç komutta yeniden aramak kancanın 10 saniyesini aşıyordu.
         for bas in ('git submodule foreach', 'cmd /c'):

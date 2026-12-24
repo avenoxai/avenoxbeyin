@@ -257,7 +257,9 @@ def ic_komut(ad, argumanlar):
                 kalan = ([a[m.end():]] if a[m.end():] else []) + argumanlar[i + 1:]
                 if len(kalan) > 1:  # Windows boşluklu sözcüğü tırnağıyla iletir: git -C "a b" reset --hard
                     kalan = [f'"{s}"' if not s or re.search(r'\s', s) else s for s in kalan]
-                return ' '.join(kalan), True  # ters bölü kaçış değil, yol ayırıcıdır
+                # cmd'de komutu & ve | böler; echo'daki parantez ve noktalı virgül metindir
+                ic = re.sub(r'((?:^|[&|(])\s*)@?(?:echo|rem)\b(?:"[^"]*"|[^"&|>])*', r'\1', ' '.join(kalan), flags=re.IGNORECASE)
+                return ic, True  # ters bölü kaçış değil, yol ayırıcıdır
     return None
 
 
