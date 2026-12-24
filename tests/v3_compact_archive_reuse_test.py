@@ -98,6 +98,13 @@ class ArchiveReuseTest(unittest.TestCase):
         (self.target / 'Archive').mkdir()
         self.assertEqual(choose(self.target), 'Arşiv')  # two candidates: the stock name
         (self.target / 'Archive').rmdir()
+        (self.target / 'Arsiv').rename(self.target / 'gecici')
+        for other in ('archive', 'ARSIV'):  # the same answer on a disk that ignores case and one that does not
+            (self.target / 'gecici').rename(self.target / other)
+            self.assertEqual(choose(self.target), other)
+            (self.target / other).rename(self.target / 'gecici')
+        (self.target / 'gecici').rename(self.target / 'Arsiv')
+        self.assertEqual(choose(self.target / 'yok'), 'Arşiv')
         self.archives.mkdir()
         self.assertEqual(choose(self.target), 'Arşiv')  # an existing Arşiv/ stays in use
 

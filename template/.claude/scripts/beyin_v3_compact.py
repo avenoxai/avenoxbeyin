@@ -70,7 +70,7 @@ CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
 ACTIVE = re.compile(r'(?i)#{1,2}[ \t]+(?:Active|Aktif|Açık|Acik|Open)|#[ \t]')
 ADDED_HISTORY = {'Last-Session.md': '## Önceki oturumlar', 'Threads.md': '## Kapanan konular'}
 ARCHIVE_DIRECTORY = 'Arşiv'
-ARCHIVE_ALTERNATIVES = ('Arsiv', 'Archive')  # a vault with ASCII folder names (#1269)
+ARCHIVE_ALTERNATIVES = ('arsiv', 'archive')  # in any case: a vault with ASCII folder names (#1269)
 POINTER = 'Arşivlenen metin: `{}`'
 BACKUP = '{} karakter tam metin yedeği (needs_rewrite)'
 BACKUP_LOOKBACK_MONTHS = 12
@@ -128,12 +128,18 @@ def _hash(text):
 def archive_directory(target):
     """Name of the archive folder beside the companion files: an existing one, else `Arşiv` (#1269).
 
-    `Arşiv` wins when it exists, and two alternatives are not guessed between.
+    `Arşiv` wins when it exists, and two alternatives are not guessed between. The name comes back as the
+    folder spells it: `archive` answers to `Archive` on macOS and Windows only, and a Linux machine that
+    shares the vault would open a second folder.
     """
     if os.path.lexists(target / ARCHIVE_DIRECTORY):
         return ARCHIVE_DIRECTORY
-    found = [name for name in ARCHIVE_ALTERNATIVES
-             if (target / name).is_dir() and not (target / name).is_symlink()]
+    try:
+        with os.scandir(target) as entries:
+            found = [entry.name for entry in entries
+                     if entry.name.casefold() in ARCHIVE_ALTERNATIVES and entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        found = []
     return found[0] if len(found) == 1 else ARCHIVE_DIRECTORY
 
 
