@@ -800,6 +800,21 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_sql_server_rule_masks_a_weak_attached_value_and_hides_no_other_match(self):
+        # Attached to the flag it is a password even as a plain word, as in mysql -psecret.
+        self.assert_flag_value_masked('sqlcmd -S srv -Usa -Pgizlim', 'gizlim')
+        for text in ('sqlcmd -Parola', 'sqlcmd -S srv -Password', "sqlcmd -P'yi kullanma"):
+            self.assert_flag_text_kept(text)
+        # Another tool's password among its arguments, and a custom literal with a separator in
+        # it, were masked before this rule existed.
+        value = 'Synth3ticValue99xyz'
+        for text in ('osql -E yerine mysql -uroot -p%s -P 3306 db', 'sqlcmd -S srv -U sa -P sshpass -p %s ssh h',
+                     'sqlcmd -S srv -E sshpass -p %s scp -P 2222 a h:b'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        (self.state / 'secret-patterns.txt').write_text('S3ntetik;Deger99\n', encoding='utf-8')
+        self.assertEqual(redact('sqlcmd -U sa -P S3ntetik;Deger99', self.state), ('sqlcmd -U sa -P [REDACTED]', 1))
+
     def assert_flag_value_masked(self, text, value):
         """The value is gone in the note, in its JSON form and in a card's JSON inside JSON, and a
         masked text is clean, or every later edit and Jev query of the note would be refused."""

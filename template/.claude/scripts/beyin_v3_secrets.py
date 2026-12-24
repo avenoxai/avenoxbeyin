@@ -456,10 +456,11 @@ _EVM_PRIVATE_KEY = re.compile(
     r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
 # A short password flag only names a password for its own tool: sshpass -p, the MySQL and MariaDB
 # clients' attached -pSECRET (a bare -p prompts), docker login -p, redis-cli -a and the SQL Server
-# tools' -P. Elsewhere -p is a port, a path or a profile, and a capital -P is the MySQL port. So only the tool's own arguments may
-# stand between its name and the flag: options with their values and a database, server or command
-# word. sshpass ends its options at the command it runs, so the -p of "sshpass -e ssh -p 2222" is a
-# port; a prose sentence or another command ("mysql için mkdir -pv") does not reach the flag either.
+# tools' -P. Elsewhere -p is a port, a path or a profile, and a capital -P is the MySQL port. So
+# only the tool's own arguments may stand between its name and the flag: options with their values
+# and a database, server or command word. sshpass ends its options at the command it runs, so the
+# -p of "sshpass -e ssh -p 2222" is a port; a prose sentence or another command ("mysql için mkdir
+# -pv") does not reach the flag either.
 # A line may go on after a backslash, in the JSON form too. Every argument is atomic and every count
 # is bounded, so the scan stays linear. Only the value is masked, as for curl -u, and
 # _is_flag_text() tells it from a placeholder, a port mapping and a word of prose.
@@ -474,6 +475,12 @@ def _own_options(flag, words, most=24):
             + "(?:" + _ARG_WORD + "){0,%d}){0,%d}?" % (words, most))
 
 
+# A quoted value ends where its shell word does; an unquoted one goes on over an escaped
+# separator or space and a quoted piece, so no tail is left visible.
+_FLAG_VALUE = (
+    r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
+    r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
+    r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
 _SHORT_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
     r"sshpass(?:\.exe)?(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
@@ -484,16 +491,14 @@ _SHORT_PASSWORD_FLAG = re.compile(
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
     r"|(?:docker|podman)(?:\.exe)?" + _own_options("-p", 1, 6) + _ARG_GAP + "login(?:" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))(?:" + _ARG_GAP + ")?"
-    # sqlcmd, osql and bcp (db.dbo.table out file); their lowercase -p prints statistics.
-    r"|(?:(?:sqlcmd|osql)(?:\.exe)?|bcp(?:\.exe)?" + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
-    + _own_options("-P", 2)
-    + _ARG_GAP + "(?-i:-P)(?:" + _ARG_GAP + ")?"
-    r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")"
-    # A quoted value ends where its shell word does; an unquoted one goes on over an escaped
-    # separator or space and a quoted piece, so no tail is left visible.
-    r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
-    r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
-    r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
+    r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")" + _FLAG_VALUE)
+# sqlcmd, osql and bcp (db.dbo.table out file); their lowercase -p prints statistics. A rule of its
+# own that runs last (_redact_secrets): its arguments may hold another tool's password, as in "osql
+# -E yerine mysql -pSECRET -P 3306", and one shared match would leave that password visible.
+_SQL_PASSWORD_FLAG = re.compile(
+    r"(?i)(?a:(?<![a-z0-9_-]))(?:(?:sqlcmd|osql)(?:\.exe)?"
+    r"|bcp(?:\.exe)?" + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
+    + _own_options("-P", 2) + _ARG_GAP + "(?-i:-P(?!assword|arola))(?:" + _ARG_GAP + ")?" + _FLAG_VALUE)
 # An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
 # the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
 # the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
@@ -509,7 +514,7 @@ _QUOTED_AUTHORIZATION = re.compile(
 _KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
                r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
+                    _SQL_PASSWORD_FLAG, _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -1244,9 +1249,9 @@ def _match_span(pattern, text, match):
     if pattern is _CURL_USER or pattern is _CURL_PROXY:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
-    if pattern is _SHORT_PASSWORD_FLAG:
+    if pattern is _SHORT_PASSWORD_FLAG or pattern is _SQL_PASSWORD_FLAG:
         start, stop = match.span('redact')
-        return None if _is_flag_text(text[start:stop], text[start - 1] == 'p') else (start, stop)
+        return None if _is_flag_text(text[start:stop], text[start - 1] in 'pP') else (start, stop)
     if pattern is _QUOTED_AUTHORIZATION:
         value = match['redact'].split(None, 1)[1]
         return None if _is_placeholder(value) or _reads_as_prose(value) else match.span('redact')
@@ -1514,6 +1519,11 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
                 result = result.replace(literal, '[REDACTED]')
         if matches:
             literal_probe = None
+        count += matches
+    probe = (prepared[0] if prepared else text).lower()
+    if 'sqlcmd' in probe or 'osql' in probe or 'bcp' in probe:
+        # On what is left, so it cannot hide a match of the rules and the literals above.
+        result, matches = _redact(result, (_SQL_PASSWORD_FLAG,), collect=collect, prepared=literal_probe)
         count += matches
     return result, count
 
