@@ -366,6 +366,40 @@ class OpenItemNoiseTest(unittest.TestCase):
         self.assertIn('- Açık: Yok edilen yedeği geri yükle. (kart:', threads)
         self.assertNotIn('- Açık: yok (kart:', threads)
 
+    def test_a_checked_box_is_not_open_work(self):
+        report, threads = self.carry('**Açık:**', '- [x] DONE_LOWER taslağı gönder.', '- [X] DONE_UPPER sesi denetle.',
+                                     '- [ ] OPEN_BOX kapağı seç.', '- [x](https://example.com) OPEN_LINK sayfasını oku.',
+                                     '', '- **Açık:** [x] DONE_INLINE yedeği al.', '**Açık iş:** OPEN_INLINE kurguyu bitir.')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertNotIn('DONE_', threads)
+        for item in ('[ ] OPEN_BOX', '[x](https://example.com) OPEN_LINK', 'OPEN_INLINE'):
+            self.assertIn('- Açık: ' + item, threads)
+        archived = (self.directory / 'Arşiv' / 'Last-Session-2026-09.md').read_text(encoding='utf-8')
+        self.assertIn('- [x] DONE_LOWER taslağı gönder.', archived)
+
+    def test_an_open_box_after_a_checked_one_is_still_carried(self):
+        report, threads = self.carry('**Açık:** [x] yedeği al, [ ] MIXED_INLINE kapağı seç.', '',
+                                     '**Açık:**', '- [x] sesi denetle, [ ] MIXED_ITEM müziği seç.',
+                                     '- [x] DONE_ONLY taslağı gönder.')
+        self.assertEqual(report['open_items_carried'], 2)
+        self.assertIn('- Açık: [x] yedeği al, [ ] MIXED_INLINE kapağı seç. (kart:', threads)
+        self.assertIn('- Açık: [x] sesi denetle, [ ] MIXED_ITEM müziği seç. (kart:', threads)
+        self.assertNotIn('DONE_ONLY', threads)
+
+    def test_an_open_child_of_a_checked_item_is_still_carried(self):
+        report, threads = self.carry('**Açık:**', '- [x] videoyu yükle.',
+                                     '  - [ ] CHILD_ONE kapağı', '    seç.',
+                                     '  - [x] DONE_CHILD başlığı', '    yaz.',
+                                     '  - [ ] CHILD_TWO açıklamayı yaz.',
+                                     '- [x] DONE_PARENT sesi denetle.', '  - [x] DONE_NESTED müziği seç.',
+                                     '- [ ] OPEN_PARENT kurguyu bitir.', '  - [ ] OPEN_NESTED sahneyi kes.')
+        self.assertEqual(report['open_items_carried'], 2)
+        self.assertIn('- Açık: [x] videoyu yükle. [ ] CHILD_ONE kapağı seç. [ ] CHILD_TWO açıklamayı yaz. (kart:',
+                      threads)
+        self.assertIn('- Açık: [ ] OPEN_PARENT kurguyu bitir. (kart:', threads)
+        for left_in_archive in ('DONE_', 'OPEN_NESTED'):
+            self.assertNotIn(left_in_archive, threads)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
