@@ -905,10 +905,11 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
 
 
 def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
-    """(card heading, decision line) pairs among the moved lines, in file order."""
+    """(card heading, decision line) pairs among the moved lines, in file order, each decision whole."""
     lines = LINE.findall(text.removeprefix('\ufeff'))
-    rows = _moved_card_lines(lines, set(moved_lines), checkpoint_cards)
-    return [(heading, line) for index, heading, line in rows if pattern.match(lines[index])]
+    moved = set(moved_lines)
+    rows = _moved_card_lines(lines, moved, checkpoint_cards)
+    return [(heading, _open_text(lines, index, line, moved)) for index, heading, line in rows if pattern.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
@@ -946,7 +947,7 @@ def _following_open_list(lines, start, moved):
 
 
 def _open_text(lines, index, item, moved):
-    """An open-work value with the lines it wraps onto, so no item is carried cut short.
+    """An open-work value or a decision line with the lines it wraps onto, so neither is copied cut short.
 
     An indented line continues it. A line at the margin does only after a comma: otherwise it may be
     the card's next sentence, which is not open work. A placeholder such as `yok` takes nothing."""
@@ -957,9 +958,9 @@ def _open_text(lines, index, item, moved):
         body = line.strip()
         if (following not in moved or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
                 or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
-                or not (line[0] in ' \t' or item.endswith(','))):
+                or not (line[0] in ' \t' or item.rstrip().endswith(','))):
             break
-        item += ' ' + body
+        item = item.rstrip() + ' ' + body
     return item
 
 

@@ -430,6 +430,18 @@ class OpenItemNoiseTest(unittest.TestCase):
                                      threads=THREADS.replace('**Durum:** sürüyor.\n', '- Teklifi gönder,\n\nBaşka cümle.\n'))
         self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
 
+    def test_a_wrapped_decision_reaches_the_ledger_whole(self):
+        for lines, expected in (
+                (('**Karar:** Teklifi gönder,', 'ama onay gelmeden gönderme.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder, ama onay gelmeden gönderme.\n'),
+                (('- **Karar (Ayşe):** Yedek alınsın', '  ve eskisi silinmesin.', '- Ayrı madde.'), '- **Karar (Ayşe):** Yedek alınsın ve eskisi silinmesin.\n'),
+                (('**Karar:** Teklifi gönder.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder.\n')):
+            with self.subTest(lines=lines):
+                report, _ = self.carry(*lines)
+                self.assertEqual(report['decisions_added'], 1)
+                ledger = self.directory / 'Kararlar.md'
+                self.assertTrue(ledger.read_text(encoding='utf-8').endswith(expected))
+                ledger.unlink()
+
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
             with self.subTest(label=label):
