@@ -2870,10 +2870,98 @@ def _refuse_other_vaults_state(cli, vault, state):
                          'bir klasor ya da bu kasanin klasorunu verin.')
 
 
+def _known_command(cli, name):
+    """True for a command the installed CLI has. Its own parser is built only for a name not listed here."""
+    if name in _CLI_COMMANDS:
+        return True
+    import argparse
+    try:
+        return any(name in action.choices for action in cli.parser()._actions if isinstance(action, argparse._SubParsersAction))
+    except (AttributeError, TypeError):  # an older CLI file: let it answer
+        return True
+
+
 def _extract_command(argv):
     """Extract the subcommand after leading global options, defaulting to 'doctor'."""
     command, _ = _scan_leading_argv(argv)
     return command if command is not None else 'doctor'
+
+
+# `--help`: what a person uses from day to day. `--help --tum` lists every command.
+_EVERYDAY = (
+    ('doctor', 'doctor', 'Bir sorun var mı, sıradaki adım ne?'),
+    ('sync', 'sync', 'Notları yeniden oku'),
+    ('context', 'context "aradığım konu"', 'Notlarda ara'),
+    ('recap', 'recap', 'Bugün ne yapıldığını özetle'),
+    ('web', 'web ac', 'Notları tarayıcıda göster'),
+    ('yakala', 'yakala --help', 'Video, makale ya da dosyayı gelen kutusuna al'),
+    ('kapi', 'kapi --help', 'Başka proje klasörlerini bu beyne bağla'),
+    ('launcher', 'launcher', 'Her klasörden çalışan `beyin` komutunun durumu'),
+    ('preferences', 'preferences', 'Ayarları göster ya da değiştir'),
+    ('update', 'update', 'Yeni sürüme geç'),
+    ('rollback', 'rollback', 'Son güncellemeyi geri al'),
+    ('recover', 'recover', 'Yarıda kalan güncellemeyi tamamla'),
+    ('kaldir', 'kaldir', "Beyin'in nasıl kaldırılacağını anlat"),
+)
+# Dispatched here, so the installed CLI's own command list does not hold them.
+_ENTRY_ONLY = (('launcher', 'her klasörden çalışan `beyin` komutu: install, status, uninstall'),
+               ('update / rollback / recover', 'güncelle, geri al, yarım kalan işlemi tamamla'),
+               ('web', 'yerel web görünümü'), ('yakala', 'kaynak yakalama'),
+               ('kapi / bagla / ayir / durum', 'başka proje klasörlerini bağlama'), ('kaldir', 'kaldırma adımları'))
+_HELP_WORDS = frozenset(('help', 'yardim', 'yardım'))
+_REMOVE_WORDS = frozenset(('kaldir', 'kaldır', 'uninstall'))
+_ALL_FLAGS = ('--tum', '--tüm')
+# The installed CLI's commands (kept equal to its parser by a test). A name outside this list is asked
+# of the real parser before it is called unknown: after an interrupted update the two can differ.
+_CLI_COMMANDS = frozenset((
+    'audit', 'bridge', 'chat-trace', 'checkpoint', 'companion-compact', 'context', 'devices', 'doctor', 'feedback', 'goal',
+    'history', 'homepage-create', 'hook', 'hook-reconcile', 'ingest', 'ingest-server', 'init', 'jev', 'jev-answer', 'jev-audit',
+    'jev-memory', 'jev-review', 'journey', 'learn', 'lint', 'moc', 'mutation-queue', 'note-create', 'note-edit', 'note-read',
+    'observation', 'parts', 'preferences', 'project-scope', 'recap', 'receipt', 'receipt-forget', 'receipt-forget-preview',
+    'recover-views', 'rehber', 'scheduled-check', 'selftest', 'session-undo', 'session-writes', 'skill-import', 'skill-sync',
+    'state-compact', 'sync', 'task-create', 'task-update', 'triage', 'workspace'))
+# Words people try first, for the suggestion only.
+_MEANT = {'ara': 'context', 'arama': 'context', 'search': 'context', 'bul': 'context', 'esitle': 'sync', 'senkron': 'sync',
+          'doktor': 'doctor', 'status': 'doctor', 'guncelle': 'update', 'upgrade': 'update', 'ozet': 'recap', 'ayar': 'preferences',
+          'ayarlar': 'preferences', 'settings': 'preferences', 'geri-al': 'rollback', 'gerial': 'rollback', 'kurtar': 'recover',
+          'remove': 'kaldir', 'sil': 'kaldir', 'bagla': 'bagla', 'ayir': 'ayir', 'durum': 'durum'}
+
+
+def help_lines():
+    py = python_command() + ' beyin.py '
+    width = max(len(typed) for _, typed, _ in _EVERYDAY)
+    return ['Beyin: notlarınızı AI ajanınızla kullanmanızı sağlar. Komutları kasa klasöründe çalıştırın.', '',
+            *('  ' + py + typed.ljust(width + 2) + about for _, typed, about in _EVERYDAY), '',
+            'Bir komutun seçenekleri: ' + py + '<komut> --help', 'Bütün komutlar: ' + py + '--help --tum']
+
+
+def unknown_command_lines(name):
+    """A mistyped command: the closest real one, then the everyday list."""
+    import difflib
+    typed = turkish_to_ascii(name).lower()
+    names = {**{command: command for command in (*_CLI_COMMANDS, *(row[0] for row in _EVERYDAY))}, **_MEANT}
+    close = difflib.get_close_matches(typed, names, n=1, cutoff=0.6)
+    lines = ["'" + plain_text(name)[:60] + "' diye bir komut yok."]
+    if close:
+        meant = names[close[0]]
+        lines[0] += ' Bunu mu demek istediniz: ' + python_command() + ' beyin.py ' + next(
+            (shown for command, shown, _ in _EVERYDAY if command == meant), meant)
+    return [*lines, '', *help_lines()]
+
+
+def removal_lines(vault, state):
+    """How to take Beyin out, in order. Printing this removes nothing."""
+    import shlex
+    import subprocess
+    py = python_command()
+    quote = (lambda value: subprocess.list2cmdline([str(value)])) if sys.platform == 'win32' else (lambda value: shlex.quote(str(value)))
+    return ["Beyin'i kaldırma adımları (bu komut hiçbir şeyi kaldırmaz):",
+            '1. Kasanın dışına kurduğunuz bir parça varsa önce onu kaldırın:',
+            *('   ' + name + ': ' + py + ' beyin.py ' + command for name, command in OUTSIDE_PARTS),
+            '2. Son sürümün beyin-v3-X.Y.Z.zip paketini indirip açın: ' + REPO_URL + '/releases/latest',
+            '3. Açtığınız paket klasöründe çalıştırın:',
+            '   ' + py + ' scripts/install_v3.py --vault ' + quote(vault) + ' --state ' + quote(state) + ' --uninstall',
+            'Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL]
 
 
 def rollback_removes_beyin(state):
@@ -2945,7 +3033,11 @@ def main(argv=None):
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.
     guide = command == 'rehber'
-    if human or guide:
+    helping = not force_json and (found_command in _HELP_WORDS or
+                                  found_command is None and any(arg in ('-h', '--help') for arg in argv))
+    everything = helping and any(arg in _ALL_FLAGS for arg in argv)
+    removing = found_command in _REMOVE_WORDS
+    if human or guide or helping or removing:
         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
         # write redirected human output as UTF-8 so stored text and paths survive intact.
         # Keep the interactive terminal's encoding and replacement behavior.
@@ -2958,6 +3050,14 @@ def main(argv=None):
                         stream.reconfigure(encoding='utf-8', errors='replace')
                 except (OSError, ValueError):
                     pass
+    if helping and not everything:  # before the installation is read: help also works beside a broken one
+        print_human('\n'.join(help_lines()))
+        return 0
+    if everything:
+        print_human('\n'.join(['Beyin komutlarının tamamı.', *('  ' + name + ': ' + about for name, about in _ENTRY_ONLY), '']))
+        argv = [arg for arg in argv if arg not in _ALL_FLAGS]
+        if found_command is not None:  # `beyin.py yardim --tum`
+            argv[argv.index(found_command)] = '--help'
     vault = Path(__file__).resolve().parent
     stamp = vault / '.beyin-version'
     installed_version = cli = state = None
@@ -3042,6 +3142,10 @@ def main(argv=None):
                     raise UsageError('Kapinin yazdigi komutlar --state tasimaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
                                      ' yalniz bu makinede beyin.py komutunun kendi sectigi klasorle calisir: ' + str(own))
             _refuse_other_vaults_state(cli, vault, state)
+        if removing:
+            text = '\n'.join(removal_lines(vault, state))
+            print(json.dumps({'status': 'manual', 'message': text}, indent=2)) if force_json else print_human(text)
+            return 0
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
@@ -3107,6 +3211,9 @@ def main(argv=None):
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0
         cli = cli or load_cli(directory)
+        if found_command is not None and not force_json and not everything and not _known_command(cli, found_command):
+            print_human('\n'.join(unknown_command_lines(found_command)), sys.stderr)
+            return 2
         cli_args = (['--vault', str(vault)] + ([] if '--state' in given else ['--state', str(state)]) +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
         if command in ('recap', 'journey') and human:

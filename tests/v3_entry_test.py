@@ -1033,8 +1033,8 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         self.assertEqual(res_human.returncode, 0, res_human.stderr)
         self.assertEqual(res_human.stdout.decode('utf-8'), expected_human)
 
-        # --help with leading --vault must still show usage and exit 0.
-        helped = self.run_entry('--vault', str(self.vault), '--help')
+        # --help with leading --vault must still show the full usage and exit 0.
+        helped = self.run_entry('--vault', str(self.vault), '--help', '--tum')
         self.assertEqual(helped.returncode, 0, helped.stderr)
         self.assertIn('--vault VAULT', helped.stdout.decode('utf-8'))
 

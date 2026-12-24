@@ -455,6 +455,62 @@ class SkillSyncMessageTest(InstalledCase):
             self.assertIn(PY + ' beyin.py ' + command, last)
 
 
+class HelpTest(InstalledCase):
+    def test_help_is_a_short_turkish_list_and_the_full_one_stays_reachable(self):
+        for args in (('--help',), ('-h',), ('yardım',), ('--vault', self.vault, '--help'), ('--human', '--help')):
+            with self.subTest(args=args):
+                text = self.beyin(*args)
+                for command in ('doctor', 'sync', 'context', 'web', 'yakala', 'kapi', 'launcher', 'update', 'rollback', 'recover', 'kaldir'):
+                    self.assertRegex(text, r'(?m)^  ' + re.escape(PY) + r' beyin\.py ' + command + r'\b')
+                self.assertIn('--help --tum', text)
+                self.assertLess(len(text.splitlines()), 22)
+                self.assertNotIn('homepage-create', text)
+        full = self.beyin('--help', '--tum')
+        for command in ('homepage-create', 'rehber', 'update / rollback / recover', 'launcher', 'usage:'):
+            self.assertIn(command, full)
+        self.assertIn('--package', self.beyin('update', '--help'))  # a command's own help is untouched
+
+    def test_a_mistyped_command_gets_the_closest_one_and_exit_2(self):
+        for typed, meant in (('serach', 'context'), ('docter', 'doctor'), ('eşitle', 'sync'), ('güncelle', 'update'),
+                             ('rolback', 'rollback'), ('receit', 'receipt')):
+            with self.subTest(typed=typed):
+                done = self.run_beyin(typed)
+                text = done.stderr.decode('utf-8')
+                self.assertEqual((done.returncode, done.stdout), (2, b''))
+                self.assertIn("'" + typed + "' diye bir komut yok. Bunu mu demek istediniz: " + PY + ' beyin.py ' + meant, text)
+                self.assertNotIn('homepage-create', text)
+        self.assertNotIn('demek istediniz', self.beyin('qqqqqq', code=2))
+
+    def test_the_json_forms_keep_their_contract(self):
+        self.assertIn('invalid choice', self.data('--json', 'serach', code=2)['message'])
+        self.assertIn('usage:', self.beyin('--json', '--help'))
+
+    def test_the_listed_commands_are_the_ones_the_parser_has(self):
+        choices = next(action.choices for action in cli.parser()._actions if isinstance(action, argparse._SubParsersAction))
+        self.assertEqual(entry._CLI_COMMANDS, frozenset(choices))
+        meant = set(entry._MEANT.values()) - entry._CLI_COMMANDS
+        self.assertLessEqual(meant, entry._ENTRY_COMMANDS | {'kaldir'})
+
+    def test_the_removal_words_print_the_steps_and_remove_nothing(self):
+        for word in ('kaldir', 'kaldır', 'uninstall'):
+            with self.subTest(word=word):
+                text = self.beyin(word)
+                self.assertIn('hiçbir şeyi kaldırmaz', text)
+                self.assertRegex(text, r'install_v3\.py --vault .*Beynim.* --state .*state.* --uninstall')
+                self.assertLess(text.index('kapi kaldir'), text.index('install_v3.py'))
+        self.assertIn('--uninstall', self.data('kaldir', '--json')['message'])
+        self.assertTrue((self.vault / 'beyin.py').is_file())
+
+    def test_the_printed_removal_command_removes_beyin_and_keeps_the_notes(self):
+        line = next(line for line in self.beyin('kaldir').splitlines() if 'install_v3.py' in line)
+        arguments = line.split('install_v3.py ', 1)[1]
+        arguments = shlex.split(arguments.replace('\\', '\\\\') if os.name == 'nt' else arguments)
+        done = run_python(ROOT / 'scripts/install_v3.py', arguments, ROOT, self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.vault / 'beyin.py').exists())
+        self.assertTrue((self.vault / 'Notlar/kahve.md').is_file())
+
+
 class RollbackMessageTest(InstalledCase):
     def test_a_rollback_of_the_first_install_says_it_removes_beyin(self):
         self.assertTrue(entry.rollback_removes_beyin(self.state))
