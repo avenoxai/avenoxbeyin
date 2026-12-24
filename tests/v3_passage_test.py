@@ -591,6 +591,26 @@ class ConfigAndCacheTest(Vault):
         cache.write_text(json.dumps(blob), encoding='utf-8')
         self.assertEqual(self.sources('mekteb senbe'), ['knowledge/gezinti.md'])
 
+    def test_cache_from_before_the_identifier_fold_is_rebuilt(self):
+        # 3.32.0 cut GÖREV-42 to rev-42 under a probe without such an identifier.
+        probe = ('Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude'
+                 ' çalışıyor devri claude-mem məktəb D-68')
+        old_params = [passage.BLOCK_TARGET, passage.BLOCK_OVERLAP,
+                      hashlib.sha256(' '.join(sorted(passage._passage_tokens(probe))).encode()).hexdigest()[:16]]
+        self.assertNotEqual(old_params, passage._PARAMS)
+        self.ingest('gorev', 'GÖREV-42 kaydı cuma günü kapandı.', 'knowledge/gorev.md')
+        self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
+        cache = self.store.state_dir / passage.CACHE_NAME
+        blob = json.loads(cache.read_text(encoding='utf-8'))
+        cut = {'gorev-42': 'rev-42', 'gorev42': 'rev42'}
+        blob['params'] = old_params
+        blob['records'] = {key: [[head, start, end, ' '.join(cut.get(t, t) for t in tokens.split()), head_only]
+                                 for head, start, end, tokens, head_only in entries]
+                           for key, entries in blob['records'].items()}
+        blob.pop('pool', None)
+        cache.write_text(json.dumps(blob), encoding='utf-8')
+        self.assertEqual(self.sources('GÖREV-42'), ['knowledge/gorev.md'])
+
     def test_changed_record_is_reindexed(self):
         self.ingest('a', 'Zirkon kovası için karar.', 'knowledge/a.md')
         self.assertEqual(self.sources('kobalt deposu'), [])
