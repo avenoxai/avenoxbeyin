@@ -353,7 +353,8 @@ class TestCorpus(unittest.TestCase):
         self.corpus.refresh()
         trash = self.vault / ".trash"
         trash.mkdir()
-        (trash/"Source.md").write_text("# Defter\n\nKuzey raftaki orkide satılacak.", encoding="utf8")
+        (trash/"Source.md").write_text("---\nvisibility: private\n---\n# Defter\n\nKuzey raftaki orkide satılacak.",
+                                       encoding="utf8")
         survey = self.survey()
         self.assertTrue(survey.allows(["knowledge/Sera.md"]))
         self.assertTrue(survey.allows(["knowledge/Bahce.md"]))
@@ -395,32 +396,58 @@ class TestCorpus(unittest.TestCase):
         hidden.unlink()
         self.assertTrue(self.corpus.search("orkide", remote=True))
 
-    def test_linked_folder_closes_the_survey_without_reading_its_v3_record_path(self):
+    def test_links_of_an_ordinary_vault_do_not_stop_sharing(self):
+        # SETUP.md itself links AGENTS.md and .agents/skills. A link is not entered, and that is no reason to stop.
         import corpus
         self.note("knowledge/Sera.md", "# Sera\n\nKuzey raftaki orkide satılacak.")
-        self.corpus.refresh()
-        hidden = self.note("Linked/Ek.md", "---\nvisibility: private\n---\nKuzey raftaki orkide satılacak.")
-        linked = hidden.parent.lstat()
-        alias, read = corpus.is_alias, Path.read_bytes
+        links = [self.vault / name for name in (".agents/skills", "Projeler/kod", "AGENTS.md")]
+        for link in links[:2]:
+            link.mkdir(parents=True)
+            (link / "Ek.md").write_text("Bağın ardındaki not.", encoding="utf8")
+        links[2].write_text("Yönlendirici.", encoding="utf8")
+        linked, alias, read = [link.lstat() for link in links], corpus.is_alias, Path.read_bytes
         def guarded(path):
-            self.assertNotEqual(path, hidden)
+            self.assertFalse({path, path.parent} & set(links))
             return read(path)
-        with unittest.mock.patch.object(corpus, "is_alias", lambda info: os.path.samestat(info, linked) or alias(info)), \
+        with unittest.mock.patch.object(corpus, "is_alias", lambda info: any(
+                os.path.samestat(info, link) for link in linked) or alias(info)), \
                 unittest.mock.patch.object(Path, "read_bytes", guarded):
-            self.assertFalse(self.corpus.search("orkide", remote=True))
-            self.assertFalse(self.survey().allows([], "Kuzey raftaki orkide satılacak."))
+            self.assertIn("orkide", self.packets())
+            self.assertTrue(self.survey().allows(["knowledge/Sera.md"], "Kuzey raftaki orkide satılacak."))
 
-    def test_v3_cannot_reopen_a_link_below_a_folder_outside_the_scan(self):
-        import corpus
-        hidden = self.note(".cache/Linked/Ek.md", "---\nvisibility: private\n---\nGizli çiçekler.")
-        linked, alias = hidden.parent.lstat(), corpus.is_alias
-        read = Path.read_bytes
+    def test_an_ordinary_note_stays_ordinary_in_the_trash(self):
+        sentence = "Kuzey raftaki orkide satılacak."
+        self.note("knowledge/Sera.md", "# Sera\n\n" + sentence)
+        old = self.vault / ".trash" / "Sera eski.md"
+        old.parent.mkdir()
+        for content, private in (("# Sera\n\n" + sentence, False), (sentence + " [private]", True),
+                                 ("---\ntags: [gizli]\n---\n" + sentence, True),
+                                 ("---\ntags: [gizli\n---\n" + sentence, True)):
+            with self.subTest(content=content):
+                old.write_text(content, encoding="utf8")
+                self.assertEqual("orkide" in self.packets(), not private)
+        old.write_text("x", encoding="utf8")
+        body = self.vault / ".trash" / "💪 700-Body" / "Not.md"  # Deleted together with its folder.
+        body.parent.mkdir()
+        body.write_text(sentence, encoding="utf8")
+        self.assertNotIn("orkide", self.packets())
+
+    def test_a_folder_nobody_can_list_closes_the_survey_and_is_named(self):
+        sentence = "Kuzey raftaki orkide satılacak."
+        self.note("knowledge/Sera.md", "# Sera\n\n" + sentence)
+        closed = self.vault / "Kapalı"
+        closed.mkdir()
+        listing = os.scandir
         def guarded(path):
-            self.assertNotEqual(path, hidden)
-            return read(path)
-        with unittest.mock.patch.object(corpus, "is_alias", lambda info: os.path.samestat(info, linked) or alias(info)), \
-                unittest.mock.patch.object(Path, "read_bytes", guarded):
-            self.assertFalse(self.survey().allows([], "Gizli çiçekler."))
+            if Path(path) == closed:
+                raise PermissionError(13, "denied", str(path))
+            return listing(path)
+        self.assertTrue(self.survey().allows([], sentence))
+        with unittest.mock.patch.object(os, "scandir", guarded):
+            survey = self.survey()
+            self.assertNotIn("orkide", self.packets())
+        self.assertFalse(survey.allows([], sentence))
+        self.assertEqual(survey.unread, "Kapalı")
 
     def test_a_sentence_in_a_status_field_or_below_a_name_field_stays_local(self):
         self.note("knowledge/Durum.md", "---\nvisibility: private\ndurum: Nergis soğanı gizlice söküldü\n---\nx")

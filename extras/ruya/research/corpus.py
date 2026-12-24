@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from copy import copy
 from dataclasses import dataclass, replace
+import errno
 import hashlib
 import hmac
 import json
@@ -668,6 +669,18 @@ _PHRASES = {}
 _sensitive_name = lru_cache(maxsize=None)(lambda policy, name: policy.sensitive_excluded(name))
 
 
+def _origin(rel):
+    """Where a note of the trash was. Obsidian keeps the folder only when the folder itself was deleted."""
+    return rel[7:] if rel.casefold().startswith(".trash/") else rel
+
+
+def _below(vault, name):
+    try:
+        return Path(name).relative_to(vault).as_posix()
+    except (TypeError, ValueError):
+        return "?"
+
+
 class Survey:
     """The one privacy decision, over every note as it is on disk now.
 
@@ -681,35 +694,25 @@ class Survey:
         self.source, self.gate, self.records = source, gate, records
         self.exclusions, self.expanded = exclusions, expanded
         self.notes, self.private, self._answers, self._blocked = {}, set(), {}, {}
+        self.unread = ""  # The place that closed this survey.
         self._paths, self._files, self._titles = defaultdict(set), defaultdict(set), defaultdict(set)
         if gate is None:
             return  # Without a readable policy nothing may leave, so there is nothing to compare either.
-        omissions = Counter()
-        paths = dict.fromkeys(source.scan(omissions, privacy=True))
-        # Never walk a link to find out what a copy might contain, even via a stale V3 path.
-        if omissions["linked_directory"] or omissions["directory_error"]:
-            self.gate = None
-            return
         try:
-            for rel in paths | records:  # V3 also knows notes below a nested checkout.
-                if CENTER_NAME.search(rel):
-                    continue
-                note = source.note(rel, check_parents=rel not in paths)
-                if note:
+            # V3 also knows notes below a nested checkout.
+            for rel in dict.fromkeys(source.scan(Counter(), privacy=True)) | records:
+                if not CENTER_NAME.search(rel) and (note := source.note(rel)):
                     self.notes[rel] = note
-                elif rel in paths:
-                    self.gate = None
-                    return
             self._compare()
-        except OSError:
-            # A note can become unreadable between the metadata and the phrase pass.
-            self.gate = None
+        except OSError as err:
+            # What cannot be read may hold the original of any sentence. Nothing leaves until it can be read.
+            self.gate, self.unread = None, _below(source.vault, err.filename)
 
     def _compare(self):
         records = self.records
         for rel, note in self.notes.items():
             self._paths[canonical(rel)].add(rel)
-            if rel.casefold().startswith(".trash/"):
+            if _origin(rel) != rel:
                 continue  # An explicit path still resolves, but a live link never picks a discarded name.
             if rel.casefold().endswith(".md"):
                 self._files[canonical(Path(rel).stem)].add(rel)
@@ -749,13 +752,13 @@ class Survey:
         hide([(phrase, STATEMENT) for phrase in names])
 
     def _kept(self, rel, note):
+        records, rel = self.records.get(rel, ()), _origin(rel)  # An ordinary note stays ordinary in the trash.
         policy, area = self.source.policy, area_for(rel)
         personal = area in PERSONAL_AREAS or area == "companion" and PERSONAL_COMPANION.search(Path(rel).stem)
-        if (rel.casefold().startswith(".trash/") or not note.readable and not rel.startswith(".")
-                or personal and not self.expanded
+        if (not note.readable and not rel.startswith(".") or personal and not self.expanded
                 or any(_sensitive_name(policy, part) for part in (*Path(rel).parts[:-1], Path(rel).stem))):
             return True
-        return any(self._withheld(rel, facts) for facts in (note.meta, *self.records.get(rel, ())))
+        return any(self._withheld(rel, facts) for facts in (note.meta, *records, *self.records.get(rel, ())))
 
     def _withheld(self, rel, facts):
         try:
@@ -947,17 +950,11 @@ class Permissions:
                     or keys.get("sensitivity", "normal") not in ("public", "internal", "normal")
                     or self.tags(facts) & PRIVATE_TAGS)
 
-    def note(self, rel, *, check_parents=False):
+    def note(self, rel):
         path = self.vault / rel
         if self.vault not in path.parents or ".." in path.parts:
             return None
         try:
-            if check_parents:  # A V3-only source can sit under a folder the scan did not enter.
-                parent = self.vault
-                for part in path.relative_to(self.vault).parts[:-1]:
-                    parent /= part
-                    if is_alias(parent.lstat()):
-                        raise PermissionError("linked_directory")
             info = path.lstat()
             if is_alias(info) or not stat.S_ISREG(info.st_mode):
                 return None
@@ -967,8 +964,10 @@ class Permissions:
                 return held
             started = time.time_ns()
             raw = path.read_bytes()
-        except FileNotFoundError:
-            return None
+        except OSError as err:
+            if err.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ENAMETOOLONG):
+                raise
+            return None  # V3 can still list a path that is gone, or that this system cannot hold.
         try:
             text, readable = raw.decode("utf-8-sig"), True
         except UnicodeDecodeError:
@@ -1020,7 +1019,12 @@ class Permissions:
                       expanded=self.expanded if expanded is None else expanded)
 
     def scan(self, omissions, *, privacy=False):
-        for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
+        def unreadable(err):
+            if privacy:
+                raise err
+            omissions["directory_error"] += 1
+
+        for root, dirs, names in os.walk(self.vault, onerror=unreadable):
             path = Path(root)
             rel = path.relative_to(self.vault).as_posix()
             for name in dirs[:]:
@@ -1046,6 +1050,8 @@ class Permissions:
                             ".agents", ".claude"):
                         reason = "runtime_cache_backup_or_client_state"
                 except OSError:
+                    if privacy and (parts[0].casefold() == ".trash" or not parts[0].startswith(".")):
+                        raise
                     reason = "directory_error"
                 if reason:
                     dirs.remove(name)

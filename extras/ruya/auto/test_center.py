@@ -71,6 +71,20 @@ class CenterTests(unittest.TestCase):
         (path / "REPORT.md").write_text("PrivateReport")
         return path
 
+    def test_an_unreadable_note_is_named_where_every_text_turns_hidden(self):
+        self.weekly()
+        locked = self.source("knowledge/Kilitli.md")
+        self.assertNotIn("tamamlanamadı", center.render(**self.args)[center.HOME])
+        read = Path.read_bytes
+        def guarded(path):
+            if path == locked:
+                raise PermissionError(13, "denied", str(path))
+            return read(path)
+        with patch.object(Path, "read_bytes", guarded):
+            home = center.render(**self.args)[center.HOME]
+        self.assertEqual(home.count("Gizlilik taraması tamamlanamadı"), 1)
+        self.assertIn("knowledge/Kilitli.md", home)
+
     def test_separation_links_rates_and_unknowns(self):
         path = self.weekly()
         pages = center.render(**self.args)

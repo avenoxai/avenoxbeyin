@@ -514,6 +514,9 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
     cards, topics = shown or (_Shown(vault, state), _Shown(vault, state, expanded=True))
     last, upcoming = _research(vault, trial, now, rows, encoder, cards)
     _reports(private, project, now, rows, topics)
+    closed = [f"**Gizlilik taraması tamamlanamadı** · Okunamayan yer: {_label(part.survey.unread)}. "
+              "Okunana kadar hiçbir not paylaşılmaz, kart ve konu metinleri gizli kalır."
+              for part in (cards, topics) if part.survey and part.survey.unread][:1]
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
@@ -537,7 +540,7 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
     policy = "Karar kaydı kaynak değişikliği anlamına gelmez. Uygulama ve fayda bildirimleri ayrı tutulur."
     pages = {
         HOME: ["**Rüya " + RELEASE + "** · Yüklü sürüm", " · ".join(map(_link, TITLES[1:4])), " · ".join(map(_link, TITLES[4:])),
-               pending + "\n\n" + verdicts, freshness,
+               *closed, pending + "\n\n" + verdicts, freshness,
                "## Çalışma takvimi\n\n| Akış | Son başlangıç | Sonraki plan |\n| --- | --- | --- |\n"
                + "\n".join(clock_rows) + "\n\nPlan saatleri yerel saatle gösterilir. Zamanlayıcının çalıştığını doğrulamaz.",
                group("Özel raporları aç", "reports", empty="Henüz tamamlanmış rapor yok."), policy],
