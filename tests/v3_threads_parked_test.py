@@ -36,7 +36,7 @@ PARKED = ('### Kitap çevirisi\n**Durum:** zerdali yayınevi yazın dönecek.\n\
           f'2026-01-05: {FILLER}\n\n2026-02-05: {FILLER}\n\n'
           f'### Balkon bahçesi\n2026-01-07: {FILLER}\n\n2026-02-07: {FILLER}\n\n')
 ACTIVE = '### Site yenileme\n**Durum:** sürüyor.\n**Sonraki adım:** menüyü bitir.\n\n'
-SPELLINGS = ('Beklemede', 'BEKLEMEDE', 'beklemede olan konular', 'BEKLEMEDE OLAN İŞLER', 'Beklemede (3)', 'Parked', 'Parked Threads', 'On hold', 'On Hold (2027)')
+SPELLINGS = ('Beklemede', 'BEKLEMEDE', 'beklemede olan konular', 'BEKLEMEDE OLAN İŞLER', 'Beklemede (3)', 'Beklemede 3', 'Beklemede:', 'Parked', 'Parked Threads', 'On hold', 'On Hold (2027)')
 
 
 def threads(heading='Beklemede', active=ACTIVE, parked=PARKED, closed='### Eski iş\nbitti\n'):
@@ -135,7 +135,56 @@ class ParkedThreadsTest(unittest.TestCase):
         parked = (f'### Vergi\n**Son tarih:** {day(2)}\n\n### Pasaport\nTeslim: {day(-30)}\n\n'
                   f'### Tatil\nSon tarih: {day(60)}\n\n### Not\n{day(1)}: konuşuldu, tarih yok\n\n')
         shown = companion.excerpt('Threads.md', threads(parked=parked))
-        self.assertIn(f'4 topic(s) not shown; due: Pasaport ({day(-30)}), Vergi ({day(2)}); read source]', shown)
+        self.assertIn(f'4 topic(s) not shown; due: Vergi ({day(2)}), Pasaport ({day(-30)}); read source]', shown)
+
+    def due(self, parked):
+        shown = companion.excerpt('Threads.md', threads(parked=parked))
+        return shown.partition('not shown')[2].partition('; read source]')[0]
+
+    def test_the_next_date_is_named_however_many_are_overdue(self):
+        day = lambda days: (datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d')
+        card = lambda name, days: f'### {name}\nSon tarih: {day(days)}\n\n'
+        late = ''.join(card(f'Eski {i}', -i) for i in range(1, 21))
+        self.assertEqual(self.due(late + card('Yarın', 1)),
+                         f'; due: Yarın ({day(1)}), Eski 1 ({day(-1)}), Eski 2 ({day(-2)}) +18 more')
+        soon = ''.join(card(f'Gün {i}', i) for i in (7, 6, 5, 4, 1))
+        self.assertEqual(self.due(soon), f'; due: Gün 1 ({day(1)}), Gün 4 ({day(4)}), Gün 5 ({day(5)}) +2 more')
+
+    def test_the_nearest_of_several_dates_counts(self):
+        day = lambda days: (datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d')
+        for dates, named in (((60, 2), 2), ((-90, 2), 2), ((2, 5), 2), ((-90, -3), -3), ((-5, 60), -5)):
+            with self.subTest(dates=dates):
+                parked = '### Vergi\n' + ''.join(f'Son tarih: {day(n)}\n' for n in dates) + '\n'
+                self.assertEqual(self.due(parked), f'; due: Vergi ({day(named)})')
+
+    def test_a_date_anywhere_in_plain_text_or_deeper_headings_counts(self):
+        day = (datetime.now() + timedelta(days=2)).strftime('%Y-%m-%d')
+        for first in ('Vergi beyannamesi', '#### Vergi beyannamesi'):
+            with self.subTest(first=first):
+                self.assertEqual(self.due(f'{first}\nMuhasebeci belge istedi.\n**Son tarih:** {day}\n\n'),
+                                 f'; due: Vergi beyannamesi ({day})')
+
+    def test_a_question_adds_only_the_parked_section_of_the_opening_file(self):
+        tax = '### Vergi beyannamesi\nMuhasebeci Nurhan belge istedi.\n\n'
+        many = ''.join(f'### Etkin {i}\n{FILLER}\n\n' for i in range(18))
+        waiting = ''.join(f'### Duran {i}\n{FILLER}\n\n' for i in range(30))
+        project = self.vault / 'Proje/Threads.md'
+        project.parent.mkdir()
+        related = '[Related source: ' + COMPANION + '/Threads.md]\n'
+        ask = lambda query: companion.context(engine.MemoryStore(self.state, self.vault, read_only=True),
+                                              8000, '0' * 24, 'claude', query='nerede kalmıştık, ' + query)
+        for active, parked in ((ACTIVE, PARKED + tax), (many, tax), (ACTIVE, waiting + tax), (many, waiting + tax)):
+            with self.subTest(active=len(active), parked=len(parked)):
+                self.write(threads(active=active, parked=parked))
+                added = ask('vergi beyannamesi ne oldu').partition(related)[2]
+                self.assertIn('Muhasebeci Nurhan', added)
+                for shown_above in ('Etkin', 'Site yenileme', '## Aktif', 'Eski iş'):
+                    self.assertNotIn(shown_above, added)
+        # Another file of that name is not in the opening: its active part must still come.
+        project.write_text('# Proje\n\n## Aktif\n### Vergi beyannamesi\nProjede fatura kesildi.\n\n'
+                           '## Beklemede\n### Başka\nsonra\n', encoding='utf-8')
+        self.write(threads(parked=tax))
+        self.assertIn('Projede fatura kesildi.', ask('vergi beyannamesi ne oldu'))
 
     def test_after_update_tells_existing_users(self):
         steps = json.loads((ROOT / 'after-update.json').read_text(encoding='utf-8'))['steps']
