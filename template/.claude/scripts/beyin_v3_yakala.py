@@ -762,6 +762,10 @@ def slug(text, limit=48):
     return (text[:limit].rstrip('-') or 'not')
 
 
+# Click trackers added by newsletters, ads and share buttons; they never choose the page.
+_TRACKING = re.compile(r'(?:utm_[a-z_]+|fbclid|gclid)(?:=|$)', re.I)
+
+
 def kind_of(url=None, files=(), app=None):
     if files:
         return 'dosya'
@@ -782,6 +786,12 @@ def kind_of(url=None, files=(), app=None):
     return 'makale'
 
 
+def _encoded(part):
+    """One spelling of a URL part: a browser copies İstanbul as %C4%B0stanbul, a reader may not."""
+    part = re.sub(r'[^\x00-\x7f]+', lambda match: quote(match.group(), errors='surrogatepass'), part)
+    return re.sub(r'%[0-9A-Fa-f]{2}', lambda match: match.group().upper(), part)
+
+
 def canonical(url):
     """Same video or page captured twice must land on one card; different pages never share one.
 
@@ -799,6 +809,7 @@ def canonical(url):
         parts = urlparse(url.strip())
     except ValueError:
         return 'gecersiz:' + url.strip()
+    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     try:
         port = parts.port
@@ -821,7 +832,8 @@ def canonical(url):
             return 'x:' + match.group(1)
     shown = '[' + host + ']' if ':' in host else host  # an IPv6 literal keeps its brackets next to a port
     key = shown + (':' + str(port) if not default else '') + parts.path.rstrip('/')
-    key += '?' + parts.query if parts.query else ''
+    query = '&'.join(part for part in parts.query.split('&') if not _TRACKING.match(part))
+    key += '?' + query if query else ''
     return key + ('#' + parts.fragment if parts.fragment[:1] in ('/', '!') else '')
 
 
