@@ -233,6 +233,67 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(result["steps"]["card"], "unchanged")
         self.assertEqual(card.read_text(encoding="utf-8"), content)
 
+    def test_a_line_typed_into_the_live_card_survives_the_next_checkpoint(self):
+        from beyin_v3_compact import LINE, _checkpoint_ranges
+        path = self.comp / "Last-Session.md"
+        original = path.read_bytes()
+        note = "Benim notum: Ayşe Hanım indirim istedi."
+        first = {"card": {"label": "Teklif · taslak", "body": "## Durum\nİlk gövde.\n\n## Açık\nTeklif"},
+                 "now": "2026-11-22T10:00:00"}
+        second = {"card": {"label": "Teklif", "body": "İkinci gövde."}, "now": "2026-11-22T10:30:00"}
+        third = {"card": {"label": "Teklif", "body": "Üçüncü gövde."}, "now": "2026-11-22T11:00:00"}
+        edits = {
+            "in the body": lambda text, end: text.replace("İlk gövde.", "İlk gövde.\n" + note),
+            "above the end mark": lambda text, end: text.replace(end, note + "\n" + end),
+            "in the heading": lambda text, end: text.replace("Teklif · taslak", "Teklif · taslak, " + note),
+        }
+        for newline in ("\n", "\r\n"):
+            for name, edit in edits.items():
+                with self.subTest(edit=name, newline=newline):
+                    path.write_bytes(original)
+                    run_checkpoint(self.sync, self.vault, self.state, first, session="typed-note")
+                    _, _, end = self._own_card_marks(first, "typed-note")
+                    typed = edit(path.read_text(encoding="utf-8"), end)
+                    self.assertEqual(typed.count(note), 1)
+                    path.write_bytes(typed.replace("\n", newline).encode("utf-8"))
+
+                    result = run_checkpoint(self.sync, self.vault, self.state, second, session="typed-note")
+                    self.assertEqual(result["steps"]["card"], "written")
+                    raw = path.read_bytes().decode("utf-8")
+                    self.assertNotIn("\n", raw.replace("\r\n", "") if newline == "\r\n" else "")
+                    live = raw.replace("\r\n", "\n")
+                    self.assertEqual(live.count(note), 1)
+                    # The edited card stays whole below the new one, as a card no session owns.
+                    self.assertLess(live.index("İkinci gövde."), live.index("## 2026-11-22 10:00 · Teklif · taslak"))
+                    self.assertLess(live.index(note), live.index("Eski kart gövdesi"))
+                    self.assertEqual(live.count(end), 1)
+                    lines = LINE.findall(live)
+                    cards = ["".join(lines[start:stop + 1]) for start, (stop, _, _) in _checkpoint_ranges(lines, 0).items()]
+                    self.assertEqual(len(cards), 2)
+                    self.assertIn(note, cards[1])
+                    self.assertIn("## Açık\nTeklif\n", cards[1])
+
+                    again = run_checkpoint(self.sync, self.vault, self.state, second, session="typed-note")
+                    self.assertEqual(again["steps"]["card"], "unchanged")
+                    self.assertEqual(path.read_bytes().decode("utf-8"), raw)
+                    # The new card is the agent's own text, so the next update leaves no copy of it.
+                    run_checkpoint(self.sync, self.vault, self.state, third, session="typed-note")
+                    live = path.read_text(encoding="utf-8")
+                    self.assertNotIn("İkinci gövde.", live)
+                    self.assertEqual(live.count("Üçüncü gövde."), 1)
+                    self.assertEqual(live.count(note), 1)
+
+    def test_a_card_sent_with_the_typed_line_leaves_no_second_copy(self):
+        path = self.comp / "Last-Session.md"
+        request = {"card": {"label": "Teklif", "body": "Gövde."}, "now": "2026-11-22T10:00:00"}
+        run_checkpoint(self.sync, self.vault, self.state, request, session="typed-note")
+        path.write_text(path.read_text(encoding="utf-8").replace("Gövde.\n", "Gövde.\nElle not.\n"),
+                        encoding="utf-8", newline="\n")
+        request["card"]["body"] = "Gövde.\nElle not."
+        result = run_checkpoint(self.sync, self.vault, self.state, request, session="typed-note")
+        self.assertEqual(result["steps"]["card"], "written")
+        self.assertEqual(path.read_text(encoding="utf-8").count("Elle not."), 1)
+
     def test_card_heading_uses_local_wall_time(self):
         # Hand-written cards and the hook's now= use local time; a card stamped with an
         # aware time in another offset (or the UTC default) must not read hours behind them.

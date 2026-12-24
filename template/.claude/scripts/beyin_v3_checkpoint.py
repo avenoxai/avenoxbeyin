@@ -221,7 +221,9 @@ def _prepare_card(content, card, session, now):
             raise ValueError("checkpoint card end marker missing")
         if opening.group(1) == revision:
             return None, owner, marker, end, "replayed"
-        updated = content[:opening.start()] + card_text + content[opening.end() + ending.end():]
+        kept = _edited_card(content[opening.start():opening.end() + ending.start()], session, owner,
+                            (opening.group(1), revision), newline)
+        updated = content[:opening.start()] + card_text + kept + content[opening.end() + ending.end():]
         return updated, owner, marker, end, "replace"
     # A legacy eight-character suffix cannot prove ownership. Preserve those cards.
     start = starts[0] if starts else len(content)
@@ -230,6 +232,21 @@ def _prepare_card(content, card, session, now):
         preamble += newline if preamble.endswith(newline) else newline * 2
     updated = preamble + card_text + (newline + content[start:] if starts else "")
     return updated, owner, marker, end, "prepend"
+
+
+def _edited_card(card, session, owner, revisions, newline):
+    """The live card (up to its end mark) to keep when a person edited it, or '' when nobody did.
+
+    Its mark holds the hash of the text the agent wrote. A card that no longer matches also holds a
+    person's words, so it stays below its replacement under a mark of its own, which no session owns."""
+    heading, _, body = card.partition("\n")
+    label = re.match(r"## \S+ \S+ · (.*) · \S+ <!-- beyin-checkpoint:", heading)
+    live = _step_key(session, "card", label[1] if label else heading,
+                     body.replace("\r\n", "\n").replace("\r", "\n").strip())
+    if live in revisions:
+        return ""
+    kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->", f"beyin-checkpoint:{live}:{live} -->", card, count=1)
+    return newline + kept + f"<!-- /beyin-checkpoint:{live} -->" + newline
 
 
 def _leads_file(content, owner):

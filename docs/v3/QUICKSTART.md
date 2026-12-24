@@ -318,7 +318,9 @@ python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURU
 Varsa gerçek oturum kimliğini kullan. Oturum kimliği komut satırında verilmezse
 CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olmadan
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
-için sonraki çağrılarda aynı kimliği ver. Yeni veya güncellenen Checkpoint
+için sonraki çağrılarda aynı kimliği ver. Karta yazıldıktan sonra elle bir şey
+eklenmişse güncelleme o kartı silmez: eski kart, eklenen satırla birlikte yeni kartın
+altında ayrı bir kart olarak kalır. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
 karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
 isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç
