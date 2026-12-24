@@ -227,6 +227,17 @@ class TaskDuePriorityTest(unittest.TestCase):
         self.assertIn('plain task', result)
         self.assertNotIn('moved task', result)
 
+    def test_external_project_context_leaves_out_a_rejected_inference(self):
+        import beyin_v3_bridge as bridge
+        common = dict(kind='inference', due_at='2020-01-01', project='Quartz')
+        self.record('kept', source='tasks/kept.md', title='Kept guess', **common)
+        self.record('refused', source='tasks/refused.md', title='REFUSED_CANARY', validity='rejected',
+                    rejected_reason='Yanlış', rejected_at='2020-01-02', **common)
+        result = bridge.project_context(self.vault, self.state, 'quartz-id', 'Quartz')
+        self.assertIn('Kept guess', result)
+        self.assertNotIn('REFUSED_CANARY', result)
+        self.assertNotIn('REFUSED_CANARY', str(self.store.due_tasks_context()['records']))
+
     def test_external_project_context_matches_turkish_i_in_the_project_name(self):
         import beyin_v3_bridge as bridge
         self.record('tr', source='tasks/tr.md', title='Kargo', kind='task', due_at='2020-01-01', project='İSTANBUL IŞIK')
