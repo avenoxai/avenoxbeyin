@@ -880,15 +880,17 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(file_path.read_text(encoding='utf-8'), 'restored content')
         self.assertFalse(writable(file_path), 'the read-only flag is the user\'s lock')
 
-    def test_an_update_run_as_root_keeps_a_read_only_managed_file_locked(self):
-        # `.beyin-version` has no recorded mode, the runtime file has one.
-        locked = [self.vault / '.beyin-version', self.vault / '.claude/scripts/beyin_v3.py']
+    def test_an_update_run_as_root_keeps_read_only_managed_files_locked(self):
+        # `.beyin-version` has no recorded mode, the runtime file has one; `beyin.py` keeps its bytes.
+        locked = [self.vault / name for name in ('.beyin-version', '.claude/scripts/beyin_v3.py', 'beyin.py')]
         for path in locked:
             os.chmod(path, stat.S_IREAD)
         with patch.object(self.module.os, 'access', return_value=True):  # root's answer for every file
             self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
+            self.assertEqual(self.version(), '3.0.1')
             self.assertEqual([path.name for path in locked if writable(path)], [])
             self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.version(), '3.0.0')
         self.assertEqual([path.name for path in locked if writable(path)], [])
 
     def test_update_and_rollback_keep_a_read_only_managed_file_locked(self):
