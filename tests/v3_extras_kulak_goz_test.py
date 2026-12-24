@@ -681,6 +681,20 @@ class FfmpegTest(unittest.TestCase):
                     last = kg.kare_cikar(video, [3.99 - 1 / fps], tmp / f"s{fps}-{sound}")[0]["dosya"]
                     self.assertEqual(Path(last).read_bytes(), Path(frames[1]["dosya"]).read_bytes())
 
+    def test_last_picture_far_behind_an_unknown_end_is_still_found(self):
+        # The container does not say where the picture ends; the last frame is 26 seconds before the asked time.
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "v.mkv"
+            code, out = kg.calistir([
+                kg.arac("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x120:r=5:d=4",
+                "-f", "lavfi", "-i", "sine=d=30", "-c:v", "mpeg4", "-c:a", "aac", str(video)])
+            self.assertEqual(code, 0, out)
+            video.write_bytes(video.read_bytes().replace(b"DURATION", b"DURATIOX"))
+            self.assertIsNone(kg.kaynak_bilgisi(video)["goruntu_sonu"])
+            found = kg.kare_cikar(video, [30.0], Path(tmp) / "k")[0]["dosya"]
+            last = kg.kare_cikar(video, [3.79], Path(tmp) / "s")[0]["dosya"]
+            self.assertEqual(Path(found).read_bytes(), Path(last).read_bytes())
+
     def test_an_old_frame_that_cannot_be_removed_is_a_plain_error(self):
         # Windows refuses to delete a file that another program holds open.
         with tempfile.TemporaryDirectory() as tmp:
