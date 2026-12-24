@@ -989,7 +989,11 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
                 skipped_files.append({"file": p.name, "reason": "total_size_limit"})
                 continue
             total_bytes += len(raw_bytes)
-            text = raw_bytes.decode("utf-8-sig", errors="replace")
+            try:
+                text = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                skipped_files.append({"file": p.name, "reason": "invalid_utf8"})
+                continue
             parsed, red_c = parse_beyin_notu_blocks(
                 text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir, rejected=skipped_files
             )

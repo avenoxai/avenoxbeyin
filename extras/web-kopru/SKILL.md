@@ -27,7 +27,7 @@ Bu skill yerel Beyin kasası ile tarayıcı tabanlı web AI uygulamaları (Gemin
    python3 -I -B <skill-klasörü>/web_kopru.py ozet --vault <kasa> --config <skill-klasörü>/kopru-config.json --out <geçici>/BEYIN-OZET.md --json
    ```
 3. Kullanıcının seçtiği taşıma aracıyla (Antigravity `gdrive` eklentisi, standart `gdrive files update`, `rclone` veya manuel yükleme) köprüdeki `BEYIN-OZET.md` dosyasını yerinde güncelle.
-4. Geçici dosyayı temizle; karakter sayısını, dahil edilen ve atlanan kaynakları bildir.
+4. Geçici dosyayı temizle; karakter sayısını, dahil edilen ve atlanan kaynakları bildir. `invalid_utf8` nedeniyle atlanan dosya ANSI gibi başka bir kodlamayla kaydedilmiştir; kullanıcı UTF-8 olarak yeniden kaydedince okunur.
 
 ## Akış 2: Web AI -> Yerel Beyin ("web'den çek" / "gemini'den çek")
 1. Bulut `Gelen/` klasöründeki yeni dosyaları geçici klasöre indir (Google Docs ise Markdown olarak dışa aktar) ve yerel `📥 000-Inbox/Yakala/` altındaki `[BEYIN-NOTU]` kartlarını kontrol et.

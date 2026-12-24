@@ -284,6 +284,17 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertIn("Acik Gorev", written)
         self.assertEqual((comp / "Core.md").read_bytes(), ansi)
 
+    def test_ayristir_never_offers_a_note_with_broken_letters(self):
+        gelen = self.base / "gelen"
+        gelen.mkdir()
+        block = "[BEYIN-NOTU]\nbaslik: Şehir\nozet: Ölçüm günü\n[/BEYIN-NOTU]\n"
+        (gelen / "ansi.md").write_bytes(block.encode("cp1254"))
+        (gelen / "utf8.md").write_bytes(block.encode("utf-8-sig"))
+        res = self.run_cli("ayristir", "--dir", str(gelen), "--vault", str(self.vault), "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["skipped_files"], [{"file": "ansi.md", "reason": "invalid_utf8"}])
+        self.assertEqual([(n["kaynak"], n["baslik"]) for n in info["notes"]], [("utf8.md", "Şehir")])
+
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {
             "satirici": ("```npm ci```\n# Satir Ici\n", "Satir Ici"),
