@@ -15,13 +15,14 @@ else:
 class Queued(unittest.TestCase):
     def read(self, rows, reader):
         with tempfile.TemporaryDirectory() as root, patch.object(ozet, 'motor', return_value=None):
-            project = Path(root) / 'project'
+            root = Path(root).resolve()  # macOS reaches its temporary folder through a link
+            project = root / 'project'
             project.mkdir()
             path = project / 'session.jsonl'
             path.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
             if reader == 'ozet':
-                return [text for _, part in ozet.mesajlar(datetime(2026, 1, 1, tzinfo=timezone.utc), project.name, Path(root)) for _, _, text in part]
-            return [m['text'] for m in weekly.preview(project, Path(root) / 'state', enabled=True,
+                return [text for _, part in ozet.mesajlar(datetime(2026, 1, 1, tzinfo=timezone.utc), project.name, root) for _, _, text in part]
+            return [m['text'] for m in weekly.preview(project, root / 'state', enabled=True,
                     now=datetime(2026, 12, 24, tzinfo=timezone.utc))['messages']]
 
     def queued(self, prompt='Kule çizimi', **flags):
