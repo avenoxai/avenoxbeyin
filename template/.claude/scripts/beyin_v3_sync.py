@@ -1445,8 +1445,17 @@ class SyncEngine:
             candidate['same_content'] = None
         return candidate
 
-    def _recover(self, db, note_locks=None):
+    @staticmethod
+    def _set_aside(entry):
+        """Keep a journal that must not be replayed for inspection: same bytes, outside the replay glob."""
+        from uuid import uuid4
+        saved = entry.with_suffix('.' + uuid4().hex + '.diverged')
+        entry.rename(saved)
+        return saved.name
+
+    def _recover(self, db, note_locks=None, warnings=None):
         completed, conflicts = [], []
+        warnings = [] if warnings is None else warnings
         for entry in sorted(self.journal.glob('*.json')):
             try:
                 intent = json.loads(entry.read_text(encoding='utf-8'))
@@ -1458,7 +1467,16 @@ class SyncEngine:
                     # The journal carries both the index row and the exact bytes to publish.
                     # Check their refs before replay, even when the old note has since moved.
                     _check_stored_receipt_refs(event['refs'])
-                    metadata, _ = parse(intent['content'])
+                    try:
+                        metadata, _ = parse(intent['content'])
+                    except ValueError as exc:
+                        # Earlier versions accepted a summary that quotes merge markers. These bytes never
+                        # read back, and a pending journal is a conflict that blocks every other receipt.
+                        warnings.append({'source': intent['source'], 'kind': 'receipt_journal_unreadable',
+                                         'journal': self._set_aside(entry),
+                                         'reason': 'interrupted receipt of an earlier version cannot be read back '
+                                                   f'({exc}); its journal is kept as *.diverged in the state folder'})
+                        continue
                     if metadata.get('refs') != event['refs']:
                         raise ReceiptConflict('receipt journal refs differ from source')
                 # Failed note-create operations can leave an intent behind. Its
@@ -1488,11 +1506,7 @@ class SyncEngine:
                     elif actual != desired:
                         # A later edit restoring old bytes must never revive this abandoned write.
                         # A published write that no longer matches was undone after the rename.
-                        # Preserve its private journal for inspection outside the replay glob.
-                        from uuid import uuid4
-                        saved = entry.with_suffix('.' + uuid4().hex + '.diverged')
-                        entry.rename(saved)
-                        conflicts.append({'source': intent['source'], 'journal': saved.name,
+                        conflicts.append({'source': intent['source'], 'journal': self._set_aside(entry),
                                           'reason': 'recovery conflict; manual edit preserved; review the diverged journal'})
                         continue
                     if note_locks is not None:
@@ -1788,7 +1802,8 @@ class SyncEngine:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('last_sync_time', ?)", (str(now_sec),))
             if index_only and any(self.journal.glob('*.json')):
                 raise ValueError('pending source operation; run sync first')
-            completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
+            recovery_warnings = []
+            completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks, recovery_warnings)
             # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
             receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
             # The layout file is shared through git and can arrive malformed (for
@@ -1878,7 +1893,7 @@ class SyncEngine:
                     if is_projection(record):
                         records[record['id']] = record
             canonical_view_paths.update(self.discovered_receipt_views)
-            warnings.extend(state_regression_warnings)
+            warnings.extend(state_regression_warnings + recovery_warnings)
             warnings.extend(issue for issue in receipt_warnings if issue not in warnings)
             conflicts.extend(recovery_conflicts + receipt_conflicts)
             deleted = 0

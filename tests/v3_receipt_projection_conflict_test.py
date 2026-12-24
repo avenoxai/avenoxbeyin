@@ -125,6 +125,39 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
         later = engine.receipt('after-update', 'Ordinary summary', ['notes/canary.md'], 'codex')
         self.assertEqual(later['status'], 'succeeded')
 
+    def test_a_pending_receipt_that_cannot_be_read_back_is_set_aside_and_does_not_block_later_ones(self):
+        engine = SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        engine.sync()
+
+        def interrupt(event_id, summary):
+            event = {'event_id': event_id, 'summary': summary, 'refs': ['notes/canary.md'], 'harness': 'codex'}
+            relative = 'receipts/' + hashlib.sha256(event_id.encode()).hexdigest() + '.md'
+            with patch('beyin_v3_note_metadata.publish_new', side_effect=OSError('interrupted before publish')):
+                with self.assertRaisesRegex(OSError, 'interrupted before publish'):
+                    engine._intent(relative, None, render_receipt(event), 'receipt', event)
+            return relative
+
+        # 3.1.0 accepted this summary; the reader has refused such text since.
+        unreadable = interrupt('legacy-markers', 'Example\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> branch')
+        journal, = engine.journal.glob('*.json')
+        before = journal.read_bytes()
+        healthy = interrupt('legacy-healthy', 'Ordinary pending summary')
+
+        result = engine.sync()
+        self.assertEqual(result['conflicts'], [])
+        warning, = result['warnings']
+        self.assertEqual((warning['source'], warning['kind']), (unreadable, 'receipt_journal_unreadable'))
+        self.assertIn('unresolved git conflict markers', warning['reason'])
+        self.assertEqual((engine.journal / warning['journal']).read_bytes(), before)
+        self.assertEqual(list(engine.journal.glob('*.json')), [])
+        self.assertEqual(((self.vault / unreadable).exists(), (self.vault / healthy).exists()), (False, True))
+
+        # Said once; the event can be recorded again with a readable summary.
+        self.assertEqual(engine.sync()['warnings'], [])
+        for event_id in ('after-update', 'legacy-markers'):
+            self.assertEqual(engine.receipt(event_id, 'Ordinary summary', ['notes/canary.md'], 'codex')['status'], 'succeeded')
+
     def test_clean_control(self):
         """Clean control: canary note indexed, seed and second receipts succeed, hook contains canary."""
         engine = SyncEngine(self.vault, self.state)

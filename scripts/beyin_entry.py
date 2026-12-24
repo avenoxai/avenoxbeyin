@@ -1065,6 +1065,9 @@ def unreadable_note_reason(reason):
     low = raw.lower()
     if not raw:
         return 'okunamadı veya ayrıştırılamadı'
+    if low.startswith('interrupted receipt of an earlier version'):
+        return ('eski sürümden yarım kalan oturum kaydı okunamadı ve kenara alındı; metni state klasöründe '
+                'markdown-journal/*.diverged dosyasında duruyor, gerekiyorsa kaydı yeniden yazdırın')
     if 'unterminated frontmatter' in low:
         return "üst bilgi (frontmatter) '---' kapatılmamış; kapanış '---' satırı ekleyin"
     if 'not valid utf-8' in low or ('utf-8' in low and any(tok in low for tok in ('codec', 'decode', 'invalid', 'surrogate'))):
