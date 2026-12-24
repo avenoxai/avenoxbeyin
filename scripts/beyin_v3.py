@@ -3235,8 +3235,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 pass  # an interrupted update can leave an older hook module beside this CLI
             if done['lifecycle'].get('claude', {}).get('events'):  # other clients keep no such record (#1534)
                 try:
-                    from beyin_v3_hook_times import summary as hook_times_summary
-                    result['claude_hook_times'] = hook_times_summary(vault)
+                    from beyin_v3_chat_backfill import hook_times
+                    result['claude_hook_times'] = hook_times(vault, state)
                 except Exception:  # information only: never hides the rest of doctor, never names a path
                     result['claude_hook_times'] = {'status': 'unavailable'}
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):

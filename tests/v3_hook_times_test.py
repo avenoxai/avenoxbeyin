@@ -25,6 +25,7 @@ from beyin_v3_chat_backfill import sanitized  # noqa: E402
 SECRET = 'GIZLI-ISTEM-METNI'
 OURS = 'Receipt session=0123456789abcdef01234567; now=2026-12-24 05:51 +0000; --harness CLIENT.\n' + SECRET
 COMMAND = '/usr/bin/python3 /x/.claude/scripts/beyin_v3_hook.py --vault /x --state /y --harness claude'
+FIGURES = ('count', 'median_ms', 'p95_ms', 'max_ms', 'upper_bound')
 
 
 def entry_module():
@@ -44,7 +45,7 @@ class HookTimesTest(unittest.TestCase):
         self.projects = self.root / 'home/.claude/projects'
         self.folder = self.projects / sanitized(str(self.vault))
         self.folder.mkdir(parents=True)
-        self.now = time.time()
+        self.now = float(int(time.time()))
         self.serial = 0
 
     def record(self, seconds, kind, **fields):
@@ -75,10 +76,25 @@ class HookTimesTest(unittest.TestCase):
                                 for r in records), encoding='utf-8')
         return path
 
-    def measure(self):
-        import beyin_v3_hook_times as hook_times
+    def measure(self, timeouts=()):
+        """`timeouts` are seconds on the transcript's own clock, as the hook logs them in the state folder."""
+        import beyin_v3_hook as hook
+        import beyin_v3_chat_backfill as backfill
+        state = self.root / 'measured-state'
+        state.mkdir(exist_ok=True)
+        (state / hook.TIMEOUT_LOG).unlink(missing_ok=True)
+        if timeouts:
+            (state / hook.TIMEOUT_LOG).write_text(json.dumps({'at': [self.now - 3600 + at for at in timeouts]}),
+                                                  encoding='utf-8')
         with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(self.projects.parent)}):
-            return hook_times.summary(self.vault, now=self.now)
+            return backfill.hook_times(self.vault, state, now=self.now)
+
+    def silent(self, at, seconds=5):
+        """A prompt whose hook left nothing in the transcript: an empty answer, or a repeated timeout."""
+        return [self.prompt(at), self.record(at + seconds, 'assistant', message={})]
+
+    def human(self, found, **more):
+        return entry_module().human_result(dict(more, claude_hook_times=found), 'doctor', '3.0.0')
 
     def test_installed_doctor_reports_the_times_and_writes_nothing(self):
         state, env = self.root / 'state', isolated_env(self.root / 'home')
@@ -90,7 +106,8 @@ class HookTimesTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
             return result.stdout.decode('utf-8')
 
-        self.write([self.opening(0, 700), *self.turn(10, 1.25), *self.turn(30, 4.5)])
+        self.write([self.opening(0, 700), *self.turn(10, 4.5), *self.turn(30, 4.5),
+                    *[line for number in range(18) for line in self.turn(60 + number * 20, 1.25)]])
         projects = snapshot(self.projects)
         self.assertNotIn('claude_hook_times', json.loads(doctor('--json')))  # Claude Code was never used here
         self.assertNotIn('Kanca süreleri', doctor('--human'))
@@ -103,8 +120,8 @@ class HookTimesTest(unittest.TestCase):
         report = json.loads(doctor('--json'))
         found = report['claude_hook_times']
         self.assertEqual(found['status'], 'ok')
-        self.assertEqual(found['prompt'], {'count': 2, 'median_ms': 2875, 'p95_ms': 4500, 'max_ms': 4500,
-                                           'upper_bound': True})
+        self.assertEqual({key: found['prompt'][key] for key in FIGURES},
+                         {'count': 20, 'median_ms': 1250, 'p95_ms': 4500, 'max_ms': 4500, 'upper_bound': True})
         self.assertEqual(found['session_start'], {'count': 1, 'median_ms': 700, 'p95_ms': 700, 'max_ms': 700,
                                                   'upper_bound': False})
         before = snapshot(state)
@@ -136,8 +153,8 @@ class HookTimesTest(unittest.TestCase):
         ])
         found = self.measure()
         self.assertEqual((found['session_start']['count'], found['session_start']['max_ms']), (1, 900))
-        self.assertEqual(found['prompt'], {'count': 4, 'median_ms': 1750, 'p95_ms': 4015, 'max_ms': 4015,
-                                           'upper_bound': True})
+        self.assertEqual({key: found['prompt'][key] for key in FIGURES},
+                         {'count': 4, 'median_ms': 1750, 'p95_ms': 4015, 'max_ms': 4015, 'upper_bound': True})
 
     def test_percentile_week_and_copied_records(self):
         records = [line for number in range(100) for line in self.turn(number * 20, (number + 1) / 100)]
@@ -145,8 +162,9 @@ class HookTimesTest(unittest.TestCase):
         self.write(records, 'fork')  # a forked session repeats earlier records
         old = self.turn(-8 * 86400, 3)
         self.write(old, 'old')
-        self.assertEqual(self.measure()['prompt'], {'count': 100, 'median_ms': 505, 'p95_ms': 950, 'max_ms': 1000,
-                                                    'upper_bound': True})
+        prompt = self.measure()['prompt']
+        self.assertEqual({key: prompt[key] for key in FIGURES},
+                         {'count': 100, 'median_ms': 505, 'p95_ms': 950, 'max_ms': 1000, 'upper_bound': True})
         self.assertNotIn('session_start', self.measure())
 
     def test_missing_unreadable_and_changed_formats_are_one_calm_line(self):
@@ -171,11 +189,11 @@ class HookTimesTest(unittest.TestCase):
             self.assertIn('ölçüm bulunamadı', lines[0])
 
     def test_large_transcripts_are_read_only_at_both_ends(self):
-        import beyin_v3_hook_times as hook_times
+        import beyin_v3_chat_backfill as backfill
         filler = json.dumps(self.record(5, 'user', message={'role': 'user', 'content': 'x' * 4000}), separators=(',', ':'))
         path = self.write([self.opening(0, 800), *self.turn(10, 1), *[filler] * 16_000, *self.turn(100, 2)])
         self.assertGreater(path.stat().st_size, 60_000_000)
-        for number in range(hook_times.MAX_FILES + 20):
+        for number in range(backfill.HOOK_MAX_FILES + 20):
             self.write(self.turn(200, 1), f'small-{number}')
         read, opened, real = [], [], Path.open
 
@@ -197,6 +215,8 @@ class HookTimesTest(unittest.TestCase):
                 return self.handle.read(size)
 
         def counting(path, *args, **kwargs):
+            if path.suffix != '.jsonl':
+                return real(path, *args, **kwargs)
             opened.append(path)
             return Counted(real(path, *args, **kwargs))
 
@@ -205,27 +225,79 @@ class HookTimesTest(unittest.TestCase):
         with patch.object(Path, 'open', counting):
             found = self.measure()
         self.assertLess(time.monotonic() - started, 5)
-        self.assertEqual(len(opened), hook_times.MAX_FILES)
-        self.assertLessEqual(sum(read), hook_times.MAX_BYTES)
-        self.assertLessEqual(max(read), hook_times.HEAD_BYTES + hook_times.TAIL_BYTES)
+        self.assertEqual(len(opened), backfill.HOOK_MAX_FILES)
+        self.assertLessEqual(sum(read), backfill.HOOK_MAX_BYTES)
+        self.assertLessEqual(max(read), backfill.HOOK_HEAD_BYTES + backfill.HOOK_TAIL_BYTES)
         self.assertTrue(found['partial'])
         self.assertEqual((found['session_start']['max_ms'], found['prompt']['max_ms']), (800, 2000))
 
         opened.clear(), read.clear()
-        with patch.object(Path, 'open', counting), patch.object(hook_times, 'MAX_BYTES', 5000):
+        with patch.object(Path, 'open', counting), patch.object(backfill, 'HOOK_MAX_BYTES', 5000):
             self.measure()
         self.assertLessEqual(sum(read), 5000)
 
-    def test_human_line_labels_the_bound_and_advises_only_when_slow(self):
-        render = entry_module().human_result
-        times = {'count': 40, 'median_ms': 1240, 'p95_ms': 2100, 'max_ms': 3000, 'upper_bound': True}
+    def test_silent_timeouts_count_as_slow_prompts(self):
+        # The notice comes once per session: ten of these eleven timeouts left no record of their own.
+        records = [line for number in range(29) for line in self.turn(number * 30, 0.9)]
+        starts = [1000 + number * 30 for number in range(11)]
+        records += [self.prompt(starts[0]), self.context(starts[0] + 4, 'Beyin: süre sınırı aşıldı, bu isteme'),
+                    self.record(starts[0] + 6, 'assistant', message={})]
+        records += [line for at in starts[1:] for line in self.silent(at)]
+        records += self.silent(1500) + self.silent(1530)  # nothing to add, not a timeout
+        self.write(records)
+        found = self.measure([at + 3.9 for at in starts])
+        self.assertTrue(found['slow'])
+        self.assertEqual(found['unmeasured'], 2)
+        self.assertEqual(found['prompt'], {'count': 40, 'median_ms': 900, 'p95_ms': 3900, 'max_ms': 4000,
+                                           'upper_bound': True, 'timeouts': 11, 'slow_count': 11,
+                                           'last_slow_at': found['prompt']['last_slow_at']})
+        self.assertAlmostEqual(found['prompt']['last_slow_at'], self.now - 3600 + starts[-1], delta=5)
+        text = self.human(found)
+        self.assertIn('11 istem süre sınırını aştı', text)
+        self.assertIn('2 istemin süresi ölçülemedi', text)
+        self.assertNotIn('daha kısa', text)
+        # Another client's timeout belongs to no prompt here.
+        self.assertFalse(self.measure([2500, 2600])['slow'])
+
+    def test_only_enough_slow_prompts_ask_for_action(self):
+        opening = [self.opening(at, 9000) for at in range(25)]
+        self.write([*opening, *self.turn(50, 4.5)])
+        found = self.measure()
+        self.assertFalse(found['slow'])  # one prompt, and the opening has no command that helps
+        self.assertIn('Her şey yolunda', self.human(found))
+        self.write([line for number in range(20) for line in self.turn(100 + number * 30, 4.5 if number < 2 else 1)])
+        found = self.measure()
+        self.assertTrue(found['slow'])
+        text = self.human(found)
+        self.assertNotIn('Her şey yolunda', text)
+        self.assertNotIn('--interval-minutes', text)
+        when = datetime.fromtimestamp(found['prompt']['last_slow_at'])
+        self.assertAlmostEqual(found['prompt']['last_slow_at'], self.now - 3600 + 130, delta=5)
+        self.assertIn(f'{when:%d.%m.%Y %H:%M}', text)
+        self.write([line for number in range(20) for line in self.turn(1000 + number * 30, 1)], 'later')
+        self.assertFalse(self.measure()['slow'])  # twenty fast prompts since: whatever it was is over
+
+    def test_skipped_files_are_named_and_foreign_text_is_not_ours(self):
+        import beyin_v3_chat_backfill as backfill
+        for number in range(6):
+            self.write([self.prompt(10), self.context(10.1, 'Beyin notes: V3 source plan, see beyin.py'),
+                        self.context(12), self.record(13, 'assistant', message={})], f's{number}')
+        size = (self.folder / 's0.jsonl').stat().st_size
+        with patch.object(backfill, 'HOOK_MAX_BYTES', size * 2 + 10):
+            found = self.measure()
+        self.assertEqual((found['files_read'], found['files']), (3, 6))
+        self.assertIn('6 oturum kaydından en yeni 3 tanesi okundu', self.human(found))
+        self.assertEqual(self.measure()['prompt']['max_ms'], 2000)
+        self.assertNotIn('en yeni', self.human(self.measure()))
+
+    def test_human_line_labels_the_bound(self):
+        times = {'count': 40, 'median_ms': 1240, 'p95_ms': 2100, 'max_ms': 3000, 'upper_bound': True,
+                 'timeouts': 0, 'slow_count': 0}
         value = {'status': 'ok', 'days': 7, 'partial': False, 'slow': False, 'prompt': times}
-        text = render({'claude_hook_times': value}, 'doctor', '3.0.0')
-        self.assertIn('istem (üst sınır; gerçekte daha kısa olabilir): ortanca 1,2 sn, en yavaş yüzde 5 '
-                      'için 2,1 sn ve üstü, en uzun 3,0 sn (40 ölçüm)', text)
+        text = self.human(value)
+        self.assertIn('istem (üst sınır): ortanca 1,2 sn, en yavaş yüzde 5 için 2,1 sn ve üstü, en uzun 3,0 sn (40 ölçüm)', text)
         self.assertNotIn('--passages', text)
-        self.assertIn('--passages', render({'claude_hook_times': dict(value, slow=True)}, 'doctor', '3.0.0'))
-        self.assertNotIn('Kanca süreleri', render({}, 'doctor', '3.0.0'))
+        self.assertNotIn('Kanca süreleri', entry_module().human_result({}, 'doctor', '3.0.0'))
 
 
 if __name__ == '__main__':
