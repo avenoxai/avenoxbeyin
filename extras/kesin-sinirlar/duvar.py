@@ -130,7 +130,11 @@ def parcala(komut, powershell=False):
                 sozcuk = None
             bitir_komut()
             olaylar.append((h,))
-        elif h in ';|&\n' or (h == '`' and not powershell):
+        elif powershell and h == '{' and (sozcuk or '').endswith('$') and '}' in komut[i:]:  # ${ad} değişkendir
+            son = komut.index('}', i)
+            sozcuk += komut[i:son + 1]
+            i = son
+        elif h in ';|&\n' or (h == '`' and not powershell) or (powershell and h in '{}'):  # try {git push -f}
             bitir_komut()
         else:
             sozcuk = (sozcuk or '') + h
@@ -143,8 +147,15 @@ def program(sozcuk):
     return re.split(r'[\\/]', sozcuk)[-1].lower().removesuffix('.exe')
 
 
-def soy(sozcukler):
+def soy(sozcukler, powershell=False):
     """Baştaki değişken atamalarını ve sudo, env, then gibi sarmalayıcıları atar."""
+    if powershell:  # $sonuc = git push, $sonuc=git push, [string]$sonuc += git push
+        m = re.match(r'(?:\[[^\]]*\])*\$(?:[\w:.]+|\{[^}]*\})(?:\+?=(.*))?$', sozcukler[0], re.DOTALL)
+        if m and m.group(1) is not None:
+            sozcukler = ([m.group(1)] if m.group(1) else []) + sozcukler[1:]
+        elif m and len(sozcukler) > 1 and re.match(r'\+?=', sozcukler[1]):
+            kalan = sozcukler[1].split('=', 1)[1]
+            sozcukler = ([kalan] if kalan else []) + sozcukler[2:]
     i, sarmal = 0, None
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
@@ -287,7 +298,7 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
         if olay[0] == 'yaz':
             hedefler = [olay[1]]
         else:
-            sozcukler = soy(olay[1])
+            sozcukler = soy(olay[1], powershell)
             if not sozcukler:
                 continue
             ad, argumanlar = program(sozcukler[0]), sozcukler[1:]
