@@ -220,7 +220,12 @@ def run(a):
         if a.input.name.lower() == "packet.json" and (
                 a.input.parent.name.lower().startswith("weekly-") or a.input.with_name("status.json").exists()):
             raise ValueError("Review legacy evidence manually")
-        view = weekly.preview(a.project,a.state,**opts)
+        # A review held in the reviewed project adds the proposal and the user's answer to the same transcripts.
+        # They wait for the next review. A packet without the time of its preview is compared with everything up to now.
+        cutoff = weekly._timestamp(packet["at"]) if "at" in packet else None
+        view = weekly.preview(a.project,a.state,now=cutoff,**opts)
+        if cutoff is not None:
+            opts.update(reviewed_at=cutoff,validate_selection=lambda snapshot: snapshot)
     result, rows, notes = review.prepare(view,packet,_shown(a) if view["pending"] else lambda item: True)
     if op == "review":
         return result

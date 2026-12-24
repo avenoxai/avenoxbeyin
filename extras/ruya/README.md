@@ -85,18 +85,19 @@ python -I -B -X utf8 ruya.py history --enable --project P --state S
 
 ## Haftalık dosyalar
 
-Yerel okuyucu veya kullanıcı, SKILL.md'deki göreve göre ayıklanmış kanıtları ve önerileri oluşturur. Komut satırı bunları denetler. `preview --show-local` çıktısından parti kimliği ve ilgili mesajların kimlikleri alınır. Notlara kısa takma kimlik verin. Aynı yerel notta birden fazla konu varsa satırlara ayırın. Örneğin aşağıda yer alan kurgusal notun satır kimliğini önce `inventory` ile alın. Her aday satır için bir denetim şarttır. “Açık” sözcüğü yanlış eşleşebilir. Aday satır sayısı ile görev sayısı farklı olabilir. Envanter, seçilmemiş notların tamlığına ilişkin bir garanti vermez.
+Yerel okuyucu veya kullanıcı, SKILL.md'deki göreve göre ayıklanmış kanıtları ve önerileri oluşturur. Komut satırı bunları denetler. `preview --show-local` çıktısından parti kimliği, tarama anı (`at`) ve ilgili mesajların kimlikleri alınır. Notlara kısa takma kimlik verin. Aynı yerel notta birden fazla konu varsa satırlara ayırın. Örneğin aşağıda yer alan kurgusal notun satır kimliğini önce `inventory` ile alın. Her aday satır için bir denetim şarttır. “Açık” sözcüğü yanlış eşleşebilir. Aday satır sayısı ile görev sayısı farklı olabilir. Envanter, seçilmemiş notların tamlığına ilişkin bir garanti vermez.
 
 ~~~json
 {
   "batch":"ÖNİZLEME_KİMLİĞİ",
+  "at":"ÖNİZLEMENİN_AT_DEĞERİ",
   "notes":{"k1":"- [ ] Sera vanasının teslimini doğrula."},
   "candidates":[{"topic":"Vana teslimi","kind":"open","reason":"İzleme kaydı bulunamadı.","action":"Teslimi sor.","confidence":"medium","source_ids":["k1"]}],
   "audit":[{"id":"SATIR_KİMLİĞİ","disposition":"missing","source_ids":["k1"],"topic":"Vana teslimi"}]
 }
 ~~~
 
-Kullanılabilen türler ve denetim durumları SKILL.md'de. Not anahtarı en çok 160, ayıklanmış metin en çok 4000 karakter. Aktif 0.3 araştırmasından ayrıca kullanıcıca seçilmiş en çok 100 kısa kartı isteğe bağlı `research` listesiyle verin. Her kart yalnız `target`, `reason`, `action` içerir. Tam veri tabanı veya kart dökümü vermeyin. `possible_overlap` araştırma içi ve araştırma ile haftalık arasında olası eşleşmeleri sıfır tabanlı indislerle verir. Haftalık sıra proposals, open, uncertain. Ortak terimler çelişkiyi de gösterebilir. Otomatik birleştirme yapılmaz, araştırma yanıtları kendi kuyruğundan verilir.
+Kullanılabilen türler ve denetim durumları SKILL.md'de. Not anahtarı en çok 160, ayıklanmış metin en çok 4000 karakter. `at` değerini önizlemeden aynen alın: `review` ve `close` sohbeti yalnız o ana kadar okur. İnceleme aynı projede yapılırken yazılanlar, sizin kararınız da, partiyi değiştirmez ve sonraki incelemeye kalır. `at` yoksa her yeni mesaj partiyi değiştirir ve kapanış reddedilir. Aktif 0.3 araştırmasından ayrıca kullanıcıca seçilmiş en çok 100 kısa kartı isteğe bağlı `research` listesiyle verin. Her kart yalnız `target`, `reason`, `action` içerir. Tam veri tabanı veya kart dökümü vermeyin. `possible_overlap` araştırma içi ve araştırma ile haftalık arasında olası eşleşmeleri sıfır tabanlı indislerle verir. Haftalık sıra proposals, open, uncertain. Ortak terimler çelişkiyi de gösterebilir. Otomatik birleştirme yapılmaz, araştırma yanıtları kendi kuyruğundan verilir.
 
 `review` sonucunda hariç kalanları düzeltin veya çıkarın, yeniden inceleyin. Sonuçtaki `review_id` ve `decision_order` sırasını kullanın. Partideki mesaj, öneri ya da sağlanan not değiştiğinde eski onay kullanılamaz. Otomasyon kaydında notu sonradan özel olan ertelenmiş konu `Gizli konu` ile başlayan bir adla gelir, yanıtta aynı adı yazın. Notların gerçek dosyada güncelliğini uygulamadan önce ayrıca doğrulayın. Kaynak seçimi ve anlamsal doğruluk okuyucunun sorumluluğundadır.
 
