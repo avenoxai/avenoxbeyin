@@ -418,7 +418,10 @@ class OpenItemNoiseTest(unittest.TestCase):
 
     def test_an_item_threads_already_holds_wrapped_is_not_added_again(self):
         for lines, copy in ((('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,\nama onay gelmeden gönderme.'),
-                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve\n  geri yüklemeyi dene.')):
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve\n  geri yüklemeyi dene.'),
+                            # Two spaces at the end of a line are a Markdown line break.
+                            (('**Açık:** Teklifi gönder,  ', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,  \nama onay gelmeden gönderme.'),
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve  \n  geri yüklemeyi dene.\t')):
             for newline in ('\n', '\r\n'):
                 with self.subTest(copy=copy, newline=newline):
                     held = THREADS.replace('**Durum:** sürüyor.\n', copy + '\n').replace('\n', newline)
