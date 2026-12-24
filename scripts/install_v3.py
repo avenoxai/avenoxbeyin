@@ -1399,9 +1399,10 @@ def plan_drift(updater, vault, state, operations):
 
 
 def _reject_windows_drive_state(state):
-    # Path("C:/") is spelled "C:" on POSIX.
-    if state is not None and os.name != "nt" and re.match(r"^[A-Za-z]:(?:$|[/\\])", str(state)):
-        raise ValueError("--state cannot be a Windows drive path on POSIX. Pass a local --state path.")
+    # A drive, a \\server share or %LOCALAPPDATA% is a relative folder name on POSIX: it would be made in the
+    # working directory. Path("C:/") is spelled "C:" there.
+    if state is not None and os.name != "nt" and re.match(r"(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))", str(state)):
+        raise ValueError("--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.")
 
 
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
