@@ -290,6 +290,10 @@ Düzeltme dört parçadır:
   altı) onlardan yer alınmaz. Açılışın geri kalanı değişmez. Yer bulunamazsa ya da metin istemcinin
   kendi ölçüsünü (Codex'te bayt) aşıyorsa kimlik yine yalnız okuma işaretiyle gelebilir.
   Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
+  Açılış `Threads.md`'nin açık konularını kesiyorsa `doctor` en uzun konunun adını, boyunu ve görünen
+  karakter sayısını tek cümleyle söyler (`longest_topic`, `longest_topic_chars`, `visible_chars`, #1484).
+  Aynı cümle `Threads.md` sınırı aşan bir yazmadan sonraki uyarıya da eklenir; ölçü, `doctor` gibi
+  Claude Code referans açılışıdır. Hiçbir şey kesilmiyorsa cümle gelmez, uzun satır reddedilmez.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`

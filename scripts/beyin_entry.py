@@ -542,6 +542,11 @@ def companion_opening_lines(opening):
                      f'({plain_text(identity_name)}, bilgi): sabitlenen kimlik maddeleri açılış bütçesinin '
                      'en fazla %10\'unu kullanır. İşaretli maddeyi kısaltın, işareti en önemli birkaç '
                      'maddeye indirin ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
+    threads_entry = files.get('Threads.md')
+    if isinstance(threads_entry, dict) and threads_entry.get('longest_topic'):
+        lines.append(f'Threads.md açılışta kırpılıyor (bilgi): en uzun konu "{plain_text(threads_entry["longest_topic"])}" '
+                     f'({threads_entry.get("longest_topic_chars", "?")} karakter); açık konuların '
+                     f'{threads_entry.get("chars", "?")} karakterinden {threads_entry.get("visible_chars", "?")} karakteri görünüyor.')
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):

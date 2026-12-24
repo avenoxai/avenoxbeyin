@@ -1070,8 +1070,7 @@ def hook_limit_notice(vault, state, payload, harness=None):
     names = tuple(name for name in LIMITS if any(path == target / name for path in edited))
     if not names:
         return ''
-    from beyin_v3_parallel import enabled as parallel_enabled
-    return hygiene_notice(hygiene(vault, state, names, target), parallel=parallel_enabled(state))
+    return _limit_notice(vault, state, hygiene(vault, state, names, target))
 
 
 def note_edit_limit_notice(vault, state, source, text):
@@ -1089,9 +1088,10 @@ def note_edit_limit_notice(vault, state, source, text):
     chars = companion_chars(name, text)
     if chars <= limit:
         return ''
-    from beyin_v3_parallel import enabled as parallel_enabled
+    # The size line names no path, so it stays; a withheld file's topic is never named (#964).
+    withheld = name == 'Threads.md' and bool(_withheld_sources(vault, state, [path.as_posix()]))
     report = {'over_limit': [name], 'files': {name: {'chars': chars, 'limit': limit}}}
-    return hygiene_notice(report, parallel=parallel_enabled(state)).strip()
+    return _limit_notice(vault, state, report, withheld).strip()
 
 
 def hygiene_notice(report, rules=None, *, parallel=False):
@@ -1291,6 +1291,66 @@ def _topics(text):
 
 
 ITEM_LINE = re.compile(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]')
+
+
+def longest_open_topic(body, displayed):
+    """What to shorten when the opening cuts Threads.md (#1484): the longest topic of its excerpt
+    and the characters of it that show, markers aside. Empty when all of it shows."""
+    for marker in (THREAD_OVERVIEW_MARKER, THREAD_CLIPPED_MARKER, CLIP_MARKER):
+        displayed = displayed.replace(marker, '')
+    topics = _topics(body)
+    if len(displayed) >= len(body.rstrip()) or not topics:
+        return {}
+    title, chars = max(topics, key=lambda topic: topic[1])
+    title = re.sub(r'[*_`]{2,}', '', title).strip()
+    return {'longest_topic': title if len(title) <= 60 else title[:59].rstrip() + '…',
+            'longest_topic_chars': chars, 'visible_chars': len(displayed)}
+
+
+def _cut_sentence(vault, state):
+    """One sentence for a write warning about Threads.md, '' when the opening cuts none of it (#1484).
+
+    Measured on doctor's reference opening. A direct edit is not indexed yet: its text then passes
+    the secret filter here, as sync would do; the caller has already refused a withheld file."""
+    try:
+        from beyin_v3 import MemoryStore
+        from beyin_v3_preferences import read
+        from beyin_v3_sync import parse, redact_secrets
+        store = MemoryStore(Path(state), Path(vault), read_only=True, busy_timeout=0.1)
+        indexed = store.source_snapshot
+
+        def current(names, **options):
+            found = indexed(names, **options)
+            if found['stale_excluded'] and 'Threads.md' in names and 'Threads.md' in found['missing_sources']:
+                path = Path(vault) / options['source_directory'] / 'Threads.md'
+                text = redact_secrets(parse(path.read_bytes().decode('utf-8'))[1], state)[0]
+                found['missing_sources'].remove('Threads.md')
+                found['stale_excluded'] -= 1
+                found['records'].append({'source': options['source_directory'] + '/Threads.md',
+                                         'text': options['text_transform']('Threads.md', text)})
+                found['records'].sort(key=lambda record: names.index(Path(record['source']).name))
+            return found
+
+        store.source_snapshot = current
+        budget = client_budget('claude', opening_budget(state, read(vault)['context_chars'], vault, 'claude'))
+        entry = opening_report(store, budget)[1]['files'].get('Threads.md', {})
+        if 'longest_topic' not in entry:
+            return ''
+        from beyin_v3_hygiene import display_name
+        return (f' Longest topic: {display_name(entry["longest_topic"])} ({entry["longest_topic_chars"]} chars); '
+                f'the opening shows {entry["visible_chars"]} of {entry["chars"]} open-topic chars.')
+    except Exception:
+        return ''  # advice only: the size warning stands without it
+
+
+def _limit_notice(vault, state, report, withheld=False):
+    """The write-time size warning, with what to shorten in Threads.md."""
+    from beyin_v3_parallel import enabled as parallel_enabled
+    notice = hygiene_notice(report, parallel=parallel_enabled(state))
+    if 'Threads.md' in report['over_limit'] and not (withheld or report['files']['Threads.md'].get('withheld')):
+        first, lf, rest = notice.partition('\n')
+        notice = first + _cut_sentence(vault, state) + lf + rest
+    return notice
 
 
 def parked_topics(text):
@@ -2217,6 +2277,7 @@ def thread_cards(text, brief=False):
 
 
 THREAD_SLICE = 80
+THREAD_CLIPPED_MARKER = '\n[Thread overview clipped; read source]\n'
 
 
 def clip_threads(text, budget):
@@ -2224,7 +2285,7 @@ def clip_threads(text, budget):
     whole topics in order where the headings would leave fewer topics any status at all."""
     if len(text) <= budget or not (starts := headings(text, 3)):
         return clip(text, budget)
-    marker = '\n[Thread overview clipped; read source]\n'
+    marker = THREAD_CLIPPED_MARKER
     cards = []
     for i, start in enumerate(starts):
         title, _, body = text[start:starts[i + 1] if i + 1 < len(starts) else len(text)].partition('\n')
@@ -2795,6 +2856,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if name in IDENTITY:
             entry['source_chars'] = (0 if omitted else len(body) if len(body) <= share
                                      else max(0, share - len(CLIP_MARKER)))
+        if name == 'Threads.md' and entry['clipped'] and report is not None and report.get('measure_topics'):
+            entry.update(longest_open_topic(body, displayed))
         if name in pinned_items and not len(body) <= share:
             # Pinned items that did not reach the opening, past the cap or cut (#1239).
             missing = sum(1 for a, b in pinned_items[name]
@@ -3071,7 +3134,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
 
 def opening_report(store, budget, receipt=''):
     """Read-only (#374, #916): Kurallar.md and per-file opening shares from a single render."""
-    report = {}
+    report = {'measure_topics': True}  # not at SessionStart, which has no use for it
     rendered = context(store, budget, '0' * 24, 'claude', receipt=receipt, report=report)
     rules = report.get('Kurallar.md')
     if rules is None:
