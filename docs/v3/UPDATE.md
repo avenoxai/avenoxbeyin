@@ -4,19 +4,16 @@ Vault içindeki `beyin.py` tek giriş noktasıdır. Komutları vault klasöründ
 
 ## Git kullanmadan ilk kurulum
 
-[Son kararlı release sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` paketini indirip aç (`X.Y.Z` sayfadaki sürüm numarasıdır). Paket ve minimum gereksinimler sürüm sayfasında belirtilir. GitHub'ın otomatik kaynak arşivi ile ürün paketi farklıdır.
+[Son kararlı release sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` paketini indirip aç. GitHub'ın otomatik kaynak arşivi ürün paketi değildir. Doğrulama komutları: [README](../../README.md#kurulum).
 
-Bir vault klasörü seç veya oluştur. Açılan paketin içinde:
+Vault klasörünü seç, yoksa önce oluştur; kurucu onu açmaz. Açılan paketin içinde önce planı gör, sonra kur:
 
 ```sh
+python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --plan
 python3 scripts/install_v3.py --vault "/tam/yol/Beynim"
 ```
 
-Windows örneği:
-
-```powershell
-py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
-```
+Windows örneği: `py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"`. Bütün adımlar: [Windows'ta kurulum](../../SETUP-WINDOWS.md).
 
 Windows'ta kurulumu normal bir terminalde çalıştır. Yönetici olarak açılmış pencerede oluşturulan klasörlere normal penceredeki istemciler erişemeyebilir (`WinError 5`). Kurucu bu durumda durmaz, sonuca `elevated_shell_warning` uyarısını ekler.
 
@@ -97,37 +94,39 @@ Yalnız satır sonu farkı değişiklik sayılmaz: `core.autocrlf` ya da bir edi
 
 ## Tam kaldırma: kalan bileşenleri kontrol et
 
-`python3 beyin.py rollback` ya da kurucunun `--uninstall` seçeneği vault içindeki
-yönetilen dosyaları geri alır. Bilerek **notları, receipt'leri ve vault dışındaki state
-klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu sırayla kapat:
+Kaldırma vault içindeki yönetilen dosyaları geri alır; **notları, receipt'leri ve vault dışındaki
+state klasörünü silmez**. Bunu kurucunun `--uninstall` seçeneği yapar. `rollback` onun yerine
+geçmez: güncellenmiş bir kurulumda yalnız bir sürüm geri gider, ikinci kez çalıştırınca
+`no update backup available` der. Kullanmadığın bileşenin adımını geç:
 
-1. Önce `python3 beyin.py doctor` veya `.beyin-runtime.json` üzerinden state
-   klasörünün tam yolunu kaydet; saklamak istediğin verileri yedekle. Vault kaldırılınca
-   bu CLI ve runtime dosyası artık bulunmayabilir.
-2. [Kapı](KAPI.md) kurduysan (`kapi kur`) `python3 beyin.py kapi kaldir` çalıştır. Kapı
-   istemcilere genel köprü kancaları ve `beyin-bagla` skill'leri yazar; vault kaldırıldıktan
-   sonra bu komut artık çalışmaz ve skill'ler silinmiş bir CLI'yı göstermeye devam eder.
-   Bunun dışında kendi proje kökleriyle kurduğun her global köprü için, vault içindeki güncel
-   CLI ile örneğin `python3 beyin.py bridge --harness codex --uninstall` çalıştır (etkin her
-   harness adı için tekrarla). Bu adımı vault adaptörünü kaldırmadan önce yap. 3.25.1'den
-   sonraki bir sürümle kurulan ya da `kapi kur` / `bridge --install` ile yenilenen köprü
-   kancası betiği bulamazsa sessizce geçer; daha eski bir kurulumdan kalan kanca, olmayan vault
-   betiğini çalıştırırken her oturumda istemci hatası verir.
-3. Yakala kuruluysa `python3 beyin.py yakala kaldir` çalıştır. Bu; kısayol, başlangıç
-   entegrasyonu ve Yakala skill'ini kaldırır; kartlar, indirilen dosyalar ve tanı kayıtları
-   yerinde kalır.
-4. Sonra vault kurulumunu `python3 scripts/install_v3.py --vault "<vault>" --uninstall`
-   ile kaldır veya önceki sürüme dönüyorsan `python3 beyin.py rollback` çalıştır.
-5. En son, saklamak istemediğin makine-yerel indeks/geçmiş varsa önceden kaydettiğin
-   state yolunu ve yedeğini doğrula; state klasörünü **ayrı, açık bir karar** olarak
-   sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir. Varsayılan kurulumda
-   `beyin-v3/` yanındaki `beyin-v3-modules/` klasörü de kalır: yalnız derlenmiş modüller tutar,
-   silinebilir, başka bir kasan kullanıyorsa sonraki istemde yeniden kurulur.
+1. Kasanın klasör adını değiştirdiysen eski adını geri ver. Yeni adla `--uninstall` "uninstalled"
+   yazsa da dosyalar yerinde kalır.
+2. `.beyin-runtime.json` içindeki `state` yolunu not et; kaldırdıktan sonra bu dosya bulunmaz.
+3. [Kapı](KAPI.md) kurduysan `python3 beyin.py kapi kaldir` çalıştır. Kendi proje kökleriyle
+   kurduğun her global köprü için de, etkin her istemci adıyla,
+   `python3 beyin.py bridge --harness codex --uninstall` çalıştır. Vault kaldırıldıktan sonra bu
+   komutlar çalışmaz.
+   3.25.1 ve öncesinden kalan bir köprü kancası, olmayan vault betiği yüzünden her oturumda
+   istemci hatası verir.
+4. Yakala kuruluysa `python3 beyin.py yakala kaldir` kısayolu, başlangıç kaydını ve Yakala
+   skill'ini kaldırır. Kartlar ve indirilen dosyalar kalır.
+5. Kurucu vault'ta durmaz, bu yüzden paketi yeniden indir:
+   [son sürümün](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'ini aç ve paket
+   klasöründe çalıştır. Daha yeni bir paket eski kurulumu da kaldırır (3.31.0 kurulumu 3.33.0
+   paketiyle denendi):
 
-Birden çok harness veya Yakala kurulumu varsa 2. ve 3. adımları her etkin bileşen için tekrarla.
-Kapı, köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem
-sonrasında `git status --short` ile kalan dosyaları incele; kullanıcıya ait ayarları topluca silme.
+   ```sh
+   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --uninstall
+   ```
 
+   `Uninstall conflict` elle değiştirilmiş bir sistem dosyasını adıyla gösterir. Kendi satırlarını
+   başka bir yere al, dosyayı eski haline getir ve komutu yinele.
+
+6. Yerel indeksi ve geçmişi de istemiyorsan not ettiğin state klasörünü sil. Bu geri alınamaz.
+   Yanındaki `beyin-v3-modules/` yalnız derlenmiş modül tutar, o da silinebilir.
+
+`.agents`, `.claude` gibi boş kalan gizli klasörleri ve istemci ayarlarının `.bak` kopyalarını
+sen silebilirsin.
 
 ## Bağlı ana sayfalardan eski sürüme dönüş
 

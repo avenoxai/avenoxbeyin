@@ -452,25 +452,27 @@ junction yolları reddedilir.
 
 ## Vault'u başka klasöre ya da hesaba taşımak
 
+**En kısa yol klasöre eski adını ve yerini geri vermektir.** Beyin yeniden çalışır, başka bir adım
+gerekmez. Yeni ad ya da yer kalacaksa paketi [yeniden indir](https://github.com/avenoxai/avenoxbeyin/releases/latest)
+ve kurucuyu `--rebind-state` ile çalıştır:
+
+```text
+python3 scripts/install_v3.py --vault "/yeni/yol/Beynim" --state "<eski state klasörü>" --rebind-state
+```
+
+Eski state yolu vault'taki `.beyin-runtime.json` dosyasının `state` alanındadır. Windows'ta
+`python3` yerine `py -3` yaz.
+
 Vault içindeki hook dosyaları kurulumun mutlak yollarını taşır (Python, `beyin_v3_hook.py`, `--vault`,
 `--state`). Kurulu bir vault başka bir klasöre ya da başka bir Windows hesabına taşınınca
 (`C:\Users\<eski>\...`) her yaşam döngüsü hook'u genel bir hatayla düşer. `doctor` bunu
 `hook_paths: stale` ve `needs_attention` olarak gösterir; her satır dosyayı, olayı ve eski
 yolu (`hook_script_missing`, `other_vault`, `python_missing`) verir ([#204](https://github.com/avenoxai/avenoxbeyin/issues/204)).
 
-Çözüm, kurucuyu bu makinede yeni vault yoluyla yeniden çalıştırmaktır. Eski state klasörünü
-(ya da kopyasını) `--state` ile ver; kurulum kaydı oradadır ve kurucu yolları taşıyan
-yönetilen vault içi dosyaları yeniden üretir. State'teki indeks (`memory.sqlite3`) de kurulduğu vault yoluna
-bağlıdır ve başka bir yoldaki vault'a açılmaz. Vault taşındıysa bu bağı `--rebind-state`
-açıkça yeni yola çeker ([#593](https://github.com/avenoxai/avenoxbeyin/issues/593)):
-
-```text
-py -3 scripts/install_v3.py --vault "C:\Users\<yeni>\Beynim" --state "<eski state klasörü ya da kopyası>" --rebind-state
-```
-
-macOS ve Linux'ta aynı komut `python3 scripts/install_v3.py --vault "/yeni/yol/Beynim" --state
-"<eski state klasörü>" --rebind-state` biçimindedir. Eski state yolu vault'taki
-`.beyin-runtime.json` dosyasının `state` alanındadır.
+Kurucu yolları taşıyan yönetilen vault içi dosyaları yeniden üretir; kurulum kaydını `--state` ile
+verdiğin klasörden okur. State'in bir kopyası da olur. State'teki indeks (`memory.sqlite3`)
+kurulduğu vault yoluna bağlıdır; bu bağı yeni yola yalnız `--rebind-state` çeker
+([#593](https://github.com/avenoxai/avenoxbeyin/issues/593)).
 
 **Genel köprü kurduysan ayrı olarak yenile:** `--rebind-state` genel istemci ayarlarını
 ve bu ayarlardaki eski vault yolunu değiştirmez. Yeni vault klasöründe, köprü kurduğun
@@ -657,11 +659,12 @@ Bu kimlik dosyasını vault ile eşitleme. `doctor` kimlik veya presence dosyas�
 taşıma, cihaz yetkilendirmesi, onay protokolü ya da otomatik eşitleme yapmaz; bunlar
 [#205](https://github.com/avenoxai/avenoxbeyin/issues/205) altında açık tasarım işidir.
 
-**Varsayılan olarak kapalıdır.** Her makinede ayrı açılır:
+**Varsayılan olarak kapalıdır.** Her makinede ayrı açılır. İkinci komut durumu ve kuyruktaki
+sayıları gösterir; `--disable` kapatır, kuyruktaki kayıtlar korunur:
 
 ```
-python3 beyin.py mutation-queue --enable     # kapatmak için --disable; kuyruktaki kayıtlar korunur
-python3 beyin.py mutation-queue              # durum: enabled, bekleyen/çakışan/başarısız sayıları
+python3 beyin.py mutation-queue --enable
+python3 beyin.py mutation-queue
 ```
 
 Anahtar `<state>/mutation-queue-settings.json` dosyasındadır, `.beyin-preferences.json`'a alan
