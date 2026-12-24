@@ -47,6 +47,8 @@ from pathlib import Path
 GIZLI = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                    r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b)")
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
+# Kullanıcının "bunu saklama" işaretleri (weekly.PRIVATE ile aynı): mesaj da ona verilen cevap da özete girmez.
+KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]")
 HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook")
 
 OZET, ISARET = "ruya-ozet.md", ".ruya-kosu"
@@ -332,7 +334,7 @@ def mesajlar(since, proje, kok=None, sayac=None):
         if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
             continue
         parca = []
-        kullanici_var = False
+        kullanici_var = isaretli = False
         previous = None
         with f.open(encoding="utf-8", errors="replace") as akis:
             for line in akis:
@@ -348,14 +350,15 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 if not ts or tur not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
                     continue
                 yeni = _zaman(ts) > since
-                if not yeni and (tur == "assistant" or kullanici_var):
+                if not yeni and tur == "assistant":
                     continue
                 t = temiz(govde(d))
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
                 if tur == "user":
-                    kullanici_var = True
-                if yeni:
+                    isaretli = bool(KAYDETME.search(t))
+                    kullanici_var |= not isaretli
+                if yeni and not isaretli:
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
         if kullanici_var and parca:
             yield f, parca
