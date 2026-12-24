@@ -3,6 +3,7 @@
 ## Düzeltme · 24 Aralık 2026
 
 - Özet ve haftalık okuyucu, çalışma sırasında yazılan `queued_command` insan mesajlarını mevcut süzgeçlerden geçirir. Yalnız `origin.kind: human` kabul edilir; yan yana queued/user kopyaları bir kez sayılır. Önceki 3.33.0 paketinin yükseltme hash’i korunur.
+- `[kaydetme]`, `[nosave]` ve öteki saklama işaretlerini taşıyan mesaj, ona verilen cevapla birlikte günlük özetin, Jev önizlemesinin ve haftalık incelemenin dışında kalır. Günlük özet önceden işarete bakmıyordu, haftalık inceleme de cevabı alıyordu.
 
 ## 0.6.0 · 22 Aralık 2026
 

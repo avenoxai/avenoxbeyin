@@ -71,6 +71,29 @@ class Queued(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'bozuk döküm satırı \(2\)'):
             self.read(rows, 'weekly')
 
+    def test_a_marked_message_and_its_reply_stay_out_typed_either_way(self):
+        def said(role, text, second):
+            return dict(type=role, timestamp=f'2026-12-23T12:00:{second:02}Z', sessionId='session', message=dict(content=text))
+        for mark in ('[kaydetme]', '[KAYDETME]', '[NoSave]'):
+            for marked in (said('user', mark + ' Kemal ile konuştum', 2), self.queued(mark + ' Kemal ile konuştum')):
+                rows = [said('user', 'Kule', 0), said('assistant', 'Tamam', 1), marked, said('assistant', 'Kemal notu yok', 3),
+                        said('user', [dict(type='tool_result', content='araç')], 4), said('assistant', 'Kemal yine yok', 5),
+                        said('user', 'Devam', 6), said('assistant', 'Sürüyor', 7)]
+                for reader in ('ozet', 'weekly'):
+                    with self.subTest(reader=reader, mark=mark, kind=marked['type']):
+                        self.assertEqual(self.read(rows, reader), ['Kule', 'Tamam', 'Devam', 'Sürüyor'])
+                        self.assertEqual(self.read(rows[2:4], reader), [])
+
+    def test_a_mark_before_the_last_run_still_covers_a_later_reply(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ozet, 'motor', return_value=None):
+            (Path(tmp) / 'project').mkdir()
+            rows = [dict(type=role, timestamp=f'2026-12-23T12:00:0{second}Z', message=dict(content=text)) for second, (role, text) in
+                    enumerate((('user', 'Kule'), ('user', '[kaydetme] Kemal'), ('assistant', 'Kemal notu yok'), ('user', 'Devam')))]
+            (Path(tmp) / 'project/session.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+            since = datetime(2026, 12, 23, 12, 0, 1, tzinfo=timezone.utc)
+            parts = [part for _, part in ozet.mesajlar(since, 'project', Path(tmp))]
+        self.assertEqual([[text for _, _, text in part] for part in parts], [['Devam']])
+
     def test_existing_filters_apply_equally(self):
         for reader in ('ozet', 'weekly'):
             for text in ('[kaydetme] kişisel', 'token=sk-' + 'x' * 35, 'stop hook bildirim', '<system-reminder>kanca</system-reminder>'):
