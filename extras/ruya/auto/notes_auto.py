@@ -156,6 +156,8 @@ def _clean(index, identities, raw, *, chat=False):
 
 
 def _safe_messages(index, session, messages):
+    if session[5].gate is None:  # Even a chat-only request can repeat a private note.
+        return []
     ids = set()
     kept = []
     for m in messages:
