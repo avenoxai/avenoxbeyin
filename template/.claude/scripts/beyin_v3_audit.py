@@ -719,6 +719,10 @@ def audit_memory(
                     if pair_key not in evaluated_pairs:
                         evaluated_pairs.add(pair_key)
                         pairs_compared += 1
+                        # `count` is already the shared-term count, so the overlap gate of
+                        # _evaluate_pair is decided here without building the set again.
+                        if count / min(len(c['tokens']), len(candidates[j]['tokens'])) < threshold:
+                            continue
                         f = _evaluate_pair(candidates[i], candidates[j], threshold=threshold, min_shared=min_shared)
                         if f is _LINKED_PAIR:
                             linked_pairs_skipped += 1
@@ -727,9 +731,11 @@ def audit_memory(
                         elif f:
                             findings.append(f)
 
-    # Sort findings: status contradictions first, then highest overlap
+    # Sort findings: status contradictions first, then highest overlap. Pairs come out of set
+    # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap']))
+    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'],
+                                    item['older_note'], item['newer_note']))
     findings = findings[:limit]
 
     return {

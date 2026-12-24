@@ -32,8 +32,8 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
-                                 parked_sections, read_limits, thread_section, without_parked)
+from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
+                                 directory, headings, parked_sections, read_limits, thread_section, without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -629,6 +629,34 @@ def _checkpoint_ranges(lines, start):
     return ranges
 
 
+def _topic_fields(lines, start):
+    """Lines of a topic's only `**Sonraki adım:**` or `**Durum:**`, written as a paragraph of its own.
+
+    The opening shows that field as the topic's current card, so it is not part of the dated update
+    above it. Several fields of one kind belong to their updates; then none is singled out.
+    """
+    found, topic, fence, boundary = {}, None, None, True
+    for index in range(start, len(lines)):
+        bare = lines[index].rstrip('\r\n')
+        if fence:
+            if _close_fence(bare, fence):
+                fence = None
+            continue
+        fence = _open_fence(bare)
+        if fence:
+            boundary = False
+            continue
+        heading = HEADING.match(bare)
+        if heading and len(heading[1]) <= CONTAINER['Threads.md']:
+            topic = index
+        elif field := THREAD_FIELD.match(bare):
+            kind = 'status' if field[1].lower() in ('status', 'durum') else 'next'
+            own = boundary and (bare.startswith('**') or bare[0].isalpha())
+            found.setdefault((topic, kind), []).append(index if own else None)
+        boundary = not bare.strip() or bool(heading)
+    return {rows[0] for rows in found.values() if len(rows) == 1 and rows[0] is not None}
+
+
 def blocks(lines, name):
     """Split lines into contiguous static, entry and history blocks; together they cover every line."""
     top, history = CONTAINER[name], HISTORY[name]
@@ -645,6 +673,7 @@ def blocks(lines, name):
 
     start = _frontmatter_end(lines)
     checkpoints = _checkpoint_ranges(lines, start) if name == 'Last-Session.md' else {}
+    fields = _topic_fields(lines, start) if name == 'Threads.md' else ()
     checkpoint_end = -1
     if start:
         begin('static', 0)
@@ -695,6 +724,14 @@ def blocks(lines, name):
         if in_history or in_parked:
             continue
         key = stamp(bare) if bare.strip() and not card else None
+        if index in fields and not card and (key or found[-1]['kind'] == 'entry'):
+            # The topic's current field, not the end of the update above it. The blank line between
+            # them stays too, or the next run would read the field as part of the update left above.
+            # A field with a date of its own is still that day's entry, but plan() never moves it.
+            begin('entry' if key else 'static', index - (found[-1]['kind'] == 'entry'), key)
+            found[-1]['field'] = True
+            boundary = False
+            continue
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
             begin('entry', index, key)
         boundary = not bare.strip()
@@ -768,6 +805,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
                 protected.add(p)
         protected.add(max(positions, key=order.get))
+        protected.update(p for p in positions if parsed[p].get('field'))
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
                      if POINTER_LINE.match(lines[i])}
