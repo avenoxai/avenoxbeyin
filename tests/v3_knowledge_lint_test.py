@@ -179,6 +179,17 @@ class KnowledgeLintTest(unittest.TestCase):
         result = linter.lint_vault(self.vault)
         self.assertEqual([link['raw'] for link in result['broken_links']], ['[[b#Missing]]'])
 
+    def test_heading_links_as_obsidian_writes_them(self):
+        (self.vault / 'b.md').write_text('## Karar: fiyat sabit\n## 2026-12-25 · 14:30\n## [[c]] görüşmesi\n'
+                                         '## Plan A | B\n## Notlar\n', encoding='utf-8')
+        (self.vault / 'c.md').write_text('[[b]]\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#Karar fiyat sabit]] [[b#Karar: fiyat sabit]] [[b#2026-12-25 · 14 30]] '
+                                         '[[b#c görüşmesi]] [[b#Plan A B]] [Karar](b.md#Karar%20fiyat%20sabit)',
+                                         encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links'], [])
+        (self.vault / 'a.md').write_text('[[b#Karar fiyat]] [[b#Kararfiyat sabit]] [[b#^Notlar]]', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 3)
+
     def test_table_row_escaped_alias_pipe_is_not_part_of_the_target(self):
         # Obsidian writes [[note#heading\|alias]] inside a table so the pipe does not split the cell.
         (self.vault / 'b.md').write_text('## Var Olan\n', encoding='utf-8')

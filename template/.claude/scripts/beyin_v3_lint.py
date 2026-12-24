@@ -37,6 +37,8 @@ HEADING_PATTERN = re.compile(r" {0,3}#{1,6}[ \t]+(.+)")
 H1_PATTERN = re.compile(r" {0,3}#[ \t]+(.+)")
 # An optional closing "#" sequence must follow a space: "# C#" keeps its "#".
 CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
+# Obsidian leaves these out of the heading link it writes: "## Karar: fiyat" is [[note#Karar fiyat]].
+HEADING_LINK_STRIPPED_PATTERN = re.compile(r"[:#|^\\]|%%|\[\[|\]\]")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
@@ -122,7 +124,9 @@ def _headings(text):
         match = HEADING_PATTERN.fullmatch(line)
         if match:
             title = _blank_inline_code(line)[match.start(1):]
-            headings.add(_norm_key(title.strip().rstrip("#").strip()))
+            title = title.strip().rstrip("#").strip()
+            headings.add(_norm_key(title))
+            headings.add(_norm_key(" ".join(HEADING_LINK_STRIPPED_PATTERN.sub(" ", title).split())))
     return headings
 
 
