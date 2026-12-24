@@ -153,7 +153,7 @@ def _initialize(vault, state):
     state.mkdir(parents=True, exist_ok=True)
     receipt = {'schema': 1, 'directory': target.relative_to(Path(vault).resolve()).as_posix()}
     atomic(marker, json.dumps(receipt).encode('utf-8'))
-    return {'status': 'initialized', 'created': created}
+    return {'status': 'initialized', 'created': created, 'directory': receipt['directory']}
 
 
 def check_limits(value):

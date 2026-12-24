@@ -631,5 +631,100 @@ class ShortcutTest(Case):
             self.assertEqual((done.returncode, done.stdout.decode('utf-8').strip()), (0, str(vault / name)), done.stderr)
 
 
+class FirstMessagesTest(Case):
+    """What a new user reads: the wrong Python, a folder that is not there, the result, a wrong folder."""
+
+    def test_an_old_python_is_named_before_anything_is_loaded(self):
+        # The real 3.9 runs the file where there is one (macOS); elsewhere the version is only pretended.
+        old = Path('/usr/bin/python3')
+        code = ('import sys; sys.version_info = (3, 9, 6); sys.argv = sys.argv[1:]; source = open(sys.argv[0], encoding="utf-8").read(); '
+                'exec(compile(source, sys.argv[0], "exec"), {"__name__": "__main__", "__file__": sys.argv[0]})')
+        commands = [[sys.executable, '-c', code]]
+        if sys.platform == 'darwin' and old.exists():
+            found = subprocess.run([str(old), '-c', 'import sys; print(sys.version_info < (3, 11))'], capture_output=True, timeout=60)
+            if found.stdout.strip() == b'True':
+                commands.append([str(old)])
+        for command in commands:
+            done = subprocess.run([*command, str(INSTALLER), '--vault', str(self.old)], cwd=self.base, env=self.env,
+                                  capture_output=True, timeout=60)
+            said = done.stderr.decode('utf-8')
+            self.assertEqual((done.returncode, done.stdout), (1, b''), said)
+            self.assertIn('Beyin i\u00e7in Python 3.11+ gerekir', said)
+            self.assertNotIn('Traceback', said)
+            self.assertIn('install_v3.py', said)
+
+    def test_a_missing_folder_is_named_and_a_quoted_home_is_expanded(self):
+        message = self.refused(INSTALLER, '--vault', self.base / 'Yok')
+        self.assertIn(str(self.base / 'Yok'), message)
+        self.assertIn('mkdir', message)
+        self.assertFalse((self.base / 'Yok').exists())
+        self.assertIn(str(self.home / 'Kasam'), self.refused(INSTALLER, '--vault', '~/Kasam'))
+        self.assertIn(str(self.old / 'notlar/mercek.md'), self.refused(INSTALLER, '--vault', self.old / 'notlar/mercek.md'))
+        self.assertIn('kasan\u0131n i\u00e7inde', self.refused(INSTALLER, '--vault', self.old, '--state', self.old / 'durum'))
+        (self.home / 'Kasam').mkdir()
+        self.ok(INSTALLER, '--vault', '~/Kasam', '--state', '~/durum')
+        self.assertTrue((self.home / 'Kasam/beyin.py').is_file() and (self.home / 'durum/v3-install.json').is_file())
+        self.assertFalse((self.base / '~').exists())
+
+    def test_the_result_names_folders_that_are_not_searched_and_the_companion(self):
+        for name in ('Finans', 'Personal-Finance'):
+            (self.old / name).mkdir()
+        done = self.install()
+        plan = self.install(None, '--plan')
+        self.assertEqual(done['index_scope'], plan['index_scope'])
+        self.assertEqual(done['index_scope']['skipped'], ['Finans'])
+        self.assertEqual(done['companion']['directory'], '\U0001f52e 850-Companion')
+        self.assertTrue((self.old / done['companion']['directory']).is_dir())
+        self.assertNotIn('other_vaults', done)
+
+    @unittest.skipIf(os.name == 'nt', 'a pseudo terminal is POSIX only')
+    def test_a_terminal_gets_sentences_and_a_pipe_gets_json(self):
+        import pty
+        (self.old / 'Finans').mkdir()
+        def terminal(*args):
+            master, slave = pty.openpty()
+            process = subprocess.Popen([sys.executable, str(INSTALLER), '--vault', str(self.old), '--state', str(self.state), *args],
+                                       cwd=self.base, env=self.env, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave)
+            os.close(slave)
+            said = b''
+            while True:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:  # Linux ends a pseudo terminal with EIO
+                    break
+                if not data:
+                    break
+                said += data
+            os.close(master)
+            return process.wait(timeout=300), said.decode('utf-8').replace('\r\n', '\n')
+        code, said = terminal()
+        self.assertEqual(code, 0, said)
+        self.assertNotIn('{', said)
+        for part in ('Beyin kuruldu: ' + str(self.old), 'Aranmayan klas\u00f6rler: Finans', '/hooks', 'istemcinde a\u00e7'):
+            self.assertIn(part, said)
+        code, said = terminal('--uninstall')
+        self.assertEqual(code, 0, said)
+        self.assertIn(str(self.state), said)
+        code, said = terminal('--uninstall')
+        self.assertEqual(code, 1, said)
+        self.assertTrue(said.startswith('Bu klas\u00f6rde kald\u0131r\u0131lacak'), said)
+
+    def test_a_folder_inside_or_around_another_vault_is_named(self):
+        self.install()
+        inner = self.old / 'notlar/Alt Kasa'
+        inner.mkdir()
+        plan = self.ok(INSTALLER, '--vault', inner, '--state', self.base / 'ic', '--plan')
+        self.assertEqual(plan['other_vaults']['inside'], [str(self.old)])
+        self.assertIn(str(self.old), plan['other_vaults']['notice'])
+        self.assertEqual(self.ok(INSTALLER, '--vault', inner, '--state', self.base / 'ic')['other_vaults']['inside'], [str(self.old)])
+        outer = self.base / 'Belgeler'
+        outer.mkdir()
+        moved = outer / self.old.name
+        os.rename(self.old, moved)
+        plan = self.ok(INSTALLER, '--vault', outer, '--state', self.base / 'dis', '--plan')
+        self.assertEqual(plan['other_vaults']['contains'], [str(moved)])
+        self.assertIn(str(moved), plan['other_vaults']['notice'])
+
+
 if __name__ == '__main__':
     unittest.main()

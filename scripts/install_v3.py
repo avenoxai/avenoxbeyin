@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-"""Install or exactly roll back project-local V3 adapters. No global settings."""
+"""Install or exactly roll back project-local V3 adapters. Writes no global settings."""
+import sys
+
+if __name__ == "__main__" and sys.version_info < (3, 11):
+    # The check and message of beyin_entry.py, before anything of the package is loaded: macOS still
+    # ships Python 3.9, where the first module fails with a TypeError that names no cause.
+    import os
+    import shlex
+    import shutil
+    import subprocess
+
+    # Match a versioned interpreter even when an older python3 occurs first on PATH.
+    executable = next(filter(None, (shutil.which("python3.%d" % minor) for minor in range(11, 21))), None)
+    command = ([executable] if executable else
+               (["py", "-3.11"] if os.name == "nt" else ["python3.11"]))
+    command.extend(sys.argv)
+    example = subprocess.list2cmdline(command) if os.name == "nt" else " ".join(map(shlex.quote, command))
+    sys.exit("Beyin için Python 3.11+ gerekir. Desteklenen Python ile yeniden deneyin:\n" + example +
+             ("" if executable else "\nYoksa önce kurun: https://www.python.org/downloads/"))
+
 import argparse
 import base64
 from copy import deepcopy
@@ -15,7 +34,6 @@ import shlex
 import sqlite3
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 import zipfile
@@ -1152,10 +1170,9 @@ def finish_uninstall(vault, state, journal, result):
     """The last steps, which a resumed uninstall takes too, and the short list the user reads."""
     remove_emptied_folders(vault, journal.get("managed_names") or
                            [item["name"] for item in journal["operations"] if item["scope"] == "vault"])
-    lines = ["Notların yerinde duruyor: " + str(vault)]
-    lines.append("State klasörü duruyor: " + str(state) + (
-        " İçinde notlarının bir kopyası var. Beyin'i yeniden kurmayacaksan bu klasörü kendin silebilirsin."
-        if (state / "memory.sqlite3").exists() else " Beyin'i yeniden kurmayacaksan bu klasörü kendin silebilirsin."))
+    copied = " (içinde notlarının bir kopyası var)" if (state / "memory.sqlite3").exists() else ""
+    lines = ["Notların yerinde duruyor: " + str(vault), "State klasörü duruyor" + copied + ": " + str(state),
+             "Beyin'i yeniden kurmayacaksan state klasörünü kendin silebilirsin."]
     left = [name + " (kendi yazdıkların)" for name in result.get("kept_user_text", ())]
     left += [row["file"] + " (elle değiştirilmiş kanca kaydı)" for row in result.get("hook_registrations_left", ())]
     left += sorted(entry.name for entry in vault.iterdir() if entry.name.startswith(".beyin-"))
@@ -1171,8 +1188,8 @@ def finish_uninstall(vault, state, journal, result):
 
 
 def nothing_to_uninstall(vault, state):
-    return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı: " + str(vault) + " Bakılan state klasörü: " +
-                      str(state) + " Hiçbir şey değiştirilmedi. Klasörün yolunu kontrol et; kurulumda --state "
+    return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı: " + str(vault) + "\nBakılan state klasörü: " +
+                      str(state) + "\nHiçbir şey değiştirilmedi. Klasörün yolunu kontrol et; kurulumda --state "
                       "verdiysen aynı yolu yine --state ile ver.")
 
 
@@ -1231,8 +1248,8 @@ def stop_moved_vault(vault, state):
     back = ("Klasöre eski adını geri vermen yeterli (" + old.name + "), başka bir şey yapman gerekmez."
             if old.parent == vault.parent else "Klasörü eski yerine geri taşıman yeterli, başka bir şey yapman gerekmez.")
     raise ValueError(
-        "Bu klasör taşınmış ya da adı değişmiş. Beyin'in kurulu olduğu yol: " + bound + " Şimdiki yol: " + str(vault) +
-        " Hiçbir şey değiştirilmedi.\n" + back + "\nYeni yolda kullanmak için bu komutu çalıştır:\n" +
+        "Bu klasör taşınmış ya da adı değişmiş. Hiçbir şey değiştirilmedi.\nBeyin'in kurulu olduğu yol: " + bound +
+        "\nŞimdiki yol: " + str(vault) + "\n" + back + "\nYeni yolda kullanmak için bu komutu çalıştır:\n" +
         installer_command("--vault", vault, "--state", state, "--rebind-state"))
 
 
@@ -1458,9 +1475,9 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         bound = installed_vault(state, vault)
         if (bound is not None and bound != str(vault) and not _same_spelling(bound, vault)
                 and state_in_use_elsewhere(bound, vault, state)):
-            raise ValueError("Kaldırma durdu, hiçbir şey değiştirilmedi. Bu state klasörü başka bir kasaya ait: " + bound +
-                             " O klasör hala duruyor, bu klasör onun kopyası olabilir: " + str(vault) +
-                             " Kopyayı kaldırmak istiyorsan klasörü silmen yeterli.")
+            raise ValueError("Hiçbir şey değiştirilmedi. Bu state klasörü başka bir kasaya ait: " + bound +
+                             "\nO klasör hala duruyor, bu klasör onun kopyası olabilir: " + str(vault) +
+                             "\nKopyayı istemiyorsan klasörünü kendin silmen yeterli.")
         moved_from = bound if bound is not None and _gone(bound) else None
         stop_for_yakala(vault, state, moved_from)
         # Read the record, plan and apply under the updater lock: a concurrent install cannot change
@@ -2542,6 +2559,143 @@ def elevated_windows():
         return False
 
 
+def folder_argument(value):
+    """A folder option as typed; a quoted "~/Beynim" reaches Python with its ~ still in it."""
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:  # no home folder is known: the path stays as it is
+        return Path(value)
+
+
+def check_folders(vault, state, uninstall=False):
+    """Name the folder that was looked for. The installer makes no vault: a typo would become one."""
+    if not vault.is_dir():
+        path = str(vault.absolute())
+        if os.path.lexists(vault):
+            raise ValueError("--vault bir klasör olmalı, burada başka bir şey var: " + path)
+        if uninstall:
+            raise ValueError("Klasör bulunamadı: " + path + "\nYolu kontrol et. Hiçbir şey değiştirilmedi.")
+        make = "mkdir " + ('"' + path + '"' if os.name == "nt" else "-p " + shlex.quote(path))
+        raise ValueError("Klasör bulunamadı: " + path + "\nNotların başka bir yerdeyse yolu düzelt. Yeni bir kasa "
+                         "açıyorsan önce klasörü oluştur, sonra aynı komutu yinele:\n" + make)
+    if state is not None and inside_root(state.resolve(), vault.resolve()):
+        raise ValueError("State klasörü kasanın içinde olamaz: " + str(state.absolute()) + "\n--state ile kasa dışında bir "
+                         "klasör ver ya da --state yazma, kurucu yerini kendi seçer.")
+
+
+OTHER_VAULT_DEPTH, OTHER_VAULT_FOLDERS = 3, 2000
+
+
+def other_vaults(vault):
+    """Beyin vaults this folder lies in or holds; None without one. Looks at folder names a few levels
+    down, follows no link and enters no hidden folder. A warning only: the choice stays the user's."""
+    marked = lambda folder: any(os.path.isfile(os.path.join(folder, name)) for name in (".beyin-runtime.json", ".beyin-version"))
+    above = [str(parent) for parent in vault.parents if marked(parent)]
+    below, level, seen = [], [str(vault)], 0
+    for _ in range(OTHER_VAULT_DEPTH):
+        deeper = []
+        for folder in level:
+            try:
+                names = sorted(entry.path for entry in os.scandir(folder) if entry.is_dir(follow_symlinks=False)
+                               and not entry.name.startswith(".") and entry.name != "node_modules")
+            except OSError:
+                continue
+            for path in names[:max(0, OTHER_VAULT_FOLDERS - seen)]:
+                seen += 1
+                (below if marked(path) else deeper).append(path)
+        level = deeper
+    if not above and not below:
+        return None
+    lines = []
+    if above:
+        lines.append("Bu klasör başka bir Beyin kasasının içinde: " + ", ".join(above) + ". İki kasanın kuralları ve "
+                     "notları birbirine karışır.")
+    if below:
+        lines.append("Bu klasörün içinde başka bir Beyin kasası var: " + ", ".join(below[:5]) + ". O kasanın notları "
+                     "burada da aranır.")
+    lines.append("Yanlış klasörü seçtiysen --vault ile doğrusunu ver.")
+    return {**({"inside": above} if above else {}), **({"contains": below} if below else {}), "notice": " ".join(lines)}
+
+
+# Result fields install_lines says in words; any other field with something in it is shown as it is.
+SAID_IN_LINES = frozenset((
+    "status", "files", "version", "trust_review_required", "companion", "update_notice", "skills", "index_exclusions",
+    "index_scope", "other_vaults", "rebound", "restored_changed", "launcher", "install_resumed", "elevated_shell_warning",
+    "notice"))
+
+
+def install_lines(result, vault):
+    """The install result in a few Turkish lines, for a person at a terminal."""
+    python = "py -3" if os.name == "nt" else "python3"
+    lines = [("Yarıda kalan kurulum tamamlandı: " if result.get("install_resumed") else "Beyin kuruldu: ") + str(vault)]
+    if result.get("notice"):
+        lines.append(result["notice"])
+    if result.get("rebound"):
+        lines.append("Kasa yeni yoluna bağlandı. Eski yol: " + result["rebound"]["from"])
+    if result.get("other_vaults"):
+        lines.append("Dikkat: " + result["other_vaults"]["notice"])
+    companion = result.get("companion") or {}
+    if companion.get("directory"):
+        lines.append("Kimlik ve devir notların bu klasörde: " + companion["directory"])
+    if companion.get("reason"):
+        lines.append("Kimlik notları açılmadı: " + companion["reason"])
+    own = (result.get("skills") or {}).get("kept_user_skills")
+    if own:
+        lines.append("Aynı adlı kendi skill'lerin olduğu gibi kaldı: " + ", ".join(own))
+    scope = result.get("index_scope") or {}
+    closed = [*scope.get("skipped", ()), *scope.get("excluded_dirs", ()), *scope.get("root_excluded_dirs", ())]
+    if closed:
+        lines.append("Aranmayan klasörler: " + ", ".join(dict.fromkeys(closed)))
+    if scope.get("review"):
+        lines.append("Adı özel görünen ama aranan klasörler: " + ", ".join(scope["review"]) + ". Aranmasın istersen kasa "
+                     "klasöründe: " + python + " beyin.py preferences --index-exclude-dir \"" + scope["review"][0] +
+                     "\", ardından " + python + " beyin.py sync")
+    if scope.get("error"):
+        lines.append("Aranmayacak klasör listesi okunamadı: " + str(scope["error"]))
+    changed = result.get("restored_changed") or {}
+    if changed.get("files"):
+        lines.append("Kurulu metne dönen dosyalar: " + ", ".join(changed["files"]) + ". Senin halin burada: " + changed["folder"])
+    if changed.get("put_back"):
+        lines.append("Silinmişti, geri kondu: " + ", ".join(changed["put_back"]))
+    launcher = result.get("launcher") or {}
+    if launcher.get("command"):
+        lines.append("Terminal komutu hazır: beyin (" + launcher["command"] + ")")
+    if launcher.get("message"):  # a client that is missing was said when the command was made
+        lines.append(launcher["message"])
+    lines.append("Şimdi bu klasörü istemcinde aç ve yeni bir oturum başlat.")
+    lines.append("Codex kullanıyorsan ilk oturumda /hooks yaz ve Beyin kancalarını onayla; onaya kadar hafıza kendiliğinden gelmez.")
+    if result.get("elevated_shell_warning"):
+        lines.append("Dikkat: " + result["elevated_shell_warning"])
+    rest = {key: value for key, value in result.items() if key not in SAID_IN_LINES and value}
+    if rest:
+        lines.append("Ayrıntı: " + json.dumps(rest, ensure_ascii=False))
+    return lines
+
+
+def uninstall_lines(result, vault):
+    lines = ["Beyin kaldırıldı: " + str(vault)]
+    if (result.get("kapi") or {}).get("hooks") or (result.get("kapi") or {}).get("skills"):
+        lines.append("Kapı da istemcilerden kaldırıldı.")
+    changed = result.get("restored_changed") or {}
+    if changed.get("files"):
+        lines.append("Değiştirdiğin dosyaların kopyası: " + changed["folder"])
+    return lines + list(result.get("remaining", ()))
+
+
+def show(lines, stream):
+    """Text for a terminal: a character it cannot show must not turn finished work into a failure."""
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(errors="replace")
+    print("\n".join(lines), file=stream)
+
+
+def at_terminal(stream):
+    try:
+        return stream.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def plan_report(plan):
     retire = sorted(name for name, content in plan["planned"].items() if content is not None and content.startswith(RETIRED_STUB))
     files = plan["manifest"]["files"]
@@ -2564,8 +2718,8 @@ def plan_report(plan):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault", required=True, type=Path)
-    parser.add_argument("--state", type=Path)
+    parser.add_argument("--vault", required=True, type=folder_argument)
+    parser.add_argument("--state", type=folder_argument)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--uninstall", action="store_true")
     mode.add_argument("--plan", action="store_true", help="report what an install would do; change nothing")
@@ -2613,6 +2767,7 @@ def main():
     os.umask(0o077)
     try:
         _reject_windows_drive_state(args.state)
+        check_folders(args.vault, args.state, args.uninstall)
         # An explicit state path needs no CLI defaults during a regular install.
         if args.state is None or args.reconcile_hooks:
             spec = importlib.util.spec_from_file_location("beyin_cli_defaults", ROOT / "scripts/beyin_v3.py")
@@ -2674,15 +2829,31 @@ def main():
             scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
             if scope:
                 result['index_scope'] = scope
+        elif not args.uninstall:
+            try:
+                scope = index_scope(args.vault, selected_state)
+            except (OSError, ValueError) as exc:  # the install is done: this only describes it
+                scope = {'error': str(exc)}
+            if scope:
+                result['index_scope'] = scope
+        nested = None if args.uninstall else other_vaults(args.vault.resolve())
+        if nested:
+            result['other_vaults'] = nested
         if not args.uninstall and elevated_windows():
             result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
-        print(json.dumps(result))
+        if at_terminal(sys.stdout) and not args.plan:
+            show((uninstall_lines if args.uninstall else install_lines)(result, args.vault.resolve()), sys.stdout)
+        else:
+            print(json.dumps(result))
     except Exception as exc:
         message = str(exc)
         if "managed file changed" in message and not args.restore_changed:
             message += ("\nKurulu metne dönmek için aynı komutu --restore-changed ekleyerek çalıştır. Değiştirdiğin hal "
                         "önce state klasörüne kopyalanır, komut kopyanın yerini yazar.")
-        print(json.dumps({"error": type(exc).__name__, "message": message}), file=sys.stderr)
+        if at_terminal(sys.stderr):
+            show([message or type(exc).__name__], sys.stderr)
+        else:
+            print(json.dumps({"error": type(exc).__name__, "message": message}), file=sys.stderr)
         return 1
     return 0
 
