@@ -2556,7 +2556,7 @@ def via_stdlib(url):
         def handle_starttag(self, tag, attrs):
             if tag in self.skip:
                 self.depth += 1
-            if tag == 'title':
+            if tag == 'title' and not self.depth and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'tr', 'div', 'section', 'article'):
                 self.parts.append('\n')
@@ -2579,7 +2579,8 @@ def via_stdlib(url):
     parser = Text()
     parser.feed(html)
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', ''.join(parser.parts))).strip()
-    return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
+    title = ' '.join(parser.title.split())  # a heading is one line
+    return (('# ' + title + '\n\n') if title else '') + text if len(text) > 200 else None
 
 
 def _section(body, name):
@@ -13557,7 +13558,7 @@ def _agent_fetch_source(url):
         def handle_starttag(self, tag, attrs):
             if tag in ('script', 'style', 'noscript', 'svg', 'math'):
                 self.skip += 1
-            if tag == 'title':
+            if tag == 'title' and not self.skip and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
             if self.skip:
                 return
