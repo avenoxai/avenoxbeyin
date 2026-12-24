@@ -2105,7 +2105,10 @@ class SyncEngine:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT payload FROM records WHERE id=?', (id,)).fetchone()
             if not row:
-                raise KeyError(id)
+                # A task file the last sync could not read has no record; name what was unreadable.
+                unread = ', '.join(sorted(_stored_names(db, UNREADABLE_SOURCES_ROW))[:5])
+                raise ValueError('task not found: ' + repr(id) + (
+                    f'; the last sync could not read {unread} (run sync to see why)' if unread else ''))
             record = json.loads(row[0])
             if record.get('kind') != 'task':
                 raise ValueError('explicit task source required')

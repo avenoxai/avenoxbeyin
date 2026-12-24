@@ -67,6 +67,16 @@ class TaskEdgesTest(unittest.TestCase):
         self.assertIn('legacy-task', ids)
         self.assertEqual(len(ids), 2)
 
+    def test_task_update_names_the_unreadable_source_behind_a_missing_task(self):
+        with self.assertRaisesRegex(ValueError, "^task not found: 'edge-task'$"):
+            self.engine.update_task('edge-task', 1, {'status': 'done'})
+        self.engine.task_create('tasks/edge.md', 'Ödeme şartı.', self.metadata)
+        task = self.vault / 'tasks/edge.md'
+        task.write_bytes(task.read_text(encoding='utf-8').encode('cp1254'))
+        self.engine.sync()
+        with self.assertRaisesRegex(ValueError, "task not found: 'edge-task'; the last sync could not read tasks/edge.md "):
+            self.engine.update_task('edge-task', 1, {'status': 'done'})
+
     def test_task_create_checks_dates_the_same_on_every_python(self):
         for due in ('2026-10-10 sabah', '2026-10-15T24:00:00', '2025-13-45'):
             with self.subTest(due=due), self.assertRaisesRegex(ValueError, 'due_at must be an ISO date or timestamp'):
