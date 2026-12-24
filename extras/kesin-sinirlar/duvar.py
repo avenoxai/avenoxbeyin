@@ -252,8 +252,9 @@ def ic_komut(ad, argumanlar):
         return (ic[0] if len(ic) == 1 else shlex.join(ic)), False
     if ad == 'cmd':
         for i, a in enumerate(argumanlar):
-            if re.fullmatch(r'//?[ck]', a, re.IGNORECASE):  # Git Bash'te //c
-                kalan = argumanlar[i + 1:]
+            m = re.match(r'(?:/[^/ck]*)*/[ck]', a, re.IGNORECASE)  # Git Bash'te //c; /s/c ve /c"komut" da geçerlidir
+            if m:
+                kalan = ([a[m.end():]] if a[m.end():] else []) + argumanlar[i + 1:]
                 if len(kalan) > 1:  # Windows boşluklu sözcüğü tırnağıyla iletir: git -C "a b" reset --hard
                     kalan = [f'"{s}"' if not s or re.search(r'\s', s) else s for s in kalan]
                 return ' '.join(kalan), True  # ters bölü kaçış değil, yol ayırıcıdır
@@ -270,7 +271,7 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
     """Komut bir sınıra takılıyorsa (guard adı, ne olduğu), yoksa None."""
     if powershell:
         komut = PS_METIN.sub("''", komut)
-    else:
+    elif '\n' in komut:  # tek satırda heredoc olmaz; uzun satırda aramak iç komutla birlikte kancanın süresini aşar
         # Kabuğa verilmeyen heredoc gövdesi komut değil metindir.
         komut = HEREDOC.sub(lambda m: m.group(0) if kabuga_gider(m) else m.group('bas') + m.group('kalan'), komut)
     yigin, onceki = [], None

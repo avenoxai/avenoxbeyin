@@ -107,6 +107,17 @@ class KesinSinirlarTest(unittest.TestCase):
             "git submodule foreach 'echo git reset --hard'", "git submodule foreach 'echo x > a.py'", 'git submodule foreach',
             'cmd /c dir', 'cmd /c "echo x > a.md"', 'cmd /c', 'echo cmd /c git push --force', 'git commit -m "submodule foreach git reset --hard"'))
 
+    def test_cmd_switches_written_together_are_read(self):
+        self.hepsi('git-destructive', ('cmd /s/c "git reset --hard"', 'cmd /c"git push -f"', 'cmd /cgit clean -fd'))
+        self.hepsi(None, ('cmd /s/c "echo git reset --hard"', 'cmd /c"git status"', 'cmd /t:0c git reset --hard'))
+
+    def test_a_very_long_line_inside_another_command_is_quick(self):
+        # Tek satırda heredoc olmaz; iç komutta yeniden aramak kancanın 10 saniyesini aşıyordu.
+        for bas in ('git submodule foreach', 'cmd /c'):
+            basla = time.monotonic()
+            self.assertIsNone(self.bak(f'{bas} "echo ' + "<<'a " * 4000 + '"'))
+            self.assertLess(time.monotonic() - basla, 2, bas)
+
     def test_heredoc_ends_where_the_shell_ends_it(self):
         self.hepsi(None, (
             'cat > a.md <<\\EOF\ngit push --force\nEOF', "cat > a.md <<'END-OF-NOTE'\ngit push --force\nEND-OF-NOTE",
