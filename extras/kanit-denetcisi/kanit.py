@@ -28,7 +28,9 @@ AD = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 OKUMA_SINIRI = 8 * 1024 * 1024  # baytlar: daha uzun dökümün yalnız sonu okunur
 # İstemcinin yazılan mesajın önüne eklediği bloklar: editör eki ve sesle söylenen cümlenin notu (#1202).
 EDITOR_EKI = re.compile(r'\s*<(ide_opened_file|ide_selection)>.*?</\1>', re.S)
-SES_NOTU = re.compile(r'\s*<system-reminder>[^<]*came from a voice call[^<]*</system-reminder>')
+EK_KAPANISI = re.compile(r'</ide_(?:opened_file|selection)>')
+SES_NOTU = re.compile(r'\s*<system-reminder>\s*The first line of text after this note that is not a system reminder'
+                      r'\s+came from a voice call[^<]*</system-reminder>', re.I)
 HATIRLATMA = re.compile(r'\s*<system-reminder>.*?</system-reminder>', re.S)
 
 
@@ -96,14 +98,16 @@ def metin(icerik):
 
 
 def yazilan(yazi):
-    """Mesajın, baştaki istemci blokları atılmış hali. Ses notundan sonraki durum notları da istemcinindir."""
-    sesli = False
+    """Mesajın, baştaki istemci blokları atılmış hali. Ses notundan sonraki durum notları da istemcinindir.
+
+    Seçili metin kapanış etiketi taşıyorsa bloğun nerede bittiği belli değildir; mesaj olduğu gibi bırakılır."""
+    ilk, sesli = yazi.strip(), False
     while True:
         not_ = SES_NOTU.match(yazi)
         sesli = sesli or bool(not_)
         blok = not_ or EDITOR_EKI.match(yazi) or (sesli and HATIRLATMA.match(yazi))
         if not blok:
-            return yazi.strip()
+            return ilk if EK_KAPANISI.search(EDITOR_EKI.sub('', yazi)) else yazi.strip()
         yazi = yazi[blok.end():]
 
 

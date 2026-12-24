@@ -129,7 +129,7 @@ class KanitDenetcisiTest(unittest.TestCase):
                'a voice call that the user started from this session.</system-reminder>\n')
         durum = '<system-reminder>Linked sessions now: deneme idle</system-reminder>\n'
         for istek in ([{'type': 'text', 'text': ek}, {'type': 'text', 'text': 'fatura geldi mi'}],
-                      ek + secim + '\nfatura geldi mi', ses + durum + 'fatura geldi mi'):
+                      ek + secim + '\nfatura geldi mi', ek + 'fatura geldi mi ' + secim, ses + durum + 'fatura geldi mi'):
             with self.subTest(istek=istek):
                 self.assertEqual(self.calistir(self.dokum(istek=istek)).get('decision'), 'block')
 
@@ -137,7 +137,9 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
         for istek in ('<ide_selection>fatura geldi mi</ide_selection>',
                       '<ide_selection>fatura geldi mi</ide_selection> bunu çevir',
-                      '<system-reminder>not</system-reminder> fatura geldi mi'):
+                      '<system-reminder>not</system-reminder> fatura geldi mi',
+                      '<ide_selection>a</ide_selection> fatura geldi mi</ide_selection>\nbunu çevir',
+                      '<system-reminder>That line came from a voice call earlier.</system-reminder> fatura geldi mi'):
             with self.subTest(istek=istek):
                 self.assertEqual(self.calistir(self.dokum(istek=istek)), {})
 
