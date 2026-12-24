@@ -1059,6 +1059,8 @@ def _new_open_items(existing, found):
     parked, known = [known[a:b] for a, b in parked_sections(known)], without_parked(known)
     active, closed = thread_section(known)
     known = '\n'.join([known[active or 0:closed], *parked])
+    # An item that Threads.md holds wrapped, as _open_text reads it, is not a second one.
+    known += '\n' + re.sub(r'(?<=,)\n[ \t]*(?=\S)|\n[ \t]+(?=\S)', ' ', known)
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):
