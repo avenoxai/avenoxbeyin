@@ -194,6 +194,32 @@ class ShellEditReminderTest(unittest.TestCase):
                 self.shell(name, command, write, tool=tool)
                 self.assertEqual(self.stop(name).get('decision'), 'block')
 
+    def test_paths_inside_an_inline_script_argument_are_seen(self):
+        old = time.time() - 600
+        cases = {
+            'python-c': ('python3 -c "open(\'notes/a.md\',\'a\').write(\'x\')"', 'notes/a.md', 'Bash'),
+            'bash-c': ('bash -c "echo x >> notes/a.md"', 'notes/a.md', 'Bash'),
+            'bash-lc': ("bash -lc 'echo x >> \"notes/İş Notu.md\"'", 'notes/İş Notu.md', 'Bash'),
+            'powershell-command': ('powershell -NoProfile -Command "Add-Content -Path \'notes\\a.md\' -Value x"',
+                                   'notes/a.md', 'PowerShell'),
+            'pwsh-c-from-bash': ("pwsh -c 'Add-Content notes\\a.md x'", 'notes/a.md', 'Bash'),
+        }
+        for name, (command, source, tool) in cases.items():
+            if '\\' in command and os.name != 'nt':
+                continue  # a backslash separates folders only on Windows
+            with self.subTest(name):
+                os.utime(self.write(source, '# x\n'), (old, old))
+                self.prompt(name, 'düzenle')
+                self.shell(name, command, lambda: self.write(source, 'x\n', append=True), tool=tool)
+                self.assertEqual(self.stop(name).get('decision'), 'block')
+                os.utime(self.vault / source, (old, old))
+        import beyin_v3_shell_edits
+        tokens = beyin_v3_shell_edits.markdown_tokens
+        # Only a script argument is opened: a message that quotes a name stays one word.
+        self.assertEqual(tokens('git commit -m "bkz \'notes/a.md\'"'), [])
+        self.assertEqual(tokens('grep -c "x" notes/a.md'), ['notes/a.md'])
+        self.assertEqual(tokens('python3 -c "print(1)" notes/a.md'), ['notes/a.md'])
+
     def test_literal_brackets_and_home_directories_are_seen(self):
         # The hook's HOME is self.root / 'home', beside the vault.
         home_relative = '~/../' + self.vault.name
@@ -222,6 +248,25 @@ class ShellEditReminderTest(unittest.TestCase):
         self.shell('read', 'cat "notes/[Taslak] plan.md"')
         self.assertEqual(self.stop('read'), {})
 
+    def test_an_apostrophe_inside_a_single_quoted_name_is_seen(self):
+        cases = {
+            'powershell': ("Add-Content -Path 'notes/Ali''nin planı.md' -Value x", 'PowerShell'),
+            'bash': ("echo x >> 'notes/Ali'\\''nin planı.md'", 'Bash'),
+        }
+        old = time.time() - 600
+        for name, (command, tool) in cases.items():
+            with self.subTest(name):
+                os.utime(self.write("notes/Ali'nin planı.md", '# x\n'), (old, old))
+                self.prompt(name, 'düzenle')
+                self.shell(name, command, lambda: self.write("notes/Ali'nin planı.md", 'x\n', append=True), tool=tool)
+                self.assertEqual(self.stop(name).get('decision'), 'block')
+        import beyin_v3_shell_edits
+        tokens = beyin_v3_shell_edits.markdown_tokens
+        # An empty word beside another one, and a double-quoted name, read as before.
+        self.assertEqual(tokens("sed -i '' 's/a/b/' 'notes/a.md'"), ['notes/a.md'])
+        self.assertEqual(tokens('cat "notes/Ali\'nin.md"'), ["notes/Ali'nin.md"])
+        self.assertEqual(tokens("Set-Content -Path 'a.md' -Value ''", powershell=True), ['a.md'])
+
     def test_reads_outside_writes_and_unnamed_paths_leave_stop_quiet(self):
         outside = self.root / 'outside.md'
         self.write('.obsidian/workspace.md', 'x\n')
@@ -244,6 +289,20 @@ class ShellEditReminderTest(unittest.TestCase):
         self.prompt('codex', 'düzenle')
         self.shell('codex', 'echo x >> notes/a.md', lambda: self.write('notes/a.md', 'codex\n', append=True))
         self.assertEqual(self.stop('codex', harness='codex'), {})
+
+    def test_set_location_with_a_named_path_parameter_is_followed(self):
+        cases = {
+            'path': 'Set-Location -Path notes; Add-Content -Path a.md -Value x',
+            'literal-path': 'Set-Location -LiteralPath "notes"; Add-Content a.md x',
+            'colon': "cd -Path:'notes'; Add-Content a.md x",
+        }
+        old = time.time() - 600
+        for name, command in cases.items():
+            with self.subTest(name):
+                os.utime(self.write('notes/a.md', '# x\n'), (old, old))
+                self.prompt(name, 'düzenle')
+                self.shell(name, command, lambda: self.write('notes/a.md', 'x\n', append=True), tool='PowerShell')
+                self.assertEqual(self.stop(name).get('decision'), 'block')
 
     def test_a_later_write_to_a_note_the_command_only_read_is_not_this_sessions_edit(self):
         self.prompt('late', 'notu oku', at=time.time() - 12)
