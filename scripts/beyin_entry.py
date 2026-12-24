@@ -2179,9 +2179,9 @@ def human_result(result, command, installed_version=None):
                 step_lines.append(line)
             message += '\n' + '\n'.join(step_lines)
         if result.get('removed'):
-            message += '\nHaric tutulan bilesenler kaldirildi: ' + ', '.join(result['removed']) + '.'
+            message += '\nHaric tutulan ya da artik kullanilmayan dosyalar kaldirildi: ' + ', '.join(result['removed']) + '.'
         if result.get('preserved_excluded'):
-            message += '\nHaric tutulan ancak degistirilmis dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
+            message += '\nHaric tutulan ya da artik kullanilmayan, ancak degistirilmis dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
         if result.get('orphaned_legacy_state'):
             message += ('\nYarida kesilmis ' + str(len(result['orphaned_legacy_state'])) + ' V2 flush kaydi var (durumu inflight,'
                         ' yazan surec artik calismiyor); engel sayilmadi, dosyalara dokunulmadi.'

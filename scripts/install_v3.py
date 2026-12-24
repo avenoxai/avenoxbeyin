@@ -1971,8 +1971,11 @@ On an empty local context search, use a configured note-language hint to retry w
             next_manifest["files"].pop(name, None)
     if "harnesses/antigravity" in user_excluded and not (vault / ".agents/hooks.json").exists():
         next_manifest["files"].pop(".agents/hooks.json", None)
+    # So is an engine module this release no longer ships (#1255): left behind, nothing would renew it, yet
+    # uninstall would still refuse once it was edited or deleted. Judged only beside the engine itself.
+    withdrawn = re.compile(r'\.claude/scripts/beyin_v3\w*\.py' if '.claude/scripts/beyin_v3.py' in planned else r'(?!)')
     for name, item in manifest.get("files", {}).items():
-        if name in planned or not is_component_excluded(name, user_excluded):
+        if name in planned or not (is_component_excluded(name, user_excluded) or withdrawn.fullmatch(name)):
             continue
         next_manifest["files"].pop(name, None)
         path = vault / name
