@@ -1973,14 +1973,24 @@ On an empty local context search, use a configured note-language hint to retry w
         next_manifest["files"].pop(".agents/hooks.json", None)
     # So is an engine module this release no longer ships (#1255): left behind, nothing would renew it, yet
     # uninstall would still refuse once it was edited or deleted. Judged only beside the engine itself.
+    # What the release ships decides, not `planned`: that names a linked module by the link's target.
     withdrawn = re.compile(r'\.claude/scripts/beyin_v3\w*\.py' if '.claude/scripts/beyin_v3.py' in planned else r'(?!)')
     for name, item in manifest.get("files", {}).items():
-        if name in planned or not (is_component_excluded(name, user_excluded) or withdrawn.fullmatch(name)):
+        gone = withdrawn.fullmatch(name) and not (ROOT / "template" / name).exists()
+        if name in planned or not (gone or is_component_excluded(name, user_excluded)):
             continue
         next_manifest["files"].pop(name, None)
         path = vault / name
-        current = path.read_bytes() if path.exists() else None
-        if current is None:
+        try:
+            # A link or a folder in the place of a withdrawn module is the user's. So is any file that lies
+            # outside the vault behind a link: the transaction refuses it once other files are written.
+            if gone and not stat.S_ISREG(path.lstat().st_mode) or not path.resolve().is_relative_to(vault):
+                raise OSError("not the file the installer wrote")
+            current = path.read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
+            preserved_excluded.append(name)
             continue
         baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
         current_hash = digest(current)
