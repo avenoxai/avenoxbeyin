@@ -36,7 +36,7 @@ KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--h
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
 SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
-    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C -S --unset --chdir',
+    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C --unset --chdir',
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
@@ -408,8 +408,10 @@ def sarmali_soy(sozler, d, giris):
             return [], d, True
         if ad == 'env':
             for soz in secenekler:
-                if re.search(r'\s', soz.yazi):  # env -S 'rm x'
-                    yaziyi_denetle(re.sub(r'^-\w*S', '', soz.yazi), d)
+                bitisik = re.match(r'-[a-zA-Z]*?S(.+)|--split-string=(.+)', soz.yazi, re.S)  # env -S'rm x'
+                if bitisik:  # ayrı yazılan env -S rm x zaten kalandadır; bitişik parçanın argümanları da kalandan sürer
+                    metni_calistir(' '.join([bitisik[1] or bitisik[2], *(s.yazi for s in kalan)]), d.kopya())
+                    return [], d, True
         if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
             giris.calissin(d)
         kalan = kalan[ad in ONCE_ARGUMAN:]
@@ -499,8 +501,8 @@ def shred(args, d, giris):
 
 def find(args, d, giris):
     i = 0
-    while i < len(args) and args[i].yazi in ('-H', '-L', '-P'):
-        i += 1
+    while i < len(args) and re.fullmatch(r'-[HLPD]|-O\d*', args[i].yazi):  # find -O3 klasör, find -D tree klasör
+        i += 1 + (args[i].yazi == '-D')
     kokler = []
     while i < len(args) and not args[i].yazi.startswith('-') and args[i].yazi not in ('(', '!'):
         kokler.append(args[i].yazi)
@@ -555,7 +557,7 @@ def git(args, d, giris):
     uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
     kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
     adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
-    deneme = '--dry-run' in uzun or 'n' in kisa
+    deneme = ('--dry-run' in uzun or 'n' in kisa) and '--no-dry-run' not in uzun  # --no-dry-run denemeyi kapatır
     zorla = '--force' in uzun or 'f' in kisa
     islem = None
     if alt == 'reset' and '--hard' in uzun:
