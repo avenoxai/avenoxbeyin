@@ -261,8 +261,9 @@ def _parse_yaml_value(value):
     try:
         return _json_value(value)
     except json.JSONDecodeError:
-        if value.startswith("'") and value.endswith("'"):
-            return value[1:-1].replace("''", "'")
+        # A comment may end in a quote too: `status: 'done'  # was 'waiting'`.
+        if re.fullmatch(r"'(?:.*')?\s*", value) and not re.match(r"'(?:[^']|'')*'\s+#", value):
+            return value.rstrip()[1:-1].replace("''", "'")
         elif value.startswith('['):
             return _yaml_sequence(value.rstrip())
         elif re.fullmatch(r'\{\{[^{}\n]*\}\}', value.rstrip()):
@@ -582,6 +583,16 @@ def _refuse_configuration_source(source):
     if (folded[-1] in EXCLUDED_FILES or folded[-1].startswith('setup-') or
             any(part in EXCLUDED_DIRS for part in folded[:-1])):
         raise ValueError('configuration or excluded source rejected')
+
+
+def _check_task_text_fields(fields, *, require_owner=False):
+    if require_owner or 'owner' in fields:
+        owner = fields.get('owner')
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError('explicit task owner required')
+    for field in ('title', 'project', 'next_action', 'updated_at', 'created_at'):
+        if field in fields and not isinstance(fields[field], str):
+            raise ValueError('task metadata text fields must be strings: ' + field)
 
 
 def _check_task_dates(fields):
@@ -2152,6 +2163,9 @@ class SyncEngine:
             if field in changes and changes[field] is None:
                 raise ValueError(field + ' must be a string')
         _check_task_dates(changes)
+        # A null next_action clears it, as a null due_at does: a finished task has no next step.
+        _check_task_text_fields({key: value for key, value in changes.items()
+                                 if key != 'next_action' or value is not None})
         changes, redacted = self._protect_metadata(changes)
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -2526,8 +2540,6 @@ class SyncEngine:
         text, redacted = self._protect(text)
         if not isinstance(metadata.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}', metadata['id']):
             raise ValueError('stable task id required')
-        if not isinstance(metadata.get('owner'), str) or not metadata['owner'].strip():
-            raise ValueError('explicit task owner required')
         if metadata.get('status') not in TASK_STATUSES:
             raise ValueError('valid explicit task status required')
         _check_task_dates(metadata)
@@ -2541,9 +2553,7 @@ class SyncEngine:
                 metadata['visibility'] = folded
         if not isinstance(metadata.get('facts', {}), dict) or metadata.get('visibility', 'internal') not in VALID_VISIBILITIES:
             raise ValueError('invalid task facts or visibility')
-        for field in ('title', 'project', 'next_action', 'updated_at', 'created_at'):
-            if field in metadata and not isinstance(metadata[field], str):
-                raise ValueError('task metadata text fields must be strings')
+        _check_task_text_fields(metadata, require_owner=True)
         metadata, meta_redacted = self._protect_metadata(metadata)
         redacted += meta_redacted
         metadata.update(kind='task', revision=1)

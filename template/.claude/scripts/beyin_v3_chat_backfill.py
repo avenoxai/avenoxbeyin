@@ -47,6 +47,8 @@ SANITIZED_MAX = 200            # Claude Code keeps 200 characters of a long fold
 STEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 SESSION = re.compile(r'[0-9a-f]{24}')
 USER_LINE = re.compile(rb'"type"\s*:\s*"user"')
+# A message typed while the assistant works is stored as an attachment, usually with no user record.
+QUEUED_LINE = re.compile(rb'"type"\s*:\s*"queued_command"')
 ASSISTANT_LINE = re.compile(rb'"type"\s*:\s*"assistant"')
 TOOL_RESULT = re.compile(rb'"type"\s*:\s*"tool_result"')
 # Client-generated wrappers inside user messages; their content is not something a person typed.
@@ -285,6 +287,24 @@ def _human(record, counts):
     return text or None, opt_out
 
 
+def _queued(record, counts):
+    """Same as _human for a message typed while the assistant worked.
+
+    Notifications and messages from other sessions are stored the same way, so the text counts only
+    when the record says a person sent it. Without an origin only the opt-out is honoured. The client
+    also marks a button's or an agent's text; a message typed on the phone carries both text marks (#1832).
+    """
+    attachment = record['attachment']
+    origin = attachment.get('origin')
+    text, opt_out = _human({**record, 'origin': origin, 'isMeta': record.get('isMeta') or attachment.get('isMeta'),
+                            'message': {'content': attachment.get('prompt')}}, counts)
+    kind = origin.get('kind') if isinstance(origin, dict) else origin
+    marks = {**record, **attachment}
+    typed = kind == 'human' and not (marks.get('hostSaysNotTyped') or marks.get('isSynthetic')
+                                     or marks.get('textNotTyped') and not marks.get('mayNotBeTyped'))
+    return text if typed else None, opt_out
+
+
 def _assistant(record):
     if record.get('isSidechain') or record.get('isApiErrorMessage'):
         return None
@@ -363,7 +383,7 @@ def _session(path, vault_keys, explicit, state, collect=False):
             return True
         if TOOL_RESULT.search(line):
             return False
-        return bool(USER_LINE.search(line) or (collect and ASSISTANT_LINE.search(line)))
+        return bool(USER_LINE.search(line) or QUEUED_LINE.search(line) or (collect and ASSISTANT_LINE.search(line)))
 
     def keep(role, text, limit):
         if info['chars'] >= MAX_DIGEST_CHARS:
@@ -381,9 +401,11 @@ def _session(path, vault_keys, explicit, state, collect=False):
         if info['date'] is None and isinstance(record.get('timestamp'), str):
             info['date'] = _day(record['timestamp'])
         kind = record.get('type')
-        if kind == 'user':
+        attachment = record.get('attachment')
+        queued = kind == 'attachment' and isinstance(attachment, dict) and attachment.get('type') == 'queued_command'
+        if kind == 'user' or queued:
             # The hook checks the typed prompt, which never includes client reminder blocks.
-            human, opt_out = _human(record, counts)
+            human, opt_out = (_queued if queued else _human)(record, counts)
             info['suppressed'] |= opt_out
             if human is None:
                 continue

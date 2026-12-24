@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'template/.claude/scripts'))
-from beyin_v3_sync import SyncEngine, parse
+from beyin_v3_sync import SyncEngine, parse, render
 
 
 class TaskCreateTest(unittest.TestCase):
@@ -71,6 +71,47 @@ class TaskCreateTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.engine.task_create('tasks/bad.md', 'Task body', dict(self.metadata, **patch))
                 self.assertFalse((self.vault/'tasks/bad.md').exists())
+
+    def test_task_update_rejects_invalid_supplied_text_fields_before_writing(self):
+        task = self.engine.task_create('tasks/good.md', 'Task body', self.metadata)
+        path = self.vault / task['source']
+        for changes, message in (
+            ({'owner': None}, 'explicit task owner required'),
+            ({'owner': '  '}, 'explicit task owner required'),
+            ({'title': []}, 'task metadata text fields must be strings'),
+            ({'next_action': 42}, 'task metadata text fields must be strings'),
+        ):
+            with self.subTest(changes=changes):
+                original = path.read_bytes()
+                metadata, _ = parse(original.decode('utf-8'))
+                revision = metadata['revision']
+                with self.assertRaisesRegex(ValueError, message):
+                    self.engine.update_task(task['id'], revision, changes)
+                self.assertEqual(path.read_bytes(), original)
+                with self.engine.store._connect() as db:
+                    payload, = db.execute('SELECT payload FROM records WHERE id=?', (task['id'],)).fetchone()
+                self.assertEqual(json.loads(payload)['revision'], revision)
+
+    def test_task_update_closes_a_task_and_clears_its_next_action_with_null(self):
+        self.engine.task_create('tasks/good.md', 'Task body', dict(self.metadata, next_action='Call Ada'))
+        task = self.engine.update_task(self.metadata['id'], 1, {'status': 'done', 'next_action': None})
+        self.assertEqual((task['status'], task['next_action'], task['revision']), ('done', None, 2))
+        with self.assertRaisesRegex(ValueError, 'must be strings: title'):  # the refusal names the field
+            self.engine.update_task(self.metadata['id'], 2, {'title': 2026, 'next_action': None})
+
+    def test_task_update_allows_unrelated_changes_to_legacy_invalid_fields(self):
+        path = self.vault / 'tasks/legacy.md'
+        path.parent.mkdir()
+        metadata = dict(self.metadata, kind='task', revision=1, owner=None, title=[], next_action=42)
+        path.write_text(render(metadata, 'Legacy body\n'), encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        task = self.engine.update_task(metadata['id'], 1, {'status': 'waiting'})
+        self.assertEqual((task['status'], task['revision']), ('waiting', 2))
+        stored, _ = parse(path.read_text(encoding='utf-8'))
+        for field in ('owner', 'title', 'next_action'):
+            self.assertEqual(stored[field], metadata[field])
+        repaired = self.engine.update_task(metadata['id'], 2, {'owner': 'Ada', 'title': 'Repaired'})
+        self.assertEqual((repaired['owner'], repaired['title'], repaired['revision']), ('Ada', 'Repaired', 3))
 
     def test_task_create_rejects_embedded_frontmatter_and_existing_file(self):
         with self.assertRaisesRegex(ValueError, 'frontmatter'):
