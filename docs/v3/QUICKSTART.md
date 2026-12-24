@@ -561,6 +561,7 @@ example heading cannot replace its title. Frontmatter and unfenced legacy status
 lines keep their existing behavior. Any line indented by four or more spaces or a
 tab counts as an example, also under a list item or right after a paragraph line;
 write a real legacy `status:` line with at most three leading spaces.
+Completed, cancelled and retired tasks (`archived`, `superseded` and similar) are not counted as open.
 
 Task and knowledge-note timestamps accept both `+0300` and `+03:00` as UTC offsets.
 Tasks with no valid frontmatter date remain undated, including dates with invalid offsets such as `+0360` or `+03:60`.
