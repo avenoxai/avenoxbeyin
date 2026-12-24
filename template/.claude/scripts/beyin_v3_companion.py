@@ -1287,9 +1287,10 @@ def _short_title(title):
 def longest_open_topic(body, displayed, state):
     """What to shorten when the opening cuts Threads.md (#1484): the longest topic of its excerpt
     and the characters of it that show, markers aside. Empty when all of it shows.
-    """
+    A note keeps a key its user typed, so the name passes the secret filter here."""
+    from beyin_v3_sync import redact_secrets
     displayed = re.sub(r'\n\[(?:Thread overview|truncated)[^\]\n]*\]\n', '', displayed)
-    topics = _topics(body)
+    topics = _topics(redact_secrets(body, state)[0])
     if len(displayed) >= len(body.rstrip()) or not topics:
         return {}
     title, topic, _ = max(topics, key=lambda item: len(item[1]))
