@@ -638,6 +638,10 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             if safe_p is None:
                 skipped.append({"source": str(rel_str), "reason": "invalid_path_or_symlink"})
                 continue
+            # Core.md gibi sabit kaynakların yokluğu olağandır; elle yazılan yolun yokluğu bildirilir.
+            if not os.path.lexists(safe_p):
+                skipped.append({"source": rel_str, "reason": "not_found"})
+                continue
             txt, _ = _read_vault_note(vault, safe_p, policy, core, state_dir, included, skipped, budget)
             if txt:
                 extra_blocks.append(txt)
@@ -812,6 +816,7 @@ def parse_beyin_notu_blocks(
     source_name: str,
     secrets_mod: ModuleType | None = None,
     state_dir: Path | None = None,
+    rejected: list[dict[str, str]] | None = None,
 ) -> tuple[list[dict[str, object]], int]:
     norm = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     block_re = re.compile(r"\\?\[BEYIN-NOTU\\?\](.*?)\\?\[/BEYIN-NOTU\\?\]", re.DOTALL | re.IGNORECASE)
@@ -827,11 +832,12 @@ def parse_beyin_notu_blocks(
             redacted_total += c
 
         parsed, status = _parse_multiline_block(block)
-        if status == "duplicate_field":
-            continue
-        if parsed is None:
+        if status != "duplicate_field" and parsed is None:
             parsed = _parse_singleline_docs_block(block)
         if parsed is None:
+            if rejected is not None:
+                reason = status if status == "duplicate_field" else "unreadable_block"
+                rejected.append({"file": source_name, "reason": reason})
             continue
         parsed["kaynak"] = source_name
         parsed["trust"] = "untrusted"
@@ -899,7 +905,7 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
             total_bytes += len(raw_bytes)
             text = raw_bytes.decode("utf-8-sig", errors="replace")
             parsed, red_c = parse_beyin_notu_blocks(
-                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir
+                text, source_name=p.name, secrets_mod=secrets_mod, state_dir=state_dir, rejected=skipped_files
             )
             redacted_total += red_c
             all_notes.extend(parsed)
@@ -918,7 +924,8 @@ def cmd_ayristir(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme)")
+        atlanan = f", {len(skipped_files)} atlandı; ayrıntı: --json" if skipped_files else ""
+        print(f"OK: {result['count']} not ayrıştırıldı ({result['files_scanned']} dosya, {redacted_total} maskeleme{atlanan})")
     return 0
 
 

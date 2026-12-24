@@ -175,6 +175,20 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertIn("YENI", written)
                 self.assertNotIn("ESKI", written)
 
+    def test_ozet_reports_an_extra_note_that_does_not_exist(self):
+        cfg = self.base / "kopru-config.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["knowledge/concepts/ornek-urnu.md",
+                                                 "knowledge/concepts/ornek-urun.md"]}), encoding="utf-8")
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
+        info = json.loads(res.stdout)
+        self.assertEqual(info["skipped"], [{"source": "knowledge/concepts/ornek-urnu.md", "reason": "not_found"}])
+        self.assertIn("knowledge/concepts/ornek-urun.md", info["included"])
+        # A fixed source that is simply absent is normal and stays unreported.
+        (self.vault / "🔮 850-Companion" / "Kurallar.md").unlink()
+        cfg.write_text("{}", encoding="utf-8")
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
+        self.assertEqual(json.loads(res.stdout)["skipped"], [])
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(
@@ -383,6 +397,15 @@ class WebKopruPackTest(unittest.TestCase):
         )
         dup_res = self.run_cli("ayristir", "--file", str(gelen / "c-dup.md"), "--vault", str(self.vault), "--json")
         self.assertEqual(json.loads(dup_res.stdout)["count"], 0)
+        # A rejected block is named, so the file is not filed away as processed.
+        self.assertEqual(json.loads(dup_res.stdout)["skipped_files"], [{"file": "c-dup.md", "reason": "duplicate_field"}])
+        (gelen / "c-bos.md").write_text("[BEYIN-NOTU]\nbaslik: Yalniz\n[/BEYIN-NOTU]\n", encoding="utf-8")
+        bad = self.run_cli("ayristir", "--file", str(gelen / "c-bos.md"), "--vault", str(self.vault))
+        self.assertIn("0 not ayrıştırıldı", bad.stdout)
+        self.assertIn("1 atlandı", bad.stdout)
+        self.assertNotIn("atlandı", human.stdout)
+        (gelen / "c-bos.md").unlink()
+        self.assertEqual(info["skipped_files"], [])
 
         # Multiline escaped Google Docs block must preserve colons in values and continuations
         (gelen / "d-gdocs-multiline.md").write_text(
