@@ -907,12 +907,12 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         proc = self.cli('note-create', '--file', self.request('nc.json', {'source': 'notes/new.md', 'text': 'Zirkon yeni.'}))
         created = json.loads(proc.stdout)
         self.assert_count_only('note-create', proc, created['source_sync'])
-        self.assertEqual(created['warnings'], created['source_sync']['warnings'])
+        self.assertEqual(created['warnings'], [])  # none is about the new note
         proc = self.cli('task-create', '--file', self.request('tc.json', {
             'source': 'tasks/t1.md', 'text': 'Yap.', 'metadata': {'id': 't1', 'status': 'active', 'owner': 'me'}}))
         created = json.loads(proc.stdout)
         self.assert_count_only('task-create', proc, created['source_sync'])
-        self.assertEqual(created['warnings'], created['source_sync']['warnings'])
+        self.assertEqual(created['warnings'], [])  # none is about the new note
         proc = self.cli('task-update', '--file', self.request('tu.json', {
             'id': 't1', 'expected_revision': 1, 'changes': {'status': 'waiting'}}))
         self.assert_count_only('task-update', proc, json.loads(proc.stdout)['source_sync'])

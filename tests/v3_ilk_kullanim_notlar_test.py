@@ -584,5 +584,33 @@ class UntitledNoteTest(NotesCase):
         self.assertEqual(boundary(self.vault)['backup_artifacts'], ['Adsız 2.md', 'Plan 2.md'])
 
 
+class ShortAnswerTest(NotesCase):
+    def test_a_small_save_does_not_repeat_the_whole_vaults_warnings(self):
+        for index in range(60):
+            self.write(f'eski/not {index}.md', header('meta: {a: 1}'))
+        task = {'id': 'fatura', 'owner': 'Ayla', 'status': 'active'}
+        for answer in (self.engine.note_create('notes/yeni.md', 'Zirkon yeni not.'),
+                       self.engine.task_create('tasks/fatura.md', 'Zirkon faturası.', task)):
+            with self.subTest(source=answer['source']):
+                self.assertEqual((answer['warnings'], answer['conflicts']), ([], []))
+                report = answer['source_sync']
+                self.assertEqual((report['status'], len(report['warnings']), report['warning_count'], report['truncated']),
+                                 ('degraded', 5, 60, True))
+                self.assertLess(len(json.dumps(answer, ensure_ascii=False)), 2500)
+
+    def test_a_warning_about_the_new_note_is_kept(self):
+        self.write('notes/Plan.md', 'Zirkon plan.\n')
+        answer = self.engine.note_create('notes/Plan 2.md', 'Zirkon başka plan.')
+        self.assertEqual([w['source'] for w in answer['warnings']], ['notes/Plan 2.md'])
+        self.assertEqual((answer['source_sync']['warning_count'], answer['source_sync']['truncated']), (1, False))
+
+    def test_one_template_id_in_many_notes_stays_short(self):
+        for index in range(40):
+            self.write(f'not {index:02}.md', header('id: sablon'))
+        result = self.engine.sync()
+        copies = self.warnings(result, 'duplicate_id')
+        self.assertEqual((len(copies), {len(w['sources']) for w in copies}, {w['source_count'] for w in copies}), (40, {10}, {40}))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -54,14 +54,14 @@ class TaskCreateTest(unittest.TestCase):
         self.assertFalse((self.vault/'notes/bad.md').exists())
 
     def test_unrelated_bad_source_does_not_turn_new_note_or_task_into_false_failure(self):
-        (self.vault/'unrelated.md').write_text('---\nproject: []\n---\nUnrelated malformed metadata.\n')
+        (self.vault/'unrelated.md').write_text('---\nproject: [a, b]\n---\nUnrelated malformed metadata.\n')
         note = self.engine.note_create('notes/good.md', 'Usable note', {'project': None})
         self.assertEqual(note['status'], 'succeeded')
         self.assertEqual(note['source_sync']['status'], 'degraded')
-        self.assertTrue(note['warnings'])
+        self.assertEqual((note['warnings'], note['source_sync']['warning_count']), ([], 1))  # it is about another note
         task = self.engine.task_create('tasks/good.md', 'Usable task', self.metadata)
         self.assertEqual(task['source_sync']['status'], 'degraded')
-        self.assertTrue(task['warnings'])
+        self.assertEqual((task['warnings'], task['source_sync']['warning_count']), ([], 1))
         self.assertTrue((self.vault/'notes/good.md').is_file())
         self.assertTrue((self.vault/'tasks/good.md').is_file())
 

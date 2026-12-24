@@ -1199,6 +1199,22 @@ class SyncEngine:
         return output
 
     @staticmethod
+    def _created_report(result, source):
+        """What a new note or task says of the sync that indexed it: the warnings about itself, and the
+        count and first few of the rest. In a vault with many old warnings the whole list was tens of
+        kilobytes in answer to one small note; `sync` names every one."""
+        warnings, withheld = agent_sync_warnings(result['warnings'])
+        own = [warning for warning in warnings if warning.get('source') == source]
+        rest = [warning for warning in warnings if warning.get('source') != source]
+        conflicts = result['conflicts']
+        report = {'status': result['status'], 'warnings': own + rest[:5], 'warning_count': len(warnings),
+                  'conflicts': conflicts[:5], 'conflict_count': len(conflicts),
+                  'truncated': len(rest) > 5 or len(conflicts) > 5}
+        if withheld:
+            report['privacy_frontmatter_count'] = withheld
+        return {'warnings': own, 'conflicts': [], 'source_sync': report}  # a conflict here refused the write
+
+    @staticmethod
     def _source_issues(result, source, record_id=None):
         return [item for key in ('warnings', 'conflicts') for item in result.get(key, [])
                 if isinstance(item, dict)
@@ -1724,7 +1740,9 @@ class SyncEngine:
             # that copies a private note's id would open that note's receipts.
             unreadable.update(sources)
             for source in sources:
-                warnings.append({'source': source, 'kind': DUPLICATE_ID, 'id': id, 'sources': sources,
+                # A template that carries an id can give it to hundreds of notes: the list stays short.
+                warnings.append({'source': source, 'kind': DUPLICATE_ID, 'id': id, 'sources': sources[:10],
+                                 **({'source_count': len(sources)} if len(sources) > 10 else {}),
                                  'reason': DUPLICATE_ID_REASON, **({'hidden': True} if id in hidden else {})})
         return records, warnings, conflicts
 
@@ -2801,14 +2819,9 @@ class SyncEngine:
             if record.get('source') != source or record.get('source_sha256') != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
                 raise RevisionConflict('created note source readback mismatch')
             self._record_redactions(redacted)
-            warnings, withheld = agent_sync_warnings(result['warnings'])
             created_details = {'status': 'succeeded', 'source': source, 'sha256': _hash(intended),
                                'redacted': redacted, 'secrets_redacted': redacted,
-                               'warnings': warnings, 'conflicts': result['conflicts'],
-                               'source_sync': {'status': result['status'], 'warnings': warnings,
-                                               'conflicts': result['conflicts']}}
-            if withheld:
-                created_details['source_sync']['privacy_frontmatter_count'] = withheld
+                               **self._created_report(result, source)}
             if idempotency_file:
                 _seal_idempotency(idempotency_file, journal, fingerprint, created_details)
             if refs:
@@ -2881,12 +2894,7 @@ class SyncEngine:
         if any(record.get(key) != value for key, value in metadata.items()) or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
             raise RevisionConflict('created task metadata or source readback mismatch')
         self._record_redactions(redacted)
-        warnings, withheld = agent_sync_warnings(result['warnings'])
-        source_sync = {'status': result['status'], 'warnings': warnings, 'conflicts': result['conflicts']}
-        if withheld:
-            source_sync['privacy_frontmatter_count'] = withheld
-        return dict(record, redacted=redacted, secrets_redacted=redacted,
-                    warnings=warnings, conflicts=result['conflicts'], source_sync=source_sync)
+        return dict(record, redacted=redacted, secrets_redacted=redacted, **self._created_report(result, source))
 
     def _links(self, links):
         """External results (a pull request, a published page) as plain http(s) URLs.
