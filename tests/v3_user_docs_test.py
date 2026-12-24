@@ -14,16 +14,44 @@ from v3_package_helpers import ROOT, inherited_env, isolated_env
 PAGES = ('README.md', 'beyin.md', 'SETUP-V3.md', 'SETUP-WINDOWS.md', 'docs/SETUP-WINDOWS-V2.md', 'docs/v3/KOMUTLAR.md',
          'docs/v3/UPDATE.md', 'docs/v3/PREFERENCES.md', 'docs/v3/MULTI-MACHINE.md')
 BLOB = 'https://github.com/avenoxai/avenoxbeyin/blob/main/'
-# These open a window or a browser, install a hotkey or need the network.
-NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update')
+# These open a window or a browser, install a hotkey, write to the clients' or the shell's settings or need the network.
+NOT_RUN = ('beyin.py web ac', 'beyin.py yakala kur', 'beyin.py update', 'beyin.py kapi kur', 'beyin.py launcher')
+COMMAND = r'[ \t]*(?:python3|py|shasum|mkdir) '
 
 
 def read(name):
     return (ROOT / name).read_text(encoding='utf-8')
 
 
+def split(text):
+    """The text outside code fences, and every fence as (language, lines). Only a bare mark at least as long as
+    the opening one closes a fence, so a closing mark is never read as the start of the next block."""
+    outside, blocks, fence = [], [], None
+    for line in text.splitlines():
+        if fence is None:
+            opening = re.match(r'[ \t]*(`{3,}|~{3,})[ \t]*([^\s`]*)', line)
+            if opening:
+                fence = opening[1]
+                blocks.append((opening[2], []))
+            else:
+                outside.append(line)
+        elif re.fullmatch(r'[ \t]*' + fence + fence[0] + r'*[ \t]*', line):
+            fence = None
+        else:
+            blocks[-1][1].append(line)
+    if fence is not None:
+        raise ValueError('a code fence stays open')
+    return '\n'.join(outside), blocks
+
+
 def without_code(text):
-    return re.sub(r'(?ms)^[ \t]*```.*?^[ \t]*```', '', text)
+    return split(text)[0]
+
+
+def shown(page, *parts):
+    """The first command line of the page that holds all parts."""
+    return next(line.strip() for _language, lines in split(read(page))[1] for line in lines
+                if all(part in line for part in parts))
 
 
 def anchors(text):
@@ -53,10 +81,26 @@ class UserPagesTest(unittest.TestCase):
     def test_shell_blocks_can_be_pasted_into_the_default_mac_terminal(self):
         # An interactive zsh passes "# text" on to the command, which then fails.
         for page in PAGES:
-            for block in re.findall(r'(?ms)^[ \t]*```(?:sh|bash)?\n(.*?)^[ \t]*```', read(page)):
-                for line in block.splitlines():
-                    if re.match(r'\s*(?:python3|py|shasum|mkdir) ', line):
-                        self.assertNotIn(' #', line, page)
+            text, checked = read(page), 0
+            for language, lines in split(text)[1]:
+                for line in lines:
+                    command = re.match(COMMAND, line) is not None
+                    checked += command
+                    if language != 'powershell' and (command or language in ('sh', 'bash')):
+                        self.assertNotRegex(line, r'(?:^|\s)#', page)
+            self.assertEqual(checked, len(re.findall('(?m)^' + COMMAND, text)), page)  # none slipped past the fences
+
+    def test_the_plan_is_shown_apart_from_the_install_and_after_whose_folder_it_takes(self):
+        for page in PAGES:
+            for _language, lines in split(read(page))[1]:
+                runs = ['--plan' in line for line in lines if 'install_v3.py' in line]
+                self.assertIn(sum(runs), (0, len(runs)), (page, lines))
+        for page in ('README.md', 'SETUP-WINDOWS.md', 'docs/v3/UPDATE.md'):
+            text = read(page)
+            plan, scope = text.index(shown(page, 'install_v3.py', '--plan')), text.index('`index_scope`')
+            install = next(match.start() for match in re.finditer(r'(?m)^ *py.*install_v3\.py --vault \S+$', text))
+            own = re.search(r'kendi (?:not )?klasörünün yolunu yaz', text)
+            self.assertTrue(own and own.start() < plan < scope < install, page)
 
     def test_the_agent_recipe_plans_and_asks_before_it_installs(self):
         text = read('beyin.md')
@@ -92,11 +136,52 @@ class ShownCommandsTest(unittest.TestCase):
         commands = [command for command in dict.fromkeys(re.findall(r'`python3 (beyin\.py [^`]+)`', page))
                     if not command.startswith(NOT_RUN)]
         self.assertGreater(len(commands), 7)
+        for name in ('update', 'rollback', 'recover', 'web', 'yakala', 'kapi', 'launcher'):  # not in `beyin.py --help`
+            self.assertIn('`python3 beyin.py ' + name, page)
         # Of a first install, rollback removes Beyin, as the page says.
         for command in sorted(commands, key=lambda text: text.endswith('rollback')):
             done = self.python(*shlex.split(command))
             self.assertEqual(done.returncode, 0, (command, done.stderr))
         self.assertFalse((self.vault / 'beyin.py').exists())
+
+    def test_the_shown_plan_names_the_folders_as_the_pages_say(self):
+        def plan():
+            command, reader = shown('README.md', 'install_v3.py', '--plan').split(' | ')
+            words = [{'~/Beynim': str(self.vault)}.get(word, word) for word in shlex.split(command)[1:]]
+            raw = self.python(ROOT / words[0], *words[1:]).stdout
+            return raw, self.python(*shlex.split(reader)[1:], input=raw).stdout.decode()
+
+        for folder in ('Danışanlar', 'Sağlık'):
+            (self.vault / folder).mkdir()
+        self.assertNotIn('index_scope', plan()[1])
+        for folder in ('Müşteriler', 'Cüzdan'):
+            (self.vault / folder).mkdir()
+        raw, readable = plan()
+        scope = readable[readable.index('"index_scope"'):]
+        for folder, listed in (('Müşteriler', True), ('Cüzdan', True), ('Danışanlar', False), ('Sağlık', False)):
+            self.assertEqual(folder in scope, listed, scope)
+        self.assertIn(rb'M\u00fc\u015fteriler', raw)
+        self.assertIn(r'`M\u00fc\u015fteriler`', read('SETUP-WINDOWS.md'))
+        self.assertEqual({path.name for path in self.vault.iterdir()}, {'Danışanlar', 'Sağlık', 'Müşteriler', 'Cüzdan'})
+
+    def test_the_removal_command_finds_an_install_with_its_own_state_folder(self):
+        self.install()
+        (self.vault / 'sera.md').write_text('# Sera\n', encoding='utf-8')
+        state = json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state']
+        command = shlex.split(shown('docs/v3/UPDATE.md', 'install_v3.py', '--uninstall'))
+
+        def remove(folder):
+            words = [{'/tam/yol/Beynim': str(self.vault), '/not/ettiğin/state': str(folder)}.get(word, word) for word in command]
+            return self.python(ROOT / words[1], *words[2:])
+
+        missed = remove(self.base / 'baska')
+        self.assertTrue(missed.returncode or json.loads(missed.stdout)['restored'] == 0)
+        self.assertTrue((self.vault / 'beyin.py').exists())
+        done = remove(state)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertGreater(json.loads(done.stdout)['restored'], 0)
+        self.assertFalse((self.vault / 'beyin.py').exists())
+        self.assertTrue((self.vault / 'sera.md').exists())
 
     def test_the_privacy_table_is_what_the_commands_do(self):
         notes = {'visibility: private': 'Projeler/gizli.md', '--index-exclude-dir': 'Danışanlar/ayla.md',
