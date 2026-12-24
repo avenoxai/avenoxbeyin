@@ -300,6 +300,30 @@ class UsageReport(unittest.TestCase):
         self.assertEqual(report['subagent']['ranked']['all']['opened_read_grep'], 1)
         self.assertEqual(report['subagent']['vault_note_opens']['read_grep'], 1)
 
+    def test_repeated_sources_are_turn_records_already_given_in_the_same_transcript(self):
+        a, b, c = (f'knowledge/concepts/{name}.md' for name in (SECRET, 'b', 'c'))
+        t = Transcript(self.vault).records('SessionStart', a)  # the opening is neither counted nor remembered
+        t.prompt('bir', origin={'kind': 'human'}).records('UserPromptSubmit', a, b, receipt='receipts/r.md')
+        t.prompt('bitti', origin={'kind': 'task-notification'}).records('UserPromptSubmit', a, c)  # not counted, remembered
+        t.prompt('iki', origin={'kind': 'human'}).records('UserPromptSubmit', a, c, 'knowledge/d.md', receipt='receipts/r.md')
+        t.raw(line({'type': 'user', 'isCompactSummary': True, 'message': {'role': 'user', 'content': 'ozet'}}))
+        t.prompt('uc', origin={'kind': 'human'}).records('UserPromptSubmit', a)  # new again after a compaction
+        t.prompt('dort', origin={'kind': 'human'}).records('UserPromptSubmit', a)
+        t.write(self.folder / 's.jsonl')
+        other = Transcript(self.vault).prompt('bes', origin={'kind': 'human'}).records('UserPromptSubmit', a)
+        other.write(self.folder / 'baska.jsonl')
+        other.prompt('alti', origin={'kind': 'human'}).records('UserPromptSubmit', a)
+        other.write(self.folder / 's' / 'subagents' / 'agent-1.jsonl')
+        report = self.report()
+        main = report['main']
+        self.assertEqual(main['repeated_sources'], {'suggested': 8, 'repeated': 3, 'rate_repeated': 0.375})
+        self.assertEqual(main['ranked']['by_event']['UserPromptSubmit']['suggested'], 8)
+        self.assertEqual(report['subagent']['repeated_sources'], {'suggested': 2, 'repeated': 1, 'rate_repeated': 0.5})
+        self.assertIn('Oturum içi tekrar (mesaj başı kaynaklar): 3 / 8 (%37,5)', usage.human(report))
+        self.assertNotIn(SECRET, json.dumps(report) + usage.human(report))
+        self.assertEqual(self.report(names=True)['main']['names']['repeated'],
+                         [{'source': a, 'repeated': 2}, {'source': c, 'repeated': 1}])
+
     def test_broken_and_unknown_records_are_skipped_and_counted(self):
         t = Transcript(self.vault)
         t.raw('{"type":"user","message":')  # cut-off line
@@ -542,6 +566,17 @@ class HermesUsageReport(unittest.TestCase):
         self.assertEqual(main['ranked']['all']['opened_read_grep'], 1)
         self.assertEqual(main['ranked']['all']['opened_with_shell'], 2)
         self.assertEqual(main['unsuggested_opened']['read_grep'], {'opens': 1, 'distinct_notes': 1})
+
+    def test_hermes_repeats_are_counted_across_its_silent_compaction(self):
+        conn = self._create_db()
+        self._session(conn, 'cli-1', 'cli', str(self.vault))
+        body = JSON_PREFIX + json.dumps({'records': [{'id': 'r0', 'source': 'knowledge/concepts/acilan.md', 'text': 'x'}]})
+        for active in (0, 1):  # the first turn was compacted away
+            conn.execute("INSERT INTO messages(session_id, role, content, timestamp, active, compacted, api_content) "
+                         "VALUES ('cli-1', 'user', 'soru', ?, ?, ?, ?)", (time.time(), active, 1 - active, 'soru\n\n' + body))
+        conn.commit()
+        conn.close()
+        self.assertEqual(self._build()['main']['repeated_sources'], {'suggested': 2, 'repeated': 1, 'rate_repeated': 0.5})
 
     def test_hermes_unsupported_schemas_produce_no_ratios(self):
         # Missing DB

@@ -28,6 +28,10 @@ An injected source counts as opened when the same transcript opens it after the 
 The separate note-read column counts direct CLI content-read attempts matched after
 injection. It is not part of either bound, and does not inspect tool results.
 
+The repeat count covers the ranked sources of real UserPromptSubmit turns: a source is repeated
+when an earlier turn context of the same transcript already injected the same path. Like the ledger of
+beyin_v3_dedupe.py it starts over after a Claude Code compaction and ignores the companion opening.
+
 The reverse direction counts vault notes (.md, outside dot-folders) opened in a transcript
 with V3 context although no injection before that point named them. Turns that the hook
 itself treats as synthetic (beyin_v3_hook.is_synthetic_prompt, imported, not copied) and
@@ -302,9 +306,10 @@ class Scope:
         self.unsuggested = {'read_grep': collections.Counter(), 'with_shell': collections.Counter()}
         self.note_opens = {'read_grep': 0, 'with_shell': 0}
         self.names = collections.defaultdict(row)
+        self.repeated = collections.Counter()  # source -> turns that injected it again
 
 
-def _record_context_items(items, event, prompt, position, scope, injections, injected):
+def _record_context_items(items, event, prompt, position, scope, injections, injected, delivered):
     synthetic = False
     if event == 'UserPromptSubmit':
         if prompt is None:
@@ -326,6 +331,10 @@ def _record_context_items(items, event, prompt, position, scope, injections, inj
         else:
             keys = [{'map': 'knowledge_map', 'receipt': 'latest_receipt'}[item_kind]]
         injections.append((position, keys, source))
+        if event == 'UserPromptSubmit' and item_kind == 'ranked':
+            if source in delivered and not synthetic:
+                scope.repeated[source] += 1
+            delivered.add(source)
 
 
 def _record_shell_command(command, roots, cwd, powershell, position, scope, last_note_read, injected):
@@ -383,6 +392,7 @@ def analyse(path, roots, scope, errors):
     last = {'read_grep': {}, 'with_shell': {}}  # source -> last open position
     last_note_read = {}
     injected = set()
+    delivered = set()  # turn sources since the last compaction
     has_context = False
     prompt = None
     position = 0
@@ -419,9 +429,11 @@ def analyse(path, roots, scope, errors):
                         errors['unrecognized_contexts'] += 1
                         continue
                     has_context = True
-                    _record_context_items(items, event, prompt, position, scope, injections, injected)
+                    _record_context_items(items, event, prompt, position, scope, injections, injected, delivered)
                 continue
             if kind == 'user':
+                if record.get('isCompactSummary'):
+                    delivered.clear()
                 message = record.get('message')
                 content = message.get('content') if isinstance(message, dict) else None
                 if isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
@@ -486,6 +498,7 @@ def finish(row_data):
 def scope_report(scope, names):
     rows = scope.rows
     pick = lambda key: finish(rows[key]) if key in rows else finish(row())
+    turn_sources, repeated = pick('ranked.UserPromptSubmit')['suggested'], sum(scope.repeated.values())
     companion = {}
     for detail in ('full', 'clipped'):
         companion[detail] = {'all': pick('companion.' + detail)}
@@ -506,6 +519,8 @@ def scope_report(scope, names):
         'knowledge_map': pick('knowledge_map'),
         'latest_receipt': pick('latest_receipt'),
         'synthetic_turns': pick('synthetic_turns'),
+        'repeated_sources': {'suggested': turn_sources, 'repeated': repeated,
+                             'rate_repeated': rate(repeated, turn_sources)},
         'unsuggested_opened': {bound: {'opens': sum(counter.values()), 'distinct_notes': len(counter)}
                                for bound, counter in scope.unsuggested.items()},
         'vault_note_opens': dict(scope.note_opens),
@@ -520,6 +535,8 @@ def scope_report(scope, names):
             'unsuggested_opened': [{'source': source, 'opens_read_grep': scope.unsuggested['read_grep'][source],
                                     'opens_with_shell': count} for source, count in
                                    sorted(scope.unsuggested['with_shell'].items(), key=lambda item: (-item[1], item[0]))],
+            'repeated': [{'source': source, 'repeated': count} for source, count in
+                         sorted(scope.repeated.items(), key=lambda item: (-item[1], item[0]))],
         }
     return report
 
@@ -568,6 +585,7 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
     last = {'read_grep': {}, 'with_shell': {}}
     last_note_read = {}
     injected = set()
+    delivered = set()  # never cleared: Hermes reports no compaction, so the ledger is not reset either
     has_context = False
     position = 0
     scope.counts['transcripts'] += 1
@@ -596,7 +614,7 @@ def _analyse_hermes_session(conn, session_row, roots, scope, errors):
             start = text.find(MARKER)
             event = 'SessionStart' if 'companion protocol' in text[start:start + 200] else 'UserPromptSubmit'
             prompt = {'prompt': content_text} if content_text is not None else None
-            _record_context_items(items, event, prompt, position, scope, injections, injected)
+            _record_context_items(items, event, prompt, position, scope, injections, injected, delivered)
             continue
         if role != 'assistant' or not row['tool_calls']:
             continue
@@ -960,6 +978,9 @@ def human(report):
         lines += [table_row('bilgi haritası (index)', scope['knowledge_map']),
                   table_row('son receipt', scope['latest_receipt']),
                   table_row('sentetik turlar (ayrı)', scope['synthetic_turns'])]
+        rep = scope['repeated_sources']
+        lines.append(f"  Oturum içi tekrar (mesaj başı kaynaklar): {rep['repeated']} / {rep['suggested']} "
+                     f"({percent(rep['rate_repeated'])})")
         rev = scope['unsuggested_opened']
         lines.append(f"  Önerilmeden açılan notlar: Read/Grep {rev['read_grep']['opens']} açılış / "
                      f"{rev['read_grep']['distinct_notes']} not; kabuk dahil {rev['with_shell']['opens']} / "
