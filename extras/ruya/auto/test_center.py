@@ -131,6 +131,11 @@ class CenterTests(unittest.TestCase):
         with patch.object(center, "_cli", side_effect=cli):
             center.refresh(**self.args, permitted=lambda: False)
             self.assertEqual(report.read_bytes(), original)
+            incomplete = center._Shown(self.vault, self.trial)._survey()
+            incomplete.gate = None  # A partial scan can know this private source but miss others.
+            with patch.object(center._Shown, "_survey", return_value=incomplete):
+                center.refresh(**self.args)
+            self.assertEqual(report.read_bytes(), original)
             report.write_bytes(original + b"Human edit")
             center.refresh(**self.args)
             self.assertEqual(report.read_bytes(), original + b"Human edit")
