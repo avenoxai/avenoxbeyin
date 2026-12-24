@@ -1705,25 +1705,33 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # same input we merged, or the stale plan would silently discard that edit.
     merge_inputs = {}
 
+    # "This file" and no more: a recovered earlier update or an index option may already have written.
+    def merge_text(path, raw, encoding="utf-8"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeError as exc:
+            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8; save it as UTF-8, then run "
+                             "the install or update again. This file was not changed.") from exc
+
     def read_for_merge(path, encoding="utf-8", missing=""):
         raw = path.read_bytes() if path.exists() else None
         merge_inputs.setdefault(path.resolve(), raw)
         if raw is None:
             return missing
         # Preserve read_text's universal newlines while comparing the original bytes.
-        try:
-            return io.StringIO(raw.decode(encoding), newline=None).read()
-        except UnicodeError as exc:
-            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8; save it as UTF-8, then run "
-                             "the install or update again. Nothing was changed.") from exc
+        return io.StringIO(merge_text(path, raw, encoding), newline=None).read()
 
     def read_json_for_merge(path, missing=""):
         text = read_for_merge(path, "utf-8-sig", missing)
         try:
-            return json.loads(text)
+            data = json.loads(text)
         except json.JSONDecodeError as exc:
             raise ValueError(path.relative_to(vault).as_posix() + " is not valid JSON: " + str(exc) +
-                             "; fix the file, then run the install or update again. Nothing was changed.") from exc
+                             "; fix the file, then run the install or update again. This file was not changed.") from exc
+        if not isinstance(data, dict):
+            raise ValueError(path.relative_to(vault).as_posix() + " is not a JSON object ({...}); fix the file, "
+                             "then run the install or update again. This file was not changed.")
+        return data
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
     # many editors save JSON with a UTF-8 BOM, which json.loads refuses in a str (#336).
@@ -1881,7 +1889,7 @@ On an empty local context search, use a configured note-language hint to retry w
                 continue
             current_bytes = path.read_bytes()
             merge_inputs[path.resolve()] = current_bytes
-            text = current_bytes.decode("utf-8")
+            text = merge_text(path, current_bytes)
             item = manifest.get("files", {}).get(name)
             if item is None and unpaired_marker_line(text) is not None:
                 continue  # not V3's file, and which of its lines a block would hold is unclear: left as it is

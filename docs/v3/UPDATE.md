@@ -55,7 +55,7 @@ Taşınan kasanın eski yoluna bağlı yedek bu kapsama girmez.
 
 Varsayılan indirme kaynağı `avenoxai/avenoxbeyin` deposunun resmi GitHub stable release'idir. Preview, hareket eden geliştirme dalı veya üçüncü taraf paket kaynağı otomatik seçilmez. Stable release ya da beklenen ZIP yoksa bunu hata olarak bildirir; yayın varmış gibi sonuç vermez.
 
-Kurucunun birleştirdiği bir dosya (`AGENTS.md`, `CLAUDE.md`, istemci kanca ve ayar dosyaları) UTF-8 değilse ya da JSON ayarı bozuksa güncelleme hiçbir şeyi değiştirmeden durur ve hata dosyanın adını söyler.
+Kurucunun birleştirdiği bir dosya (`AGENTS.md`, `CLAUDE.md`, istemci kanca ve ayar dosyaları) UTF-8 değilse ya da JSON ayarı bozuksa güncelleme durur, o dosyaya dokunmaz ve hata dosyanın adını söyler.
 
 Yerel, önceden indirilmiş ZIP ile ağ gerekmez:
 

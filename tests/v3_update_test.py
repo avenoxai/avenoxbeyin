@@ -655,6 +655,27 @@ class OfflineUpdateTest(unittest.TestCase):
                 path.write_bytes(original)
         self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
 
+    def test_settings_that_are_no_json_object_are_named(self):
+        path = self.vault / '.claude/settings.local.json'
+        original = path.read_bytes()
+        path.write_bytes(b'[]')
+        with self.assertRaisesRegex(ValueError, r'\.claude/settings\.local\.json is not a JSON object'):
+            self.module.update(self.vault, self.state, self.package)
+        self.assertEqual((path.read_bytes(), self.version()), (b'[]', '3.0.0'))
+        path.write_bytes(original)
+
+    def test_unreadable_agents_file_is_named_with_the_block_excluded(self):
+        excluded = run_python(ROOT / 'scripts/install_v3.py',
+                              ['--vault', self.vault, '--state', self.state, '--version', '3.0.0',
+                               '--exclude-component', 'agents_block'], ROOT, self.env)
+        self.assertEqual(excluded.returncode, 0, excluded.stderr)
+        agents = self.vault / 'AGENTS.md'
+        agents.write_bytes(b'T\xfcrk\xe7e kural\r\n')
+        with self.assertRaisesRegex(ValueError, r'AGENTS\.md is not UTF-8'):
+            self.module.update(self.vault, self.state, self.package)
+        self.assertEqual(agents.read_bytes(), b'T\xfcrk\xe7e kural\r\n')
+        self.assertEqual(self.version(), '3.0.0')
+
     def test_next_updater_can_wait_for_a_slow_update(self):
         waiting = threading.Event()
 
