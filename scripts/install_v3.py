@@ -2413,7 +2413,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
-        pending = json.loads((Path(state).resolve() / 'update-journal.json').read_text(encoding='utf-8'))
+        pending = updater._read_journal(Path(state).resolve() / 'update-journal.json')
         exclusions = None
         if pending.get('direction') == 'update':
             spec = importlib.util.spec_from_file_location('beyin_install_exclusions', directory / 'beyin_v3_exclusions.py')
