@@ -33,7 +33,7 @@ class EntrypointRoutingTest(unittest.TestCase):
             "### Native Windows: hand off and stop this file",
             "### WSL: stay entirely inside the Linux lane",
         )
-        self.assertIn("SETUP-WINDOWS.md", route)
+        self.assertIn("docs/SETUP-WINDOWS-V2.md", route)
         self.assertIn("upgrade.sh", route)
         self.assertIn("Do **not** execute STEP 0", route)
         self.assertIn("[guid]::NewGuid()", route)
@@ -62,7 +62,7 @@ class EntrypointRoutingTest(unittest.TestCase):
     def test_readme_exposes_the_same_three_way_contract(self) -> None:
         self.assertIn("Bu tek satırlık giriş önce platformu ayırır", README)
         self.assertIn("macOS, Linux veya WSL'de repoyu doğrudan klonla", README)
-        self.assertIn("yerel\nWindows `SETUP-WINDOWS.md`", README)
+        self.assertIn("yerel\nWindows `docs/SETUP-WINDOWS-V2.md`", README)
         self.assertIn("WSL ise tamamen aynı Linux dağıtımı", README)
         self.assertIn("On native Windows", README)
 

@@ -102,7 +102,7 @@ if ($LASTEXITCODE -ne 0) { throw "avenoxbeyin klonlanamadi; kurulum baslatilmadi
 Set-Location $BeyinRepo
 ```
 
-Read `SETUP-WINDOWS.md` completely and follow it exactly. Its first action is a read-only
+Read `docs/SETUP-WINDOWS-V2.md` completely and follow it exactly. Its first action is a read-only
 dependency gate; it writes nothing to the target vault unless PowerShell 7, a real Python 3
 (not the WindowsApps Store stub), Git, and Claude Code all run successfully. **Stop reading this
 file now.**
@@ -112,7 +112,7 @@ file now.**
 Continue with STEP 0 and then the existing `SETUP.md` POSIX path. Run Git, Claude Code, Python,
 the hooks, and future brain sessions inside the **same WSL distro**. Keep the vault on the WSL
 Linux filesystem (for example `~/Documents/AylinOS`), not under `/mnt/c`; the hook engine relies
-on POSIX permissions and symlinks. Do not use `SETUP-WINDOWS.md` or PowerShell hooks from WSL.
+on POSIX permissions and symlinks. Do not use `docs/SETUP-WINDOWS-V2.md` or PowerShell hooks from WSL.
 
 This WSL support claim covers the installer and memory engine inside WSL. Opening that Linux vault
 from a separate Windows Obsidian process is a mixed-runtime integration and is not claimed as
