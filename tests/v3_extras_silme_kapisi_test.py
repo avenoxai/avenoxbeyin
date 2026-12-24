@@ -64,6 +64,9 @@ DOKUM = [
     kullanici('istemcinin doldurduğu cümle', hostSaysNotTyped=True, textNotTyped=True, mayNotBeTyped=True),
     kullanici('telefondan yazılan cümle', textNotTyped=True, mayNotBeTyped=True),
     kullanici('düğmenin gönderdiği cümle', textNotTyped=True),
+    kullanici('yalnız öbür işareti taşıyan cümle', mayNotBeTyped=True),
+    kullanici('işareti metin olan cümle', textNotTyped=True, mayNotBeTyped='false'),
+    kullanici('iki işareti de kapalı cümle', textNotTyped=False, mayNotBeTyped=False),
     kullanici([{'type': 'document', 'text': 'belge bloğundaki cümle'}]),
     kullanici('bak <ide_selection>editörde seçili cümle</ide_selection> <cross-session-message from="x">öbür oturumun cümlesi</cross-session-message>'),
     kullanici('dış <pasted_content>a <pasted_content>b</pasted_content> iç içe yapıştırılan</pasted_content> sonraki gerçek söz'),
@@ -78,6 +81,7 @@ DOKUM = [
     kuyruk('kuyruktaki bildirim cümlesi', 'task-notification'),
     kuyruk('kuyruktaki meta cümle', isMeta=True),
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruktaki düğme cümlesi', 'origin': {'kind': 'human'}, 'textNotTyped': True}},
+    {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kuyruğa telefondan yazılan', 'origin': {'kind': 'human'}, 'textNotTyped': True, 'mayNotBeTyped': True}},
     {'type': 'attachment', 'attachment': {'type': 'queued_command', 'prompt': 'kökeni belirsiz kuyruk'}},
     arac('a1', 'Bash'),
     sonuc('a1', 'araç çıktısındaki cümle', toolUseResult={'answers': {'s': 'sahte kart cevabı'}}),
@@ -332,6 +336,7 @@ class SilmeKapisiTest(unittest.TestCase):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
         for soz, tirnak in (('kullanmadığım olanları', "'"), ('ESKİ yedek   kopyalarını sil', '"'),
                             ("Ayşe'nin taslağını da kaldır", '"'), ('Klasörü sil (Önerilen)', "'"), ('telefondan yazılan cümle', "'"),
+                            ('kuyruğa telefondan yazılan', "'"), ('iki işareti de kapalı cümle', "'"),
                             ('Günlüğü arşivle', "'"), ('Tabloyu boşalt', "'"), ('evet onu da silebilirsin', "'")):
             with self.subTest(soz):
                 self.assertEqual(gerekce(soz, tirnak), '')
@@ -339,7 +344,8 @@ class SilmeKapisiTest(unittest.TestCase):
                     'bildirimdeki cümle', 'başka kaynaktan cümle', 'hatırlatmadaki cümle', 'kimlikli hatırlatma', 'yapıştırılan belgedeki cümle',
                     'interrupted by user', 'kuyruktaki bildirim cümlesi', 'kökeni belirsiz kuyruk', 'araç çıktısındaki cümle',
                     'sahte kart cevabı', 'cevap alındı', 'Klasör silinsin mi?', 'asistanın cümlesi', 'kökeni yazmayan cümle',
-                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'istemcinin doldurduğu cümle', 'düğmenin gönderdiği cümle', 'kuyruktaki düğme cümlesi', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
+                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'istemcinin doldurduğu cümle', 'düğmenin gönderdiği cümle', 'kuyruktaki düğme cümlesi',
+                    'yalnız öbür işareti taşıyan cümle', 'işareti metin olan cümle', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
                     'iç içe yapıştırılan', 'sahte kapanıştan sonrası', 'fazladan kapanış arası', 'kapanmayan blok cümlesi',
                     'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'bildirimden gelen çoklu cevap', 'Hangileri yapılsın?', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
                     'Bu yedekleri sil', 'edekleri silme'):

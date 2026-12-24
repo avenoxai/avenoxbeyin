@@ -3364,6 +3364,10 @@ def main(argv=None, return_result=False, outside_check=True):
             if isinstance(last_sync, dict) and isinstance(last_sync.get("warnings"), list):
                 kept, withheld = engine.agent_sync_warnings(last_sync["warnings"])
                 if withheld:
+                    # The other side of the same warning: a property that hides nothing (`is_private: true`).
+                    last_sync["privacy_open_count"] = sum(
+                        "does not keep this note private" in str(w.get("reason")) for w in last_sync["warnings"]
+                        if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
