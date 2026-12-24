@@ -341,6 +341,10 @@ _UNMARKED = str.maketrans("ıâîû", "iaiu")
 # konusunu, kendisini, birisini, burasını: the plain root is a word any note writes, not the topic asked about.
 # Such a root counts only with its possessive: "tezimin konusunu" finds "Tez konusu: ...", not "üç konu".
 _EVERYDAY_ROOTS = frozenset(("konu", "kendi", "ayni", "geri", "biri", "baska", "bura", "sura"))
+# To the end of the word: without its marks konuşuldu begins with konusu too. Of these roots only konu names a
+# topic, so it also counts as ours, yours or in the plural (konumuz, konunuz, konuları); konum is a place.
+_POSSESSIVE = r"s[iu](?:n[iuaed]\w*|yl[ae]\w*)?"
+_TOPIC_POSSESSIVE = rf"(?:{_POSSESSIVE}|[mn]uz\w*|lari\w*)"
 
 
 def second_stems(query, terms, ignored):
@@ -353,8 +357,9 @@ def second_stems(query, terms, ignored):
     marked = _MARKS.search(_dotted_text(str(query)))
 
     def spelled(root):
-        # To the end of the word: without its marks konuşuldu begins with konusu too.
-        ending = r"s[iu](?:n[iuaed]\w*|yl[ae]\w*)?(?!\w)" if _fold(root) in _EVERYDAY_ROOTS else ""
+        ending = ""
+        if _fold(root) in _EVERYDAY_ROOTS:
+            ending = (_TOPIC_POSSESSIVE if _fold(root) == "konu" else _POSSESSIVE) + r"(?!\w)"
 
         def pattern(text):
             return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending)
