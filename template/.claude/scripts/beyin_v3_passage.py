@@ -334,6 +334,10 @@ _MARKS = re.compile("[çğıöşü]")
 _UNMARKED = str.maketrans("ıâîû", "iaiu")
 
 
+# konusunu, kendisini, aynısını, gerisini, birini: the root is a word of the question, not its topic.
+_EVERYDAY_ROOTS = _tokens("konu kendi aynı geri biri")
+
+
 def second_stems(query, terms, ignored):
     """{term: (second stem, test)} of _case_roots, for the search and the opening's own counts.
     test(text): does it write the root as the question does?
@@ -357,7 +361,7 @@ def second_stems(query, terms, ignored):
         return test
 
     return {stem: (second, spelled(root)) for stem, (second, root) in _case_roots(query).items()
-            if stem in terms and second not in terms and second not in ignored}
+            if stem in terms and second not in terms and second not in ignored | _EVERYDAY_ROOTS}
 
 
 def _query_cases(query, terms, ignored):

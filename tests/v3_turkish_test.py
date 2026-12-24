@@ -372,6 +372,16 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         self.ingest('sapka', 'Kaptanin sapkasi depoda.', 'knowledge/depo.md')
         self.assertEqual(self.context('Kaptanın şapkasını nereye koyduk?'), ['sapka'])
 
+    def test_an_everyday_root_is_not_a_second_stem(self):
+        # "konusunu" would also try "konu": every note with "sunucu" and the plain word "konu" was delivered.
+        self.ingest('toplanti', 'Sunucu ekibi pazartesi toplanır. Her toplantıda en çok üç konu konuşulur.', 'knowledge/toplanti.md')
+        self.ingest('oda', 'Sunucu kendi odasında durur. Aynı oda yazın geri verilir.', 'knowledge/oda.md')
+        for question in ('Sunucu soğutması konusunu özetle', 'Sunucu soğutması kendisini göster',
+                         'Sunucu soğutması aynısını göster', 'Sunucu soğutması gerisini göster'):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [])
+        self.assertEqual(self.context('Sunucu ekibi konusunu özetle'), ['toplanti'])
+
     def test_the_second_stem_never_counts_as_a_second_word(self):
         self.ingest('site', 'Site bakımı bitti.', 'knowledge/bakim.md')
         self.assertEqual(self.context('site sitesini'), [])
