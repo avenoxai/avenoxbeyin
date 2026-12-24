@@ -63,7 +63,7 @@ def read_settings(state):
         _unlinked(path)
         if not path.exists():
             return {"enabled": False}, True
-        value = json.loads(path.read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
         if (not isinstance(value, dict) or set(value) - {"schema", "enabled"} or
                 value.get("schema", 1) != 1 or type(value.get("enabled")) is not bool):
             raise ValueError("invalid mutation queue settings")

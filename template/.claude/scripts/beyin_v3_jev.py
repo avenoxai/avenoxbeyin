@@ -35,7 +35,7 @@ def load_audit_config(state_dir):
     if not path.exists() or path.is_symlink():
         return dict(AUTO_AUDIT_DEFAULTS)
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(data, dict):
             return dict(AUTO_AUDIT_DEFAULTS)
         result = dict(AUTO_AUDIT_DEFAULTS, **data)

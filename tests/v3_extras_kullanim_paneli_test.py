@@ -699,6 +699,13 @@ class PanelServerAndCliTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err.decode('cp1252', 'replace'))
         self.assertTrue(out)
 
+    def test_jev_settings_saved_with_a_utf8_bom_are_shown_as_saved(self):
+        raw = json.dumps({'mode': 'on', 'provider': 'typesafe', 'features': ['context']}).encode()
+        (self.state / 'jev.json').write_bytes(b'\xef\xbb\xbf' + raw)
+        with mock.patch.dict(os.environ, {'BEYIN_JEV_DISABLE': ''}):
+            shown = jev.status(self.state)
+        self.assertEqual((shown['mod'], shown['saglayici']), ('on', 'typesafe'))
+
     def test_ozet_never_opens_env_file_or_reads_credentials(self):
         env_file = self.root / 'jev-secret.env'
         env_file.write_text('TYPESAFE_API_KEY=gizli_anahtar_canary_5511\n', encoding='utf-8')

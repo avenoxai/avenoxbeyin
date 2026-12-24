@@ -1002,6 +1002,20 @@ def _kept_header(meta, original):
     return lines
 
 
+def _replace(source, destination):
+    """os.replace; a target another program holds open for a moment on Windows gets the core's short retries."""
+    try:
+        os.replace(source, destination)
+    except PermissionError as exc:
+        if getattr(exc, 'winerror', None) not in (5, 32, 33):
+            raise
+        try:
+            from beyin_v3_sync import _safe_replace  # loaded only when needed: the capture window starts without it
+        except ImportError:  # the hotkey copy that `yakala kur` makes has no vault modules beside it (#501)
+            raise exc from None
+        _safe_replace(source, destination)
+
+
 def _atomic_text(path, text, prefix='.yakala-'):
     """Replace in the same directory; no plaintext staging file survives a failed write/replace."""
     path = Path(path)
@@ -1011,7 +1025,7 @@ def _atomic_text(path, text, prefix='.yakala-'):
         stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
         with stream:
             stream.write(text)
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         if stream is None:
             os.close(fd)
@@ -10735,7 +10749,7 @@ def _agent_json(path, value):
             stream.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
         if os.name != 'nt':
             directory = os.open(path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:
@@ -10945,7 +10959,7 @@ def agent_settings(vault, state):
     if path.exists():
         if path.stat().st_size > 16384:
             raise ValueError('Ajan ayar dosyasi gecersiz.')
-        loaded = json.loads(path.read_text(encoding='utf-8'))
+        loaded = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(loaded, dict):
             raise ValueError('Ajan ayari JSON nesnesi olmali.')
         config.update(loaded)
@@ -10995,7 +11009,7 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
         path = Path(config_file)
         if path.stat().st_size > 16384:
             raise ValueError('Ajan ayar dosyasi cok buyuk.')
-        updates = json.loads(path.read_text(encoding='utf-8'))
+        updates = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(updates, dict):
             raise ValueError('Ajan ayari bir JSON nesnesi olmali.')
         config.update(updates)
@@ -11946,7 +11960,7 @@ def _atomic_bytes(path, data):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
