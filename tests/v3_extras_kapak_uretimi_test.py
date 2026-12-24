@@ -862,7 +862,9 @@ class AgyPathTest(Base):
 # --------------------------------------------------------------------------------------------
 class KontrolTest(Base):
     def kontrol(self, path_dirs, *extra, **env):
-        environ = {"PATH": isolated_path(*path_dirs), **env}
+        # os.defpath may hold a real codex or agy (`npm install -g` as root); only Windows needs more folders.
+        path = isolated_path(*path_dirs) if os.name == "nt" else os.pathsep.join(map(str, path_dirs))
+        environ = {"PATH": path, **env}
         code, out, err = run_main(["kontrol", "--json", *extra], env=environ)
         return code, json.loads(out), out + err
 
