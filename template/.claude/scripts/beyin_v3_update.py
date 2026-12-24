@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import zipfile
 
 MAX_PACKAGE = 32 * 1024 * 1024
@@ -118,6 +119,20 @@ def roots(vault, state):
     if not vault.is_dir() or state.is_relative_to(vault):
         raise ValueError('existing vault and dedicated external state required')
     return vault, state
+
+
+def _this_vault(recorded, vault):
+    """Whether a journal or backup is this vault's: the same path, or the same folder spelled with
+    another letter case or Unicode form (the index's same_vault_spelling rule, which this module
+    cannot import: recover and rollback also run beside a half-replaced runtime)."""
+    if recorded == str(vault):
+        return True
+    def key(text):
+        return unicodedata.normalize('NFD', unicodedata.normalize('NFD', text).casefold())
+    try:
+        return isinstance(recorded, str) and key(recorded) == key(str(vault)) and os.path.samefile(recorded, vault)
+    except (OSError, ValueError):
+        return False
 
 
 def current_version(vault):
@@ -631,7 +646,7 @@ def previous_release(vault, state, installed, target):
     if installed != target or not path.exists():
         return None
     record = json.loads(path.read_bytes())
-    if (record.get('direction') == 'update' and record.get('vault') == str(vault)
+    if (record.get('direction') == 'update' and _this_vault(record.get('vault'), vault)
             and record.get('to_version') == target and record.get('from_version') not in (None, '0.0.0', target)):
         return record
 
@@ -826,7 +841,7 @@ def _recover_locked(vault, state):
     path = state / 'update-journal.json'
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
     journal = json.loads(path.read_text(encoding='utf-8'))
-    if journal.get('vault') != str(vault): raise ValueError('journal belongs to another vault')
+    if not _this_vault(journal.get('vault'), vault): raise ValueError('journal belongs to another vault')
     resumed = _without_moved_hooks(vault, state, journal)
     if resumed is not journal:
         journal = resumed
@@ -1094,7 +1109,7 @@ def rollback(vault, state):
         backup = pending if from_pending else state / 'last-update.json'
         if not backup.exists(): raise ValueError('no update backup available')
         original = json.loads(backup.read_text(encoding='utf-8'))
-        if original.get('vault') != str(vault): raise ValueError('backup belongs to another vault')
+        if not _this_vault(original.get('vault'), vault): raise ValueError('backup belongs to another vault')
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
