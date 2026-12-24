@@ -765,7 +765,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
         if histories:
             extra = 0 if has_pointer else len(pointer_line) + (0 if lines[parsed[histories[0]]['start']].endswith('\n') else len(newline))
         else:
-            extra = (0 if not text or text.endswith('\n') else len(newline)) + len(newline + ADDED_HISTORY[name] + newline + newline + pointer_line)
+            extra = (0 if not text or text.endswith('\n') or len(lines) - 1 in moved_lines else len(newline)) + len(newline + ADDED_HISTORY[name] + newline + newline + pointer_line)
         return chars - moved + extra
 
     for p in sorted((p for p in order if p not in protected), key=order.get):
