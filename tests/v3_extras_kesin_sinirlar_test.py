@@ -191,6 +191,13 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('git-destructive', ('pwsh -c "try {git push --force} catch {}"',))
         self.hepsi('no-code-in-vault', ("if ($true) {'x' > a.py}", "try {Set-Content a.py x} catch {}"), arac='PowerShell')
 
+    def test_powershell_typed_and_multiple_assignments_do_not_hide_the_command(self):
+        self.hepsi('git-destructive', (
+            '[string[]]$x = git push -f', '[string] $x = git push -f', '$a, $b = git push -f', '$a[0] = git push -f',
+            '$h["k"] = git reset --hard', '$x ??= git push -f'), arac='PowerShell')
+        self.hepsi(None, ("$x -replace 'a=b','git push -f'", "[string[]] $x = 'git push -f', 'b'", '$x[0] = 1',
+                          '[string]$x', "$a, $b = 'git push -f'"), arac='PowerShell')
+
     def test_braces_are_ordinary_characters_in_cmd(self):
         for arac in ('Bash', 'PowerShell'):
             self.hepsi('git-destructive', (

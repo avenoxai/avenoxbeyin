@@ -151,13 +151,11 @@ def program(sozcuk):
 
 def soy(sozcukler, powershell=False):
     """Baştaki değişken atamalarını ve sudo, env, then gibi sarmalayıcıları atar."""
-    if powershell:  # $sonuc = git push, $sonuc=git push, [string]$sonuc += git push
-        m = re.match(r'(?:\[[^\]]*\])*\$(?:[\w:.]+|\{[^}]*\})(?:\+?=(.*))?$', sozcukler[0], re.DOTALL)
-        if m and m.group(1) is not None:
-            sozcukler = ([m.group(1)] if m.group(1) else []) + sozcukler[1:]
-        elif m and len(sozcukler) > 1 and re.match(r'\+?=', sozcukler[1]):
-            kalan = sozcukler[1].split('=', 1)[1]
-            sozcukler = ([kalan] if kalan else []) + sozcukler[2:]
+    if powershell and sozcukler[0][:1] in ('$', '['):  # $x = git push, [string[]]$x+=git push, $a, $b = git push
+        k = next((k for k, s in enumerate(sozcukler) if '=' in s), None)
+        if k is not None:
+            deger = sozcukler[k].split('=', 1)[1]
+            sozcukler = ([deger] if deger else []) + sozcukler[k + 1:]
     i, sarmal = 0, None
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
