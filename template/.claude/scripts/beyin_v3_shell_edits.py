@@ -351,10 +351,12 @@ def _quoted(command):
             dead, position = stop, start + 1
 
 
-def markdown_tokens(command, powershell=False, *, inline=True):
+def markdown_tokens(command, powershell=False, *, scripts=None):
     """Path-like `.md` words of a command: quoted strings first, then the unquoted words.
 
-    Variables, command substitutions and URLs are skipped; their path is not in the text.
+    Variables, command substitutions and URLs are skipped; their path is not in the text. The
+    scripts given after `-c` / `-Command` are added to `scripts` as (text, powershell): their
+    names are read apart, so that they never take the place of the command's own names.
     """
     found = []
 
@@ -369,14 +371,15 @@ def markdown_tokens(command, powershell=False, *, inline=True):
 
     pieces, last = [], 0
     for start, end, text, double in _quoted(command):
+        if powershell and double:
+            text = text.replace(_HELD, "''")  # two apostrophes in a double-quoted word stay two
         add(text if powershell or not double else _ESCAPE.sub(r'\1', text))
-        flag = _INLINE_FLAG.search(command[max(0, start - 16):start]) if inline else None
+        flag = _INLINE_FLAG.search(command[max(0, start - 16):start]) if scripts is not None else None
         if flag:
             # One level only; inside a POSIX double-quoted script only the shell's own escapes go.
             script = text if powershell or not double else _POSIX_QUOTED_ESCAPE.sub(r'\1', text)
-            nested = powershell or bool(flag.group(1) or _POWERSHELL_CALL.search(command[max(0, start - 200):start]))
-            for token in markdown_tokens(script, powershell=nested, inline=False):
-                add(token)
+            scripts.append((script, powershell or bool(
+                flag.group(1) or _POWERSHELL_CALL.search(command[max(0, start - 200):start]))))
         pieces.append(command[last:start])
         last = end
     rest = ' '.join(pieces + [command[last:]])
@@ -572,7 +575,7 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
             return None
         if not commands:
             return None
-        probe = _Probe(vault, state)
+        probe, script_probe = _Probe(vault, state), _Probe(vault, state)  # a stat budget for each
         cwd = payload.get('cwd')
         workspaces = payload.get('workspacePaths') if harness == 'antigravity' else None
         workspace_bases = list(workspaces[:16]) if isinstance(workspaces, (list, tuple)) else []
@@ -607,13 +610,17 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
                         bases.append(base / folder)
             hits = []
             seen = set()
-            for token in markdown_tokens(command, powershell=powershell):
+            scripts = []
+            names = [(token, probe) for token in markdown_tokens(command, powershell=powershell, scripts=scripts)]
+            for script, nested in scripts:
+                names += [(token, script_probe) for token in markdown_tokens(script, powershell=nested)]
+            for token, source in names:
                 for path in _paths(token, bases, powershell):
-                    for concrete in probe.expand(path):
+                    for concrete in source.expand(path):
                         if concrete in seen:
                             continue
                         seen.add(concrete)
-                        hit = probe.changed(concrete, moment - SLACK, done + SLACK)
+                        hit = source.changed(concrete, moment - SLACK, done + SLACK)
                         if hit is not None:
                             hits.append(hit[0])
                             if observed_paths is not None:

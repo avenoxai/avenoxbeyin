@@ -222,6 +222,27 @@ class ShellEditReminderTest(unittest.TestCase):
         self.assertEqual(tokens('grep -c "x" notes/a.md'), ['notes/a.md'])
         self.assertEqual(tokens('python3 -c "print(1)" notes/a.md'), ['notes/a.md'])
 
+    def test_names_inside_scripts_do_not_hide_a_later_edit(self):
+        os.utime(self.write('notes/a.md', '# x\n'), (time.time() - 600,) * 2)
+        reads = ' '.join('notes/Günlük%d.md' % number for number in range(70))
+        with self.subTest('in one command'):
+            self.prompt('one', 'düzenle')
+            self.shell('one', 'bash -c "wc -l %s | tail -1" && echo x >> notes/a.md' % reads,
+                       lambda: self.write('notes/a.md', 'x\n', append=True))
+            self.assertEqual(self.stop('one').get('decision'), 'block')
+        os.utime(self.vault / 'notes/a.md', (time.time() - 600,) * 2)
+        with self.subTest('in later commands'):
+            self.prompt('many', 'düzenle')
+            for number in range(3):
+                self.shell('many', 'bash -lc "cat %s | head"' % reads)
+            self.shell('many', 'echo x >> notes/a.md', lambda: self.write('notes/a.md', 'x\n', append=True))
+            self.assertEqual(self.stop('many').get('decision'), 'block')
+
+    def test_two_apostrophes_in_a_double_quoted_powershell_word_stay_two(self):
+        import beyin_v3_shell_edits
+        self.assertEqual(beyin_v3_shell_edits.markdown_tokens('Set-Content "notes/Ali\'\'nin.md" x', powershell=True),
+                         ["notes/Ali''nin.md"])
+
     def test_literal_brackets_and_home_directories_are_seen(self):
         # The hook's HOME is self.root / 'home', beside the vault.
         home_relative = '~/../' + self.vault.name
