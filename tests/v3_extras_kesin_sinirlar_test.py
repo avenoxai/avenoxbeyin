@@ -176,6 +176,15 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('git-destructive', ('pwsh -c "try {git push --force} catch {}"',))
         self.hepsi('no-code-in-vault', ("if ($true) {'x' > a.py}", "try {Set-Content a.py x} catch {}"), arac='PowerShell')
 
+    def test_braces_are_ordinary_characters_in_cmd(self):
+        for arac in ('Bash', 'PowerShell'):
+            self.hepsi('git-destructive', (
+                'cmd /c "git reset HEAD@{1} --hard"', 'cmd /c "git reset @{u} --hard"',
+                'cmd //c "git push origin HEAD@{1}:main -f"', 'cmd /c "xargs -I{} git -C {} push -f"',
+                'cmd /c \'pwsh -c "try {git push -f} catch {}"\''), arac=arac)
+            self.hepsi('no-code-in-vault', ('cmd /c "echo x > {a}.py"',), arac=arac)
+            self.hepsi(None, ('cmd /c "git log {git push --force}"',), arac=arac)
+
     def test_powershell_values_that_only_mention_a_command_pass(self):
         self.hepsi(None, (
             "$x = 'git push --force'", '$x="git push --force"', '$x = git push', 'try {git push} catch {}',

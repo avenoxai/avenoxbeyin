@@ -69,6 +69,7 @@ def parcala(komut, powershell=False):
 
     Tırnak içi tek sözcüktür, işleç sayılmaz. Tam bir kabuk çözümleyicisi değildir."""
     kacis = '`' if powershell else '\\'
+    blok = powershell and powershell != 'cmd'  # cmd'de süslü parantez sözcüğün parçasıdır: HEAD@{1}
     olaylar, sozcukler, sozcuk, tirnak, yaz = [], [], None, None, False
     i, n = 0, len(komut)
 
@@ -130,11 +131,11 @@ def parcala(komut, powershell=False):
                 sozcuk = None
             bitir_komut()
             olaylar.append((h,))
-        elif powershell and h == '{' and (sozcuk or '').endswith('$') and '}' in komut[i:]:  # ${ad} değişkendir
+        elif blok and h == '{' and (sozcuk or '').endswith('$') and '}' in komut[i:]:  # ${ad} değişkendir
             son = komut.index('}', i)
             sozcuk += komut[i:son + 1]
             i = son
-        elif h in ';|&\n' or (h == '`' and not powershell) or (powershell and h in '{}'):  # try {git push -f}
+        elif h in ';|&\n' or (h == '`' and not powershell) or (blok and h in '{}'):  # try {git push -f}
             bitir_komut()
         else:
             sozcuk = (sozcuk or '') + h
@@ -248,7 +249,7 @@ def yazma_hedefleri(ad, argumanlar):
 
 
 def ic_komut(ad, argumanlar):
-    """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell gibi mi), yoksa None."""
+    """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell değeri), yoksa None."""
     if ad == 'git':
         i = 0
         while i < len(argumanlar) and argumanlar[i].startswith('-'):
@@ -270,7 +271,7 @@ def ic_komut(ad, argumanlar):
                     kalan = [f'"{s}"' if not s or re.search(r'\s', s) else s for s in kalan]
                 # cmd'de komutu & ve | böler; echo'daki parantez ve noktalı virgül metindir
                 ic = re.sub(r'((?:^|[&|(])\s*)@?(?:echo|rem)\b(?:"[^"]*"|[^"&|>])*', r'\1', ' '.join(kalan), flags=re.IGNORECASE)
-                return ic, True  # ters bölü kaçış değil, yol ayırıcıdır
+                return ic, 'cmd'  # ters bölü kaçış değil, yol ayırıcıdır
     return None
 
 
