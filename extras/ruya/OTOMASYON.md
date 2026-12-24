@@ -83,6 +83,12 @@ Kullanıcının açık yanıtı bir uygulama talimatı değilse `close KART not 
 
 Değerlendirme dosyasındaki `decisions` ve `outcomes` olayları sayar. Aynı kartı önce bekletip sonra kabul etmek iki olaydır. `latest_card_decisions` ve `latest_card_outcomes` her kart için yalnız son kaydı sayar. `archived_feedback` önceki sürüm ve taslaklara verilen yanıtları kartlardan ayırır.
 
+## Fazla yükseltme kopyasını kaldırma
+
+Önce devam eden yükseltmeyi veya geri dönüşü tamamlayın. Kurulu beceri hâlâ yerindeyken, kasa dışındaki kaynak paketten `py -3 -B upgrade.py KASA --clean KOPYA` komutuna kasanın ve tek bir `.ruya-stage-…` veya `.ruya-backup-…` klasörünün tam yolunu verin. Planın gösterdiği yolu inceleyin. Aynı komuta `--apply` eklediğinizde denetimler yeniden çalışır.
+
+Yalnız kurucunun ad biçimine uyan, tanınan paketin değişmemiş kopyası kaldırılır. Ara klasörün birebir aynısı kurulu beceride veya bir yedekte bulunmalıdır. Bir yedeği kaldırmak için aynı istemcide satır sonları dahil birebir aynı başka bir yedek kalmalıdır. Son geri dönüş yedeği korunur. Yazma işlemleri kasada boş `.ruya-upgrade.lock` dosyasını paylaşır. İşlem bitince kilit kalkar, dosya yerinde kalır.
+
 ## Durdurma ve geri dönüş
 
 Önce zamanlayıcılarınızı durdurun. Araştırma için trial, dönemler için private altına boş DUR dosyası koyun. Başlamış çağrı tamamlanabilir. İzinleri kapatın. Kasa dışındaki kaynak dizininden `upgrade.py KASA --rollback` ile önce planı okuyun, sonra --apply ekleyin. Özgün yedekler satır sonları açısından birbirinden farklıysa otomatik geri dönüş durur. Bu durumda yükseltmede bildirilen yedeği kontrol edin. Geri dönüş özgün beceri dosyalarını getirir, kararları, raporları veya yönetim sayfalarını silmez. Merkezi dışlamayan eski araştırma işçisini bu sayfalar dururken yeniden çalıştırmayın. Eski özel kurulumu olanlar dışlama düzeltmesini korumalıdır.

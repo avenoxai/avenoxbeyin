@@ -1,5 +1,7 @@
 """Upgrade unmodified four-file or 0.5.7 skills. No service, worker or settings changes."""
 import argparse
+import re
+from contextlib import contextmanager
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -124,12 +126,40 @@ def clear_stage(backup):
         pass  # Edited, unknown or locked: it stays for the user, and no later run uses it.
 
 
+@contextmanager
+def upgrade_lock(vault, write):
+    """Serialize writes. Closing the file releases the OS lock even after a crash."""
+    lock = vault/".ruya-upgrade.lock"
+    if not write and not os.path.lexists(lock):
+        yield
+        return
+    if os.path.lexists(lock) and (lock.is_symlink() or lock.resolve() != lock or
+                                 not lock.is_file() or lock.stat().st_nlink != 1 or lock.stat().st_size):
+        raise ValueError("unsafe upgrade lock")
+    with lock.open("a+b" if write else "r+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("another upgrade or cleanup is running") from exc
+        yield
+
+
 def apply(vault, *, write=False, rollback=False):
     if vault.resolve(strict=True) != vault or not (vault/"beyin.py").is_file():
         raise ValueError("expected an absolute vault root")
     if inside(SOURCE, vault):
         # The installed copy would be compared with itself, and an edited skill would pass as unchanged.
         raise ValueError("run upgrade.py from the source checkout outside the vault")
+    with upgrade_lock(vault, write):
+        return _apply(vault, write, rollback)
+
+
+def _apply(vault, write, rollback):
     targets = [vault/s/"skills/ruya" for s in (".agents",".claude",".kiro")]
     # Outside Windows skill-import links the other clients to the .agents copy.
     # Such a link follows the swap; a link to anything else stays a manual case.
@@ -183,10 +213,77 @@ def apply(vault, *, write=False, rollback=False):
     return [str(backup) for _,backup in done]
 
 
+def _verified_copy(path):
+    """Match a released package and retain the exact spelling of every file."""
+    if files(path) not in (*RELEASES, files(SOURCE)):
+        raise ValueError("unknown copy")
+    raw = files(path, normalize=False)
+    expected = {Path(name).parent for name in raw}
+    if any(p.is_dir() and p.relative_to(path) not in expected for p in path.iterdir()):
+        raise ValueError("unexpected directory")
+    return raw
+
+
+def cleanup(vault, path, *, write=False):
+    """Select one redundant copy. Keep an identical backup available for rollback."""
+    if (vault.resolve(strict=True) != vault or not (vault/"beyin.py").is_file() or
+            inside(SOURCE, vault) or path.parent not in [vault/name for name in (".agents", ".claude", ".kiro")] or
+            not re.fullmatch(r"\.ruya-(backup|stage)-[a-f0-9]{32}", path.name)):
+        raise ValueError("expected a single upgrade copy in a vault client directory")
+    with upgrade_lock(vault, write):
+        return _cleanup(vault, path, write)
+
+
+def _cleanup(vault, path, write):
+    installed = []
+    for name in (".agents", ".claude", ".kiro"):
+        client = vault/name
+        if client.resolve() != client or (client/"skills").resolve() != client/"skills":
+            raise ValueError("unsafe client directory")
+        target = client/"skills/ruya"
+        if any(os.path.lexists(stage_of(p)) for p in client.glob(".ruya-backup-*")):
+            raise ValueError("unfinished upgrade")
+        if os.path.lexists(target):
+            if target.is_symlink() and target.resolve() == vault/".agents/skills/ruya":
+                continue
+            installed.append(files(target))
+    if not installed or any(pack != installed[0] for pack in installed):
+        raise ValueError("unfinished upgrade")
+    current = path.parent/"skills/ruya"
+    if not current.is_dir() or current.resolve() != current:
+        raise ValueError("missing installation, finish the upgrade first")
+    active = _verified_copy(current)
+    raw = _verified_copy(path)
+    backups = [p for p in path.parent.glob(".ruya-backup-*") if p != path and
+               re.fullmatch(r"\.ruya-backup-[a-f0-9]{32}", p.name)]
+    stage = path.name.startswith(".ruya-stage-")
+    if not (stage and active == raw) and not any(_verified_copy(p) == raw for p in backups):
+        raise ValueError("keep this copy for recovery")
+    if write:
+        if _verified_copy(path) != raw:
+            raise ValueError("changed copy")
+        for name, digest in raw.items():
+            item = path/name
+            if (item.resolve(strict=True) != item or item.stat().st_nlink != 1 or
+                    sha256(item.read_bytes()).hexdigest() != digest):
+                raise ValueError("changed file")
+            item.unlink()
+        for parent in {Path(name).parent for name in raw if "/" in name}:
+            (path/parent).rmdir()
+        path.rmdir()
+    return [str(path)]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("vault", type=Path)
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--rollback", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rollback", action="store_true")
+    mode.add_argument("--clean", type=Path, metavar="COPY", help="one redundant stage or backup, absolute path")
     args = parser.parse_args()
-    print(json.dumps(apply(args.vault,write=args.apply,rollback=args.rollback)))
+    if args.clean:
+        result = cleanup(args.vault, args.clean, write=args.apply)
+    else:
+        result = apply(args.vault, write=args.apply, rollback=args.rollback)
+    print(json.dumps(result))
