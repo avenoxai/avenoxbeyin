@@ -455,6 +455,19 @@ class OpenItemNoiseTest(unittest.TestCase):
                     self.assertEqual(report.get('open_items_carried', 0), 0)
                     self.assertEqual(self.threads.read_bytes().decode('utf-8'), held)
 
+    def test_a_block_on_the_line_of_a_list_item_hides_no_open_work_below_it(self):
+        block = '- ```sh', '  **Açık:** örnek', '  ```'
+        report, threads = self.carry(*block, '**Açık:** Teklifi gönder.')
+        self.assertEqual(report['moved_entries'], 1, 'the card below the block is still a card of its own')
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: Teklifi gönder. (kart:', threads)
+        self.assertNotIn('örnek (kart:', threads)
+        # In Threads.md such a block hides neither the item below it nor the closed section.
+        held = THREADS.replace('**Durum:** sürüyor.\n', '\n'.join(block) + '\n- Teklifi gönder.\n')
+        report, threads = self.carry('**Açık:** Teklifi gönder.', '**Açık iş:** Yeni iş.', threads=held)
+        self.assertEqual(report['open_items_carried'], 1)
+        self.assertIn('- Açık: Yeni iş. (kart:', threads.split('## Closed Threads')[0])
+
     def test_a_line_carried_below_a_block_that_never_closes_is_not_added_again(self):
         held = THREADS.replace('**Durum:** sürüyor.\n', '```\nTraceback\n')
         report, threads = self.carry('**Açık:** Teklifi gönder.', threads=held)

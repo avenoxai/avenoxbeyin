@@ -30,6 +30,24 @@ class FenceHeadingsTest(unittest.TestCase):
                         self.assertEqual(companion.headings(text, level),
                                          [text.index(first), text.index(later)])
 
+    def test_a_block_on_the_line_of_a_list_item_hides_only_itself(self):
+        for name, block in (
+                ('bullet', '- ```sh\n  npm test\n  ```'), ('number', '1. ~~~\n   npm test\n   ~~~'),
+                ('tab', '-\t```sh\n\tnpm test\n\t```'), ('nested', '- - ```sh\n    npm test\n    ```'),
+                ('other fence inside', '- ````md\n  ```\n  ````'), ('blank line inside', '- ```sh\n\n  npm test\n  ```'),
+                ('ends with its item', '- ```sh\n  npm test\n- sonraki madde'),
+                ('inside another block', '~~~md\n- ```sh\n~~~')):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(name, newline=newline):
+                    text = f'### Kurulum\n{block}\nDevam.\n### Fatura\n- KDV\n'.replace('\n', newline)
+                    self.assertEqual(companion.headings(text, 3), [0, text.index('### Fatura')])
+                    prose = companion.thread_prose(text)
+                    self.assertIn('Devam.', prose)
+                    self.assertNotIn('npm test', prose)
+        # At the margin the closing line closes nothing: it opens a block of its own.
+        text = '### Kurulum\n- ```sh\nnpm test\n```\n### Fatura\n'
+        self.assertEqual(companion.headings(text, 3), [0])
+
     def test_latest_handoff_keeps_current_tail_after_a_suffixed_fence(self):
         for opener, invalid_close, closer in self.CASES:
             with self.subTest(opener=opener, invalid_close=invalid_close):

@@ -156,6 +156,21 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn("İş sürüyor.", text)
                 self.assertEqual(text.count("· open-session ·"), 1)
 
+    def test_a_closed_block_on_the_line_of_a_list_item_gets_no_second_closing_line(self):
+        path = self.comp / "Last-Session.md"
+        for body in ("- ```sh\n  echo hi\n  ```\n\nBitti.", "1. ~~~\n   echo hi\n   ~~~",
+                     "~~~md\n- ```sh\n~~~\nBitti.", "- ```sh\n  echo hi\n- sonraki"):
+            with self.subTest(body=body):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                for session, text in (("older", "İş sürüyor."), ("newer", body), ("older", "İş bitti.")):
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": session, "body": text}}, session=session)
+                saved = path.read_text(encoding="utf-8")
+                self.assertIn(f" -->\n{body}\n<!-- /beyin-checkpoint:", saved)
+                # The card below it is still found and replaced.
+                self.assertNotIn("İş sürüyor.", saved)
+                self.assertEqual(saved.count("· older ·"), 1)
+
     def test_a_step_is_not_written_into_a_code_block_that_threads_never_closes(self):
         path = self.comp / "Threads.md"
         path.write_text("# Threads\n\n### Sera\n- eski adım\n\n### Hata\n```\nTraceback\n\n### Fatura\n- KDV\n", encoding="utf-8")
@@ -199,26 +214,18 @@ class CheckpointTest(unittest.TestCase):
                     self.assertEqual(saved.count("### Fatura"), 1)
                     self.assertTrue(saved.endswith(f"- KDV'yi yatır{newline}- Dekontu sakla{newline}"), saved)
 
-    def test_a_topic_hidden_below_a_block_on_the_line_of_a_list_item_is_named_not_doubled(self):
+    def test_a_step_finds_its_topic_below_a_block_on_the_line_of_a_list_item(self):
         path = self.comp / "Threads.md"
         text = "# Threads\n\n### Kurulum\n- ```sh\n  npm test\n  ```\n\n### Fatura\n- KDV\n"
-
-        def step(heading, *edits):
-            return run_checkpoint(self.sync, self.vault, self.state, {
-                "threads": [*edits, {"heading": heading, "next_step": f"{heading} adımı"}]}, session="s")["steps"]["threads"]
-
-        for heading in ("Fatura", "Kurulum", "Yeni konu"):  # a double, a step below the wrong topic, a topic found no more
+        for heading in ("Fatura", "Kurulum", "Yeni konu"):
             with self.subTest(heading):
                 path.write_text(text, encoding="utf-8")
-                result = step(heading)
-                self.assertEqual(result["status"], "needs_attention")
-                self.assertIn("'- ```sh'", result["message"])
-                self.assertNotIn("never closed", result["message"])
-                self.assertEqual(path.read_text(encoding="utf-8"), text)
-                self.assertEqual(step(heading, {"old": "- ```sh", "new": "- Komut:\n  ```sh"}), "written")
+                for step in ("ilk adım", "ikinci adım"):
+                    self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, {
+                        "threads": [{"heading": heading, "next_step": step}]}, session="s")["steps"]["threads"], "written")
                 saved = path.read_text(encoding="utf-8")
                 self.assertEqual(saved.count(f"### {heading}\n"), 1)
-                self.assertIn(f"- {heading} adımı\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+                self.assertIn("- ilk adım\n- ikinci adım\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
 
     def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
         from beyin_v3_parallel import touch

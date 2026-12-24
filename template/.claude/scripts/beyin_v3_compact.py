@@ -33,7 +33,8 @@ import unicodedata
 from urllib.parse import unquote
 
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, THREAD_FIELD, companion_chars,
-                                 directory, headings, parked_sections, read_limits, thread_section, without_parked)
+                                 directory, headings, item_line_fence, parked_sections, read_limits, thread_section,
+                                 without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -609,11 +610,14 @@ def _checkpoint_ranges(lines, start):
     """Pair exact, unfenced writer delimiters, without crossing the next checkpoint."""
     ranges = {}
     pending = fence = None
+    in_item = item_line_fence()
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
                 fence = None
+            continue
+        if in_item(bare):
             continue
         fence = _open_fence(bare)
         if fence or 'beyin-checkpoint:' not in bare:
@@ -637,15 +641,16 @@ def _topic_fields(lines, start):
     The opening shows that field as the topic's current card, so it is not part of the dated update
     above it. Several fields of one kind belong to their updates; then none is singled out.
     """
-    found, topic, fence, boundary = {}, None, None, True
+    found, topic, fence, boundary, in_item = {}, None, None, True, item_line_fence()
     for index in range(start, len(lines)):
         bare = lines[index].rstrip('\r\n')
         if fence:
             if _close_fence(bare, fence):
                 fence = None
             continue
-        fence = _open_fence(bare)
-        if fence:
+        inside = in_item(bare)
+        fence = None if inside else _open_fence(bare)
+        if inside or fence:
             boundary = False
             continue
         heading = HEADING.match(bare)
@@ -667,6 +672,7 @@ def blocks(lines, name):
     fence = None
     in_history = in_parked = False
     boundary = True
+    in_item = item_line_fence()
 
     def begin(kind, index, key=None, level=None):
         if found:
@@ -688,8 +694,9 @@ def blocks(lines, name):
             if _close_fence(bare, fence):
                 fence = None
             continue
-        fence = _open_fence(bare)
-        if fence:
+        inside = in_item(bare)
+        fence = None if inside else _open_fence(bare)
+        if inside or fence:
             boundary = False
             continue
         # A dated heading opens a card (#118): up to the next heading of its own or a higher
@@ -879,7 +886,7 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
     level-2+ heading. With checkpoint_cards, a checkpoint card also keeps
     its heading through a level-2 heading in its body, as blocks() moves it whole.
     """
-    heading, fence, card_level = None, None, None
+    heading, fence, card_level, in_item = None, None, None, item_line_fence()
     body = set()
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
@@ -889,6 +896,8 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
         if fence:  # same fence rule as blocks()
             if re.match(r' {0,3}' + re.escape(fence[0]) + '{' + str(len(fence)) + r',}[ \t]*$', bare):
                 fence = None
+            continue
+        if in_item(bare):
             continue
         opened = FENCE.match(bare)
         if opened and not (opened[1][0] == '`' and '`' in bare[opened.end():]):
