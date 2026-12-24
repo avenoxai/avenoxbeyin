@@ -13113,6 +13113,9 @@ def _agent_read_note(path, own=False, trust=None):
         # An unknown value too (`visibility: gizli`): sync refuses that note, so nothing else shows it.
         if not own and (metadata.get('visibility', 'internal') not in ('public', 'internal') or _agent_index_private(text)):
             raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
+        if not own and (metadata.get('kind') in ('receipt', 'receipt-index') or '<!-- beyin-field:' in text):
+            # Written while the source was open; every other door asks the source again.
+            raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
             trust['untrusted'] = _agent_untrusted(metadata, text)
     return text

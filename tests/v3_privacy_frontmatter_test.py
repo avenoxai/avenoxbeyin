@@ -700,6 +700,23 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                     yakala._agent_read_note(path)
         self.assertIn('Zirkon', yakala._agent_read_note(self.write('notes/o.md', '---\ntags: [ev, #bahçe]\n---\nZirkon\n')))
 
+    def test_yakala_background_job_does_not_read_copies_of_a_note_turned_private(self):
+        import beyin_v3_yakala as yakala
+        from beyin_v3_homepages import create
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        front = '{"id": "seans", "title": "Seans", %s"facts": {"tarih": "Zirkon 6 Nisan"}}'
+        self.write('notes/seans.md', '---\n' + front % '' + '\n---\nZirkon\n')
+        engine.sync()
+        engine.receipt(event_id='seans-1', summary='Zirkon seans tarihi yazıldı.', refs=['notes/seans.md'], harness='claude')
+        create(engine, {'source': 'notes/Sayfam.md', 'expected_sha256': None, 'title': 'Sayfam', 'project': None,
+                        'selections': [{'source': 'notes/seans.md', 'fields': [
+                            {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
+        self.write('notes/seans.md', '---\n' + front % '"visibility": "private", ' + '\n---\nZirkon\n')
+        self.write('notes/acik.md', 'Zirkon açık\n')
+        found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
+        self.assertEqual([m['path'] for m in found['matches']], ['notes/acik.md'])
+
     def test_yakala_background_job_does_not_read_alias_private_notes(self):
         import beyin_v3_yakala as yakala
         private = {
