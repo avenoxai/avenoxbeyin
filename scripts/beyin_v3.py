@@ -4236,9 +4236,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 if args.session is not None:
                     session = args.session if re.fullmatch(r"[0-9a-f]{24}", args.session) else usage.session_key(args.session)
                 else:
-                    identities = {os.environ[name] for name in (
-                        "BEYIN_V3_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID"
-                    ) if os.environ.get(name)}
+                    identities = {os.environ[name] for name in ("BEYIN_V3_SESSION_ID", *WRITE_LOG_ENV.values())
+                                  if os.environ.get(name)}
                     session = usage.session_key(identities.pop()) if len(identities) == 1 else None
                 result = usage.record_feedback(state, args.target, args.verdict, session=session)
 
