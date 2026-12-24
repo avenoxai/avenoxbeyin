@@ -1907,6 +1907,28 @@ def _receipt_view_matches(engine, db, relative, raw, tracked, _hash):
     return False
 
 
+def follow_relinked_views(engine, db, relinked):
+    """Keep owning a view in which an editor updated the same note links as in its receipts.
+
+    relinked maps a receipt source to its (old, new) summary. Undoing those updates must give
+    exactly the bytes this engine wrote; a view with any other edit stays a conflict.
+    """
+    _hash, _, _ = engine.projection_helpers()
+    for relative, tracked in receipt_view_rows(db):
+        try:
+            raw = engine._path(relative, existing=True).read_bytes()
+        except (ValueError, OSError):
+            continue  # the projection reports it
+        written = raw
+        for source in re.findall(rb'\[\[(receipts/[0-9a-f]{64}\.md)(?:\||\]\])', raw):
+            if source.decode('ascii') in relinked:
+                old, new = (_receipt_lf(_literal_unclosed_tags(summary)).encode('utf-8')
+                            for summary in relinked[source.decode('ascii')])
+                written = written.replace(new, old)
+        if written != raw and _hash(written) == tracked:
+            db.execute(f'UPDATE {_receipt_view_table(relative)} SET hash=? WHERE path=?', (_hash(raw), relative))
+
+
 def project_receipts(engine, db, warnings=None, recover_views=False, recovered=None, desired=None,
                      allow_view_writes=True):
     _hash, atomic, _ = engine.projection_helpers()

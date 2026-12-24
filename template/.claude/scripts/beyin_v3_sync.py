@@ -628,6 +628,16 @@ def _has_conflict_markers(text):
     return False
 
 
+# [[target]] up to its |alias, and [text](target) without a URL scheme.
+_NOTE_LINK_TARGET = re.compile(r'(?<=\[\[)[^\[\]\r\n|]+(?=\||\]\])|(?<=\]\()(?![a-zA-Z][\w+.-]*:)[^()\r\n]+(?=\))')
+
+
+def _without_link_targets(summary):
+    """Receipt text without the part an editor rewrites in every note when a linked note moves."""
+    # The final LF folds a trailing CR of a CRLF checkout, as in _receipt_event.
+    return _NOTE_LINK_TARGET.sub('', _receipt_lf(summary + '\n'))
+
+
 # iCloud ("Note 2.md") and Google Drive or Windows ("Note (1).md") number the copy instead. A
 # person names notes like that too ("Sezon 2.md"), so such a file is indexed as usual and only
 # listed, with its sibling and whether the two hold the same bytes.
@@ -1605,7 +1615,7 @@ class SyncEngine:
             names = sorted(os.listdir(receipts_dir))
         except (ValueError, OSError) as exc:
             return [{'source': 'receipts', 'reason': str(exc)}], []
-        warnings, conflicts = [], []
+        warnings, conflicts, relinked = [], [], {}
         known = {_hash(row[0]) + '.md': json.loads(row[1]) for row in db.execute('SELECT id, payload FROM receipts')}
         forgotten = set()
         for name in names:
@@ -1662,15 +1672,24 @@ class SyncEngine:
                     # Indexed receipts stay authoritative, but a source that no longer matches them means
                     # another device wrote the same event_id and a merge kept its file (#205).
                     old = known[name]
-                    if (_receipt_lf(old['summary']), old['refs'], old.get('links')) != (_receipt_lf(event['summary']), event['refs'], event.get('links')):
+                    if ((_without_link_targets(old['summary']), old['refs'], old.get('links')) !=
+                            (_without_link_targets(event['summary']), event['refs'], event.get('links'))):
                         conflicts.append({'source': rel, 'kind': 'receipt_divergence',
                                           'reason': 'receipt source differs from indexed receipt; event_id reused on another device'})
+                    elif event['summary'] != old['summary']:
+                        # Obsidian updated a link here after its note was renamed or moved: the row follows the source.
+                        db.execute('UPDATE receipts SET payload=? WHERE id=?',
+                                   (_json(dict(old, summary=event['summary'])), old['event_id']))
+                        relinked[rel] = (old['summary'], event['summary'])
                     continue
                 db.execute('INSERT OR IGNORE INTO receipts VALUES (?,?)', (event['event_id'], _json(event)))
             except (ValueError, OSError, UnicodeError, RecursionError, sqlite3.DataError) as exc:
                 # One statement, so a refused INSERT wrote nothing; nested JSON raises RecursionError.
                 warnings.append({'source': rel, 'reason': 'frontmatter nested too deeply'
                                  if isinstance(exc, RecursionError) else str(exc)})
+        import beyin_v3_projections as projections
+        if relinked and hasattr(projections, 'follow_relinked_views'):  # interrupted upgrade
+            projections.follow_relinked_views(self, db, relinked)
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
         if warnings or time.time_ns() - stat.st_mtime_ns <= 2_000_000_000:

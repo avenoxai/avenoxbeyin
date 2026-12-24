@@ -81,6 +81,60 @@ class ReceiptFullSyncRescanTest(unittest.TestCase):
         self.assertEqual(full['conflicts'], [], full)
         self.assertEqual(full['warnings'], [], full)
 
+    def rename_linked_note(self):
+        """Two receipts link notes/a.md; the person renames it in Obsidian, which updates the links."""
+        (self.vault / 'notes/b.md').write_text('# Other source\n', encoding='utf-8')
+        summary = 'Seeds listed in [[a]], [[notes/a#Synthetic source|the list]] and [here](notes/a.md).'
+        for event_id, ref in (('cites-the-note', 'notes/a.md'), ('links-the-note', 'notes/b.md')):
+            created = self.cli('receipt', '--harness', 'claude', payload={
+                'event_id': event_id, 'summary': summary, 'refs': [ref]})
+        (self.vault / 'notes/a.md').rename(self.vault / 'notes/Bahçe Planı.md')
+        for note in self.vault.rglob('*.md'):
+            if not any(part.startswith('.') for part in note.relative_to(self.vault).parts):
+                text = note.read_bytes().decode('utf-8')
+                updated = (text.replace('[[a]]', '[[Bahçe Planı]]').replace('[[notes/a#', '[[notes/Bahçe Planı#')
+                           .replace('(notes/a.md)', '(notes/Bah%C3%A7e%20Plan%C4%B1.md)'))
+                if updated != text:
+                    note.write_bytes(updated.encode('utf-8'))
+        self.assertIn('[[Bahçe Planı]]', (self.vault / created['source']).read_text(encoding='utf-8'))
+
+    def test_a_link_updated_after_a_rename_does_not_block_context_and_recap(self):
+        self.rename_linked_note()
+        full = self.cli('sync', '--full')
+        self.assertEqual((full['status'], full['warnings'], full['conflicts']), ('succeeded', [], []), full)
+        for args in (('context', 'other source'), ('recap',)):
+            result = run_python(self.vault / 'beyin.py', args, self.vault, self.env)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+        # The views took the same update: they are not a manual edit and still receive new receipts.
+        self.cli('receipt', '--harness', 'claude', payload={
+            'event_id': 'next-event', 'summary': 'Second result', 'refs': ['notes/b.md']})
+        outcomes = (self.vault / 'knowledge/v3/outcomes.md').read_text(encoding='utf-8')
+        self.assertIn('Seeds listed in [[Bahçe Planı]], [[notes/Bahçe Planı#', outcomes)
+        self.assertIn('Second result', outcomes)
+
+    def test_a_view_with_more_than_the_link_update_stays_a_manual_edit(self):
+        self.rename_linked_note()
+        outcomes = self.vault / 'knowledge/v3/outcomes.md'
+        edited = outcomes.read_bytes() + b'\nMy own line\n'
+        outcomes.write_bytes(edited)
+        full = self.cli('sync', '--full')
+        self.assertEqual([item['source'] for item in full['warnings']], ['knowledge/v3/outcomes.md'], full)
+        self.assertEqual(outcomes.read_bytes(), edited)
+
+    def test_text_around_an_updated_link_still_diverges(self):
+        summary = 'Seeds listed in [[a|the plan]], see [report](https://example.com/1)'
+        created = self.cli('receipt', '--harness', 'claude', payload={
+            'event_id': 'linked-event-2026-12-24', 'summary': summary, 'refs': ['notes/a.md']})
+        source = self.vault / created['source']
+        original = source.read_bytes().decode('utf-8')
+        for changed in (summary.replace('Seeds listed', 'Nothing listed'), summary.replace('the plan', 'the draft'),
+                        summary.replace('example.com/1', 'example.com/2')):
+            with self.subTest(changed=changed):
+                source.write_bytes(original.replace(summary, changed).replace('[[a|', '[[b|').encode('utf-8'))
+                full = self.cli('sync', '--full')
+                self.assertEqual([item.get('kind') for item in full['conflicts']
+                                  if item['source'] == created['source']], ['receipt_divergence'], full)
+
 
 if __name__ == '__main__':
     unittest.main()

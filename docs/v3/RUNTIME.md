@@ -500,6 +500,13 @@ nedeniyle bu kanıt kurulamıyorsa görünüm korunur; aşağıdaki açık kurta
 kullanın. Aynı kontrol eski günlük düzenine ait takip edilen görünümün kaldırılmasında
 da geçerlidir.
 
+Bir not Obsidian'da yeniden adlandırılınca ya da taşınınca Obsidian, eski receipt'lerdeki
+ve görünümlerdeki `[[bağlantı]]` hedefini de günceller. Receipt kaynağında yalnız not
+bağlantısının hedefi değiştiyse bu bir çakışma sayılmaz: indeks kaynağı izler, bağlam ve
+geçmiş açık kalır. Görünümde de yalnız aynı bağlantılar değiştiyse görünüm yenilenmeye
+devam eder. Bağlantının görünen metni, web adresi veya özetin başka bir yeri değiştiyse
+çakışma eskisi gibi bildirilir.
+
 Takip edilen veya mevcut receipt'lerin üreteceği görünüm, başlığı silinse bile kaynak
 not olarak dizine eklenmez. Aynı dosyanın sabit bağlantıları da dışlanır. Önceden
 yanlışlıkla dizine alınmış görünüm kayıtları ve bu kayıtlara ait geçmiş olayları
