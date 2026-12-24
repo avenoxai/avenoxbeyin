@@ -661,6 +661,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if isinstance(result.get('claude_hook_times'), dict) and result['claude_hook_times'].get('slow'):
+        count += 1  # its line names a command to run
     if result.get('quarantined_hook_events'):
         count += 1
     if (result.get('pending_events') or 0) > 0:
@@ -925,17 +927,28 @@ def hook_times_lines(times, py_cmd):
         if isinstance(found, dict):
             median, slowest, longest = (f'{found[name] / 1000:.1f}'.replace('.', ',')
                                         for name in ('median_ms', 'p95_ms', 'max_ms'))
-            parts.append(label + (' (üst sınır; gerçekte daha kısa olabilir)' if found.get('upper_bound') else '') +
+            parts.append(label + (' (üst sınır)' if found.get('upper_bound') else '') +
                          f": ortanca {median} sn, en yavaş yüzde 5 için {slowest} sn ve üstü, en uzun {longest} sn "
                          f"({found['count']} ölçüm)")
     if not parts:
         return [title + 'ölçüm bulunamadı; bir şey yapmanıza gerek yok.']
-    lines = [title + '; '.join(parts) + '.' +
-             (' Uzun oturum kayıtlarının yalnız başı ve sonu okundu.' if times.get('partial') else '')]
+    line = title + '; '.join(parts) + '.'
+    prompt = times.get('prompt') or {}
+    if prompt.get('timeouts'):
+        line += f" {prompt['timeouts']} istem süre sınırını aştı."
+    if times.get('unmeasured'):
+        line += f" {times['unmeasured']} istemin süresi ölçülemedi (bağlam eklenmediğinde kayıt kalmaz)."
+    if times.get('files_read', 0) < times.get('files', 0):
+        line += f" {times['files']} oturum kaydından en yeni {times['files_read']} tanesi okundu."
+    if times.get('partial'):
+        line += ' Uzun oturum kayıtlarının yalnız başı ve sonu okundu.'
+    lines = [line]
     if times.get('slow'):
-        lines.append(f'Kancalar yavaş: önce {py_cmd} beyin.py sync --passages çalıştırın; sürerse {py_cmd} beyin.py '
-                     'preferences --interval-minutes 15 ile eşitlemeyi seyrekleştirin (not değişiklikleri aramaya '
-                     'daha geç yansır).')
+        from datetime import datetime
+        lines.append(f"İstem kancası yavaş: son 7 günde {prompt['slow_count']} kez, en son "
+                     f"{datetime.fromtimestamp(prompt['last_slow_at']):%d.%m.%Y %H:%M}; bu tarihten sonra "
+                     f'çalıştırmadıysanız {py_cmd} beyin.py sync --passages çalıştırın, çalıştırdıysanız '
+                     'bir şey yapmanıza gerek yok.')
     return lines
 
 

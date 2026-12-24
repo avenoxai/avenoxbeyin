@@ -209,11 +209,16 @@ tuttuğu yerel oturum kayıtlarıdır; Beyin yeni bir kayıt tutmaz ve hiçbir �
 - Oturum açılışında kayıttaki `durationMs` kullanılır. Bağlam ekleyen istem kancası süre
   bırakmaz; istem ile eklenen bağlam arasındaki fark alınır ve `upper_bound: true` ile üst
   sınır olarak etiketlenir. Süre sınırında istemcinin durdurduğu kanca kendi süresiyle sayılır.
-- Hiç bağlam eklemeyen istemler kayıtta iz bırakmadığı için sayılmaz. Alt klasörde açılan
-  oturumlar ve başka araçların kancaları da ölçüme girmez.
+- Süre sınırını aşan istem, uyarı oturumda bir kez çıktığı için kayıtta iz bırakmayabilir.
+  `context-timeouts.json` içindeki zaman istemle eşleşirse süre oraya kadar sayılır (`timeouts`);
+  bu değer kancanın bitişinden biraz önce kaydedilir. Eşleşme, istemden sonraki 20 saniyeye bakar.
+- Kayıt bırakmayan diğer istemlerin sayısı `unmeasured` alanındadır. Alt klasörde açılan
+  oturumlar ve başka araçların kancaları ölçüme girmez.
 - En yeni 200 dosyadan toplam en çok 32 MiB okunur; büyük dosyanın yalnız ilk 256 KiB ve son
-  2 MiB'ı okunur (`partial: true`). Çıktıda yalnız sayılar vardır; metin, istem ya da yol yoktur.
-- p95 kancanın 3,8 saniyelik bütçesine ulaşırsa `slow: true` olur ve tek cümlelik öneri çıkar.
+  2 MiB'ı okunur (`partial: true`). `files` ve `files_read` kaç kaydın okunduğunu gösterir.
+  Çıktıda yalnız sayılar ve zaman vardır; metin, istem ya da yol yoktur.
+- `slow` yalnız istem kancasına bakar: en az 20 ölçümün en az yüzde 5'i 3,8 saniyelik bütçeye
+  ulaştıysa ve son 20 ölçümün içinde böyle bir istem varsa `true` olur. Son yavaş istemin zamanıyla tek cümlelik öneri çıkar.
 - Kayıt yoksa, okunamıyorsa ya da biçimi tanınmıyorsa tek bilgi satırı çıkar. Biçim belgelenmemiştir;
   2.1.107 ile 2.1.358 arasındaki sürümlerde denendi, 2.1.45'te bu alanlar yoktu.
 
