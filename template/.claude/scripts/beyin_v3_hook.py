@@ -14,7 +14,7 @@ if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", F
             exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
         if guard.protect(folder) is not True:
             return False
-        try:  # reuse compiled modules between prompts, from a folder next to the state folder
+        try:  # reuse compiled modules between prompts, from a folder next to the default state root
             path = __import__("os").path
             options = {name: sys.argv[sys.argv.index(name) + 1] for name in ("--state", "--vault")}
             guard.cache_in(options["--state"], options["--vault"], path.dirname(path.dirname(folder)))

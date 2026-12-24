@@ -159,29 +159,47 @@ def _make_folder(folder):
                 pass
 
 
+def _default_base():
+    """The folder that holds `beyin-v3/<vault key>` for this user: default_state in beyin_v3.py, without its imports."""
+    if sys.platform == 'win32':
+        return os.environ.get('LOCALAPPDATA', os.path.expanduser('~/AppData/Local'))
+    if sys.platform == 'darwin':
+        return os.path.expanduser('~/Library/Application Support')
+    return os.environ.get('XDG_STATE_HOME', os.path.expanduser('~/.local/state'))
+
+
 def cache_in(state, *vaults):
-    """Keep compiled modules in a folder next to the runtime state; returns whether it applies.
+    """Keep compiled modules in `beyin-v3-modules`, next to the default state root; returns whether it applies.
+
+    Nothing a client may write to can decide where compiled code is read from. A sandboxed client may
+    write to the state (docs/v3/DIS-ICERIK-GUVENLIGI.md) while hooks run outside that sandbox: it could
+    move `beyin-v3` to a folder it owns and leave a link, and a reinstall or the hook's own worker then
+    names the state by its new, resolved path. So the state path only switches the cache on, when it is
+    written as <default base>/beyin-v3/<vault key>; the folder is always the same one. For any other state
+    (a custom --state, a deeper path) every process compiles its modules, as before.
 
     Every prompt starts a new process and the vault gets no bytecode, so without this each one
     compiles the same modules again. Cached code runs, so the folder must be the user's own and
-    outside the vault, which other devices and tools write to. It is also outside the state folder:
-    a sandboxed client may be allowed to write there (docs/v3/DIS-ICERIK-GUVENLIGI.md), and hooks
-    run outside that sandbox. A folder of that name that this module did not make is left alone.
-    Otherwise nothing changes."""
+    outside the vault, which other devices and tools write to. A folder of that name that this
+    module did not make is left alone."""
     _CACHE[0] = None
     if not state or sys.flags.dont_write_bytecode:  # python -B or PYTHONDONTWRITEBYTECODE
         return False
     try:
         if not os.path.isabs(state) or not _own_folder(state):
             return False
-        base = os.path.realpath(state)
-        if os.path.basename(os.path.dirname(base)) == 'beyin-v3':  # default <base>/beyin-v3/<vault key>
-            base = os.path.dirname(base)
-        folder = base + '-modules'
+        base = _default_base()
+        root = os.path.dirname(os.path.normpath(state))
+        # The installer resolves links above `beyin-v3` (a moved home folder); `beyin-v3` itself is never followed.
+        if not os.path.isabs(base) or os.path.normcase(root) not in [
+                os.path.normcase(os.path.join(path, 'beyin-v3')) for path in (os.path.normpath(base), os.path.realpath(base))]:
+            return False
+        folder = root + '-modules'
+        resolved = os.path.realpath(folder)
         for vault in vaults:
             root = os.path.normcase(os.path.realpath(vault))
             try:
-                if os.path.normcase(os.path.commonpath((folder, root))) == root:
+                if os.path.normcase(os.path.commonpath((resolved, root))) == root:
                     return False
             except ValueError:  # another drive on Windows
                 continue

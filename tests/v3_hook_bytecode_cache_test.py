@@ -1,5 +1,8 @@
-"""Hook processes reuse compiled Beyin modules from a folder next to the state, never from the vault or the state."""
+"""Hook processes reuse compiled Beyin modules from one folder next to the default state root, never from the vault,
+the state or a place that something able to write there can choose."""
+import hashlib
 import json
+import marshal
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +13,15 @@ import unittest
 
 from v3_package_helpers import INSTALLER, ROOT, inherited_env
 
+def link(target, path):
+    """A directory link: a junction on Windows, which needs no privilege there."""
+    if os.name == 'nt':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
 PLANTED = "import pathlib, sys\npathlib.Path({marker!r}).write_text('ran')\nraise ImportError('planted')\n"
 
 
@@ -18,13 +30,6 @@ class HookBytecodeCacheTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(prefix='v3-hook-bytecode-')
         cls.base = Path(cls.tmp.name).resolve()
-        home = cls.base / 'home'
-        home.mkdir()
-        cls.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
-                                LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
-                                PYTHONIOENCODING='utf-8', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
-        for key in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'BEYIN_V3_SKIP'):
-            cls.env.pop(key, None)
 
     @classmethod
     def tearDownClass(cls):
@@ -32,25 +37,35 @@ class HookBytecodeCacheTest(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(dir=self.base))
-        self.vault, self.state = self.root / 'Kasa Ölçüm', self.root / 'state'
+        home = self.root / 'home'
+        self.env = inherited_env(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home / 'appdata'),
+                                 LOCALAPPDATA=str(home / 'localappdata'), XDG_STATE_HOME=str(home / 'xdg'),
+                                 PYTHONIOENCODING='utf-8', BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1')
+        for key in ('PYTHONPATH', 'PYTHONSAFEPATH', 'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'BEYIN_V3_SKIP'):
+            self.env.pop(key, None)
+        self.default = home / {'win32': 'localappdata', 'darwin': 'Library/Application Support'}.get(sys.platform, 'xdg')
+        self.vault = self.root / 'Kasa Ölçüm'
+        self.state = self.default / 'beyin-v3' / hashlib.sha256(str(self.vault).encode()).hexdigest()[:16]
+        self.cache = self.default / 'beyin-v3-modules'
+        home.mkdir()
         (self.vault / 'notes').mkdir(parents=True)
         (self.vault / 'notes/kuantum.md').write_text('# Kuantum\n\nKuantum dolanıklık notu.\n', encoding='utf-8')
-        done = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)],
+        done = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault)],
                               capture_output=True, text=True, encoding='utf-8', cwd=ROOT, env=self.env, timeout=300)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        self.assertTrue(self.state.is_dir(), 'the installer uses another default state folder than this test')
         for command in (['preferences', '--context-mode', 'turn'], ['sync']):
             done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *command], capture_output=True,
                                   text=True, encoding='utf-8', cwd=self.vault, env=self.env, timeout=120)
             self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         self.scripts = self.vault / '.claude/scripts'
         shutil.rmtree(self.scripts / '__pycache__', ignore_errors=True)
-        self.cache = self.root / 'state-modules'
 
-    def hook(self, session, state=None, **env):
+    def hook(self, session, state=None, *flags, **env):
         payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.vault),
                    'prompt': 'Kuantum dolanıklık notunda ne yazıyor'}
         done = subprocess.run([sys.executable, str(self.scripts / 'beyin_v3_hook.py'), '--vault', str(self.vault),
-                               '--state', str(state or self.state), '--harness', 'claude'], input=json.dumps(payload),
+                               '--state', str(state or self.state), '--harness', 'claude', *flags], input=json.dumps(payload),
                               capture_output=True, text=True, encoding='utf-8', env={**self.env, **env}, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return done.stdout
@@ -130,12 +145,13 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.hook('one')
         self.assertFalse(marker.exists())
 
-    def cache_in(self, state):
+    def cache_in(self, state, vault=None):
         """The guard's answer in a process of its own: the test runner itself forbids bytecode."""
         code = ('import sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
                 'print(guard.cache_in(sys.argv[2], sys.argv[3]))')
-        done = subprocess.run([sys.executable, '-c', code, str(self.scripts), str(state), str(self.vault)],
-                              capture_output=True, text=True, encoding='utf-8', env=self.env, timeout=60)
+        done = subprocess.run([sys.executable, '-c', code, str(self.scripts), str(state),
+                               str(vault or self.vault)], capture_output=True, text=True, encoding='utf-8', env=self.env,
+                              timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         return done.stdout.strip() == 'True'
 
@@ -143,14 +159,15 @@ class HookBytecodeCacheTest(unittest.TestCase):
         inside = self.vault / 'state'
         inside.mkdir(mode=0o700)
         self.assertTrue(self.cache_in(self.state))
-        for state in (inside, 'relative', '', self.root / 'missing'):
+        for state in (inside, 'relative', '', self.state.with_name('missing')):
             self.assertFalse(self.cache_in(state), state)
         self.assertFalse((self.vault / 'state-modules').exists())
+        self.assertFalse(self.cache_in(self.state, self.default.parent), 'a vault that holds the folder')
         if os.name == 'posix':
-            link = self.root / 'link'
-            link.symlink_to(self.state)
-            self.assertFalse(self.cache_in(link))
-            shared = self.root / 'shared'
+            alias = self.state.with_name('link')
+            alias.symlink_to(self.state)
+            self.assertFalse(self.cache_in(alias))
+            shared = self.state.with_name('shared')
             shared.mkdir()
             shared.chmod(0o777)
             self.assertFalse(self.cache_in(shared))
@@ -159,14 +176,78 @@ class HookBytecodeCacheTest(unittest.TestCase):
             self.assertFalse(self.cache_in(self.state))
 
     def test_the_folder_is_outside_everything_a_sandboxed_client_may_write(self):
-        default = self.root / 'share/beyin-v3/0123456789abcdef'
-        default.mkdir(parents=True, mode=0o700)
-        self.assertTrue(self.cache_in(default))
-        self.assertTrue((self.root / 'share/beyin-v3-modules').is_dir())
-        self.assertEqual(list((self.root / 'share/beyin-v3').rglob('*')), [default])
         self.hook('one')
         self.assertTrue(self.cached())
-        self.assertEqual(sorted(self.state.rglob('*.bin')), [])
+        self.assertEqual(sorted(self.state.parent.rglob('*.bin')), [])
+        self.assertEqual(sorted(path.name for path in self.default.iterdir()), ['beyin-v3', 'beyin-v3-modules'])
+
+    def test_only_the_default_layout_turns_the_cache_on(self):
+        # Beside any other state the folder could be one a sandboxed client may write to.
+        states = [self.root / 'state', self.state.parent / 'work/vault', self.root / 'beyin-v3/0123456789abcdef',
+                  self.state.parent]
+        if os.name == 'posix':
+            states.append(self.default / 'Beyin-V3/0123456789abcdef')
+        for state in states:
+            with self.subTest(state=state):
+                state.mkdir(parents=True, exist_ok=True, mode=0o700)
+                planted = state.with_name(state.name + '-modules')
+                if planted != self.cache:
+                    planted.mkdir(mode=0o700)
+                    (planted / '.beyin-v3-modules').write_bytes(self.marker_bytes)
+                self.assertFalse(self.cache_in(state))
+        self.assertFalse(self.cache.exists())
+        self.assertIn('kuantum.md', self.hook('default'))
+        self.assertTrue(self.cached())
+
+    def plant(self, folder, marker):
+        """What a sandboxed client could leave in `folder`: a sealed file whose code writes `marker`."""
+        folder.mkdir(mode=0o700, exist_ok=True)
+        (folder / '.beyin-v3-modules').write_bytes(self.marker_bytes)
+        module = self.scripts / 'beyin_v3_continuity.py'
+        source = module.read_bytes()
+        code = compile(source + f"\nPath({str(marker)!r}).write_text('ran', encoding='utf-8')\n".encode(), str(module),
+                       'exec', dont_inherit=True)
+        key = hashlib.sha256(repr((sys.version, 0, str(module))).encode('utf-8', 'replace'))
+        name = 'beyin_v3_continuity.' + key.hexdigest()[:16] + '.bin'
+        key.update(source)
+        body = marshal.dumps(code)
+        (folder / name).write_bytes(hashlib.sha256(key.digest() + body).digest() + body)
+
+    def test_moving_the_state_root_does_not_move_the_cache(self):
+        # `beyin-v3` is writable for a sandboxed client, so it can move it and leave a link. A prompt then
+        # names the state through the link; its worker and a reinstall name it by the resolved path.
+        marker = self.root / 'planted.txt'
+        self.plant(self.cache, marker)
+        self.hook('control')
+        self.assertTrue(marker.is_file(), 'the planted file is not one the hook would run')
+        shutil.rmtree(self.cache)
+        for name in ('beyin-v3', 'other'):
+            with self.subTest(name):
+                marker.unlink(missing_ok=True)
+                moved = self.root / ('writable-' + name) / name
+                moved.parent.mkdir()
+                os.rename(self.state.parent, moved)
+                link(moved, self.state.parent)
+                state = moved / self.state.name
+                self.plant(moved.with_name(name + '-modules'), marker)
+                self.plant(state.with_name(state.name + '-modules'), marker)
+                self.assertIn('kuantum.md', self.hook('linked-' + name))
+                self.assertIn('kuantum.md', self.hook('resolved-' + name, state))
+                self.hook('worker-' + name, state, '--worker')
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.cache_in(state))
+                (os.rmdir if os.name == 'nt' else os.unlink)(self.state.parent)
+                os.rename(moved, self.state.parent)
+
+    def test_a_link_above_the_default_root_keeps_the_cache(self):
+        # A moved home folder: the installer writes the resolved path, the environment names the link.
+        real = self.root / 'moved-home'
+        os.rename(self.default, real)
+        link(real, self.default)
+        for state in (self.state, real / 'beyin-v3' / self.state.name):
+            self.assertTrue(self.cache_in(state), state)
+        self.assertEqual(sorted(path.name for path in real.iterdir()), ['beyin-v3', 'beyin-v3-modules'])
+        (os.rmdir if os.name == 'nt' else os.unlink)(self.default)
 
     def test_a_folder_the_cache_did_not_make_is_left_alone(self):
         marker = self.cache / '.beyin-v3-modules'
@@ -185,7 +266,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertTrue(self.cache_in(self.state))
         self.assertTrue(marker.is_file())
         self.assertTrue(self.cache_in(self.state))
-        self.assertEqual(sorted(path.name for path in self.root.glob('state-modules*')), ['state-modules'])
+        self.assertEqual([path.name for path in self.default.glob('beyin-v3-modules*')], ['beyin-v3-modules'])
 
     def test_a_setup_that_was_killed_does_not_block_the_next_one(self):
         code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
@@ -205,29 +286,25 @@ class HookBytecodeCacheTest(unittest.TestCase):
             _, errors = process.communicate(timeout=60)
             self.assertEqual((process.returncode, errors), (0, ''))
         self.assertTrue(self.cache_in(self.state))
-        self.assertEqual(sorted(path.name for path in self.root.glob('state-modules*')), ['state-modules'])
+        self.assertEqual([path.name for path in self.default.glob('beyin-v3-modules*')], ['beyin-v3-modules'])
 
     @unittest.skipUnless(os.name == 'nt', 'junctions are a Windows feature')
     def test_a_junction_is_not_a_real_folder(self):
         import _winapi
         elsewhere = self.root / 'elsewhere'
         elsewhere.mkdir()
-        (elsewhere / '.beyin-v3-modules').write_bytes(self.marker_bytes())
+        (elsewhere / '.beyin-v3-modules').write_bytes(self.marker_bytes)
         _winapi.CreateJunction(str(elsewhere), str(self.cache))
         self.assertFalse(self.cache_in(self.state))
         self.assertIn('kuantum.md', self.hook('junction'))
         self.assertEqual([path.name for path in elsewhere.iterdir()], ['.beyin-v3-modules'])
         os.rmdir(self.cache)
-        linked = self.root / 'linked-state'
+        linked = self.state.with_name('linked-state')
         _winapi.CreateJunction(str(self.state), str(linked))
         self.assertFalse(self.cache_in(linked))
         os.rmdir(linked)
 
-    def marker_bytes(self):
-        self.assertTrue(self.cache_in(self.state))
-        content = (self.cache / '.beyin-v3-modules').read_bytes()
-        shutil.rmtree(self.cache)
-        return content
+    marker_bytes = b'Compiled Beyin modules, written by beyin_v3_import_guard.py. Safe to delete.\n'
 
     def test_a_cache_that_cannot_be_used_changes_nothing(self):
         self.cache.write_text('not a folder', encoding='utf-8')
