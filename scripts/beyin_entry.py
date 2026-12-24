@@ -529,6 +529,12 @@ def companion_opening_lines(opening):
                          'bütçesini gözden geçirin.')
     identity_name = opening.get('identity') or 'Core.md'
     identity_entry = files.get(identity_name)
+    if opening.get('status') != 'warn' and isinstance(identity_entry, dict) and identity_entry.get('clipped'):
+        shown, whole = identity_entry.get('source_chars'), identity_entry.get('chars')
+        if isinstance(shown, int) and isinstance(whole, int) and 2 * shown < whole:
+            lines.append(f'{plain_text(identity_name)} açılışta yarıdan az görünüyor (bilgi): {whole} karakterin '
+                         f'{shown} karakteri. Dosyayı kısaltın ya da hep görünmesi gereken birkaç maddeyi '
+                         '<!-- beyin:pin --> ile işaretleyin.')
     pinned = identity_entry.get('pinned_omitted') if isinstance(identity_entry, dict) else None
     if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
         # Information, like the rules' pin overflow (#890): the opening still shows the rules first.

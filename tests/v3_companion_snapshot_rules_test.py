@@ -799,7 +799,9 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertEqual(opening['client_unit'], 'utf-16')
         self.assertGreaterEqual(opening['client_units'], opening['rendered_chars'])
         self.assertTrue(opening['files']['Journal.md']['omitted'])
-        self.assertNotIn('Core.md açılış', human)
+        self.assertNotIn('(uyarı)', human)
+        self.assertIn('Core.md açılışta yarıdan az görünüyor (bilgi)', human)
+        self.assertIn('Her şey yolunda', human)  # information leaves the summary alone
         self.assertIn('Journal.md açılışa sığmıyor (bilgi)', human)
 
         # The actual SessionStart opening shows the identity's head, not a pointer or a half heading.
