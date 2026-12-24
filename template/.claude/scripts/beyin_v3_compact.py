@@ -945,6 +945,24 @@ def _following_open_list(lines, start, moved):
     return items
 
 
+def _open_text(lines, index, item, moved):
+    """An open-work value with the lines it wraps onto, so no item is carried cut short.
+
+    An indented line continues it. A line at the margin does only after a comma: otherwise it may be
+    the card's next sentence, which is not open work. A placeholder such as `yok` takes nothing."""
+    if _placeholder(item):
+        return item
+    for following in range(index + 1, len(lines)):
+        line = lines[following].rstrip('\r\n')
+        body = line.strip()
+        if (following not in moved or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
+                or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
+                or not (line[0] in ' \t' or item.endswith(','))):
+            break
+        item += ' ' + body
+    return item
+
+
 def open_items(text, moved_lines, now):
     """(card heading, open item) pairs among the moved lines of cards dated within OPEN_CARRY_DAYS.
 
@@ -961,7 +979,7 @@ def open_items(text, moved_lines, now):
         if moment and moment[0] >= first:
             item = match[1]
             if item is not None:
-                found.append((heading, item))
+                found.append((heading, _open_text(lines, index, item, moved)))
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]

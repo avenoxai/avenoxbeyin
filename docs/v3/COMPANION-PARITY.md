@@ -367,7 +367,8 @@ Düzeltme dört parçadır:
   `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
   olabilir, kod bloğu içindekiler, `**Açıklama:**` ve `**Açık kaynak:**` sayılmaz) kart canlı
   dosyadan çıkmadan önce `Threads.md`'nin aktif bölümünde `### Last-Session'dan taşınan açık işler`
-  başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Arşiv aramaya ve açılışa girmediği için
+  başlığına, kartın başlığı ve arşiv yoluyla eklenir (#1400). Değer alt satıra sarılıyorsa girintili
+  devam satırları da alınır; girintisiz satır yalnız virgülden sonra alınır. Arşiv aramaya ve açılışa girmediği için
   yalnız kartta yazan açık iş başka türlü hiçbir oturuma ulaşmaz. Etiket liste işareti olmadan
   tek başına duruyorsa altındaki aynı girintideki maddeler de aktarılır (etiketle liste arasında boş
   satır olabilir), metni `**Alan:**` gibi bir
