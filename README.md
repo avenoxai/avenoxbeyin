@@ -131,6 +131,8 @@ Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claud
 
 Notlarını ve oturumlarını arada bir gözden geçirip öneri çıkarmak için [Rüya](extras/ruya/README.md): isteğe bağlı, kapalı gelir; model kullanan bölümleri veri paylaşımı ve ücret için ayrıca izin ister.
 
+Onayladığın gözlemlerin işte gerçekten uygulanıp uygulanmadığını bir sayıyla görmek için [Tanıma karnesi paketini](extras/tanima/README.md) içe aktarabilirsin.
+
 </details>
 
 <a id="istemciler"></a>
