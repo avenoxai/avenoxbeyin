@@ -22,7 +22,7 @@ IDENTITY_WARN_SHARE = 400
 # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
 IDENTITY_SHARE = .25
 # Beside a core that fills the budget, the identity's floor may take at most this part of the
-# room the topic overview has (#1239).
+# topics' room (#1239).
 IDENTITY_TOPIC_SHARE = .25
 # Pinned identity items (#1239) take at most this share of the opening budget.
 IDENTITY_PIN_SHARE = .10
@@ -2334,14 +2334,15 @@ def separate_identity(records, room, report):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget."""
+    do not establish client delivery, so every source keeps its normal gates and budget.
+    client_used is what the caller puts before this text, in the client's own measure."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2561,19 +2562,6 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                 goal = len(body) if name == 'Kurallar.md' else needs[i]
                                 minimum[i] += max(0, min(available - sum(minimum), goal - minimum[i]))
             if sum(minimum) <= available:
-                # The identity that opens keeps its floor here too (#1239): what the spare room
-                # cannot cover comes out of the topic overview, up to IDENTITY_TOPIC_SHARE of it.
-                # The rules and the newest handoff card never pay for it.
-                for i, (_, _, name) in enumerate(parts):
-                    short = lengths[i] - minimum[i] if name == identity else 0
-                    if short > 0:
-                        spare = available - sum(minimum)
-                        for topic, item in enumerate(parts):
-                            if item[2] == 'Threads.md' and spare < short:
-                                give = min(short - spare, int(minimum[topic] * IDENTITY_TOPIC_SHARE))
-                                minimum[topic] -= give
-                                spare += give
-                        minimum[i] += min(spare, short)
                 for i, want in enumerate(reserve):
                     if want > minimum[i]:
                         minimum[i] += min(available - sum(minimum), want - minimum[i])
@@ -2607,7 +2595,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             remaining = [i for i in remaining if lengths[i] < len(parts[i][1])]
         return lengths
 
-    def companion(available, header_text=None):
+    def companion(available, header_text=None, lift=0):
+        """lift: at most this many characters move from the topics to the identity's floor (#1239)."""
         parts = sections
         lengths = share(available, parts)
         if any(name == 'Kurallar.md' and lengths[i] < len(body) for i, (_, body, name) in enumerate(parts)):
@@ -2633,6 +2622,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         omitted_stubs = {}
         spare_saved = 0
         lengths = list(lengths)
+        if lift:
+            who = next(i for i, item in enumerate(parts) if item[2] == identity)
+            want = min(lift, int(available * floors[identity]) - lengths[who], len(parts[who][1]) - lengths[who])
+            for i, (_, _, name) in enumerate(parts):
+                if name == 'Threads.md' and want > 0:
+                    give = min(want, int(lengths[i] * IDENTITY_TOPIC_SHARE))
+                    lengths[i] -= give
+                    lengths[who] += give
         for i, (label, body, name) in enumerate(parts):
             if (name not in ('Kurallar.md', 'Threads.md', 'Last-Session.md')
                     and lengths[i] < len(body) and lengths[i] <= MIN_USABLE_EXCERPT):
@@ -2788,8 +2785,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     # Retrieval takes its share first; every character it did not use goes back to the
     # clipped companion sources instead of being dropped.
     regained, regained_rules, regained_project_rules, regained_files = companion(budget - fixed - len(extra))
+    drawn = (available, None)
     if len(text) < len(regained) <= budget - len(extra):
         text, rules, project_rules, opening_files = regained, regained_rules, regained_project_rules, regained_files
+        drawn = (budget - fixed - len(extra), None)
     if rules and rules.get('clipped'):
         # Reserve the longest possible numeric share before allocating. Reclaiming
         # its spare digits can oscillate (999 -> 1000 -> 999), so keep this small
@@ -2823,10 +2822,29 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         _, final_rules, _, _ = companion(allocation, header_text=reserved_header)
         full_header = hygiene_line + hygiene_notice(None, rules=final_rules) + header_tail
         text, final_rules, project_rules, opening_files = companion(allocation, header_text=full_header)
+        drawn = (allocation, full_header)
         if report is not None and final_rules:
             report['Kurallar.md'] = final_rules
     elif report is not None and rules:
         report['Kurallar.md'] = rules
+    # The identity that opens keeps its floor beside a core that fills the budget (#1239). It moves
+    # last, out of the topics alone, and only while the client still shows the whole text: every
+    # other section, and the hook's re-render of an oversized text, stay what they are without it.
+    limit = CLIENT_TEXT_LIMITS.get(harness)
+
+    def fits(shown):
+        return not limit or client_used + client_size(harness, shown + extra) <= limit[0]
+
+    if (opening_files or {}).get(identity, {}).get('clipped') and fits(text):
+        low, high = 0, int(budget * floors[identity])
+        lift = high
+        while low < high:
+            lifted, _, _, lifted_files = companion(*drawn, lift=lift)
+            if fits(lifted):
+                text, opening_files, low = lifted, lifted_files, lift
+            else:
+                high = lift - 1
+            lift = (low + high + 1) // 2
     if report is not None and opening_files:
         report['files'] = opening_files
     if report is not None and project_rules:

@@ -268,7 +268,7 @@ Düzeltme dört parçadır:
   %8'i (`FLOORS`). Artan yer yetmezse taban konu özetinden, oradaki yerin en çok dörtte birinden
   (`IDENTITY_TOPIC_SHARE`) karşılanır; o açılışta konu satırları kısalabilir, son konular yalnız
   başlığıyla gelebilir ya da özetin dışında kalabilir. Kurallar ve en yeni kart tabandan
-  etkilenmez. `Threads.md` hiç yoksa ya da bütçe en alt sınıra yakınsa kimlik yine yalnız okuma
+  etkilenmez; metin istemcinin kendi ölçüsüne (Codex'te bayt) sığmayacaksa taban küçülür. `Threads.md` hiç yoksa ya da bütçe en alt sınıra yakınsa kimlik yine yalnız okuma
   işaretiyle gelebilir. Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce

@@ -246,7 +246,9 @@ class NarrowOpeningTest(unittest.TestCase):
             for budget in (2000, 5000, 7000, 9500):
                 with self.subTest(harness=harness, budget=budget):
                     # A zero share leaves the identity the 80-character head it had before #1239.
-                    with patch.object(companion, 'IDENTITY_SHARE', 0, create=True):
+                    # So does a zero topic share for the floor that may shorten the topics.
+                    with patch.object(companion, 'IDENTITY_SHARE', 0, create=True), \
+                            patch.object(companion, 'IDENTITY_TOPIC_SHARE', 0, create=True):
                         rules_before, steps_before, identity_before = self.opening(harness, budget)
                     rules, steps, identity = self.opening(harness, budget)
                     self.assertEqual(rules, rules_before)
@@ -255,11 +257,7 @@ class NarrowOpeningTest(unittest.TestCase):
                     if budget == 9500:
                         self.assertEqual(len(rules), self.RULES)
                         self.assertEqual(len(steps), self.TOPICS)
-                        # Beyond the head it gets without the floor this path gives it too (#1239).
-                        with patch.object(companion, 'IDENTITY_SHARE', 0), \
-                                patch.dict(companion.FLOORS, {'Core.md': 0}):
-                            head = self.opening(harness, budget)[2]
-                        self.assertGreater(identity, head, 'the identity opens beyond its head')
+                        self.assertGreater(identity, identity_before, 'the identity opens beyond its head')
 
     def test_after_compaction_the_sessions_own_card_still_opens_once(self):
         # Older cards are optional detail, so the identity's share can move this session's own

@@ -2513,7 +2513,7 @@ def main(*, grant_origin=None, gate=None):
                     except Exception:
                         pass
             from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
-                                            client_rebudget, fit_client, fit_opening_overflow)
+                                            client_rebudget, client_size, fit_client, fit_opening_overflow)
             # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
             # A text over the client's own measure is rendered once more with a scaled budget.
             limit = client_budget(args.harness, settings['context_chars'])
@@ -2601,7 +2601,8 @@ def main(*, grant_origin=None, gate=None):
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
                                                  rules_project=rules_project, ambient_snapshot=not native_start,
-                                                 identity_bytes=identity_bytes)
+                                                 identity_bytes=identity_bytes,
+                                                 client_used=client_size(args.harness, notice) or 0)
                     return rendered, report.get('related_records', []), report.get('identity_block', '')
 
                 text, usage_records, identity_block = render_opening(limit)
