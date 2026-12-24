@@ -2146,7 +2146,9 @@ def ingest_token_file(value: str) -> str:
             with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
                 output.write(token + "\n")
             utf8_output()  # argparse runs this before main() switches the streams (#594)
-            sys.stderr.write(f"Yeni ingest token'i olusturuldu: {path}\n"
+            # The switched stream is strict: a Linux file name that is not UTF-8 would stop the server here.
+            shown = str(path).encode("utf-8", "backslashreplace").decode("utf-8")
+            sys.stderr.write(f"Yeni ingest token'i olusturuldu: {shown}\n"
                              "Telefondaki Authorization basligina 'Bearer ' ve bu dosyadaki degeri yazin.\n")
             return token
         try:
