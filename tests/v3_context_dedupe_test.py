@@ -58,7 +58,7 @@ class ContextDedupeHookTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
-    def invoke(self, event, session_id='test-session', prompt=None, source=None, extra_env=None):
+    def invoke(self, event, session_id='test-session', prompt=None, source=None, extra_env=None, launcher=None):
         payload = {'hook_event_name': event, 'session_id': session_id,
                    'event_id': f'evt-{event}', 'cwd': str(self.vault)}
         if prompt is not None:
@@ -66,7 +66,8 @@ class ContextDedupeHookTest(unittest.TestCase):
         if source is not None:
             payload['source'] = source
         env = dict(self.env, **(extra_env or {}))
-        result = subprocess.run([sys.executable, str(patient_hook(self.vault.parent, HOOK)), '--vault', str(self.vault), '--state', str(self.state),
+        launcher = launcher or patient_hook(self.vault.parent, HOOK)
+        result = subprocess.run([sys.executable, str(launcher), '--vault', str(self.vault), '--state', str(self.state),
                                  '--harness', 'claude'], input=json.dumps(payload), capture_output=True,
                                 text=True, env=env, check=True)
         return json.loads(result.stdout)
@@ -100,6 +101,64 @@ class ContextDedupeHookTest(unittest.TestCase):
         # Note A was already delivered, so only Note B is novel!
         self.assertNotIn('knowledge/goplus-quota.md', ctx2)
         self.assertIn('knowledge/postgres-index.md', ctx2)
+
+    def test_other_section_of_a_note_delivered_whole_is_held_back(self):
+        # Alone, the note fits whole. Beside another match only its section does, which the session has seen.
+        self.note_a_path.write_text(
+            '# Greenhouse\n\n## Irrigation\n\n' + 'The irrigation valve opens at dawn on weekdays. ' * 44
+            + '\n\n## Packaging\n\n' + 'The packaging carton is sealed with amber tape. ' * 44, encoding='utf-8')
+        self.note_b_path.write_text(
+            '# Warehouse\n\n' + 'The packaging carton is stacked on the lower shelf. ' * 44, encoding='utf-8')
+        self.sync_engine(self.vault, self.state).sync()
+        self.cli('preferences', '--context-dedupe', 'on')
+        first = self.invoke('UserPromptSubmit', prompt='when does the irrigation valve open')
+        self.assertIn('amber tape', first['hookSpecificOutput']['additionalContext'])
+        second = self.invoke('UserPromptSubmit', prompt='where is the packaging carton')
+        second = second['hookSpecificOutput']['additionalContext']
+        self.assertIn('lower shelf', second)
+        self.assertNotIn('amber tape', second)
+
+    def test_a_note_the_client_guard_cut_is_not_counted_as_delivered(self):
+        # A note dense in emoji or Cyrillic can leave a turn over the client's own measure even after the
+        # second render; fit_client then cuts the tail. Here it cuts inside Note B.
+        folder = self.vault.parent / 'cut'
+        folder.mkdir()
+        launcher = patient_hook(folder, HOOK)
+        code = launcher.read_text(encoding='utf-8')
+        self.assertIn('hook.run_installed()', code)
+        launcher.write_text(code.replace('hook.run_installed()', """import beyin_v3_companion as companion
+companion.fit_client = lambda harness, text: text.partition('range queries')[0]
+hook.run_installed()"""), encoding='utf-8')
+        self.cli('preferences', '--context-dedupe', 'on')
+        prompt = 'GoPlus quota and postgres performance indexing'
+        first = self.invoke('UserPromptSubmit', prompt=prompt, launcher=launcher)
+        first = first['hookSpecificOutput']['additionalContext']
+        self.assertIn('knowledge/postgres-index.md', first)
+        self.assertNotIn('range queries', first)
+        second = self.invoke('UserPromptSubmit', prompt=prompt)['hookSpecificOutput']['additionalContext']
+        self.assertIn(NOTE_B, second)
+        self.assertEqual(NOTE_A in second, NOTE_A not in first)
+        self.assertEqual(self.invoke('UserPromptSubmit', prompt=prompt), {})
+
+    def test_an_edited_note_and_a_compacted_session_get_every_section_again(self):
+        def note(tape):
+            self.note_a_path.write_text(
+                '# Greenhouse\n\n## Irrigation\n\n' + 'The irrigation valve opens at dawn on weekdays. ' * 20
+                + '\n\n## Packaging\n\n' + 'The packaging carton is sealed with %s tape. ' % tape * 20, encoding='utf-8')
+            self.sync_engine(self.vault, self.state).sync()
+
+        def turn(prompt):
+            return self.invoke('UserPromptSubmit', prompt=prompt).get('hookSpecificOutput', {}).get('additionalContext', '')
+        note('amber')
+        self.cli('preferences', '--context-dedupe', 'on')
+        self.assertIn('amber tape', turn('when does the irrigation valve open'))
+        self.assertEqual(turn('where is the packaging carton'), '')
+        note('green')
+        self.assertIn('green tape', turn('where is the packaging carton'))
+        self.assertEqual(turn('when does the irrigation valve open'), '')
+        self.invoke('PreCompact')
+        self.assertIn('weekdays', turn('when does the irrigation valve open'))
+        self.assertEqual(turn('where is the packaging carton'), '')
 
     def test_dedupe_reinjects_when_source_sha256_changes(self):
         self.cli('preferences', '--context-dedupe', 'on')
@@ -608,6 +667,27 @@ class DedupeLedgerTest(unittest.TestCase):
         d.record_delivered(self.state, 'claude', 's', [self.record('a', other)])
         self.assertEqual(d.filter_novel(self.state, 'claude', 's', [self.record('a', first)])[0], [])
         self.assertEqual(d.filter_novel(self.state, 'claude', 's', [self.record('a', other)])[0], [])
+
+    def test_only_a_whole_delivery_holds_back_the_other_windows(self):
+        d = self.dedupe
+        whole = dict(self.record('a', 'first section\n\nsecond section'), text_truncated=False)
+        part = dict(self.record('b', 'first section'), text_truncated=True)
+        d.record_delivered(self.state, 'claude', 's', [whole, part])
+        others = [dict(self.record(rid, 'second section'), text_truncated=True) for rid in 'ab']
+        novel, dup = d.filter_novel(self.state, 'claude', 's', others)
+        self.assertEqual(([r['id'] for r in novel], [r['id'] for r in dup]), (['b'], ['a']))
+        edited = dict(others[0], source_sha256='b' * 64)
+        self.assertEqual(d.filter_novel(self.state, 'claude', 's', [edited])[0], [edited])
+
+    def test_a_client_that_compacts_silently_keeps_the_other_windows(self):
+        # Hermes and Kiro send no event when they compact, so the ledger outlives what the session still holds.
+        d = self.dedupe
+        whole = dict(self.record('a', 'first section\n\nsecond section'), text_truncated=False)
+        section = dict(self.record('a', 'second section'), text_truncated=True)
+        for harness, held in (('claude', True), ('codex', True), ('hermes', False), ('kiro', False)):
+            d.record_delivered(self.state, harness, 's', [whole])
+            self.assertEqual(d.filter_novel(self.state, harness, 's', [section])[0], [] if held else [section], harness)
+            self.assertEqual(d.filter_novel(self.state, harness, 's', [whole])[0], [], harness)
 
     def test_held_back_records_return_their_budget_to_the_new_ones(self):
         from beyin_v3 import pack_context, render_context
