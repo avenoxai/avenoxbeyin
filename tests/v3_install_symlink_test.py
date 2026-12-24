@@ -112,5 +112,79 @@ class SymlinkMirrorUninstallTest(unittest.TestCase):
         self.assertEqual(self.installer.install(self.vault, self.state, uninstall=True)['status'], 'uninstalled')
 
 
+class LinkedSkillsRootTest(unittest.TestCase):
+    """Skill folders linked before the first install: only the name the link leads to is recorded."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='beyin-linked-root-')
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.vault, self.state = self.base / 'vault', self.base / 'state'
+        (self.vault / '.agents/skills').mkdir(parents=True)
+        (self.vault / '.claude').mkdir()
+        self.installer = module(ROOT / 'scripts/install_v3.py', 'beyin_linked_root_installer')
+
+    def link(self, name, target):
+        try:
+            # Path: Windows cannot follow a link whose target is written with '/'.
+            (self.vault / name).symlink_to(Path(target), target_is_directory=True)
+        except OSError:
+            self.skipTest('symlinks unavailable')
+
+    def next_release(self):
+        self.installer.EMBEDDED_SKILLS = tuple((name, text + 'Yeni satır.\n')
+                                               for name, text in self.installer.EMBEDDED_SKILLS)
+        return {name: text for name, text in self.installer.EMBEDDED_SKILLS}
+
+    def text(self, name, root='.agents'):
+        return (self.vault / root / 'skills' / name / 'SKILL.md').read_text(encoding='utf-8')
+
+    def test_update_refreshes_the_skills_the_installer_carries(self):
+        self.link('.claude/skills', '../.agents/skills')
+        self.installer.install(self.vault, self.state)
+        expected = self.next_release()
+        result = self.installer.install(self.vault, self.state)
+        self.assertNotIn('kept_user_skills', result['skills'])
+        for root in ('.agents', '.claude', '.kiro'):
+            self.assertEqual({name: self.text(name, root) for name in expected}, expected, root)
+        self.installer.install(self.vault, self.state, uninstall=True)
+        self.assertEqual(list((self.vault / '.agents/skills').iterdir()), [])
+        self.assertTrue((self.vault / '.claude/skills').is_symlink())
+
+    def test_update_refreshes_a_folder_both_clients_link_to(self):
+        (self.vault / '.agents/skills').rmdir()
+        (self.vault / 'Skills').mkdir()
+        self.link('.agents/skills', '../Skills')
+        self.link('.claude/skills', '../Skills')
+        self.installer.install(self.vault, self.state)
+        expected = self.next_release()
+        self.installer.install(self.vault, self.state)
+        self.assertEqual({name: self.text(name) for name in expected}, expected)
+
+    def test_text_the_user_changed_stops_the_update_like_in_an_unlinked_vault(self):
+        self.link('.claude/skills', '../.agents/skills')
+        self.installer.install(self.vault, self.state)
+        edited = self.text('veri-cek') + 'Benim satırım.\n'
+        (self.vault / '.claude/skills/veri-cek/SKILL.md').write_text(edited, encoding='utf-8', newline='\n')
+        self.next_release()
+        with self.assertRaisesRegex(ValueError, r'managed file changed \.agents/skills/veri-cek/SKILL\.md.*skills-local'):
+            self.installer.install(self.vault, self.state)
+        self.assertEqual(self.text('veri-cek'), edited)
+
+    def test_a_link_to_another_skill_or_out_of_the_vault_is_still_the_users(self):
+        carried, self.installer.EMBEDDED_SKILLS = self.installer.EMBEDDED_SKILLS, ()
+        self.installer.install(self.vault, self.state)
+        outside = self.base / 'disari'
+        outside.mkdir()
+        self.link('.claude/skills/veri-cek', '../../.agents/skills/beyin')
+        self.link('.claude/skills/beyin-kontrol', outside)
+        before = self.text('beyin')
+        self.installer.EMBEDDED_SKILLS = carried
+        result = self.installer.install(self.vault, self.state)
+        self.assertEqual(result['skills']['kept_user_skills'], ['beyin-kontrol', 'veri-cek'])
+        self.assertEqual(self.text('beyin'), before)
+        self.assertEqual(list(outside.iterdir()), [])
+
+
 if __name__ == '__main__':
     unittest.main()
