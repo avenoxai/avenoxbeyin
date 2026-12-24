@@ -125,6 +125,7 @@ def _records(path):
     with os.fdopen(os.open(path, flags), "rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError("Döküm okuma sırasında değişti.")
+        previous = None
         for number, line in enumerate(stream, 1):
             if not line.strip():
                 continue
@@ -132,6 +133,9 @@ def _records(path):
                 row = json.loads(line.decode("utf-8-sig"))
                 if not isinstance(row, dict):
                     raise ValueError
+                row, previous = ozet.sohbet_kaydi(row, previous)
+                if row is None:
+                    continue
                 role = row.get("type")
                 if role not in ("user", "assistant") or any(
                     row.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain", "isSynthetic")

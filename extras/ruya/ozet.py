@@ -80,6 +80,29 @@ def metin(icerik):
     return ""
 
 
+def sohbet_kaydi(row, previous):
+    """Normalize human queued prompts locally; collapse only adjacent queued/user copies."""
+    queued = row.get("type") == "attachment"
+    if queued:
+        attachment = row.get("attachment")
+        if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+            return None, None
+        origin = attachment.get("origin")
+        if not isinstance(origin, dict) or origin.get("kind") != "human":
+            return None, None
+        row = {**row, "type": "user", "message": {"content": attachment.get("prompt")},
+               **{k: row.get(k) or attachment.get(k) for k in
+                  ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")}}
+    if row.get("type") not in ("user", "assistant") or any(
+        row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")
+    ):
+        return None, None
+    signature = (queued, row.get("sessionId"), metin((row.get("message") or {}).get("content")))
+    if row["type"] == "user" and previous and previous[0] != queued and previous[1:] == signature[1:]:
+        return None, signature
+    return row, signature if row["type"] == "user" else None
+
+
 def _motor_yeri():
     """(çekirdek betik klasörü, kasa) ya da (None, None).
 
@@ -304,11 +327,15 @@ def mesajlar(since, proje, kok=None, sayac=None):
             continue
         parca = []
         kullanici_var = False
+        previous = None
         with f.open(encoding="utf-8", errors="replace") as akis:
             for line in akis:
                 try:
                     d = json.loads(line)
                 except ValueError:
+                    continue
+                d, previous = sohbet_kaydi(d, previous)
+                if d is None:
                     continue
                 ts = d.get("timestamp")
                 tur = d.get("type")

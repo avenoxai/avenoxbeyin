@@ -1,5 +1,9 @@
 # Rüya sürüm geçmişi
 
+## Düzeltme · 24 Aralık 2026
+
+- Özet ve haftalık okuyucu, çalışma sırasında yazılan `queued_command` insan mesajlarını mevcut süzgeçlerden geçirir. Yalnız `origin.kind: human` kabul edilir; yan yana queued/user kopyaları bir kez sayılır. Önceki 3.33.0 paketinin yükseltme hash’i korunur.
+
 ## 0.6.0 · 22 Aralık 2026
 
 Tek Rüya paketi, E5 kurulumu ve Jev rehberi, isteğe bağlı sürekli 48 saat, Windows görevleri, sohbet bağlantısı ve ayrı review_only sayımı. Eski deneyler kendiliğinden uzamaz. Yarıda kesilen yükseltme aynı komutla tamamlanır. continuous izni geri alınırsa araştırma ilk haftadan sonra durur. Hafızasız oturumlarda sohbet önerisi gösterilmez. Özel etiketlerin her yazımı, özel nottan kopyalanan cümleler ve V3 klasör dışlamaları istemlerin ve görünümlerin dışında kalır. Gizlilik kararı her gönderimde ve sayfa yazımında notların diskteki halinden verilir, dayanağı bulunamayan metin gizli kalır. Kaynaklar, izinler ve durdurma dosyası her gönderimden hemen önce yeniden okunur. İlgisiz bir izni kapatmak ödenmiş raporu geçersiz kılmaz.
