@@ -682,6 +682,22 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
                     yakala._agent_read_note(self.vault / f'notes/{name}.md')
 
+    def test_a_lookalike_of_sensitivity_does_not_replace_it(self):
+        import beyin_v3_yakala as yakala
+        lookalike = 'sensi-tivity: "public"'
+        for name, front in {'before': f'{lookalike}\nsensitivity: sensitive', 'after': f'sensitivity: sensitive\n{lookalike}',
+                            'case': f'{lookalike}\nSensitivity: sensitive'}.items():
+            with self.subTest(name=name):
+                text = f'---\n{front}\n---\nZirkon BG_SENSITIVE_CANARY\n'
+                self.write(f'notes/{name}.md', text)
+                with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
+                    yakala._agent_read_note(self.vault / f'notes/{name}.md')
+                metadata = beyin_v3_sync.parse(text)[0]
+                self.assertEqual((metadata['sensitivity'], metadata['sensi-tivity']), ('sensitive', 'public'))
+        # Alone it is an ordinary property: nothing restricts the note and nothing is warned about.
+        metadata, _, warnings, _ = beyin_v3_sync._parse_frontmatter('---\nsensi-tivity: x\n---\nZirkon\n')
+        self.assertEqual((metadata, warnings), ({'sensi-tivity': 'x'}, []))
+
     def test_yakala_background_job_does_not_read_alias_private_notes(self):
         import beyin_v3_yakala as yakala
         private = {
