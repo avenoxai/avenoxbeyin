@@ -44,6 +44,11 @@ _TURKISH_ASCII = str.maketrans({
 })
 
 
+REPO_URL = 'https://github.com/avenoxai/avenoxbeyin'
+DOCS_URL = REPO_URL + '/blob/main/docs/v3/'  # the docs are not installed: a bare docs/v3 path leads nowhere
+INSTALL_URL = REPO_URL + '#kurulum'
+
+
 def jev_mode(mode, provider):
     """Laya is shadow-only: a saved or hand-edited `on` still runs as shadow."""
     if provider == 'laya' and mode in ('shadow', 'on'):
@@ -1261,8 +1266,10 @@ def human_result(result, command, installed_version=None):
         if command == 'update' and update_conflict_text(result.get('message')):
             return update_conflict_text(result['message'])
         result = with_recovery_hint(result)
-        return ('Islem tamamlanamadi: ' + str(result.get('message', result['error'])) +
-                ('\n' + ascii_text(result['hint']) if result.get('hint') else ''))
+        message = str(result.get('message', result['error']))
+        if result.get('hint') and (message == 'runtime belongs to another vault' or ' blocked: source sync ' in message):
+            return 'İşlem tamamlanamadı.\n' + terminal_text(result['hint'])  # the hint says it all, in Turkish
+        return ('Islem tamamlanamadi: ' + message + ('\n' + terminal_text(result['hint']) if result.get('hint') else ''))
     if command == 'learn' and 'pending' in result:
         lines = [learning_review_line(result)]
         for item in result['items']:
@@ -2683,7 +2690,7 @@ def main(argv=None):
                     pass
     vault = Path(__file__).resolve().parent
     stamp = vault / '.beyin-version'
-    installed_version = None
+    installed_version = cli = state = None
     try:
         if guide:  # The beyin skill's steps: text beside the runtime, so no state, index or CLI is needed.
             _guard_scripts_folder(vault / '.claude/scripts')
@@ -2702,7 +2709,6 @@ def main(argv=None):
             raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
         directory = vault / '.claude/scripts'
         _guard_scripts_folder(directory)
-        cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
         pinned_here = isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute()
         given, rest = _leading_values(argv)
@@ -2796,9 +2802,18 @@ def main(argv=None):
             parser.add_argument('--package', type=Path)
             parser.add_argument('--metadata-only', action='store_true')
             parser.add_argument('--dismiss')
+            parser.add_argument('--rebind-state', action='store_true',
+                                help='the vault folder was moved or renamed: bind its state to this path')
+            parser.add_argument('--restore-changed', action='store_true',
+                                help='put changed Beyin files back to the installed text, keeping a copy of each')
             args = parser.parse_args(argv)
-            if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None):
+            # Passed only when typed: an updater from before these options is called as before.
+            repairs = {name: True for name in ('rebind_state', 'restore_changed') if getattr(args, name)}
+            if args.command != 'update' and (args.check or args.plan or args.package or args.metadata_only or args.dismiss is not None
+                                             or repairs):
                 parser.error('update options require the update command')
+            if repairs and (args.check or args.metadata_only or args.dismiss is not None):
+                parser.error('--rebind-state and --restore-changed cannot use --check, --metadata-only or --dismiss')
             if args.metadata_only and (not args.check or args.package or args.dismiss is not None):
                 parser.error('--metadata-only requires --check and cannot use --package or --dismiss')
             if args.dismiss is not None and (args.check or args.plan or args.package):
@@ -2807,8 +2822,8 @@ def main(argv=None):
                 import beyin_v3_releases as releases
                 if args.metadata_only: result = releases.check(vault, state)
                 elif args.dismiss is not None: result = releases.dismiss(vault, state, args.dismiss)
-                elif args.plan: result = updater.update(vault, state, args.package, preview=True)
-                else: result = updater.update(vault, state, args.package, args.check)
+                elif args.plan: result = updater.update(vault, state, args.package, preview=True, **repairs)
+                else: result = updater.update(vault, state, args.package, args.check, **repairs)
             elif args.command == 'rollback': result = updater.rollback(vault, state)
             else: result = updater.recover(vault, state)
             if human:
@@ -2850,6 +2865,10 @@ def main(argv=None):
         error = {'error': type(exc).__name__, 'message': str(exc)}
         if command in ('receipt-forget-preview', 'receipt-forget'):
             error = {'error': 'PreviewError', 'message': 'Could not load local receipt preview configuration'}
+        elif state is not None and str(exc) == 'runtime belongs to another vault' and hasattr(cli, 'moved_vault_hint'):
+            error['hint'] = cli.moved_vault_hint(state, vault)
+        elif state is not None and hasattr(cli, 'state_write_refused') and cli.state_write_refused(exc, state):
+            error['hint'] = cli.STATE_WRITE_REFUSED_HINT  # update, rollback and the other commands that never reach the CLI
         if human:
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:

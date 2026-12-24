@@ -794,11 +794,6 @@ ERROR_HINTS = {
                              "ya da gpt-N-luna[-YYYY-AA-GG]."),
     "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
                                  "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
-    # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
-    "runtime belongs to another vault": (
-        "Bu state baska bir vault yoluna bagli. Vault tasindiysa ya da adi degistiyse paketteki kurucuyu "
-        "yeni vault yolu, ayni --state ve --rebind-state ile calistir; eski yol hala duruyorsa kurucu reddeder. "
-        "Ayrinti: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md"),
 }
 # A sandboxed client (a workspace-write profile, a restricted Windows token) can run the CLI in the
 # vault but not write the runtime state outside it. The hook already answers that case from the
@@ -846,6 +841,48 @@ DAMAGED_REPAIRS = {
                        'dosyasini yedege tasiyin (ornegin memory.sqlite3.bozuk), sonra beyin.py sync ve '
                        'beyin.py sync --recover-views calistirin.'),
 }
+def python_command():
+    """What a person types before beyin.py on this system."""
+    return "py -3" if os.name == "nt" else "python3"
+
+
+def moved_vault_hint(state, vault):
+    """The way out of "runtime belongs to another vault" (#593): both folders and one next step.
+
+    The index names the folder it was built for, and a moved vault still reaches it through the pin.
+    While that folder still exists this one may be a copy, and the installer refuses to rebind it."""
+    old = None
+    try:
+        database = Path(state) / "memory.sqlite3"
+        db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        try:
+            row = db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+        finally:
+            db.close()
+        old = row[0] if row else None
+    except (OSError, ValueError, sqlite3.Error):
+        try:  # before the first sync there is no index: the install record names the folder
+            old = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8")).get("vault")
+        except (OSError, ValueError, AttributeError):
+            pass
+    old = old if isinstance(old, str) else None
+    vault = Path(vault)
+    lines = ["Beyin'in kayıtları başka bir klasör yoluna bağlı.",
+             "Eski yol: " + (old or "okunamadı"), "Yeni yol: " + str(vault)]
+    rebind = python_command() + " beyin.py update --rebind-state"
+    if old and os.path.lexists(old):
+        lines.append("Eski klasör hala duruyor; bu klasör onun kopyası olabilir. Eski klasörde çalışmaya devam edin. "
+                     "İkisini de ayrı ayrı kullanmak için: "
+                     "https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md")
+        lines.append("Eski klasörü artık kullanmıyorsanız başka bir yere taşıyın, sonra bu klasörde çalıştırın: " + rebind)
+        return "\n".join(lines)
+    same_parent = old and Path(old).parent == vault.parent
+    lines.append("En kolay çözüm: " + ('klasöre eski adını geri verin ("' + Path(old).name + '").' if same_parent
+                                       else "klasörü eski yerine, eski adıyla geri taşıyın."))
+    lines.append("Klasör yeni yolunda kalacaksa bu klasörde çalıştırın: " + rebind)
+    return "\n".join(lines)
+
+
 GIT_CONFLICT_REPAIR = ('Dosyada git cakisma isaretleri var: iki surumu birlestirip <<<<<<<, ======= ve >>>>>>> '
                        'satirlarini kaldirin. ')
 
@@ -4718,6 +4755,8 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = exc.beyin_hint
         elif args.command in ("recap", "history", "journey", "observation", "learn", "audit") and index_locked(exc):
             error["hint"] = INDEX_LOCKED_HINT
+        elif isinstance(exc, ValueError) and str(exc) == "runtime belongs to another vault" and state is not None:
+            error["hint"] = moved_vault_hint(state, vault)
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
         elif args.command in ("sync", "receipt", "note-read") and state is not None and state_write_refused(exc, state):

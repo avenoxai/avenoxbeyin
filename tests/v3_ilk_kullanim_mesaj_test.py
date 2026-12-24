@@ -38,6 +38,84 @@ entry = load('ilk_kullanim_entry', ROOT / 'scripts/beyin_entry.py')
 cli = load('ilk_kullanim_cli', ROOT / 'scripts/beyin_v3.py')
 
 
+class InstalledCase(unittest.TestCase):
+    """One installed vault with ordinary notes and two folders the built-in privacy filter holds."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='v3-ilk-kullanim-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.vault, self.state = self.root / 'Beynim', self.root / 'state'
+        self.vault.mkdir()
+        self.env = isolated_env(self.root / 'home')
+        self.note('Müşteriler/Selin.md', 'Selin ile sözleşme eylülde yenilenecek.\n')
+        self.note('Finans/kira.md', 'Kira gideri.\n')
+        self.note('Notlar/kahve.md', 'Kahve tarifi on beş gram.\n')
+        installed = install(self.vault, self.state, self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+
+    def note(self, name, text):
+        path = self.vault / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        return path
+
+    def run_beyin(self, *args, vault=None):
+        vault = vault or self.vault
+        return run_python(vault / 'beyin.py', args, vault, self.env)
+
+    def beyin(self, *args, code=0, vault=None):
+        done = self.run_beyin(*args, vault=vault)
+        self.assertEqual(done.returncode, code, done.stderr.decode('utf-8', 'replace'))
+        return (done.stdout if code == 0 else done.stderr).decode('utf-8').replace('\r\n', '\n')
+
+    def data(self, *args, code=0):
+        return json.loads(self.beyin(*args, code=code))
+
+
+class MovedVaultTest(InstalledCase):
+    def test_the_error_names_both_folders_the_simplest_fix_and_one_command(self):
+        self.beyin('sync')
+        new = self.root / 'Yeni Beynim'
+        self.vault.rename(new)
+        error = json.loads(self.beyin('context', 'kahve', code=1, vault=new))
+        self.assertEqual(error['message'], 'runtime belongs to another vault')
+        for text in (str(self.vault), str(new), 'eski adını geri verin ("Beynim")', PY + ' beyin.py update --rebind-state'):
+            self.assertIn(text, error['hint'])
+        human = self.beyin('doctor', '--human', code=1, vault=new)
+        self.assertIn(error['hint'], human)  # with its Turkish letters
+        self.assertNotIn('belongs to another', human)
+
+    def test_a_copy_beside_the_original_is_not_told_to_take_the_state_over(self):
+        self.beyin('sync')
+        hint = cli.moved_vault_hint(self.state, self.root / 'kopya')
+        self.assertIn('Eski klasör hala duruyor', hint)
+        self.assertNotIn('eski adını geri verin', hint)
+
+    def test_before_the_first_sync_the_install_record_names_the_old_folder(self):
+        self.assertFalse((self.state / 'memory.sqlite3').exists())
+        self.assertIn(str(self.vault), cli.moved_vault_hint(self.state, self.root / 'x'))
+
+    def test_update_hands_the_two_repair_options_to_the_updater(self):
+        (self.vault / '.claude/scripts/beyin_v3_update.py').write_text(
+            'def update(vault, state, package=None, check=False, **options):\n'
+            '    return {"status": "noop", "version": "3.0.0", "options": options}\n', encoding='utf-8')
+        cases = ((('--rebind-state',), {'rebind_state': True}), (('--restore-changed',), {'restore_changed': True}),
+                 (('--plan', '--rebind-state', '--restore-changed'),
+                  {'preview': True, 'rebind_state': True, 'restore_changed': True}), ((), {}))
+        for flags, options in cases:
+            with self.subTest(flags=flags):
+                self.assertEqual(self.data('update', *flags)['options'], options)
+        for args in (('update', '--check', '--rebind-state'), ('rollback', '--rebind-state'), ('recover', '--restore-changed')):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_beyin(*args).returncode, 2)
+
+    def test_the_updaters_own_moved_vault_error_gets_the_same_way_out(self):
+        (self.vault / '.claude/scripts/beyin_v3_update.py').write_text(
+            'def update(*args, **options):\n    raise ValueError("runtime belongs to another vault")\n', encoding='utf-8')
+        self.assertIn('--rebind-state', self.data('update', code=1)['hint'])
+
+
 class HookGuardTest(unittest.TestCase):
     ARGV = ['/opt/py 3/bin/python3', "/tmp/Ali'nin Kasası/.claude/scripts/beyin_v3_hook.py", '--vault', "/tmp/Ali'nin Kasası",
             '--state', '/tmp/state', '--harness', 'claude']
