@@ -147,6 +147,22 @@ class StateRetentionTest(unittest.TestCase):
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (retention.MARKS_KEY, '{not json'))
         self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
 
+    def test_a_day_with_a_past_date_does_not_age_recent_events(self):
+        # An empty clock battery: one day runs with an old year, then the clock is right again.
+        self.note('hot', revisions=6)
+        retention.maintain(self.store, now=T0)
+        self.store.update_task('hot', 6, {'status': 'yanlış yıl'})
+        past = T0 - 7 * 365 * DAY
+        self.assertEqual(retention.maintain(self.store, now=past)['events_removed'], 0)
+        self.assertEqual(retention.maintain(self.store, now=past + DAY)['events_removed'], 0)
+        kept = self.sequences('hot')
+        self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        self.assertEqual(retention.compact(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # The window still ends: a full one after the wrong day, the old snapshots go.
+        self.assertGreater(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
     def test_busy_index_skips_without_error(self):
         self.note('hot', revisions=15)
         busy = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)

@@ -154,21 +154,34 @@ def _marks(db):
         if (isinstance(item, list) and len(item) == 2 and
                 all(type(part) is int and part >= 0 for part in item)):
             marks.append((item[0], item[1]))
-    return sorted(marks)
+    return marks  # in the order they were saved
 
 
 def _cutoff(marks, now):
     """Largest sequence that existed at least EVENT_RETENTION_DAYS ago, or 0."""
     threshold = now - EVENT_RETENTION_DAYS * 86400
-    return max((sequence for at, sequence in marks if at <= threshold), default=0)
+    return max((sequence for at, sequence in _dated(marks, now) if at <= threshold), default=0)
+
+
+def _dated(marks, now):
+    """Marks with the earliest time each can really have.
+
+    None is older than a mark saved before it. A date that goes back (an empty clock battery, a
+    wrong year) would otherwise make yesterday's events look years old once the clock is right again."""
+    newest, dated = 0, []
+    for at, sequence in marks:
+        if at <= now:
+            newest = at = max(newest, at)
+        dated.append((at, sequence))
+    return dated
 
 
 def _record_mark(db, now):
     """Save today's MAX(sequence); keep only the marks that can still decide an age."""
-    # A mark from a clock that ran ahead says nothing about age; drop it.
-    marks = [mark for mark in _marks(db) if mark[0] <= now]
-    if not marks or now - marks[-1][0] >= MARK_INTERVAL_SECONDS:
-        top = db.execute('SELECT COALESCE(MAX(sequence), 0) FROM events').fetchone()[0]
+    top = db.execute('SELECT COALESCE(MAX(sequence), 0) FROM events').fetchone()[0]
+    # A mark dated after `now` ages nothing. It stays while it can be real: this clock may be the wrong one.
+    marks = [mark for mark in _dated(_marks(db), now) if mark[0] <= now or mark[1] <= top]
+    if not marks or not 0 <= now - marks[-1][0] < MARK_INTERVAL_SECONDS:
         marks.append((int(now), int(top)))
     cutoff = _cutoff(marks, now)
     threshold = now - EVENT_RETENTION_DAYS * 86400
