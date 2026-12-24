@@ -823,7 +823,9 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         pending_receipt = folder / (digest + ".pending-receipt")
         pending_knowledge = folder / (digest + ".pending-knowledge")
         next_prompt = event == "UserPromptSubmit"
-        context_mode = harness == "claude" and os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context"
+        # In the global bridge, installing the event is the choice; the variable is the vault's own switch.
+        context_mode = harness == "claude" and (bridge_cli is not None
+                                                or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
         # The global bridge defers only for a session whose UserPromptSubmit reached it (#1581): an
         # older install without that hook keeps the blocking Stop instead of a notice nobody delivers.
         prompt_seen = folder / (digest + ".prompt")

@@ -47,7 +47,7 @@ EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # installed command line stays the one older bridges parse, and they answer {} for this event.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
-# Delivers a deferred receipt reminder (BEYIN_V3_RECEIPT_REMINDER=context) on the next prompt
+# Installing it defers the receipt and context-fill reminders to the next prompt
 # (#1581). Installed only when asked for (--event UserPromptSubmit); the installed command line
 # does not name it, so an older bridge still parses that line and answers {} for the event.
 NEXT_PROMPT_EVENT = 'UserPromptSubmit'
@@ -1987,8 +1987,6 @@ def _main(argv=None):
         prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
         if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
-        if event == NEXT_PROMPT_EVENT and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') != 'context':
-            print(quiet); return 0  # the default blocking Stop needs nothing on the prompt
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
         # session folder the plugin sends may select a project root, never the process directory.
         if args.harness == 'opencode' and not isinstance(payload.get('cwd'), str):
@@ -2090,6 +2088,7 @@ def _main(argv=None):
                 event in ('SessionEnd', 'PreCompact') or (event == 'SessionStart' and payload.get('source') == 'compact')):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
+            _prompt_marker(state, payload, '.pending-context-fill').unlink(missing_ok=True)  # the count is stale now
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
@@ -2097,7 +2096,7 @@ def _main(argv=None):
             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
-                if (reminder and args.harness == 'claude' and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') == 'context'
+                if (reminder and args.harness == 'claude'
                         and _prompt_marker(state, payload, '.prompt').is_file()):
                     # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
                     try:

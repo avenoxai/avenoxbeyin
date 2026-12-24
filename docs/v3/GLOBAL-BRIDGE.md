@@ -302,7 +302,7 @@ receipt kapsamı iddia edilmez. Ajan kayıt yazmadan kapanırsa worker özet uyd
 ### Ertelenmiş hatırlatma (isteğe bağlı)
 
 Claude Code'da Stop'un engellenmesi yerine hatırlatmayı sonraki mesajda görmek için
-köprüyü bu olayla kur ve `BEYIN_V3_RECEIPT_REMINDER=context` ayarla:
+köprüyü bu olayla kur. Ortam değişkeni gerekmez:
 
 ```sh
 python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --install --event UserPromptSubmit
@@ -312,9 +312,9 @@ Tek başına verildiğinde varsayılan dört olaya eklenir; olay kümesi daralt�
 da seçilmelidir. Kurulunca her mesajda kısa bir Python süreci çalışır. Bu olay kuyruğa
 girmez, checkpoint yazmaz, senkronizasyon veya arama başlatmaz; yalnız aynı oturumun
 bekleyen receipt ya da bağlam doluluğu hatırlatmasını bir kez ekler. Hatırlatma başka
-oturuma taşınmaz: oturum yeni mesaj almadan kapanırsa gösterilmez. Değişken ayarlı değilse
-veya olay kurulu değilse Stop eskisi gibi engeller. Olayı kaldırmak için kurulumu
-`--event UserPromptSubmit` olmadan yinele.
+oturuma taşınmaz: oturum yeni mesaj almadan kapanırsa gösterilmez. Bağlam sıkıştırılınca
+bekleyen doluluk hatırlatması silinir. Olay kurulu değilse Stop eskisi gibi engeller. Olayı
+kaldırmak için kurulumu `--event UserPromptSubmit` olmadan yinele.
 
 Vault'un kendi Antigravity hook'u (`.agents/hooks.json`) da proje etiketini aynı kuralla,
 ilk `workspacePaths` girdisinden alır. 3.9.0 ve öncesinde vault içindeki Antigravity
