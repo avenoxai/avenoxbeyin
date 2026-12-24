@@ -337,6 +337,26 @@ class BatchSelectedSourceTest(BatchFiles):
         self.assertEqual(before, [card['path'].read_bytes() for card in cards])
         self.no_submissions()
 
+    def test_block_list_extra_links_are_sent_and_a_local_one_is_still_refused(self):
+        self.configure()
+        rows = {}
+        for name, item in (('acik', 'https://example.org/kaynak'), ('yerel', 'http://127.0.0.1/ic')):
+            saved = yakala.capture(self.vault, url='https://example.com/' + name, why='Incele.', state=self.state)
+            path = self.vault / saved['path']
+            # Obsidian saves a list property as `- item` lines.
+            path.write_text(path.read_text(encoding='utf-8').replace('\n---\n', '\nek_urller:\n  - ' + item + '\n---\n', 1),
+                            encoding='utf-8')
+            rows[name] = saved['id']
+        preview = {row['id']: row['hata'] for row in self.bulk()['kartlar']}
+        self.assertEqual(preview[rows['acik']], '')
+        self.assertIn('yerel IP', preview[rows['yerel']])
+        result = self.submit(ids=[rows['acik']])
+        self.assertEqual(self.members(result)[0]['extra_urls'], ['https://example.org/kaynak'])
+        path = yakala.find_card(self.vault, rows['acik'], self.state)['path']
+        self.assertIn('ek_urller:\n  - https://example.org/kaynak\n', path.read_text(encoding='utf-8'))
+        with self.assertRaisesRegex(ValueError, 'yerel IP'):
+            yakala.enqueue_agent(self.vault, self.state, rows['yerel'], 'Incele.')
+
 
 class BatchQueueTest(BatchFiles):
     def test_manifest_every_job_and_card_are_durable_before_one_wakeup(self):
