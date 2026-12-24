@@ -120,7 +120,8 @@ def save_settings(state, enabled):
             os.chmod(temporary, 0o600)
             json.dump(data, handle)
             handle.write('\n')
-        os.replace(temporary, path)
+        from beyin_v3_preferences import replace_file
+        replace_file(temporary, path)
     finally:
         if temporary and os.path.exists(temporary):
             try:

@@ -1002,6 +1002,17 @@ def _kept_header(meta, original):
     return lines
 
 
+def _replace(source, destination):
+    """os.replace; a target another program holds open for a moment on Windows gets the core's short retries."""
+    try:
+        os.replace(source, destination)
+    except PermissionError as exc:
+        if getattr(exc, 'winerror', None) not in (5, 32, 33):
+            raise
+        from beyin_v3_sync import _safe_replace  # loaded only when needed: the capture window starts without it
+        _safe_replace(source, destination)
+
+
 def _atomic_text(path, text, prefix='.yakala-'):
     """Replace in the same directory; no plaintext staging file survives a failed write/replace."""
     path = Path(path)
@@ -1011,7 +1022,7 @@ def _atomic_text(path, text, prefix='.yakala-'):
         stream = os.fdopen(fd, 'w', encoding='utf-8', newline='\n')
         with stream:
             stream.write(text)
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         if stream is None:
             os.close(fd)
@@ -10712,7 +10723,7 @@ def _agent_json(path, value):
             stream.write(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
         if os.name != 'nt':
             directory = os.open(path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
             try:
@@ -11923,7 +11934,7 @@ def _atomic_bytes(path, data):
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     except BaseException:
         try:
             os.unlink(temporary)
