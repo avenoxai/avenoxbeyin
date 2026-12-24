@@ -35,7 +35,8 @@ SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
                            'until', '!', '{'), '')}
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
-CD = {'cd', 'pushd', 'chdir', 'set-location', 'sl'}
+ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
+CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
 YAZAN = {'out-file', 'set-content', 'add-content'}
 PS_YOL = {'-filepath', '-path', '-literalpath'}
 PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
@@ -288,13 +289,13 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
     elif '\n' in komut:  # tek satırda heredoc olmaz; uzun satırda aramak iç komutla birlikte kancanın süresini aşar
         # Kabuğa verilmeyen heredoc gövdesi komut değil metindir.
         komut = HEREDOC.sub(lambda m: m.group(0) if kabuga_gider(m) else m.group('bas') + m.group('kalan'), komut)
-    yigin, onceki = [], None
+    yigin, onceki, itilen = [], None, None  # itilen: pushd yığını, (klasör, altındaki yığın)
     for olay in parcala(komut, powershell):
         if olay[0] == '(':
-            yigin.append((cwd, onceki))
+            yigin.append((cwd, onceki, itilen))
             continue
         if olay[0] == ')':
-            cwd, onceki = yigin.pop() if yigin else (cwd, onceki)
+            cwd, onceki, itilen = yigin.pop() if yigin else (cwd, onceki, itilen)
             continue
         if olay[0] == 'yaz':
             hedefler = [olay[1]]
@@ -303,9 +304,16 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
             if not sozcukler:
                 continue
             ad, argumanlar = program(sozcukler[0]), sozcukler[1:]
-            if ad in CD or ad == 'popd':
-                yer = [a for a in argumanlar if a == '-' or not a.startswith('-')] or ['~']
-                cwd, onceki = onceki if ad == 'popd' or yer[0] == '-' else coz(yer[0], cwd), cwd
+            if ad in GERI:
+                if itilen:  # boşsa popd hata verir, klasör değişmez
+                    (cwd, itilen), onceki = itilen, cwd
+                continue
+            if ad in CD:
+                # Klasörsüz Push-Location yalnız bulunulan yeri iter, cd ise eve gider
+                yer = [a for a in argumanlar if a == '-' or not a.startswith('-')] or ['.' if ad in ITEN else '~']
+                if ad in ITEN:
+                    itilen = (cwd, itilen)
+                cwd, onceki = onceki if yer[0] == '-' else coz(yer[0], cwd), cwd
                 continue
             if ad == 'git' and 'git-destructive' in acik:
                 neden = git_nedeni(argumanlar)

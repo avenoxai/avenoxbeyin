@@ -158,6 +158,21 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi('no-code-in-vault', (f'cd {yer} && cd - && echo x > a.py', f'pushd {yer}; ls; popd; echo x > a.py'))
         self.hepsi(None, (f'cd {yer} && cd - && cd - && echo x > a.py', 'cd - && echo x > a.py', 'cd && echo x > a.py'))
 
+    def test_push_location_is_followed_like_pushd(self):
+        self.hepsi(None, (
+            'Push-Location ../proje; try { Set-Content a.py x } finally { Pop-Location }',
+            'Push-Location -Path ../proje; Set-Content a.py x; Pop-Location'), arac='PowerShell')
+        self.hepsi('no-code-in-vault', (
+            'Push-Location ../proje; try { ls } finally { Pop-Location }; Set-Content a.py x',
+            'Push-Location; Set-Content a.py x', 'Push-Location; cd ../proje; Pop-Location; Set-Content a.py x'), arac='PowerShell')
+
+    def test_popd_returns_to_the_pushed_directory(self):
+        yer = self.proje.as_posix()
+        self.hepsi('no-code-in-vault', (
+            f'pushd {yer}; cd src; ls; popd; echo x > a.py', f'pushd {yer}; pushd src; popd; popd; echo x > a.py',
+            f'pushd {yer}; (pushd src; ls); popd; echo x > a.py', 'popd; echo x > a.py'))
+        self.hepsi(None, (f'pushd {yer}; pushd src; popd; echo x > a.py', f'cd {yer}; popd; echo x > a.py'))
+
     def test_powershell_parameters_do_not_hide_the_target(self):
         self.hepsi('no-code-in-vault', (
             'Set-Content -Force a.ps1 -Value x', 'Add-Content -Encoding utf8 a.ps1 x', "'x' | Out-File -Append a.py",
