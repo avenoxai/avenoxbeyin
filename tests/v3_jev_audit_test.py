@@ -132,6 +132,30 @@ class JevAuditTest(unittest.TestCase):
         self.assertNotIn('Quartz deploy steps', raw_log)
         self.assertNotIn('Quartz pricing', raw_log)
 
+    def test_row_after_an_interrupted_line_stays_readable(self):
+        log_path = advisor._audit_log_path(self.state)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_bytes(b'{"at": "2026-01-01", "no')
+        advisor._write_audit_log(self.state, {'at': 'ş1'})
+        advisor._write_audit_log(self.state, {'at': 'ş2'})
+        self.assertEqual(log_path.read_bytes(),
+                         '{"at": "2026-01-01", "no\n{"at": "ş1"}\n{"at": "ş2"}\n'.encode('utf-8'))
+
+        calls = self.state / 'jev-calls.jsonl'
+        calls.write_bytes(b'{"purpose": "retrieval", "at"')
+        for _ in range(2):
+            client.log_event(self.state, dict(purpose='retrieval', mode='on', latency_ms=5, network_requests=1))
+        self.assertEqual(client._recent(self.state)['calls'], 2)
+        self.assertEqual(calls.read_bytes().count(b'\n'), 3)
+
+    def test_new_logs_start_without_an_empty_line(self):
+        advisor._write_audit_log(self.state, {'at': '1'})
+        self.assertEqual(advisor._audit_log_path(self.state).read_bytes(), b'{"at": "1"}\n')
+        client.log_event(self.state, dict(purpose='retrieval', mode='on'))
+        raw = (self.state / 'jev-calls.jsonl').read_bytes()
+        self.assertTrue(raw.startswith(b'{') and raw.endswith(b'}\n'))
+        self.assertEqual(raw.count(b'\n'), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
