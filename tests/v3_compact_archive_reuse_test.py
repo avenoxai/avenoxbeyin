@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest import mock
 
@@ -107,6 +108,19 @@ class ArchiveReuseTest(unittest.TestCase):
         self.assertEqual(choose(self.target / 'yok'), 'Arşiv')
         self.archives.mkdir()
         self.assertEqual(choose(self.target), 'Arşiv')  # an existing Arşiv/ stays in use
+
+    def test_the_turkish_name_wins_in_any_case_and_unicode_form(self):
+        # A Mac writes ş as two characters (NFD); Linux took that folder, `arşiv` and `ARŞİV` for other names.
+        (self.target / 'Archive').mkdir()
+        for name in (unicodedata.normalize('NFD', 'Arşiv'), 'arşiv', 'ARŞİV'):
+            with self.subTest(ascii(name)):
+                (self.target / name).mkdir()
+                chosen = self.target / compact_module.archive_directory(self.target)
+                self.assertTrue(chosen.exists() and chosen.samefile(self.target / name), ascii(chosen.name))
+                # What a disk that keeps the forms apart does: `Arşiv` itself is not there.
+                with mock.patch.object(compact_module.os.path, 'lexists', return_value=False):
+                    self.assertEqual(ascii(compact_module.archive_directory(self.target)), ascii(name))
+                (self.target / name).rmdir()
 
     def test_a_linked_archive_folder_is_not_followed(self):
         outside = self.vault.parent / 'outside'

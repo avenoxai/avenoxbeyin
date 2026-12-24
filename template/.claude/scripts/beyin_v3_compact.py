@@ -129,17 +129,21 @@ def archive_directory(target):
     """Name of the archive folder beside the companion files: an existing one, else `Arşiv` (#1269).
 
     `Arşiv` wins when it exists, and two alternatives are not guessed between. The name comes back as the
-    folder spells it: `archive` answers to `Archive` on macOS and Windows only, and a Linux machine that
-    shares the vault would open a second folder.
+    folder spells it: `archive` answers to `Archive`, and an NFD `Arşiv` from a Mac to `Arşiv`, on macOS
+    and Windows only, and a Linux machine that shares the vault would open a second folder.
     """
     if os.path.lexists(target / ARCHIVE_DIRECTORY):
         return ARCHIVE_DIRECTORY
+    names = {}
     try:
         with os.scandir(target) as entries:
-            found = [entry.name for entry in entries
-                     if entry.name.casefold() in ARCHIVE_ALTERNATIVES and entry.is_dir(follow_symlinks=False)]
+            for entry in entries:
+                name = unicodedata.normalize('NFC', entry.name).casefold().replace('i\u0307', 'i')  # İ
+                if name in ('arşiv', *ARCHIVE_ALTERNATIVES) and entry.is_dir(follow_symlinks=False):
+                    names.setdefault(name == 'arşiv', []).append(entry.name)
     except OSError:
-        found = []
+        pass
+    found = names.get(True) or names.get(False, ())
     return found[0] if len(found) == 1 else ARCHIVE_DIRECTORY
 
 

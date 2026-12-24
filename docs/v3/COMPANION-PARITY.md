@@ -317,7 +317,7 @@ Düzeltme dört parçadır:
   `## Beklemede` bölümünden de hiçbir satır taşınmaz (#1284).
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
   `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. `Arşiv` yoksa ve companion klasöründe `Arsiv` ya da
-  `Archive` klasörlerinden yalnız biri varsa (büyük/küçük harf fark etmez) o klasör kullanılır (#1269). İkisi ya da `Arşiv` ile biri birlikte varsa `Arşiv`
+  `Archive` klasörlerinden yalnız biri varsa (büyük/küçük harf fark etmez) o klasör kullanılır (#1269). `arşiv` ya da `ARŞİV` diye yazılmış klasör de `Arşiv` sayılır. İkisi ya da `Arşiv` ile biri birlikte varsa `Arşiv`
   kullanılır ve öbür klasördeki eski yedekler aranmaz; dosyaları tek klasörde topla. Tek istisna #1289: arşiv bir klasör derinde
   olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya
   `./` ile başlayan hedeflerinin önüne `../` eklenir. Bağlantı arşivden aynı dosyaya gider.
