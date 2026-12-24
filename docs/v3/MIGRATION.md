@@ -302,7 +302,8 @@ device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, also wit
 extension), `<>:"|?*` or control characters, a backslash, a folder or file name
 ending in a dot or space, a name over 255 UTF-8 bytes, a source over 512 UTF-8
 bytes, and another Unicode form (NFC/NFD) of a folder or file that already exists.
-Existing files keep their names; reading and editing them is unchanged.
+Existing files keep their names; `note-read` and `note-edit` still open them, on macOS
+and Linux also in a folder whose name ends in a dot (`Örnek A.Ş./plan.md`).
 Use normal deliberate source editing for subsequent revisions. Private source
 metadata continues to control retrieval; `visibility: private` is excluded from
 internal/public context. Migration is not permission to expose Companion data.

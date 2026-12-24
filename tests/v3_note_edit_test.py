@@ -18,7 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine
-from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, Utf8InputError, locked
+from beyin_v3_notes import LOCAL_DIRECTORY, NoteConflict, Utf8InputError, _source_name, locked
 from v3_package_helpers import inherited_env
 
 SPEC = importlib.util.spec_from_file_location('note_cli', ROOT / 'scripts/beyin_v3.py')
@@ -1048,6 +1048,25 @@ class NoteEditTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.engine.note_edit({'source': source, 'expected_sha256': None, 'content': 'x'})
         self.assertEqual(list(self.vault.iterdir()), [])
+
+    @unittest.skipIf(os.name == 'nt', 'Windows drops a dot or space at the end of a name.')
+    def test_existing_notes_in_a_folder_that_ends_with_a_dot_or_space_read_and_edit(self):
+        # `Örnek A.Ş.` is an ordinary company folder on macOS and Linux, and sync indexes its notes.
+        for folder in ('Projeler/Örnek A.Ş.', 'notes/Dr.', 'notes/Ek '):
+            source = folder + '/plan.md'
+            with self.subTest(source=source):
+                path = self.write(source, 'Teslim salı günü.\n'.encode('utf-8'))
+                self.assertEqual(self.engine.note_read(source)['source'], source)
+                edited = self.engine.note_edit(self.request('salı', 'çarşamba', source))
+                self.assertEqual((edited['status'], edited['source']), ('written', source))
+                self.assertEqual(path.read_text(encoding='utf-8'), 'Teslim çarşamba günü.\n')
+                # Only a note that is there: no new name beside it, and nothing on Windows.
+                for missing in (folder + '/yeni.md', folder + './plan.md'):
+                    with self.assertRaises(ValueError):
+                        self.engine.note_edit({'source': missing, 'expected_sha256': None, 'content': 'x'})
+                with patch.object(os, 'name', 'nt'), self.assertRaisesRegex(ValueError, 'only visible'):
+                    _source_name(source, creating=False, root=self.vault)
+                self.assertEqual([entry.name for entry in path.parent.iterdir()], ['plan.md'])
 
     def test_managed_frontmatter_rejected_even_with_bom_crlf_or_new_content(self):
         headers = ['kind: task', 'kind: receipt', 'kind: receipt-index', 'generated: true',
