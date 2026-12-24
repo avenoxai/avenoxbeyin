@@ -376,6 +376,11 @@ def _front_values(text, keys):
     return found
 
 
+def untitled(stem):
+    """Obsidian's name for a new note. `Adsız 2` counts notes nobody named yet, not copies of `Adsız`."""
+    return fold(stem) in ('adsiz', 'untitled')
+
+
 def flat_front_value(value):
     """A one-line YAML value as text, read as sync reads it; None when sync would reject it.
 
@@ -755,12 +760,22 @@ def _only_entry_bytecode(cache):
         return False
 
 
+def _differs(first, second):
+    """True only when both files could be read and hold different bytes."""
+    try:
+        return not second.is_symlink() and (first.stat().st_size != second.stat().st_size
+                                            or first.read_bytes() != second.read_bytes())
+    except OSError:
+        return False
+
+
 def boundary(vault):
     """Repository and vault-root boundary checks; information for the doctor.
 
     The MMS denetci guards four invariants here: one code root inside the vault
     (node_modules / venv), one nested second repo, an Obsidian index above or
-    below the root, and privacy-facing leftovers. Each check reads only paths.
+    below the root, and privacy-facing leftovers. Each check reads only paths; two notes named
+    `Adsız` and `Adsız 2` are compared as well.
     The kasa check reports the sensitive folders the hygiene scans already
     exclude, naming the active guarantee instead of leaving it implicit.
     """
@@ -823,7 +838,8 @@ def boundary(vault):
         # A sync conflict copy ("Plan 2.md") counts only beside its original ("Plan.md");
         # a note that merely ends in a number is not a leftover.
         copy = re.fullmatch(r'(.+) \d{1,2}(\.md)', entry.name)
-        if entry.name.endswith(('.bak', '.orig', '.yedek')) or (copy and copy[1] + copy[2] in names):
+        if entry.name.endswith(('.bak', '.orig', '.yedek')) or (
+                copy and copy[1] + copy[2] in names and not (untitled(copy[1]) and _differs(entry, vault / (copy[1] + copy[2])))):
             leftovers.append(entry.name)
     if leftovers:
         report['backup_artifacts'] = leftovers

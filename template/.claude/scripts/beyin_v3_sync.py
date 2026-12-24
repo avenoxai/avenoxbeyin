@@ -28,7 +28,7 @@ from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_for
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
                             prune as prune_excluded, root_applied_keys, root_keys)
-from beyin_v3_hygiene import sensitive_excluded, sensitive_source
+from beyin_v3_hygiene import sensitive_excluded, sensitive_source, untitled
 from beyin_v3_projections import (EXTERNAL_REASON_PREFIX, _receipt_harness, external_work_reason, render, render_receipt, review_health,
                                   is_receipt_view_source, is_receipt_view_conflict, is_actionable_sync_warning,
                                   is_informational_sync_warning,
@@ -1642,9 +1642,11 @@ class SyncEngine:
                 relative = prefix + name
                 original = numbered_copy_of(name, siblings)
                 if original is not None:
-                    self.copy_candidates.append(self._copy_candidate(Path(directory), name, original))
-                    warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
-                                                                   'keep the right side and delete the other'})
+                    candidate = self._copy_candidate(Path(directory), name, original)
+                    if candidate['same_content'] is not False or not untitled(original[:-3]):
+                        self.copy_candidates.append(candidate)
+                        warnings.append({'source': relative, 'reason': 'possible file sync copy; compare it with the original, '
+                                                                       'keep the right side and delete the other'})
                 try:
                     # Path proof first: an outside-vault or symlinked source keeps its rejection reason.
                     path, resolved = self._scan_path(relative)
