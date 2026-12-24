@@ -2,9 +2,10 @@
 
 Rules, the newest handoff card and the topic overview used to take the whole opening, so Core.md
 opened as a read marker exactly where the complete rules started to fit. The vaults below have the
-sizes measured in the three issues; the text is synthetic. `opening(..., share=0)` is the same
-render with that floor's one source of room switched off: the opening of 3.31.0.
+sizes measured in the three issues; the text is synthetic. A share of 0 turns that floor off: the
+opening of 3.31.0.
 """
+import hashlib
 import io
 from itertools import product
 import json
@@ -169,6 +170,8 @@ class CrowdedOpeningTest(VaultTest):
             self.assertEqual(text, self.opening(store, 7000, 0)[0])
 
 
+SESSION = 'crowded'
+OWN = '· ' + hashlib.sha256(SESSION.encode()).hexdigest()[:8]  # how a card names the session that wrote it
 ASCII = str.maketrans('ğüşıöçİ·', 'gusiocI-')
 CARD = '## 2026-12-20 10:00 · yeni · abcdef12\n'
 KINDS = {
@@ -189,7 +192,7 @@ class HookOpeningTest(VaultTest):
         companion.save_context(store.state_dir, budget)
         output = io.StringIO()
         argv = ['hook', '--vault', str(store.vault_root), '--state', str(store.state_dir), '--harness', harness]
-        payload = dict(hook_event_name='SessionStart', session_id='crowded-' + harness)
+        payload = dict(hook_event_name='SessionStart', session_id=SESSION)
         with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
                 patch.object(sys, 'stdout', output), patch.object(hook, 'HOOK_BUDGET', 60), \
                 patch.object(companion, 'IDENTITY_TOPIC_SHARE', share), \
@@ -224,11 +227,33 @@ class HookOpeningTest(VaultTest):
                         lifted.add((kind, harness))
         self.assertEqual(lifted, set(product(KINDS, ('claude', 'codex', 'hermes'))))
 
+    def test_older_cards_pay_before_the_topics_but_never_this_sessions_own(self):
+        files = vault(2769, 3241, 1300, 28, 270)
+        files['Last-Session.md'] = lines(CARD, '- Yapılan iş {i}.\n', 300) + 'NEWEST_CARD_END\n\n' + lines(
+            '## 2026-12-19 10:00 · eski · 12345678\n', '- Eski iş {i}.\n', 1500)
+        own = dict(files, **{'Last-Session.md': files['Last-Session.md'].replace('· 12345678', OWN)})
+        paid = 0
+        for older, harness in product((True, False), ('claude', 'codex', 'hermes')):
+            store = self.store(files if older else own)
+            for budget in range(5000, 9501, 500):
+                with self.subTest(older=older, harness=harness, budget=budget):
+                    before = self.delivered(store, harness, budget, 0)
+                    after = self.delivered(store, harness, budget, companion.IDENTITY_TOPIC_SHARE)
+                    self.assertIn('NEWEST_CARD_END', after['Last-Session.md'])
+                    # Nobody else pays, up to the few characters an omission pointer had saved.
+                    if not older:
+                        self.assertGreaterEqual(len(after['Last-Session.md']) + 5, len(before['Last-Session.md']))
+                    elif 'Eski iş' in after['Last-Session.md']:
+                        self.assertGreaterEqual(len(after['Threads.md']) + 5, len(before['Threads.md']))
+                        paid += len(after['Core.md']) > len(before['Core.md'])
+        self.assertTrue(paid, 'older cards alone cover the floor somewhere')
+
     def test_an_identity_that_stays_a_pointer_takes_nothing_from_the_topics(self):
-        # One short next step beside rules that just fit: what it could give still leaves only the pointer.
-        files = dict(vault(1000, 950, 0, 1, 0), **{
-            'Last-Session.md': lines(CARD, '- Yapılan iş {i}.\n', 140),
-            'Threads.md': '- **Sonraki adım:** laboratuvarı ara.\n'})
+        # One short next step beside rules that just fit: what it could give still leaves only the
+        # pointer. The older card is this session's own, so it does not pay (#1409).
+        files = vault(1000, 950, 220, 1, 0)
+        files.update({'Last-Session.md': files['Last-Session.md'].replace('· 12345678', OWN),
+                      'Threads.md': '- **Sonraki adım:** laboratuvarı ara.\n'})
         store = self.store(files)
         low, high = 1000, 5000  # the smallest budget that shows every rule
         while low < high:

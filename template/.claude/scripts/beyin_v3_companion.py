@@ -22,7 +22,7 @@ IDENTITY_WARN_SHARE = 400
 # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
 IDENTITY_SHARE = .25
 # Beside a core that fills the budget, the identity's floor may take at most this part of the
-# topics' room (#1239).
+# topics' room, once the older handoff cards have given theirs (#1239). 0 turns that floor off.
 IDENTITY_TOPIC_SHARE = .25
 # Pinned identity items (#1239) take at most this share of the opening budget.
 IDENTITY_PIN_SHARE = .10
@@ -2596,7 +2596,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         return lengths
 
     def companion(available, header_text=None, lift=0):
-        """lift: at most this many characters move from the topics to the identity's floor (#1239)."""
+        """lift: at most this many characters move to the identity's floor (#1239), out of the older
+        handoff cards first and then the topics."""
         parts = sections
         lengths = share(available, parts)
         if any(name == 'Kurallar.md' and lengths[i] < len(body) for i, (_, body, name) in enumerate(parts)):
@@ -2625,7 +2626,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if lift:
             who = next(i for i, item in enumerate(parts) if item[2] == identity)
             whole = len(parts[who][1])
-            spare = {i: int(lengths[i] * IDENTITY_TOPIC_SHARE) for i, item in enumerate(parts) if item[2] == 'Threads.md'}
+            spare = {}
+            for i, (_, body, name) in enumerate(parts):  # the handoff comes before the topics
+                if name == 'Last-Session.md' and handoff_card(body) and not own_card_span(body, str(session)[:8]):
+                    spare[i] = max(0, lengths[i] - needs[i])  # older cards, never this session's own (#1409)
+                elif name == 'Threads.md':
+                    spare[i] = int(lengths[i] * IDENTITY_TOPIC_SHARE)
             goal = min(whole, int(available * floors[identity]), lengths[who] + min(lift, sum(spare.values())))
             # An identity that would open as the omission pointer all the same takes nothing.
             if goal > MIN_USABLE_EXCERPT or goal == whole:
@@ -2831,14 +2837,14 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     elif report is not None and rules:
         report['Kurallar.md'] = rules
     # The identity that opens keeps its floor beside a core that fills the budget (#1239). It moves
-    # last, out of the topics alone, and only while the client still shows the whole text: every
-    # other section, and the hook's re-render of an oversized text, stay what they are without it.
+    # last, out of older handoff cards and the topics alone, and only while the client still shows the
+    # whole text: the rules, the newest card and the hook's re-render of an oversized text stay the same.
     limit = CLIENT_TEXT_LIMITS.get(harness)
 
     def fits(shown):
         return not limit or client_used + client_size(harness, shown + extra) <= limit[0]
 
-    if (opening_files or {}).get(identity, {}).get('clipped') and fits(text):
+    if IDENTITY_TOPIC_SHARE and (opening_files or {}).get(identity, {}).get('clipped') and fits(text):
         low, high = 0, int(budget * floors[identity])
         lift = high
         while low < high:
