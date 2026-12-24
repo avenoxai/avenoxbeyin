@@ -118,7 +118,9 @@ klasörünü silmez**. Ek olarak açılmış isteğe bağlı bileşenleri şu s�
    ile kaldır veya önceki sürüme dönüyorsan `python3 beyin.py rollback` çalıştır.
 5. En son, saklamak istemediğin makine-yerel indeks/geçmiş varsa önceden kaydettiğin
    state yolunu ve yedeğini doğrula; state klasörünü **ayrı, açık bir karar** olarak
-   sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir.
+   sil. Bu işlem geri alınamaz; varsayılan kaldırmanın parçası değildir. Varsayılan kurulumda
+   `beyin-v3/` yanındaki `beyin-v3-modules/` klasörü de kalır: yalnız derlenmiş modüller tutar,
+   silinebilir, başka bir kasan kullanıyorsa sonraki istemde yeniden kurulur.
 
 Birden çok harness veya Yakala kurulumu varsa 2. ve 3. adımları her etkin bileşen için tekrarla.
 Kapı, köprü ya da Yakala hiç kurulmadıysa o adımı geç. Kaldırmadan önce `beyin.py doctor`, işlem

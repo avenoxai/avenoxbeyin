@@ -186,8 +186,10 @@ dizini yazma izinli yollara ekle:
 ```
 
 Linux'ta varsayılan yol `~/.local/state/beyin-v3` olur. Yolun sende farklıysa listeye
-`effective_state` değerini yaz. Yanındaki `beyin-v3-modules` (ya da `<state>-modules`) klasörünü
-ekleme: kancalar oradaki derlenmiş kodu sandbox dışında çalıştırır.
+`effective_state` değerini yaz. Yanındaki `beyin-v3-modules` klasörünü ve onu içeren üst klasörü
+(`~/Library/Application Support`, `~/.local/state`) ekleme: kancalar oradaki derlenmiş kodu sandbox
+dışında çalıştırır. Bu önbellek yalnız varsayılan yerde açılır; `--state` ile başka bir yer seçtiysen
+ya da `beyin-v3` klasörünü taşıyıp yeniden kurduysan kullanılmaz.
 
 `beyin.py update` ve `beyin.py rollback`, kasandaki `.claude/settings.local.json` dosyasına
 ve `.claude/skills/` klasörüne de yazabilir. Bunlar korumalı yollar olduğu için sandbox

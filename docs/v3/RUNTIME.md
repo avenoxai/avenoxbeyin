@@ -191,18 +191,20 @@ Both clients call `shared_context(store, harness, query, **kwargs)` or `store.co
 ### Pasaj önbelleği ve süre sınırı
 
 Her kanca yeni bir Python süreci açar ve kasaya derlenmiş dosya yazılmaz. Modüller her istemde
-yeniden derlenmesin diye kanca, derlenmiş Beyin modüllerini runtime klasörünün yanında tutar:
-varsayılan kurulumda `beyin-v3-modules/`, `--state` ile seçilen yerde `<state>-modules/`. Klasör
-bilerek runtime klasörünün dışındadır; içindeki kod sandbox dışındaki kancada çalıştığı için onu
-sandbox'ın yazma izinli yollarına ekleme.
+yeniden derlenmesin diye kanca, derlenmiş Beyin modüllerini varsayılan `beyin-v3/` klasörünün
+yanındaki `beyin-v3-modules/` içinde tutar. Klasör bilerek `beyin-v3/` dışındadır; içindeki kod
+sandbox dışındaki kancada çalıştığı için onu sandbox'ın yazma izinli yollarına ekleme. Yeri state
+yolundan çıkarılmaz: `--state` ile başka bir yer seçilmişse önbellek açılmaz, modüller eskisi gibi
+her istemde derlenir.
 
 Her dosya, kaynağı ve derlenmiş içeriği birlikte kapsayan tek bir SHA-256 özetiyle denetlenir; tutmayan,
 eksik ya da yarım kalan dosya yok sayılır ve modül kaynaktan yeniden derlenir. Kanca yalnız kendi kurduğu,
 içinde `.beyin-v3-modules` işaret dosyası olan klasörü kullanır; aynı adlı başka bir klasöre dokunmaz ve o
 kurulumda önbellek açılmaz. Önbellek klasörü kasanın içindeyse, o klasör ya da runtime klasörü sembolik bağ
 ya da Windows junction'ıysa ya da (POSIX'te) başka bir hesap yazabiliyorsa da önbellek kullanılmaz.
-`python -B` ve `PYTHONDONTWRITEBYTECODE` önbelleği, kancanın başlattığı işçi dahil, kapatır. Klasör silinebilir,
-sonraki istem yeniden kurar.
+`python -B` ve `PYTHONDONTWRITEBYTECODE` önbelleği, kancanın başlattığı işçi dahil, kapatır. Klasör kasa ve
+Python sürümü başına yaklaşık 2 MB tutar, eski sürümlerin dosyaları kendiliğinden silinmez; istediğin zaman
+silebilirsin, sonraki istem yeniden kurar.
 
 İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
 [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).
