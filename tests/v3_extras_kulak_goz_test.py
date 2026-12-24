@@ -663,6 +663,24 @@ class FfmpegTest(unittest.TestCase):
             with self.assertRaises(kg.Hata):
                 kg.hazirla(bed, tmp / "is2", "video")
 
+    def test_frame_after_the_last_picture_is_the_last_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for fps, sound, kind in ((30, 4.1, "mp4"), (5, 4.1, "mp4"), (1, 4.1, "mp4"), (5, 7, "mp4"),
+                                     (5, 10, "mp4"), (5, 30, "mkv")):  # mkv: süre akışta değil, etikette
+                with self.subTest(fps=fps, sound=sound, kind=kind):
+                    video = tmp / f"v{fps}-{sound}.{kind}"
+                    code, out = kg.calistir([
+                        kg.arac("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s=160x120:r={fps}:d=4",
+                        "-f", "lavfi", "-i", f"sine=d={sound}", "-c:v", "mpeg4", "-c:a", "aac", str(video)])
+                    self.assertEqual(code, 0, out)
+                    frames = kg.kare_cikar(video, [2.0, sound], tmp / f"k{fps}-{sound}")
+                    self.assertEqual(len(frames), 2)
+                    self.assertTrue(all(Path(f["dosya"]).stat().st_size > 0 for f in frames))
+                    self.assertNotEqual(Path(frames[0]["dosya"]).read_bytes(), Path(frames[1]["dosya"]).read_bytes())
+                    last = kg.kare_cikar(video, [3.99 - 1 / fps], tmp / f"s{fps}-{sound}")[0]["dosya"]
+                    self.assertEqual(Path(last).read_bytes(), Path(frames[1]["dosya"]).read_bytes())
+
     def test_ask_rejects_unsupported_or_large_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             odd = Path(tmp) / "a.mkv"; odd.write_bytes(b"x")
