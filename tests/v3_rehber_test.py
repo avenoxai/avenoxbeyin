@@ -110,7 +110,7 @@ class RehberTest(unittest.TestCase):
         before = snapshot(self.base)
         listed = self.run_guide()
         self.assertEqual((listed.returncode, listed.stderr), (0, b''))
-        self.assertEqual(routes(re.sub(r'(?m)^- ([a-z-]+):', r'- `\1`:', listed.stdout.decode('utf-8'))),
+        self.assertEqual(routes(re.sub(r'(?m)^- ([a-z-]+):', r'- `\1`:', listed.stdout.decode('utf-8').replace('\r\n', '\n'))),
                          {name: when for name, (when, *_) in self.guide.SECTIONS.items()})
         for encoding in ('cp1254', 'ascii'):
             two = self.run_guide('gorev', 'kapanis', PYTHONIOENCODING=encoding)

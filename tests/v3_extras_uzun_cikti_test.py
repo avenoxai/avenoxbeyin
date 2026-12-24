@@ -137,7 +137,7 @@ class UzunCikti(unittest.TestCase):
 
     def test_failed_save_passes_the_output_through(self):
         self.klasor.parent.mkdir(parents=True)
-        self.klasor.write_text('klasör değil')
+        self.klasor.write_text('klasör değil', encoding='utf-8')
         self.assertIsNone(self.kanca(yanit(UZUN)))
         self.assertEqual(self.sonuc.returncode, 1)
         self.assertIn('uzun-cikti', self.sonuc.stderr.decode())
