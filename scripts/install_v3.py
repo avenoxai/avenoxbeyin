@@ -820,6 +820,10 @@ def foreign_skill(vault, manifest, name, content):
             if (folder.exists() or folder.is_symlink()) and not folder.resolve().is_relative_to(vault):
                 return True
             path = folder / "SKILL.md"
+            target = path.resolve()  # A linked folder shows this skill's recorded file under a second name.
+            if (target.parent.name == name and target.is_relative_to(vault)
+                    and target.relative_to(vault).as_posix() in manifest.get("files", {})):
+                continue
             if path.exists() or path.is_symlink():
                 if not path.is_file() or not line_endings_only(content, path.read_bytes()):
                     return True
