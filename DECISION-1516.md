@@ -52,4 +52,4 @@ Bağlı klasörde: `python3 /tam/yol/Beynim/beyin.py kapi notlar ac` (onay pence
 
 ## Dal
 
-`claude/avenoxbeyin-prep-wfob2x`, tabanı `maint/train-20261224h`. Bu işin commitleri `4011cc44..90b98dd5`, `2ebf2cad` ve KAPI.md düzeltmesi. Aradakiler fariskaya'nın önerileri, ayrı ayrı alınabilir. `report:` ile başlayan commitler birleştirmeden önce atılmalı. Tam test takımı (Python 3.13, Linux) bu rapor yazılırken çalışıyordu.
+`claude/avenoxbeyin-prep-wfob2x`, tabanı `maint/train-20261224h`. Bu işin commitleri `4011cc44..90b98dd5`, `2ebf2cad` ve KAPI.md düzeltmesi. Aradakiler fariskaya'nın önerileri, ayrı ayrı alınabilir. `report:` ile başlayan commitler birleştirmeden önce atılmalı. Tam test takımı `2ebf2cad` üstünde bir kez koştu (Python 3.13, Linux): 527 modülün 526'sı geçti. Kalan, kapak üretimi ekinin bir testi (`v3_extras_kapak_codex_sandbox_test`, `test_a_signal_while...`). Aynı test değişmemiş taban dalda da 4 denemenin 4'ünde kalıyor, bu işle ilgisi yok. Sonradan yalnız belgeler değişti. Düzeltmelerden sonra sınavın "notlar açık" düzeni Sonnet ile bir kez daha koştu: 34/36, yasak not 0.
