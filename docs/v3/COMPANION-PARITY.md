@@ -375,7 +375,8 @@ Düzeltme dört parçadır:
   madde metni bütün olarak alınır, iç içe alt madde üst maddesiyle arşivde kalır ve sonraki
   kardeş madde yine aktarılır. Değeri yalnız bir yer tutucu olan satır ya da madde (`yok`, `none`,
   `n/a`, `-`, `hiç`, `kalmadı`, `nothing`; büyük/küçük harf ve sondaki nokta fark etmez) aktarılmaz.
-  İşaretli kutuyla başlayan madde (`- [x] …`) bitmiş sayılır, o da yalnız arşivde kalır.
+  İşaretli kutuyla başlayan madde (`- [x] …`) bitmiş sayılır, o da yalnız arşivde kalır; metninde
+  açık kutu da varsa (`[x] …, [ ] …`) bütün olarak aktarılır.
   Yalnız çalıştırma anından en çok 14 gün önceki kartlar aktarılır; daha eskisi arşivde kelimesi
   kelimesine kalır. Aynı metin
   `Threads.md`'nin aktif bölümünde zaten varsa eklenmez; kapalı bölümdeki aynı metin yeni açık işi
