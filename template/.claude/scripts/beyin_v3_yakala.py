@@ -2534,6 +2534,19 @@ def _completeness_check(html, markdown):
     return {}
 
 
+_ROW, _CELL = '\x1e', '\x1f'  # marks an HTML reader leaves at a table row and between its cells
+
+
+def _table_text(parts):
+    """The read text with every table row on one line, its cells as `a | b`, however the HTML is indented."""
+    lines = []
+    for row in ''.join(parts).split(_ROW):
+        cells = [cell.strip() for cell in row.split(_CELL)]
+        # A row with no text (a spacer, a grid filled in by a script) says nothing.
+        lines.append(row if len(cells) == 1 else ' | '.join(cells) if any(cells) else '')
+    return '\n'.join(lines)
+
+
 def via_stdlib(url):
     """No helper installed: plain HTTP fetch and a rough HTML-to-text."""
     from html.parser import HTMLParser
@@ -2551,18 +2564,21 @@ def via_stdlib(url):
                 self.depth += 1
             if tag == 'title':
                 self.in_title = True
-            if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'tr', 'div', 'section', 'article'):
+            if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
             if tag == 'tr':
+                self.parts.append(_ROW)
                 self.row_open = False
             elif tag in ('td', 'th') and not self.depth:
                 if self.row_open:
-                    self.parts.append(' | ')  # between cells, as in DOCX tables
+                    self.parts.append(_CELL)  # between cells, as in DOCX tables
                 self.row_open = True
 
         def handle_endtag(self, tag):
             if tag in self.skip and self.depth:
                 self.depth -= 1
+            if tag == 'table':
+                self.parts.append(_ROW)
             if tag == 'title':
                 self.in_title = False
 
@@ -2577,7 +2593,7 @@ def via_stdlib(url):
         return None
     parser = Text()
     parser.feed(html)
-    text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', ''.join(parser.parts))).strip()
+    text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
 
 
@@ -13537,13 +13553,14 @@ def _agent_fetch_source(url):
                 self.in_title = True
             if self.skip:
                 return
-            if tag in ('p', 'div', 'br', 'li', 'section', 'h1', 'h2', 'h3', 'tr'):
+            if tag in ('p', 'div', 'br', 'li', 'section', 'h1', 'h2', 'h3'):
                 self.parts.append('\n')
             if tag == 'tr':
+                self.parts.append(_ROW)
                 self.row_open = False
             elif tag in ('td', 'th'):
                 if self.row_open:
-                    self.parts.append(' | ')  # between cells, as in DOCX tables
+                    self.parts.append(_CELL)  # between cells, as in DOCX tables
                 self.row_open = True
             attributes = dict(attrs)
             value = attributes.get('href') if tag == 'a' else attributes.get('src') if tag in ('audio', 'video', 'source') else None
@@ -13560,6 +13577,8 @@ def _agent_fetch_source(url):
         def handle_endtag(self, tag):
             if tag in ('script', 'style', 'noscript', 'svg', 'math') and self.skip:
                 self.skip -= 1
+            if tag == 'table':
+                self.parts.append(_ROW)
             if tag == 'title':
                 self.in_title = False
 
@@ -13574,7 +13593,7 @@ def _agent_fetch_source(url):
         parsed = Plain()
         parsed.feed(text)
         title = ' '.join(''.join(parsed.title).split())[:500]
-        text, links = re.sub(r'[ \t]+', ' ', ''.join(parsed.parts)).strip(), parsed.links
+        text, links = re.sub(r'[ \t]+', ' ', _table_text(parsed.parts)).strip(), parsed.links
     text = text.encode('utf-8')[:_AGENT_NOTE_BYTES].decode('utf-8', 'ignore')
     return {'url': fetched['url'], 'title': title, 'text': text, 'links': links,
             'content_type': fetched['content_type'], 'source_trust': 'untrusted'}
