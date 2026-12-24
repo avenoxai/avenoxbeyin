@@ -2814,6 +2814,21 @@ def _fit_text(text, budget):
     return _head_text(data[:budget]), budget, True
 
 
+def _with_clip(clipped, text):
+    """(text, note) for a fetched page whose card holds a short Web Clipper text.
+
+    The clip comes from the user's own browser, signed in; this request is not, and may have got the
+    login page. A clip the fetched text does not hold is therefore kept, before it.
+    """
+    def words(value):
+        value = re.sub(r'!?\[([^\[\]\n]{0,500})\]\([^\[\n)]{0,2000}\)', r'\1', value)  # a link counts as its text
+        return ' '.join(re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', value).casefold()))
+    if not clipped or words(clipped) in words(text):
+        return text, None
+    return ('## Web Clipper metni\n\n' + clipped + '\n\n## Alınan sayfa\n\n' + text,
+            'Web Clipper metni alinan sayfada yok (giris sayfasi olabilir); ham dosyanin basina yazildi, once onu oku.')
+
+
 def extract(vault, card, found, allow_audio=True, info=None, state=None):
     """Return (text, method, note). Prefer what is already captured, then the cheapest fetch."""
     meta, body = card['meta'], card['body']
@@ -2836,6 +2851,8 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         selected = _section(body, 'Secim')
         if selected:
             return selected, 'secim', 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
+        if clipped:
+            return clipped, 'web-clipper', legacy
         return None, None, 'Mail icerigi giris gerektiriyor; Web Clipper ile mail acikken yakala ya da metni secip yakala.'
     if kind == 'metin':
         return _section(body, 'Secim') or body, 'metin', None
@@ -2920,7 +2937,18 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
             return '\n\n'.join(parts), 'dosya', note
         return None, 'ajan-okusun', note or 'Dosyayi ajan dogrudan okusun (gorsel, PDF ya da ikili dosya).'
     if url:
-        _safe_network_url(url)  # before npx/yt-dlp can make the first request
+        # A clip of 200 characters or fewer may be only a part, so the page is tried first. When it cannot
+        # be had the clip is the text, unless an earlier run already stored the page.
+        clip = None
+        if clipped and (not meta.get('ham') or meta.get('yontem') == 'web-clipper'):
+            clip = clipped, 'web-clipper', ' '.join(filter(None, (
+                legacy, 'Sayfa alinamadi; karttaki kisa Web Clipper metni kullanildi.')))
+        try:
+            _safe_network_url(url)  # before npx/yt-dlp can make the first request
+        except ValueError as exc:
+            if clip is None or isinstance(exc.__cause__, OSError):
+                raise  # no DNS answer: this computer may be offline, a later run can still get the page
+            return clip
         info = {} if info is None else info
         text = via_defuddle(url, found, info, state=state)
         if text:
@@ -2935,10 +2963,15 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                 check = {}
             if info is not None:
                 info.update(check)
-            return text, 'defuddle', check.get('uyari')
+            text, note = _with_clip(clipped, text)
+            return text, 'defuddle', ' '.join(filter(None, (check.get('uyari'), note))) or None
         text = via_stdlib(url, info)
         if text:
-            return text, 'http', None
+            text, note = _with_clip(clipped, text)
+            return text, 'http', note
+        if clip:
+            info.clear()  # nothing of the failed attempts describes the clip
+            return clip
         if info.get('ag_engeli'):
             return None, None, 'Sayfa yerel veya ozel bir ag adresine yonlendirdi; Yakala o adrese baglanmadi.'
         if kind == 'pdf' or info.get('dosya'):

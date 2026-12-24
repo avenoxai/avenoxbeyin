@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import re
 import socket
 import sys
 import tempfile
@@ -223,6 +224,80 @@ class ShortPostTest(WebSourceCase):
                 {'content': '', 'site': 'X (Twitter)', 'author': '@ornek'})):
             with self.subTest(answer=answer):
                 self.assertEqual(self.defuddle(SITE + '/%d' % number, **answer)[0]['durum'], 'hata')
+
+
+class ShortClipTest(WebSourceCase):
+    """A Web Clipper card holds the text the user saw signed in; 200 characters or fewer is still that text."""
+    TWEET = 'Ajana iş verirken önce **bitiş ölçütünü** yaz, sonra [işi anlat](https://ornek.example/is); tersi hep dağılıyor.'
+    LOGIN = '<html><h1>Giriş yap</h1>' + '<p>Bu içeriği görmek için hesabınla giriş yap.</p>' * 8 + '</html>'
+
+    def clip(self, name, url, content):
+        """A card as the shipped template writes it."""
+        template = yakala.clipper_template(yakala.find_inbox(self.vault, self.state))
+        values = {'title': 'Sayfa', 'url': url, 'content': content, 'selection': ''}
+
+        def fill(text):
+            return re.sub(r'\{\{(.*?)\}\}', lambda match: values.get(match.group(1), '2026-12-24T10:00:00+03:00'), text)
+        head = {item['name']: fill(item['value']) for item in template['properties']}
+        path = self.vault / template['path'] / (name + '.md')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('---\n' + ''.join(key + ': ' + json.dumps(value, ensure_ascii=False) + '\n'
+                                          for key, value in head.items())
+                        + '---\n' + fill(template['noteContentFormat']), encoding='utf-8', newline='\n')
+        return path
+
+    def test_the_clip_is_used_when_the_page_cannot_be_fetched(self):
+        self.page('/ornek/status/1', '<html><div id="react-root"></div></html>')
+        self.page('/rapor.pdf', b'%PDF-1.4 fixture', 'application/pdf')
+        for name, url in (('tweet', 'http://x.example/ornek/status/1'), ('yok', SITE + '/yok'), ('pdf', SITE + '/rapor.pdf')):
+            with self.subTest(name=name):
+                path = self.clip(name, url, self.TWEET)
+                entry, text = self.process(name)
+                self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', self.TWEET))
+                self.assertIn('kisa Web Clipper metni kullanildi', entry['not'])
+                self.assertIn('Tam metin ham dosyaya tasindi', path.read_text(encoding='utf-8'))
+                self.assertEqual(self.process(name)[1], self.TWEET)  # a second run keeps the record
+
+    def test_the_clip_of_a_mail_is_used_without_a_request(self):
+        mail = 'Toplantı 5 Ocak 14:00’e alındı. Taslağı o güne kadar gönderir misin?'
+        self.clip('mail', 'https://mail.google.com/mail/u/0/#inbox/x', mail)
+        entry, text = self.process('mail')
+        self.assertEqual((entry['durum'], entry.get('yontem'), text), ('cikarildi', 'web-clipper', mail))
+        self.clip('bos', 'https://mail.google.com/mail/u/0/#inbox/y', '')
+        self.assertEqual(self.process('bos')[0]['durum'], 'hata')
+        self.assertEqual(self.asked, [])
+
+    def test_a_fetched_page_without_the_clip_does_not_replace_it(self):
+        self.page('/uye', self.LOGIN)
+        self.clip('uye', SITE + '/uye', self.TWEET)
+        entry, text = self.process('uye')
+        self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'http'))
+        self.assertLess(text.index(self.TWEET), text.index('hesabınla giriş yap'))
+        self.assertIn('giris sayfasi olabilir', entry['not'])
+
+    def test_a_fetched_page_that_holds_the_clip_is_the_text(self):
+        self.page('/acik', '<html><p>Ajana iş verirken önce <b>bitiş ölçütünü</b> yaz, sonra <a href="/is">işi anlat</a>; '
+                           'tersi hep dağılıyor.</p>' + BODY + '</html>')
+        self.clip('acik', SITE + '/acik', self.TWEET)
+        entry, text = self.process('acik')
+        self.assertEqual((entry.get('yontem'), entry.get('not')), ('http', None))
+        self.assertTrue(text.startswith('Ajana iş verirken önce bitiş ölçütünü yaz'))
+        # The page is gone on a later run: the stored page is not traded for the short clip.
+        self.pages.clear()
+        entry, _ = self.process('acik')
+        self.assertEqual(entry['durum'], 'hata')
+        self.assertIn('herkese açık metni', (self.vault / yakala.find_inbox(self.vault, self.state) / yakala.RAW / 'acik.md')
+                      .read_text(encoding='utf-8'))
+
+    def test_an_address_on_a_private_network_uses_the_clip_and_a_dns_failure_waits(self):
+        private = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('10.0.0.5', 80))]
+        for name, answer, expected in (('ozel', dict(return_value=private), ('cikarildi', 'web-clipper')),
+                                       ('cevrimdisi', dict(side_effect=socket.gaierror('offline')), ('hata', None))):
+            with self.subTest(name=name), patch.object(socket, 'getaddrinfo', **answer):
+                self.clip(name, SITE + '/' + name, self.TWEET)
+                entry, _ = self.process(name)
+                self.assertEqual((entry['durum'], entry.get('yontem')), expected)
+        self.assertEqual(self.asked, [])
 
 
 if __name__ == '__main__':
