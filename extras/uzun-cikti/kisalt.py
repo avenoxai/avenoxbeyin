@@ -169,10 +169,13 @@ def main(argv):
         if not argv:
             kanca()
         elif argv in (['kur'], ['kaldir']):
-            if argv == ['kaldir']:
-                temizle(klasor_yolu(), hepsi=True)
+            klasor, silindi = klasor_yolu(), 'kaydedilen çıktılar silindi.'
+            if _baglanti_mi(klasor):
+                silindi = f'ama {klasor} bir bağlantı: gösterdiği yerdeki çıktılar silinmedi, kendiniz silin.'
+            elif argv == ['kaldir']:
+                temizle(klasor, hepsi=True)
             ayarla(argv == ['kur'])
-            print('Kuruldu. Yeni oturumlarda çalışır.' if argv == ['kur'] else 'Kaldırıldı, kaydedilen çıktılar silindi.')
+            print('Kuruldu. Yeni oturumlarda çalışır.' if argv == ['kur'] else f'Kaldırıldı, {silindi}')
         else:
             print(__doc__)
     except Exception as hata:  # çıkış 1: çıktı olduğu gibi kalır, istemci uyarıyı gösterir

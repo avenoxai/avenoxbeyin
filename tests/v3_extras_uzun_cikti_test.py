@@ -181,6 +181,23 @@ class UzunCikti(unittest.TestCase):
         self.assertEqual(self.calistir('kaldir').returncode, 0)
         self.assertTrue(eski.exists())
 
+    def test_remove_does_not_claim_to_have_emptied_a_linked_folder(self):
+        self.klasor.parent.mkdir(parents=True)
+        hedef = self.ev / 'hedef'
+        hedef.mkdir()
+        (hedef / 'cikti-1.txt').write_text('eski', encoding='utf-8')
+        if os.name == 'nt':
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(self.klasor), str(hedef)], check=True, capture_output=True)
+        else:
+            self.klasor.symlink_to(hedef, target_is_directory=True)
+        self.calistir('kur')
+        s = self.calistir('kaldir')
+        self.assertEqual(s.returncode, 0)
+        self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
+        self.assertTrue((hedef / 'cikti-1.txt').exists())
+        self.assertIn('silinmedi', s.stdout.decode('utf-8'))
+        self.assertNotIn('çıktılar silindi', s.stdout.decode('utf-8'))
+
     def test_install_and_remove_keep_the_users_settings(self):
         self.ayar.parent.mkdir()
         once = {'model': 'x', 'hooks': {'PostToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'benim'}]}]}}
