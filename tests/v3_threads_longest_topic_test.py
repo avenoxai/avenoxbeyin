@@ -82,6 +82,14 @@ class LongestTopicTest(unittest.TestCase):
         self.write('# Threads\n\n## Aktif\nKısa.\n' + long_line + '\nBir kısa satır daha.\n' + FILLER * 104 + '\n')
         self.assertTrue(self.doctor()[0]['longest_topic'].startswith('Rapor yazımı'))
 
+    def test_a_list_beside_headings_and_a_later_section_are_measured_apart(self):
+        listed, card = '- Uzun liste maddesi ' + FILLER * 200 + '\n', '### Kısa konu\n' + FILLER * 90 + '\n\n'
+        for text in (listed + card, card + '## Notlar\n' + listed, card + '# Ek\n' + listed):
+            self.write('# Threads\n\n## Aktif\n' + text)
+            measured = self.doctor()[0]
+            self.assertTrue(measured['longest_topic'].startswith('Uzun liste maddesi'), measured['longest_topic'])
+            self.assertLess(measured['longest_topic_chars'], len(listed) + 1)
+
     def test_nothing_is_said_when_nothing_is_cut(self):
         self.write(headed((5, 5), 'Kapanan satır.\n' * 700))
         measured, lines = self.doctor()
@@ -108,6 +116,10 @@ class LongestTopicTest(unittest.TestCase):
         notice = self.edited()
         self.assertIn(SENTENCE, notice)
         self.assertNotIn(secret, notice)
+        self.sync.sync()  # the index keeps the note as its user wrote it
+        measured, lines = self.doctor()
+        self.assertIn(SENTENCE, self.edited())
+        self.assertNotIn(secret, self.edited() + str(measured) + ''.join(lines))
 
 
 if __name__ == '__main__':
