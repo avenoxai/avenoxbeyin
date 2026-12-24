@@ -167,7 +167,7 @@ def _card_bytes(path, limit):
 
 def _card_head(path):
     """The first 600 characters of a card, as SessionStart reads them."""
-    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8-sig', 'ignore')
     return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
 
 def _parse_card_text(text):

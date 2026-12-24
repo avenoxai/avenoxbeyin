@@ -787,6 +787,7 @@ sonra `ajan-gonder` ile yeni, açık bir istek ver.
 Normal bekleyen listesi `ajanda` kartlarını tekrar işleme almaz. `isle` ve `bitti` bu kartı
 başka oturumdan kapatmaz; oturum bildirimi ayrılmış ve onay bekleyen kartları ayrıca bildirir.
 Aynı kartın yakalanması yeni notu korur; devam eden iş ikinci kez başlatılmaz.
+Bir düzenleyicinin başına UTF-8 BOM koyarak kaydettiği kart da kart sayılır; kart yeniden yazılınca BOM kalkar.
 
 Karttaki `ajan_isi` iş UUID'sidir; `ajan_oturum` istemcinin oturum UUID'sidir. Claude için UUID
 başlamadan üretilir ve `--session-id` ile verilir; başarı için CLI çıktısında aynı gerçek oturumun
