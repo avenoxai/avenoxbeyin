@@ -381,6 +381,21 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
             with self.subTest(question):
                 self.assertEqual(self.context(question), [])
         self.assertEqual(self.context('Sunucu ekibi konusunu özetle'), ['toplanti'])
+        self.ingest('park', 'Sunucu taşınırken başka araç bulundu, burada park zor.', 'knowledge/park.md')
+        for question in ('Sunucu soğutması başkasını göster', 'Sunucu soğutması burasını göster'):
+            with self.subTest(question):
+                self.assertEqual(self.context(question), [])
+
+    def test_an_everyday_root_still_finds_the_note_that_writes_its_possessive(self):
+        self.ingest('tez', 'TEZ KONUSU: kahvehaneler, danışman Aylin.', 'knowledge/tez.md')
+        self.ingest('plan', 'Tez üç konu başlığına bölündü.', 'knowledge/plan.md')
+        self.ingest('anahtar', 'Anahtarın aynısı komşuda duruyor.', 'knowledge/anahtar.md')
+        self.ingest('baski', 'Kitabın baskı sayısı iki bin.', 'knowledge/baski.md')
+        self.assertEqual(self.context('Tezimin konusunu ne seçmiştim?'), ['tez'])
+        self.assertEqual(self.context('tezimin konusunu ne secmistim'), ['tez'])
+        self.assertEqual(self.context('Anahtarın aynısını kime verdik?'), ['anahtar'])
+        # başka and baskı share a stem; only the first is an everyday word.
+        self.assertEqual(self.context('Kitabın baskısını ne yaptık?'), ['baski'])
 
     def test_the_second_stem_never_counts_as_a_second_word(self):
         self.ingest('site', 'Site bakımı bitti.', 'knowledge/bakim.md')
