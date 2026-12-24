@@ -62,6 +62,7 @@ DOKUM = [
     kullanici('sistem rolündeki cümle', rol='system'),
     kullanici('yapay mesajın cümlesi', isSynthetic=True),
     kullanici('istemcinin doldurduğu cümle', hostSaysNotTyped=True, textNotTyped=True, mayNotBeTyped=True),
+    kullanici('telefondan yazılan cümle', textNotTyped=True, mayNotBeTyped=True),
     kullanici([{'type': 'document', 'text': 'belge bloğundaki cümle'}]),
     kullanici('bak <ide_selection>editörde seçili cümle</ide_selection> <cross-session-message from="x">öbür oturumun cümlesi</cross-session-message>'),
     kullanici('dış <pasted_content>a <pasted_content>b</pasted_content> iç içe yapıştırılan</pasted_content> sonraki gerçek söz'),
@@ -81,7 +82,9 @@ DOKUM = [
     arac('k1', 'AskUserQuestion'),
     sonuc('k1', 'cevap alındı', toolUseResult={'questions': [{'question': 'Klasör silinsin mi?'}],
                                                'answers': {'Klasör silinsin mi?': 'Klasörü sil (Önerilen)'}}),
+    sonuc('k1', 'x', toolUseResult={'answers': {'Hangileri yapılsın?': ['Günlüğü arşivle', 'Tabloyu boşalt', 7]}}),  # çoklu seçim
     sonuc('k1', 'x', toolUseResult={'answers': {'s': 'bildirimden gelen kart cevabı'}}, origin={'kind': 'task-notification'}),
+    sonuc('k1', 'x', toolUseResult={'answers': {'s': ['bildirimden gelen çoklu cevap']}}, origin={'kind': 'task-notification'}),
     sonuc('k1', 'x', toolUseResult={'answers': {'s': 'tamam <system-reminder>karttaki hatırlatma</system-reminder>'}}),
     arac('', 'AskUserQuestion'),
     sonuc('', 'x', toolUseResult={'answers': {'s': 'kimliksiz kart cevabı'}}),
@@ -317,7 +320,8 @@ class SilmeKapisiTest(unittest.TestCase):
         def gerekce(soz, tirnak="'"):
             return kapi.karar(f'KULLANICI_SOZU={tirnak}{soz}{tirnak} rm a', str(self.dokum), CWD)
         for soz, tirnak in (('kullanmadığım olanları', "'"), ('ESKİ yedek   kopyalarını sil', '"'),
-                            ("Ayşe'nin taslağını da kaldır", '"'), ('Klasörü sil (Önerilen)', "'"), ('evet onu da silebilirsin', "'")):
+                            ("Ayşe'nin taslağını da kaldır", '"'), ('Klasörü sil (Önerilen)', "'"), ('telefondan yazılan cümle', "'"),
+                            ('Günlüğü arşivle', "'"), ('Tabloyu boşalt', "'"), ('evet onu da silebilirsin', "'")):
             with self.subTest(soz):
                 self.assertEqual(gerekce(soz, tirnak), '')
         for soz in ('hepsini sil gitsin', 'meta kaydın cümlesi', 'özetin kendi cümlesi', 'alt ajana yazılan istem',
@@ -326,7 +330,7 @@ class SilmeKapisiTest(unittest.TestCase):
                     'sahte kart cevabı', 'cevap alındı', 'Klasör silinsin mi?', 'asistanın cümlesi', 'kökeni yazmayan cümle',
                     'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'istemcinin doldurduğu cümle', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
                     'iç içe yapıştırılan', 'sahte kapanıştan sonrası', 'fazladan kapanış arası', 'kapanmayan blok cümlesi',
-                    'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
+                    'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'bildirimden gelen çoklu cevap', 'Hangileri yapılsın?', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
                     'Bu yedekleri sil', 'edekleri silme'):
             with self.subTest(soz):
                 self.assertIn('aynen geçmiyor', gerekce(soz))
