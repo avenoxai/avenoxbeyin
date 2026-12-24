@@ -838,6 +838,13 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertIn('**0:40** yeni paragraf', text)
         self.assertIn('**1:00:05** saat', text)
 
+    def test_vtt_text_keeps_spoken_numbers_and_decodes_entities(self):
+        raw = ('WEBVTT\nKind: captions\nLanguage: tr\n\nNOTE çevirmen notu\n\n'
+               '1\n00:00:01.000 --> 00:00:02.000\n&gt;&gt; Ar&amp;Ge bütçesi&nbsp;ne kadar\n\n'
+               '2\n00:00:02.000 --> 00:00:03.000\n \n1500\n\n'
+               '3\n00:00:03.000 --> 00:00:04.000\nNOTER onayı <c>da</c> gerekli\n')
+        self.assertEqual(yakala.vtt_text(raw), '**0:01** >> Ar&Ge bütçesi ne kadar 1500 NOTER onayı da gerekli')
+
     def test_repair_mojibake(self):
         good = 'Agent loop’ta en pahalı şey bağlam kaybı'
         self.assertEqual(yakala.repair_mojibake(good.encode('utf-8').decode('mac_roman')), good)

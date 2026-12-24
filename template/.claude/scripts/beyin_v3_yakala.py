@@ -1965,17 +1965,20 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
 
 def vtt_text(raw):
     """WebVTT to paragraphs that start with a timestamp roughly every 30 seconds; rolling duplicates removed."""
-    paragraphs, last, mark, stamp = [], None, -999, None
+    from html import unescape
+    paragraphs, last, mark, stamp, cue = [], None, -999, None, False
     for line in raw.splitlines():
+        cue = cue and line != ''  # only an empty line ends a cue; YouTube puts a line with one space inside
         line = line.strip()
         match = re.match(r'^(?:(\d+):)?(\d+):(\d+)[.,]\d+\s+-->', line)
         if match:
             hours, minutes, seconds = (int(part or 0) for part in match.groups())
-            stamp = hours * 3600 + minutes * 60 + seconds
+            stamp, cue = hours * 3600 + minutes * 60 + seconds, True
             continue
-        if not line or line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit() or '-->' in line:
+        # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
+        if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit() or '-->' in line):
             continue
-        line = re.sub(r'<[^>]+>', '', line).strip()
+        line = unescape(re.sub(r'<[^>]+>', '', line)).replace('\xa0', ' ').strip()
         if not line or line == last:
             continue
         last = line
