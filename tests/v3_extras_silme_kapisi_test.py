@@ -152,7 +152,10 @@ INCELEME_DURAN = [
     'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x',
     'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
     'env -u A -S rm x', 'cd /tmp/a; find -O3 /srv -delete', 'cd /tmp/a; find -L -D tree /srv -delete', 'cd /tmp/a; find -O /srv -delete',
-    'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a']
+    'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a',
+    'env -uSSH_AUTH_SOCK rm -rf /srv/x', 'env -S"bash -c" "git reset --hard"', "env -S 'A=1' rm x", 'echo "rm x" | env -S"A=1" bash', 'env -S"echo" "rm x" | bash',
+    'env -S"git push" --force', 'env -S "git push" --force', 'env --split-string="-i rm" x', 'sudo env "PATH=$PATH" rm -rf /opt/x', 'env - rm x', 'env -P /bin rm x',
+    'cd /tmp/a; find -E /srv -delete', 'cd /tmp/a; find -f /srv -delete', 'cd /tmp/a; find -L -- /srv -delete']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -164,7 +167,8 @@ INCELEME_GECEN = [
     'git stash push -m "git reset --hard oncesi"', 'git stash save "rm x oncesi"', 'if a; then D=$(mktemp -d); rm -rf $D; fi',
     'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'for k in "rm a"; do echo "$k"; done', 'ls && echo a > yok.txt; rm yok.txt',
     'env -S ls -la', 'env -S"rm -rf" /tmp/a', 'env -S rm -rf /tmp/a', 'find -O3 /tmp/a -delete', 'find -D tree /tmp/a -name b -delete', 'cd /tmp/a; find -O2 . -delete',
-    'git clean -nf', 'git push --no-dry-run origin a']
+    'git clean -nf', 'git push --no-dry-run origin a', 'env -S', 'env -uSSH_AUTH_SOCK ls', 'env -S "rm -rf" /tmp/a', 'env -S"git commit -m" "a; rm x"',
+    'env "A=$B" ls', 'cd /tmp/a; find -E . -delete', 'cd /tmp/a; find -d -delete']
 
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):

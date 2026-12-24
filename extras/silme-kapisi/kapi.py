@@ -17,6 +17,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import sys
 import unicodedata
 
@@ -36,7 +37,7 @@ KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--h
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
 SARMAL = {ad: set(secenekler.split()) for ad, secenekler in {
-    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C --unset --chdir',
+    'sudo': '-u -g -h -p -C -D -R -T -U --user --group --host --prompt --chdir', 'doas': '-u -C', 'env': '-u -C -P --unset --chdir',
     'timeout': '-k -s --signal --kill-after', 'nice': '-n --adjustment', 'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'exec': '-a',
     'xargs': '-I -n -P -L -s -d -E -a --max-args --max-procs --replace --delimiter --arg-file', 'parallel': '-j --jobs -a --colsep',
     'watch': '-n --interval', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'chroot': '', 'command': '',
@@ -397,6 +398,14 @@ def argumanlari_denetle(args, d):
         onceki = soz.yazi
 
 
+def bol(metin):
+    """env -S metni böyle bölünür: tırnak birleştirir, ; ve && ayırmaz."""
+    try:
+        return shlex.split(metin)
+    except ValueError:
+        return metin.split()
+
+
 def sarmali_soy(sozler, d, giris):
     """sudo, env, timeout, xargs gibi önekleri atar. (kalan sözcükler, durum, bitti mi)"""
     while sozler:
@@ -407,15 +416,20 @@ def sarmali_soy(sozler, d, giris):
         if ad == 'command' and set(harfler(secenekler)) & set('vV'):
             return [], d, True
         if ad == 'env':
-            for soz in secenekler:
-                bitisik = re.match(r'-[a-zA-Z]*?S(.+)|--split-string=(.+)', soz.yazi, re.S)  # env -S'rm x'
-                if bitisik:  # ayrı yazılan env -S rm x zaten kalandadır; bitişik parçanın argümanları da kalandan sürer
-                    metni_calistir(' '.join([bitisik[1] or bitisik[2], *(s.yazi for s in kalan)]), d.kopya())
-                    return [], d, True
+            # env -S'git push' --force: bölünen metin de sonrası da env'in argümanıdır; -uSSH_AUTH_SOCK içindeki S ise değildir
+            yer = next((i for i, s in enumerate(secenekler, 1) if re.match(r'-[^-uCPS]*S|--split-string(?:=|$)', s.yazi)), None)
+            if yer:
+                bolunen, kalan = sozler[yer], sozler[yer + 1:]
+                metin = re.sub(r'^(?:-[^-S]*S|--split-string=?)', '', bolunen.yazi)
+                if not metin and kalan:
+                    bolunen, kalan = kalan[0], kalan[1:]
+                    metin = bolunen.yazi
+                sozler = [sozler[0], *(Soz(p, bolunen.akis) for p in bol(metin)), *kalan]
+                continue
         if ad in ('sudo', 'doas') and not kalan and set(harfler(secenekler, 'ugpCDRThU')) & set('si'):
             giris.calissin(d)
         kalan = kalan[ad in ONCE_ARGUMAN:]
-        while kalan and ad in ('env', 'sudo') and kalan[0].atama:
+        while kalan and ad in ('env', 'sudo') and (ATAMA.match(kalan[0].yazi) or kalan[0].yazi == '-'):  # env "PATH=$PATH" rm x
             kalan = kalan[1:]
         if ad == 'flock' and kalan and kalan[0].yazi == '-c':
             kalan = kalan[1:]
@@ -500,10 +514,11 @@ def shred(args, d, giris):
 
 
 def find(args, d, giris):
-    i = 0
-    while i < len(args) and re.fullmatch(r'-[HLPD]|-O\d*', args[i].yazi):  # find -O3 klasör, find -D tree klasör
-        i += 1 + (args[i].yazi == '-D')
-    kokler = []
+    i, kokler = 0, []
+    while i < len(args) and re.fullmatch(r'-[EHLPXdsx]+|-O\d*|-D|-f|--', args[i].yazi):  # find -O3 klasör, find -D tree klasör; -E, -f macOS'ta
+        if args[i].yazi == '-f':
+            kokler += [s.yazi for s in args[i + 1:i + 2]]
+        i += 1 + (args[i].yazi in ('-D', '-f'))
     while i < len(args) and not args[i].yazi.startswith('-') and args[i].yazi not in ('(', '!'):
         kokler.append(args[i].yazi)
         i += 1
