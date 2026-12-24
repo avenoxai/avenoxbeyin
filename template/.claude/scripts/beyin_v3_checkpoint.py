@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
-from beyin_v3_companion import directory as locate_companion, excerpt, headings, thread_section
+from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, thread_section
 from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
                               compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
@@ -187,11 +187,32 @@ def _line_headings(content, level):
             if pos == 0 or content[pos - 1] == "\n" or (pos == 1 and content[0] == "\ufeff")]
 
 
+def _left_open(text):
+    """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
+    opened = None
+    for line in text.splitlines():
+        mark = FENCE.match(line)
+        if not opened:
+            opened = mark
+        elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
+            opened = None
+    return opened[0] if opened else ""
+
+
+def _closed_fence(body):
+    """body with a code fence it leaves open closed, so it cannot hide the cards written below it.
+
+    The line keeps the indent of the fence: at the margin it would end the list item around
+    the fence and open a new fence over the rest of the file."""
+    fence = _left_open(body)
+    return f"{body}\n{fence}" if fence else body
+
+
 def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
         raise ValueError("checkpoint card label must be one line")
-    body = card.get("body", "").strip().replace("\r\n", "\n").replace("\r", "\n")
+    body = _closed_fence(card.get("body", "").strip().replace("\r\n", "\n").replace("\r", "\n"))
     revision = _step_key(session, "card", label, body)
     # An anonymous handoff can replay its own text but has no session whose card it can replace.
     owner = _step_key(session, "card-owner") if session else revision
@@ -326,6 +347,50 @@ def _step_end(content, start, end):
     return start + len(lines[0]) + len(above)
 
 
+# A code block that opens on the line of its list item, as "- ```sh". headings() reads only its closing
+# line, as the opening of another block.
+_ITEM_FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+)(`{3,}(?=[^`]*$)|~{3,})")
+
+
+def _without_item_fences(text):
+    """text without the blocks of _ITEM_FENCE. Closed or not, such a block ends with its list item."""
+    kept, fence, column = [], "", 0
+    for line in text.splitlines(keepends=True):
+        bare = line.strip()
+        if fence and bare and len(re.match(r"[ \t]*", line)[0].expandtabs(4)) < column:
+            fence = ""
+        if fence:
+            if bare.startswith(fence) and not bare.strip(fence[0]):
+                fence = ""
+        elif opened := _ITEM_FENCE.match(line):
+            fence, column = opened[2], len(opened[1].expandtabs(4))
+        else:
+            kept.append(line)
+    return "".join(kept)
+
+
+def _refuse_open_fence(above, heading, known=False):
+    """A step below a fence that never closes is code: its topic is not found again and each step adds one.
+
+    A closed block of _ITEM_FENCE is no reason to refuse, unless it hides a topic: a hidden one would be added
+    again, and its text would take the step of a known topic, with which above then begins."""
+    above = above.removeprefix("\ufeff")
+    plain = _without_item_fences(above)
+    if fence := _left_open(plain):
+        raise HiddenThread(f"Threads has a code block that is never closed ({fence.strip()}), so a step for "
+                           f"{heading!r} would become part of it; close the block and send the step again. "
+                           "No Threads step of this request was written")
+    if plain == above:
+        return
+    titles = [plain[start:].splitlines()[0].rstrip() for level in (1, 2, 3) for start in _line_headings(plain, level)]
+    if len(titles) > 1 if known else (_left_open(above) or f"### {heading}" in titles):
+        line = next(line.strip() for line in above.splitlines() if _ITEM_FENCE.match(line))
+        raise HiddenThread(f"Threads has a code block that opens on the line of a list item ({line[:60]!r}) and "
+                           f"hides the topics below it, so a step for {heading!r} would land in the wrong place; "
+                           f"move the {_ITEM_FENCE.match(line)[2]} to its own line below the item and send the "
+                           "step again. No Threads step of this request was written")
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -387,6 +452,7 @@ def _prepare_threads(content, threads, session):
                 if line in body.splitlines():
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
+                _refuse_open_fence(content[matches[0].start():step_end], heading, known=True)
                 last = content.find(placed[heading], start, end) if heading in placed else -1
                 if step_end < end and last >= 0:
                     step_end = last + len(placed[heading])
@@ -410,6 +476,7 @@ def _prepare_threads(content, threads, session):
                 # The section the opening shows (thread_section), so the new thread is seen.
                 opening, closed = thread_section(body)
                 active, rest = (body, "") if closed is None else (body[:closed], body[closed:])
+                _refuse_open_fence(active, heading)
                 if opening is not None:
                     # The starter sentence goes only as the section's whole body, never
                     # as a line of the user's own text or of a fenced example.

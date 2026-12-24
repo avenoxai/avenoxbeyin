@@ -116,6 +116,126 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
 
+    def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
+        path = self.comp / "Last-Session.md"
+        original = path.read_bytes()
+        cases = (("```\nTraceback", "```\nTraceback\n```\n"),
+                 ("~~~~text\n~~~\nTraceback", "~~~~text\n~~~\nTraceback\n~~~~\n"),
+                 ("```\nTraceback\n```", "```\nTraceback\n```\n"))  # already closed: unchanged
+        for newline in ("\n", "\r\n"):
+            for body, closed in cases:
+                with self.subTest(body=body, newline=newline):
+                    path.write_bytes(original.replace(b"\n", newline.encode()))
+
+                    def checkpoint(session, text, now):
+                        result = run_checkpoint(self.sync, self.vault, self.state, {
+                            "card": {"label": session, "body": text}, "now": now}, session=session)
+                        self.assertEqual(result["steps"]["card"], "written")
+                        return path.read_bytes().decode("utf-8")
+
+                    checkpoint("open-session", "İş sürüyor.", "2026-11-22T10:00:00")
+                    text = checkpoint("other-session", body, "2026-11-22T10:10:00")
+                    self.assertIn((closed + "<!-- /beyin-checkpoint:").replace("\n", newline), text)
+                    # The session below still finds its own card and replaces it.
+                    text = checkpoint("open-session", "İş bitti.", "2026-11-22T10:20:00")
+                    self.assertNotIn("İş sürüyor.", text)
+                    self.assertEqual(text.count("· open-session ·"), 1)
+
+    def test_an_open_code_fence_in_a_list_item_is_closed_at_its_own_indent(self):
+        path = self.comp / "Last-Session.md"
+        for indent in ("  ", "   ", "\t"):
+            with self.subTest(indent=indent):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                for session, text in (("open-session", "İş sürüyor."), ("open-session", "İş bitti.")):
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": session, "body": text}}, session=session)
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": "other", "body": f"- Hata:\n{indent}```\n{indent}Traceback"}}, session="other")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(f"\n{indent}Traceback\n{indent}```\n<!-- /beyin-checkpoint:", text)
+                self.assertNotIn("İş sürüyor.", text)
+                self.assertEqual(text.count("· open-session ·"), 1)
+
+    def test_a_step_is_not_written_into_a_code_block_that_threads_never_closes(self):
+        path = self.comp / "Threads.md"
+        path.write_text("# Threads\n\n### Sera\n- eski adım\n\n### Hata\n```\nTraceback\n\n### Fatura\n- KDV\n", encoding="utf-8")
+        before = path.read_bytes()
+
+        def step(heading, *edits, **options):
+            return run_checkpoint(self.sync, self.vault, self.state, {
+                "threads": [*edits, {"heading": heading, "next_step": f"{heading} adımı"}]}, session="s", **options)["steps"]["threads"]
+
+        for heading in ("Fatura", "Hata", "Yeni konu"):
+            for options in ({}, {"dry_run": True}):
+                with self.subTest(heading=heading, **options):
+                    result = step(heading, **options)
+                    self.assertEqual(result["status"], "needs_attention")
+                    self.assertIn("never closed (```)", result["message"])
+                    self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(step("Sera"), "written")  # the block is below this topic
+        self.assertEqual(step("Fatura", {"old": "Traceback\n", "new": "Traceback\n```\n"}), "written")
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text.count("### Fatura"), 1)
+        self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n", text)
+
+    def test_a_closed_block_on_the_line_of_a_list_item_or_below_a_bom_takes_no_step_away(self):
+        path = self.comp / "Threads.md"
+        topic = "### Fatura\n- eski adım\n"
+        for name, text in (
+                ("bullet", topic + "- ```sh\n  npm test\n  ```\n- bir adım daha\n"),
+                ("number", topic + "1. ```sh\n   npm test\n   ```\n"),
+                ("tab", topic + "-\t~~~\n\tnpm test\n\t~~~\n"),
+                ("nested", topic + "- a\n  - ```sh\n    npm test\n    ```\n"),
+                ("ends with its item", topic + "- ```sh\n  npm test\n"),
+                ("ended above", "### Sera\n- ```sh\n  npm test\n\n" + topic),
+                ("byte order mark", "\ufeff```\nörnek\n```\n" + topic)):
+            for newline in ("\n", "\r\n"):
+                with self.subTest(name, newline=newline):
+                    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                    for step in ("KDV'yi yatır", "Dekontu sakla"):
+                        self.assertEqual(run_checkpoint(self.sync, self.vault, self.state, {
+                            "threads": [{"heading": "Fatura", "next_step": step}]}, session="s")["steps"]["threads"], "written")
+                    saved = path.read_bytes().decode("utf-8")
+                    self.assertEqual(saved.count("### Fatura"), 1)
+                    self.assertTrue(saved.endswith(f"- KDV'yi yatır{newline}- Dekontu sakla{newline}"), saved)
+
+    def test_a_topic_hidden_below_a_block_on_the_line_of_a_list_item_is_named_not_doubled(self):
+        path = self.comp / "Threads.md"
+        text = "# Threads\n\n### Kurulum\n- ```sh\n  npm test\n  ```\n\n### Fatura\n- KDV\n"
+
+        def step(heading, *edits):
+            return run_checkpoint(self.sync, self.vault, self.state, {
+                "threads": [*edits, {"heading": heading, "next_step": f"{heading} adımı"}]}, session="s")["steps"]["threads"]
+
+        for heading in ("Fatura", "Kurulum", "Yeni konu"):  # a double, a step below the wrong topic, a topic found no more
+            with self.subTest(heading):
+                path.write_text(text, encoding="utf-8")
+                result = step(heading)
+                self.assertEqual(result["status"], "needs_attention")
+                self.assertIn("'- ```sh'", result["message"])
+                self.assertNotIn("never closed", result["message"])
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+                self.assertEqual(step(heading, {"old": "- ```sh", "new": "- Komut:\n  ```sh"}), "written")
+                saved = path.read_text(encoding="utf-8")
+                self.assertEqual(saved.count(f"### {heading}\n"), 1)
+                self.assertIn(f"- {heading} adımı\n", saved.partition(f"### {heading}\n")[2].partition("###")[0])
+
+    def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
+        from beyin_v3_parallel import touch
+        path = self.comp / "Last-Session.md"
+        path.write_text("# Last-Session\n", encoding="utf-8")
+        now = datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc)
+        touch(self.state, "claude", "open-session", now=now.timestamp(), vault=self.vault)
+        for session, body in (("open-session", "İş sürüyor."), ("other-session", "```\nTraceback"),
+                              ("last-session", "x" * 3000)):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": session, "body": body}, "now": now.isoformat()}, session=session)
+            now += timedelta(minutes=1)
+        self.assertEqual(result["steps"]["compact"], "compacted")
+        live = path.read_text(encoding="utf-8")
+        self.assertNotIn("Traceback", live)  # the finished session's card moved to the archive
+        self.assertIn("İş sürüyor.", live)
+
     def test_first_card_updates_in_place_after_a_bom(self):
         path = self.comp / "Last-Session.md"
         session = "123456789012345678901234"
