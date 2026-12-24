@@ -508,6 +508,12 @@ class WindowsReaderFlowTest(unittest.TestCase):
             self.assertEqual(payload.get('text'), '')
             self.assertFalse(payload['image'])
 
+    def test_file_drop_above_the_limit_reports_how_many_stay_out(self):
+        with tempfile.NamedTemporaryFile(suffix='.txt') as tmp:
+            for count, left in ((20, None), (21, 1), (30, 10)):
+                payload, _, _ = self.read({15: file_drop(*[tmp.name] * count)}, snapshot=True)
+                self.assertEqual((len(payload['dosyalar']), payload.get('dosyalar_disinda')), (20, left))
+
     def test_file_drop_is_ignored_when_snapshot_not_requested(self):
         with tempfile.NamedTemporaryFile(suffix='.txt') as tmp:
             payload, fake, _ = self.read({15: file_drop(tmp.name)}, snapshot=False)
@@ -930,6 +936,64 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         self.assertFalse(any(page in text or hover in text for text in root.seen[0][1]))
         self.assertEqual([path.read_bytes() for path in self.saved_files()], [copied.read_bytes()])
         self.assertEqual(self.card(previous)['path'].read_bytes(), previous_card)
+
+    def many_files(self, count=23):
+        paths = [Path(self.tmp.name) / ('fiş-%02d.txt' % number) for number in range(count)]
+        for path in paths:
+            path.write_text(path.stem, encoding='utf-8')
+        return list(map(str, paths))
+
+    @unittest.skipUnless(os.name == 'posix', 'Finder and Linux file managers name POSIX paths')
+    def test_finder_and_linux_selections_say_what_the_limit_leaves_out(self):
+        paths = self.many_files()
+        finder = {'bundle': 'com.apple.finder', 'uygulama': 'Finder'}
+        for count, left in ((20, None), (23, 3)):
+            with self.subTest(count=count):
+                answer = str(count) + '\n' + '\n'.join(paths[:count]) + '\n'
+                with patch.object(yakala, '_osascript', return_value=answer):
+                    context = yakala.mac_context(finder)
+                self.assertEqual((context['dosyalar'], context.get('dosyalar_disinda')), (paths[:20], left))
+                with patch.object(yakala, '_linux_clipboard_targets', return_value=([], set())), \
+                        patch.object(yakala, '_linux_clipboard_files', return_value=paths[:count]):
+                    context = yakala._linux_clipboard_context()
+                self.assertEqual((context['dosyalar'], context.get('dosyalar_disinda')), (paths[:20], left))
+
+    def test_window_and_card_say_how_many_files_stayed_out(self):
+        paths, notice = self.many_files(), '3 öğe dışarıda kaldı (bir seferde en çok 20 dosya)'
+        context = {'dosyalar': paths[:20], 'dosyalar_disinda': 3}
+        clipboard = {'image': False, 'png': None, 'dib': None, **context}
+        for name, given, payload, options in (('linux', context, None, dict(platform='linux')),
+                                              ('windows', {}, clipboard, dict(windows=True, fresh=True))):
+            with self.subTest(system=name):
+                result, root, _ = self.popup('', payload, [('look', None), ('key', '<Return>')], given, **options)
+                self.assertTrue(any(notice in text for text in root.seen[0][1]), root.seen[0][1])
+                card = self.card(result)
+                self.assertIn(notice, yakala._section(card['body'], 'Dosyalar'))
+                self.assertEqual(len(yakala._card_attachment_links({}, card['body'])), 20)  # not taken for a file
+        result, root, _ = self.popup('', None, [('look', None), ('key', '<Return>')], {'dosyalar': paths[:20]}, platform='linux')
+        self.assertFalse(any('dışarıda' in text for text in root.seen[0][1]))
+        self.assertNotIn('dışarıda', self.card(result)['body'])
+
+    def test_a_deselected_file_list_leaves_no_notice_on_the_card(self):
+        paths = self.many_files()
+        payload = {'image': False, 'png': None, 'dib': None, 'dosyalar': paths[:20], 'dosyalar_disinda': 3}
+        page = {'url': 'https://example.com/page'}
+        result, _, _ = self.popup('', payload, [('key', '<Return>')], page, windows=True)  # files are off next to a page
+        self.assertNotIn('dışarıda', self.card(result)['body'])
+        again, _, _ = self.popup('', payload, [('key', '<Alt-1>'), ('key', '<Return>')], page, windows=True)
+        self.assertEqual((again['status'], again['id']), ('mevcut_karta_eklendi', result['id']))
+        self.assertIn('3 öğe dışarıda kaldı', self.card(again)['body'])
+
+    def test_dialogs_without_tkinter_say_how_many_files_stayed_out(self):
+        context = {'dosyalar': self.many_files()[:20], 'dosyalar_disinda': 3}
+        for platform, asked in (('darwin', '_osascript'), ('linux', '_linux_ask')):
+            with self.subTest(platform=platform), patch.object(yakala.sys, 'platform', platform), \
+                    patch.object(yakala, 'os', types.SimpleNamespace(**{**vars(os), 'name': 'posix'})), \
+                    patch.object(yakala, 'capture', return_value={'status': 'yakalandi'}) as save, \
+                    patch.object(yakala, asked, return_value='neden') as ask:
+                yakala._popup_fallback(self.vault, context)
+                self.assertIn('3 öğe dışarıda kaldı', str(ask.call_args))
+                self.assertEqual(save.call_args.kwargs['left_out'], 3)
 
     def test_browser_shortcuts_use_the_displayed_platform_modifier(self):
         context = {'url': 'https://example.com/page', 'url_imlec': 'https://example.com/hover',

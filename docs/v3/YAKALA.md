@@ -476,6 +476,10 @@ ABI kaynakları, sınırlamalar ve gerçek masaüstü kabul komutları:
    (yukarıdaki platform matrisi), Finder'da seçili dosya ya da panodaki metin.
    İstersen tek satır "neden" yaz, Enter. Esc vazgeçer.
 
+   Finder'daki seçimden ve panoya kopyalanan dosya listesinden bir seferde en çok 20 dosya alınır.
+   Fazlası varsa pencere ve kartın `Dosyalar` bölümü kaç öğenin dışarıda kaldığını yazar; kalanları
+   ayrıca seçip yakala. `yakala ekle DOSYA ...` ve Windows'taki Gönder > Beyne At bu sınırı uygulamaz.
+
    Windows'ta panoda görüntü varsa pencere onu küçük önizlemesiyle gösterir. Son başarılı kayıttan
    sonra panoya kopyalanan görüntü (ör. `Win+Shift+S`) eklenmeye hazır gelir: Enter onu kartların
    yanındaki `dosyalar/` klasörüne PNG olarak kaydeder ve Gönder > Beyne At ile aynı dosya kartını

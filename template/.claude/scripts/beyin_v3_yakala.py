@@ -1264,7 +1264,21 @@ def _capture_ids(meta):
     return [item for item in value if isinstance(item, str) and re.fullmatch(r'[a-f0-9]{32}', item)] if isinstance(value, list) else []
 
 
-def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=()):
+SELECTED_FILES = 20  # what one key press takes from Finder, a Linux file manager or the Windows clipboard
+
+
+def _first_files(paths):
+    """Context of a file selection: the files one capture takes and, above the limit, how many stay out."""
+    left_out = len(paths) - SELECTED_FILES
+    return {'dosyalar': paths[:SELECTED_FILES], **({'dosyalar_disinda': left_out} if left_out > 0 else {})}
+
+
+def _left_out_note(count):
+    """The same words in the window, the plain dialogs and the card; '' when every selected file is taken."""
+    return '%d öğe dışarıda kaldı (bir seferde en çok %d dosya)' % (count, SELECTED_FILES) if count else ''
+
+
+def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=(), left_out=0):
     if capture_id is not None and (not isinstance(capture_id, str) or not re.fullmatch(r'[a-f0-9]{32}', capture_id)):
         raise ValueError('Gecersiz yakalama kimligi.')
     with _WindowsCommitLock(vault):
@@ -1272,7 +1286,7 @@ def capture(vault, url=None, text=None, files=(), why='', app=None, title=None, 
             for card in cards(vault, state):
                 if capture_id in _capture_ids(card['meta']):
                     return dict(status='ayni_yakalama', id=card['id'], path=card['path'].relative_to(vault).as_posix())
-        return _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls)
+        return _capture(vault, url, text, files, why, app, title, tool, state, capture_id, extra_urls, left_out)
 
 
 def _write_capture_card(path, meta, body, vault, copied):
@@ -1289,8 +1303,11 @@ def _write_capture_card(path, meta, body, vault, copied):
         raise
 
 
-def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=()):
-    """Write one card; a repeated URL gains notes and explicitly selected attachments. No network."""
+def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None, tool='masaustu', state=None, capture_id=None, extra_urls=(), left_out=0):
+    """Write one card; a repeated URL gains notes and explicitly selected attachments. No network.
+
+    `left_out` is how many selected files the desktop reader did not hand over; the card says so.
+    """
     vault = Path(vault)
     if os.name == 'nt' and not vault.is_dir():
         raise ValueError('Vault bulunamadi; tasindiysa yeni konumunda yakala kur komutunu calistir: ' + str(vault))
@@ -1351,6 +1368,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                 copied = _capture_files(vault, folder, files)
                 if copied:
                     addition += '\n\n## Dosyalar\n\n' + '\n'.join('- [[' + item + ']]' for item in copied)
+                    addition += '\n\n_' + _left_out_note(left_out) + '_' if left_out else ''
                     card['meta'][ATTACHED_FILES] = _attached_files(card['meta']) + copied
                 if text or copied or merged_local or any(kind_of(value) == 'mail' for value in [url] + merged):
                     card['meta']['visibility'] = 'private'
@@ -1392,6 +1410,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
         body += ['', '## Secim', '', _quote(text)]
     if copied:
         body += ['', '## Dosyalar', ''] + ['- [[' + item + ']]' for item in copied]
+        body += ['', '_' + _left_out_note(left_out) + '_'] if left_out else []
         meta[ATTACHED_FILES] = copied
     if capture_id:
         meta['yakalama_idleri'] = [capture_id]
@@ -3672,7 +3691,7 @@ def mac_context(front=None, timeout=MAC_BROWSER_TIMEOUT):
                          'set out to out & linefeed & POSIX path of f\nend repeat\nreturn out\nend tell', exact=True)
         paths = [path for path in _finder_selection(out) if Path(path).is_file()]
         if paths:
-            context['dosyalar'] = paths[:20]
+            context.update(_first_files(paths))
     return context
 
 
@@ -6282,7 +6301,7 @@ def _linux_clipboard_context():
         return {}
     files = _linux_clipboard_files(targets)
     if files is not None:
-        return {'dosyalar': files[:20]} if files else {}  # a folder is not a file to copy into the vault
+        return _first_files(files) if files else {}  # a folder is not a file to copy into the vault
     text = _linux_clipboard().strip()
     if not text:
         return {}
@@ -6946,7 +6965,7 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
                     shell32.DragQueryFileW.restype = wintypes.UINT
                     count = shell32.DragQueryFileW(handle, 0xFFFFFFFF, None, 0)
                     files = []
-                    for i in range(min(count, 20)):
+                    for i in range(min(count, SELECTED_FILES)):
                         length = shell32.DragQueryFileW(handle, i, None, 0)
                         buf = ctypes.create_unicode_buffer(length + 1)
                         shell32.DragQueryFileW(handle, i, buf, length + 1)
@@ -6957,6 +6976,8 @@ def _win_clipboard_payload(limit=IMAGE_LIMIT, tries=6, snapshot=False):
                             pass
                     if files:
                         found['dosyalar'] = files
+                        if count > SELECTED_FILES:
+                            found['dosyalar_disinda'] = count - SELECTED_FILES
         for name in ('PNG', 'image/png'):  # what the Snipping Tool, browsers and Office put next to the bitmap
             found['png'] = found['png'] or take(user32.RegisterClipboardFormatW(name))
         if not (found['png'] and png_info(found['png'])):
@@ -7289,6 +7310,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
     clip_is_url = bool(re.match(r'^https?://\S+$', clip))
     url = context.get('url') or (clip if clip_is_url else None)
     files = context.get('dosyalar') or []
+    left_out = context.get('dosyalar_disinda') or 0
     clip_text = clip if clip and not clip_is_url else ''
     include = {'on': bool(clip_text) and not url and not files}
     if sources is not None:
@@ -7361,8 +7383,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
     y += 56 + 18
 
     if sources:
-        canvas.create_text(pad, y + 6, anchor='w', text='Kaynaklar · Birlikte seçebilirsin',
-                           fill=P['muted'], font=_font(11))
+        canvas.create_text(pad, y + 6, anchor='w',
+                           text='Kaynaklar · ' + (_left_out_note(left_out) or 'Birlikte seçebilirsin'),
+                           fill=P['accent'] if left_out else P['muted'], font=_font(11))
         y += 26
         # Cards shrink to one line first; only then does the list scroll.
         room = max(40, min(480, max_height - y - 64))  # 64: gap, hairline and footer below the list
@@ -7404,7 +7427,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
         if files:
             kind = 'DOSYA'
             headline = Path(files[0]).name + ('  +' + str(len(files) - 1) if len(files) > 1 else '')
-            detail = str(Path(files[0]).parent)
+            detail = ' · '.join(filter(None, (_left_out_note(left_out), str(Path(files[0]).parent))))
         elif url:
             kind = KIND_LABEL.get(kind_of(url), 'SAYFA')
             headline, detail = context.get('baslik') or url, url
@@ -7531,9 +7554,12 @@ def popup(vault, context=None, state=None, root=None, session=None):
         if not (url or files or text):
             text, why = why, (why if send_agent else '')  # Agent captures keep the request in Neden too.
         saving['on'] = True
+        # The note belongs to the file list: a card whose files were all switched off does not carry it.
+        cut = left_out if any(path in files for path in context.get('dosyalar') or []) else 0
         try:
             result.update(capture(vault, url=url, text=text, files=files, why=why, app=context.get('uygulama'),
                                   title=title, state=state, extra_urls=extra_urls,
+                                  **({'left_out': cut} if cut else {}),
                                   **({'capture_id': capture_id} if windows else {})))
         except Exception as exc:
             saving['on'] = False
@@ -7924,6 +7950,7 @@ def _popup_fallback(vault, context, state=None):
         return {'status': 'vazgecildi'}  # no dialog to confirm with: a found page or window is never saved unasked
     why = ''
     url, files, text = context.get('url'), context.get('dosyalar') or [], context.get('metin') or ''
+    left_out = context.get('dosyalar_disinda') or 0
     if sys.platform == 'darwin':
         if url:
             if not _mac_url(url):
@@ -7933,12 +7960,12 @@ def _popup_fallback(vault, context, state=None):
         else:
             shown = ', '.join(Path(f).name for f in files) or text
             shown = re.sub(r'[\s\x00-\x1f\x7f]+', ' ', shown).strip()[:120]
-            prompt = 'Neden kaydediyorsun?' + ('\n' + shown if shown else '')
+            prompt = '\n'.join(filter(None, ('Neden kaydediyorsun?', shown, _left_out_note(left_out))))
         why = _osascript(_MAC_FALLBACK_SCRIPT, timeout=300, args=(prompt,))
         if why is None:  # Cancel, timeout or a dialog error is never an empty confirmation.
             return {'status': 'vazgecildi'}
     elif sys.platform.startswith('linux'):
-        why = _linux_ask(_linux_described(url, files, text))
+        why = _linux_ask(' · '.join(filter(None, (_linux_described(url, files, text), _left_out_note(left_out)))))
         if why is None:
             return {'status': 'vazgecildi'}
     if not (url or files or text or why):
@@ -7946,7 +7973,8 @@ def _popup_fallback(vault, context, state=None):
     if text and not (url or files):  # clipboard text is the content; the dialog answer is the reason
         return capture(vault, text=text, why=why, app=context.get('uygulama'), title=context.get('baslik'), state=state)
     return capture(vault, url=url, text=None if url or files else why, files=files,
-                   why=why if url or files else '', app=context.get('uygulama'), title=context.get('baslik'), state=state)
+                   why=why if url or files else '', app=context.get('uygulama'), title=context.get('baslik'), state=state,
+                   **({'left_out': left_out} if left_out else {}))
 
 
 # ---------------------------------------------------------------- hotkey spec
@@ -9393,6 +9421,7 @@ def _collect_windows(context, vault, state, cancel=None):
         copied_files = [p for p in payload.get('dosyalar', []) if not (image and snip_path(p))]
         if copied_files and not context.get('dosyalar'):
             context['dosyalar'] = copied_files
+            context['dosyalar_disinda'] = payload.get('dosyalar_disinda', 0)
             context['dosyalar_pano'] = True
         shot = window_image(context, cancel=cancel)
         sources = windows_sources(context, clip, fresh, image, shot)
