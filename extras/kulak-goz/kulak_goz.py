@@ -351,7 +351,8 @@ def motor_gerekli(motor):
 def kaynak_bilgisi(yol):
     _, ffprobe = ffmpeg_gerekli()
     kod, cikti = calistir([ffprobe, "-v", "error", *DOSYA_PROTOKOLU, "-show_entries",
-                           "format=format_name,duration,start_time:stream=codec_type:stream_disposition=attached_pic",
+                           "format=format_name,duration,start_time:stream=codec_type,start_time,duration"
+                           ":stream_disposition=attached_pic:stream_tags=DURATION",
                            "-of", "json", str(yol)])
     if kod != 0:
         raise Hata(f"ffprobe dosyayı okuyamadı: {yol}")
@@ -380,7 +381,24 @@ def kaynak_bilgisi(yol):
         baslangic = 0.0
     if not math.isfinite(baslangic):
         baslangic = 0.0
-    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic}
+    sonlar = [son for son in (_akis_sonu(akis) for akis in veri.get("streams", [])
+                              if akis.get("codec_type") == "video"
+                              and not (akis.get("disposition") or {}).get("attached_pic")) if son is not None]
+    return {"sure": sure, "video": video, "ses": ses, "bicim": bicimler[0], "baslangic": baslangic,
+            "goruntu_sonu": max(0.0, min(sonlar) - baslangic) if sonlar else None}
+
+
+def _akis_sonu(akis):
+    """Akışın bittiği an (sn); kapsayıcı yazmıyorsa None. MKV ve WebM süreyi DURATION etiketinde tutar."""
+    try:
+        if akis.get("duration") is not None:
+            son = float(akis.get("start_time") or 0) + float(akis["duration"])
+        else:
+            saat, dakika, saniye = str((akis.get("tags") or {})["DURATION"]).split(":")
+            son = int(saat) * 3600 + int(dakika) * 60 + float(saniye)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return son if math.isfinite(son) and son > 0 else None
 
 
 def kaynak_girdisi(kaynak, bicim):
@@ -1546,9 +1564,11 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
             yol = hedef / f"kare-{int(dakika):02d}m{sn:04.1f}s.png"
             yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
             # Ses görüntüden uzunsa t son kareden sonraya düşer: ffmpeg 0 döner ama dosya yazmaz.
-            # Oynatıcı orada son kareyi gösterir; biraz geriden okunup son yazılan kare alınır.
-            for geri, secim in ((0, ("-frames:v", "1")), (1, ("-update", "1")), (5, ("-update", "1"))):
-                kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, t - geri):.3f}",
+            # Oynatıcı orada son kareyi gösterir; görüntünün sonundan biraz geriden okunup
+            # son yazılan kare alınır.
+            son = t if bilgi["goruntu_sonu"] is None else min(t, bilgi["goruntu_sonu"])
+            for bas, secim in ((t, ("-frames:v", "1")), (son - 1, ("-update", "1")), (son - 5, ("-update", "1"))):
+                kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, bas):.3f}",
                                        *kaynak_girdisi(video, bilgi.get("bicim")), *secim, str(yol)],
                                       zaman_asimi=120)
                 if kod != 0 or yol.is_file():
