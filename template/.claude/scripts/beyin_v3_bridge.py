@@ -1805,6 +1805,9 @@ def _main(argv=None):
 
     if sum([bool(args.print_config), bool(args.install), bool(args.uninstall)]) > 1:
         parser.error('--print-config, --install, and --uninstall are mutually exclusive')
+    # Management results carry paths as typed; a redirected cp1252 stdout cannot write every one.
+    if (args.print_config or args.install or args.uninstall) and hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
 
     # Antigravity's Stop contract expects a decision; "stop" lets the agent finish as usual.
     quiet = '{"decision":"stop"}' if args.harness == 'antigravity' and args.native_event == 'Stop' else '{}'

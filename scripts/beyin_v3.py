@@ -2899,6 +2899,10 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("specify one of --install, --uninstall, or --print-config")
             if return_result:
                 return result, 0
+            # The result names the project roots as typed. A redirected Windows stdout uses the ANSI
+            # code page (cp1252 has no s-cedilla), which failed the report after the hooks were written.
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         elif args.command == "ingest-server":
