@@ -152,6 +152,9 @@ AUTHORIZATION_TEXT = (
     '"Authorization": "Token <anahtar2026>"',
     '"Authorization": "Token " + key',
     '"Authorization": "Token kisa"',
+    '"Authorization": "Token YOUR_API_KEY"',
+    '"Authorization": "ApiKey your-api-key"',
+    '"Authorization": "Token authentication"',
     '"authorizationToken": 5, "tokens": "Token sayisi12"',
 )
 
@@ -178,6 +181,21 @@ class QuotedAuthorizationTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             advisor._safe(self.store, {'statement': text})
                     text, masked = json.dumps(text), json.dumps(masked)
+
+    def test_a_credential_is_masked_to_its_end(self):
+        (self.state / 'secret-patterns.txt').write_text('daniel2024:Gizli,Kalan!77\n', encoding='utf-8')
+        for value in ('123456789:AA' + HEX + 'x', 'daniel2024:Gizli,Kalan!77', 'daniel2024:' + HEX,
+                      'abcd1234|Gizli9Kalan', 'abcd1234#(' + PW):
+            for template in ('{{"Authorization": "Token {}"}}', "{{'Authorization': 'ApiKey {}'}}",
+                             '{{"Authorization": "Token {}, sonra"}}', '{{"Authorization": Token {}}}'):
+                text = template.format(value)
+                for _ in range(3):
+                    with self.subTest(text=text):
+                        masked = redact(text, self.state)[0]
+                        self.assertEqual(masked.count('[REDACTED]'), 1)
+                        for piece in ('Gizli', 'Kalan', HEX, PW):
+                            self.assertNotIn(piece, masked)
+                    text = json.dumps(text)
 
     def test_masked_json_is_still_json(self):
         for scheme in ('Bearer', 'Token', 'ApiKey', 'Api-Key'):
@@ -211,6 +229,7 @@ class QuotedAuthorizationTest(unittest.TestCase):
                      '"authorization": "token ' * 12000, '"authorization": "token' + ' ' * 200000,
                      '"authorization": "apikey ' + 'a' * 200000 + ' b',
                      '"authorization": "token ' + 'a' * 200000 + '\\' * 20 + 'x',
+                     '"authorization": token abcd1234' + '}' * 200000, '"authorization": token abcd1234,' * 9000,
                      '"authorization": "token ' + 'a' * 100000 + ' ' * 100000 + 'x'):
             with self.subTest(text=text[:30], length=len(text)):
                 started = time.monotonic()

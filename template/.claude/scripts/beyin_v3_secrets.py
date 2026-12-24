@@ -474,10 +474,12 @@ _SHORT_PASSWORD_FLAG = re.compile(
 # An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
 # the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
 # the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
-# "Token authentication is required." stays text.
+# "Token authentication is required." stays text. After a digit it goes on to its end (user:key),
+# since a masked start would hide the visible rest from every later pattern.
 _QUOTED_AUTHORIZATION = re.compile(
     r"""(?i)\bauthorization(?:\\{0,8}["'][ \t]*:[ \t]*(?:\\{0,8}["'])?|[ \t]*:[ \t]*\\{0,8}["'])"""
     r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
+    r"""(?:[^\s"'\x60\\]*[^\s"'\x60\\,;)\]}])?"""
     r"""|[a-z._~+/=-]{8,}(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60]))))""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
                     _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
@@ -1195,7 +1197,10 @@ def _match_span(pattern, text, match):
     if pattern is _SHORT_PASSWORD_FLAG:
         start, stop = match.span('redact')
         return None if _is_flag_text(text[start:stop], text[start - 1] == 'p') else (start, stop)
-    if pattern is _EVM_PRIVATE_KEY or pattern is _QUOTED_AUTHORIZATION:
+    if pattern is _QUOTED_AUTHORIZATION:
+        value = match['redact'].split(None, 1)[1]
+        return None if _is_placeholder(value) or _reads_as_prose(value) else match.span('redact')
+    if pattern is _EVM_PRIVATE_KEY:
         return match.span('redact')
     return match.start(), match.end()
 
