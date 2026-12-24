@@ -4,6 +4,7 @@ import contextlib
 import io
 import itertools
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,54 @@ class CertifiedSupersedesTest(unittest.TestCase):
                 db.execute("INSERT INTO records VALUES ('d', ?)", ('{"id":"other","supersedes":["yok"]}',))
             certified, (issues, independent) = answers()
             self.assertEqual((certified, len(issues), independent), (None, 1, False))
+
+
+class LaterPatternTest(unittest.TestCase):
+    """Patterns that compile on first use behave as the compiled ones and are all valid."""
+
+    def test_a_later_pattern_is_the_compiled_one(self):
+        import beyin_v3_patterns as patterns
+        pattern, plain = patterns.later(r'(?P<ad>\w+)-(\d+)', re.ASCII), re.compile(r'(?P<ad>\w+)-(\d+)', re.ASCII)
+        for text in ('a-1 b-22', '\u015f-1', ''):
+            for _again in range(2):
+                self.assertEqual(pattern.findall(text), plain.findall(text))
+                self.assertEqual(pattern.sub(r'\2', text), plain.sub(r'\2', text))
+                self.assertEqual([m.span() for m in pattern.finditer(text)], [m.span() for m in plain.finditer(text)])
+                self.assertEqual(bool(pattern.fullmatch(text, 0, 3)), bool(plain.fullmatch(text, 0, 3)))
+        self.assertEqual((pattern.pattern, pattern.flags, pattern.groups, dict(pattern.groupindex)),
+                         (plain.pattern, plain.flags, plain.groups, dict(plain.groupindex)))
+        with self.assertRaises(AttributeError):
+            pattern.no_such_method
+
+    def test_every_pattern_of_the_runtime_compiles(self):
+        # A mistake in one would otherwise show only when a hook first needs it.
+        script = """
+import importlib, pathlib, re, sys
+import beyin_v3_patterns as patterns
+made, first = [], patterns._Later.__init__
+def record(self, pattern, flags):
+    first(self, pattern, flags)
+    made.append(self)
+patterns._Later.__init__ = record
+for path in sorted(pathlib.Path(sys.argv[1]).glob('beyin_v3*.py')):
+    if '_pattern(' in path.read_text(encoding='utf-8'):
+        importlib.import_module(path.stem)
+for later in made:
+    assert isinstance(later.pattern, (str, bytes)) and isinstance(later.flags, int)
+print(len(made))
+"""
+        folder = ROOT / 'template/.claude/scripts'
+        done = subprocess.run([sys.executable, '-W', 'error', '-B', '-c', script, str(folder)], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertGreater(int(done.stdout), 100)
+
+    def test_a_module_alone_in_a_folder_still_loads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            alone = Path(folder) / 'beyin_v3_managed.py'
+            alone.write_bytes((ROOT / 'template/.claude/scripts/beyin_v3_managed.py').read_bytes())
+            done = subprocess.run([sys.executable, '-I', '-B', '-c', 'import runpy, sys; runpy.run_path(sys.argv[1])', str(alone)],
+                                  cwd=folder, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == '__main__':

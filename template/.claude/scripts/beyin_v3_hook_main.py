@@ -14,6 +14,10 @@ sys.dont_write_bytecode = True
 import time
 from types import SimpleNamespace
 import uuid
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
@@ -163,7 +167,7 @@ SYNTHETIC_ORIGIN_KINDS = frozenset({"task-notification", "peer", "coordinator"})
 # "Another Claude session..." line is added only in the transcript, which does not hold the turn yet (captured
 # on 2.1.347, 2.1.357 and 2.1.358, #1795). The idle notice of a watched session arrives the same way. Matched
 # whole, never as a prefix: a person who pastes one and adds a word of their own typed that turn.
-_PEER_TURN = re.compile(
+_PEER_TURN = _pattern(
     r"(?:<cross-session-message(?:[ \t][^>\r\n]*)?>\r?\n.*?\r?\n</cross-session-message>"
     r"|\[Cross-session idle notice\] .*?your user's earlier request calls for it\.)\s*",
     re.S,
@@ -417,7 +421,7 @@ def failure_notice(exc):
 
 # A single ASCII replacement preserves byte, character and UTF-16 budgets. Markdown,
 # JSON quoting and ordinary HTML remain readable on both output transports.
-_CLIENT_TAG = re.compile(r"<(?=/?(?:system-reminder|task-notification|agent-message|command-name|local-command-[a-z0-9-]+)(?=[\s/>]|$))", re.I)
+_CLIENT_TAG = _pattern(r"<(?=/?(?:system-reminder|task-notification|agent-message|command-name|local-command-[a-z0-9-]+)(?=[\s/>]|$))", re.I)
 
 
 def output_context(harness, event, text):
@@ -444,7 +448,7 @@ def has_opt_out(text):
 # Claude Desktop "Talk to Claude" prefixes the spoken sentence with this system-reminder (#1202). The real
 # envelope keeps talking past the first sentence — speech recognition, mishearing and agent-naming notes —
 # before the closing tag (#1263), so only the opening anchors the match and the note body may continue.
-_VOICE_NOTE = re.compile(
+_VOICE_NOTE = _pattern(
     r"\A\s*<system-reminder>\s*The first line of text after this note that is not a system reminder"
     r"\s+came from a voice call that the user started from this session\.[^<]*</system-reminder>\s*",
     re.I,
@@ -453,10 +457,10 @@ _VOICE_NOTE = re.compile(
 # between the voice note and the spoken line (#1263). Without a voice note every leading reminder stays a
 # notification.
 # A reminder-like tag inside the note makes the status boundary ambiguous.
-_LEADING_NOTE = re.compile(
+_LEADING_NOTE = _pattern(
     r"<system-reminder>[^<]*(?:<(?!/?(?i:system-reminder)[\s/>])[^<]*)*</system-reminder>\s*"
 )
-_REMINDER_CLOSE = re.compile(r"</system-reminder(?=[\s/>]|$)", re.I)
+_REMINDER_CLOSE = _pattern(r"</system-reminder(?=[\s/>]|$)", re.I)
 
 
 def _strip_voice_note(text):

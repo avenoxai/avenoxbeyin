@@ -19,6 +19,10 @@ import threading
 import time
 import unicodedata
 import uuid
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 LOCAL_DIRECTORY = '.beyin-note-write'
 _HELD_LOCKS = threading.local()
@@ -26,9 +30,9 @@ _HELD_LOCKS = threading.local()
 # retry then meets the ordinary expected-hash or source-exists check and cannot write twice.
 IDEMPOTENCY_MAX_RECORDS = 256
 IDEMPOTENCY_MAX_AGE = 7 * 24 * 3600
-_IDEMPOTENCY_KEY = re.compile(r'[A-Za-z0-9_-]{1,128}')
-_IDEMPOTENCY_RECORD = re.compile(r'[0-9a-f]{64}\.json')
-_IDEMPOTENCY_TEMPORARY = re.compile(r'\.idempotency-[^/\\]*\.tmp')
+_IDEMPOTENCY_KEY = _pattern(r'[A-Za-z0-9_-]{1,128}')
+_IDEMPOTENCY_RECORD = _pattern(r'[0-9a-f]{64}\.json')
+_IDEMPOTENCY_TEMPORARY = _pattern(r'\.idempotency-[^/\\]*\.tmp')
 
 
 class NoteConflict(Exception):
@@ -52,7 +56,7 @@ class Utf8InputError(UnicodeError):
     """
 
 
-_SURROGATE = re.compile('[\ud800-\udfff]')
+_SURROGATE = _pattern('[\ud800-\udfff]')
 
 
 def _encoded_surrogate(raw, at, first, last):

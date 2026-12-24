@@ -2,6 +2,10 @@
 
 from datetime import date
 import re
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 
 # Files a supported client loads by name as trusted project instructions (casefolded basenames):
@@ -42,7 +46,7 @@ _FLAT_STAMP = r'(?=[^()]*\)\.md\Z)[^()]*' + _STAMP_WORDS + r'[^()]*'
 # Nested parentheses are supported for Dropbox's possessive, dated stamp.
 _DROPBOX_STAMP = (_DEVICE_NAME + r"['’]s conflicted copy (?P<dropbox_date>[0-9]{4}-[0-9]{2}-[0-9]{2})"
                   r'(?: \([0-9]+\))?')
-_STAMPED_COPY = re.compile(
+_STAMPED_COPY = _pattern(
     r'.*\((?:' + _FLAT_STAMP + r'|' + _DROPBOX_STAMP + r')\)\.md'
     r'|.*\.sync-conflict-\d{8}(?:-\d{6})?-[0-9A-Za-z]+\.md'
     r'|.*_conflict-\d{8}-\d{6}\.md', re.IGNORECASE)

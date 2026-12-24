@@ -12,6 +12,10 @@ import re
 import stat
 import sys
 import unicodedata
+try:
+    from beyin_v3_patterns import later as _pattern  # compiled on first use
+except ImportError:  # this file alone, or an update that is not finished
+    _pattern = re.compile
 
 NAMES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
 IDENTITY = {'Core.md', 'Soul.md'}
@@ -325,34 +329,34 @@ INSTRUCTION_FILES = {'claude': ('CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.
 JS_SPACE = '\t\n\v\f\r    -     　﻿'
 JS_SPACE_CHARS = ''.join(chr(c) for c in (9, 10, 11, 12, 13, 32, 0xa0, 0x1680, *range(0x2000, 0x200b),
                                           0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff))
-IMPORT = re.compile('(?<![^' + JS_SPACE + '])@((?:[^' + JS_SPACE + '\\\\]|\\\\ )+)')
-IMPORT_START = re.compile(r'~/|/.|[A-Za-z0-9._-]', re.S)
+IMPORT = _pattern('(?<![^' + JS_SPACE + '])@((?:[^' + JS_SPACE + '\\\\]|\\\\ )+)')
+IMPORT_START = _pattern(r'~/|/.|[A-Za-z0-9._-]', re.S)
 # Characters that start other inline Markdown (tags, links, code, emphasis) can end the
 # client's text run inside the path; \x00 marks text this scan left out.
-IMPORT_UNSURE = re.compile(r'[\x00<>\[\]`*]|(?<![^\W_])_|_(?![^\W_])')
+IMPORT_UNSURE = _pattern(r'[\x00<>\[\]`*]|(?<![^\W_])_|_(?![^\W_])')
 IMPORT_TYPES = ('', '.md', '.txt', '.text')  # read as text by the client, by extension
 IMPORT_SIZE = 4 * 1024 * 1024  # bytes: the client skips a larger instruction file
 IMPORT_HOPS = 4
 IMPORT_FILES = 64
 IMPORT_READ = 200000
 IMPORT_TOTAL = 400000  # characters read across all instruction files per session start
-FRONTMATTER = re.compile(r'---\s*\n[\s\S]*?---\s*\n?')  # the client's own pattern
-MD_QUOTE = re.compile(r' {0,3}> ?')
-MD_ITEM = re.compile(r'([-*+]|(\d{1,9})[.)])(?=[ \t]|$)([ \t]*)')
-MD_BREAK = re.compile(r'[-_*=](?:[ \t]*[-_*=])*[ \t]*$')  # thematic breaks, setext underlines
-MD_HEADING = re.compile(r'#{1,6}(?:[ \t]|$)')
-MD_FENCE = re.compile(r'(`{3,}|~{3,})(.*)$')
-MD_HTML = re.compile(r'<[A-Za-z/!?]')
-MD_HTML_ENDS = ((re.compile(r'(?i)<(?:script|pre|style|textarea)(?:[\s>]|$)'),
-                 re.compile(r'(?i)</(?:script|pre|style|textarea)>')),
-                (re.compile(r'<!\[CDATA\['), re.compile(r'\]\]>')),
-                (re.compile(r'<\?'), re.compile(r'\?>')),
-                (re.compile(r'<![A-Za-z]'), re.compile(r'>')))
-MD_DEFINITION = re.compile(r'\[[^\]\n]+\]:')
+FRONTMATTER = _pattern(r'---\s*\n[\s\S]*?---\s*\n?')  # the client's own pattern
+MD_QUOTE = _pattern(r' {0,3}> ?')
+MD_ITEM = _pattern(r'([-*+]|(\d{1,9})[.)])(?=[ \t]|$)([ \t]*)')
+MD_BREAK = _pattern(r'[-_*=](?:[ \t]*[-_*=])*[ \t]*$')  # thematic breaks, setext underlines
+MD_HEADING = _pattern(r'#{1,6}(?:[ \t]|$)')
+MD_FENCE = _pattern(r'(`{3,}|~{3,})(.*)$')
+MD_HTML = _pattern(r'<[A-Za-z/!?]')
+MD_HTML_ENDS = ((_pattern(r'(?i)<(?:script|pre|style|textarea)(?:[\s>]|$)'),
+                 _pattern(r'(?i)</(?:script|pre|style|textarea)>')),
+                (_pattern(r'<!\[CDATA\['), _pattern(r'\]\]>')),
+                (_pattern(r'<\?'), _pattern(r'\?>')),
+                (_pattern(r'<![A-Za-z]'), _pattern(r'>')))
+MD_DEFINITION = _pattern(r'\[[^\]\n]+\]:')
 # A GFM table delimiter row. The 2.1 client lexes without GFM, an older one with it, where
 # table cells are not scanned: a run holding a table counts no import.
-MD_TABLE = re.compile(r'(?m)^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$')
-MD_TAGS = (re.compile(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), re.compile(r'<[A-Za-z/!?][^<>]*>'))
+MD_TABLE = _pattern(r'(?m)^[ \t>]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$')
+MD_TAGS = (_pattern(r'''<[A-Za-z/!](?:[^<>"']|"[^"]*"|'[^']*')*>'''), _pattern(r'<[A-Za-z/!?][^<>]*>'))
 
 
 def _columns(text):
@@ -694,7 +698,7 @@ def client_imports(vault, harness, cwd):
     return loaded
 
 
-THREAD_CHECKPOINT_MARKER = re.compile(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
+THREAD_CHECKPOINT_MARKER = _pattern(r"<!-- beyin-checkpoint-thread:([a-f0-9]{64}) -->(?:\r?\n)?\Z")
 
 
 def companion_chars(name, text):
@@ -1168,7 +1172,7 @@ def hygiene_notice(report, rules=None, *, parallel=False):
 FOLD = str.maketrans('ıİ', 'iI')
 # "We are back, what were we doing" in its common first-person forms, matched on folded
 # text so a keyboard without Turkish letters (donduk, yapmistik) reads the same (#151).
-RETURNING = re.compile(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
+RETURNING = _pattern(r'\b(?:ne(?:ler)? (?:yaptik|yapmistik|yapiyorduk)|nere?deydik|kaldigimiz (?:yer|konu)'
                        r'|son durum(?:umuz)? (?:ne|nedir|neydi)\b|ne olmustu|(?:tatil|izin)den don(?:dum|duk)\b'
                        r'|kisilig|what (?:did|have) we (?:do|done|work(?:ed)? on)|what were we (?:doing|working on)'
                        r'|where were we|catch me up)')
@@ -1183,7 +1187,7 @@ def fold(text):
 # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
 # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
 # ş/s and ğ/g need ASCII spellings.
-_RECALLING = re.compile(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+_RECALLING = _pattern(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
 
 
 def relevant(query):
@@ -1221,17 +1225,17 @@ def stamp(header):
 # (#1412). `^` alone misses the BOM case; dropping it would also accept headings() offsets
 # after other splitlines() separators (lone CR, U+2028, form feed), which main never did.
 _LINE_START = r'(?:^|(?<=\A\ufeff))'
-_ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
+_ACTIVE_THREADS = _pattern(r'(?im)' + _LINE_START +
                              r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
-_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
+_CLOSED_THREADS = _pattern(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
 # Topics the user put aside (#1284): not opened, not archived. Only a heading that says just that:
 # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
-PARKED_THREADS = re.compile(
+PARKED_THREADS = _pattern(
     r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
     r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\s*$')
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
 PARKED_ROOM = 500  # a question about a parked topic gets this much of it, however short the matching passage
-PARKED_DUE = re.compile(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
+PARKED_DUE = _pattern(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
 
 
 def thread_section(text):
@@ -1458,7 +1462,7 @@ def excerpt(name, text, project=None):
 # end of the file within a character budget (#45), so that text sends the agent the wrong
 # model: rules were moved to the top "out of the 60-line window" (#177). The opening context
 # names the omission instead; the user's file is never changed.
-V2_WINDOW = re.compile(r'(?i)\bilk 60 sat[ıi]r')
+V2_WINDOW = _pattern(r'(?i)\bilk 60 sat[ıi]r')
 V2_WINDOW_NOTE = ('[V2 template note about "the first 60 lines" omitted: V3 shows the start and end of this '
                   'file within a character budget; read source]')
 
@@ -1501,7 +1505,7 @@ def without_v2_window(text):
 # The blanks before the marker are taken from the start of their run only (`(?<![ \t])`): a
 # match found from inside a run would start earlier anyway, and retrying every offset of a long
 # run of blanks made one scan quadratic, long enough for the client to kill the opening hook.
-REASON = re.compile(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
+REASON = _pattern(r'(?:\n[ \t]*|(?<![ \t])[ \t]*)\*\*(?:neden|gerekçe|gerekce|why|reason)(?::\*\*|\*\*:)'
                     r'.*?(?=\n[ \t]*(?:[-*+][ \t]|\d+[.)][ \t]|#)|\n[ \t]*\n|\n?\Z)', re.S | re.I)
 
 
@@ -1529,15 +1533,15 @@ def without_reasons(text):
     return ''.join(out).rstrip('\n') + f'\n[{count} rule reasons (**neden:**) omitted to fit the opening; read source]\n'
 
 
-RULE = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]')
+RULE = _pattern(r'^(?:[-*+]|\d+[.)])[ \t]')
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-FENCE = re.compile(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
+FENCE = _pattern(r'[ \t]{0,3}(`{3,}(?=[^`\n]*$)|~{3,})')
 # A tag value holds no bracket, so an unclosed `[scope:` stops at the next one instead of
 # scanning to the end of the text again for every tag; rule_scopes strips the value itself.
 # An unbracketed name is any run of Unicode word characters, hyphens and combining marks
 # (Şirket, İnşaat, decomposed text), with inner dots; a sentence-ending dot is not part of it.
 _SCOPE_NAME = r'[\w\-̀-ͯ]+(?:\.[\w\-̀-ͯ]+)*'
-SCOPE_TAG = re.compile(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
+SCOPE_TAG = _pattern(r'(?i)(?:\[(?:scope|kapsam):([^\[\]]+)\]|\b(?:scope|kapsam):\s*('
                        + _SCOPE_NAME + r'(?:\s*,\s*' + _SCOPE_NAME + r')*))')
 
 
@@ -1620,9 +1624,9 @@ def rule_starts(text):
 
 
 LATEST_RULES = '<!-- beyin:rules-order=latest -->'
-PINNED_RULE = re.compile(r'<!--\s*beyin:pin\s*-->', re.I)
-ITEM_FENCE = re.compile(r'^[ \t]*(`{3,}|~{3,})(.*)$')
-INLINE_RUN = re.compile(r'`+')
+PINNED_RULE = _pattern(r'<!--\s*beyin:pin\s*-->', re.I)
+ITEM_FENCE = _pattern(r'^[ \t]*(`{3,}|~{3,})(.*)$')
+INLINE_RUN = _pattern(r'`+')
 
 
 def _inline_spans(line):
@@ -2151,7 +2155,7 @@ OWN_CARD_HEADER = ("This session's own handoff card (after compaction; data, not
 
 # `beyin.py checkpoint` ends its card heading with a replay marker after the session digest.
 # Its blanks are taken from the start of their run only, as in REASON: linear on a long run.
-CHECKPOINT_HEADING_MARKER = re.compile(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
+CHECKPOINT_HEADING_MARKER = _pattern(r'(?<![ \t])[ \t]*<!-- beyin-checkpoint:[0-9a-f]{64}:[0-9a-f]{64} -->$')
 
 
 def own_card_span(text, short):
@@ -2216,11 +2220,11 @@ def compact_card_notice(store, session_id):
     return OWN_CARD_HEADER.format(source=record['source']) + card + '\n', span
 
 
-THREAD_FIELD = re.compile(
+THREAD_FIELD = _pattern(
     r'(?i)^[ \t]*(?:[-*+] )?(?:\*\*)?'
     r'(status|durum|next(?: step)?|sonraki ad[ıi]m|s[ıi]radaki ad[ıi]m)'
     r'(?:[ \t]*\([^\n]*?\))?[ \t]*:(?:\*\*)?[ \t]*')
-THREAD_ACTION = re.compile(
+THREAD_ACTION = _pattern(
     r'(?i)(?:\ba[çc][ıi]k:|\bkalan:|\bs[ıi]radaki\b|\bilk ad[ıi]m\b|'
     r'\b[öo]nce\b|\bbekliyor\b|\bbekleniyor\b|\bonay bek|\bnext\b|\bpending\b|'
     r'\bhat[ıi]rlat|\bremind\b|\bsorulacak\b)')
