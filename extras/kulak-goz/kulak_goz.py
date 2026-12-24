@@ -933,6 +933,10 @@ def tek_cagri(agy, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi, motor="
                                   f"{agy_hatasi}\n{hata_metni}", re.I):
             kayit["hata"] = ("agy `--mode plan` ya da `--sandbox` bayrağını tanımadı; agy'yi güncelle. "
                              "kulak-goz modeli yalnız okuma kipinde çalıştırır. agy: " + kayit["hata"][:200])
+        elif not kota and re.search(r"invalid model selection", agy_hatasi, re.I):
+            # Başı kısa: sınav tablosu hatanın ilk 60 karakterini gösterir.
+            kayit["hata"] = (f"model tanınmadı, `kontrol` çalıştır: {model} bu agy hesabında yok. Listedeki bir "
+                             f"modeli `--model` ya da {MODEL_ORTAM} ile seç. agy: " + kayit["hata"][:200])
     return kayit
 
 
