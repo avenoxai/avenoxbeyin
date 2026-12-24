@@ -398,5 +398,24 @@ class ClientFolderTest(unittest.TestCase):
             self.assertEqual(engine.sync()['indexed'], 3)
 
 
+class HandEditedTaskTest(NotesCase):
+    def test_the_refusal_names_the_current_revision(self):
+        self.engine.task_create('tasks/fatura.md', 'Zirkon faturası.', {'id': 'fatura', 'owner': 'Ayla', 'status': 'active'})
+        path = self.vault / 'tasks/fatura.md'
+        path.write_text(path.read_text(encoding='utf-8') + 'Elle eklenen satır.\n', encoding='utf-8', newline='\n')
+        request = self.write('istek.json', '{"id": "fatura", "expected_revision": 1, "changes": {"status": "done"}}')
+        unsynced = json.loads(self.cli('task-update', '--file', str(request), code=1).stderr)
+        self.assertIn('the file was edited after the last sync', unsynced['message'])
+        self.engine.sync()
+        error = json.loads(self.cli('task-update', '--file', str(request), code=1).stderr)
+        self.assertEqual(error['error'], 'RevisionConflict')
+        self.assertIn('the current revision is 2; the file still says 1 because it was edited by hand', error['message'])
+        with self.assertRaisesRegex(beyin_v3.RevisionConflict, 'the current revision is 2'):
+            self.engine.update_task('fatura', None, {'status': 'done'})
+        self.assertEqual(self.engine.update_task('fatura', 2, {'status': 'done'})['revision'], 3)
+        with self.assertRaisesRegex(beyin_v3.RevisionConflict, r'current revision is 3\. Reread'):  # no hand edit this time
+            self.engine.update_task('fatura', 2, {'status': 'done'})
+
+
 if __name__ == '__main__':
     unittest.main()

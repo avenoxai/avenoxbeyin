@@ -2429,6 +2429,18 @@ class SyncEngine:
             shown.append(f'{len(names) - len(shown)} more')
         return ValueError(message + (': ' + ', '.join(shown) if shown else ''))
 
+    def _revision_conflict(self, record):
+        """The refusal of a stale expected_revision, with the one to use. A hand edit leaves `revision` in
+        the file as it was while the index counts it, so the file alone cannot tell the number."""
+        message = f"revision conflict: the current revision is {record['revision']}"
+        try:
+            written = parse(self._path(record['source'], existing=True).read_bytes().decode('utf-8'))[0].get('revision')
+        except (ValueError, OSError):
+            written = None
+        if type(written) is int and written < record['revision']:
+            message += f'; the file still says {written} because it was edited by hand'
+        return message + '. Reread the task, then use the current revision as expected_revision'
+
     def update_task(self, id, expected_revision, changes):
         allowed = {'title', 'status', 'project', 'visibility', 'facts', 'next_action', 'owner', 'priority', 'due_at', 'updated_at', 'supersedes', 'completion_contract', 'completion_criterion', 'evidence_refs'}
         if not isinstance(changes, dict) or set(changes) - allowed:
@@ -2454,13 +2466,13 @@ class SyncEngine:
             if record.get('kind') != 'task':
                 raise ValueError('explicit task source required')
             if type(expected_revision) is not int or record['revision'] != expected_revision:
-                raise RevisionConflict('revision conflict')
+                raise RevisionConflict(self._revision_conflict(record))
             if record.get('completion_contract') == 'strict' and changes.get('completion_contract', 'strict') != 'strict':
                 raise ValueError('strict completion_contract cannot be removed by task-update')
             path = self._path(record['source'], existing=True)
             raw = path.read_bytes()
             if _hash(raw) != record['source_sha256']:
-                raise RevisionConflict('source changed; sync and reread')
+                raise RevisionConflict('source changed; sync and reread: the file was edited after the last sync')
             metadata, body = parse(raw.decode('utf-8'))
             if metadata.get('id') != id or type(metadata.get('revision')) is not int or metadata['revision'] > expected_revision:
                 raise RevisionConflict('source revision conflict')
