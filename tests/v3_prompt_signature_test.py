@@ -233,6 +233,12 @@ class PromptSignatureTest(unittest.TestCase):
                 config.unlink()
 
     def test_a_companion_snapshot_follows_the_same_link_rule(self):
+        probe = self.vault.parent / 'link-probe'
+        try:
+            probe.symlink_to(self.vault, target_is_directory=True)
+        except OSError as exc:  # Skip the whole test: a skip inside subTest continues with moved files.
+            self.skipTest(f'symlinks unavailable: {exc.errno}')
+        probe.unlink()
         for folder, delivered in (('private', []), ('arsiv', ['Last-Session.md'])):
             with self.subTest(folder):
                 note = self.vault / 'Echo' / 'Last-Session.md'
