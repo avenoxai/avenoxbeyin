@@ -781,6 +781,21 @@ class SecretFilterTest(unittest.TestCase):
                      'find . -name "mysql" -print', 'where "curl.exe" ve sonra mkdir -u deneme'):
             self.assert_flag_text_kept(text)
 
+    def test_a_tool_path_given_to_another_command_is_no_password_flag(self):
+        base = 'C:\\Program Files\\Araclar\\'
+        for text in ('find . -name "mysql.exe" -print', "find /c -iname 'mysqldump.exe' -print0 | xargs ls",
+                     'find . -name "mysql.exe" -prune -o -print', 'find . -name mysql.exe -print',
+                     'find . -name "sshpass.exe" -print', 'find . -name "mysql.exe" -perm 755',
+                     'if (Test-Path "%ssqlcmd.exe" -PathType Leaf) { 1 }' % base,
+                     '$p = Start-Process "%ssqlcmd.exe" -PassThru -Wait' % base,
+                     'Get-ChildItem -Filter "sqlcmd.exe" -Path C:\\ -Recurse',
+                     'New-NetFirewallRule -Program "%ssqlcmd.exe" -Direction Inbound -Protocol TCP' % base):
+            self.assert_flag_text_kept(text)
+        value = 'rint3dSynth99xyz'  # a password that starts like one of those options
+        for command in ('& "%smysql.exe" -u root -p%s app', '& "%ssqlcmd.exe" -S s -U sa -P%s',
+                        '& "%sbcp.exe" db.dbo.t out f.txt -S s -U sa -P %s'):
+            self.assert_flag_value_masked(command % (base, value), value)
+
     def test_status_exception_in_free_text_metadata_only(self):
         save(self.vault, {'secret_filter': True})
         result = self.engine.task_create('tasks/status.md', 'Body.', {
