@@ -82,6 +82,9 @@ except ImportError:  # The same for a core that searches the blank form.
 FLOOR = 0.20
 MIN_SHARED = 2  # Multiword queries; one-word queries require one match at the same floor.
 COVERAGE_CAP = 4
+# A note whose word score is under this share of the best one is left out unless it adds something (_near_best,
+# #1235). On the repository's question sets 0.5 lost right notes, 0.4 still lost one and 0.35 lost none.
+SCORE_SHARE = 0.35
 BLOCK_TARGET = 900
 BLOCK_OVERLAP = 200
 # V3's default strict exclusions. receipts/ remains excluded even with strict_keep.
@@ -807,7 +810,7 @@ def _weight(shared, frequency, total, size):
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
            rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
-           link_terms=frozenset(), passage_filter=None):
+           link_terms=frozenset(), passage_filter=None, scores=None):
     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
 
     ignored: stems a query root may not become (the caller's stopwords and project words).
@@ -816,6 +819,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
     due_ids: overdue tasks break relevance ties before recency, never change the score.
     passage_filter: narrow the search without changing corpus frequencies or the floor.
+    scores: a dict to fill with {record id: (word score, matched words)}, before any bonus or penalty.
     """
     terms = _strict_terms(terms)
     if not terms:
@@ -867,6 +871,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         rank = _weight(shared, index.source_df, sources_total, size) * coverage
         if link_terms:
             rank *= _link_weight(shared, link_terms)
+        words = rank
         if dotted_patterns:
             rank += _dotted_match_score(passage, dotted_patterns, dotted_meta)
         record = passage[0]
@@ -875,6 +880,8 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         current = best.get(record["id"])
         if current is None or rank > current[0]:
             best[record["id"]] = (rank, passage)
+            if scores is not None:
+                scores[record["id"]] = words, shared
             if len(details) >= 3 and rank >= 0:
                 covered = {owner.get(word, word) for word in shared} if owner else shared
                 matches[record["id"]] = len(details.intersection(covered))
@@ -956,6 +963,54 @@ _REQUEST_WORDS = frozenset("""
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
+
+
+def _jev_judges(state_dir):
+    """Jev scores every strict match itself. Without a jev.json its module is never imported."""
+    if not (Path(state_dir) / "jev.json").exists():
+        return False
+    try:
+        from beyin_v3_jev_client import inspect_config
+        mode = inspect_config(state_dir)
+        return mode["mode"] != "off" and "auto_context" in mode["features"]
+    except Exception:
+        return True  # in doubt nothing is cut
+
+
+def _exact_names(query):
+    """A pattern for the versions, part numbers, tickets and file names a prompt spells out, or None."""
+    names = set()
+    for run in re.findall(r"\w+(?:[.-]\w+)*", _dotted_text(query).replace("\u2010", "-")):
+        if "." in run or (len(run) > 2 and any(c.isdigit() for c in run)):
+            run = re.sub(r"^v(?=\d)", "", run)
+            names.update((run, run.replace("-", "")))
+    return re.compile(r"(?<!\w)v?(?:" + "|".join(map(re.escape, sorted(names))) + r")(?!\w)") if names else None
+
+
+def _near_best(ranked, scores, query, strict_keep=()):
+    """ranked without the notes that score far below the best one and add nothing to it (#1235).
+
+    A note stays when it matches a prompt word that no better note holds (a prompt may ask two
+    things), holds an exact name from the prompt, or is under a strict_keep path. An exact name
+    lifts its own note's score, so such a note sets no bar for the others either.
+    """
+    exact = _exact_names(query)
+
+    def named(record):
+        text = "\n".join([str(record.get("source", "")), *_name_candidates(record), record["text"][:PASSAGE_TEXT_CHARS]])
+        return exact.search(_dotted_text(text).replace("\u2010", "-")) is not None
+
+    held = {row[1][0]["id"] for row in ranked if named(row[1][0])} if exact else set()
+    bar = SCORE_SHARE * max((scores[row[1][0]["id"]][0] for row in ranked if row[1][0]["id"] not in held), default=0.0)
+    kept, covered = [], set()
+    for row in ranked:
+        record = row[1][0]
+        score, words = scores[record["id"]]
+        if (score >= bar or not covered.issuperset(words) or record["id"] in held
+                or _matches_keep(_path_key(record["source"]), strict_keep)):
+            kept.append(row)
+            covered.update(words)
+    return kept
 
 
 def _requested_name(query):
@@ -1147,10 +1202,13 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
     from beyin_v3_evidence import reference, strict_extensions
     records, wider, evidence, extensions = [], {}, {}, {}
     topic, link_terms = _link_topic(query, terms)
+    scores = {}
     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
                     rank_adjustments=adjustments, with_runner_up=True,
                     compounds=compounds, dotted_names=_query_dotted_names(topic),
-                    due_ids=due_ids, link_terms=link_terms)
+                    due_ids=due_ids, link_terms=link_terms, scores=scores)
+    if len(ranked) > 1 and not _jev_judges(store.state_dir):
+        ranked = _near_best(ranked, scores, topic, config.get("strict_keep", ()))
     if not ranked and limit and len(terms) > 1:
         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
     own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
