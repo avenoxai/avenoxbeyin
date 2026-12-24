@@ -898,7 +898,8 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
         threads_file = comp_dir / 'Threads.md'
         if eligible(threads_file):
             try:
-                text = threads_file.read_text(encoding='utf-8-sig')
+                from beyin_v3_companion import without_parked
+                text = without_parked(threads_file.read_text(encoding='utf-8-sig'))
                 lines = list(_unfenced_thread_lines(text.splitlines()))
                 text = '\n'.join(lines)
                 in_active = False

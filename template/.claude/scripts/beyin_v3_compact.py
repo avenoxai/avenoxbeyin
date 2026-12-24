@@ -32,8 +32,8 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from beyin_v3_companion import (LIMITS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
-                                 read_limits, thread_section)
+from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
+                                 parked_sections, read_limits, thread_section)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -612,7 +612,7 @@ def blocks(lines, name):
     found = []
     container = None
     fence = None
-    in_history = False
+    in_history = in_parked = False
     boundary = True
 
     def begin(kind, index, key=None, level=None):
@@ -645,9 +645,10 @@ def blocks(lines, name):
         heading = HEADING.match(bare)
         if heading:
             level = len(heading[1])
-            if in_history and level > 2:
+            if (in_history or in_parked) and level > 2:
                 continue
             in_history = False
+            in_parked = name == 'Threads.md' and bool(PARKED_THREADS.match(bare))  # stays whole (#1284)
             if level == 2 and history.match(bare):
                 in_history = True
                 begin('history', index)
@@ -668,7 +669,7 @@ def blocks(lines, name):
                 begin('static', index)
             boundary = True
             continue
-        if in_history:
+        if in_history or in_parked:
             continue
         key = stamp(bare) if bare.strip() and not card else None
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
@@ -718,7 +719,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
     lines = LINE.findall(text[len(prefix):])
     parsed = blocks(lines, name)
     marker_lines = {i for i, line in enumerate(lines) if THREAD_CHECKPOINT_MARKER.fullmatch(line)} if name == 'Threads.md' else set()
-    chars = len(text) - sum(len(lines[i]) for i in marker_lines)
+    chars = companion_chars(name, text)
     newline = '\r\n' if '\r\n' in text else '\n'
     pointer_line = pointer + newline
     # Newest entry per container stays. Equal timestamps follow the container's own
@@ -975,8 +976,9 @@ def _new_open_items(existing, found):
     """Items Threads.md does not already hold, each once: a retry or a hand-copied item adds nothing."""
     known = (existing or '').replace('\r\n', '\n')
     # Only the active section: an item closed under the same words is open again, not a duplicate.
-    active, closed = thread_section(known)
-    known = known[active or 0:closed]
+    # A parked item is still open, so it is not carried a second time.
+    active, end = thread_section(known)
+    known = '\n'.join([known[active or 0:end], *(known[a:b] for a, b in parked_sections(known))])
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):

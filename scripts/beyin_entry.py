@@ -1838,6 +1838,9 @@ def human_result(result, command, installed_version=None):
             else:
                 lines.append(prefix + 'Ajanınıza "' + py_cmd +
                              ' beyin.py companion-compact" çalıştırmasını söyleyin; eski kayıtlar arşive taşınır, metin silinmez.')
+        threads_size = (hygiene.get('files') or {}).get('Threads.md') or {}
+        if threads_size.get('parked'):
+            lines.append(f'Beklemede (bilgi): Threads.md içinde {threads_size["parked"]} konu; açılışta gösterilmez, arşive taşınmaz.')
         storage = result.get('state_storage') or {}
         if storage.get('compact_suggested'):
             lines.append('Yerel indeks (bilgi): ' + megabytes(storage['database_bytes']) + ' MB, bunun ' +

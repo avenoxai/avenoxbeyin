@@ -1,0 +1,181 @@
+"""`## Beklemede` in Threads.md (#1284): out of the opening and the archive, never out of reach.
+
+Synthetic data only."""
+from datetime import datetime, timezone
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from v3_package_helpers import inherited_env
+
+ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
+SCRIPTS = ROOT / 'template/.claude/scripts'
+if str(SCRIPTS) in sys.path:
+    sys.path.remove(str(SCRIPTS))
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3 as engine  # noqa: E402
+import beyin_v3_checkpoint as checkpoint  # noqa: E402
+import beyin_v3_compact as compact  # noqa: E402
+import beyin_v3_companion as companion  # noqa: E402
+import beyin_v3_triage as triage  # noqa: E402
+from beyin_v3_sync import SyncEngine  # noqa: E402
+
+spec = importlib.util.spec_from_file_location('beyin_entry_issue1284', ROOT / 'scripts/beyin_entry.py')
+entry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(entry)
+
+COMPANION = '🔮 850-Companion'
+NOW = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
+FILLER = 'Ayrıntı burada uzun uzun anlatılıyor. ' * 12
+PARKED = ('### Kitap çevirisi\n**Durum:** zerdali yayınevi yazın dönecek.\n\n'
+          f'2026-01-05: {FILLER}\n\n2026-02-05: {FILLER}\n\n'
+          f'### Balkon bahçesi\n2026-01-07: {FILLER}\n\n2026-02-07: {FILLER}\n\n')
+ACTIVE = '### Site yenileme\n**Durum:** sürüyor.\n**Sonraki adım:** menüyü bitir.\n\n'
+SPELLINGS = ('Beklemede', 'BEKLEMEDE', 'beklemede olan konular', 'Parked', 'Parked Threads', 'On hold', 'On Hold (2027)')
+
+
+def threads(heading='Beklemede', active=ACTIVE, parked=PARKED, closed='### Eski iş\nbitti\n'):
+    return f'# Threads\n\n## Aktif\n{active}## {heading}\n{parked}## Kapanan\n{closed}'
+
+
+class ParkedThreadsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='beyin-parked-')
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.vault, self.state = self.base / 'Kasa', self.base / 'state'
+        self.folder = self.vault / COMPANION
+        self.folder.mkdir(parents=True)
+        (self.folder / 'Core.md').write_text('# Ortak\nKısa kimlik.\n', encoding='utf-8')
+        self.path = self.folder / 'Threads.md'
+        self.sync = SyncEngine(self.vault, self.state)
+
+    def write(self, text):
+        self.path.write_bytes(text.encode('utf-8'))
+        self.sync.sync()
+        return text
+
+    def opening(self):
+        return companion.context(engine.MemoryStore(self.state, self.vault, read_only=True), 8000, '0' * 24, 'claude')
+
+    def test_the_opening_names_the_count_and_spends_nothing_on_the_topics(self):
+        for heading in SPELLINGS:
+            for newline in ('\n', '\r\n'):
+                with self.subTest(heading=heading, newline=newline):
+                    text = threads(heading).replace('\n', newline)
+                    shown = companion.excerpt('Threads.md', text)
+                    self.assertNotIn('Kitap çevirisi', shown)
+                    self.assertNotIn('Balkon', shown)
+                    self.assertIn('Site yenileme', shown)
+                    self.assertIn('2 topic(s) not shown', shown)
+                    self.assertLess(len(shown), len(ACTIVE) + 100)
+        self.write(threads())
+        opening = self.opening()
+        self.assertNotIn('Balkon bahçesi', opening)
+        self.assertIn('[Beklemede (parked): 2 topic(s) not shown; read source]', opening)
+        # The line survives an opening that has to cut the active topics.
+        self.write(threads(active=''.join(f'### Konu {i}\n**Durum:** {FILLER}\n\n' for i in range(40))))
+        opening = self.opening()
+        self.assertIn('[Thread overview', opening)
+        self.assertIn('2 topic(s) not shown', opening)
+
+    def test_without_such_a_section_the_excerpt_is_the_same_text(self):
+        text = threads().replace('## Beklemede\n', '')
+        self.assertEqual(companion.excerpt('Threads.md', text), text[text.index('## Aktif'):text.index('## Kapanan')])
+        for heading in ('Beklemedekiler', 'Bekleyen işler', 'Parkur', 'Park planı', 'Waiting'):
+            text = threads(heading)
+            self.assertEqual(companion.excerpt('Threads.md', text),
+                             text[text.index('## Aktif'):text.index('## Kapanan')], heading)
+        fenced = threads().replace('## Beklemede\n' + PARKED, '```\n## Beklemede\n### Örnek\n```\n')
+        self.assertIn('### Örnek', companion.excerpt('Threads.md', fenced))
+
+    def test_an_existing_section_only_hides_its_own_text(self):
+        # A vault that used the name before: what follows it stays, and the opening says something is held back.
+        text = threads().replace('## Kapanan', '## Notlar\nBunu her oturumda gör.\n\n## Kapanan')
+        shown = companion.excerpt('Threads.md', text)
+        self.assertIn('Bunu her oturumda gör.', shown)
+        self.assertNotIn('Eski iş', shown)
+        bullets = companion.excerpt('Threads.md', threads(parked='- Ayşe dönecek\n- [x] bitti\n- Fatura\n\n'))
+        self.assertIn('2 topic(s)', bullets)
+        self.assertIn('1 topic(s)', companion.excerpt('Threads.md', threads(parked='Yazın bakılacak.\n\n')))
+        self.assertNotIn('topic(s)', companion.excerpt('Threads.md', threads(parked='(yok)\n\n')))
+        headless = companion.excerpt('Threads.md', '\ufeff# Threads\n' + ACTIVE + '## Beklemede\n' + PARKED)
+        self.assertIn('Site yenileme', headless)
+        self.assertNotIn('Balkon', headless)
+
+    def test_compaction_leaves_the_section_alone_wherever_it_stands(self):
+        dated = ('### Site yenileme\n' + ''.join(f'2026-{m:02d}-01: {FILLER}{FILLER}\n\n' for m in range(1, 12)))
+        section = '## Beklemede\n' + PARKED
+        between = f'# Threads\n\n## Aktif\n{dated}{section}## Kapanan\n### Eski\nbitti\n'
+        after = f'# Threads\n\n## Aktif\n{dated}## Kapanan\n### Eski\nbitti\n\n{section}'
+        for text in (between, after, between.replace('\n', '\r\n')):
+            self.write(text)
+            report = compact.compact(self.vault, self.state, now=NOW)['files']['Threads.md']
+            self.assertEqual(report['status'], 'compacted')
+            self.assertTrue(report['within_limit_after'])
+            live = self.path.read_bytes().decode('utf-8')
+            kept = section.replace('\n', '\r\n') if '\r\n' in text else section
+            self.assertIn(kept, live)
+            archive = (self.folder / 'Arşiv/Threads-2026-12.md').read_text(encoding='utf-8')
+            self.assertIn('bitti', archive)
+            self.assertNotIn('Balkon', archive)
+
+    def test_parked_text_does_not_push_the_file_over_its_limit(self):
+        text = self.write(threads(parked=PARKED * 5))
+        self.assertGreater(len(text), 8000)
+        self.assertLess(companion.companion_chars('Threads.md', text), 300)
+        self.assertEqual(companion.size(self.path), companion.companion_chars('Threads.md', text))
+        self.assertEqual(companion.hygiene(self.vault, self.state)['over_limit'], [])
+        self.assertEqual(companion.note_edit_limit_notice(self.vault, self.state, f'{COMPANION}/Threads.md', text), '')
+        event = {'hook_event_name': 'PostToolUse', 'tool_input': {'file_path': str(self.path)}}
+        self.assertEqual(companion.hook_limit_notice(self.vault, self.state, event, 'claude'), '')
+        self.assertEqual(compact.compact(self.vault, self.state, now=NOW)['files']['Threads.md']['status'], 'within_limit')
+
+    def test_a_checkpoint_writes_beside_the_section_never_into_it(self):
+        self.write(threads())
+        checkpoint.run_checkpoint(self.sync, self.vault, self.state,
+                                  {'threads': [{'heading': 'Yeni konu', 'next_step': 'ilk adım'}]}, 'claude', 'a' * 24)
+        text = self.path.read_text(encoding='utf-8')
+        self.assertIn('Yeni konu', companion.excerpt('Threads.md', text))
+        self.assertIn('## Beklemede\n' + PARKED, text)
+        result = checkpoint.run_checkpoint(self.sync, self.vault, self.state,
+                                           {'threads': [{'heading': 'Kitap çevirisi', 'next_step': 'devam'}]}, 'claude', 'b' * 24)
+        self.assertEqual(result['steps']['threads']['status'], 'needs_attention')
+        self.assertEqual(self.path.read_text(encoding='utf-8'), text)
+
+    def test_a_carried_open_item_lands_in_the_active_part_and_parked_ones_are_not_repeated(self):
+        self.write(threads(parked=PARKED + '- Açık: çeviri sözleşmesini iste\n\n'))
+        card = ('## 2026-12-{:02d} 10:00 · iş · aaaaaaa{}\n**Açık:** {}\n' + FILLER * 4 + '\n\n')
+        items = ('taze kart', 'çeviri sözleşmesini iste', 'menü rengini seç')
+        (self.folder / 'Last-Session.md').write_text(
+            ''.join(card.format(20 - i, i, item) for i, item in enumerate(items)), encoding='utf-8')
+        compact.compact(self.vault, self.state, now=NOW)
+        text = self.path.read_text(encoding='utf-8')
+        self.assertIn('menü rengini seç', companion.excerpt('Threads.md', text))
+        self.assertEqual(text.count('çeviri sözleşmesini iste'), 1)
+
+    def test_search_doctor_and_triage_still_know_the_topics(self):
+        self.write(threads())
+        store = engine.MemoryStore(self.state, self.vault, read_only=True)
+        for query, answer in (('zerdali yayınevi', 'zerdali'), ('beklemede ne var', 'Beklemede')):
+            found = [r for r in store.context_for('claude', query, budget_chars=4000)['records']
+                     if r['source'].endswith('Threads.md')]
+            self.assertTrue(found and answer in found[0]['text'], query)
+        self.assertEqual(companion.hygiene(self.vault, self.state)['files']['Threads.md']['parked'], 2)
+        self.assertEqual(triage.scan_companion(self.vault, state=self.state)['active_threads'], 1)
+        doctor = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), 'doctor'], capture_output=True,
+                                env=inherited_env(HOME=str(self.base), USERPROFILE=str(self.base)), timeout=120)
+        report = json.loads(doctor.stdout)
+        self.assertEqual(report['companion_hygiene']['files']['Threads.md']['parked'], 2)
+        self.assertIn('Threads.md içinde 2 konu', entry.human_result(report, 'doctor'))
+        self.assertNotIn('parked', companion.hygiene(self.vault, self.state)['files']['Core.md'])
+
+
+if __name__ == '__main__':
+    unittest.main()
