@@ -185,6 +185,26 @@ HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
 # the prefixes above do the work; if one appears, other kinds (channel, bridge, remote, ...) can be a person
 # typing elsewhere, so only these known kinds skip retrieval and anything else falls back to the prefix check.
 SYNTHETIC_ORIGIN_KINDS = frozenset({"task-notification", "peer", "coordinator"})
+# A message from another Claude Code session reaches the hook as its bare envelope: no origin field, and the
+# "Another Claude session..." line is added only in the transcript, which does not hold the turn yet (captured
+# on 2.1.347, 2.1.357 and 2.1.358, #1795). The idle notice of a watched session arrives the same way. Matched
+# whole, never as a prefix: a person who pastes one and adds a word of their own typed that turn.
+_PEER_TURN = re.compile(
+    r"(?:<cross-session-message(?:[ \t][^>\r\n]*)?>\r?\n.*?\r?\n</cross-session-message>"
+    r"|\[Cross-session idle notice\] .*?your user's earlier request calls for it\.)\s*",
+    re.S,
+)
+
+
+def is_harness_text(text):
+    """True when the prompt text alone shows that no person typed the turn."""
+    text = text.lstrip()
+    if text.startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES):
+        return True
+    end = 0
+    while message := _PEER_TURN.match(text, end):
+        end = message.end()
+    return 0 < end == len(text)
 
 
 def is_synthetic_prompt(payload):
@@ -204,7 +224,7 @@ def is_synthetic_prompt(payload):
         return False
     if isinstance(kind, str) and kind in SYNTHETIC_ORIGIN_KINDS:
         return True
-    return prompt_text(payload).lstrip().startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES)
+    return is_harness_text(prompt_text(payload))
 
 
 def _read_only(path):
