@@ -22,15 +22,18 @@ function Get-RuyaTask($job) {
     return $task
 }
 
-# Stopping an existing installation must still work after settings or Python are gone.
+# Stopping must still work after settings or Python are gone, or after a task was edited by hand.
 if ($Disable) {
+    $other = @()
     foreach ($job in $jobs) {
-        $task = Get-RuyaTask $job
-        if ($task) {
-            $task.TaskName
-            if ($Apply) { Disable-ScheduledTask -InputObject $task }
-        }
+        $task = Get-ScheduledTask -TaskName ('Beyin-Ruya-' + $job.Name) -TaskPath '\' -ErrorAction SilentlyContinue
+        if (!$task) { continue }
+        $ours = @($task.Actions | Where-Object { "$($_.Arguments)".Contains('"' + $root + '\') })
+        if (!$ours.Count) { $other += $task.TaskName; continue }
+        $task.TaskName
+        if ($Apply) { Disable-ScheduledTask -InputObject $task }
     }
+    if ($other.Count) { throw "Different installation: $($other -join ', ')" }
     return
 }
 

@@ -18,8 +18,10 @@ Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility
 $PSModuleAutoLoadingPreference = 'None'
 Set-Variable -Name HOME -Value $PSScriptRoot -Scope Global -Force
 function Get-ScheduledTask($TaskName) {
-    if (!$Existing -or $TaskName -ne 'Beyin-Ruya-Weekly') { return }
-    $argsText = '-E -s -B -X utf8 "' + $HOME + '\auto\runner.py" run weekly'
+    if (!$Existing -or $TaskName -notin 'Beyin-Ruya-Weekly', 'Beyin-Ruya-Monthly') { return }
+    if ($TaskName -eq 'Beyin-Ruya-Monthly' -and $Existing -ne 'elsewhere') { return }
+    $argsText = '-E -s -B -X utf8 "' + $HOME + '\auto\runner.py" run ' + $TaskName.Substring(11).ToLower()
+    if ($Existing -eq 'elsewhere' -and $TaskName -eq 'Beyin-Ruya-Weekly') { $argsText = $argsText.Replace($HOME, 'C:\elsewhere') }
     if ($Existing -eq 'foreign') { $argsText += ' extra' }
     if ($Existing -eq 'changedcase') { $argsText = $argsText.Replace('-B', '-b') }
     $action = @{Arguments=$argsText; Execute=$Exe; WorkingDirectory=$HOME}
@@ -96,7 +98,11 @@ class Schedule(unittest.TestCase):
         self.cfg.update(version="old")
         self.save()
         self.assertNotIn("disable ", self.schedule("own", "-Disable"))
-        self.assertNotIn("disable ", self.schedule("foreign", "-Disable", "-Apply", fail=True))
+        # A task somebody edited still runs this folder, so it must stop. One of another folder stays, the rest stop.
+        self.assertIn("disable Beyin-Ruya-Weekly", self.schedule("foreign", "-Disable", "-Apply"))
+        output = self.schedule("elsewhere", "-Disable", "-Apply", fail=True)
+        self.assertNotIn("disable Beyin-Ruya-Weekly", output)
+        self.assertIn("disable Beyin-Ruya-Monthly", output)
         self.settings.unlink()
         self.assertIn("disable Beyin-Ruya-Weekly", self.schedule("own", "-Disable", "-Apply"))
 
