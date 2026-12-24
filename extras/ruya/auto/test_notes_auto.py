@@ -118,6 +118,21 @@ class NoteBoundary(unittest.TestCase):
         self.assertEqual(len(set(m["project"] for m in notes if m["project"].startswith("r_"))),2)
         self.assertTrue(n.guard(*self.args,notes,links))
 
+    def test_incomplete_survey_holds_chat_only_requests_too(self):
+        self.add("tasks/Tower.md","Kol uzunluğu ölçümü gerekli.")
+        message = dict(id="a"*64, session="b"*20, role="user", at="2026-12-15T12:00:00+00:00",
+                       text="Kuzey raftaki orkide satılacak.")
+        self.assertTrue(n.guard(*self.args, [], {}, [message]))
+        hidden = self.add("tasks/Ek.md", message["text"], remote_allowed=False)
+        read = Path.read_bytes
+        def guarded(path):
+            if path == hidden:
+                raise PermissionError()
+            return read(path)
+        with patch.object(Path, "read_bytes", guarded):
+            self.assertFalse(n.guard(*self.args, [], {}, [message]))
+            self.assertFalse(n.filter_messages(*self.args, [message]))
+
     def test_chat_filters(self):
         self.add("tasks/Tower.md","Kol uzunluğu ölçümü gerekli.")
         bad=["Parola: benim", "Adresim: Sokak No 2", "TangoSim başvurdu", "example@invalid.test",
