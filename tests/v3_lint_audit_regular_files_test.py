@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 from unittest.mock import patch
 
@@ -124,6 +125,36 @@ class LintAuditRegularFilesTest(unittest.TestCase):
         self.assertEqual(sorted(c['path'] for c in scanned), ['knowledge/a.md', 'knowledge/b.md'])
         self.assertEqual(memory['notes_scanned'], 2)
         self.assertNotIn('PRIVATE-SIZE-CANARY', json.dumps(memory))
+
+    def test_small_note_does_not_allocate_the_size_cap(self):
+        note = self.write('knowledge/a.md', '# A\n' + BODY)
+        tracemalloc.start()
+        try:
+            text = linter._read_note_text(note)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(text, '# A\n' + BODY)
+        self.assertLess(peak, 1024 * 1024)
+
+    def test_note_growing_after_the_size_check_is_read_whole_and_stays_bounded(self):
+        real = os.fstat
+        for extra, limit in ((BODY * 20, 1024 * 1024), (BODY * 20, 1024)):
+            with self.subTest(limit=limit):
+                note = self.write('knowledge/a.md', '# A\n')
+
+                def grow(descriptor):
+                    info = real(descriptor)
+                    with open(note, 'ab') as handle:
+                        handle.write(extra.encode('utf-8'))
+                    return info
+
+                with patch.object(linter, 'NOTE_READ_MAX_BYTES', limit), patch.object(linter.os, 'fstat', grow):
+                    if limit == 1024:
+                        with self.assertRaises(linter._NoteTooLarge):
+                            linter._read_note_text(note)
+                    else:
+                        self.assertEqual(linter._read_note_text(note), '# A\n' + extra)
 
     def test_regular_notes_read_as_before(self):
         self.write('knowledge/a.md', '﻿---\r\ntitle: A\r\nvisibility: internal\r\n---\r\n# A\r\n[[b]]\r\n')
