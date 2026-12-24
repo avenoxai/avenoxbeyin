@@ -2654,6 +2654,12 @@ class SyncEngine:
                     raise ReceiptConflict('receipt source manually changed')
             else:
                 if not row:
+                    # Only a new receipt: a stored or pending one keeps such a ref and still syncs, recovers and replays.
+                    # On Windows pathlib does not call `C:note.md` or `\folder\note.md` absolute, yet both need this machine.
+                    if (any(Path(ref).anchor for ref in refs)
+                            and not (self.journal / (_hash(source) + '.json')).exists()):
+                        raise ValueError('receipt ref must be relative to the vault folder, '
+                                         'without a drive letter or a leading slash')
                     self._protect_receipt_refs(db, event)
                 self._intent(source, None, content, 'receipt', event)
         result = self.sync()
