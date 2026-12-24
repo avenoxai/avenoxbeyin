@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.30.0** Yeni sürüm hatırlatması sen kurana ya da susturana kadar günde en çok bir kez geliyor. Yalnız kökteki bir klasörü indeks dışında tutabiliyorsun; Yakala Firefox 162'de sayfa adresini yeniden okuyor; salt okunur istemciler ve Termux notlarla sorunsuz çalışıyor. Jev'i istersen Google, OpenAI, Anthropic ve OpenAI uyumlu hizmetlerle de kullanabilirsin; hepsi sen seçene kadar kapalı. [Sürüm notu](docs/v3/releases/3.30.0.md) · [Önceki sürüm](docs/v3/releases/3.29.0.md).
+> **V3.31.0** Her mesajdaki not araması değişmeyen notları diskten yeniden okumuyor, tek konulu doğal sorular ilgili notu buluyor. `doctor --query` bir istemde hangi proje kuralının geleceğini açıklıyor. İki bilgisayarda kullanılan kasada resmi `AGENTS.md` bloğu güncellemeyi durdurmuyor. İsteğe bağlı Kesin sınırlar eklentisi, işaretlediğin kuralları Claude Code'da gerçek bir engele çeviriyor. [Sürüm notu](docs/v3/releases/3.31.0.md) · [Önceki sürüm](docs/v3/releases/3.30.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
