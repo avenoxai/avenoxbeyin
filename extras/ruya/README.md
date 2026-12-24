@@ -17,7 +17,7 @@ py -3 -I -B -X utf8 extras/ruya/kur.py install --vault "$kasa" --apply
 Set-Location -LiteralPath "$kasa/.agents/skills/ruya"
 ~~~
 
-İlk komut planı gösterir. Kurucu V3 skill-import kullanır. Eski dört dosyalı paket veya değişmemiş 0.5.7 varsa önce görevleri ve istemcileri durdurun. Kurucu tanıdığı kopyaları yedekleyerek yükseltir. Özel dosya ya da farklı istemci kopyalarında durur. Eski otomasyon ayarını, zamanlayıcıyı veya deneyi taşımadan önce [geçiş notlarını](OTOMASYON.md) okuyun. Mevcut ayarın yalnız sürüm numarasını değiştirmeyin.
+İlk komut planı gösterir. Kurucu V3 skill-import kullanır. Eski dört dosyalı paket veya değişmemiş 0.5.7 varsa önce görevleri ve istemcileri durdurun. Kurucu, Beyin 3.28.2 ve 3.29.0 ile gelen dört dosyalı Rüya paketini ve Rüya 0.5.7 becerisini değiştirilmemişse yedekleyip yükseltir. Daha eski dört dosyalı paketler, özel dosyalar ve birbirinden farklı istemci kopyaları elle inceleme gerektirir. Eski otomasyon ayarını, zamanlayıcıyı veya deneyi taşımadan önce [geçiş notlarını](OTOMASYON.md) okuyun. Mevcut ayarın yalnız sürüm numarasını değiştirmeyin.
 
 Elle kullanacaksanız yeni oturumda “Rüya haftalık inceleme” diyebilirsiniz.
 
