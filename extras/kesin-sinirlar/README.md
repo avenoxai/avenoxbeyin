@@ -44,7 +44,8 @@ Bu paket yapılan bir işi durdurur. Unutulan işi ölçmek için [Kanıt denet�
 
 ## Kurulum (Codex)
 
-Aynı kanca Codex'te de durdurur. Kasanın `.codex/hooks.json` dosyasına ekleyin:
+Aynı kanca Codex'te de durdurur. Kasanın `.codex/hooks.json` dosyasında Beyin'in kendi kancaları var; dosyanın
+yerine yazmayın, içindeki `hooks` nesnesine yalnız `PreToolUse` anahtarını ekleyin:
 
 ```json
 {"hooks": {"PreToolUse": [{"matcher": "Bash|apply_patch",
@@ -85,8 +86,9 @@ Execpolicy kuralı (`prefix_rule`) bu işin yerini tutmaz, çünkü yalnız komu
   bilemediği için serbest bırakır.
 - İşaretler ajanın düzenleyebildiği bir dosyadadır. Ajan işareti silerse engel kalkar.
 - Yalnız Claude Code ve Codex. Diğer istemcilerde kural bugünkü gibi metin olarak kalır.
+- Codex'te açık duran kabuğa sonradan yazılan komut (`write_stdin`) kancaya gelmez.
 - Kancanın kendi arızası (bozuk girdi, okunamayan kural dosyası, eksik bayrak) işi durdurmaz; çıkış 1 ile stderr'e
-  yazar. Claude Code süresi dolan kancayı da engel saymaz.
+  yazar. Claude Code ve Codex süresi dolan kancayı da engel saymaz.
 
 Dosya yazmaz, kayıt tutmaz, ağ ve model çağrısı yapmaz. Python 3.11+ standart kütüphanesi yeterlidir.
 

@@ -162,6 +162,8 @@ class KesinSinirlarTest(unittest.TestCase):
                 self.assertEqual(yama(*satirlar), 'no-code-in-vault')
         for satirlar in (('*** Add File: a.md', '+merhaba'), ('*** Add File: a.md', '+*** Add File: a.py'),
                          ('*** Delete File: a.py',), ('*** Add File: .agents/a.py', '+x'),
+                         ('*** Update File: a.py', f'*** Move to: {self.proje / "a.py"}', '@@', '-x', '+y'),
+                         ('*** Update File: a.py\r', '*** Move to: a.md\r', '@@\r', '-x\r', '+y\r'),
                          (f'*** Add File: {self.proje / "a.py"}', '+x')):
             with self.subTest(satirlar=satirlar):
                 self.assertIsNone(yama(*satirlar))

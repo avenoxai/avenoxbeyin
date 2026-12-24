@@ -44,8 +44,9 @@ HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
                      r"""(?:(?P<tirnak>['"])(?P<son>[^\n]+?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
                      r"""(?P<kalan>[^\n]*)\n.*?^(?(sekme)\t*)(?:(?P=son)|(?P=yalin))\r?$""", re.DOTALL | re.MULTILINE)
 PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
-# Codex yaması: içerik '+', '-' ya da boşlukla başlar, başlık satırıyla karışmaz. Silme kod yazmak değildir.
-YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):[ \t]*(.+?)[ \t]*\r?$', re.MULTILINE)
+# Codex yaması: içerik '+', '-' ya da boşlukla başlar, başlık satırıyla karışmaz. Silme kod yazmak değildir;
+# taşınan dosyanın eski yolu da silinir, o yüzden yalnız 'Move to' yolu sayılır.
+YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):(?!.*\n\*\*\* Move to:)(.+)$', re.MULTILINE)
 
 
 def isaretler(metin):
@@ -299,7 +300,7 @@ def karar(olay, acik, kasa, serbest=(), powershell=False):
     if 'no-code-in-vault' not in acik:
         return None
     if arac == 'apply_patch':  # Codex: yamanın metni command alanındadır
-        yollar = YAMA_YOLU.findall(str(girdi.get('command') or ''))
+        yollar = [y.strip() for y in YAMA_YOLU.findall(str(girdi.get('command') or ''))]
     elif arac in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
         yollar = [girdi.get('file_path') or girdi.get('notebook_path') or '']
     else:
