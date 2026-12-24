@@ -221,7 +221,7 @@ visibility: private
 
 - Adı `Müşteriler`, `Finans`, `Fatura`, `Özel` gibi olan klasörler **hiç aranmaz**.
 - `Danışanlar` ya da `Sağlık` gibi klasörler **aranır**. İstemiyorsan vault klasöründe `python3 beyin.py preferences --index-exclude-dir Danışanlar`, ardından `python3 beyin.py sync` çalıştır.
-- `remote_allowed: false` notu yalnız isteğe bağlı Jev danışmanından saklar. AI istemcin notu yine görür.
+- `remote_allowed: false` notu, metni dışarı çıkaran isteğe bağlı parçalardan (Jev, web köprüsü gibi) saklar. AI istemcin notu yine görür.
 
 Bunlar Beyin'in süzgeçleridir. Klasöre erişim verdiğin ajan dosyayı kendisi açabilir. [Korumaların karşılaştırması](docs/v3/PREFERENCES.md#hassas-klasörlerin-korunması)
 
