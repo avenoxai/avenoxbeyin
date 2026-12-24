@@ -569,12 +569,21 @@ def handler_text(handler):
     return handler.get("command", "") + " " + " ".join(shlex.quote(str(arg)) for arg in handler.get("args", []))
 
 
+def _state_values(words):
+    """The --state values among the words of a hook command."""
+    return [word[8:] for word in words if word.startswith("--state=")] + [
+        value for flag, value in zip(words, words[1:]) if flag == "--state"]
+
+
 def managed_handler(handler, previous, kept=(), vault=None, foreign=None, resolve=True):
     """True for a handler install wrote or retires; a Beyin runner of another location also
     goes to foreign(path) so the install result can name it."""
     command = handler.get("command", "")
     if command in previous:
         return True
+    words = hook_words(handler_text(handler))
+    if any(value.startswith(("$", "~", "%")) for value in _state_values(words)):
+        return False  # install writes an absolute --state: this entry is for another environment's shell (#1588)
     found = beyin_runner(handler_text(handler), vault, kept, resolve=resolve)
     if found and not found[1] and foreign is not None:
         foreign(found[0])
