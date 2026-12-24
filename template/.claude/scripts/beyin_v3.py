@@ -1037,13 +1037,13 @@ def read_project_scopes(vault_root):
         # Match the project-scope helper and doctor, including UTF-8 BOM files.
         data = load_json(_settings_bytes(path).decode("utf-8-sig"))
     except (ValueError, OSError) as exc:
-        raise ValueError("invalid project scopes file; expected JSON") from exc
+        raise ValueError("invalid project scopes file; expected JSON in .beyin-projects.json") from exc
     if not isinstance(data, dict) or set(data) - {"folders", "shared_unscoped"}:
-        raise ValueError("project scopes accept only folders and shared_unscoped")
+        raise ValueError("project scopes accept only folders and shared_unscoped: .beyin-projects.json")
     folders = data.get("folders", {})
     shared = data.get("shared_unscoped", False)
     if not isinstance(folders, dict) or not isinstance(shared, bool):
-        raise ValueError("folders must be an object and shared_unscoped a boolean")
+        raise ValueError("folders must be an object and shared_unscoped a boolean: .beyin-projects.json")
     mapped = {}
     blocked = set()
     skipped = 0
