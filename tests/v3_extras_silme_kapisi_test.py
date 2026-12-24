@@ -365,6 +365,10 @@ class SilmeKapisiTest(unittest.TestCase):
         okunamadi = self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=self.root / 'yok.jsonl'))
         self.assertEqual(okunamadi.returncode, 2)
         self.assertIn('okunamadı', okunamadi.stderr)
+        for satir in ('{"message": {}}', '{"a":' + '[' * 200000 + ']' * 200000 + '}'):  # tanınmayan kayıt kapıyı açmaz
+            bozuk = self.root / 'bozuk.jsonl'
+            bozuk.write_text(satir + '\n', encoding='utf-8')
+            self.assertEqual(self.kos(self.olay("KULLANICI_SOZU='kullanmadığım olanları' rm a", dokum=bozuk)).returncode, 2)
         for girdi in ('bozuk', '[]', '{"tool_name": "Bash"}'):
             with self.subTest(girdi):
                 sonuc = self.kos(girdi)

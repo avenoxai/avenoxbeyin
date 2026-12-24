@@ -789,10 +789,10 @@ def kullanici_sozleri(yol):
                 continue
             icerik = mesaj.get('content')
             bloklar = [b for b in icerik if isinstance(b, dict)] if isinstance(icerik, list) else []
-            if kayit['type'] == 'assistant':
+            if kayit.get('type') == 'assistant':
                 kartlar.update(b['id'] for b in bloklar if b.get('type') == 'tool_use' and b.get('name') == 'AskUserQuestion'
                                and isinstance(b.get('id'), str) and b['id'])
-            elif kayit['type'] == 'user':
+            elif kayit.get('type') == 'user':
                 sonuclar = [b for b in bloklar if b.get('type') == 'tool_result']
                 sonuc = kayit.get('toolUseResult')
                 cevaplar = sonuc.get('answers') if isinstance(sonuc, dict) else None
@@ -835,7 +835,7 @@ def karar(komut, dokum, cwd=None):
     try:
         if soyledi_mi(soz, kullanici_sozleri(dokum)):
             return ''
-    except (OSError, TypeError, ValueError):
+    except Exception:  # alıntı doğrulanmadan komut geçmesin
         return f'DURDU ({islem}): oturum dökümü okunamadı, alıntı doğrulanamıyor. Komutu kullanıcı kendisi çalıştırabilir.'
     return (f'DURDU ({islem}): KULLANICI_SOZU bu oturumda kullanıcının mesajlarında ve kart cevaplarında aynen geçmiyor. '
             'Cümleyi kopyala, kendin yazma; yoksa kullanıcıya sor.')
