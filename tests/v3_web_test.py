@@ -1380,6 +1380,15 @@ class WebReviewNavigationTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
+    def test_receipt_note_says_when_the_list_is_cut(self):
+        script = Path(__file__).with_name('v3_web_receipt_count_test.js')
+        completed = subprocess.run(
+            ['node', str(script)], input=ui.APP_JS, encoding='utf-8',
+            capture_output=True, timeout=NODE_TIMEOUT,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is only needed for this browser-side test')
     def test_board_and_cockpit_show_every_task_the_server_sends(self):
         script = Path(__file__).with_name('v3_web_task_board_test.js')
         completed = subprocess.run(
