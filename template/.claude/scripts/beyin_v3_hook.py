@@ -343,6 +343,7 @@ WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, compu
 WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
 WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
 WARM_CLEAN_SECONDS = 86400  # prompts leave old versions and deleted notes in the cache; a run a day takes them out
+WARM_SMALL = 100  # a prompt indexes this many notes within a third of its own step and needs no process for it
 WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
 
 
@@ -382,7 +383,10 @@ def passage_warm_due(state):
         ended, wait, indexed, saved, size = 0.0, 0.0, 0, False, 0
     # A prompt after a lost cache writes a new one with the few notes it had time for: still lost.
     now, current = time.time(), cache_current(state) and 2 * _cache_bytes(state) >= size
-    if current and not any(at > ended for at in recent_timeouts(state, now)):
+    late = any(at > ended for at in recent_timeouts(state, now))
+    if not (current or ended or late) and 0 < _indexed_notes(state) <= WARM_SMALL:
+        return False  # a new small vault: the prompt that waits for this worker builds the cache itself
+    if current and not late:
         if not ended:
             # No run yet and nothing missing: the day until the first cleaning begins now. Without this every
             # new vault started a process with nothing to do.

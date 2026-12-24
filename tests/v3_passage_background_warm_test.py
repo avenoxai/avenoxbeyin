@@ -40,6 +40,9 @@ class BackgroundWarmTest(unittest.TestCase):
             self.note(number)
         SyncEngine(self.vault, self.state).sync()
         self.cache = self.state / passage.CACHE_NAME
+        small = patch.object(hook, 'WARM_SMALL', NOTES - 1)  # these few notes stand for a large vault
+        small.start()
+        self.addCleanup(small.stop)
 
     def note(self, number, front=''):
         (self.vault / f'notes/n{number}.md').write_text(
@@ -64,7 +67,18 @@ class BackgroundWarmTest(unittest.TestCase):
             hook.main()
         return [cmd for cmd in started if '--warm-passages' in cmd]
 
+    def test_a_new_small_vault_starts_no_process(self):
+        with patch.object(hook, 'WARM_SMALL', NOTES):
+            self.assertEqual(self.worker(), [])  # its prompt has not built the cache yet
+            hook.record_timeout(self.state)
+            self.assertEqual(len(self.worker()), 1)  # it could not, whatever the number of notes
+            (self.state / hook.TIMEOUT_LOG).unlink()
+            self.note(NOTES)
+            self.assertEqual(len(self.worker()), 1)
+
     def test_real_worker_completes_a_missing_cache_and_a_previous_format(self):
+        for number in range(150):  # the real process has the real limit
+            (self.vault / f'notes/more{number}.md').write_text(f'# Garden {number}\n\nTomato bed {number}.\n', encoding='utf-8')
         for old in (None, {'version': passage.CACHE_VERSION - 1, 'params': passage._PARAMS, 'records': {}}):
             if old is None:
                 self.assertFalse(self.cache.exists())
