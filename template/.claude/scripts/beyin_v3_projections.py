@@ -1167,6 +1167,7 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False):
         now = time.time()
     seven_days = now - 7 * 86400
     thirty_days = now - 30 * 86400
+    ahead = now + 86400  # a session recorded by a clock that ran ahead is not recent until its date
     fields = ('harness', 'session', 'at', 'turn_at', 'project', 'project_id', 'prompt_at', 'edit_at')
     if read_only:
         # An old index may still need a migration. Use the schema defaults for
@@ -1188,7 +1189,7 @@ def receipt_coverage(db, now=None, state=None, *, read_only=False):
             continue
         # Only count sessions that saw a user prompt: UserPromptSubmit, or a SessionStart carrying the first prompt (#78)
         chk_at = row[2]
-        active = (('all_time', True), ('last_30d', chk_at >= thirty_days), ('last_7d', chk_at >= seven_days))
+        active = (('all_time', True), ('last_30d', thirty_days <= chk_at <= ahead), ('last_7d', seven_days <= chk_at <= ahead))
         if not row[6]:
             # Still kept out of the ratio, but counted, receipts included: an unexplained
             # small total reads as missing data. Any session without a prompt marker lands
