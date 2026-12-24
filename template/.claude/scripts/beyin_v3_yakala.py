@@ -13137,11 +13137,15 @@ def _agent_read_note(path, own=False, trust=None):
                     raise ValueError('Privacy metadata must have an unambiguous scalar value.')
                 metadata[key] = str(metadata[key]).strip().casefold().replace('\u0307', '')
         if (('remote_allowed' in metadata and metadata['remote_allowed'] not in ('true', 'yes', '1', 'on', 'evet')) or
-                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'hassas', 'gizli') or
+                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'private', 'high',
+                                                'hassas', 'gizli', 'özel', 'yüksek') or
                 metadata.get('kaynak_guveni') in ('blocked', 'engellendi', 'yasak')):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
-        if not own and (metadata.get('visibility') == 'private' or _agent_index_private(text)):
+        if not own and _agent_index_private(metadata, text):
             raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
+        if not own and (metadata.get('kind') in ('receipt', 'receipt-index') or '<!-- beyin-field:' in text):
+            # Written while the source was open; every other door asks the source again.
+            raise ValueError('Receipts and workspace homepages repeat other notes, which can be private by now.')
         if trust is not None:
             trust['untrusted'] = _agent_untrusted(metadata, text)
     return text
@@ -13197,16 +13201,19 @@ def _agent_untrusted(metadata, text):
         return False
 
 
-def _agent_index_private(text):
-    """True when sync keeps the note out of hook context for its privacy, so out of this job too: indexed
-    as private (`private: true`, `gizli: evet`, a private tag, a case variant of `visibility`, #963), or
-    refused for a gate it cannot apply (`visibility: gizli`, `{"metadata": {"remote-allowed": false}}`)."""
+def _agent_index_private(metadata, text):
+    """True when the note stays out of hook context for its privacy, so out of this job too: a visibility
+    other than public and internal in the strict header or as sync reads it (`private: true`, `gizli: evet`,
+    a private tag, a case variant, #963), or a gate for which sync refuses the note (`visibility: gizli`,
+    `{"metadata": {"remote-allowed": false}}`)."""
     from beyin_v3_sync import _PRIVACY_REFUSAL, parse
+    indexed = {}
     try:
-        metadata, _ = parse(text)
+        indexed, _ = parse(text)
     except (TypeError, ValueError, RecursionError) as exc:
-        return bool(_PRIVACY_REFUSAL.match(str(exc))) or _agent_alias_private(text)
-    return metadata.get('visibility', 'internal') not in ('public', 'internal')
+        if _PRIVACY_REFUSAL.match(str(exc)) or _agent_alias_private(text):
+            return True
+    return any(header.get('visibility', 'internal') not in ('public', 'internal') for header in (metadata, indexed))
 
 
 def _agent_alias_private(text):
@@ -13224,7 +13231,9 @@ def _agent_alias_private(text):
         entries = list(data.items()) if isinstance(data, dict) else []
     else:
         def scalar(raw):
-            raw = re.split(r'\s+#', raw.strip(), maxsplit=1)[0].strip()
+            raw = raw.strip()
+            listed = re.match(r'\[.*\]', raw)  # `[ev, #gizli]`: that # is a tag here, not a comment
+            raw = listed[0] if listed else re.split(r'\s+#', raw, maxsplit=1)[0].strip()
             if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
                 return raw[1:-1]
             return raw
