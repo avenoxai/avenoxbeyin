@@ -1065,6 +1065,31 @@ def _merge_json(base, current, target):
     return jbytes(merge(json.loads(base), json.loads(current), json.loads(target)))
 
 
+def _router_restore(before, after, actual):
+    """The pre-update AGENTS.md or CLAUDE.md with what the user wrote since outside the Beyin block.
+
+    None when the change since the update reaches the block, or the update changed more than the
+    block: rollback then treats the file like any other changed managed file."""
+    from beyin_v3_managed import AGENTS_BLOCK, AGENTS_IMPORT, unpaired_marker_line
+    if before is None or after is None or actual is None:
+        return None
+    try:
+        old, new, now = (data.replace(b'\r\n', b'\n').decode('utf-8') for data in (before, after, actual))
+    except UnicodeError:
+        return None
+    if (unpaired_marker_line(now) is not None or AGENTS_BLOCK.findall(now) != AGENTS_BLOCK.findall(new)
+            or AGENTS_BLOCK.sub('\0', old) != AGENTS_BLOCK.sub('\0', new)):
+        return None
+    # Beyin's part must be there to keep: the block, or the @AGENTS.md import of a CLAUDE.md without one.
+    if not AGENTS_BLOCK.search(new) and not (AGENTS_IMPORT.search(new) and AGENTS_IMPORT.search(now)):
+        return None
+    if AGENTS_BLOCK.findall(old) == AGENTS_BLOCK.findall(new):
+        return actual
+    blocks = iter(AGENTS_BLOCK.findall(old))
+    text = AGENTS_BLOCK.sub(lambda _: next(blocks), now)
+    return (text.replace('\n', '\r\n') if b'\r\n' in actual else text).encode('utf-8')
+
+
 def _set_aside(state, pending):
     """Keep a pending journal that is cancelled only in part beside the state, never delete it.
 
@@ -1136,6 +1161,11 @@ def rollback(vault, state):
         try:
             from beyin_v3_parts import unmanaged_hooks
             skipped = unmanaged_hooks(vault)
+            routers = {item['name']: _router_restore(decode(item['old']), decode(item['new']),
+                                                     (vault / item['name']).read_bytes())
+                       for item in original['operations']
+                       if item['scope'] == 'vault' and item['name'] in ('AGENTS.md', 'CLAUDE.md')
+                       and (vault / item['name']).is_file()}
         finally:
             sys.path.remove(directory)
         operations = []
@@ -1151,7 +1181,9 @@ def rollback(vault, state):
                 restore = actual
             if not unchanged(actual, decode(item['new']), restore):
                 try:
-                    if actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+                    if item['scope'] == 'vault' and routers.get(item['name']) is not None:
+                        restore = routers[item['name']]
+                    elif actual is not None and restore is not None and item['name'] in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
                         restore = _merge_json(decode(item['new']), actual, restore)
                     else:
                         raise ValueError('rollback conflict: changed managed file ' + item['name'] +
