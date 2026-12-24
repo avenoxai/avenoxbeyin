@@ -1310,6 +1310,30 @@ class TemplatePairInvariantTest(unittest.TestCase):
                 meta, text = audit_module.parse_frontmatter_and_body(files['notes/prose/a.md'])
                 self.assertIsNone(audit_module._extract_template_structure(text, 'Mimari', set()))
 
+    def test_equal_findings_keep_one_order_and_selection_across_runs(self):
+        # One note shares five words with each half of the others, so every pair overlaps by 5/8 and
+        # only the order decides which 20 findings the limit shows.
+        tmp = tempfile.TemporaryDirectory(prefix='v3-audit-order-')
+        self.addCleanup(tmp.cleanup)
+        vault = Path(tmp.name).resolve()
+        (vault / 'knowledge').mkdir()
+        halves = 'elma armut kiraz vişne ceviz', 'deniz kumsal dalga martı yelken'
+        for i in range(24):
+            words = ' '.join(halves) if i == 0 else f'{halves[i % 2]} tek{i}a tek{i}b'
+            (vault / 'knowledge' / f'n{i:02}.md').write_text(
+                f'---\ntitle: ad{i}x\ncreated: 2026-01-01\n---\n{words}\n', encoding='utf-8')
+        code = ('import json, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_audit as a; '
+                'print(json.dumps([(f["older_note"], f["newer_note"]) for f in a.audit_memory(sys.argv[2])["findings"]]))')
+        runs = []
+        for seed in ('1', '2', '3'):
+            result = subprocess.run([sys.executable, '-c', code, _TEMPLATE_SCRIPTS, str(vault)], capture_output=True,
+                                    env={**inherited_env(), 'PYTHONHASHSEED': seed, 'PYTHONDONTWRITEBYTECODE': '1'}, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+            runs.append(json.loads(result.stdout))
+        self.assertEqual(len(runs[0]), 20)
+        self.assertEqual(runs[0], sorted(runs[0]))
+        self.assertEqual(runs[1:], [runs[0]] * 2)
+
 
 if __name__ == '__main__':
     unittest.main()
