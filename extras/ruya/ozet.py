@@ -91,6 +91,16 @@ def govde(row):
     return metin(message.get("content")) if isinstance(message, dict) else ""
 
 
+YAZILMADI = ("isMeta", "isSynthetic", "isCompactSummary", "isSidechain", "hostSaysNotTyped")
+
+
+def yazilmadi(kayit):
+    """İstemcinin "kullanıcı yazmadı" dediği kayıt; silme-kapisi/kapi.py ile aynı kural. Telefondan yazılan mesajda
+    iki metin işareti birlikte true gelir; biri tek başına, düğmenin ya da ajanın gönderdiği metinde de vardır."""
+    ikili = kayit.get("textNotTyped"), kayit.get("mayNotBeTyped")
+    return any(kayit.get(a) for a in YAZILMADI) or any(ikili) and not all(deger is True for deger in ikili)
+
+
 def sohbet_kaydi(row, previous):
     """Normalize human queued prompts locally; collapse only adjacent queued/user copies."""
     queued = row.get("type") == "attachment"
@@ -99,11 +109,9 @@ def sohbet_kaydi(row, previous):
         if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
             return None, None
         origin = attachment.get("origin")
-        if not isinstance(origin, dict) or origin.get("kind") != "human":
+        if not isinstance(origin, dict) or origin.get("kind") != "human" or yazilmadi(row) or yazilmadi(attachment):
             return None, None
-        row = {**row, "type": "user", "message": {"content": attachment.get("prompt")},
-               **{k: row.get(k) or attachment.get(k) for k in
-                  ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")}}
+        row = {**row, "type": "user", "message": {"content": attachment.get("prompt")}}
     if row.get("type") not in ("user", "assistant") or any(
         row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")
     ):
