@@ -378,9 +378,12 @@ def answers(bench, args):
     asked = prompts(titles, args.prompts, seed=args.seed)
     rng = random.Random(args.seed)
     out = (bench.out / f'{args.label}-answers-n{bench.count}-{args.seed}.jsonl').open('w', encoding='utf-8')
-    now, edits = int(time.time()) + 1000, 0
+    edits = 0
     files = sorted((bench.vault / 'notes').rglob('*.md'))
-    base = 1766700000  # same fixed clock for both releases, after every file time of the vault
+    # The same clock for both releases, a month after the vault was made. It must be ahead of the real
+    # one: an index that finds its notes changed in the future trusts no cache, and the comparison would
+    # never reach the paths that skip work.
+    base = int((bench.root / 'titles.json').stat().st_mtime) + 30 * 86400
 
     def say(kind, done):
         out.write(json.dumps([kind, done.returncode, done.stdout.decode('utf-8', 'replace'),
