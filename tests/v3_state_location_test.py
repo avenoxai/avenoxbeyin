@@ -337,6 +337,70 @@ beyin_v3_hook.main()
                                     "state_location": {"status": "unavailable", "warnings": []}}, "doctor", "3.4.0")
         self.assertNotIn("State konumu", quiet)
 
+    @unittest.skipIf(os.name == "nt", "POSIX rejection of Windows drive --state paths")
+    def test_posix_installer_and_cli_reject_windows_drive_state_without_creating_dirs(self):
+        home = self.state.parent / "home"
+        env = isolated_env(home)
+        case_id = 0
+        for raw_state in ("E:" + SEP + "Beyin-State", "C:/Beyin-State", "C:/", CONTAINER):
+            for in_vault in (False, True):
+                for script, extra in (
+                    (ROOT / "scripts/install_v3.py", []),
+                    (ROOT / "scripts/install_v3.py", ["--plan"]),
+                    (ROOT / "scripts/install_v3.py", ["--reconcile-hooks"]),
+                    (ROOT / "scripts/install_v3.py", ["--index-exclude-dir", "node_modules"]),
+                    (ROOT / "scripts/beyin_v3.py", ["init"]),
+                ):
+                    case_id += 1
+                    case_root = self.state.parent / f"case_{case_id}"
+                    work = case_root / "work"
+                    target_vault = case_root / "vault"
+                    work.mkdir(parents=True)
+                    target_vault.mkdir()
+                    cwd = target_vault if in_vault else work
+                    with self.subTest(raw_state=raw_state, in_vault=in_vault, script=script.name, extra=extra):
+                        res = subprocess.run(
+                            [sys.executable, str(script), "--vault", str(target_vault), "--state", raw_state, *extra],
+                            capture_output=True, text=True, encoding="utf-8", cwd=str(cwd), env=env, timeout=60,
+                        )
+                        self.assertEqual(
+                            res.returncode, 1,
+                            f"{res.stdout}{res.stderr}\n"
+                            f"cwd entries: {sorted(path.name for path in cwd.iterdir())}",
+                        )
+                        payload = json.loads(res.stderr)
+                        self.assertEqual(payload["error"], "ValueError")
+                        self.assertIn("Windows drive", payload["message"])
+                        self.assertEqual(list(work.iterdir()), [])
+                        self.assertEqual(list(target_vault.iterdir()), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX fallback for foreign Windows MSIX container pins")
+    def test_posix_resolve_state_falls_back_on_windows_msix_container_paths(self):
+        home = self.state.parent / "home"
+        env = isolated_env(home)
+        hook_work = self.state.parent / "hook_work"
+        hook_work.mkdir()
+        with patch.dict(os.environ, env, clear=True):
+            expected = CLI.default_state(self.vault).resolve()
+            for raw in (CONTAINER, CONTAINER.replace(SEP, "/"), "C:/"):
+                for resolve in (CLI.resolve_state, CORE.resolve_state):
+                    with self.subTest(resolve=resolve.__module__, raw=raw):
+                        self.assertEqual(resolve(self.vault, Path(raw)), expected)
+            local_container = self.state / "Packages" / "client" / "LocalCache" / "local"
+            for resolve in (CLI.resolve_state, CORE.resolve_state):
+                self.assertEqual(resolve(self.vault, local_container), local_container)
+        installed = install(self.vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        hook_res = subprocess.run(
+            [sys.executable, str(self.vault / ".claude/scripts/beyin_v3_hook.py"),
+             "--vault", str(self.vault), "--state", CONTAINER, "--harness", "claude"],
+            input=json.dumps({"hook_event_name": "SessionStart", "session_id": "msix-foreign"}),
+            capture_output=True, text=True, encoding="utf-8", cwd=str(hook_work), env=env, timeout=30,
+        )
+        self.assertEqual(hook_res.returncode, 0, hook_res.stderr)
+        self.assertEqual(list(hook_work.iterdir()), [])
+        self.assertTrue((expected / "hook-queue").is_dir())
+
 
 # Runs the source CLI in a clean interpreter; BOOM_DRIVER makes the location report fail.
 DRIVER = """
