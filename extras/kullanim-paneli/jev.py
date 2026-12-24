@@ -68,7 +68,7 @@ def _read_status(state_path):
     if not cfg_path.is_symlink():
         try:
             if cfg_path.stat().st_size <= MAX_CONFIG_BYTES:
-                raw = json.loads(cfg_path.read_text(encoding='utf-8'))
+                raw = json.loads(cfg_path.read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):
             raw = None
     if not isinstance(raw, dict):

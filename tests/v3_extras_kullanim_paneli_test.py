@@ -384,6 +384,12 @@ class JevStatsTest(unittest.TestCase):
             json.dumps({'mode': 'on', 'provider': 'typesafe', 'features': ['context', 'review']}),
             encoding='utf-8')
 
+    def test_status_reads_a_config_saved_with_a_utf8_bom(self):
+        path = self.state / 'jev.json'
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        status = jev.summary(self.state, now=self.now)['durum']
+        self.assertEqual((status['mod'], status['saglayici']), ('on', 'typesafe'))
+
     def test_latency_errors_cache_and_optional_pricing(self):
         s = jev.summary(self.state, now=self.now)
         self.assertEqual(s['toplam_kayit'], 4)
