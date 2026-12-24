@@ -420,6 +420,37 @@ class DeletedManagedFilesTest(InstallerCase):
                 self.assertEqual({name: back.get(name) for name in managed}, {name: whole[name] for name in managed})
                 self.assertEqual(back['not.md'], whole['not.md'])
 
+    def test_a_damaged_machine_file_is_named_and_comes_back_after_it_is_deleted(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        whole = tree(vault)
+        for name in ('.beyin-version', '.beyin-runtime.json'):
+            with self.subTest(name=name):
+                (vault / name).write_bytes(b'\x8e{')
+                stopped = subprocess.run([sys.executable, str(vault / 'beyin.py'), '--json', 'rollback'], env=self.env,
+                                         capture_output=True, text=True, encoding='utf-8', cwd=str(vault), timeout=300)
+                self.assertEqual(stopped.returncode, 1, stopped.stdout)
+                self.assertIn(name, json.loads(stopped.stderr)['message'])
+                self.lose(vault, name)
+                self.assertEqual(self.installed(vault, state)['restored_deleted'], [name])
+                self.assertEqual({key: value for key, value in tree(vault).items() if key in whole}, whole)
+
+    def test_a_client_file_with_a_json_slip_is_named(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        for name in ('.claude/settings.local.json', '.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json'):
+            for damage in (b'{"env": {"A": "1",}}', b'[]', b''):
+                with self.subTest(name=name, damage=damage):
+                    path = vault / name
+                    kept = path.read_bytes() if path.exists() else None
+                    path.write_bytes(damage)
+                    before = tree(vault)
+                    message = self.refused(vault, state)
+                    self.assertIn(name + ' is not valid JSON', message)
+                    self.assertIn('Nothing was changed', message)
+                    self.assertEqual(tree(vault), before)
+                    path.unlink() if kept is None else path.write_bytes(kept)
+
     def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
         vault, state = self.fresh()
         self.installed(vault, state)

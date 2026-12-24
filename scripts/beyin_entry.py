@@ -2688,7 +2688,8 @@ def main(argv=None):
         try:
             config = read_runtime_pin(vault)
         except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError or too large: name the file (#587)
-            raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + ').') from None
+            raise ValueError('Kurulum ayari okunamadi: .beyin-runtime.json gecerli JSON degil (' + str(exc) + '). '
+                             'Dosyayi silip resmi paketin kurucusunu ayni vault ve state ile calistirin.') from None
         directory = vault / '.claude/scripts'
         _guard_scripts_folder(directory)
         cli = None
