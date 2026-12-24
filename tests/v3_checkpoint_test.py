@@ -202,6 +202,7 @@ class CheckpointTest(unittest.TestCase):
                 ("tab", topic + "-\t~~~\n\tnpm test\n\t~~~\n"),
                 ("nested", topic + "- a\n  - ```sh\n    npm test\n    ```\n"),
                 ("ends with its item", topic + "- ```sh\n  npm test\n"),
+                ("example inside another block", topic + "  ~~~markdown\n- ```sh\n  ~~~\n"),
                 ("ended above", "### Sera\n- ```sh\n  npm test\n\n" + topic),
                 ("byte order mark", "\ufeff```\nörnek\n```\n" + topic)):
             for newline in ("\n", "\r\n"):
