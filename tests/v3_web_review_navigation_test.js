@@ -108,6 +108,21 @@ async function test() {
   next(route).reject(new Error('Current error'));
   await flush();
   assert.match(inbox.text(), /Current error/, 'current fetch errors must still be shown');
+
+  // Undated tasks and topics are counted, and the first 20 are listed.
+  navigate('#arama');
+  navigate('#gozden-gecir');
+  const rows = Array.from({ length: 21 }, (_, i) => ({ path: 'tasks/' + i + '.md', title: 'Row ' + i + '.', age_days: null }));
+  respond(next(route), {
+    gorevler: { open_count: 21, stale_count: 0, undated_count: 21, undated_tasks: rows }, tarihsiz_konular: rows.slice(0, 1),
+  });
+  await flush();
+  const tasks = get('gozden-gorevler').text();
+  assert.match(tasks, /Açık: 21 · Bayat: 0 · Tarihsiz: 21/);
+  assert.match(tasks, /Row 19\./);
+  assert.doesNotMatch(tasks, /Row 20\./);
+  assert.match(tasks, /… ve 1 kayıt daha/);
+  assert.match(get('gozden-tarihsiz-konular').text(), /Tarihsiz: 1 .*Row 0\./);
 }
 
 test().catch(error => { console.error(error); process.exitCode = 1; });

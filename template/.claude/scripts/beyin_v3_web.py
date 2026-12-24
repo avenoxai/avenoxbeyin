@@ -361,10 +361,13 @@ class Core:
             'tarih': _text(r.get('created_at') or r.get('updated_at')),
         } for r in drafts]
         tasks = triage_res.get('tasks') or {}
+        threads = triage_res.get('threads') or {}
         return {
             'inbox': triage_res.get('inbox'),
-            'bayat_konular': with_preview(triage_res.get('threads', {}).get('stale_threads', [])),
-            'gorevler': dict(tasks, stale_tasks=with_preview(tasks.get('stale_tasks', []))),
+            'bayat_konular': with_preview(threads.get('stale_threads', [])),
+            'tarihsiz_konular': with_preview(threads.get('undated_threads', [])),
+            'gorevler': dict(tasks, stale_tasks=with_preview(tasks.get('stale_tasks', [])),
+                             undated_tasks=with_preview(tasks.get('undated_tasks', []))),
             'taslaklar': taslaklar,
         }
 
