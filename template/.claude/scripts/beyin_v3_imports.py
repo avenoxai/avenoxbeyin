@@ -186,8 +186,12 @@ def _frontmatter(head):
                 if (row[:1].isalpha() or row[:1] in '"\'') and _blank(value) \
                         and _continued(body, at, value.strip()[:1] in ('|', '>')):
                     filled.add(key.strip().strip('"\''))
+            # YAML has more ways to write a key (`? hooks`, `&a hooks`, `<<: *a`, "h\x6foks"). A top-level
+            # row this reader cannot read as one may be a capability key, so it counts as one.
+            unread = any(row[:1] not in ('', ' ', '\t', '#', '-', ']', '}', "'") and not row[:1].isalpha()
+                         and (row[:1] != '"' or '\\' in row.partition(':')[0]) for row in body)
             return ({'name', 'description'} <= filled,
-                    bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
+                    unread or bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
     return False, False
 
 
