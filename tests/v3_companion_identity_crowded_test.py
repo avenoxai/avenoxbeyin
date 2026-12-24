@@ -283,7 +283,8 @@ class HookOpeningTest(VaultTest):
                 self.assertTrue(new == old or longer and len(new) < len(old))
                 kept = 1 - companion.IDENTITY_TOPIC_SHARE
                 self.assertGreaterEqual(len(new) + companion.THREAD_SLICE, int(len(old) * kept))
-                titles = [Counter(re.findall(r'(?m)^### .*', shown)) for shown in (old, new)]
+                titles = [Counter(shown[start:].split('\n', 1)[0] for start in companion.headings(shown, 3))
+                          for shown in (old, new)]
                 self.assertGreaterEqual((titles[0] & titles[1]).total(), titles[0].total() * kept)
             else:
                 self.assertEqual(new, old, label)
@@ -350,6 +351,9 @@ class HookOpeningTest(VaultTest):
                 'Core.md': core, 'Kurallar.md': rules, 'Last-Session.md': CARD + plain(1100) + '\n\n' + own_step,
                 'Threads.md': '## Active Threads\n' + plain(820) + '\n```md\n' + own_step + '```\n' + plain(2000)
                               + '\n### Topic\nNext: ' + 'x' * 5000 + '\n'}),
+            'a fenced title beside long titles': (2490, {
+                'Core.md': '# K\n' + plain(1000), 'Kurallar.md': '# R\n' + plain(1500),
+                'Threads.md': '## Active Threads\n```md\n### Example\n```\n' + titles}),
             'an archive pointer': (4323, {
                 'Core.md': core, 'Kurallar.md': rules, 'Threads.md': topic + 'x' * 5000 + '\n',
                 'Last-Session.md': CARD + 'Done.\n\n## Previous\nArchive: [[old.md]]\n'}),

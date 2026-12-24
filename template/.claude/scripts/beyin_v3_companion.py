@@ -2737,7 +2737,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             at, topics = drawn[i]
             most = int(len(topics) * IDENTITY_TOPIC_SHARE)
             view = thread_view(sections[i][1], len(topics) - min(most, want - free), brief)
-            was, now = ([line for line in part.split('\n') if line.startswith('### ')] for part in (topics, view))
+            was, now = ([part[title:].split('\n', 1)[0] for title in headings(part, 3)] for part in (topics, view))
             if (most < THREAD_SLICE or len(topics) - len(view) > most + THREAD_SLICE or
                     sum(min(was.count(line), now.count(line)) for line in set(was)) < len(was) * (1 - IDENTITY_TOPIC_SHARE)):
                 view = topics  # too short to give a line, or the view would drop more than its share
