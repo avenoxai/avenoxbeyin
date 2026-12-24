@@ -150,6 +150,14 @@ class CommandLineTokenTest(Base):
         self.assertIn('İkinci Beyin Ingest', out)
         self.assertIn(f'Kasa: {self.vault}', out)
 
+    def test_redirected_new_token_notice_is_utf8(self):
+        folder = self.root / 'anahtar-\u0130\u015f-\U0001F9E0'
+        folder.mkdir()
+        _, stop = self.start_cli('--token-file', str(folder / 'ingest-token'))
+        stop()
+        err = (self.root / 'server.err').read_text(encoding='utf-8')
+        self.assertIn(f"Yeni ingest token'i olusturuldu: {folder / 'ingest-token'}", err)
+
     def test_token_value_on_the_command_line_still_starts_with_a_warning(self):
         # Launch entries and scripts written for 3.25.0 pass --token <value>: the server must
         # still start and authenticate, and say once that the value shows in the process list.

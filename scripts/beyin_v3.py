@@ -2145,6 +2145,7 @@ def ingest_token_file(value: str) -> str:
             token = secrets.token_urlsafe(32)
             with os.fdopen(fd, "w", encoding="ascii", newline="\n") as output:
                 output.write(token + "\n")
+            utf8_output()  # argparse runs this before main() switches the streams (#594)
             sys.stderr.write(f"Yeni ingest token'i olusturuldu: {path}\n"
                              "Telefondaki Authorization basligina 'Bearer ' ve bu dosyadaki degeri yazin.\n")
             return token
