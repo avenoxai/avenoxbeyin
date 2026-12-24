@@ -604,7 +604,7 @@ def _kept_frontmatter(engine, raw, payload):
     header = raw[:len(raw) - len(parse(raw)[1])]
     text = engine._protect(payload.get('text', ''))[0].rstrip('\n') + '\n'
     # The reader takes `---` behind a BOM for frontmatter too: such a text must stay text.
-    if payload.get('metadata') or not header and text.lstrip('\ufeff \t\r\n').startswith('---'):
+    if payload.get('metadata') or not header and re.match(r'[\ufeff\s]*---', text):
         return None
     return header + ('' if not header or header.endswith('\n') else '\n') + text
 
