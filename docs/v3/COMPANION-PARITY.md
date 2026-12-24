@@ -193,6 +193,24 @@ sıradan notlardır: soru onlarla eşleşirse ilgili kaynak olarak gelirler, aç
 eklenmezler. `Threads.md` açık konuların açılış görünümünü kendisi taşır; ayrı klasördeki
 konu dosyaları için bir kart, taslak üreten bir script ya da `doctor` denetimi bu sürümde yoktur.
 
+## Bekleyen konular (#1284)
+
+Bitmeyen ama yakında ele alınmayacak bir konu `Threads.md` içinde `## Beklemede` başlığı altına
+alınabilir. `## Parked` ve `## On hold` da aynı anlama gelir; büyük/küçük harf fark etmez ve
+başlığın devamı olabilir (`## Beklemede olan konular`). Bölüm bir sonraki `#` ya da `##` başlığına
+kadar sürer. `## Bekleyen işler` veya `## Waiting` bu bölüm sayılmaz, çünkü çoğu zaman sıradaki işleri taşır.
+
+- Açılış bu konuları göstermez, yerine tek satır yazar: `[Beklemede (parked): 3 topic(s) not shown; read source]`.
+  "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada bulunur.
+- `companion-compact` bu bölümden hiçbir satırı taşımaz ve bölüm `Threads.md` sınırına sayılmaz,
+  yazma uyarısı da bu yüzden gelmez. Dosyanın kalanı sınırı yine aşarsa alınan tam metin yedeği bu bölümü de içerir.
+- `beyin.py checkpoint` yeni konuyu bu bölümün üstüne ekler, bekleyen konuya adım yazmaz.
+- `doctor` konu sayısını `companion_hygiene.files` altında `parked` olarak ve `--human` çıktısında tek satırla verir.
+
+Aynı adlı bir bölümü başka amaçla kullanan kasada dosya değişmez, yalnız o bölüm açılıştan çıkar ve yerine
+yukarıdaki satır gelir. Bölümün eskisi gibi açılışa girmesi için başlığın adını değiştirmek yeter
+(ör. `## Yanıt bekleyenler`). Eski sürüme dönülürse bölüm yeniden açılışa ve sıkıştırmaya girer.
+
 ## Boyut sınırı ve arşivleme (#96)
 
 [Issue #96](https://github.com/avenoxai/avenoxbeyin/issues/96) beş haftalık bir kasada
@@ -284,6 +302,7 @@ Düzeltme dört parçadır:
   halde taşınır (#118). Devir kartının
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
+  `## Beklemede` bölümünden de hiçbir satır taşınmaz (#1284).
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
   `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
   olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya

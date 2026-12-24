@@ -700,28 +700,40 @@ def companion_chars(name, text):
     """Count visible content and leave checkpoint retry metadata outside the Threads limit."""
     if name != 'Threads.md':
         return len(text)
+    text = without_parked(text)  # not opened and not moved, so not what the limit is about (#1284)
     # Match the untranslated universal newlines used by size(), including bare CR.
     lines = (match[0] for match in re.finditer(r'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z', text))
     return sum(len(line) for line in lines if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
 
 
 def size(path):
-    """Unicode characters as stored: not bytes and not UTF-16 units, so a Turkish or
+    """Characters of a companion file that count toward its limit (_measure)."""
+    return _measure(path)[0]
+
+
+def _measure(path):
+    """(characters, parked topics) of a companion file.
+
+    Unicode characters as stored: not bytes and not UTF-16 units, so a Turkish or
     emoji-rich file is not reported larger than it is. Line endings are not translated
-    (CRLF counts as two), the same measure companion-compact fits a file to. Streams;
-    bounded memory."""
+    (CRLF counts as two), the same measure companion-compact fits a file to. Streams with
+    bounded memory, except a Threads.md with a parked section, which is read whole."""
     count = 0
     with Path(path).open(encoding='utf-8', errors='replace', newline='') as source:
         if Path(path).name == 'Threads.md':
             at_line_start = True
             for part in iter(lambda: source.readline(1 << 16), ''):
+                if at_line_start and PARKED_THREADS.match(part.removeprefix('\ufeff')):
+                    source.seek(0)  # only a file with such a section is read whole
+                    text = source.read()
+                    return companion_chars('Threads.md', text), parked_topics(text)
                 if not at_line_start or not THREAD_CHECKPOINT_MARKER.fullmatch(part):
                     count += len(part)
                 at_line_start = part.endswith(('\n', '\r'))
         else:
             for chunk in iter(lambda: source.read(1 << 16), ''):
                 count += len(chunk)
-    return count
+    return count, 0
 
 
 def _project_companion_dirs(vault, state=None):
@@ -853,7 +865,10 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
             path = dir_path / name
             if path.is_symlink() or not path.is_file():
                 continue
-            entry = {'chars': size(path)}
+            chars, parked = _measure(path)
+            entry = {'chars': chars}
+            if parked:
+                entry['parked'] = parked
             if name in LIMITS:
                 entry['limit'] = configured[name]
                 entry['over_limit'] = bool(configured[name]) and entry['chars'] > configured[name]
@@ -1165,18 +1180,83 @@ _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
                              r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
 _CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
+# Topics the user put aside (#1284): not opened, not archived. Only names that say "on hold";
+# "Bekleyen işler" or "Waiting" often lists the next things to do, so it stays in the opening.
+PARKED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t][^\n]*)?\s*$')
+
+PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown; read source]\n'
 
 
 def thread_section(text):
-    """Offsets of the first active Threads.md heading and of the first closed heading after it.
+    """Offsets of the first active Threads.md heading and of the first closed or parked heading after it.
 
-    Either is None when absent; without an active heading, closed is the first closed heading.
-    Headings inside fenced examples do not count. The opening shows text[active:closed] and
-    `beyin.py checkpoint` writes a new thread there, so both read the same boundary (#1001)."""
+    Either is None when absent; without an active heading, the end is the first such heading.
+    Headings inside fenced examples do not count. `beyin.py checkpoint` writes a new thread at
+    the end of text[active:end], which the opening shows (#1001)."""
     starts = headings(text, 2)
     active = next((i for i in starts if _ACTIVE_THREADS.match(text, i)), None)
-    closed = next((i for i in starts if (active is None or i > active) and _CLOSED_THREADS.match(text, i)), None)
-    return active, closed
+    end = next((i for i in starts if (active is None or i > active) and
+                (_CLOSED_THREADS.match(text, i) or PARKED_THREADS.match(text, i))), None)
+    return active, end
+
+
+def parked_sections(text):
+    """(start, end) of every parked section, heading included, up to the next heading of its level or higher."""
+    starts = headings(text, 2)
+    parked = [i for i in starts if PARKED_THREADS.match(text, i)]
+    if not parked:
+        return []
+    ends = [i for i in starts + headings(text, 1) if re.compile('(?m)' + _LINE_START).match(text, i)]
+    return [(start, min((i for i in ends if i > start), default=len(text))) for start in parked]
+
+
+def without_parked(text):
+    for start, end in reversed(parked_sections(text)):
+        text = text[:start] + text[end:]
+    return text
+
+
+def shown_threads(text):
+    """(start, end) of the Threads.md parts the opening shows: the active part, or a file without an
+    active heading as a whole, without the parked sections."""
+    starts = headings(text, 2)
+    at = next((i for i in starts if _ACTIVE_THREADS.match(text, i)), None)
+    stop = len(text) if at is None else next(
+        (i for i in starts if i > at and _CLOSED_THREADS.match(text, i)), len(text))
+    at, spans = at or 0, []
+    for start, end in parked_sections(text):
+        if at < stop and end > at:
+            spans.append((at, min(start, stop)))
+            at = end
+    return [(start, end) for start, end in [*spans, (at, stop)] if start < end]
+
+
+def _topics(text):
+    """(title, characters) of each topic: ### headings, else list items, else plain lines."""
+    starts = headings(text, 3)
+    if starts:
+        cards = (text[a:b].strip() for a, b in zip(starts, [*starts[1:], len(text)]))
+        return [(card.split('\n', 1)[0][4:], len(card)) for card in cards]
+    from beyin_v3_compact import _placeholder
+    from beyin_v3_triage import _bullet_topics
+    lines = [line for line in thread_prose(text).splitlines() if not re.match(r'#{1,6} ', line)]
+    return ([(title, len(body.strip())) for title, body in _bullet_topics(lines) if not _placeholder(title)] or
+            [(line.strip(), len(line.strip())) for line in lines
+             if line.strip() and not ITEM_LINE.match(line) and not _placeholder(line.strip())])
+
+
+ITEM_LINE = re.compile(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]')
+
+
+def parked_topics(text):
+    """How many topics wait in the parked sections; a section of plain text is one."""
+    count = 0
+    for start, end in parked_sections(text):
+        section = text[start:end].partition('\n')[2]
+        found = len(_topics(section))
+        listed = headings(section, 3) or any(ITEM_LINE.match(line) for line in thread_prose(section).splitlines())
+        count += found if listed else min(found, 1)
+    return count
 
 
 def _excerpt_headings(text, pattern):
@@ -1189,9 +1269,12 @@ def _excerpt_headings(text, pattern):
 
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
-        active, closed = thread_section(text)
-        if active is not None:
-            return text[active:closed]
+        shown = ''.join(text[start:end] for start, end in shown_threads(text))
+        if parked := parked_topics(text):
+            # One line however many there are: the agent knows where to look when asked what is waiting.
+            first = shown.find('\n') + 1 if shown.lstrip('\ufeff').startswith('#') else 0
+            shown = shown[:first] + PARKED_NOTE.format(parked) + shown[first:]
+        return shown
     if name == 'Journal.md':
         text = text.removeprefix('\ufeff')
         entries = list(_excerpt_headings(text, r'^## ([^\n]+)'))

@@ -127,7 +127,8 @@ anlatılır.
 için dosyayı ayarlanan sınırın %70’ine indirmeyi hedefler. Örneğin 4.000 karakterde
 arşivleme başlamaz. 4.001 karakterde hedef 2.800 olur. Kartlar bölünmez. En yeni kart
 ve korunan oturumlar nedeniyle sonuç hedefin üzerinde kalabilir. `Threads.md` için
-arşivleme kendi sınırına ulaşıldığında durur.
+arşivleme kendi sınırına ulaşıldığında durur. Oradaki `## Beklemede` bölümü sınıra
+sayılmaz ve taşınmaz ([ayrıntı](COMPANION-PARITY.md#bekleyen-konular-1284)).
 
 ## Oturum başı hafıza bağlamı
 
