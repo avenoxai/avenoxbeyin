@@ -570,6 +570,33 @@ class KnowledgeLintTest(unittest.TestCase):
             linter.generate_moc(self.vault)
         self.assertEqual(target.read_bytes(), before)
 
+    def test_moc_asks_the_advisor_gate_and_corrects_an_older_map(self):
+        # Jev never sends a daily/ session log, title included, so a map of the whole vault leaves it out too.
+        self._write_notes(self.vault, {
+            'daily/2026-12-24.md': '# DailyCanary\n',
+            'knowledge/acik.md': '---\nhomepage_dependencies: x\n---\n# Açık not\n',
+            'knowledge/sonra.md': '# LaterCanary\n'})
+        result = linter.generate_moc(self.vault, '.')
+        text = (self.vault / 'MOC.md').read_text(encoding='utf-8')
+        self.assertIn('Açık not', text)
+        self.assertNotIn('daily/', text)
+        self.assertEqual(result['skipped']['local_only'], 1)
+        # A map inside daily/ stays local with its folder.
+        linter.generate_moc(self.vault, 'daily')
+        self.assertIn('DailyCanary', (self.vault / 'daily/MOC.md').read_text(encoding='utf-8'))
+        # A note that is kept local later leaves the map on the next run; the user's own text stays.
+        target = self.vault / 'knowledge/MOC.md'
+        linter.generate_moc(self.vault)
+        text = target.read_text(encoding='utf-8')
+        self.assertIn('LaterCanary', text)
+        target.write_text('Kendi satırım\n' + text, encoding='utf-8')
+        self._write_notes(self.vault, {'knowledge/sonra.md': '---\nremote_allowed: false\n---\n# LaterCanary\n'})
+        self.assertEqual(linter.generate_moc(self.vault)['status'], 'updated')
+        text = target.read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('Kendi satırım\n'))
+        self.assertNotIn('LaterCanary', text)
+        self.assertNotIn('sonra', text)
+
     def test_relative_links_and_missing_qualified_paths(self):
         for source in ['a/note.md', 'b/note.md', 'b/sub/source.md']:
             path = self.vault / source

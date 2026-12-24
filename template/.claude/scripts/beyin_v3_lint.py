@@ -1045,11 +1045,15 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
         except ValueError:
             raise ValueError(f"{moc_rel} frontmatter could not be read; it was left unchanged") from None
     moc_scope, moc_rank = _moc_reader(moc_metadata, moc_rel, scopes)
-    # A title kept local (front matter or .beyin-remote.json) never enters a MOC remote models may read.
-    # An unusable policy raises here, before anything is written.
-    from beyin_v3_jev import policy_local_only, remote_allowed
-    by_path = policy_local_only(vault_root) or (lambda source: False)
-    moc_remote = remote_allowed(moc_metadata) and not by_path(moc_rel)
+    # A title kept local never enters a MOC remote models may read. The advisor's own gate decides (front
+    # matter, .beyin-remote.json, daily/). An unusable policy raises here, before anything is written.
+    from types import SimpleNamespace
+    from beyin_v3_jev import advisor_gate
+    gate = advisor_gate(SimpleNamespace(vault_root=vault_root))
+
+    def remote(metadata, source):  # only sync may fill homepage_dependencies, never front matter
+        return gate(dict(metadata, source=source, homepage_dependencies=[]))
+    moc_remote = remote(moc_metadata, moc_rel)
 
     withheld_paths = build_vault_index(vault_root)["withheld_by_rel"]
 
@@ -1076,7 +1080,7 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             if reason is not None:
                 skipped[reason] += 1
                 continue
-            if moc_remote and (not remote_allowed(metadata) or by_path(rel_to_vault)):
+            if moc_remote and not remote(metadata, rel_to_vault):
                 skipped["local_only"] += 1
                 continue
             # The path is written raw into the link and its folders into category headings.
