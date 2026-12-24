@@ -219,6 +219,10 @@ def rapor(durum):
 
 
 def main(argv=None):
+    # Kanca borusu Windows'ta yerel kod sayfasıyla açılır (ör. cp1252); Türkçe çıktı orada çöker.
+    for akis in (sys.stdout, sys.stderr):
+        if hasattr(akis, 'reconfigure'):
+            akis.reconfigure(encoding='utf-8', errors='replace')
     ayr = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     alt = ayr.add_subparsers(dest='komut', required=True)
     for ad in ('kaydet', 'stop', 'rapor'):
@@ -246,7 +250,7 @@ def main(argv=None):
         return 0
     # Stop: kancanın kendi arızası turu asla durdurmaz; yalnız stderr'e yazar.
     try:
-        olay = json.loads(sys.stdin.read() or '{}')
+        olay = json.loads(sys.stdin.buffer.read().decode('utf-8') or '{}')
         cikti = stop(olay, args.kurallar, args.durum)
     except Exception as hata:  # bozuk kural (liste yerine metin, sayı desen) dahil: iz yığını basılmaz
         print(f'kanit-denetcisi: {hata}', file=sys.stderr)
