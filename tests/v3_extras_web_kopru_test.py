@@ -139,6 +139,37 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertIn("Acik urun ozeti.", text)
         self.assertFalse((PACK / "__pycache__").exists())
 
+    def test_ozet_leaves_out_closed_topics_and_old_sessions_under_every_heading_the_core_knows(self):
+        comp = self.vault / "🔮 850-Companion"
+        out = self.base / "BEYIN-OZET.md"
+        threads = {
+            **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
+                "## Closed", "## Closed Threads", "## Kapanan", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
+            "closed first": "# Threads\n\n## Closed Threads\nESKI\n\n## Active Threads\nAKTIF\n",
+            "fenced example": "# Threads\n\n## Active Threads\n```\n## Closed Threads\n```\nAKTIF\n\n## Closed\nESKI\n",
+            "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
+        }
+        for name, text in threads.items():
+            with self.subTest(threads=name):
+                (comp / "Threads.md").write_text(text, encoding="utf-8")
+                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+                written = out.read_text(encoding="utf-8")
+                self.assertIn("AKTIF", written)
+                self.assertNotIn("ESKI", written)
+        sessions = {
+            **{h: f"# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n{h}\nESKI\n" for h in (
+                "## Previous", "## Previous Sessions", "## Önceki", "## Önceki kartlar", "## Onceki oturumlar")},
+            "fenced example": "# Son oturum\n\n## 2026-12-10 · Demo\n```\n## Previous\n```\nYENI\n\n## Previous\nESKI\n",
+        }
+        (comp / "Threads.md").write_text("# Threads\n", encoding="utf-8")
+        for name, text in sessions.items():
+            with self.subTest(sessions=name):
+                (comp / "Last-Session.md").write_text(text, encoding="utf-8")
+                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+                written = out.read_text(encoding="utf-8")
+                self.assertIn("YENI", written)
+                self.assertNotIn("ESKI", written)
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(

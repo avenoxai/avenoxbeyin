@@ -48,8 +48,7 @@ MAX_CONFIG_BYTES = 64 * 1024
 IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
-CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed Threads|Kapanan konular)\b")
-PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Önceki oturumlar|Onceki oturumlar|Previous sessions)\b")
+PREVIOUS_SESSIONS_RE = re.compile(r"(?i)##[ \t]+(?:Previous|Önceki|Onceki)")
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -197,7 +196,7 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
         added = True
     try:
         mods: dict[str, ModuleType] = {}
-        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev"):
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion"):
             mod_path = scripts_dir / f"{name}.py"
             if _is_link_or_junction(mod_path):
                 return None, f"core_symlink:{name}"
@@ -493,9 +492,15 @@ def _read_vault_note(
     return body.strip(), record
 
 
-def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
-    m = pattern.search(text)
-    return text[: m.start()].strip() if m else text.strip()
+def _open_threads(text: str, companion_mod: ModuleType) -> str:
+    """The part the core's opening shows: closed topics never leave, whatever their heading is called."""
+    active, closed = companion_mod.thread_section(text)
+    return text[active or 0 : closed].strip()
+
+
+def _current_sessions(text: str, companion_mod: ModuleType) -> str:
+    starts = companion_mod.headings(text, 2)
+    return text[: next((i for i in starts if PREVIOUS_SESSIONS_RE.match(text, i)), None)].strip()
 
 
 def _collect_open_tasks(
@@ -621,10 +626,10 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
             threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
             if threads_raw:
-                threads_txt = _trim_heading(threads_raw, CLOSED_THREADS_RE)
+                threads_txt = _open_threads(threads_raw, core["beyin_v3_companion"])
             last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
             if last_raw:
-                last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)
+                last_txt = _current_sessions(last_raw, core["beyin_v3_companion"])
 
         index_txt, _ = _read_vault_note(vault, vault / "knowledge" / "index.md", policy, core, state_dir, included, skipped, budget)
         open_tasks = _collect_open_tasks(vault, policy, core, state_dir, included, skipped, budget)
