@@ -79,6 +79,25 @@ class JevManualPassageTest(unittest.TestCase):
         self.assertEqual(advisor.card_excerpt(dict(text=text), '', 'demo', advisor.MANUAL_EXCERPT),
                          text[:advisor.MANUAL_EXCERPT])
 
+    def test_excerpt_starts_at_the_matching_section_not_at_the_one_before_it(self):
+        answer = 'It is 42.500 TL a month from January, paid to the owner on the fifth.'
+        for size in (5, 15, 25):  # moves the matching heading inside the window of the section before it
+            with self.subTest(size=size):
+                text = ('# Minutes\n\n' + '## Marketing\n\n' + 'The poster is ready. ' * 60 + '\n\n## Garden\n\n' +
+                        'The trees were cut. ' * size + '\n\n## Storage rent\n\n' + answer +
+                        '\n\n## Other\n\n' + 'Nothing else was said. ' * 60)
+                out = advisor.card_excerpt(dict(text=text), 'storage rent', 'demo', advisor.MANUAL_EXCERPT, fill=True)
+                self.assertTrue(out.startswith('Minutes > Storage rent\n\n' + answer), out[:80])
+                self.assertEqual(len(out), advisor.MANUAL_EXCERPT)
+
+    def test_excerpt_prefers_the_window_that_holds_the_words_of_neighbouring_blocks(self):
+        # Each section holds one word of the question; only the last two hold both, side by side.
+        text = ('# Minutes\n\n## Printer\n\n' + 'The storage of the printer is full. ' + 'The poster is ready. ' * 60 +
+                '\n\n## Depot\n\nThe storage stays with us.\n\n## Money\n\nThe rent is 42.500 TL.\n')
+        out = advisor.card_excerpt(dict(text=text), 'storage rent', 'demo', advisor.MANUAL_EXCERPT, fill=True)
+        self.assertTrue(out.startswith('Minutes > Depot'), out[:80])
+        self.assertIn('The rent is 42.500 TL.', out)
+
     def test_secret_in_matching_window_blocks_remote_send(self):
         secret = 'sk-' + 'A1b2C3d4' * 5
         self.record('leaky', '# Log\n\n' + 'Filler line.\n' * 120 +

@@ -642,22 +642,27 @@ def card_excerpt(record, query='', project=None, limit=None, fill=False):
         if not blocks:
             return text[:limit]
 
-        best_score = 0
+        best_score = (0, 0)
         best_block = None
         for head, start, end in blocks:
             # Score only the bounded window that will actually reach the advisor.
             # Reserve up to a third for headings; long paragraphs are split above.
             head_limit = limit // 3 - 2
             head = _card_heading(head, head_limit, overlap)
-            # fill: the explicit manual path keeps its full budget, so continue past the block.
-            body = text[start:] if fill else text[start:end]
-            passage = (head + '\n\n' + body if head else body)[:limit]
-            score = overlap(passage)
+            lead = head + '\n\n' if head else ''
+            passage = (lead + text[start:end])[:limit]
+            own = overlap(passage)
+            if fill:
+                # The explicit manual path keeps its full budget, so continue past the block. What
+                # follows only breaks a tie: an earlier section whose window just reaches the
+                # matching heading must not win over that section itself.
+                passage = (lead + text[start:])[:limit]
+            score = (own, overlap(passage) if fill else own)
             if score > best_score:
                 best_score = score
                 best_block = passage
 
-        if best_block is not None and best_score > 0:
+        if best_block is not None:
             return best_block
     except Exception:
         pass
