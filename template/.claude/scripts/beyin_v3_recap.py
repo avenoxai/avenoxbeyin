@@ -403,6 +403,8 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
         body_text = str(record.get('text') or '')
         if status not in closed_statuses and body_text:
             for line in _unfenced_thread_lines(body_text.splitlines()):
+                if re.match(r'^(?: {4}| {0,3}\t)', line):
+                    continue  # an indented code example is not task metadata; triage reads it the same way
                 match = re.match(r'(?i)^status:\s*(\S.*)', line.strip())
                 if match:
                     body_status = _status_word({'status': match.group(1)})

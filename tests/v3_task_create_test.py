@@ -1,10 +1,12 @@
 """Task-create regression for double-frontmatter and metadata loss."""
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'template/.claude/scripts'))
@@ -148,6 +150,24 @@ class TaskCreateTest(unittest.TestCase):
         meta2, _ = parse((self.vault / 'tasks/explicit-date.md').read_text(encoding='utf-8'))
         self.assertEqual(meta2['created_at'], '2026-09-01')
         self.assertEqual(meta2['updated_at'], '2026-09-15')
+
+    def test_default_dates_are_the_local_day(self):
+        for hours, instant, day in ((3, '2026-12-24T22:30:00+00:00', '2026-12-25'),
+                                    (-9, '2026-12-25T03:00:00+00:00', '2026-12-24')):
+            class Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls.fromisoformat(instant).astimezone(tz)
+
+                def astimezone(self, tz=None):
+                    return super().astimezone(tz or timezone(timedelta(hours=hours)))
+
+            with self.subTest(hours=hours):
+                source = 'tasks/local-day%d.md' % hours
+                with patch('beyin_v3_sync.datetime', Clock):
+                    self.engine.task_create(source, 'Task body.', dict(self.metadata, id='local-day%d' % hours))
+                meta, _ = parse((self.vault / source).read_text(encoding='utf-8'))
+                self.assertEqual((meta['created_at'], meta['updated_at']), (day, day))
 
 
 if __name__ == '__main__':
