@@ -1711,7 +1711,19 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         if raw is None:
             return missing
         # Preserve read_text's universal newlines while comparing the original bytes.
-        return io.StringIO(raw.decode(encoding), newline=None).read()
+        try:
+            return io.StringIO(raw.decode(encoding), newline=None).read()
+        except UnicodeError as exc:
+            raise ValueError(path.relative_to(vault).as_posix() + " is not UTF-8; save it as UTF-8, then run "
+                             "the install or update again. Nothing was changed.") from exc
+
+    def read_json_for_merge(path, missing=""):
+        text = read_for_merge(path, "utf-8-sig", missing)
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(path.relative_to(vault).as_posix() + " is not valid JSON: " + str(exc) +
+                             "; fix the file, then run the install or update again. Nothing was changed.") from exc
 
     # The hook files are the user's, and Windows PowerShell 5.1 (Set-Content -Encoding UTF8) and
     # many editors save JSON with a UTF-8 BOM, which json.loads refuses in a str (#336).
@@ -1721,7 +1733,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         slots = {}
         previous = manifest.get("commands", [])
         path = vault / name
-        data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+        data = read_json_for_merge(path, "{}")
         hooks = data.setdefault("hooks", {})
         # A local opt-in belongs to this exact runner, never a foreign vault or user hook.
         posix, windows = commands([sys.executable, hook, "--vault", vault, "--state", state, "--harness", harness])
@@ -1780,14 +1792,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
     # Claude merges checked-in and local settings; retire only recognized legacy adapters.
     path = vault / ".claude/settings.json"
     if ".claude/settings.json" not in inactive and path.exists():
-        data = json.loads(read_for_merge(path, "utf-8-sig"))
+        data = read_json_for_merge(path)
         for event, groups in data.get("hooks", {}).items():
             data["hooks"][event] = [dict(group, hooks=remaining) for group in groups
                                      if (remaining := [h for h in group.get("hooks", []) if not managed_handler(h, manifest.get("commands", []), kept, vault, foreign(".claude/settings.json", event))])]
         add(".claude/settings.json", jbytes(data))
         hook_views[".claude/settings.json"] = data
     path = vault / ".agents/hooks.json"
-    data = json.loads(read_for_merge(path, "utf-8-sig", "{}"))
+    data = read_json_for_merge(path, "{}")
     legacy = data.pop("avenox-beyin", None)
     if "harnesses/antigravity" in user_excluded:
         product = data.pop("beyin-v3", None)

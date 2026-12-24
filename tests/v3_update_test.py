@@ -638,6 +638,23 @@ class OfflineUpdateTest(unittest.TestCase):
             self.module.update(self.vault, self.state, older)
         self.assertEqual(self.version(), '3.0.10')
 
+    def test_unreadable_user_file_is_named_when_it_stops_an_update(self):
+        cases = (('.claude/settings.local.json', b'{"model": "x",,}', 'is not valid JSON: .*line 1'),
+                 ('.codex/hooks.json', b'{', 'is not valid JSON'),
+                 ('.agents/hooks.json', b'{"a": "\xfc"}', 'is not UTF-8'),
+                 ('AGENTS.md', b'T\xfcrk\xe7e kural\r\n', 'is not UTF-8'))
+        for name, broken, reason in cases:
+            with self.subTest(name=name):
+                path = self.vault / name
+                original = path.read_bytes()
+                path.write_bytes(broken)
+                with self.assertRaisesRegex(ValueError, name.replace('.', r'\.') + ' ' + reason):
+                    self.module.update(self.vault, self.state, self.package)
+                self.assertEqual(path.read_bytes(), broken)
+                self.assertEqual(self.version(), '3.0.0')
+                path.write_bytes(original)
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
+
     def test_next_updater_can_wait_for_a_slow_update(self):
         waiting = threading.Event()
 
