@@ -376,11 +376,32 @@ def _reads_as_prose(value):
     return text == text.lower() and len(text) < _PROSE_WORD_LIMIT
 
 
+_MASK_MARKS = "\\.,;:!?()[]{}<>*_~|\u2026\u2018\u2019\u201c\u201d" + _VALUE_MARKS
+
+
+def _own_line(value):
+    """The part of a value on the line of its label. The outside check and Jev read the JSON form
+    of a text too, where the next line follows the value behind an escaped line break. None when a
+    line behind it fills a secret field of its own: the value is then masked with that field."""
+    line, *rest = re.split(r"\\{1,8}[nrt]", value)
+    if any(not _is_prose_token(match) for text in rest for match in _ASSIGNMENT.finditer(text)):
+        return None
+    return line
+
+
+def _is_masked(value):
+    """True for a value this filter, or a writer it refused, already masked: `[REDACTED]` alone or
+    with quotes, brackets or closing marks around it ("Şifre: [REDACTED].", "(şifre: [REDACTED])").
+    Any other character glued to it may be the rest of the secret."""
+    line = _own_line(value) if '[REDACTED]' in value else None
+    return line is not None and '[REDACTED]' in line and line.strip(_MASK_MARKS) == 'REDACTED'
+
+
 def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word, or a word after a
     colon that reaches eight characters only because its letters are decomposed (`değişti`), or
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
-    if match.group("value").strip("\\" + _VALUE_MARKS) == '[REDACTED]':
+    if _is_masked(match.group("value")):
         return True
     if match.group("sep") != ":":
         return False
@@ -1197,7 +1218,7 @@ def _is_marked_text(value):
     changes nothing.
     """
     if '[REDACTED]' in value:
-        return sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
+        return _is_masked(value) or sum(map(str.isalnum, value.replace('[REDACTED]', ''))) < 8
     # Jev scans the JSON form too: the next line follows a word behind an escaped line break,
     # and the end of the string adds a quote and closing brackets.
     line = re.split(r"\\{1,8}[nrt]", value, maxsplit=1)[0]
