@@ -194,6 +194,34 @@ class ShellEditReminderTest(unittest.TestCase):
                 self.shell(name, command, write, tool=tool)
                 self.assertEqual(self.stop(name).get('decision'), 'block')
 
+    def test_literal_brackets_and_home_directories_are_seen(self):
+        # The hook's HOME is self.root / 'home', beside the vault.
+        home_relative = '~/../' + self.vault.name
+        old = time.time() - 600
+        for name in ('notes/[Taslak] plan.md', 'notes/[2026] işler/a.md', 'notes/t.md'):
+            os.utime(self.write(name, '# x\n'), (old, old))
+        cases = {
+            'bracket-name': ('echo x >> "notes/[Taslak] plan.md"', 'notes/[Taslak] plan.md', 'Bash'),
+            'bracket-folder': ("echo x >> 'notes/[2026] işler/a.md'", 'notes/[2026] işler/a.md', 'Bash'),
+            'home': ('cd "%s/notes" && echo x >> t.md' % home_relative, 'notes/t.md', 'Bash'),
+            'powershell-home': ('Set-Location "%s/notes"; Add-Content t.md x' % home_relative, 'notes/t.md', 'PowerShell'),
+        }
+        for name, (command, source, tool) in cases.items():
+            with self.subTest(name):
+                self.prompt(name, 'düzenle')
+                self.shell(name, command, lambda: self.write(source, 'x\n', append=True), tool=tool)
+                self.assertEqual(self.stop(name).get('decision'), 'block')
+                os.utime(self.vault / source, (old, old))
+        # A bracket pattern still matches as a pattern, also beside a note of that very name,
+        # and a read of a bracket name stays quiet.
+        os.utime(self.write('notes/[a-t].md', '# x\n'), (old, old))
+        self.prompt('pattern', 'düzenle')
+        self.shell('pattern', "sed -i 's/x/y/' notes/[a-t].md", lambda: self.write('notes/t.md', 'y\n', append=True))
+        self.assertEqual(self.stop('pattern').get('decision'), 'block')
+        self.prompt('read', 'oku')
+        self.shell('read', 'cat "notes/[Taslak] plan.md"')
+        self.assertEqual(self.stop('read'), {})
+
     def test_reads_outside_writes_and_unnamed_paths_leave_stop_quiet(self):
         outside = self.root / 'outside.md'
         self.write('.obsidian/workspace.md', 'x\n')

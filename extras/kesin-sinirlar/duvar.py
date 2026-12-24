@@ -39,8 +39,10 @@ YAZAN = {'out-file', 'set-content', 'add-content'}
 PS_YOL = {'-filepath', '-path', '-literalpath'}
 PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
-HEREDOC = re.compile(r"^(?P<bas>[^\n]*?)<<-?[ \t]*(['\"]?)(?P<son>\w+)\2(?P<kalan>[^\n]*)\n.*?^[ \t]*(?P=son)[ \t]*$",
-                     re.DOTALL | re.MULTILINE)
+# Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
+HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
+                     r"""(?:(?P<tirnak>['"])(?P<son>[^\n]+?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
+                     r"""(?P<kalan>[^\n]*)\n.*?^(?(sekme)\t*)(?:(?P=son)|(?P=yalin))\r?$""", re.DOTALL | re.MULTILINE)
 PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
 
 
@@ -267,10 +269,14 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                 if neden:
                     return 'git-destructive', neden
             if ad in KABUK and derinlik < 3:
+                ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
                 for i, a in enumerate(argumanlar[:-1]):
-                    if re.fullmatch(r'-[a-z]*c|-command', a, re.IGNORECASE):
-                        neden = kabuk_nedeni(argumanlar[i + 1], cwd, acik, kasa, serbest,
-                                             ad in ('pwsh', 'powershell'), derinlik + 1)
+                    if ps and re.fullmatch(r'-f(?:ile)?|.*\.ps1', a, re.IGNORECASE):
+                        break  # kalanı betiğin kendi argümanıdır
+                    # -exec bypass ve -ec <base64> komut metni değildir
+                    if (len(a) > 1 and '-command'.startswith(a.lower())) if ps else re.fullmatch(r'-[a-z]*c', a, re.IGNORECASE):
+                        ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
+                        neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
                         if neden:
                             return neden
                         break
