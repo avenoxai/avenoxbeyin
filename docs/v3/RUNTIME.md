@@ -413,7 +413,9 @@ görmek için bayraksız `project-scope list` kullan.
   sonuyla çözülür; kod blokları ve satır içi kod sayılmaz. Hassas, arşiv (`📦 900-Archive`,
   `Arşiv` gibi), `visibility: private` ve kurulum klasörlerindeki notlar taranmaz; hedef dosya
   diskte varsa böyle bir nota giden bağlantı `broken_links` yerine
-  `withheld_targets_count` içinde sayılır. İstisna: kökteki `receipts/` klasörünün üst seviyesinde
+  `withheld_targets_count` içinde sayılır. Hassas veya arşiv klasöründeki ekler (PDF, resim gibi) ve
+  adı nedeniyle okunmayan `AGENTS.md`, `Codex.md`, `Setup.md` gibi dosyalar için de aynısı geçerlidir.
+  İstisna: kökteki `receipts/` klasörünün üst seviyesinde
   bulunan düz `.md` receipt dosyalarına tam vault yoluyla verilen bağlantı çözülür; receipt
   gövdesi okunmaz ve `#başlık` bölümü doğrulanmaz. Receipt dosyaları tarama/MOC listesine
   girmez; yalın ad veya olmayan receipt hâlâ kırık sayılır. Sayılar her zaman tam döner; listeler en fazla 100 kayıt

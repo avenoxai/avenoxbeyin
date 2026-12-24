@@ -372,6 +372,7 @@ def build_vault_index(vault_root, target_folder=None):
     files_by_rel = {}
     files_by_basename = defaultdict(list)
     attachments = defaultdict(list)
+    withheld_attachments = defaultdict(list)
     records = []
     withheld_paths = []
 
@@ -393,14 +394,17 @@ def build_vault_index(vault_root, target_folder=None):
                     rel_path = full_path.relative_to(vault_root).as_posix()
                 except ValueError:
                     continue
-                if not full_path.is_symlink() and not _withheld_path(rel_path):
-                    attachments[_norm_key(f)].append(rel_path)
-                continue
-            if f.casefold() in EXCLUDED_FILE_NAMES:
+                if not full_path.is_symlink():
+                    (withheld_attachments if _withheld_path(rel_path) else attachments)[_norm_key(f)].append(rel_path)
                 continue
             try:
                 rel_path = full_path.relative_to(vault_root).as_posix()
             except ValueError:
+                continue
+            if f.casefold() in EXCLUDED_FILE_NAMES:
+                # Never read here, but a link to an existing AGENTS.md or Codex.md is not broken.
+                if full_path.is_file() and not full_path.is_symlink():
+                    withheld_paths.append(rel_path)
                 continue
 
             metadata = _note_metadata(vault_root, full_path, include_withheld=True)
@@ -440,6 +444,7 @@ def build_vault_index(vault_root, target_folder=None):
         "receipts": _receipt_targets(vault_root),
         "withheld_by_rel": withheld_by_rel,
         "withheld_by_basename": dict(withheld_by_basename),
+        "withheld_attachments": dict(withheld_attachments),
     }
 
 
@@ -577,7 +582,8 @@ def lint_vault(vault_root, folder=None, *, state=None):
     ambiguous_links = []
     withheld_count = 0
     withheld_index = {"by_rel": vault_index.get("withheld_by_rel", {}),
-                      "by_basename": vault_index.get("withheld_by_basename", {})}
+                      "by_basename": vault_index.get("withheld_by_basename", {}),
+                      "attachments": vault_index.get("withheld_attachments", {})}
     outgoing_links = defaultdict(set)
     incoming_links = defaultdict(set)
     all_extracted_count = 0
@@ -646,12 +652,15 @@ def lint_vault(vault_root, folder=None, *, state=None):
             # An attachment (image, PDF) unless a note itself has a dotted name ("Sürüm v1.2").
             if (not res["exists"] and Path(file_target).suffix
                     and not file_target.lower().endswith(".md")):
-                if link_type == "markdown":
-                    candidates = vault_index["attachments"].get(posixpath.basename(key), ())
-                    exists = any(_norm_key(path) == key for path in candidates)
-                else:
-                    exists = _attachment_exists(vault_index, file_target, rel_path)
-                if not exists:
+                def found(index):
+                    if link_type == "markdown":
+                        return any(_norm_key(path) == key for path in index["attachments"].get(posixpath.basename(key), ()))
+                    return _attachment_exists(index, file_target, rel_path)
+                exists = found(vault_index)
+                if not exists and (found(withheld_index) or link_type == "wikilink" and
+                                   resolve_wikilink(vault_root, file_target, rel_path, withheld_index)["exists"]):
+                    withheld_count += int(rel_path in target_set)
+                elif not exists:
                     broken_links.append({
                         "source": rel_path,
                         "line": link["line"],
@@ -1077,7 +1086,8 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             metadata, body, content = note
 
             rel_to_vault = f_path.relative_to(vault_root).as_posix()
-            if _norm_key(rel_to_vault) in withheld_paths:
+            # Lint leaves these file names unread; a map lists such a note like any other.
+            if _norm_key(rel_to_vault) in withheld_paths and f.casefold() not in EXCLUDED_FILE_NAMES:
                 continue
             reason = _moc_skip_reason(metadata, rel_to_vault, scopes, moc_scope, moc_rank)
             if reason is not None:
