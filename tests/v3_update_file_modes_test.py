@@ -12,6 +12,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import ROOT, changed_runtime_release, install, isolated_env, run_python
 
@@ -89,6 +90,33 @@ class UpdateFileModesTest(unittest.TestCase):
         self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
         self.assert_private('by rollback')
         self.assertEqual(oct(mode(hooks)), oct(0o600))
+
+    def test_recover_keeps_a_read_only_file_read_only(self):
+        self.install()
+        name = '.claude/scripts/beyin_v3.py'  # the release changes it
+        locked = self.vault / name
+        locked.chmod(0o444)
+        updater = load_updater()
+        package = self.base / 'release.zip'
+        package.write_bytes(changed_runtime_release())
+        journal = self.state / 'update-journal.json'
+
+        def stop(phase, index=None):
+            if json.loads(journal.read_text(encoding='utf-8'))['operations'][index]['name'] == name:
+                raise OSError('Synthetic interruption')
+        with patch.object(updater, 'transaction_hook', side_effect=stop):
+            with self.assertRaises(OSError):
+                updater.update(self.vault, self.state, package)
+        for left in (0o600, 0o644):  # killed right after the replacement, or before the lock went back
+            with self.subTest(left=oct(left)):
+                pending = journal.read_bytes()
+                locked.chmod(left)
+                self.assertEqual(updater.recover(self.vault, self.state)['status'], 'recovered')
+                self.assertEqual(oct(mode(locked)), oct(0o444))
+                journal.write_bytes(pending)
+        updater.recover(self.vault, self.state)
+        self.assertEqual(updater.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual(oct(mode(locked)), oct(0o444))
 
     def test_update_restores_owner_execute_bit_without_widening_launcher(self):
         self.install()
