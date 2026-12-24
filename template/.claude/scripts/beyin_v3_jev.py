@@ -539,7 +539,9 @@ def advise_context(store, query, *, project, audience='internal', statuses=None,
             groups.append(sorted([r for r in remote if scores.get(r['id'], 0) >= 1.0],
                                  key=lambda r: (-scores.get(r['id'], 0), r['id'])))
         ranked = _interleave([_interleave(groups), local_only])
-        result = pack_context(ranked, limit, budget_chars, result.get('stale_count', 0))
+        # The question goes along, as in retrieve: without it a long note is clipped to its opening.
+        result = pack_context(ranked, limit, budget_chars, result.get('stale_count', 0),
+                              query=query, project=project)
     result['jev'] = advice
     return result
 
