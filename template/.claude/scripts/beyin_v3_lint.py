@@ -1045,12 +1045,17 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
         except ValueError:
             raise ValueError(f"{moc_rel} frontmatter could not be read; it was left unchanged") from None
     moc_scope, moc_rank = _moc_reader(moc_metadata, moc_rel, scopes)
+    # A title kept local (front matter or .beyin-remote.json) never enters a MOC remote models may read.
+    # An unusable policy raises here, before anything is written.
+    from beyin_v3_jev import policy_local_only, remote_allowed
+    by_path = policy_local_only(vault_root) or (lambda source: False)
+    moc_remote = remote_allowed(moc_metadata) and not by_path(moc_rel)
 
     withheld_paths = build_vault_index(vault_root)["withheld_by_rel"]
 
     # Collect notes in folder (excluding moc itself)
     notes_by_category = defaultdict(list)
-    skipped = {"other_scope": 0, "narrower_visibility": 0, "untrusted": 0, "unlinkable": 0}
+    skipped = {"other_scope": 0, "narrower_visibility": 0, "untrusted": 0, "local_only": 0, "unlinkable": 0}
     for root, dirs, files in os.walk(folder_path):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d.casefold() not in EXCLUDED_DIR_NAMES]
         for f in files:
@@ -1070,6 +1075,9 @@ def _generate_moc(vault_root, target_folder="knowledge", moc_filename="MOC.md"):
             reason = _moc_skip_reason(metadata, rel_to_vault, scopes, moc_scope, moc_rank)
             if reason is not None:
                 skipped[reason] += 1
+                continue
+            if moc_remote and (not remote_allowed(metadata) or by_path(rel_to_vault)):
+                skipped["local_only"] += 1
                 continue
             # The path is written raw into the link and its folders into category headings.
             if _unlinkable_path(rel_to_vault):
@@ -1144,7 +1152,7 @@ Bu not, `{target_folder}` altındaki notların navigasyon ve içerik haritasıd�
         "indexed_notes_count": total_notes,
         "categories_count": len(notes_by_category),
         # Notes this MOC's readers may not read: another project's scope, a narrower
-        # visibility than the MOC's own, or untrusted ingested text.
+        # visibility than the MOC's own, untrusted ingested text, or a title kept from remote models.
         "moc_scope": moc_scope,
         "skipped": skipped,
     }
