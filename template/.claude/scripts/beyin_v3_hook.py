@@ -310,6 +310,66 @@ def record_timeout(state):
         pass  # a diagnostic, like record_error
 
 
+WARM_LOG = "passage-warm.json"
+WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker finish first
+WARM_RETRY_SECONDS = 3600  # after a warm-up that was cut off or had nothing to add
+WARM_FAILED_SECONDS = 86400  # after one whose cache cannot be saved (over its size limit, unwritable)
+
+
+def passage_warm_due(state):
+    """Whether prompts lack a usable passage cache: none in this version's format (first install, new
+    computer, update), or a prompt ran out of time since the last warm-up. Reads a few small files."""
+    from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
+    try:
+        last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
+        ended, retry_at = float(last["at"]), float(last["retry_at"])
+        if last["format"] != [CACHE_VERSION, _PARAMS]:
+            ended = retry_at = 0.0  # another version's outcome says nothing about this one
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        ended = retry_at = 0.0
+    now = time.time()
+    if now < retry_at <= now + WARM_FAILED_SECONDS:
+        return False
+    return not cache_current(state) or any(at > ended for at in recent_timeouts(state, now))
+
+
+def warm_passages(vault, state, delay=0):
+    """One background warm-up of passages.json: never two at a time, never again without a new reason."""
+    from beyin_v3 import MemoryStore
+    from beyin_v3_learning import _ledger_lock
+    from beyin_v3_passage import CACHE_NAME, CACHE_VERSION, _PARAMS, _signature, warm
+
+    def note(retry):
+        now = time.time()
+        atomic(state / WARM_LOG, {"at": now, "retry_at": now + retry if retry else 0,
+                                  "format": [CACHE_VERSION, _PARAMS]})
+
+    with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
+        if not passage_warm_due(state):
+            return  # another session finished it first
+        # On a busy computer the warm-up would take the processor from a session start that still
+        # has to answer within the client's five seconds.
+        time.sleep(delay)
+        store = MemoryStore(state, vault, read_only=True)
+        note(WARM_RETRY_SECONDS)  # first, so a state folder that refuses this cannot loop
+        before = _signature(state / CACHE_NAME)
+        result = warm(store)
+        if result["status"] != "complete":
+            note(WARM_FAILED_SECONDS)
+        else:
+            note(0 if _signature(state / CACHE_NAME) != before else WARM_RETRY_SECONDS)
+
+
+def _background_options():
+    options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+               "stderr": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    else:
+        options["start_new_session"] = True
+    return options
+
+
 def failure_notice(exc):
     """The fail-open notice names a damaged settings file or index instead of blaming sync."""
     name = getattr(exc, "beyin_settings_file", None)
@@ -1975,6 +2035,7 @@ def main(*, grant_origin=None, gate=None):
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--drain-queue", action="store_true")
     parser.add_argument("--maintenance", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--warm-passages", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-only", action="store_true", help="Queue lifecycle metadata without injecting vault context")
     args = parser.parse_args()
     vault = args.vault.resolve()
@@ -2039,13 +2100,31 @@ def main(*, grant_origin=None, gate=None):
     os.umask(0o077)
     from beyin_v3_preferences import read, claim_check, SKIP_REFUSED
     if args.worker or args.drain_queue:
-        if args.worker and not read(vault)['auto_sync']:
+        settings = read(vault) if args.worker else None
+        if args.worker and not settings['auto_sync']:
             print(json.dumps({'processed': 0, 'failed': 0, 'paused': True}))
+            return
+        if args.warm_passages:
+            try:
+                warm_passages(vault, state, 0 if args.maintenance else WARM_DELAY)
+            except Exception:
+                pass  # derived data: prompts still build it step by step
             return
         result = drain_queue(vault, state, maintenance=args.maintenance)
         print(json.dumps(result))
         if result["failed"]:
             raise SystemExit(1)
+        if (args.worker and not args.metadata_only and settings['context_mode'] == 'turn'
+                and os.environ.get("BEYIN_V3_NO_SPAWN") != "1"):
+            # After the sync, so it reads the new index, and in a process of its own: a session
+            # start or prompt hook may be waiting for this worker.
+            try:
+                if passage_warm_due(state):
+                    warm = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault), "--state",
+                            str(state), "--harness", args.harness, "--worker", "--warm-passages"]
+                    subprocess.Popen(warm + ["--maintenance"] * args.maintenance, **_background_options())
+            except Exception:
+                pass  # the sync above has already succeeded
         return
     warnings = []
 
@@ -2281,12 +2360,9 @@ def main(*, grant_origin=None, gate=None):
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
             command.append("--maintenance")  # no hook waits for this worker
-        options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                   "stderr": subprocess.DEVNULL, "close_fds": True}
-        if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        else:
-            options["start_new_session"] = True
+        if args.metadata_only:
+            command.append("--metadata-only")  # the bridge injects nothing: no passage cache needed
+        options = _background_options()
         disabled = os.environ.get("BEYIN_V3_NO_SPAWN") == "1"
         cadence_skip = []
         # A refused queue write also prevents claiming the cadence database.
