@@ -914,6 +914,31 @@ def _client_doctor_issues(result):
     return issues
 
 
+def hook_times_lines(times, py_cmd):
+    """How long the Claude Code hooks took (#1534): one line of numbers, one of advice when slow."""
+    if not isinstance(times, dict):
+        return []
+    title = 'Kanca süreleri (bilgi, Claude Code, son 7 gün): '
+    parts = []
+    for key, label in (('prompt', 'istem'), ('session_start', 'oturum açılışı')):
+        found = times.get(key)
+        if isinstance(found, dict):
+            median, slowest, longest = (f'{found[name] / 1000:.1f}'.replace('.', ',')
+                                        for name in ('median_ms', 'p95_ms', 'max_ms'))
+            parts.append(label + (' (üst sınır; gerçekte daha kısa olabilir)' if found.get('upper_bound') else '') +
+                         f": ortanca {median} sn, en yavaş yüzde 5 için {slowest} sn ve üstü, en uzun {longest} sn "
+                         f"({found['count']} ölçüm)")
+    if not parts:
+        return [title + 'ölçüm bulunamadı; bir şey yapmanıza gerek yok.']
+    lines = [title + '; '.join(parts) + '.' +
+             (' Uzun oturum kayıtlarının yalnız başı ve sonu okundu.' if times.get('partial') else '')]
+    if times.get('slow'):
+        lines.append(f'Kancalar yavaş: önce {py_cmd} beyin.py sync --passages çalıştırın; sürerse {py_cmd} beyin.py '
+                     'preferences --interval-minutes 15 ile eşitlemeyi seyrekleştirin (not değişiklikleri aramaya '
+                     'daha geç yansır).')
+    return lines
+
+
 def lifecycle_lines(result):
     """Doctor lines for client lifecycle; collapse idle never-seen clients into one summary line (#962)."""
     lifecycle = result.get('lifecycle')
@@ -1591,6 +1616,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
                          f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
                          'ajanınıza sorarak getirebilirsiniz.')
+        lines += hook_times_lines(result.get('claude_hook_times'), py_cmd)
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')
