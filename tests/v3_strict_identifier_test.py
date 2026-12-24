@@ -67,6 +67,21 @@ class StrictIdentifierTest(unittest.TestCase):
         self.assertEqual(passage._identifier_tokens("bkz. D-68'i ve ADR-0007; 2026-11-17 tarihli"), {"d-68", "d68", "adr-0007", "adr0007"})
         self.assertEqual(passage._identifier_tokens("CVE-2026-109619 ve utf-8, gpt-4, e-posta"), {"cve-2026-109619", "cve2026109619"})
 
+    def test_a_turkish_letter_stays_inside_the_identifier(self):
+        for text, code in (("GÖREV-42", "gorev-42"), ("APİ-42", "api-42"), ("ÇÖZÜM-10", "cozum-10"), ("SÜRÜM-10", "surum-10"),
+                           ("IŞIK-15'i", "isik-15"), ("I\u0307Ş-77", "is-77"), ("görev‑42", "gorev-42")):
+            with self.subTest(text=text):
+                self.assertEqual(passage._identifier_tokens(text), {code, code.replace("-", "")})
+
+    def test_codes_that_share_only_their_last_letter_do_not_match(self):
+        self._add_note("knowledge/cozum.md", "ÇÖZÜM-10 kaydı: mercek hizası yenilendi.")
+        self._add_note("knowledge/surum.md", "SÜRÜM-10 kaydı: tarayıcı desteği eklendi.")
+        self._add_note("knowledge/api.md", "APİ-42 anahtarı her ay döner.")
+        self.assertEqual(self.sources("ÇÖZÜM-10"), ["knowledge/cozum.md"])
+        self.assertEqual(self.sources("cozum-10"), ["knowledge/cozum.md"])
+        self.assertEqual(self.sources("SÜRÜM-10"), ["knowledge/surum.md"])
+        self.assertEqual(self.sources("APİ-42"), ["knowledge/api.md"])
+
     def _add_note(self, source, text):
         (self.vault / source).write_text(text, encoding="utf-8")
         self.store.ingest({"id": Path(source).stem, "source": source, "text": text, "facts": {}, "kind": "note",

@@ -161,9 +161,12 @@ _IDENTIFIER = re.compile(r"(?<![a-z0-9-])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})
 
 
 def _identifier_tokens(text):
-    """Hyphenated identifiers of text, each as its hyphenated and its catenated spelling."""
+    """Hyphenated identifiers of text, each as its hyphenated and its catenated spelling.
+
+    Folded like the words: unfolded, ÇÖZÜM-10 and SÜRÜM-10 are both cut to m-10 and APİ-42 is no identifier.
+    """
     out = set()
-    for match in _IDENTIFIER.finditer(str(text).casefold().replace("\u2010", "-")):
+    for match in _IDENTIFIER.finditer(_fold(text).replace("\u2010", "-")):
         out.add(match.group())
         out.add(match.group().replace("-", ""))
     return out
@@ -656,9 +659,10 @@ def _valid(entry, text):
 # _tokens must rebuild the cache instead of mixing old and new stems. The probe needs a
 # word every new rule changes; the #430 verb and vowel-loss rules left the 3.11 probe alone,
 # and the later active verb, devir and hyphenated name rules left the 3.12 probe alone.
-# No earlier probe word has the Azerbaijani ə, so its folding needs məktəb.
+# No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
+# Turkish letter needs GÖREV-42.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem məktəb")
+          " çalışıyor devri claude-mem məktəb GÖREV-42")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
