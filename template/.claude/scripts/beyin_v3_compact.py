@@ -96,6 +96,7 @@ LINE_BREAKS = re.compile('[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]')
 # leading open-work label dropped; `yok şimdilik` is still carried.
 OPEN_PLACEHOLDERS = {'yok', 'none', 'n/a', '-', '—', '–', 'hiç', 'kalmadi', 'nothing'}
 OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}[ \t]+')
+DONE_ITEM = re.compile(r'\[[xX]\](?:[ \t]|$)')  # a checked task box; `[x](url)` is a link
 # A list item that is a card field (`- **Dosyalar:** ...`) or a thematic break ends an open list.
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
@@ -965,7 +966,7 @@ def open_items(text, moved_lines, now):
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]
-    return [(heading, item) for heading, item in found if not _placeholder(item)]
+    return [(heading, item) for heading, item in found if not _placeholder(item) and not DONE_ITEM.match(item)]
 
 
 def _one_line(text):
