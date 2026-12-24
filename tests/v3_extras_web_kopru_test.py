@@ -190,6 +190,24 @@ class WebKopruPackTest(unittest.TestCase):
         res = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--dry-run", "--json")
         self.assertEqual(json.loads(res.stdout)["skipped"], [])
 
+    def test_ayristir_reports_a_block_without_its_closing_tag(self):
+        good = "[BEYIN-NOTU]\nbaslik: Sağlam\nozet: Tam geldi\n[/BEYIN-NOTU]\n"
+        cut = "[BEYIN-NOTU]\ntarih: 2026-12-24\nbaslik: Yarım\nozet: Cevap burada kesil"
+        for text, count, reasons in (
+            (good + cut, 1, ["unclosed_block"]),
+            (cut.replace("[BEYIN-NOTU]", r"\[BEYIN-NOTU\]"), 0, ["unclosed_block"]),
+            # Prose that only names the tag is no lost note.
+            ("Notlar [BEYIN-NOTU] bloğu içinde gelir.\n\n" + good.replace("\n", "\r\n"), 1, []),
+            (good + "\nBaşka [BEYIN-NOTU] yok.\n", 1, []),
+        ):
+            with self.subTest(text=text):
+                gelen = self.base / "gelen.md"
+                gelen.write_bytes(text.encode("utf-8"))
+                res = self.run_cli("ayristir", "--file", str(gelen), "--vault", str(self.vault), "--json")
+                info = json.loads(res.stdout)
+                self.assertEqual([item["reason"] for item in info["skipped_files"]], reasons)
+                self.assertEqual(info["count"], count)
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(
