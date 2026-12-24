@@ -51,6 +51,19 @@ class ContextJumpTest(unittest.TestCase):
         self.assertEqual([j['project'] for j in self._summary(project='tek')['sicrama']], ['tek'])
         self.assertEqual(self._summary(day='2026-11-29')['sicrama'], [])
 
+    def test_returning_after_an_empty_or_small_side_request_is_no_jump(self):
+        self._contexts('sayacsiz', [150_000, 170_000, 100, 175_000])
+        self._contexts('yan', [180_000, 20_000, 181_000, 21_000, 182_000])
+        self.assertEqual(self._summary()['sicrama'], [])
+
+    def test_tip_says_the_top_project_leads_by_tokens_not_by_count(self):
+        self._contexts('buyuk', [10_000, 510_000])
+        self._contexts('sik', [10_000, 111_000, 212_000, 313_000, 414_000])
+        tip = next(t['metin'] for t in self._summary()['ipuclari'] if t['baslik'].startswith('Tek adımda'))
+        self.assertIn('5 istekte', tip)
+        self.assertIn('Token olarak en çoğu buyuk projesinde: 1 kez, 500 K.', tip)
+        self.assertIn('Neden ölçülmez', tip)
+
     def test_steady_growth_gives_no_tip(self):
         self._contexts('duz', [50_000, 90_000, 150_000, 249_000])
         data = self._summary()
