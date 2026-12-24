@@ -1435,6 +1435,20 @@ class SecretFilterTest(unittest.TestCase):
             f'kelime{number}': word for number, word in enumerate(words, 1)})
         self.assertNotIn('sausage', (self.vault / 'notes/kelimeler.md').read_text(encoding='utf-8'))
 
+    def test_a_masked_field_does_not_lock_the_note_against_later_edits(self):
+        save(self.vault, {'secret_filter': True})
+        self.engine.note_create('notes/kilit.md', 'Eski satır.', metadata={'wifi_parolası': 'Synth3ticValue99'})
+        path = self.vault / 'notes/kilit.md'
+        self.assertIn('"wifi_parolası": "[REDACTED]"', path.read_text(encoding='utf-8'))
+
+        def edit(old, new):
+            return self.engine.note_edit({'source': 'notes/kilit.md', 'edits': [{'old': old, 'new': new}],
+                                          'expected_sha256': self.engine.note_read('notes/kilit.md')['sha256']})
+        edit('Eski satır.', 'Yeni satır.')
+        self.assertIn('Yeni satır.', path.read_text(encoding='utf-8'))
+        with self.assertRaises(ValueError):
+            edit('Yeni satır.', 'parola: Synth3ticValue77')
+
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
         save(self.vault, {'secret_filter': True})
         created = self.engine.task_create('tasks/strict.md', 'Body.', {
