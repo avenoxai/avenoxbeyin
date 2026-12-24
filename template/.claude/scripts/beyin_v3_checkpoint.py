@@ -12,8 +12,8 @@ import stat
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
-from beyin_v3_companion import directory as locate_companion, headings, thread_section
-from beyin_v3_compact import (ARCHIVE_DIRECTORY, ITEM, LINE, _archive_history, _close_fence, _open_fence, blocks,
+from beyin_v3_companion import directory as locate_companion, excerpt, headings, thread_section
+from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
                               compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
@@ -277,7 +277,7 @@ def _update_card(sync, source, card, session, now):
     if mode == "prepend":
         # Automatic compaction can move a completed card before its retry.
         note = sync.root / previous["source"]
-        if content and (note.parent / ARCHIVE_DIRECTORY).is_dir():
+        if content and (note.parent / archive_directory(note.parent)).is_dir():
             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
             if any(marker in moved and end in moved for moved, _ in moves.values()):
                 return _confirm_replayed_note(sync, source, previous), None, False
@@ -370,15 +370,13 @@ def _prepare_threads(content, threads, session):
                     _, body = parse(content)
                 except ValueError:
                     body = content
-                offset = len(content) - len(body)
-                opening, closed = thread_section(body)
-                at = matches[0].start() - offset
-                # The opening shows body[opening:closed] (excerpt); a step elsewhere, as under
-                # a closed heading, would be reported written yet never seen. The user closed
-                # that thread, so it is not reopened here either.
-                if opening is not None and not (opening <= at and (closed is None or at < closed)):
+                shown = excerpt("Threads.md", body)
+                # A step outside what the opening shows, as under a closed or parked heading,
+                # would be reported written yet never seen. The user closed or parked that
+                # thread, so it is not reopened here either.
+                if not any(pattern.match(shown, start) for start in headings(shown, 3)):
                     raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
-                                       "the opening shows (e.g. under Closed Threads); "
+                                       "the opening shows (e.g. under Closed Threads or Beklemede); "
                                        "no Threads step of this request was written")
                 start = matches[0].end()
                 boundaries = starts + _line_headings(content, 2) + _line_headings(content, 1)
@@ -534,7 +532,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     card_path = companion_dir / "Last-Session.md"
                     content = _read_plain_note(card_path, vault)
                     updated, owner, marker, end, mode = _prepare_card(content, card_data, session, now_dt)
-                    if mode == "prepend" and content and (companion_dir / ARCHIVE_DIRECTORY).is_dir():
+                    if mode == "prepend" and content and (companion_dir / archive_directory(companion_dir)).is_dir():
                         moves, _ = _archive_history(companion_dir, card_path.name, vault, now=now_dt)
                         if any(marker in moved and end in moved for moved, _ in moves.values()):
                             updated = None

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 
@@ -35,9 +36,19 @@ def klasor_yolu():
     return os.path.join(taban, AD)
 
 
+def _baglanti_mi(yol):
+    try:
+        bilgi = os.lstat(yol)
+    except OSError:
+        return False
+    return (stat.S_ISLNK(bilgi.st_mode)
+            or bool(getattr(bilgi, 'st_reparse_tag', 0))
+            or bool(getattr(bilgi, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)))
+
+
 def temizle(klasor, yer=0, hepsi=False):
     """Süresi dolanı, sonra yeni dosyaya yer açılana kadar en eskiyi siler. Kalan toplamı döndürür."""
-    if os.path.islink(klasor) or not os.path.isdir(klasor):
+    if _baglanti_mi(klasor) or not os.path.isdir(klasor):
         return 0
     dosyalar = []
     for ad in os.listdir(klasor):
@@ -55,13 +66,18 @@ def temizle(klasor, yer=0, hepsi=False):
 
 
 def kaydet(klasor, veri):
+    if _baglanti_mi(klasor):
+        raise OSError('klasör bir bağlantı')
     gercek = os.path.realpath(klasor)
-    while gercek != os.path.dirname(gercek):
-        gercek = os.path.dirname(gercek)
+    while True:
         if os.path.exists(os.path.join(gercek, '.beyin-runtime.json')):
             raise OSError('klasör bir kasanın içinde')
+        ust = os.path.dirname(gercek)
+        if ust == gercek:
+            break
+        gercek = ust
     os.makedirs(klasor, mode=0o700, exist_ok=True)
-    if os.path.islink(klasor):
+    if _baglanti_mi(klasor):
         raise OSError('klasör bir bağlantı')
     os.chmod(klasor, 0o700)
     if temizle(klasor, len(veri)) + len(veri) > TOPLAM:
@@ -153,10 +169,13 @@ def main(argv):
         if not argv:
             kanca()
         elif argv in (['kur'], ['kaldir']):
-            if argv == ['kaldir']:
-                temizle(klasor_yolu(), hepsi=True)
+            klasor, silindi = klasor_yolu(), 'kaydedilen çıktılar silindi.'
+            if _baglanti_mi(klasor):
+                silindi = f'ama {klasor} bir bağlantı: gösterdiği yerdeki çıktılar silinmedi, kendiniz silin.'
+            elif argv == ['kaldir']:
+                temizle(klasor, hepsi=True)
             ayarla(argv == ['kur'])
-            print('Kuruldu. Yeni oturumlarda çalışır.' if argv == ['kur'] else 'Kaldırıldı, kaydedilen çıktılar silindi.')
+            print('Kuruldu. Yeni oturumlarda çalışır.' if argv == ['kur'] else f'Kaldırıldı, {silindi}')
         else:
             print(__doc__)
     except Exception as hata:  # çıkış 1: çıktı olduğu gibi kalır, istemci uyarıyı gösterir

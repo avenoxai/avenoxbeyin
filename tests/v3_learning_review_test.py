@@ -223,6 +223,12 @@ class LearningReviewTest(unittest.TestCase):
         report = self.review()
         self.assertEqual((report['reviewed'], report['with_concept_ref'], report['pending']), (2, 1, 1))
 
+    def test_receipt_advice_names_the_windows_launcher(self):
+        import functools
+        receipt = self.engine.receipt('launcher', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')
+        with mock.patch.object(hook, '_local_cli', functools.partial(hook._local_cli, platform='nt', which=str)):
+            self.assertIn('py -3 beyin.py learn --review', learning.receipt_advice(self.engine, receipt)['hint'])
+
     def test_receipt_advice_obeys_committed_attribution_live_gates_and_ref_bounds(self):
         import beyin_v3_projections as projections
         receipt = self.engine.receipt('accepted', 'Öğrenilen: Tek satır', ['notes/a.md'], 'claude')

@@ -528,7 +528,7 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertIn('Açık not', text)
         self.assertNotIn('Canary', text)
         self.assertEqual(result['skipped'], {'other_scope': 1, 'narrower_visibility': 0, 'untrusted': 2,
-                                            'unlinkable': 0})
+                                            'local_only': 0, 'unlinkable': 0})
         self.assertTrue(all(len(link['display']) <= linter.MAX_MOC_TITLE_CHARS + 1
                             for link in linter.extract_wikilinks(text)))
         start, end = linter.MOC_START_MARKER, linter.MOC_END_MARKER
@@ -544,6 +544,58 @@ class KnowledgeLintTest(unittest.TestCase):
         self.assertEqual(result['moc_scope'], 'acme')
         self.assertIn('AcmeCanary', text)
         self.assertNotIn('Ortak not', text)
+
+    def test_moc_keeps_local_only_titles_out_of_a_remote_readable_map(self):
+        self._write_notes(self.vault, {
+            'knowledge/acik.md': '# Açık not\n',
+            'knowledge/a.md': '---\nremote_allowed: false\n---\n# RemoteCanary\n',
+            'knowledge/b.md': '---\nsensitivity: sensitive\n---\n# SensitiveCanary\n',
+            'knowledge/Yerel/c.md': '# FolderCanary\n'})
+        policy = self.vault / '.beyin-remote.json'
+        policy.write_text('{"local_only_folders": ["knowledge/Yerel"]}', encoding='utf-8')
+        result = linter.generate_moc(self.vault)
+        target = self.vault / 'knowledge/MOC.md'
+        text = target.read_text(encoding='utf-8')
+        self.assertIn('Açık not', text)
+        self.assertNotIn('Canary', text)
+        self.assertEqual(result['skipped']['local_only'], 3)
+        # A MOC that stays local itself still lists them.
+        target.write_text('---\nremote_allowed: false\n---\n' + text, encoding='utf-8')
+        self.assertEqual(linter.generate_moc(self.vault)['skipped']['local_only'], 0)
+        before = target.read_bytes()
+        self.assertEqual(before.count(b'Canary'), 3)
+        # An unusable policy decides nothing: the file stays as it was.
+        policy.write_text('{', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            linter.generate_moc(self.vault)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_moc_asks_the_advisor_gate_and_corrects_an_older_map(self):
+        # Jev never sends a daily/ session log, title included, so a map of the whole vault leaves it out too.
+        self._write_notes(self.vault, {
+            'daily/2026-12-24.md': '# DailyCanary\n',
+            'knowledge/acik.md': '---\nhomepage_dependencies: x\n---\n# Açık not\n',
+            'knowledge/sonra.md': '# LaterCanary\n'})
+        result = linter.generate_moc(self.vault, '.')
+        text = (self.vault / 'MOC.md').read_text(encoding='utf-8')
+        self.assertIn('Açık not', text)
+        self.assertNotIn('daily/', text)
+        self.assertEqual(result['skipped']['local_only'], 1)
+        # A map inside daily/ stays local with its folder.
+        linter.generate_moc(self.vault, 'daily')
+        self.assertIn('DailyCanary', (self.vault / 'daily/MOC.md').read_text(encoding='utf-8'))
+        # A note that is kept local later leaves the map on the next run; the user's own text stays.
+        target = self.vault / 'knowledge/MOC.md'
+        linter.generate_moc(self.vault)
+        text = target.read_text(encoding='utf-8')
+        self.assertIn('LaterCanary', text)
+        target.write_text('Kendi satırım\n' + text, encoding='utf-8')
+        self._write_notes(self.vault, {'knowledge/sonra.md': '---\nremote_allowed: false\n---\n# LaterCanary\n'})
+        self.assertEqual(linter.generate_moc(self.vault)['status'], 'updated')
+        text = target.read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('Kendi satırım\n'))
+        self.assertNotIn('LaterCanary', text)
+        self.assertNotIn('sonra', text)
 
     def test_relative_links_and_missing_qualified_paths(self):
         for source in ['a/note.md', 'b/note.md', 'b/sub/source.md']:

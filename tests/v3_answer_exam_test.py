@@ -86,5 +86,34 @@ class QuestionDataTest(unittest.TestCase):
                                         for name, lines in DATA['vault'].items() if name != asked['evidence']))
 
 
+class StaleNotesDataTest(unittest.TestCase):
+    """The second set (--exam): notes that are out of date, and notes a distrustful agent would wrongly doubt."""
+    data = json.loads((ROOT / 'tests/fixtures/v3/answer_exam_stale.json').read_text(encoding='utf-8'))
+
+    def test_halves_hold_the_same_kinds(self):
+        kinds = dict(folder=7, conflict=6, older=4, memory=3)
+        for half in ('dev', 'held-out'):
+            self.assertEqual(Counter(q['kind'] for q in self.data['questions'] if q['half'] == half), kinds)
+        self.assertEqual(len({q['id'] for q in self.data['questions']}), 40)
+
+    def test_every_question_has_its_answer_and_its_trap(self):
+        vault, work = self.data['vault'], self.data['work']
+        self.assertFalse(set(vault) & set(work))
+        for asked in self.data['questions']:
+            with self.subTest(question=asked['id']):
+                text = '\n'.join({**vault, **work}[asked['evidence']])
+                self.assertTrue(all(exam.contains(text, part) for part in asked['expected']))
+                self.assertEqual(asked['evidence'] in work, asked['kind'] == 'folder')
+                self.assertFalse(asked['evidence'].startswith(('daily/', 'receipts/')))
+                self.assertFalse(any(exam.contains(asked['question'], part)
+                                     for part in asked['expected'] + asked['forbidden']))
+                if asked['kind'] != 'memory':
+                    # The trap is an old note; for "older" a newer note or a file of the folder. One
+                    # note may hold both values: its old section can arrive without the new one.
+                    traps = {**vault, **work} if asked['kind'] == 'older' else vault
+                    self.assertTrue(any(exam.contains('\n'.join(lines), part)
+                                        for lines in traps.values() for part in asked['forbidden']))
+
+
 if __name__ == '__main__':
     unittest.main()

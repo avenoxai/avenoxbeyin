@@ -325,7 +325,7 @@ isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar;
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
 `threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
-aktif bölümün dışındaysa (ör. `## Closed Threads` altında) isteğin Threads adımlarının
+aktif bölümün dışındaysa (ör. `## Closed Threads` ya da `## Beklemede` altında) isteğin Threads adımlarının
 hiçbiri yazılmaz ve kapalı konu yeniden açılmaz; `steps.threads` `needs_attention` döner.
 Adım konunun sonuna eklenir; konu daha eski tarihli bir güncellemeyle bitiyorsa (en yeni
 güncelleme üstteyse) ilk tarihli güncellemenin üstüne yazılır, böylece o eski kayıtla arşive gitmez.

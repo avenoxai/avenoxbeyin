@@ -1,6 +1,6 @@
 ---
 name: kulak-goz
-description: Ajanın ses dinleyememe ve video izleyememe eksiğini Antigravity CLI (agy) ile kapatır. Dosyayı modelin okuyabileceği hale getirir, Gemini'ye dinletir ya da izletir, cevabı zaman damgalı bulgu listesine çevirir ve her bulguyu kaynaktan doğrulatır. Tetik - "videoyu izle", "sesi dinle", "taslağı denetle", "tekrarları bul", "bu videodan öğren", "kulak göz kur", "agy ile izle". Kullanma - yalnız döküm çıkarmak (Whisper gibi yerel araç daha ucuz), görsel ya da video üretmek, ses seviyesi ölçmek.
+description: Ajanın ses dinleyememe ve video izleyememe eksiğini Antigravity CLI (agy, Gemini) ya da Codex CLI (GPT Astra) ile kapatır. Dosyayı modelin okuyabileceği hale getirir, modele dinletir ya da izletir, cevabı zaman damgalı bulgu listesine çevirir ve her bulguyu kaynaktan doğrulatır. Tetik - "videoyu izle", "sesi dinle", "taslağı denetle", "tekrarları bul", "bu videodan öğren", "kulak göz kur", "agy ile izle", "Astra ile izle", "Codex ile dinle". Kullanma - yalnız döküm çıkarmak (Whisper gibi yerel araç daha ucuz), görsel ya da video üretmek, ses seviyesi ölçmek.
 ---
 
 # Kulak ve göz
@@ -8,10 +8,36 @@ description: Ajanın ses dinleyememe ve video izleyememe eksiğini Antigravity C
 Sen ses dinleyemez, video izleyemezsin. Antigravity CLI (`agy`) ses ve video dosyasını doğrudan
 okuyan Gemini modellerini terminalden çağırabilir. Bu skill onu senin alt ajanın gibi kullanmanın
 standart yoludur. Bütün işi bu klasördeki `kulak_goz.py` yapar; yalnız Python standart kütüphanesi,
-ffmpeg ve `agy` ister.
+ffmpeg ve `agy` ister. `agy` yerine Codex CLI de kullanılabilir: aşağıdaki "Motor seçimi" bölümü.
 
 Komutlarda `kulak_goz.py` bu skill klasöründeki dosyadır (ör. `.agents/skills/kulak-goz/kulak_goz.py`).
 Windows'ta `python3` yerine `py -3` kullan.
+
+## Motor seçimi
+
+| | `--motor agy` (varsayılan) | `--motor codex` |
+| --- | --- | --- |
+| Model | Gemini (`gemini-4-neon-high`) | GPT Astra (`gpt-6.3-astra`) |
+| Ne ister | Antigravity CLI ve açık oturum | Codex CLI, `codex login` ve hesapta OpenAI'ın Video Understanding aracı |
+| Dosya nereye gider | Google | OpenAI |
+| Kota | Antigravity | Codex |
+| Dosyayı nasıl okur | Tamamını tek seferde | Pencere pencere; baktığı kısım denetlenir |
+| Dilim | ses 10 dk, video 4 dk | ses 5 dk, video 2 dk |
+
+Kullanıcı motor söylemediyse varsayılanı kullan. "Astra ile", "Codex ile" derse `--motor codex` ver. `agy` kurulu
+değilse Codex'e kendin geçme: dosyanın OpenAI'a yükleneceğini ve Codex kotasından düşeceğini söyle, kabul ederse
+`--motor codex` ver. Motor değişince dosyanın gittiği şirket de değişir: bir motor için alınan onay ötekini
+kapsamaz. Kalıcı seçim için `KULAK_GOZ_MOTOR=codex` ortam değişkeni yeter. Bütün komutlar aynıdır:
+
+```text
+python3 kulak_goz.py kontrol --motor codex
+python3 kulak_goz.py dinle <dosya> --motor codex --istek dinle-tekrar
+python3 kulak_goz.py izle <dosya> --motor codex --istek izle-taslak
+```
+
+Codex motorunda model yalnız video aracını kullanır. Betik her çağrıda kabuğu, eklentileri, tarayıcıyı ve hesaba
+bağlı öteki uygulamaları (e-posta, takvim, dosyalar) kapatır, kullanıcının Codex ayarlarını ve MCP sunucularını
+yüklemez, salt okunur kum havuzunda ve onaysız çalıştırır. Araçlar kapatılamazsa model hiç çağrılmaz.
 
 ## Akış
 
@@ -54,8 +80,8 @@ Model "3:12'de özel bir pencere görünüyor" dediyse bunu kullanıcıya hemen 
   söze güven; kesim sınırını sözün kelime zamanlarından çıkar.
 - `ihlal` işaretli bulgu: model verilen dosya dışında bir araç kullandı. Bu dilimin sonucunu
   kullanıcıya bildir, bulgularına ayrıca kuşkuyla bak.
-- Dilim durumu `okunmadi`: model dosyayı hiç açmadan cevap verdi. Bu dilimin cevabı kullanılmaz,
-  "bulgu yok" da sayılmaz; yeniden çalıştırınca tekrar sorulur. Okunamayan (JSON olmayan) cevap da
+- Dilim durumu `okunmadi`: model dosyayı hiç açmadan cevap verdi ya da (Codex motorunda) dilimin tamamına
+  bakmadı. Bu dilimin cevabı kullanılmaz, "bulgu yok" da sayılmaz; yeniden çalıştırınca tekrar sorulur. Okunamayan (JSON olmayan) cevap da
   böyledir.
 
 ## Neye güvenilir, neye güvenilmez
@@ -101,7 +127,7 @@ bu tür soru koyma.
 
 ## Gizlilik
 
-Dosya Google'a gider. Antigravity koşullarına göre (8 Aralık 2026'da okundu,
+**`agy` motoru:** Dosya Google'a gider. Antigravity koşullarına göre (8 Aralık 2026'da okundu,
 https://antigravity.google/terms, madde 5) Google gönderilen içeriği, etkileşim verisini ve geri
 bildirimi ürünlerini ve makine öğrenimi teknolojilerini değerlendirmek, geliştirmek ve iyileştirmek
 için kullanır; Google çalışanları ve yüklenicileri bunları görebilir. Sayfa gizli bilgi ya da bir
@@ -110,11 +136,18 @@ değiştirmek mümkündür; Google veriyi hizmeti sunmak için yine kullanır. �
 planları, Google Cloud, Workspace) yöneticilerinin koşullarına tabidir. Sayfa ücretsiz ve ücretli
 bireysel planı ayırmaz; ayrım varmış gibi konuşma.
 
+**`codex` motoru:** Dosya OpenAI'a yüklenir. OpenAI'ın yardım sayfasına göre (24 Aralık 2026'da okundu,
+https://help.openai.com/en/articles/5722486) bireysel ChatGPT hesaplarında içerik model eğitiminde
+kullanılabilir; ChatGPT'deki "Improve the model for everyone" tercihi Codex konuşmalarına da uygulanır ve
+ayarlardan kapatılabilir. ChatGPT Business, Enterprise ve Edu ile API içeriği varsayılan olarak eğitimde
+kullanılmaz. Yüklenen dosyanın ne kadar saklandığı burada doğrulanmadı; sorulursa bilmediğini söyle.
+
 Bu yüzden:
 
 - Yayımlanmamış ya da özel bir kaydı ilk kez göndermeden önce kullanıcıya bir cümleyle söyle:
   "Bu dosya Antigravity üzerinden Google'a gidecek; koşullara göre insan incelemecisi görebilir.
-  Göndereyim mi?" Açık onay gelmeden gönderme. Aynı oturumda aynı tür malzeme için tekrar sorma.
+  Göndereyim mi?" Codex motorunda: "Bu dosya Codex üzerinden OpenAI'a yüklenecek; hesap ayarına göre model
+  eğitiminde kullanılabilir. Göndereyim mi?" Açık onay gelmeden gönderme. Aynı oturumda aynı tür malzeme için tekrar sorma.
 - İçinde parola, anahtar, token, müşteri verisi ya da kişisel veri olduğunu bildiğin dosyayı hiç
   gönderme. Önce o bölümü kes ya da bulanıklaştır.
 - Kullanıcının planının veri koşullarını bilmiyorsan bilmediğini söyle.
@@ -125,6 +158,9 @@ Bu yüzden:
 bak ve tahmini çağrı sayısını söyle: her dilim bir çağrıdır. Ölçüm: 21 dakikalık 720p video yaklaşık
 150 bin token, 20 dakikalık ses yaklaşık 60 bin token. Kota bitince komut kalan dilimleri çağırmaz,
 "kota doldu" der ve 2 ile çıkar; sıfırlanınca aynı komutu yeniden çalıştır.
+
+`kontrol --motor codex` Codex kotasını gösterir ve model çağırmaz. Codex her adımda önceki kareleri ve sesi
+bağlamda taşır; rapordaki token sayısı önbellekten gelen kısmı içermez.
 
 ## Antigravity koşulları
 
@@ -151,12 +187,13 @@ koşulları yeniden oku.
 | `hazirla <dosya> [--is K] [--tur ses/video] [--saat]` | Dilim kopyaları ve `plan.json` |
 | `dinle <dosya> [--istek ad / --soru "..."]` | Sesi saatli videoya sarıp dinletir |
 | `izle <dosya> [--istek ad / --soru "..."] [--saat]` | Videoyu dilim dilim izletir |
-| `sor <dosya> "soru"` | Kısa dosyaya tek soru, tek çağrı |
+| `sor <dosya> "soru"` | Kısa dosyaya tek soru, tek çağrı; Codex motorunda yalnız `.mp4` |
 | `kare <video> [an ...] [--bulgular dosya] [--cevre sn]` | Kaynaktan tam çözünürlüklü kare |
-| `sinav [--hizli] [--tohum N]` | Bu makinede, bu modelle ölçüm (2 ya da 3 çağrı); `--tohum` aynı sınavı tekrarlar |
+| `sinav [--hizli] [--tohum N]` | Bu makinede, bu modelle ölçüm (2 ya da 3 çağrı, Codex motorunda 2); `--tohum` aynı sınavı tekrarlar |
 
-Ortak seçenekler: `--model` (varsayılan `gemini-4-neon-high`, ya da `KULAK_GOZ_MODEL` ortam
-değişkeni), `--dil tr/en`, `--tarz <dosya>`, `--paralel 2`, `--dilim`, `--ortusme`, `--yeniden`,
+Ortak seçenekler: `--motor agy/codex` (varsayılan `agy`, ya da `KULAK_GOZ_MOTOR`), `--model` (`agy` için
+varsayılan `gemini-4-neon-high` ya da `KULAK_GOZ_MODEL`; `codex` için `gpt-6.3-astra` ya da
+`KULAK_GOZ_CODEX_MODEL`), `--dil tr/en`, `--tarz <dosya>`, `--paralel 2`, `--dilim`, `--ortusme`, `--yeniden`,
 `--kuru`. Model adları eskir: `kontrol` seçili model listede yoksa uyarır.
 
 Kendi isteğini `istekler/` klasörüne `.txt` olarak ekleyebilirsin. `#` ile başlayan satırlar açıklamadır,

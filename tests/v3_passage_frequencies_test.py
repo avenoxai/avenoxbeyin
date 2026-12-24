@@ -180,6 +180,68 @@ class FrequencyTest(unittest.TestCase):
             many = pool(9) + [note(100 + number, 'mercek ' * 40) for number in range(80)]
             self.assertEqual(self.counting(many)[0].saved, passage.OVERSIZED)
 
+    def test_a_small_project_leaves_the_file_to_the_whole_vault(self):
+        pool = [note(number, f'nebula mercek {number}') for number in range(400)]
+        project = pool[:20] + [note(900, 'yeni proje notu')]
+        passage.build(self.state, pool)
+        before = self.cache.read_bytes()
+        for in_hook in (False, True):
+            for limit in (passage.CACHE_MAX_BYTES, len(before) + 50):
+                with self.subTest(in_hook=in_hook, limit=limit), patch.object(passage, 'CACHE_MAX_BYTES', limit):
+                    if in_hook:
+                        with runtime._context_budget(time.monotonic() + 600):
+                            index = passage.build(self.state, project)
+                    else:
+                        index = passage.build(self.state, project)
+                    self.assertSameIndex(index, project)
+                    self.assertEqual(self.cache.read_bytes(), before)
+        with patch.object(passage, '_passages', side_effect=AssertionError('tokenised again')):
+            self.assertEqual(passage.build(self.state, pool).sources, 400)
+        blob = passage._read_cache(self.cache)
+        passage._write_cache(self.cache, dict(blob, counted='1' * 9999, pool=''))  # damaged: not a sign of a larger vault
+        self.assertSameIndex(passage.build(self.state, pool), pool)
+        self.assertEqual(passage._read_cache(self.cache)['counted'], blob['counted'])
+        # An import too large for one prompt is saved step by step, beside the vault's notes.
+        with runtime._context_budget(time.monotonic() + 600), self.assertRaises(passage.IndexPending):
+            passage.build(self.state, [*project, note(901, 'ikinci yeni not')], seconds=-1)
+        saved = passage._read_cache(self.cache)
+        self.assertEqual((len(saved['records']), saved['counted']), (401, blob['counted'] + '0'))
+        self.assertEqual([saved[name] for name in ('block_df', 'source_df')], [blob[name] for name in ('block_df', 'source_df')])
+        self.assertSavedCountsHold()
+        self.assertSameIndex(passage.build(self.state, pool + [project[-1]]), pool + [project[-1]])
+        passage._write_cache(self.cache, blob)
+        with patch.object(passage, 'CACHE_MAX_BYTES', self.cache.stat().st_size + 5), \
+                runtime._context_budget(time.monotonic() + 600), self.assertRaises(passage.IndexPending):
+            passage.build(self.state, [*project, note(901, 'ikinci yeni not')], seconds=-1)
+        self.assertEqual(passage._read_cache(self.cache), blob)  # no room for it: the vault's notes stay
+        self.assertSavedCountsHold()
+
+    def test_a_warm_up_reads_no_unchanged_note_and_leaves_no_old_version(self):
+        vault = self.root / 'vault'
+        vault.mkdir()
+        for number in range(12):
+            (vault / f'n{number}.md').write_text(f'Nebula kalibrasyon planı {number}.\n', encoding='utf-8')
+        engine, now = sync.SyncEngine(vault, self.state), time.time_ns
+        for minute in (0, 1):  # the second sync settles the signatures
+            with patch.object(sync.time, 'time_ns', side_effect=lambda: now() + minute * 60_000_000_000):
+                engine.sync()
+        store = runtime.MemoryStore(self.state, vault, read_only=True)
+        passage.warm(store)
+        blob = passage._read_cache(self.cache)
+        # A version no counted pool holds, as another project's prompt or a stopped step can leave behind.
+        passage._write_cache(self.cache, dict(blob, counted=blob['counted'] + '0', records=dict(
+            blob['records'], eski=[['', 0, 9, 'eskisozcuk', '']])))
+        read = []
+        original = Path.read_bytes
+        with patch.object(Path, 'read_bytes', lambda path: read.append(path.suffix) or original(path)):
+            self.assertEqual(passage.warm(store)['status'], 'complete')
+        self.assertNotIn('.md', read)
+        self.assertEqual(passage._read_cache(self.cache), blob)
+        (vault / 'n3.md').write_text('---\nvisibility: private\n---\nNebula kalibrasyon planı 3.\n', encoding='utf-8')
+        passage.warm(store)  # not synced yet: its signature no longer holds, so it is read and left out
+        self.assertEqual(len(passage._read_cache(self.cache)['records']), 11)
+        self.assertSavedCountsHold()
+
     def test_damaged_or_older_counts_are_counted_again(self):
         pool = [note(number, f'nebula kalibrasyon {number}') for number in range(20)]
         self.counting(pool)

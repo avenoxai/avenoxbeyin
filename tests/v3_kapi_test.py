@@ -98,7 +98,7 @@ class Base(unittest.TestCase):
 
     def entry(self, folder, project):
         return {'root': os.path.realpath(folder), 'project': project, 'fs_id': kapi.fs_id(folder),
-                'id': 'prj_' + hashlib.sha256(project.encode()).hexdigest()[:24], 'summary': False}
+                'id': 'prj_' + hashlib.sha256(project.encode()).hexdigest()[:24], 'summary': False, 'worktrees': True}
 
 
 class FixtureTest(unittest.TestCase):
@@ -154,6 +154,139 @@ class ResolverTest(Base):
         for folder in (vendor, vendor / 'src', worktree):
             self.assertEqual(kapi.match(folder, links), (None, 'nested_git'), folder)
         self.assertEqual(kapi.match(self.app / 'vendor', links)[1], 'linked')
+
+    def worktree(self, folder, repo=None):
+        repo = repo or self.app
+        git = ['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false']
+        if subprocess.run([*git, 'rev-parse', '-q', '--verify', 'HEAD'], capture_output=True).returncode:
+            subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'ilk'], check=True, capture_output=True)
+        subprocess.run([*git, 'worktree', 'add', '-q', '--detach', str(folder)], check=True, capture_output=True)
+        (folder / 'src').mkdir()
+        return folder
+
+    def test_a_worktree_of_the_linked_repository_is_the_same_project(self):
+        # Beside the project (git worktree add ../x) and inside it (Claude Code: .claude/worktrees/x).
+        links = [self.entry(self.app, 'app')]
+        for folder in (self.worktree(self.root / 'ağaçlar' / 'bir'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')):
+            for current in (folder, folder / 'src'):
+                link, reason = kapi.match(current, links)
+                self.assertEqual((link['id'] if link else None, reason), (links[0]['id'], 'linked'), current)
+                self.assertEqual(kapi.linked_root([current], self.vault, links), links[0])
+            self.assertEqual(kapi.match(folder, [self.entry(self.vault, 'başka')]), (None, 'none'))
+        # A link of the worktree's own still decides, and so does a checkout inside the worktree.
+        own = self.entry(self.root / 'ağaçlar' / 'bir', 'kendi')
+        self.assertEqual(kapi.match(self.root / 'ağaçlar' / 'bir' / 'src', [*links, own]), (own, 'linked'))
+        inner = git_init(self.root / 'ağaçlar' / 'bir' / 'vendor')
+        self.assertIsNone(kapi.match(inner, links)[0])
+
+    def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
+        shown = []
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: shown.append(text) or 'yes')
+        self.assertIn('git worktree', shown[0])
+        registry = self.state / kapi.REGISTRY
+        data = json.loads(registry.read_text(encoding='utf-8'))
+        self.assertIs(data['links'][0].pop('worktrees'), True)
+        folders = self.worktree(self.root / 'ağaç'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')
+        for old in ({}, {'worktrees': 'evet'}):
+            data['links'][0].update(old)
+            registry.write_text(json.dumps(data), encoding='utf-8')
+            links = kapi.read_links(self.state)
+            for folder in folders:
+                self.assertEqual(kapi.match(folder / 'src', links), (None, 'worktree'))
+                self.assertIsNone(kapi.linked_root([folder], self.vault, links))
+            self.assertEqual(kapi.linked_root([self.app / 'src'], self.vault, links), links[0])
+        result = kapi.status(self.vault, self.state, folders[0])
+        self.assertIn('ayir, sonra bagla', '\n'.join(kapi._lines('durum', result)))
+        # `ayir` there names no grant of that folder; in the project it does, and a new window covers both.
+        self.assertEqual(kapi.unlink(self.state, folders[0])['status'], 'not_linked')
+        self.assertEqual(kapi.unlink(self.state, self.app)['status'], 'unlinked')
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.assertEqual(kapi.match(folders[0], kapi.read_links(self.state))[1], 'linked')
+
+    def test_a_worktree_with_relative_pointers_is_the_same_project(self):
+        # Git 2.48+ writes these with worktree.useRelativePaths; older versions read them.
+        links = [self.entry(self.app, 'app')]
+        folder = self.worktree(self.root / 'göreli')
+        entry = Path((folder / '.git').read_text(encoding='utf-8')[len('gitdir: '):].strip())
+        (folder / '.git').unlink()  # Git hides this file on Windows, and a hidden file cannot be opened for writing
+        (folder / '.git').write_text('gitdir: ' + os.path.relpath(entry, folder) + '\n', encoding='utf-8')
+        (entry / 'gitdir').write_text(os.path.relpath(folder / '.git', entry) + '\n', encoding='utf-8')
+        self.assertEqual(kapi.match(folder, links)[1], 'linked')
+
+    def test_only_a_pair_git_wrote_in_the_linked_repository_counts_as_its_worktree(self):
+        links = [self.entry(self.app, 'app')]
+        real = self.worktree(self.root / 'gerçek')
+        pointer = (real / '.git').read_text(encoding='utf-8')
+        entry = Path(pointer[len('gitdir: '):].strip())
+        cases = {}
+        # Any repository may carry a .git file that names someone else's worktree entry.
+        cases['forged'] = self.root / 'sahte'
+        cases['forged'].mkdir()
+        (cases['forged'] / '.git').write_text(pointer, encoding='utf-8')
+        cases['copied'] = self.root / 'kopya'
+        shutil.copytree(real, cases['copied'])
+        # A clone and a separate repository, with the linked one as origin or without.
+        cases['clone'] = self.root / 'klon'
+        subprocess.run(['git', 'clone', '-q', str(self.app), str(cases['clone'])], check=True, capture_output=True)
+        cases['clone worktree'] = self.worktree(self.root / 'klon ağacı', cases['clone'])
+        cases['other'] = git_init(self.root / 'başka')
+        # A submodule's git folder is under the linked .git too, but it is another repository.
+        module = self.app / '.git' / 'modules' / 'lib'
+        module.mkdir(parents=True)
+        cases['submodule'] = self.app / 'lib'
+        cases['submodule'].mkdir()
+        (cases['submodule'] / '.git').write_text('gitdir: ../.git/modules/lib\n', encoding='utf-8')
+        cases['directory'] = self.root / 'klasör'
+        cases['directory'].mkdir()
+        (cases['directory'] / '.git').write_text('gitdir: ' + str(self.app / '.git') + '\n', encoding='utf-8')
+        for name, folder in cases.items():
+            self.assertIsNone(kapi.match(folder, links)[0], name)
+            self.assertIsNone(kapi.linked_root([folder], self.vault, links), name)
+        for name, text in (('empty', ''), ('two lines', pointer + 'x\n'), ('no prefix', str(entry)), ('long', 'gitdir: ' + 'a' * 9000),
+                           ('nul', 'gitdir: \0')):
+            (cases['forged'] / '.git').write_text(text, encoding='utf-8')
+            self.assertIsNone(kapi.match(cases['forged'], links)[0], name)
+        # Removed or pruned in the repository: the leftover folder is no longer its worktree.
+        shutil.rmtree(entry)
+        self.assertIsNone(kapi.match(real, links)[0])
+
+    def test_a_pointer_to_a_network_path_is_never_looked_up(self):
+        links = [self.entry(self.app, 'app')]
+        folder = self.root / 'indirilen'
+        entry = folder / 'x' / '.git' / 'worktrees' / 'y'
+        entry.mkdir(parents=True)
+        (entry / 'commondir').write_text('../..\n', encoding='utf-8')
+        (entry / 'gitdir').write_text('//sunucu.invalid/pay/.git\n', encoding='utf-8')
+        real, seen = kapi._real, []
+        with patch.object(kapi, '_real', lambda path: seen.append(os.fspath(path)) or real(path)):
+            for target in ('//sunucu.invalid/pay/.git/worktrees/y', r'\\sunucu.invalid\pay\.git\worktrees\y', 'x/.git/worktrees/y'):
+                (folder / '.git').write_text('gitdir: ' + target + '\n', encoding='utf-8')
+                self.assertEqual(kapi.match(folder, links), (None, 'none'), target)
+        self.assertEqual([path for path in seen if 'sunucu' in path], [])
+
+    def test_a_worktree_of_a_replaced_repository_is_stale(self):
+        links = [self.entry(self.app, 'app')]
+        folder = self.worktree(self.root / 'ağaç')
+        self.app.rename(self.code / 'eski')
+        shutil.copytree(self.code / 'eski', self.app)
+        self.assertEqual(kapi.match(folder, links), (None, 'stale'))
+        self.assertIsNone(kapi.linked_root([folder], self.vault, links))
+
+    def test_another_spelling_of_a_linked_folder_is_not_measured_as_a_worktree(self):
+        # A home kept in git (dotfiles): the linked folder has no checkout of its own, home has.
+        if not case_insensitive(self.root):
+            self.skipTest('case-sensitive volume')
+        git_init(self.home)
+        plain = self.home / 'Notlar' / 'proje'
+        plain.mkdir(parents=True)
+        links = [self.entry(plain, 'proje')]
+        for folder in (plain, self.home / 'notlar' / 'proje'):
+            self.assertEqual(kapi.linked_root([folder], self.vault, links, home=self.home), links[0], folder)
+
+    def test_a_worktree_as_wide_as_home_serves_nothing(self):
+        links = [self.entry(self.app, 'app')]
+        self.worktree(self.home)
+        self.assertIsNone(kapi.linked_root([self.home / 'src'], self.vault, links, home=self.home))
 
     def test_a_replaced_folder_is_stale_and_never_falls_back_to_a_linked_parent(self):
         # A2: a restore or a reused path must not inherit the old link, nor the parent's project.
@@ -1050,8 +1183,17 @@ class BridgeKapiTest(Base):
         worktree = self.root / 'ikinci çalışma'
         subprocess.run(['git', '-C', str(self.app), 'worktree', 'add', '--detach', str(worktree)],
                        check=True, capture_output=True)
-        self.assertEqual(context(cwd=worktree)['error'], 'not_linked')
+        self.assertIn('MAGAZA', context(cwd=worktree)['context'])
+        # A session in the worktree leaves its own receipt; the project's next session anywhere sees it.
+        first, second = (re.search(r'Receipt session=([0-9a-f]{24})', self.start_text(folder, session))[1]
+                         for folder, session in ((self.app, 'ana'), (worktree, 'agac')))
+        self.assertNotEqual(first, second)
+        self.receipt_in(worktree, self.start_text(worktree, 'agac'), 'AGAC kararı')
+        self.assertIn('AGAC', context(cwd=self.app)['context'])
+        self.assertNotIn('AGAC', context(cwd=self.other)['context'])
+        selected = context(cwd=self.other)
         self.assertEqual(self.cli('ayir', cwd=self.app / 'src').returncode, 0)
+        self.assertEqual(context(cwd=worktree)['error'], 'not_linked')
         self.assertEqual(context(cwd=self.app)['error'], 'not_linked')
         self.assertEqual(context(cwd=self.other), selected)
         bridge.save_project_context(self.state, False)

@@ -1354,7 +1354,8 @@ class SyncEngine:
                         continue
                     record = dict(metadata, source=relative, text=body)
                     record.setdefault('id', 'md-' + _hash(relative)[:24])
-                    record.setdefault('kind', 'note')
+                    if record.get('kind') is None:
+                        record['kind'] = 'note'
                     record = self.store._validate(record, _resolved_source=resolved)
                     if record['source_sha256'] != _hash(raw):
                         raise ValueError('source changed while scanning')
@@ -2095,6 +2096,9 @@ class SyncEngine:
             folded = _fold_privacy_token(changes['visibility'])
             if folded in VALID_VISIBILITIES:
                 changes = dict(changes, visibility=folded)
+        for field in ('project', 'updated_at'):
+            if field in changes and changes[field] is None:
+                raise ValueError(field + ' must be a string')
         _check_task_dates(changes)
         changes, redacted = self._protect_metadata(changes)
         with self.store._connect() as db:
@@ -2579,7 +2583,8 @@ class SyncEngine:
                 metadata, body, _, _ = _parse_frontmatter(decode_utf8(raw))
                 record = dict(metadata, source=ref, text=body)
                 visible = effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
-                record.setdefault('kind', 'note')
+                if record.get('kind') is None:
+                    record['kind'] = 'note'
                 proof = projections._publication_identity(self.store._validate(record)) if record.get('id') else '-'
                 if visible:
                     if proof != '-':

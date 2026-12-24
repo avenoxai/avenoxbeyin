@@ -270,6 +270,60 @@ class TestCorpus(unittest.TestCase):
         self.assertIn("ortakkanarya", sent)
         self.assertEqual([line for number, line in enumerate(marks) if f"gizlikanarya{number}" in sent], [])
 
+    def test_lazy_continuation_of_private_item_stays_local_until_a_block_boundary(self):
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "- [[Ek]]\n  Gizliorkide büyüdü.\nGizlilale de büyüdü.\n"
+                         "- Serbestnane ekildi.\n- [[Ek]]\nGizlisümbül satıldı.\n\nSerbestpapatya satıldı.")
+        sent = self.packets()
+        self.assertNotIn("Gizlilale", sent)
+        self.assertNotIn("Gizlisümbül", sent)
+        self.assertIn("Serbestnane", sent)
+        self.assertIn("Serbestpapatya", sent)
+        survey = self.survey()
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        self.assertEqual([survey.allows([dict(path=rel, start=n, end=n, source_hash=digest)])
+                          for n in (3, 4, 6, 8)], [False, True, False, True])
+
+    def test_private_list_item_keeps_its_children_but_not_its_siblings_local(self):
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        rel = "knowledge/Sera.md"
+        for marker in ("-", "+", "*", "2.", "3)", "- [ ]", "- [x]"):
+            with self.subTest(marker=marker):
+                file = self.note(rel, f"# Sera\n\n- Serbestvanalar açıldı.\n{marker} [[Ek]]\n"
+                                 "    Gizliorkideler açtı.\n\n\t- Gizlilaleler satıldı.\n- Serbestfideler ekildi.")
+                sent = self.packets()
+                self.assertIn("Serbestvanalar", sent)
+                self.assertIn("Serbestfideler", sent)
+                self.assertNotIn("Gizliorkideler", sent)
+                self.assertNotIn("Gizlilaleler", sent)
+                digest = hashlib.sha256(file.read_bytes()).hexdigest()
+                survey = self.survey()
+                self.assertEqual([survey.allows([dict(path=rel, start=n, end=n, source_hash=digest)])
+                                  for n in (3, 4, 5, 7, 8)], [True, False, False, False, True])
+
+    def test_a_private_list_link_still_covers_what_its_list_hangs_from(self):
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        hidden, open_line = "Gizliorkide satılacak.", "Serbestnane ekildi."
+        shapes = (  # The entry or paragraph above the link, or a line glued below it, may retell the private note.
+            f"- {hidden}\n  - [[Ek]]\n- {open_line}",
+            f"- {hidden}\n\t- [[Ek|not]]\n\n\t  {hidden}\n- {open_line}",
+            f"- {hidden}\n  - {hidden}\n    - [not](Ek.md)\n  - {open_line}",
+            f"{hidden}\n\n- [[Ek]]\n- {open_line}",
+            f"{hidden}\n\n1. Kaynak: [[Ek]]\n   {hidden}\n\n   {hidden}\n\n# Yeni\n\n{open_line}",
+            f"- {hidden}\n- Kaynak: [[Ek]]\n\n# Yeni\n\n{open_line}",
+            f"- [[Ek]]\n> {hidden}\n\n# Yeni\n\n{open_line}",
+            f"- [[Ek]]\n\n{hidden}\n\n{open_line}",
+            f"- Serbestlale ekildi.\n- [/] [[Ek]]\n  {hidden}\n- {open_line}",
+        )
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                self.note("knowledge/Sera.md", "# Sera\n\n" + shape)
+                sent = self.packets()
+                self.assertNotIn("Gizliorkide", sent)
+                for word in ("Serbestnane", "Serbestlale"):
+                    self.assertEqual(word in sent, word in shape)
+
     def test_a_sentence_of_a_private_note_stays_local_in_its_copy(self):
         self.note("knowledge/Kayit.md", "# Beş\n\nLacivert çan çiçeği balkonda açtı.", tags=["sensitive"])
         private = {
@@ -291,6 +345,109 @@ class TestCorpus(unittest.TestCase):
             self.assertNotIn(word, sent)
         for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
             self.assertIn(word, sent)
+
+    def test_trash_does_not_compete_with_a_live_source_by_name_or_title(self):
+        self.note("knowledge/reference/Source.md", "# Defter\n\nSulama planı açık.")
+        self.note("knowledge/Sera.md", "Papatyalar çoğaldı.", sources=["Source.md"])
+        self.note("knowledge/Bahce.md", "Menekşeler çoğaldı.", sources=["Defter"])
+        self.corpus.refresh()
+        trash = self.vault / ".trash"
+        trash.mkdir()
+        (trash/"Source.md").write_text("---\nvisibility: private\n---\n# Defter\n\nKuzey raftaki orkide satılacak.",
+                                       encoding="utf8")
+        survey = self.survey()
+        self.assertTrue(survey.allows(["knowledge/Sera.md"]))
+        self.assertTrue(survey.allows(["knowledge/Bahce.md"]))
+        self.assertFalse(survey.allows([], "Kuzey raftaki orkide satılacak."))
+        self.assertTrue(self.corpus.search("Papatyalar", remote=True))
+
+    def test_trash_is_compared_only_for_privacy(self):
+        sentence = "Kuzey raftaki orkide satılacak."
+        self.note("knowledge/Sera.md", "# Sera\n\n" + sentence + "\n\nYeşil nane büyüyor.")
+        self.corpus.refresh()
+        self.assertTrue(self.corpus.search("orkide", remote=True))
+        trash = self.vault / ".trash" / "nested"
+        trash.mkdir(parents=True)
+        (trash / "Ek.md").write_text("---\nvisibility: private\n---\n" + sentence + "\n\nsilinmişkanarya", encoding="utf8")
+        self.assertFalse(self.corpus.search("orkide", remote=True))
+        self.assertFalse(self.survey().allows([], sentence))
+        self.assertIn("nane", self.packets())
+        self.assertFalse(self.corpus.search("silinmişkanarya"))
+
+    def test_unreadable_note_closes_the_current_survey_even_on_the_second_read(self):
+        sentence = "Kuzey raftaki orkide satılacak."
+        self.note("knowledge/Sera.md", "# Sera\n\n" + sentence)
+        self.corpus.refresh()
+        hidden = self.vault / "Ek.md"
+        hidden.write_text("---\nvisibility: private\n---\n" + sentence, encoding="utf8")
+        read = Path.read_bytes
+        for fail_after in (0, 1):
+            with self.subTest(fail_after=fail_after):
+                calls = []
+                def guarded(path):
+                    if path == hidden:
+                        calls.append(path)
+                        if len(calls) > fail_after:
+                            raise PermissionError()
+                    return read(path)
+                with unittest.mock.patch.object(Path, "read_bytes", guarded):
+                    self.assertFalse(self.corpus.search("orkide", remote=True))
+                    self.assertFalse(self.survey().allows([], sentence))
+        hidden.unlink()
+        self.assertTrue(self.corpus.search("orkide", remote=True))
+
+    def test_links_of_an_ordinary_vault_do_not_stop_sharing(self):
+        # SETUP.md itself links AGENTS.md and .agents/skills. A link is not entered, and that is no reason to stop.
+        import corpus
+        self.note("knowledge/Sera.md", "# Sera\n\nKuzey raftaki orkide satılacak.")
+        links = [self.vault / name for name in (".agents/skills", "Projeler/kod", "AGENTS.md")]
+        for link in links[:2]:
+            link.mkdir(parents=True)
+            (link / "Ek.md").write_text("Bağın ardındaki not.", encoding="utf8")
+        links[2].write_text("Yönlendirici.", encoding="utf8")
+        linked, alias, read = [link.lstat() for link in links], corpus.is_alias, Path.read_bytes
+        def guarded(path):
+            self.assertFalse({path, path.parent} & set(links))
+            return read(path)
+        with unittest.mock.patch.object(corpus, "is_alias", lambda info: any(
+                os.path.samestat(info, link) for link in linked) or alias(info)), \
+                unittest.mock.patch.object(Path, "read_bytes", guarded):
+            self.assertIn("orkide", self.packets())
+            self.assertTrue(self.survey().allows(["knowledge/Sera.md"], "Kuzey raftaki orkide satılacak."))
+
+    def test_an_ordinary_note_stays_ordinary_in_the_trash(self):
+        sentence = "Kuzey raftaki orkide satılacak."
+        self.note("knowledge/Sera.md", "# Sera\n\n" + sentence)
+        old = self.vault / ".trash" / "Sera eski.md"
+        old.parent.mkdir()
+        for content, private in (("# Sera\n\n" + sentence, False), (sentence + " [private]", True),
+                                 ("---\ntags: [gizli]\n---\n" + sentence, True),
+                                 ("---\ntags: [gizli\n---\n" + sentence, True)):
+            with self.subTest(content=content):
+                old.write_text(content, encoding="utf8")
+                self.assertEqual("orkide" in self.packets(), not private)
+        old.write_text("x", encoding="utf8")
+        body = self.vault / ".trash" / "💪 700-Body" / "Not.md"  # Deleted together with its folder.
+        body.parent.mkdir()
+        body.write_text(sentence, encoding="utf8")
+        self.assertNotIn("orkide", self.packets())
+
+    def test_a_folder_nobody_can_list_closes_the_survey_and_is_named(self):
+        sentence = "Kuzey raftaki orkide satılacak."
+        self.note("knowledge/Sera.md", "# Sera\n\n" + sentence)
+        closed = self.vault / "Kapalı"
+        closed.mkdir()
+        listing = os.scandir
+        def guarded(path):
+            if Path(path) == closed:
+                raise PermissionError(13, "denied", str(path))
+            return listing(path)
+        self.assertTrue(self.survey().allows([], sentence))
+        with unittest.mock.patch.object(os, "scandir", guarded):
+            survey = self.survey()
+            self.assertNotIn("orkide", self.packets())
+        self.assertFalse(survey.allows([], sentence))
+        self.assertEqual(survey.unread, "Kapalı")
 
     def test_a_sentence_in_a_status_field_or_below_a_name_field_stays_local(self):
         self.note("knowledge/Durum.md", "---\nvisibility: private\ndurum: Nergis soğanı gizlice söküldü\n---\nx")

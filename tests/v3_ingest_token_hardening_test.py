@@ -150,6 +150,28 @@ class CommandLineTokenTest(Base):
         self.assertIn('İkinci Beyin Ingest', out)
         self.assertIn(f'Kasa: {self.vault}', out)
 
+    def test_redirected_new_token_notice_is_utf8(self):
+        folder = self.root / 'anahtar-\u0130\u015f-\U0001F9E0'
+        folder.mkdir()
+        _, stop = self.start_cli('--token-file', str(folder / 'ingest-token'))
+        stop()
+        err = (self.root / 'server.err').read_text(encoding='utf-8')
+        self.assertIn(f"Yeni ingest token'i olusturuldu: {folder / 'ingest-token'}", err)
+
+    def test_new_token_notice_survives_a_file_name_that_is_not_utf8(self):
+        # Linux hands such a name to Python with lone surrogates. macOS and Windows refuse or
+        # change it, so a stand-in file is opened and only the notice sees the name.
+        name, stand_in = str(self.root / 'anahtar-\udcfe'), self.root / 'stand-in'
+        real, raw = os.open, io.BytesIO()
+        err = io.TextIOWrapper(raw, encoding='utf-8', errors='backslashreplace', write_through=True)
+        with patch.object(os, 'open', lambda path, *args: real(stand_in if str(path) == name else path, *args)), \
+                patch.object(sys, 'stderr', err), patch.object(sys, 'stdout', io.StringIO()):
+            token = cli.ingest_token_file(name)
+        notice = raw.getvalue().decode('utf-8')
+        self.assertIn('anahtar-\\udcfe', notice)
+        self.assertEqual(stand_in.read_text(encoding='ascii').strip(), token)
+        self.assertNotIn(token, notice)
+
     def test_token_value_on_the_command_line_still_starts_with_a_warning(self):
         # Launch entries and scripts written for 3.25.0 pass --token <value>: the server must
         # still start and authenticate, and say once that the value shows in the process list.

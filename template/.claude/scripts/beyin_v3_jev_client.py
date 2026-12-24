@@ -1345,6 +1345,16 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
 LOG_LIMIT = 512000
 
 
+def append_log_line(handle, row, **options):
+    """Append one JSON row to a log opened as `a+b`; an interrupted last line keeps its own line."""
+    line = (json.dumps(row, **options) + '\n').encode('utf-8')
+    if handle.seek(0, os.SEEK_END):
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) != b'\n':
+            line = b'\n' + line
+    handle.write(line)
+
+
 def log_event(vault, row):
     """Counters for doctor and calibration. Never request text, answers or credentials."""
     allowed = {'purpose', 'mode', 'provider', 'cache_hit', 'degraded', 'code', 'latency_ms', 'input_tokens',
@@ -1365,8 +1375,8 @@ def log_event(vault, row):
         if path.exists() and path.stat().st_size>LOG_LIMIT:
             lines=path.read_text(encoding='utf-8').splitlines()
             path.write_text('\n'.join(lines[len(lines)//2:])+'\n',encoding='utf-8')
-        with path.open('a',encoding='utf-8') as handle:
-            handle.write(json.dumps(dict(row,at=round(time.time(),3)))+'\n')
+        with path.open('a+b') as handle:
+            append_log_line(handle, dict(row,at=round(time.time(),3)))
         os.chmod(path,0o600)
     except OSError: pass
 

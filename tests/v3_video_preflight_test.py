@@ -49,6 +49,21 @@ class PreflightTest(unittest.TestCase):
                 code = preflight.main(argv)
         return code, buffer.getvalue()
 
+    def test_local_code_page_pipe_gets_utf8_output(self):
+        with tempfile.TemporaryDirectory() as empty:
+            env = inherited_env(PATH=empty, PYTHONIOENCODING="cp1252", PYTHONUTF8="0", PYTHONDONTWRITEBYTECODE="1")
+            for args, code in ((["--help"], 0), ([], 1), (["--json"], 1)):
+                with self.subTest(args=args):
+                    result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
+                                            env=env, timeout=60, check=False)
+                    output = result.stdout.decode("utf-8")
+                    self.assertNotIn(b"UnicodeEncodeError", result.stderr)
+                    self.assertEqual(result.returncode, code)
+                    if args == ["--json"]:
+                        self.assertFalse(json.loads(output)["summary"]["ok"])
+                    else:
+                        self.assertIn("ön kontrolü", output)
+
     def test_all_tools_present_exits_zero(self):
         code, output = self.run_main(["--json"])
         payload = json.loads(output)

@@ -1971,18 +1971,33 @@ On an empty local context search, use a configured note-language hint to retry w
             next_manifest["files"].pop(name, None)
     if "harnesses/antigravity" in user_excluded and not (vault / ".agents/hooks.json").exists():
         next_manifest["files"].pop(".agents/hooks.json", None)
+    # So is an engine module this release no longer ships (#1255): left behind, nothing would renew it, yet
+    # uninstall would still refuse once it was edited or deleted. Judged only beside the engine itself.
+    # What the release ships decides, not `planned`: that names a linked module by the link's target.
+    withdrawn = re.compile(r'\.claude/scripts/beyin_v3\w*\.py' if '.claude/scripts/beyin_v3.py' in planned else r'(?!)')
     for name, item in manifest.get("files", {}).items():
-        if name in planned or not is_component_excluded(name, user_excluded):
+        gone = withdrawn.fullmatch(name) and not (ROOT / "template" / name).exists()
+        if name in planned or not (gone or is_component_excluded(name, user_excluded)):
             continue
         next_manifest["files"].pop(name, None)
         path = vault / name
-        current = path.read_bytes() if path.exists() else None
-        if current is None:
+        try:
+            # A link or a folder in the place of a withdrawn module is the user's. So is any file that lies
+            # outside the vault behind a link: the transaction refuses it once other files are written.
+            if gone and not stat.S_ISREG(path.lstat().st_mode) or not path.resolve().is_relative_to(vault):
+                raise OSError("not the file the installer wrote")
+            current = path.read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, RuntimeError):  # RuntimeError: a loop of links, before Python 3.13
+            preserved_excluded.append(name)
             continue
         baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
         current_hash = digest(current)
         if current_hash == item["installed_hash"] or line_endings_only(baseline, current):
-            planned[name] = None if item["original"] is None else base64.b64decode(item["original"])
+            original = base64.b64decode(item["original"]) if item["original"] is not None else None
+            # A second machine found the synced module in place and recorded it as the user's own file.
+            planned[name] = None if gone and line_endings_only(original, current) else original
             preimage_hashes[name] = current_hash
             seen[name] = current
             removed.append(name)
@@ -2408,6 +2423,23 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         sys.path.remove(str(directory))
 
 
+ELEVATED_SHELL_WARNING = (
+    "Kurucu yönetici olarak açılmış bir pencerede çalışıyor. Bu yetkiyle oluşturulan klasörlere normal "
+    "pencerede açılan istemciler erişemeyebilir (WinError 5). Beyin'i her zaman yönetici olarak "
+    "kullanmıyorsan kurulumu ve beyin.py komutlarını normal bir terminalde çalıştır.")
+
+
+def elevated_windows():
+    """True in a Windows process that runs with administrator rights; a failed check is not a warning (#1367)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:  # asked after the installation is done: nothing here may turn it into a failure
+        return False
+
+
 def plan_report(plan):
     retire = sorted(name for name, content in plan["planned"].items() if content is not None and content.startswith(RETIRED_STUB))
     files = plan["manifest"]["files"]
@@ -2530,6 +2562,8 @@ def main():
             scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
             if scope:
                 result['index_scope'] = scope
+        if not args.uninstall and elevated_windows():
+            result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
         print(json.dumps(result))
     except Exception as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)

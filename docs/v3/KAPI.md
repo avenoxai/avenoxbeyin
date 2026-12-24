@@ -83,9 +83,13 @@ Projeye özel bir notu `context --project` ile bulabilmek için `note-create` is
 
 Bağlantı, mevcut notların etiketini değiştirmez. Ortak notlara proje adı eklemek gerekmez.
 
-Alt klasörde açılan oturum da aynı projedir. Projenin içindeki ayrı bir git deposu (alt modül,
-içeri klonlanmış başka depo) ayrı sayılır ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir
-klasörün içi ya da içinde bağlı klasör olan bir üst klasör ayrıca bağlanamaz.
+Alt klasörde açılan oturum da aynı projedir. Bağlı deponun git worktree'leri de öyledir; Claude
+Code'un `.claude/worktrees/` altında açtığı ya da `git worktree add ../kopya` ile projenin dışına
+koyduğun ağaç aynı bağı kullanır, her oturum kendi makbuzunu yazar. 3.33.0'dan önce onayladığın bağ
+worktree'leri kapsamaz, çünkü o pencerede yazmıyorlardı; kapsasın istersen projeyi ayırıp yeniden
+bağla. Projenin içindeki ayrı bir git deposu (alt modül, içeri klonlanmış başka depo) ayrı sayılır
+ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir klasörün içi ya da içinde bağlı klasör olan bir
+üst klasör ayrıca bağlanamaz.
 
 ## Birden çok Git deposuyla çalışma
 
@@ -110,8 +114,12 @@ alt klasöründeyken ajana “bu projenin son özetini göster” diyebilirsin. 
 `kapi baglam` çalıştırır. Bağın onayladığı son oturum özetini okur. Henüz özet
 yazılmadıysa veya paylaşım kapalıysa bunu bildirir. Kaynak kodunu taramaz.
 Başka projenin bağını etkilemeden çıkmak için `python3 beyin.py ayir "../kod/ödeme"` çalıştır.
-Git worktree ayrı bir çalışma klasörüdür ve kendi bağını ister. Klasörün adı veya
-yeri değişirse eski yolu `ayir` ile kaldırıp yeni yolu `bagla` ile onayla.
+Bağlı deponun git worktree'si yeni bir bağ istemez (3.33.0'dan önceki bağlar için yukarıya bak).
+Beyin bunu Git'in iki yönlü kaydından okur: klasörün `.git` dosyası depoyu, deponun `.git/worktrees`
+kaydı da klasörü göstermelidir. Aynı adlı klasör, aynı uzak adres, ayrı klon ya da kopyalanmış klasör
+yetmez. Worktree'de çalıştırılan
+`ayir` projenin bağını kaldırır. Projenin adı veya yeri değişirse eski yolu `ayir` ile kaldırıp
+yeni yolu `bagla` ile onayla.
 
 ### Proje ve Beyin zaten iç içeyse
 

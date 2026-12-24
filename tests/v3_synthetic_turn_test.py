@@ -368,6 +368,8 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         self.assertNotIn('lack structured receipts', context)
 
         self.hook('claude', 'UserPromptSubmit', 'recent-work', prompt='Öneri akışını düzenle')
+        self.hook('claude', 'PostToolUse', 'recent-work', tool_name='Edit',  # a gap without an edit says nothing (#1749)
+                  tool_input={'file_path': str(self.vault / 'notes/suggestion.md')})
         self.hook('claude', 'Stop', 'recent-work')
         self.drain()
         context = self.hook('claude', 'UserPromptSubmit', 'reader-2', prompt='suggested next user message flow')

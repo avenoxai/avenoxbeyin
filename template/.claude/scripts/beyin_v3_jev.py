@@ -68,12 +68,12 @@ def _write_audit_log(state_dir, entry):
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             return
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
         fd = os.open(path, flags, 0o600)
-        with os.fdopen(fd, 'a', encoding='utf-8') as handle:
+        with os.fdopen(fd, 'a+b') as handle:
             if hasattr(os, 'fchmod'):
                 os.fchmod(handle.fileno(), 0o600)
-            handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
+            client.append_log_line(handle, entry, ensure_ascii=False)
     except OSError:
         pass
 
@@ -1061,8 +1061,10 @@ def _verified_evidence(store, evidence, project, by_id=None):
         if (record is None or item['source_sha256'] != record['source_sha256']
                 or not isinstance(quote, str) or not quote.strip() or quote not in record['text']):
             raise ValueError('evidence_not_current_or_exact')
+        # The exact match is the one above. read_text turns CRLF into LF, so the quote gets the same line
+        # ends here: the index keeps CRLF, and a record stored with `ingest` can hold LF for a CRLF file.
         raw = (store.vault_root / store._source(record['source'])).read_text(encoding='utf-8')
-        if quote not in raw:
+        if quote.replace('\r\n', '\n').replace('\r', '\n') not in raw:
             raise ValueError('evidence_not_in_source')
         refs.append(record)
     if not _fresh(store, refs):

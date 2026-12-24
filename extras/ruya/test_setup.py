@@ -168,6 +168,59 @@ class Setup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "model.onnx"):
             e5.verify(file, e5.FILES["model.onnx"][1])
 
+    def test_e5_setup_pins_compatible_pypi_dependency_versions(self):
+        import contextlib
+        import io
+        import runpy
+        import e5
+        home = self.base/".ruya"
+        home.mkdir()
+        e5_dir = home/"e5"
+        e5_dir.mkdir()
+        fixture = b"fixture"
+        digest = hashlib.sha256(fixture).hexdigest()
+        for name in ("model.onnx", "tokenizer.json"):
+            (e5_dir/name).write_bytes(fixture)
+        def fake_venv(path, with_pip=False):
+            self.assertTrue(with_pip)
+            (path/"Scripts").mkdir(parents=True)
+            (path/"pyvenv.cfg").write_text("home = fixture\n", encoding="utf8")
+            (path/"Scripts/python.exe").write_bytes(b"")
+        with patch.object(e5.sys, "platform", "win32"), \
+             patch.object(e5.venv, "create", side_effect=fake_venv), \
+             patch.object(e5.subprocess, "run") as run, \
+             patch.object(e5.urllib.request, "urlopen", side_effect=AssertionError("network")), \
+             patch.dict(e5.FILES, {"model.onnx": ("m", digest), "tokenizer.json": ("t", digest)}, clear=True), \
+             contextlib.redirect_stdout(io.StringIO()):
+            e5.setup(home)
+        run.assert_called_once()
+        cmd = run.call_args.args[0]
+        self.assertTrue(run.call_args.kwargs.get("check"))
+        flag = cmd.index("--only-binary=:all:")
+        self.assertEqual(
+            cmd[:flag + 1],
+            [str(home/"venv/Scripts/python.exe"), "-I", "-m", "pip", "install", "--only-binary=:all:"],
+        )
+        specs = cmd[flag + 1:]
+        self.assertEqual(len(specs), 4)
+        self.assertEqual({spec.split("==")[0] for spec in specs},
+                         {"numpy", "onnxruntime", "tokenizers", "pywin32"})
+        for spec in specs:
+            self.assertRegex(spec, r"^[a-z0-9]+==[0-9]+(?:[.][0-9]+)*$")
+        script = str(kur.HERE/"e5.py")
+        reached = dict(side_effect=AssertionError("setup without consent"))
+        with patch.object(kur.sys, "argv", [script]), patch("venv.create", **reached), \
+             patch("subprocess.run", **reached), patch("urllib.request.urlopen", **reached), \
+             patch.object(Path, "home", return_value=self.base), contextlib.redirect_stdout(io.StringIO()) as out:
+            runpy.run_path(script, run_name="__main__")
+        preview = out.getvalue()
+        for spec in specs:
+            self.assertIn(spec, preview)
+        for doc in ("README.md", "OTOMASYON.md"):
+            text = (kur.HERE/doc).read_text(encoding="utf8")
+            for spec in specs:
+                self.assertIn(spec, text, f"{doc} missing {spec}")
+
     def test_chat_entry_refuses_a_path_the_shell_could_expand(self):
         import chat_setup
         with patch.object(chat_setup, "__file__", str(self.base/"Arşiv kasası/chat_setup.py")), \

@@ -51,7 +51,8 @@ taşımadan ya da silmeden önce `kaldir` çalıştırın; yoksa kanca her komut
 
 - Çıktıda parola ya da anahtar varsa dosyada da vardır; maskelenmez. Klasörü yalnız siz açabilirsiniz (0700, dosyalar 0600).
   Windows'ta bu, kullanıcı klasörünüzün kendi izinlerine dayanır.
-- Kasanın dışındadır, Beyin indekslemez ve eşitlemez. Klasör bir kasanın içine düşerse kanca yazmayı reddeder. Kendi yedekleme
+- Kasanın dışındadır, Beyin indekslemez ve eşitlemez. Klasör bir kasanın içine düşerse ya da kendisi bir bağlantıysa (sembolik
+  bağlantı, Windows'ta junction) kanca oraya yazmaz ve orada silmez; çıktı kısalmadan geçer, istemci uyarır. Kendi yedekleme
   ya da eşitleme aracınız önbellek klasörünü de alıyorsa bu klasörü dışarıda bırakın.
 - Üç günden eski dosyalar bir sonraki `Bash` komutunda silinir; Claude Code'u hiç açmazsanız beklerler. Toplam 50 MB'ı
   aşarsa en eskiler daha erken silinir.

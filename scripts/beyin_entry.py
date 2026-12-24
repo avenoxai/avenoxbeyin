@@ -542,6 +542,11 @@ def companion_opening_lines(opening):
                      f'({plain_text(identity_name)}, bilgi): sabitlenen kimlik maddeleri açılış bütçesinin '
                      'en fazla %10\'unu kullanır. İşaretli maddeyi kısaltın, işareti en önemli birkaç '
                      'maddeye indirin ya da açılış bütçesini (--companion-context-chars) gözden geçirin.')
+    threads_entry = files.get('Threads.md')
+    if isinstance(threads_entry, dict) and threads_entry.get('longest_topic'):
+        lines.append(f'Threads.md açılışta kırpılıyor (bilgi): en uzun konu "{plain_text(threads_entry["longest_topic"])}" '
+                     f'({threads_entry.get("longest_topic_chars", "?")} karakter); açık konuların '
+                     f'{threads_entry.get("chars", "?")} karakterinden {threads_entry.get("visible_chars", "?")} karakteri görünüyor.')
     journal_entry = files.get('Journal.md')
     if isinstance(journal_entry, dict) and (journal_entry.get('omitted') or
             (journal_entry.get('clipped') and journal_entry.get('share', 0) < 100)):
@@ -1838,6 +1843,10 @@ def human_result(result, command, installed_version=None):
             else:
                 lines.append(prefix + 'Ajanınıza "' + py_cmd +
                              ' beyin.py companion-compact" çalıştırmasını söyleyin; eski kayıtlar arşive taşınır, metin silinmez.')
+        threads_size = (hygiene.get('files') or {}).get('Threads.md') or {}
+        if threads_size.get('parked'):
+            lines.append(f'Beklemede (bilgi): Threads.md içinde {threads_size["parked"]} konu, {threads_size.get("parked_chars", "?")} '
+                         'karakter; açılışta gösterilmez, arşive taşınmaz.')
         storage = result.get('state_storage') or {}
         if storage.get('compact_suggested'):
             lines.append('Yerel indeks (bilgi): ' + megabytes(storage['database_bytes']) + ' MB, bunun ' +
@@ -2170,9 +2179,9 @@ def human_result(result, command, installed_version=None):
                 step_lines.append(line)
             message += '\n' + '\n'.join(step_lines)
         if result.get('removed'):
-            message += '\nHaric tutulan bilesenler kaldirildi: ' + ', '.join(result['removed']) + '.'
+            message += '\nHaric tutulan ya da artik kullanilmayan dosyalar kaldirildi: ' + ', '.join(result['removed']) + '.'
         if result.get('preserved_excluded'):
-            message += '\nHaric tutulan ancak degistirilmis dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
+            message += '\nHaric tutulan ya da artik kullanilmayan, ancak degistirilmis dosyalar korundu: ' + ', '.join(result['preserved_excluded']) + '.'
         if result.get('orphaned_legacy_state'):
             message += ('\nYarida kesilmis ' + str(len(result['orphaned_legacy_state'])) + ' V2 flush kaydi var (durumu inflight,'
                         ' yazan surec artik calismiyor); engel sayilmadi, dosyalara dokunulmadi.'
