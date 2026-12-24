@@ -1056,6 +1056,15 @@ class CompactionPlanTest(unittest.TestCase):
         turkish = text.replace('## Active Threads', '## Açık konular')
         self.assertEqual(self.plan(turkish, 'Threads.md', 300)['moved_entries'], 1)
 
+    def test_a_moved_last_line_without_a_newline_costs_no_extra_card(self):
+        for newline in ('\n', '\r\n'):
+            card = '## 2026-09-0{} 12:00\nCARD_{} ' + FILLER * 3
+            text = '\n\n'.join(['# Son oturum', '## 2026-09-03 12:00\nNEWEST', card.format(2, 2), card.format(1, 1)]).replace('\n', newline)
+            fits = len(self.plan(text, 'Last-Session.md', len(text))['live'])  # what is left after the oldest card
+            exact = self.plan(text, 'Last-Session.md', fits)
+            self.assertEqual((exact['moved_entries'], len(exact['live'])), (1, fits))
+            self.assertEqual(self.plan(text, 'Last-Session.md', fits - 1)['moved_entries'], 2)
+
     def test_nothing_movable_returns_none(self):
         text = '# Threads\n## Active Threads\n### Thread: A\n2026-09-24: TEK ' + FILLER * 5 + '\n'
         self.assertIsNone(compact_module.plan(text, 'Threads.md', 100, self.POINTER))
