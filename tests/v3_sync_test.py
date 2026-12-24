@@ -750,6 +750,11 @@ class SourceSyncTest(unittest.TestCase):
             ('kaynak: "olcum" # not', {'kaynak': 'olcum'}),
             ("kaynak: 'olcum' # not", {'kaynak': 'olcum'}),
             ('kaynak: "a # b" # not', {'kaynak': 'a # b'}),
+            ("kaynak: 'olcum'  # eskisi 'taslak'", {'kaynak': 'olcum'}),
+            ("kaynak: 'a # b' # 'not'", {'kaynak': 'a # b'}),
+            # A space after the closing quote is not part of the value.
+            ("kaynak: 'olcum' \nseviye: 2", {'kaynak': 'olcum', 'seviye': 2}),
+            ("kaynak: 'Ali''nin' \nseviye: 2", {'kaynak': "Ali'nin", 'seviye': 2}),
             ('kaynak: c#sharp', {'kaynak': 'c#sharp'}),
             ('kaynak: "a # b"', {'kaynak': 'a # b'}),
             ("note: 'it'quote'", {'note': "it'quote"}),
