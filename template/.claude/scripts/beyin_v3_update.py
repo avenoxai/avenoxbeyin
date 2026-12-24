@@ -135,6 +135,22 @@ def _this_vault(recorded, vault):
         return False
 
 
+def _read_journal(path):
+    """A journal or backup from the state folder. A damaged one is named: the decoder's message
+    ("Expecting value: line 1") says neither which file nor what to do."""
+    try:
+        journal = json.loads(path.read_bytes().decode('utf-8'))
+        if not isinstance(journal, dict) or not isinstance(journal.get('operations'), list):
+            raise ValueError('not a journal')
+    except (ValueError, RecursionError) as exc:
+        raise ValueError(path.name + ' in the state folder is damaged; restore it from a backup of that folder. ' +
+                         ('Without one, move it out of the folder and run the installer of the release that the '
+                          'stopped update or rollback was going to'
+                          if path.name == 'update-journal.json' else
+                          'Without one there is no earlier version to return to')) from exc
+    return journal
+
+
 def current_version(vault):
     path = vault / '.beyin-version'
     value = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
@@ -342,7 +358,18 @@ def locked(vault, state):
             connections.append(connection)
             connection.execute('BEGIN IMMEDIATE')
         yield
-    except sqlite3.OperationalError as exc:
+    except sqlite3.DatabaseError as exc:
+        code = (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xff
+        if code in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+            # "file is not a database" names no file.
+            raise ValueError(path.name + ' in the state folder is damaged; ' +
+                             ('it holds no data: move it out of that folder and run this again'
+                              if path.name == 'update-lock.sqlite3' else
+                              'run beyin.py doctor for its repair step, then run this again')) from exc
+        if code == sqlite3.SQLITE_FULL:
+            raise ValueError('the disk that holds the state folder is full; free some space, then run this again') from exc
+        if not isinstance(exc, sqlite3.OperationalError):
+            raise
         raise ValueError('runtime/updater busy; retry after active work finishes') from exc
     finally:
         for connection in reversed(connections): connection.close()
@@ -645,7 +672,10 @@ def previous_release(vault, state, installed, target):
     path = state / 'last-update.json'
     if installed != target or not path.exists():
         return None
-    record = json.loads(path.read_bytes())
+    try:
+        record = _read_journal(path)
+    except ValueError:
+        return None  # a damaged backup restores nothing; it must not stop a reinstall
     if (record.get('direction') == 'update' and _this_vault(record.get('vault'), vault)
             and record.get('to_version') == target and record.get('from_version') not in (None, '0.0.0', target)):
         return record
@@ -840,7 +870,7 @@ def _without_moved_hooks(vault, state, journal):
 def _recover_locked(vault, state):
     path = state / 'update-journal.json'
     if not path.exists(): return {'status': 'noop', 'version': current_version(vault)}
-    journal = json.loads(path.read_text(encoding='utf-8'))
+    journal = _read_journal(path)
     if not _this_vault(journal.get('vault'), vault): raise ValueError('journal belongs to another vault')
     resumed = _without_moved_hooks(vault, state, journal)
     if resumed is not journal:
@@ -1108,7 +1138,7 @@ def rollback(vault, state):
         from_pending = pending.exists()
         backup = pending if from_pending else state / 'last-update.json'
         if not backup.exists(): raise ValueError('no update backup available')
-        original = json.loads(backup.read_text(encoding='utf-8'))
+        original = _read_journal(backup)
         if not _this_vault(original.get('vault'), vault): raise ValueError('backup belongs to another vault')
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
