@@ -1200,6 +1200,13 @@ def rollback(vault, state):
         if from_pending and original.get('direction') == 'uninstall':
             raise ValueError('an uninstall stopped part way; finish it with install_v3.py --uninstall, '
                              'or run the installer to finish it and install again')
+        # Undoing the first install takes Beyin out of the vault, as an uninstall does: what it put into
+        # the clients' own folders goes first, or the hooks and shortcut would outlive what they start.
+        removes = not from_pending and any(item['name'] == '.beyin-version' and item['old'] is None
+                                           for item in original['operations'])
+        if removes and (state / 'yakala.json').is_file():
+            raise ValueError("Bu geri alma Beyin'i kasadan kaldırır, Yakala ise hala kurulu. Hiçbir şey değiştirilmedi. "
+                             'Önce beyin.py yakala kaldir çalıştır, sonra rollback komutunu yinele.')
         # A stopped operation has no other exit when one of its targets changed since: recover
         # refuses to overwrite it and every later update starts with recover. So rollback of a
         # pending journal restores what it can, leaves each changed target as it is and lists it.
@@ -1306,6 +1313,7 @@ def rollback(vault, state):
         if found is not None:
             journal['hook_ownership'] = found[0]
         _homepage_rollback_guard(vault, operations)
+        kapi = _managed_helpers().remove_kapi(vault, state) if removes else None
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         _apply(vault, state, journal)
@@ -1314,6 +1322,8 @@ def rollback(vault, state):
         except Exception:
             pass
         result = _rolled_back(vault, kept, aside)
+        if kapi is not None:
+            result['kapi'] = kapi
         if merged:
             result['kept_user_text'] = sorted(merged)  # the user's own additions in these files stayed
         return result

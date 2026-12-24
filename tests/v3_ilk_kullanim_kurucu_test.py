@@ -440,8 +440,16 @@ class RollbackTest(Case):
     def test_a_first_install_goes_back_and_the_additions_stay(self):
         self.install()
         self.use()
+        (self.home / '.claude').mkdir()
+        self.ok(self.old / 'beyin.py', '--json', 'kapi', 'kur', '--istemci', 'claude', cwd=self.old)
+        (self.state / 'yakala.json').write_text('{"schema": 1}', encoding='utf-8')
+        before = snapshot(self.old)
+        self.assertIn('beyin.py yakala kaldir', self.refused(self.old / 'beyin.py', '--json', 'rollback', cwd=self.old))
+        self.assertEqual(snapshot(self.old), before)
+        (self.state / 'yakala.json').unlink()
         done = self.rollback()
-        self.assertEqual(done['status'], 'uninstalled')
+        self.assertEqual((done['status'], done['kapi']['hooks']), ('uninstalled', ['claude']))
+        self.assertFalse((self.home / '.claude/skills/beyin-bagla').exists())
         self.assertEqual(done['kept_user_text'], ['.claude/settings.local.json', '.codex/config.toml', '.codex/hooks.json',
                                                   'AGENTS.md', 'CLAUDE.md'])
         for name in (CLAUDE, CODEX):

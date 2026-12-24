@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import sqlite3
+import sys
 import unicodedata
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
@@ -123,6 +124,26 @@ def installed_vault(state, vault):
         if any(flag == "--vault" and value == here for flag, value in zip(words, words[1:])):
             return str(vault)
     return bound
+
+
+def remove_kapi(vault, state):
+    """Take Kapı's hooks and skill out of the clients with its own uninstall; None when it is not installed.
+
+    For an uninstall and for a rollback that removes Beyin, after every conflict check and before the
+    first vault file changes: a refusal by Kapı still leaves everything as it was. "kept" names the
+    files it could not prove its own, which stay."""
+    if not (Path(state) / "kapi-kur.json").is_file():
+        return None
+    directory = str(Path(__file__).resolve().parent)
+    sys.path.insert(0, directory)
+    try:
+        import beyin_v3_kapi as kapi
+        done = kapi.uninstall(state, vault)
+    finally:
+        sys.path.remove(directory)
+    kept = {row.get("file") or row.get("skill") for row in done["kept"]} - {None}
+    return {"hooks": done["hooks"], "skills": done["skills"], "links": done["links"],
+            "kept": sorted(path for path in kept if os.path.lexists(path))}
 
 
 def same_directory(first, second):
@@ -306,8 +327,8 @@ def _file_change(vault, name, item, excluded):
     if name in ("AGENTS.md", "CLAUDE.md"):
         lines = _changed_block_lines(baseline.decode("utf-8", "replace"), current.decode("utf-8", "replace"))
         row["hint"] = (("Beyin bloğunda değişen satırlar: " + lines + ". " if lines else "") +
-                       "Kendi kurallarınızı beyin-v3:end satırının altına taşıyın. Blok kurulu metne dönmeli: paketin "
-                       "kurucusunu --restore-changed ile çalıştırın; bu halin bir kopyası state klasöründe kalır.")
+                       "Kendi kurallarınızı beyin-v3:end satırının altına taşıyın. Blok kurulu metne dönmeli: "
+                       "beyin.py update --restore-changed bunu yapar, bu halin bir kopyası state klasöründe kalır.")
     if current.startswith(baseline):
         row["yalniz_ek"] = True
         parts = Path(name).parts
@@ -380,7 +401,7 @@ def blank(text):
 
 def unpaired_block_refusal(name, text, appending=False):
     """Refuse, before anything is written, a router where the block would take lines that are not
-    Beyin's (see managed.unpaired_marker_line); the message names the line to change."""
+    Beyin's (see unpaired_marker_line); the message names the line to change."""
     line = unpaired_marker_line(text, appending)
     if line is not None:
         raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "

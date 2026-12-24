@@ -79,6 +79,7 @@ _gone, _same_directory, _same_spelling = managed.gone, managed.same_directory, m
 comparable, blank, without_block = managed.comparable, managed.blank, managed.without_block
 unpaired_block_refusal, features_table = managed.unpaired_block_refusal, managed.features_table
 DOTTED_HOOKS, DOTTED_HOOKS_ON = managed.DOTTED_HOOKS, managed.DOTTED_HOOKS_ON
+_remove_kapi = managed.remove_kapi
 other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
 beyin_registrations, beyin_registrations_in = managed.beyin_registrations, managed.beyin_registrations_in
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
@@ -1093,21 +1094,6 @@ def stop_for_yakala(vault, state, moved_from):
                      "\nSonra kaldırmayı yeniden çalıştır. Yakaladığın kartlar yerinde kalır.")
 
 
-def remove_kapi(vault, state):
-    """Take Kapı's hooks and skill out of the clients with its own uninstall; returns the files it left.
-
-    Runs after every conflict check and before the first vault file changes, so a refusal by Kapı
-    still leaves everything as it was. Files it cannot prove its own stay and are named."""
-    if not (state / "kapi-kur.json").is_file():
-        return None
-    with runtime_modules():
-        import beyin_v3_kapi as kapi
-        done = kapi.uninstall(state, vault)
-    kept = {row.get("file") or row.get("skill") for row in done["kept"]} - {None}
-    return {"hooks": done["hooks"], "skills": done["skills"], "links": done["links"],
-            "kept": sorted(path for path in kept if os.path.lexists(path))}
-
-
 def own_bridges(vault, state):
     """[(client, command)] for global bridges this state still owns: `bridge --install` with the user's
     own project folders. Their removal is the user's call; a file that cannot be read is skipped."""
@@ -1573,7 +1559,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # edited is not refused; it is left as it is.
             user_launcher().uninstall_bound(vault, moved_from)
             # Kapı's hooks and skill sit in the clients' own folders and call this vault: they go with it.
-            kapi = remove_kapi(vault, state)
+            kapi = _remove_kapi(vault, state)
             if kapi is not None:
                 result["kapi"] = kapi
             atomic(journal_path, jbytes(journal))
