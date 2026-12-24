@@ -310,7 +310,8 @@ APP_JS = r"""
     const liste = bosalt($('makbuz-listesi'));
     try {
       const veri = await api('/api/makbuzlar');
-      $('makbuz-notu').textContent = 'Son ' + veri.gun + ' gün, ' + veri.toplam + ' receipt. Özetler ajan beyanıdır; kaynaklarla doğrula.';
+      const kalan = veri.toplam > veri.makbuzlar.length ? ' En yeni ' + veri.makbuzlar.length + ' tanesi gösteriliyor.' : '';
+      $('makbuz-notu').textContent = 'Son ' + veri.gun + ' gün, ' + veri.toplam + ' receipt.' + kalan + ' Özetler ajan beyanıdır; kaynaklarla doğrula.';
       if (!veri.makbuzlar.length) { liste.append(el('li', { class: 'bos', text: 'Receipt yok.' })); }
       veri.makbuzlar.forEach(function (m) { liste.append(makbuzSatiri(m)); });
     } catch (error) { liste.append(el('li', { class: 'bos', text: error.message })); }

@@ -28,7 +28,7 @@ reddeder ve kapanır; yeni sürümle `beyin.py web ac` ile yeniden açılır.
 | Görevler | `tasks/` altındaki görev kayıtları (`kind: task`) | yeni görev `task-create`, durum değişikliği `task-update` |
 | Arama | ajanların bağlam için kullandığı dizin | yok |
 | Gözden geçir | Gelen Kutusu klasör sayıları, bayat ve tarihsiz konular/görevler, taslaklar | yok |
-| Receipt'ler | son 14 günün receipt'leri | yok |
+| Receipt'ler | son 14 günün receipt'leri (en yeni 30'u listelenir, toplam sayı ayrıca yazılır) | yok |
 | Hafıza | `companion-compact --dry-run` planı | `companion-compact` (eski girdileri arşive aynen taşır, silmez) |
 
 Görevler panosu, standart sütunlara uymayan durumları **Diğer** sütununda gösterir.
