@@ -197,6 +197,16 @@ class QuotedAuthorizationTest(unittest.TestCase):
                             self.assertNotIn(piece, masked)
                     text = json.dumps(text)
 
+    def test_a_copied_header_is_masked_with_the_secret_after_the_colon(self):
+        for text, expected in (
+                ('curl -H "Authorization: token {}:{}" https://ornek.test', 'curl -H "[REDACTED]" https://ornek.test'),
+                ("curl -H 'Authorization: ApiKey {}:{}' https://ornek.test", "curl -H '[REDACTED]' https://ornek.test"),
+                ('Authorization: Token {}:{}, sonra', '[REDACTED], sonra'),
+                ('**Authorization: Token {}:{}**', '**[REDACTED]**')):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text.format(HEX, PW), self.state), (expected, 1))
+        self.assertEqual(redact('Authorization: Token ' + HEX + ': eski', self.state), ('[REDACTED]: eski', 1))
+
     def test_masked_json_is_still_json(self):
         for scheme in ('Bearer', 'Token', 'ApiKey', 'Api-Key'):
             with self.subTest(scheme=scheme):

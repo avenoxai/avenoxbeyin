@@ -483,6 +483,18 @@ class DecomposedTurkishLabelTest(unittest.TestCase):
             # Dropping the marks instead of composing them would mask this other word.
             self.assertEqual(redact('gizlicozumkodu', self.state), ('gizlicozumkodu', 0))
 
+    def test_a_short_decomposed_value_under_an_ascii_label_stays_masked(self):
+        # 3.31.0 masked these: the raw text holds eight characters. Only a word is let through.
+        for text, count in (('password: üçşğö12', 1), ('Parola: Ağ12xYz', 1), ('Parola: değişti', 0)):
+            with self.subTest(text=text):
+                self.assertEqual(redact(nfd(text), self.state)[1], count)
+
+    def test_a_circumflex_literal_matches_in_either_unicode_form(self):
+        self.literals('kâğıt-gemi')
+        for text in ('kod kâğıt-gemi son', nfd('kod kâğıt-gemi son')):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(redact(text, self.state), ('kod [REDACTED] son', 1))
+
     def test_a_custom_literal_still_matches_exactly_as_written(self):
         # The literal ends in a bare `s` that a mark follows in the text, or is short once composed.
         for literal, text, expected in (

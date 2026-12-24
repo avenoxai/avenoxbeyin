@@ -377,10 +377,10 @@ def _reads_as_prose(value):
 
 
 def _is_prose_token(match):
-    """True when an assignment match is a bare token label that names a word, or a value that
+    """True when an assignment match is a bare token label that names a word, or a word that
     reaches eight characters only because its letters are decomposed (`değişti`)."""
     if len(_composed(match.group("value"))) < 8:
-        return True
+        return _reads_as_prose(match.group("value"))
     if match.group("sep") != ":":
         return False
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
@@ -484,6 +484,7 @@ _QUOTED_AUTHORIZATION = re.compile(
     r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
     r"""(?:[^\s"'\x60\\]*[^\s"'\x60\\,;)\]}])?"""
     r"""|[a-z._~+/=-]{8,}(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60]))))""")
+_KEY_SECRET = r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>])?"""
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
                     _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
 
@@ -797,9 +798,10 @@ BUILTIN_PATTERNS = (
     # Private-Lines: N; the public lines and the MAC line stay.
     _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
-    # A copied API-key header ends at the line or its shell/Markdown quote.
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}"
-               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}"
+    # A copied API-key header ends at the line or its shell/Markdown quote. The secret after a
+    # colon (Frappe's token key:secret) goes with the key.
+    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
                r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
     _QUOTED_AUTHORIZATION,
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
@@ -967,7 +969,7 @@ _ESCAPE_OR_ENTITY = re.compile(
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
 # some copied texts hold it. Each of these pairs composes to one letter, so the probe reads the
 # label rules' spelling (şifre, özel) and a custom literal in either form.
-_DECOMPOSED = re.compile('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|I\u0307')
+_DECOMPOSED = re.compile('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|[aAiIuU]\u0302|I\u0307')
 
 
 def _composed(text):

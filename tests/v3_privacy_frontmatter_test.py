@@ -406,6 +406,7 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         ('open-first', 'remote_allowed: true\nRemote_allowed: false\n'),
         ('open-last', 'Remote_allowed: false\nremote_allowed: true\n'),
         ('sensitivity-pair', 'Sensitivity: sensitive\nsensitivity: internal\n'),
+        ('number', 'remote_allowed: true\nRemote_allowed: 1\n'),
         ('json-repeated', '{"remote_allowed": false, "remote_allowed": true}\n'),
     )
 
