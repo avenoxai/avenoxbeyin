@@ -86,9 +86,9 @@ SORU_SKIP_DIRS = re.compile(r'(?:daily|knowledge|receipts|tasks|notes|nodes|node
 # Kasa-class folders: personal or financial content that must never reach the
 # session context through the hygiene channels. The MMS vault answered this with
 # a dedicated 🔐 kasa/ folder its loader never opens; a V3 vault has no such
-# folder, so the same guarantee is enforced by name and by finding: any
-# top-level folder whose name carries one of these words is skipped by every
-# scan here and reported in boundary() so the owner knows the guarantee is active.
+# folder, so the same guarantee is enforced by name and by finding: any folder,
+# at any depth as in sync, whose name carries one of these words is skipped by the
+# signals here and reported in boundary() so the owner knows the guarantee is active.
 #
 # Matching is word-based on a folded name, not an anchored regex over the raw
 # name: real folders are "🔐 Kasa", "410-Şifreler", "MÜŞTERİLER" or arrive NFD
@@ -420,8 +420,8 @@ def _archived_body(text):
 def _excluded(relative, companions=frozenset()):
     parts = _nfc(relative).replace('\\', '/').split('/')
     return (any(part in CAP_EXCLUDED_DIRS or part in companions or _archive(part) or
-                SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') for part in parts[:-1]) or
-            sensitive_excluded(parts[0]) and len(parts) > 1 or
+                SKILL_OR_INDEX.search(part) or part in CODE_DIRS or part.startswith('.') or
+                sensitive_excluded(part) for part in parts[:-1]) or
             parts[-1] in companions or SKILL_OR_INDEX.search(parts[-1]) or not parts[-1].lower().endswith('.md') or
             parts[-1].startswith('.'))
 
@@ -535,7 +535,7 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
             continue
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CAP_EXCLUDED_DIRS
                       and name not in CODE_DIRS and _nfc(name) not in companions and not _archive(name)
-                      and not (top and sensitive_excluded(name)) and not skipped(name, top=top)]
+                      and not sensitive_excluded(name) and not skipped(name, top=top)]
         for name in files:
             if SKILL_OR_INDEX.search(name) or not name.lower().endswith('.md') or name.startswith('.'):
                 continue
@@ -771,11 +771,6 @@ def boundary(vault):
     kasa = [entry.name for entry in top
             if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith('.')
             and sensitive_excluded(entry.name)]
-    if kasa:
-        report['sensitive_excluded'] = kasa
-        report['findings'].append('kasa_excluded: ' + ', '.join(kasa) +
-                                  '; sync and automatic context skip these folders. Use'
-                                  ' visibility: private for additional protection when moving notes.')
     parent = vault.parent
     if (parent / '.obsidian').is_dir():
         report['findings'].append('parent_obsidian_index: parent directory also holds a .obsidian vault root; '
@@ -783,7 +778,7 @@ def boundary(vault):
     if not (vault / '.obsidian').is_dir():
         report['findings'].append('no_root_obsidian: vault root has no .obsidian; open this exact folder in Obsidian, '
                                   'not a parent.')
-    nested, code, visited = [], [], 0
+    nested, code, inner_kasa, visited = [], [], [], 0
     for directory, folders, files in os.walk(vault):
         visited += 1
         relative_dir = Path(directory).relative_to(vault).as_posix()
@@ -798,15 +793,26 @@ def boundary(vault):
             folders[:] = []
             continue
         for name in folders:
+            relative = name if relative_dir == '.' else relative_dir + '/' + name
+            # Only the outermost folder of a kasa-class tree is named.
+            if (relative_dir != '.' and not name.startswith('.') and sensitive_excluded(name)
+                    and not sensitive_source(relative) and not (vault / relative).is_symlink()):
+                inner_kasa.append(relative)
             if name in CODE_DIRS:
                 if (relative_dir == '.' and name == '__pycache__' and 'beyin.py' in files
                         and _only_entry_bytecode(vault / name)):
                     continue
-                code.append(name if relative_dir == '.' else relative_dir + '/' + name)
+                code.append(relative)
         # Never descend into hidden folders or code trees: they are the finding, and a
         # node_modules walk would cost the doctor its latency on exactly the vault it warns about.
         folders[:] = [name for name in folders if not name.startswith('.') and name not in CODE_DIRS
                       and relative_dir.count('/') < 6]
+    kasa += sorted(inner_kasa)
+    if kasa:
+        report['sensitive_excluded'] = kasa
+        report['findings'].insert(0, 'kasa_excluded: ' + ', '.join(kasa) +
+                                  '; sync and automatic context skip these folders. Use'
+                                  ' visibility: private for additional protection when moving notes.')
     if code:
         report['code_dirs'] = sorted(code)
         report['findings'].append('code_inside_vault: ' + ', '.join(report['code_dirs'][:5]) +

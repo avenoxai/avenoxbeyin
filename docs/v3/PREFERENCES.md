@@ -254,7 +254,7 @@ Aralığa takılmış bir kontrolde turn bağlamı istenirse eski kayıtları g�
 
 ## Hassas klasörlerin korunması
 
-Adında `Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi hassasiyet bildiren bir sözcük bulunan klasörler ana hafıza taramasına alınmaz. Aynı kural alt klasörlerde de geçerlidir; Türkçe harfler, büyük/küçük harfler ve baştaki emoji veya numaralar fark etmez. `Yazar Kasa` (satış cihazı) tek başına hassas sayılmaz; adda başka bir hassasiyet sözcüğü varsa (`Yazar Kasa Şifreleri`) klasör yine dışlanır. Bu dosyalar silinmez ya da değiştirilmez.
+Adında `Kasa`, `Şifreler`, `Müşteriler`, `Özel`, `Private` gibi hassasiyet bildiren bir sözcük bulunan klasörler ana hafıza taramasına alınmaz. Aynı kural alt klasörlerde de geçerlidir; Türkçe harfler, büyük/küçük harfler ve baştaki emoji veya numaralar fark etmez. `Yazar Kasa` (satış cihazı) tek başına hassas sayılmaz; adda başka bir hassasiyet sözcüğü varsa (`Yazar Kasa Şifreleri`) klasör yine dışlanır. Bu dosyalar silinmez ya da değiştirilmez. `doctor --human` dışarıda kalan klasörleri, alt klasörler dahil, `Kasa sınıfı klasör (bilgi)` satırında adıyla gösterir.
 
 Sözcüğün çoğul ve iyelik ekli biçimleri de sayılır: `Şifrem`, `Kasam`, `Wi-Fi Şifresi`, `Elektrik Faturası`, `Müşterilerimiz` gibi. Aynı harflerle başlayan başka sözcükler (`Kasım`, `Kasaba`) hassas sayılmaz.
 

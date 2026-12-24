@@ -1971,8 +1971,10 @@ def human_result(result, command, installed_version=None):
         for finding in boundary_report.get('findings') or []:
             code = str(finding).split(':', 1)[0]
             if code == 'kasa_excluded':
-                lines.append('Kasa sınıfı klasör (bilgi): ' + ', '.join(plain_text(name) for name in boundary_report.get('sensitive_excluded') or []) +
-                             '; hijyen taramaları bunları atlar, tam garanti için kaynaklarına visibility: private ekleyin.')
+                kasa = boundary_report.get('sensitive_excluded') or []
+                lines.append('Kasa sınıfı klasör (bilgi): ' + ', '.join(plain_text(name) for name in kasa[:10]) +
+                             (' ve ' + str(len(kasa) - 10) + ' klasör daha' if len(kasa) > 10 else '') +
+                             '; hafıza ve hijyen taramaları bunları atlar, tam garanti için kaynaklarına visibility: private ekleyin.')
             elif code == 'code_inside_vault':
                 lines.append('Kök sınırı (bilgi): kasa içinde kod klasörü var (' + ', '.join(plain_text(name) for name in boundary_report.get('code_dirs', [])[:5]) +
                              '); kod deposunu hafıza kasasının dışında tutun.')

@@ -101,6 +101,21 @@ class BoundaryTest(unittest.TestCase):
         self.assertEqual(report['sensitive_excluded'], ['Şifreler'])
         self.assertFalse(any('kasa.md' in finding for finding in report['findings']))
 
+    def test_sensitive_folder_below_the_top_level_is_named_too(self):
+        # Sync leaves these names out at every depth, so doctor has to say which folder is missing.
+        for name in ('Kasa/Özel', 'İşler/Müşteriler/Özel', 'İşler/2026/Faturalar', 'İşler/.gizli', 'İşler/Site'):
+            (self.vault / name).mkdir(parents=True)
+        report = hygiene.boundary(self.vault)
+        self.assertEqual(report['sensitive_excluded'], ['Kasa', 'İşler/2026/Faturalar', 'İşler/Müşteriler'])
+        self.assertTrue(report['findings'][0].startswith('kasa_excluded: Kasa, İşler/2026/Faturalar, İşler/Müşteriler;'))
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'scripts'))
+        from beyin_entry import human_result
+        text = human_result({'status': 'ok', 'boundary': report}, 'doctor')
+        self.assertIn('Kasa, İşler/2026/Faturalar, İşler/Müşteriler; hafıza ve hijyen taramaları bunları atlar', text)
+        many = dict(report, sensitive_excluded=[f'İşler/{i}/Özel' for i in range(12)])
+        self.assertIn('İşler/9/Özel ve 2 klasör daha;', human_result({'status': 'ok', 'boundary': many}, 'doctor'))
+
     def test_real_folder_name_shapes_match_and_archives_are_not_kasa(self):
         # Maintainer regression: the anchored pattern missed prefixed, plural, upper-case
         # Turkish and NFD names, i.e. every folder shape the template itself uses.
@@ -455,6 +470,17 @@ class RealLayoutTest(unittest.TestCase):
             (self.vault / relative).write_text('kelime ' * 900, encoding='utf-8')
         (self.vault / 'Makaleler/uzun.md').write_text('kelime ' * 900, encoding='utf-8')
         self.assertEqual([entry['file'] for entry in hygiene.cap_scan(self.vault)['over']], ['Makaleler/uzun.md'])
+
+    def test_notes_of_a_nested_sensitive_folder_reach_no_signal(self):
+        for relative in ('İşler/Müşteriler/Ayşe Kafe.md', 'İşler/uzun.md'):
+            (self.vault / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self.vault / relative).write_text('kelime ' * 900, encoding='utf-8')
+        self.assertEqual([entry['file'] for entry in hygiene.cap_scan(self.vault)['over']], ['İşler/uzun.md'])
+        payload = {'hook_event_name': 'PostToolUse',
+                   'tool_input': {'file_path': str(self.vault / 'İşler/Müşteriler/Ayşe Kafe.md')}}
+        self.assertEqual(hygiene.hook_cap_warning(self.vault, payload, harness='claude'), '')
+        hygiene.touch_log(self.state, self.vault, payload)
+        self.assertFalse((self.state / 'touch-log.tsv').exists())
 
     def test_archive_marker_is_read_from_frontmatter_only(self):
         body = 'kelime ' * 900
