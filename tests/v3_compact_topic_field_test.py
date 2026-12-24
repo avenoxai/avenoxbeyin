@@ -84,6 +84,20 @@ class TopicFieldTest(unittest.TestCase):
                 again = compact_module.plan(result['live'], 'Threads.md', 100, 'Arşivlenen metin: `x`')
                 self.assertIn('TEK_ALAN', again['live'] if again else result['live'])
 
+    def test_a_field_of_the_same_day_does_not_send_the_newest_update_away(self):
+        for field in ('**Durum (2026-12-20):** sürüyor.\n', '**Durum (2026-12-20 18:30):** sürüyor.\n'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(field=field, newline=newline):
+                    text = topic(NEWEST_FIRST[:1], field + '\n' + NEWEST_FIRST[-1], '').replace('\n', newline)
+                    for _ in range(3):
+                        result = compact_module.plan(text, 'Threads.md', 100, 'Arşivlenen metin: `x`')
+                        if result:
+                            self.assertNotIn('Güncelleme 20.', result['archive'])
+                            text = result['live']
+                    self.assertIn('Güncelleme 20.', text)
+                    self.assertIn(field.replace('\n', newline), text)
+                    self.assertNotIn('Güncelleme 1.', text)
+
 
 if __name__ == '__main__':
     unittest.main()

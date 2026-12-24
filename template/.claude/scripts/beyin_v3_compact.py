@@ -813,7 +813,8 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             order[p] = (parsed[p]['key'], -rank if newest_first else rank, p)
             if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
                 protected.add(p)
-        protected.add(max(positions, key=order.get))
+        # A topic's field stays anyway, so it takes the place of the newest update only when it is of a later day.
+        protected.add(max(positions, key=lambda p: (parsed[p]['key'][0], not parsed[p].get('field'), order[p])))
         protected.update(p for p in positions if parsed[p].get('field'))
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
