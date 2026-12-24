@@ -330,6 +330,32 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
         self.assertNotIn('Okunamayan', clean_human)
         self.assertNotIn('Kaynak eşitlemesinde sorun var', clean_human)
 
+    def test_notes_that_share_an_id_are_named_with_the_way_out(self):
+        # A copy made in Finder or Obsidian keeps the id, and sync alone cannot fix that: every client goes
+        # without vault context until one of the files changes, so the reports say which files they are.
+        tasks = self.vault / 'tasks'
+        tasks.mkdir()
+        note = '---\nid: vergi-odemesi\nkind: note\n---\nVergi 20 Ocak.\n'
+        (tasks / 'vergi.md').write_text(note, encoding='utf-8', newline='\n')
+        self.drain_hook()
+        self.assertNotIn('duplicate_ids', self.beyin_json('doctor'))
+        copy = tasks / 'vergi kopya.md'
+        copy.write_text(note, encoding='utf-8', newline='\n')
+        both = ['tasks/vergi kopya.md', 'tasks/vergi.md']
+        self.assertEqual([c['sources'] for c in self.beyin_json('sync')['conflicts']], [both])
+        self.assertEqual([(c['id'], c['sources']) for c in self.beyin_json('doctor')['duplicate_ids']],
+                         [('vergi-odemesi', both)])
+        for command in ('sync', 'doctor'):
+            with self.subTest(command=command):
+                human = self.beyin(command, '--human')
+                self.assertIn('  - vergi-odemesi: ' + ', '.join(both), human)
+                self.assertIn('id satırını değiştirin', human)
+                self.assertNotIn('durumu düzeltmek için', human)
+        copy.write_text(note.replace('vergi-odemesi', 'vergi-kopyasi'), encoding='utf-8', newline='\n')
+        self.assertEqual(self.beyin_json('sync')['status'], 'succeeded')
+        self.assertNotIn('duplicate_ids', self.beyin_json('doctor'))
+        self.assertNotIn('vergi-odemesi', self.beyin('doctor', '--human'))
+
     def test_prompt_turn_keeps_the_short_sync_line_without_filenames(self):
         # Names open the session only; every turn while a note stays broken keeps 3.18.0's line.
         notes = self.vault / 'notes'

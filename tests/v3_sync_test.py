@@ -383,9 +383,31 @@ class SourceSyncTest(unittest.TestCase):
         self.write(name='notes/task 2.md')
         report = self.engine.sync()
         self.assertEqual(report['status'], 'conflict')
-        self.assertEqual(report['conflicts'], [{'id': 'nebula-task', 'reason': 'duplicate source id; all copies quarantined'}])
+        self.assertEqual(report['conflicts'], [{'id': 'nebula-task', 'reason': 'duplicate source id; all copies quarantined',
+                                                'sources': ['notes/task 2.md', 'notes/task.md']}])
         self.assertEqual(report['sync_copy_candidates'],
                          [{'source': 'notes/task 2.md', 'original': 'notes/task.md', 'same_content': True}])
+
+    def test_shared_ids_name_only_notes_the_report_may_show(self):
+        def put(name, id, extra=''):
+            self.note(name, f'---\nid: {id}\n{extra}---\nNebula.\n')
+        for index in range(12):
+            put(f'notes/cok-{index:02}.md', 'cok')
+        put('notes/acik.md', 'gizli')
+        put('notes/gizli-konu.md', 'gizli', 'visibility: private\n')
+        put('notes/gizli-etiket.md', 'gizli', 'tags: [private]\n')
+        put('notes/gizli-istek.md', 'gizli', 'is_private: true\n')  # hides nothing, but the user asked for it
+        for index in range(25):
+            put(f'a/{index:02}.md', f'z-{index:02}')
+            put(f'b/{index:02}.md', f'z-{index:02}')
+        conflicts = {c['id']: c for c in self.engine.sync()['conflicts']}
+        self.assertEqual(len(conflicts), 27)
+        self.assertEqual(conflicts['cok']['sources'], [f'notes/cok-{index:02}.md' for index in range(10)])
+        self.assertEqual(conflicts['cok']['unnamed_source_count'], 2)
+        self.assertEqual((conflicts['gizli']['sources'], conflicts['gizli']['unnamed_source_count']), (['notes/acik.md'], 3))
+        self.assertEqual(conflicts['z-00']['sources'], ['a/00.md', 'b/00.md'])
+        # Naming reads the files again, so it stops after twenty ids; the rest stay reported.
+        self.assertEqual(sum('sources' in c for c in conflicts.values()), 20)
 
     @unittest.skipIf(os.name == 'nt', 'symlink privilege is not guaranteed')
     def test_numbered_copy_comparison_never_reads_outside_vault(self):

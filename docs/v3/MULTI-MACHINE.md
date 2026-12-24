@@ -296,7 +296,11 @@ göre sıralar, en yenisini korur.
     `sync_copy_candidates` alanında iki dosya ve içeriklerinin aynı olup olmadığı (`same_content`)
     görünür, ikisi de indekste kalır ve sync durumu değişmez. Böyle adlandırılmış gerçek bir not
     (`Sezon 2.md`) düşmez; listeden çıkarmak için adını değiştir. Kopya notun `id`'sini de taşıyorsa
-    iki dosya ayrıca `duplicate source id` çakışmasıyla bağlamdan çıkar.
+    `sync` durumu `conflict` olur (`duplicate source id`). Hangi notun esas olduğu bilinemediği için
+    düzelene kadar hook'lar ve `context` kasadan hiçbir not vermez. `sync` ve `doctor` aynı `id`'yi taşıyan
+    dosyaların yolunu yazar (gizli notun yolu yazılmaz, yalnız sayılır): fazla kopyayı sil ya da kopyanın
+    `id` satırını değiştir. Finder ya da Obsidian'da çoğaltılan notlar (`Not kopyası.md`, `Not 1.md`) için de
+    aynısı geçerlidir.
   - `receipts/` altında `<özet>.md` adına eklenmiş her şey (`<özet> 2.md`, `<özet> (conflicted copy).md`)
     receipt kopyasıdır: indekslenmez, `file sync copy of a receipt` uyarısıyla görünür. Receipt'ler
     yalnız eklenir; kopyayı asılla karşılaştırıp sil.
