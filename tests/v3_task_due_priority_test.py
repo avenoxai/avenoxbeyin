@@ -199,6 +199,40 @@ class TaskDuePriorityTest(unittest.TestCase):
         result = bridge.project_context(self.vault, self.state, 'quartz-id', 'Quartz')
         self.assertIn('Inbox migration', result)
 
+    def test_external_project_context_does_not_revive_a_privately_superseded_task(self):
+        import beyin_v3_bridge as bridge
+        self.record('old', source='tasks/old.md', title='OLD_CANARY', kind='task', due_at='2020-01-01', project='Quartz')
+        self.record('live', source='tasks/live.md', title='Live task', kind='task', due_at='2020-01-01', project='Quartz')
+        self.record('other', source='tasks/other.md', title='Other', kind='task', due_at='2020-01-01', project='Else')
+        self.record('replacement', supersedes=['old', 'other'], visibility='private')
+        result = bridge.project_context(self.vault, self.state, 'quartz-id', 'Quartz')
+        self.assertIn('Live task', result)
+        self.assertNotIn('OLD_CANARY', result)
+        self.assertNotIn('bu proje disinda', result)
+
+    def test_external_project_context_drops_a_task_moved_to_a_private_folder_behind_a_link(self):
+        import beyin_v3_bridge as bridge
+        for rid in ('moved', 'plain'):
+            self.record(rid, source=f'tasks/{rid}.md', title=f'{rid} task', kind='task', due_at='2020-01-01',
+                        project='Quartz')
+        hidden = self.vault / 'Private'
+        hidden.mkdir()
+        old = self.vault / 'tasks/moved.md'
+        old.rename(hidden / 'moved.md')
+        try:
+            old.symlink_to(hidden / 'moved.md')
+        except OSError as exc:
+            self.skipTest(f'symlinks unavailable: {exc}')
+        result = bridge.project_context(self.vault, self.state, 'quartz-id', 'Quartz')
+        self.assertIn('plain task', result)
+        self.assertNotIn('moved task', result)
+
+    def test_external_project_context_matches_turkish_i_in_the_project_name(self):
+        import beyin_v3_bridge as bridge
+        self.record('tr', source='tasks/tr.md', title='Kargo', kind='task', due_at='2020-01-01', project='İSTANBUL IŞIK')
+        self.assertIn('- Kargo', bridge.project_context(self.vault, self.state, 'x', 'istanbul ışık'))
+        self.assertNotIn('- Kargo', bridge.project_context(self.vault, self.state, 'x', 'istanbul'))
+
     def test_due_snapshot_does_not_revive_superseded_task(self):
         self.record('old', source='tasks/old.md', kind='task', due_at='2020-01-01')
         self.record('replacement', supersedes=['old'], visibility='private')
