@@ -72,6 +72,37 @@ class WorkspacesTest(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual({item['id'] for item in workspaces.list_workspaces(self.vault)}, {'one', 'two'})
 
+    def test_query_names_a_workspace_in_any_turkish_i_spelling(self):
+        for ident, name in (('izm-1', 'İzmir Ofisi'), ('isik', 'Işık'), ('ank-1', 'Ankara Ofisi'), ('hr', 'İK')):
+            workspaces.create_workspace(self.vault, ident, name=name)
+        # casefold() keeps İ as i + U+0307 and ı apart from i; a Turkish keyboard writes both.
+        for query, expected in (
+                ('İzmir Ofisi kira', ['izm-1']), ('izmir ofisi kira', ['izm-1']), ('İZMİR OFİSİ kira', ['izm-1']),
+                ('IZMIR OFISI kira', ['izm-1']), ('I\u0307zmir Ofisi kira', ['izm-1']),
+                ('Işık planı', ['isik']), ('ışık planı', ['isik']), ('IŞIK planı', ['isik']),
+                ('İK’da izin', ['hr']), ('ik izin', ['hr']), ('IK izin', ['hr']),
+                ('izmir ofisi ve ankara ofisi', ['ank-1', 'izm-1']),
+                ('izmir ofisinde kira', []), ('ışıklar', []), ('ikinci ofis', [])):
+            with self.subTest(query=query):
+                self.assertEqual(workspaces.matching_workspace_ids(self.vault, query), expected)
+
+    def test_a_name_written_exactly_is_not_mixed_with_its_dotless_twin(self):
+        for name in ('kir', 'kır'):
+            workspaces.create_workspace(self.vault, 'w-' + str(len(name.encode())), name=name)
+        self.assertEqual(workspaces.matching_workspace_ids(self.vault, 'kir planı'), ['w-3'])
+        self.assertEqual(workspaces.matching_workspace_ids(self.vault, 'kır planı'), ['w-4'])
+        self.assertEqual(workspaces.matching_workspace_ids(self.vault, 'kır ve kir'), ['w-3', 'w-4'])
+
+    def test_context_scopes_a_lowercase_question_to_the_named_workspace(self):
+        for ident, name, folder in (('izm-1', 'İzmir Ofisi', 'izmir'), ('ank-1', 'Ankara Ofisi', 'ankara')):
+            (self.vault / 'notes' / folder).mkdir(parents=True)
+            workspaces.create_workspace(self.vault, ident, name=name, sources=['notes/' + folder])
+            (self.vault / 'notes' / folder / 'k.md').write_text('# Kira\nofisi kira tutarı\n', encoding='utf-8')
+        result, code = cli.main(['--vault', str(self.vault), '--state', str(self.state),
+                                 'context', 'izmir ofisi kira tutarı'], return_result=True)
+        self.assertEqual(code, 0, result)
+        self.assertEqual((result['project'], [r['source'] for r in result['records']]), ('izm-1', ['notes/izmir/k.md']))
+
     def test_read_only_workspace_dispatch_does_not_create_state(self):
         fresh = self.state / 'not-created'
         result, code = cli.main(['--vault', str(self.vault), '--state', str(fresh),
