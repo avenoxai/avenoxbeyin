@@ -2408,6 +2408,23 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         sys.path.remove(str(directory))
 
 
+ELEVATED_SHELL_WARNING = (
+    "Kurucu yönetici olarak açılmış bir pencerede çalışıyor. Bu yetkiyle oluşturulan klasörlere normal "
+    "pencerede açılan istemciler erişemeyebilir (WinError 5). Beyin'i her zaman yönetici olarak "
+    "kullanmıyorsan kurulumu ve beyin.py komutlarını normal bir terminalde çalıştır.")
+
+
+def elevated_windows():
+    """True in a Windows process that runs with administrator rights; a failed check is not a warning (#1367)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except (AttributeError, ImportError, OSError):
+        return False
+
+
 def plan_report(plan):
     retire = sorted(name for name, content in plan["planned"].items() if content is not None and content.startswith(RETIRED_STUB))
     files = plan["manifest"]["files"]
@@ -2530,6 +2547,8 @@ def main():
             scope = index_scope(args.vault, selected_state, args.index_exclude_dir, args.index_exclude_root_dir)
             if scope:
                 result['index_scope'] = scope
+        if not args.uninstall and elevated_windows():
+            result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
         print(json.dumps(result))
     except Exception as exc:
         print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)

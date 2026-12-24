@@ -18,6 +18,8 @@ Windows örneği:
 py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
 ```
 
+Windows'ta kurulumu normal bir terminalde çalıştır. Yönetici olarak açılmış pencerede oluşturulan klasörlere normal penceredeki istemciler erişemeyebilir (`WinError 5`). Kurucu bu durumda durmaz, sonuca `elevated_shell_warning` uyarısını ekler.
+
 Runtime varsayılan olarak işletim sisteminin yerel uygulama verisi alanına, vault dışında kurulur. İstersen kurulumda `--state "/ayri/yerel/dizin"` verebilirsin; yalnız bu uygulama için ayrılmış bir dizin seç. Kurulu giriş ve başlatıcılar bu seçimi hatırlar. Yeni hesap, Git, pip veya servis kurulmaz.
 
 İlk bağlantı için AI istemcisinde vault'u açıp yeni oturum başlat. Hook tanımları değiştiğinde istemcinin gerekli güven incelemesini tamamla; updater güven kaydı üretmez. `update` sonucu `trust_review_required: true` olduğunda `trust_review_files` hangi hook dosyalarının değiştiğini söyler; insan çıktısı yalnız o istemcilerin adımını gösterir (`.codex/hooks.json` → Codex `/hooks`, `.kiro/hooks/beyin-v3.json` → Kiro Agent Hooks paneli veya CLI `/hooks`, `.agents/hooks.json` → Antigravity klasör güveni, `.claude/settings.local.json` → Claude Code'da yeni oturum).
