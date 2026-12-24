@@ -19,7 +19,8 @@ Turn context is passage based (#83): one long note answers different prompts wit
 under the same id and sha. A window is keyed by the hash of its first WINDOW_PREFIX characters, which
 budget clipping never touches (the smallest excerpt keeps 150), so another section of a note already
 seen is still delivered while the same window, clipped or not, is held back. A note delivered in full
-is marked WHOLE instead: every section of that revision is already in the session.
+is marked WHOLE instead: every section of that revision is already in the session. Not so for a client
+in SILENT_COMPACTION, whose ledger outlives what the session still holds.
 The ledger keeps at most MAX_RECORDS ids and MAX_WINDOWS windows per id (oldest dropped first), so it
 never outgrows MAX_FILE_BYTES and silently resets; session files older than MAX_AGE_SECONDS are pruned
 on write.
@@ -46,6 +47,7 @@ MAX_FILE_BYTES = 262144
 MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
 MAX_WINDOWS = 8      # windows remembered per id
 WHOLE = '*'          # stands for every window of a revision delivered in full
+SILENT_COMPACTION = frozenset(('hermes', 'kiro'))  # they compact without sending any event
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
 
 
@@ -295,7 +297,8 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
             continue
         before = existing.pop(r['id'], None)  # re-insert: the dict order is the drop order
         windows = before['windows'] if before is not None and before['sha'] == r['source_sha256'] else []
-        window = WHOLE if r.get('text_truncated') is False else _window(r)
+        whole = r.get('text_truncated') is False and harness not in SILENT_COMPACTION
+        window = WHOLE if whole else _window(r)
         windows = ([w for w in windows if w != window] + [window])[-MAX_WINDOWS:]
         existing[r['id']] = {'sha': r['source_sha256'], 'windows': windows}
         changed = True

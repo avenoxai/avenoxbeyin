@@ -2783,10 +2783,12 @@ def main(*, grant_origin=None, gate=None):
                 if dedupe_enabled and (delivered.get("records") or receipt_only):
                     try:
                         from beyin_v3_dedupe import record_delivered
-                        # Only a receipt the client is shown in full counts as delivered.
-                        shown = bool(suffix) and fit_client(args.harness, (notice + text)[:limit]).endswith(suffix.lstrip("\n"))
-                        record_delivered(state, args.harness, topic_session, delivered["records"],
-                                         receipt=receipt if shown else None)
+                        # Only a note or a receipt the client is shown in full counts as delivered.
+                        shown = fit_client(args.harness, (notice + text)[:limit])
+                        record_delivered(state, args.harness, topic_session,
+                                         [r for r in delivered["records"]
+                                          if json.dumps(r.get("text"), ensure_ascii=False) in shown],
+                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None)
                     except Exception:
                         pass
                 usage_records = delivered.get("records", [])
