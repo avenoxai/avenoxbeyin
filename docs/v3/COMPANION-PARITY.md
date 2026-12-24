@@ -285,7 +285,8 @@ Düzeltme dört parçadır:
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
-  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
+  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. `Arşiv` yoksa ve companion klasöründe `Arsiv` ya da
+  `Archive` klasörlerinden yalnız biri varsa o klasör kullanılır (#1269). Tek istisna #1289: arşiv bir klasör derinde
   olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya
   `./` ile başlayan hedeflerinin önüne `../` eklenir. Bağlantı arşivden aynı dosyaya gider.
   Sorgu, `#başlık`, başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları
