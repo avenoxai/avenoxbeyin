@@ -5,6 +5,7 @@ opened as a read marker exactly where the complete rules started to fit. The vau
 sizes measured in the three issues; the text is synthetic. A share of 0 turns that floor off: the
 opening of 3.31.0.
 """
+from collections import Counter
 import hashlib
 import io
 from itertools import product
@@ -200,16 +201,25 @@ def random_vault(rng):
     core = body('# K\n', 'ILKE', rng.choice((60, 400, 1300, 2700, 7000)))
     if rng.random() < .3:
         core += ''.join(f'- PIN {i} ' + voice * rng.randint(1, 8) + '<!-- beyin:pin -->\n' for i in range(3))
+    quote = '```md\n## 2026-12-19 10:00 · eski ' + OWN + '\n- iş 0 ' + other + '\n```\n'
+    if rng.random() < .3:  # an own card quoted as an example, near the head or further down
+        core = core.replace('- ILKE %d ' % rng.choice((0, 2, 9)), quote + '- ILKE ', 1)
     rules = lines('# Kurallar\n', '- **kural:** RULE {i} ' + other + rng.choice(('', '**neden:** eski iş. ')) + '\n',
                   rng.randint(300, 7000))
     cards = [CARD] + ['## 2026-12-1%d 10:00 · eski %s\n' % (9 - i, rng.choice((OWN, '· 12345678')))
                       for i in range(rng.randint(0, 3))]
+    title = rng.choice(('', '', ' ' + other * rng.randint(1, 6)))
     topics = '# Threads\n\n## Active Threads\n' + '\n'.join(
-        f'### Konu {i}\n- **Durum:** {other * rng.choice((1, 1, 2, 40))}\n- **Sonraki adım:** ADIM {i} {voice}\n\n'
+        f'### Konu {i}{title}\n- **Durum:** {other * rng.choice((1, 1, 2, 40))}\n- **Sonraki adım:** ADIM {i} {voice}\n\n'
         + other * rng.randint(0, 8) + '\n' for i in range(rng.randint(1, 45)))
+    handoff = '\n'.join(body(card, 'iş', rng.choice((90, 500, 1500))) for card in cards)
+    if rng.random() < .3:
+        handoff = handoff.replace(CARD, CARD + quote, 1)
+    if rng.random() < .3:
+        handoff += '\n## Previous\nArchive: [[eski.md]]\n'
     files = {
         rng.choice(('Core.md', 'Core.md', 'Core.md', 'Soul.md')): core, 'Kurallar.md': rules,
-        'Last-Session.md': '\n'.join(body(card, 'iş', rng.choice((90, 500, 1500))) for card in cards),
+        'Last-Session.md': handoff,
         'Threads.md': rng.choice((topics, topics, topics, '# Threads\n- Sonraki adım: ara.\n')),
         'Journal.md': '# Journal\n\n## 2026-12-01\n' + 'Kısa gözlem.\n' * rng.choice((1, 40)),
     }
@@ -219,7 +229,6 @@ def random_vault(rng):
     return files, rng.choice(('', receipt))
 
 
-MARKER = companion.CLIP_MARKER
 SECTION = re.compile(r'\n(\[(?:' + DIRECTORY + r'/|Knowledge map|Related source)[^\]\n]*\]|Latest receipt \([^\n]*)\n')
 CLIENTS = ('claude', 'codex', 'hermes')
 HEADER = 'Receipt session=' + '0' * 24 + '; now=2026-12-24 10:00 +0300; '  # a cut clock would differ by the minute
@@ -228,8 +237,8 @@ RECEIPT = 'Latest receipt (historical claim, receipts/x.md):\n' + 'r' * 1150 + '
 
 class HookOpeningTest(VaultTest):
     """The delivered SessionStart text, re-render and client guard included, against the same text
-    without the floor. pair() holds the whole contract: only the identity (longer), older handoff
-    cards and the topics (shorter) may differ, and the hook takes the same path to it."""
+    without the floor. pair() holds the whole contract: only the identity (longer) and the topics
+    (shorter) may differ, and the hook takes the same path to it."""
 
     def delivered(self, store, harness, budget, share, source, receipt):
         companion.save_context(store.state_dir, budget)
@@ -254,7 +263,7 @@ class HookOpeningTest(VaultTest):
         (before, path), (after, again) = (self.delivered(store, harness, budget, share, source, receipt)
                                           for share in (0, companion.IDENTITY_TOPIC_SHARE))
         self.assertEqual(again, path)
-        self.assertLessEqual(len(after), len(before))
+        self.assertLessEqual(len(after), budget)
         self.assertLessEqual(companion.client_size(harness, after) or 0, 10000)
         before, after = (dict(zip(['head', *parts[1::2]], parts[::2])) for parts in map(SECTION.split, (before, after)))
         self.assertEqual(list(after), list(before))
@@ -263,24 +272,21 @@ class HookOpeningTest(VaultTest):
         for label, name in names.items():
             old, new = before[label], after[label]
             if name == identity:
+                longer = new != old
                 self.assertTrue(new == old or len(new) > len(old))
                 # Every whole line stays; a file that now fits has its pins back in their place.
                 self.assertTrue(old.startswith('[omitted') or set(old.split('\n')[:-3]) <= set(new.split('\n')))
-            elif name == 'Last-Session.md':
-                self.assertTrue(new == old or old.startswith(new.removesuffix(MARKER)))
-                whole = (store.vault_root / DIRECTORY / name).read_text(encoding='utf-8')
-                for card in (companion.handoff_card(whole), companion.own_card_span(whole, OWN[2:])):
-                    self.assertTrue(card is None or card.rstrip() not in old or card.rstrip() in new)
             elif name == 'Threads.md':
-                self.assertLessEqual(len(new), len(old))
+                self.assertTrue(new == old or longer and len(new) < len(old))
                 kept = 1 - companion.IDENTITY_TOPIC_SHARE
                 self.assertGreaterEqual(len(new) + companion.THREAD_SLICE, int(len(old) * kept))
-                self.assertGreaterEqual(new.count('\n### '), old.count('\n### ') * kept)
+                titles = [Counter(re.findall(r'(?m)^### .*', shown)) for shown in (old, new)]
+                self.assertGreaterEqual((titles[0] & titles[1]).total(), titles[0].total() * kept)
             else:
                 self.assertEqual(new, old, label)
         return ({names[label]: text for label, text in shown.items()} for shown in (before, after))
 
-    def test_only_the_identity_older_cards_and_topics_move_in_any_client(self):
+    def test_only_the_identity_and_the_topics_move_in_any_client(self):
         lifted = set()
         # Long rules and one long card: near Codex's limit they are the first to go when the text is redrawn.
         for (kind, (line, plain)), rules in product(KINDS.items(), (4000, 5200)):
@@ -313,16 +319,43 @@ class HookOpeningTest(VaultTest):
             self.doCleanups()
         self.assertTrue(lifted)
 
-    def test_older_cards_pay_before_the_topics(self):
-        files = vault(2769, 3241, 1300, 28, 270)
-        files['Last-Session.md'] = lines(CARD, '- Yapılan iş {i}.\n', 300) + '\n' + lines(
-            '## 2026-12-19 10:00 · eski · 12345678\n', '- Eski iş {i}.\n', 1500)
-        store = self.store(files)
-        for harness in CLIENTS:
-            before, after = self.pair(store, harness, 7000)
-            self.assertGreater(len(after['Core.md']), len(before['Core.md']))
-            self.assertIn('Eski iş', after['Last-Session.md'])
-            self.assertEqual(after['Threads.md'], before['Threads.md'])
+    def test_reviewed_vaults_keep_the_contract(self):
+        # The five inputs of the third review (#1239), each over a band around its budget.
+        def plain(size):
+            return 'plain words here ' * (size // 17)
+
+        own = '## 2026-12-19 10:00 · eski ' + OWN + '\n' + plain(100) + '\n'
+        quoted = '```md\n' + own + '```\n'
+        core, rules = '# K\n' + plain(2000), '# R\n' + '- RULE keep this step in every job.\n' * 42
+        topic = '## Active Threads\n### Topic\nNext: '
+
+        def pin(size):
+            return '- ' + 'p' * (size - 22) + ' <!-- beyin:pin -->\n'
+
+        titles = ''.join(f'### {letter * 175}\nNext: {letter * size}\n\n' for letter, size in (('a', 1), ('b', 1), ('c', 1000)))
+        reviewed = {
+            'the newest card quotes the own card': (4323, {
+                'Core.md': core, 'Kurallar.md': rules, 'Threads.md': topic + 'x' * 5000 + '\n',
+                'Last-Session.md': CARD + quoted + plain(350) + 'NEWEST_CARD_END\n\n' + own}),
+            'the identity quotes the own card': (4335, {
+                'Core.md': plain(90) + '\n' + quoted + plain(1700), 'Kurallar.md': rules, 'Threads.md': topic + 'x' * 950 + '\n',
+                'Last-Session.md': CARD + plain(1100) + '\n\n' + own, 'Journal.md': '# J\n## 2026-12-01\n' + plain(200)}),
+            'long titles': (2511, {
+                'Core.md': '# K\n' + plain(1000), 'Kurallar.md': rules + '- RULE last.\n', 'Threads.md': '## Active Threads\n' + titles}),
+            'an archive pointer': (4323, {
+                'Core.md': core, 'Kurallar.md': rules, 'Threads.md': topic + 'x' * 5000 + '\n',
+                'Last-Session.md': CARD + 'Done.\n\n## Previous\nArchive: [[old.md]]\n'}),
+            'a pin longer than the floor': (4311, {
+                'Core.md': pin(300) + plain(700), 'Kurallar.md': rules, 'Threads.md': topic + 'x' * 5000 + '\n'}),
+            'a pin shorter than the pointer': (1011, {
+                'Core.md': pin(31) + plain(1000), 'Kurallar.md': '# R\n' + '- RULE keep this step in every job.\n' * 15,
+                'Last-Session.md': CARD + plain(34) + '\n\n' + own, 'Threads.md': topic + 'x' * 5000 + '\n'}),
+        }
+        for name, (middle, files) in reviewed.items():
+            store = self.store(files)
+            for harness, budget in product(CLIENTS, range(max(1000, middle - 90), middle + 91, 15)):
+                with self.subTest(name, harness=harness, budget=budget):
+                    self.pair(store, harness, budget, 'compact')
 
     def test_the_sessions_own_card_and_the_pins_stay_after_a_compaction(self):
         # The own card in the opening lets the hook drop its copy (#1409); cutting the card brought the
