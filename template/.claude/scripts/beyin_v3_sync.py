@@ -23,7 +23,7 @@ if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
 from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
-                      _receipt_lf, _receipt_same_summary, inside_nested_checkout,
+                      _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
@@ -304,6 +304,35 @@ def _spaced_property(line):
     return match
 
 
+# The same caution for the rest of the line and the lines below it. A folded name that starts a word
+# with one of these speaks of privacy or trust, in any Turkish or English ending.
+_PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitive|hassas'
+                           r'|guven(?:il|siz|\b)|remote ?allow)')
+# These name many ordinary things (`özel gün: 2027-05-01`); only a yes or no makes them a mark.
+_OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
+_ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|access|shar(?:e|ing)|permission)')
+_NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
+_YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
+_PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|ozel|kisisel|hassas)(?:/.*)?')
+
+
+def _says_private(name, value):
+    """Whether a property, read whole, marks its note as private or untrusted without being a gate."""
+    def plain(text):
+        text = unicodedata.normalize('NFKC', str(text))
+        return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
+    name = re.sub(r'[ _-]+', ' ', plain(name))
+    if _PRIVATE_NAME.search(name):
+        return True
+    if isinstance(value, dict):
+        return any(_says_private(key, item) for key, item in value.items())
+    # Each part without the quotes, braces or # around it; one greedy step keeps a long value linear.
+    words = [found[0] for item in (value if isinstance(value, list) else [value])
+             for part in re.split(r'[,;|]', plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
+    return any(_PRIVATE_VALUE.fullmatch(word) or _OPENNESS_NAME.search(name) and word in _YES_NO
+               or _ACCESS_NAME.search(name) and word in _NO for word in words)
+
+
 def _mapping_value(sub_key, value):
     """One `key: value` line of a single-level nested mapping."""
     parsed = _parse_yaml_value(value)
@@ -438,6 +467,9 @@ def _parse_frontmatter(text):
             if len(items) > 1:
                 parsed = items
         metadata[key] = parsed
+    # A name with a space was refused before it was read at all: what says "private" must not open now.
+    if any(' ' in key and _says_private(key, value) for key, value in metadata.items()):
+        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = normalize_privacy_metadata(metadata)
     normalized, trust_warnings = normalize_trust_metadata(normalized)
     return normalized, body, warnings + trust_warnings, conflict

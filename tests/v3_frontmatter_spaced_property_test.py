@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 from beyin_v3_sync import SyncEngine, parse
@@ -48,6 +49,40 @@ class SpacedPropertyTest(unittest.TestCase):
             with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
                 parse(f'---\n{header}\n---\nGövde.\n')
         self.assertEqual(parse('---\nkonu adı: private equity\n---\n')[0], {'konu adı': 'private equity'})
+
+    def test_no_other_way_to_say_private_or_untrusted_opens_a_note(self):
+        # Every one of these notes was refused before spaced names were read.
+        for header in ('erişim izni:\n  - private', 'erişim izni: [internal, "GİZLİ"]', 'etiket listesi: ["#private", ev]',
+                       'etiket listesi:\n  - gizli/aile', 'not durumu: [untrusted]', 'erişim izni: private, aile',
+                       'erişim izni: Private.', 'erişim izni: "#gizli"', 'erişim izni: {{private}}',
+                       'erişim izni: "\\u0070rivate"', 'erişim izni: priv\u200bate', 'erişim izni: ｐrivate', 'erişim izni: özel',
+                       'ek bilgi:\n  gizli: true', 'ek bilgi:\n  durum: private', 'ek bilgi:\n  kimler: [private]',
+                       'ek bilgi:\n  private:', 'ｐrivate note: true', 'gizlidir bu: evet', 'güvenilmez kaynak: evet',
+                       'trustworthy source: no', 'remoteallowed bu: false', 'confidential note: 1', 'hassas bilgi: var',
+                       'Özel not: evet', 'kişisel not: true', 'not public: true', 'public mi: hayır', 'paylaşım izni: yok',
+                       'access level: none', 'son tarih: x\nerişim izni: [private]'):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'unsupported YAML metadata'):
+                parse(f'---\n{header}\n---\nGövde.\n')
+        for header in ('özel gün: 2027-05-01', 'kişisel gelişim: kitap listesi', 'güvenlik kodu yeri: çekmece',
+                       'erişim izni: herkes', 'public url: https://example.com', 'konu listesi: [private equity, ev]'):
+            with self.subTest(header=header):
+                self.assertEqual(len(parse(f'---\n{header}\n---\nGövde.\n')[0]), 1)
+
+    def test_a_note_refused_before_is_read_after_the_update_without_an_edit(self):
+        import beyin_v3_sync as sync
+        with tempfile.TemporaryDirectory() as root:
+            vault, state = Path(root).resolve() / 'vault', Path(root).resolve() / 'state'
+            vault.mkdir()
+            note = vault / 'kira.md'
+            note.write_text('---\nson tarih: 2027-01-15\n---\nKira sözleşmesi uzatıldı.\n', encoding='utf-8')
+            before = note.stat()
+            with patch.object(sync, '_spaced_property', return_value=None):  # what 3.31.0 reads
+                for _ in range(2):  # twice, so that anything a sync remembers is settled
+                    result = SyncEngine(vault, state).sync()
+                    self.assertEqual((result['status'], result['indexed']), ('degraded', 0))
+            result = SyncEngine(vault, state).sync()
+            self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 1, []))
+            self.assertEqual((note.stat().st_mtime_ns, note.stat().st_size), (before.st_mtime_ns, before.st_size))
 
     def test_note_with_a_spaced_property_is_indexed(self):
         with tempfile.TemporaryDirectory() as root:
