@@ -1,0 +1,101 @@
+"""One table of queued messages for every reader that says "the person wrote this".
+
+The transcript readers of Rüya (daily and weekly), chat backfill and the deletion gate ship apart, so each
+keeps its own copy of the rule. The gate is the reference: it lets a quoted sentence delete files.
+"""
+from datetime import datetime, timezone
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3_chat_backfill as backfill  # noqa: E402
+
+
+def load(path, **needs):
+    """An optional pack's module under its own name; no bytecode, the packs are compared file by file."""
+    spec = importlib.util.spec_from_file_location('authorship_' + path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, needs), mock.patch.object(sys, 'dont_write_bytecode', True):
+        spec.loader.exec_module(module)
+    return module
+
+
+ozet = load(ROOT / 'extras/ruya/ozet.py')
+weekly = load(ROOT / 'extras/ruya/weekly.py', ozet=ozet)
+kapi = load(ROOT / 'extras/silme-kapisi/kapi.py', kabuk=load(ROOT / 'extras/silme-kapisi/kabuk.py'))
+
+SAID = 'Devam et'
+PHONE = {'textNotTyped': True, 'mayNotBeTyped': True}
+MARKS = [  # marks on one level, a person typed it
+    ({}, True),
+    (PHONE, True),
+    ({'textNotTyped': False, 'mayNotBeTyped': False}, True),
+    ({'textNotTyped': True}, False),
+    ({'mayNotBeTyped': True}, False),
+    ({'textNotTyped': True, 'mayNotBeTyped': 'false'}, False),
+    ({'textNotTyped': 1, 'mayNotBeTyped': 1}, False),
+    ({'hostSaysNotTyped': True}, False),
+    ({'hostSaysNotTyped': True, **PHONE}, False),
+    *(({flag: True}, False) for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')),
+    *(({flag: True, **PHONE}, False) for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')),
+]
+
+
+def row(kind, second, **fields):
+    return {'type': kind, 'timestamp': f'2026-12-23T12:00:{second:02}Z', 'sessionId': 's', 'cwd': '/v',
+            'uuid': f'{kind}-{second}', **fields}
+
+
+def said(text, second, role='user', **extra):
+    return row(role, second, message={'role': role, 'content': text}, **extra)
+
+
+def queued(text=SAID, second=5, origin='human', on_attachment=(), on_row=()):
+    attachment = {'type': 'queued_command', 'prompt': text, **dict(on_attachment)}
+    if origin:
+        attachment['origin'] = {'kind': origin}
+    return row('attachment', second, attachment=attachment, **dict(on_row))
+
+
+class QueuedAuthorshipTest(unittest.TestCase):
+    def read(self, rows):
+        """{reader: texts it takes for the person's}, and whether backfill leaves the whole session out."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ozet, 'motor', return_value=None):
+            root = Path(tmp).resolve()
+            project = root / 'project'
+            project.mkdir()
+            path = project / 'session.jsonl'
+            path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
+            daily = ozet.mesajlar(datetime(2026, 1, 1, tzinfo=timezone.utc), project.name, root)
+            week = weekly.preview(project, root / 'state', enabled=True, now=datetime(2026, 12, 24, tzinfo=timezone.utc))
+            session = backfill._session(path, set(), True, str(root / 'state'), collect=True)
+            texts = {'daily': [text for _, part in daily for _, role, text in part if role == 'KULLANICI'],
+                     'weekly': [m['text'] for m in week['messages'] if m['role'] == 'user'],
+                     'backfill': [m['text'] for m in session['messages'] if m['role'] == 'user']}
+            self.assertEqual(session['human_turns'], len(texts['backfill']))
+            return texts, session['suppressed']
+
+    def test_text_no_person_typed_never_comes_out_of_the_queue_as_theirs(self):
+        rows = [(queued(on_attachment=marks), typed) for marks, typed in MARKS]
+        rows += [(queued(on_row=marks), typed) for marks, typed in MARKS]
+        # The two marks of the phone belong together on one level.
+        rows += [(queued(on_attachment={'textNotTyped': True}, on_row={'mayNotBeTyped': True}), False),
+                 (queued(on_attachment=PHONE, on_row={'isSidechain': True}), False), (queued(on_attachment=PHONE, on_row=PHONE), True)]
+        rows += [(queued(origin=origin), False) for origin in ('agent', 'task', 'task-notification', 'peer', 'coordinator', 'channel', None)]
+        for record, typed in rows:
+            with self.subTest(record=record), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 's.jsonl'
+                path.write_text(json.dumps(record) + '\n', encoding='utf-8')
+                self.assertEqual(list(kapi.kullanici_sozleri(path)), [SAID] * typed)
+                texts, _ = self.read([said('Kule çiz', 0), record])
+                self.assertEqual(texts, dict.fromkeys(texts, ['Kule çiz'] + [SAID] * typed))
+
+
+if __name__ == '__main__':
+    unittest.main()

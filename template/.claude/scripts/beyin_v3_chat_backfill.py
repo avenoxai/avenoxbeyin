@@ -287,21 +287,28 @@ def _human(record, counts):
     return text or None, opt_out
 
 
+NOT_TYPED = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped')
+
+
+def _not_typed(record):
+    """The client says that no person typed this text: the rule of extras/silme-kapisi/kapi.py. A message typed
+    on the phone carries both text marks (#1832); one alone is also on a button's or an agent's text."""
+    marks = record.get('textNotTyped'), record.get('mayNotBeTyped')
+    return any(record.get(flag) for flag in NOT_TYPED) or any(marks) and not all(mark is True for mark in marks)
+
+
 def _queued(record, counts):
     """Same as _human for a message typed while the assistant worked.
 
     Notifications and messages from other sessions are stored the same way, so the text counts only
-    when the record says a person sent it. Without an origin only the opt-out is honoured. The client
-    also marks a button's or an agent's text; a message typed on the phone carries both text marks (#1832).
+    when the record says a person sent it. Without an origin only the opt-out is honoured.
     """
     attachment = record['attachment']
     origin = attachment.get('origin')
     text, opt_out = _human({**record, 'origin': origin, 'isMeta': record.get('isMeta') or attachment.get('isMeta'),
                             'message': {'content': attachment.get('prompt')}}, counts)
     kind = origin.get('kind') if isinstance(origin, dict) else origin
-    marks = {**record, **attachment}
-    typed = kind == 'human' and not (marks.get('hostSaysNotTyped') or marks.get('isSynthetic')
-                                     or marks.get('textNotTyped') and not marks.get('mayNotBeTyped'))
+    typed = kind == 'human' and not _not_typed(record) and not _not_typed(attachment)
     return text if typed else None, opt_out
 
 
