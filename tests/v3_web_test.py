@@ -300,6 +300,23 @@ class WebPrivacyTest(WebFixture):
         self.assertEqual(sorted((row['grup'], row['ad']) for row in rows),
                          [('Claude Code', 'user-mcp'), ('Kasa', 'vault-mcp')])
 
+    def test_inventory_lists_commands_agents_and_rules_in_subfolders(self):
+        from beyin_v3_web_inventory import inventory
+        for path in ('commands/kok.md', 'commands/git/commit.md', 'agents/ekip/inceleyici.md',
+                     'rules/on yuz/stil.md', 'skills/ara/SKILL.md', 'skills/ara/docs/SKILL.md'):
+            self.write('.claude/' + path, 'Fixture text')
+        self.write('.claude/commands/git/gizli.md', '---\nvisibility: private\n---\nFixture text')
+        client = self.vault.parent / 'client'
+        client.mkdir()
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': str(client)}):
+            categories = inventory(self.vault.resolve(), self.state)['kategoriler']
+        names = {key: sorted(row['ad'] for row in categories[key] if row['grup'] == 'Kasa')
+                 for key in ('Komutlar', 'Alt ajanlar', 'Kurallar', 'Skill’ler')}
+        self.assertEqual(names['Komutlar'], ['git/commit.md', 'kok.md'])
+        self.assertEqual(names['Alt ajanlar'], ['ekip/inceleyici.md'])
+        self.assertIn('on yuz/stil.md', names['Kurallar'])
+        self.assertEqual([name for name in names['Skill’ler'] if name.startswith('ara')], ['ara'])
+
     def test_inventory_authentication_sources_and_withheld_previews(self):
         from urllib.parse import urlencode
         client = self.vault.parent / 'client'
