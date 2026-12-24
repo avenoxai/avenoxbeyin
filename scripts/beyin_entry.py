@@ -269,6 +269,10 @@ def state_location_lines(location):
         lines.append(prefix + 'bu istemci kasadaki .beyin-note-write klasörünü açamıyor; not yazma komutları burada'
                      ' çalışmaz. Klasör yalnız sizin hesabınıza açık oluşturulur, sandbox içindeki istemci bu erişimi'
                      ' almayabilir. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
+    if 'journal_folder_refused' in codes:
+        lines.append(prefix + 'bu istemci state içindeki markdown-journal klasörünü açamıyor. note-create,'
+                     ' task-create, task-update, receipt, observation approve ve checkpoint içindeki makbuz burada yazılamaz;'
+                     ' sync çalışır ama yarım kalmış bir yazmayı tamamlayamaz. İzinleri genişletmeyin; komutu sandbox dışında ya da normal bir terminalde çalıştırın.')
     if 'state_split' in codes:
         lines.append(prefix + 'bu kasa için paket yönlendirmesinin iki tarafında da kurulu bir state klasörü var (' +
                      ', '.join(plain_text(root) for root in location.get('sibling_state_roots') or []) +
