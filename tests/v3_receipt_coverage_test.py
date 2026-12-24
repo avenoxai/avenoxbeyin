@@ -165,12 +165,17 @@ class ReceiptCoverageTest(unittest.TestCase):
         self._enqueue('UserPromptSubmit', 'sess_c', at=t_c + 1)
         self._enqueue('Stop', 'sess_c', at=t_c + 2)
 
+        # Session D: recorded while the clock was a year ahead (all_time only)
+        t_d = now + 365 * 86400
+        self._enqueue('UserPromptSubmit', 'sess_d', at=t_d)
+        self._enqueue('Stop', 'sess_d', at=t_d + 1)
+
         hook.drain_queue(self.vault, self.state)
 
         with engine.store._connect() as db:
             cov = receipt_coverage(db, now=now)
 
-        self.assertEqual(cov['total'], 3)
+        self.assertEqual(cov['total'], 4)
         self.assertEqual(cov['last_30d']['total'], 2)  # A and B
         self.assertEqual(cov['last_7d']['total'], 1)   # A only
 
