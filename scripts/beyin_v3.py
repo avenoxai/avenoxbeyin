@@ -2489,6 +2489,9 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     update.add_argument("--file", default="-", help="JSON {id, expected_revision, changes}")
     history = sub.add_parser("history", help="Read ordered revision snapshots for a record")
     history.add_argument("record_id")
+    for report in (recap, history, journey):
+        report.add_argument("--no-wait", action="store_true",
+                            help="Fail immediately on a busy SQLite index instead of waiting for the lock")
     writes = sub.add_parser("session-writes", help="Read-only: sources a client session wrote, or sessions that wrote a source")
     who = writes.add_mutually_exclusive_group(required=True)
     who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
@@ -2677,6 +2680,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
                     or (not adding and (args.session is not None or args.harness is not None))):
                 argument_parser.error(OBSERVATION_USAGE)
+        if args.command == "journey" and args.no_wait and args.write:
+            argument_parser.error("--no-wait cannot be combined with journey --write")
         if args.command == "doctor" and args.harness is not None and args.query is None:
             argument_parser.error("--harness requires --query")
         if args.command == "recap":
@@ -2760,7 +2765,14 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        sync = None
+        if args.command in ("recap", "history", "journey"):
+            # A busy index must never bypass the source refresh, even for read-only reports.
+            sync = load_sync()(vault, state, busy_timeout=0 if args.no_wait else None)
+        elif ((args.command in ("sync", "recover-views", "receipt", "task-update", "note-create", "note-edit",
+                                "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory")
+               and not read_only_context) or (args.command == "observation" and args.action in ("approve", "reject"))):
+            sync = load_sync()(vault, state)
         if args.command == "note-read":
             sync = note_reader(vault, state)
         if sync is not None and policy:

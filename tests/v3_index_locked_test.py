@@ -119,6 +119,43 @@ class IndexLockedTest(unittest.TestCase):
                     self.assertEqual(errors, '')
                     self.assertIn('baska bir islem', human_result(result, args[0]))
 
+    def test_no_wait_never_reports_stale_data_and_can_retry(self):
+        self.index()
+        self.write('private')
+        for args in (['recap'], ['history', 'pompa'], ['journey', '--details']):
+            with self.subTest(args), self.locked(), self.opened_once():
+                result, code, errors = self.run_cli(*args, '--no-wait')
+                self.assertLocked(result, code)
+                self.assertEqual(errors, '')
+        self.write('internal')
+        for args in (['recap'], ['history', 'pompa'], ['journey', '--details']):
+            with self.subTest(args):
+                result, code, _ = self.run_cli(*args, '--no-wait')
+                self.assertEqual(code, 0, result)
+                self.assertEqual(result, self.run_cli(*args)[0])
+
+    def test_no_wait_does_not_apply_to_publication(self):
+        result, code, errors = self.run_cli('--json', 'journey', '--write', '--no-wait')
+        self.assertEqual((code, errors), (2, ''))
+        self.assertIn('--no-wait', result['message'])
+        self.assertFalse((self.state / 'memory.sqlite3').exists())
+
+    def test_no_wait_reaches_the_connection_used_during_sync(self):
+        self.index()
+        original = SyncEngine.sync
+        timeouts = []
+
+        def sync(engine, *args, **kwargs):
+            with engine.store._connect() as db:
+                timeouts.append(db.execute('PRAGMA busy_timeout').fetchone()[0])
+            return original(engine, *args, **kwargs)
+
+        with patch.object(SyncEngine, 'sync', sync):
+            for args in (['recap'], ['history', 'pompa'], ['journey']):
+                self.assertEqual(self.run_cli(*args, '--no-wait')[1], 0)
+                self.assertEqual(self.run_cli(*args)[1], 0)
+        self.assertEqual(timeouts, [0, 50] * 3)
+
     def test_a_lock_taken_after_the_index_was_opened(self):
         self.index()
         original = SyncEngine.sync
