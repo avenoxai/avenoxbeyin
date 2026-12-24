@@ -32,7 +32,7 @@ import unicodedata
 
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
-    _name_match_score, _query_compounds, _query_roots, _status_allowed,
+    _name_candidates, _name_match_score, _query_compounds, _query_roots, _status_allowed,
     _strict_terms, _tokens, pack_context, pack_widened,
 )
 
@@ -1051,6 +1051,30 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     return []
 
 
+def _project_request(store, index, query, project, ignored, limit, adjustments, due_ids):
+    """The selected project's own notes whose name holds every other word of a short query (#1549)."""
+    if not project or not limit or len(query) > 160:
+        return []
+    # The case ending after an apostrophe (Bahçe'nin) is no word of its own.
+    query = re.sub(r"(?<=\w)['’]\w{1,6}\b", " ", unicodedata.normalize("NFC", query))
+    written, parts = _tokens(query), _tokens(re.sub("[-\u2010]", " ", project))
+    terms, _ = _query_terms(query, ignored)
+    if terms <= ACK_WORDS or not parts or not (parts <= written or (_tokens(project) - parts) & written):
+        return []
+    from beyin_v3 import read_project_scopes, record_scope
+    scopes, own = read_project_scopes(store.vault_root), set()
+    for record in {row[0]["id"]: row[0] for row in index.passages}.values():
+        if record["id"] in adjustments or project != (record_scope(record, scopes) if scopes else record.get("project")):
+            continue
+        _check_deadline()
+        if terms <= _passage_tokens(" ".join(_name_candidates(record))):
+            own.add(record["id"])
+    if not 0 < len(own) <= 5:
+        return []  # a word many notes carry in their name ("Toplantı 12") asks for none of them
+    return search(index, terms, limit, 0.0, min_shared=1, ignored=ignored, with_runner_up=True,
+                  due_ids=due_ids, passage_filter=lambda row: row[0]["id"] in own)
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
                 budget_chars=8000, strict=True, today=None, fallback_pending=False, *, write=True):
     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
@@ -1129,6 +1153,10 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
                     due_ids=due_ids, link_terms=link_terms)
     if not ranked and limit and len(terms) > 1:
         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+    own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+    if own:
+        first_ids = {first[0]["id"] for _rank, first, _second in own}
+        ranked = (own + [row for row in ranked if row[1][0]["id"] not in first_ids])[:limit]
     for _rank, first, second in ranked:
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.
