@@ -537,6 +537,99 @@ class CheckpointTest(unittest.TestCase):
                          "\n## Active Threads\n\n### Aktif İşler\n- eski görev\n- yeni adım\n\n"
                          "## Closed Threads\n\n### Eski İş\n- tamamlandı\n")
 
+    # Dated updates as a list, as paragraphs, as paragraphs whose date is not first, and as dated headings.
+    _UPDATE_STYLES = {
+        "list": "- 2026-12-{day:02d}: GUNCELLEME_{day:02d} {text}\n",
+        "paragraph": "2026-12-{day:02d}: GUNCELLEME_{day:02d} {text}\n",
+        "late date": "\nDurum 2026-12-{day:02d}, GUNCELLEME_{day:02d} {text}\n",
+        "heading": "#### 2026-12-{day:02d}\nGUNCELLEME_{day:02d} {text}\n",
+    }
+
+    def _dated_topic(self, days, style="list", top="**Durum:** sürüyor\n", newline="\n", repeat=12):
+        updates = "".join(self._UPDATE_STYLES[style].format(day=day, text="Ayrıntı cümlesi burada duruyor. " * repeat)
+                          for day in days)
+        text = f"# Threads\n\n## Active Threads\n### Fatura\n{top}{updates}\n## Closed Threads\n"
+        return text.replace("\n", newline)
+
+    def test_next_step_in_newest_first_topic_stays_live_when_the_topic_is_archived(self):
+        import beyin_v3_companion
+        request = {"now": "2026-12-24T10:00:00",
+                   "threads": [{"heading": "Fatura", "next_step": "SONRAKI_ADIM KDV testini yaz."}]}
+        fence = "```\n- 2026-01-01: CITTEKI_ORNEK\n- 2026-01-02: örnek\n```\n"
+        cases = [(style, top, newline) for style in self._UPDATE_STYLES
+                 for top in ("**Durum:** sürüyor\n", "", "\n", fence) for newline in ("\n", "\r\n")]
+        threads = self.comp / "Threads.md"
+        for number, (style, top, newline) in enumerate(cases):
+            with self.subTest(style=style, top=top, newline=newline):
+                shutil.rmtree(self.comp / "Arşiv", ignore_errors=True)
+                threads.write_bytes(self._dated_topic(range(24, 0, -1), style, top, newline).encode("utf-8"))
+                session = f"yeni-ustte-{number}"
+                result = run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+                self.assertEqual(result["steps"], {"threads": "written", "compact": "compacted"})
+                written = threads.read_bytes()
+                live = written.decode("utf-8")
+                archive = (self.comp / "Arşiv" / "Threads-2026-12.md").read_text(encoding="utf-8")
+                self.assertTrue("SONRAKI_ADIM" in excerpt("Threads.md", live), "the step left the active section")
+                self.assertNotIn("SONRAKI_ADIM", archive)
+                self.assertNotIn("CITTEKI_ORNEK", archive)
+                self.assertIn("GUNCELLEME_24", live)
+                self.assertIn("GUNCELLEME_01", archive)
+                self.assertLess(live.index("SONRAKI_ADIM"), live.index("GUNCELLEME_24"))
+                if top == fence:
+                    self.assertLess(live.index("örnek"), live.index("SONRAKI_ADIM"))
+                if newline == "\r\n":
+                    self.assertNotIn(b"\n", written.replace(b"\r\n", b""))
+                opening = beyin_v3_companion.context(self.sync.store, 12000, session, "claude")
+                self.assertIn("SONRAKI_ADIM", opening)
+                retry = run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+                self.assertEqual(retry["steps"], {"threads": "unchanged", "compact": "skipped_within_limit"})
+                self.assertEqual(threads.read_bytes(), written)
+                other = run_checkpoint(self.sync, self.vault, self.state, request, session=session + "-b")
+                self.assertEqual(other["steps"]["threads"], "unchanged")
+                self.assertEqual(threads.read_bytes(), written)
+
+    def test_next_step_above_a_dated_paragraph_leaves_that_update_its_own_entry(self):
+        from beyin_v3_compact import LINE, blocks
+        for style, top in [(style, top) for style in self._UPDATE_STYLES for top in ("**Durum:** sürüyor\n", "")]:
+            with self.subTest(style=style, top=top):
+                initial = self._dated_topic((24, 23, 22), style, top, repeat=1)
+                written = self._checkpoint_thread_section(initial, "Fatura")
+                dates = [[block["key"][0] for block in blocks(LINE.findall(text), "Threads.md")
+                          if block["kind"] == "entry"] for text in (initial, written)]
+                self.assertEqual(dates[0], ["2026-12-24", "2026-12-23", "2026-12-22"])
+                self.assertEqual(dates[1], dates[0])
+
+    def test_steps_of_a_batch_keep_their_order_above_the_newest_update(self):
+        threads = self.comp / "Threads.md"
+        threads.write_bytes(self._dated_topic((24, 23), repeat=1).encode("utf-8"))
+        result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+            {"heading": "Fatura", "next_step": "Birinci"}, {"heading": "Fatura", "next_step": "İkinci"},
+        ]}, session="toplu")
+        self.assertEqual(result["steps"]["threads"], "written")
+        self.assertIn("### Fatura\n**Durum:** sürüyor\n- Birinci\n- İkinci\n- 2026-12-24:",
+                      threads.read_bytes().decode("utf-8"))
+
+    def test_next_step_still_ends_a_topic_whose_end_is_not_an_older_update(self):
+        fence = "```\n- 2026-12-24: örnek\n- 2026-12-01: örnek\n```\n"
+        topics = {
+            "newest last": self._dated_topic((22, 23, 24), repeat=1),
+            "one update": self._dated_topic((24,), repeat=1),
+            "equal dates": self._dated_topic((24, 24), repeat=1),
+            "undated": self._dated_topic((), repeat=1),
+            "fenced dates only": self._dated_topic((), top=fence),
+            "fenced dates above newest last": self._dated_topic((23, 24), top=fence, repeat=1),
+            "undated heading after newest first": self._dated_topic((24, 23), repeat=1).replace(
+                "\n\n## Closed", "\n#### Notlar\n- serbest not\n\n## Closed"),
+        }
+        for name, initial in topics.items():
+            for newline in ("\n", "\r\n"):
+                with self.subTest(topic=name, newline=newline):
+                    written = self._checkpoint_thread_section(initial.replace("\n", newline), "Fatura")
+                    visible = "".join(line for line in written.splitlines(keepends=True)
+                                      if not line.startswith("<!-- beyin-checkpoint-thread:"))
+                    self.assertEqual(visible, initial.replace(
+                        "\n\n## Closed", "\n- Sonraki adımı bitir\n\n## Closed").replace("\n", newline))
+
     def _hidden_thread_step(self, initial, heading, dry_run=False):
         threads = self.comp / "Threads.md"
         threads.write_bytes(initial.encode("utf-8"))
