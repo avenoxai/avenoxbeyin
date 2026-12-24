@@ -2396,8 +2396,14 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
-# Commands with their own small CLI below; the installed CLI's parser does not know them.
-_ENTRY_COMMANDS = frozenset(('yakala', 'bagla', 'ayir', 'durum', 'kapi', 'web', 'update', 'rollback', 'recover'))
+# Dispatched below, not by the installed CLI, and working on exactly the vault and state they are given.
+_ENTRY_COMMANDS = frozenset(('bagla', 'ayir', 'durum', 'kapi', 'update', 'rollback', 'recover'))
+
+
+class UsageError(ValueError):
+    """A flag this entry refuses before anything runs; exit 2, as argparse."""
+
+
 _ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
                                    'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
@@ -2438,20 +2444,49 @@ def _scan_leading_argv(argv):
 
 
 def _leading_values(argv):
-    """The --vault/--state values typed before the subcommand, and argv from the subcommand on (#1769)."""
+    """The --vault/--state values typed before the subcommand, and argv from the subcommand on (#1769).
+
+    Read as the installed CLI's argparse reads them: a unique prefix (--v, --st) names the flag, the
+    last value wins, and a separate value does not start with a dash."""
     values, i = {}, 0
     while i < len(argv):
-        flag, inline, value = argv[i].partition('=')
-        if flag not in _GLOBAL_VALUE_FLAGS:
+        typed, inline, value = argv[i].partition('=')
+        flag = next((name for name in _GLOBAL_VALUE_FLAGS if len(typed) > 2 and name.startswith(typed)), None)
+        if flag is None:
             break
         if not inline:
             i += 1
-            if i == len(argv) or argv[i] == '-h' or argv[i].startswith('--'):
+            if i == len(argv) or (argv[i].startswith('-') and argv[i] != '-'):
                 break  # a flag without its value: argparse reports it
             value = argv[i]
+        if not value:
+            raise UsageError(flag + ' bos olamaz.')
         values[flag] = value
         i += 1
     return values, argv[i:]
+
+
+def _refuse_other_vaults_state(cli, vault, state):
+    """Stop before a state folder given with --state is written while it serves another vault (#1769).
+
+    The index names its vault; a folder installed but never synced names it in the update backup, which
+    rollback and recover compare themselves. An empty or new folder is free."""
+    engine = cli.load_engine()
+    try:
+        engine.MemoryStore(state, vault, read_only=True)
+        return
+    except ValueError as exc:
+        other = str(exc) == 'runtime belongs to another vault'
+    if not other:
+        try:
+            owner = json.loads((state / 'last-update.json').read_text(encoding='utf-8')).get('vault')
+        except (OSError, ValueError, AttributeError):
+            return
+        other = isinstance(owner, str) and not engine.same_vault_spelling(owner, str(vault))
+    if other:
+        raise ValueError('Bu state klasoru baska bir kasaya ait, hicbir sey yazilmadi: ' + str(state) +
+                         '. Kasa tasindiysa kurucuyu ayni --state ve --rebind-state ile calistirin; degilse bos '
+                         'bir klasor ya da bu kasanin klasorunu verin.')
 
 
 def _extract_command(argv):
@@ -2527,10 +2562,21 @@ def main(argv=None):
         _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
+        pinned_here = isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute()
         given, rest = _leading_values(argv)
-        if given.get('--state'):
+        leading = command if given and rest[:1] == [command] else None
+        if leading in ('yakala', 'web'):
+            raise UsageError(command + ' komutu --state ve --vault almaz; bu beyin.py dosyasinin kasasini ve onun state '
+                             'klasorunu kullanir. Bayraklari cikarip yeniden calistirin.')
+        if '--vault' in given and (leading in _ENTRY_COMMANDS or '--state' not in given):
+            # Without --state the pin read here would serve the other vault with this vault's state.
+            named = Path(given['--vault']).expanduser().resolve()
+            if (named.is_dir() or leading in _ENTRY_COMMANDS) and not (named.is_dir() and named.samefile(vault)):
+                raise ValueError('--vault bu kasayi gostermiyor: ' + str(named) +
+                                 '. Baska bir kasa icin o kasadaki beyin.py dosyasini calistirin.')
+        if '--state' in given:
             state = Path(given['--state'])  # chosen for this run: the pin is not used, so nothing to warn about
-        elif isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
+        elif pinned_here:
             cli = load_cli(directory)
             state = cli.resolve_state(vault, Path(raw_state))
             try:
@@ -2559,16 +2605,20 @@ def main(argv=None):
                       'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
                       'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir. Ayni kasa klasorunu '
                       'iki isletim sistemi kullaniyorsa kurma, komutlara --state ver: docs/v3/MULTI-MACHINE.md', file=sys.stderr)
-        if given and rest and rest[0] in _ENTRY_COMMANDS:
+        if leading in _ENTRY_COMMANDS:
             argv = rest
-            cli = cli or load_cli(directory)
-            named = Path(given.get('--vault') or vault).expanduser().resolve()
-            if named != vault and not (named.exists() and named.samefile(vault)):
-                raise ValueError(command + ' yalniz kendi kasasinda calisir; o kasanin beyin.py dosyasini kullanin: ' +
-                                 str(named / 'beyin.py'))
-            state = state.expanduser().resolve()
-            if cli.state_inside_vault(state, vault):
-                raise ValueError('--state must be outside the vault')
+            if '--state' in given:
+                cli = load_cli(directory)
+                state = state.expanduser().resolve()
+                if cli.state_inside_vault(state, vault):
+                    raise ValueError('--state must be outside the vault')
+                own = cli.resolve_state(vault, Path(raw_state)) if pinned_here else cli.default_state(vault)
+                if (command == 'bagla' or rest[:2] == ['kapi', 'kur']) and state != own.resolve():
+                    # The bridge messages and the skill Kapi writes name beyin.py without a state.
+                    raise UsageError('Kapinin yazdigi komutlar --state tasimaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
+                                     ' yalniz bu makinede beyin.py komutunun kendi sectigi klasorle calisir: ' + str(own))
+                if command not in ('rollback', 'recover'):
+                    _refuse_other_vaults_state(cli, vault, state)
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
@@ -2620,7 +2670,7 @@ def main(argv=None):
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0
         cli = cli or load_cli(directory)
-        cli_args = (['--vault', str(vault), '--state', str(state)] +
+        cli_args = (['--vault', str(vault)] + ([] if '--state' in given else ['--state', str(state)]) +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
         if command in ('recap', 'journey') and human:
             cli_args.append('--human')
@@ -2657,7 +2707,7 @@ def main(argv=None):
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:
             print_error(error)
-        return 1
+        return 2 if isinstance(exc, UsageError) else 1
 
 
 if __name__ == '__main__':

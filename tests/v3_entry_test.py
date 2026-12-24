@@ -12,7 +12,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import install, isolated_env, run_python, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -801,8 +801,7 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         # #1769: update, kapi and the others are dispatched here, not by the installed CLI's parser.
         other = self.root / 'baska-state'
         for args in (['--state', str(other)], [f'--state={other}'], ['--vault', str(self.vault), '--state', str(other)]):
-            for command, expected in ((['yakala', 'liste'], 0), (['durum'], 0), (['web', 'durum'], 0),
-                                      (['recover'], 0), (['rollback'], 1)):
+            for command, expected in ((['durum'], 0), (['recover'], 0), (['rollback'], 1)):
                 with self.subTest(args=args, command=command):
                     result = self.run_entry(*args, '--json', *command)
                     self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
@@ -815,37 +814,102 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
     def test_entry_commands_get_the_given_state_and_their_own_arguments(self):
         entry = self.load_entry_module('v3_entry_leading_state')
         other, calls = self.root / 'verilen-state', []
-        def cli(name):
-            return SimpleNamespace(main=lambda argv, vault, state, **_: calls.append((name, argv, vault, state)) or 0)
-        updater = SimpleNamespace(rollback=lambda vault, state: calls.append(('update', ['rollback'], vault, state)) or {},
-                                  recover=lambda vault, state: calls.append(('update', ['recover'], vault, state)) or {})
-        fakes = {'beyin_v3_yakala': cli('yakala'), 'beyin_v3_kapi': cli('kapi'), 'beyin_v3_web': cli('web'),
-                 'beyin_v3_update': updater}
+        kapi = SimpleNamespace(main=lambda argv, vault, state, **_: calls.append((argv, vault, state)) or 0)
+        updater = SimpleNamespace(rollback=lambda vault, state: calls.append((['rollback'], vault, state)) or {},
+                                  recover=lambda vault, state: calls.append((['recover'], vault, state)) or {},
+                                  update=lambda vault, state, *_: calls.append((['update'], vault, state)) or {})
         original_path = sys.path[:]
         try:
-            with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), patch.dict(sys.modules, fakes), \
+            with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), \
+                 patch.dict(sys.modules, {'beyin_v3_kapi': kapi, 'beyin_v3_update': updater}), \
                  patch.object(sys, 'stdout', io.StringIO()), patch.dict(os.environ, self.env, clear=False):
-                for command, name, argv in ((['yakala', 'liste'], 'yakala', ['liste']), (['kapi', 'kur'], 'kapi', ['kapi', 'kur']),
-                                            (['web', 'durum'], 'web', ['durum']), (['rollback'], 'update', ['rollback']),
-                                            (['recover'], 'update', ['recover'])):
+                for command in (['durum', '--hepsi'], ['ayir'], ['kapi', 'baglam'], ['kapi', 'kaldir'], ['update'],
+                                ['rollback'], ['recover']):
                     for leading, state in (([], self.state), (['--state', str(other)], other), ([f'--state={other}'], other),
                                            (['--state', str(self.root / 'x'), '--vault', str(self.vault), '--state', str(other)], other)):
                         with self.subTest(command=command, leading=leading):
                             calls.clear()
                             self.assertEqual(entry.main([*leading, *command]), 0)
-                            self.assertEqual(calls, [(name, argv, self.vault, state)])
+                            self.assertEqual(calls, [(command, self.vault, state)])
         finally:
             sys.path[:] = original_path
 
-    def test_entry_command_refuses_another_vault(self):
-        another = self.root / 'baska-kasa'
-        another.mkdir()
-        for command in (['recover'], ['yakala', 'liste'], ['durum']):
+    def second_vault(self, name):
+        vault, state = self.root / name, self.root / (name + '-state')
+        vault.mkdir()
+        installed = install(vault, state, self.env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        return vault, state
+
+    def test_entry_command_stops_at_the_state_of_another_vault(self):
+        # A given state folder may be new or empty, but never one that serves another vault.
+        vault, state = self.second_vault('ikinci-kasa')
+        for stage in ('kurulu', 'indeksli'):
+            if stage == 'indeksli':
+                self.assertEqual(run_python(vault / 'beyin.py', ['sync'], vault, self.env).returncode, 0)
+            before = snapshot(state)
+            for command in (['update', '--dismiss', '9.9.9'], ['ayir'], ['kapi', 'kaldir'], ['rollback']):
+                with self.subTest(stage=stage, command=command):
+                    result = self.run_entry('--state', str(state), '--json', *command)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertRegex(result.stderr.decode('utf-8'), 'baska bir kasaya ait|belongs to another vault')
+                    self.assertEqual(snapshot(state), before)
+        fresh = self.run_entry('--state', str(self.root / 'yepyeni'), 'update', '--dismiss', '9.9.9')
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        self.assertTrue((self.root / 'yepyeni').is_dir())
+
+    def test_another_vault_never_gets_the_pinned_state(self):
+        # jev and a few others write to the state without opening the index, which would name its vault.
+        vault, state = self.second_vault('ucuncu-kasa')
+        before = snapshot(self.state), snapshot(state), snapshot(vault)
+        for leading in (['--vault', str(vault)], [f'--v={vault}']):
+            for command in (['jev', 'off'], ['doctor'], [], ['recover'], ['durum']):
+                with self.subTest(leading=leading, command=command):
+                    result = self.run_entry(*leading, '--json', *command)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(str(vault), json.loads(result.stderr)['message'])
+        self.assertEqual((snapshot(self.state), snapshot(state), snapshot(vault)), before)
+        both = self.run_entry('--vault', str(vault), '--state', str(state), 'jev', 'status')
+        self.assertEqual(both.returncode, 0, both.stderr)
+
+    def test_yakala_and_web_refuse_leading_flags_and_say_so(self):
+        # Both choose the vault and state themselves; a value given here would reach only part of their work.
+        other = self.root / 'secilen'
+        for leading in (['--state', str(other)], ['--vault', str(self.vault)], [f'--st={other}']):
+            for command in (['yakala', 'ekle', '--metin', 'merhaba'], ['web', 'durdur'],
+                            ['yakala', '_ajan-worker', '--state', str(self.vault / 'icerde')]):
+                with self.subTest(leading=leading, command=command):
+                    before = snapshot(self.vault)
+                    result = self.run_entry(*leading, '--json', *command)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(command[0] + ' komutu --state ve --vault almaz', json.loads(result.stderr)['message'])
+                    self.assertEqual(snapshot(self.vault), before)
+        self.assertFalse(other.exists())
+
+    def test_kapi_setup_refuses_a_state_its_written_commands_cannot_name(self):
+        other = self.root / 'kapi-state'
+        for command in (['kapi', 'kur', '--istemci', 'claude'], ['bagla', str(self.root)]):
             with self.subTest(command=command):
-                result = self.run_entry('--vault', str(another), '--json', *command)
-                self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(str(another / 'beyin.py'), json.loads(result.stderr)['message'])
-        self.assertEqual(list(another.iterdir()), [])
+                result = self.run_entry('--state', str(other), '--json', *command)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(str(self.state), json.loads(result.stderr)['message'])
+        self.assertFalse(other.exists())
+        own = self.run_entry('--state', str(self.state), '--json', 'kapi', 'kur', '--istemci', 'claude')
+        self.assertEqual(own.returncode, 0, own.stdout + own.stderr)
+
+    def test_empty_and_dash_led_values_are_read_as_typed(self):
+        for args in (['--state=', 'update', '--dismiss', '1.2.3'], ['--vault=', 'recover'], ['--state', '', 'sync']):
+            with self.subTest(args=args):
+                result = self.run_entry('--json', *args)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn('bos olamaz', json.loads(result.stderr)['message'])
+        outside = self.root / 'disarida'
+        outside.mkdir()
+        for args in (['--state=-cache'], ['--state', os.path.join('.', '-cache')]):
+            with self.subTest(args=args):
+                result = run_python(self.vault / 'beyin.py', [*args, 'init'], outside, self.env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['state'], str(outside / '-cache'))
 
     def test_no_subcommand_with_vault_defaults_to_doctor_and_preserves_help_and_errors(self):
         direct_human = self.run_entry('doctor', '--human')
