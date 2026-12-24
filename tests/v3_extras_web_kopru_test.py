@@ -184,6 +184,8 @@ class WebKopruPackTest(unittest.TestCase):
             "---\ntitle: Fatura odemesi\nstatus: open\n---\n# Notlar\nSon gun cuma.\n", encoding="utf-8")
         (self.vault / "tasks" / "bekleyen.md").write_text(
             "---\ndurum: bekliyor\n---\n# Onay Bekleyen\n", encoding="utf-8")
+        (self.vault / "tasks" / "arsiv.md").write_text(
+            "---\ndurum: Arşivlendi\n---\n# Emekli Gorev\n", encoding="utf-8")
         (self.vault / "tasks" / "sonra.md").write_text(
             "---\nstatus: open\n---\n~~~\n# yorum\n~~~\n# Gercek Baslik\n", encoding="utf-8")
         out = self.base / "out" / "BEYIN-OZET.md"
@@ -195,6 +197,7 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertIn("- [open] Acik Gorev (`tasks/t-open.md`)", lines)
         # The Turkish durum field is the task's status when status is missing, as the core reads it.
         self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
+        self.assertNotIn("Emekli Gorev", "\n".join(lines))
 
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {

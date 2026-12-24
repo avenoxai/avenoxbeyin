@@ -591,7 +591,7 @@ def _collect_open_tasks(
         if body is None or rec is None:
             continue
         status_word = core["beyin_v3"]._status_word(rec)
-        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES:
+        if status_word in core["beyin_v3"].CLOSED_TASK_STATUSES | core["beyin_v3"].RETIRED_STATUSES:
             included.pop()
             continue
         # An explicit title wins; else the first H1 outside fenced code (a `# comment` in a
