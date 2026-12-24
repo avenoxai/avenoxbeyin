@@ -2462,8 +2462,10 @@ def main(*, grant_origin=None, gate=None):
         # A refused state write stops the main body before this bookkeeping, so its Stop answers {}
         # (#417); an earlier edit marker must not reopen that path as a block in a state this client
         # cannot write. The writable path keeps its reminder untouched.
+        # An opening mapped from Antigravity's PreInvocation is the user's message as well: its [kaydetme] counts.
+        opening_message = args.harness == 'antigravity' and event == 'SessionStart' and not native_start
         reminder = None if args.metadata_only or sync_note else receipt_reminder(
-            payload, state, args.harness, event, vault=vault, gate=gate)
+            payload, state, args.harness, 'UserPromptSubmit' if opening_message else event, vault=vault, gate=gate)
         if event == "UserPromptSubmit" and reminder:
             notice = (notice + "\n" if notice else "") + reminder["context"] + "\n"
             reminder = None

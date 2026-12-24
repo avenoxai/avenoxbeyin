@@ -1911,6 +1911,39 @@ class HookInstallerTest(unittest.TestCase):
         digest = hashlib.sha256(conversation.encode()).hexdigest()
         self.assertTrue((self.state / 'receipt-reminders' / (digest + '.optout')).exists())
 
+    def test_antigravity_opt_out_in_a_message_that_opens_the_conversation_counts(self):
+        # Without a start marker (a client without SessionStart, or daily maintenance swept an idle
+        # conversation) the message itself opens the conversation; its [kaydetme] is still the user's word.
+        import beyin_v3_retention as retention
+        self.seed()
+
+        def check(conversation):
+            base = {'conversationId': conversation, 'cwd': str(self.vault), 'workspacePaths': [str(self.vault)]}
+            opening = self.invoke(dict(base, invocationNum=0, initialNumSteps=3,
+                                       lastUserInput='Nebula notunu düzelt [kaydetme]'),
+                                  'antigravity', extra=['--event', 'PreInvocation'])
+            self.assertIn('companion protocol', opening['injectSteps'][0]['ephemeralMessage'])
+            digest = hashlib.sha256(conversation.encode()).hexdigest()
+            self.assertTrue((self.state / 'receipt-reminders' / (digest + '.optout')).exists())
+            edit = dict(base, toolCall={'name': 'write_to_file',
+                                        'args': {'TargetFile': str(self.vault / 'notes/task.md')}})
+            self.assertEqual(self.invoke(edit, 'antigravity', extra=['--event', 'PostToolUse']), {})
+            stop = dict(base, fullyIdle=True, executionNum=0, terminationReason='NO_TOOL_CALL', error='')
+            self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop']), {'decision': 'stop'})
+
+        with self.subTest('no native SessionStart'):
+            check('agy-optout-legacy')
+        with self.subTest('start marker swept after an idle day'):
+            conversation = 'agy-optout-idle'
+            start = {'conversationId': conversation, 'cwd': str(self.vault), 'lastUserInput': 'selam'}
+            self.invoke(start, 'antigravity', extra=['--event', 'SessionStart'])
+            marker = self.hook.antigravity_session_marker(self.state, conversation)
+            expired = time.time() - retention.SESSION_MARKER_MAX_AGE_SECONDS - 3600
+            os.utime(marker, (expired, expired))
+            retention.sweep_session_markers(self.state)
+            self.assertFalse(marker.exists())
+            check(conversation)
+
     def test_antigravity_without_session_start_opens_once_then_retrieves(self):
         # A client without SessionStart, or a conversation begun before the update: the first
         # human PreInvocation still opens the conversation, once.
