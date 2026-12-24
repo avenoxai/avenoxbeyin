@@ -253,7 +253,10 @@ def ic_komut(ad, argumanlar):
     if ad == 'cmd':
         for i, a in enumerate(argumanlar):
             if re.fullmatch(r'//?[ck]', a, re.IGNORECASE):  # Git Bash'te //c
-                return ' '.join(argumanlar[i + 1:]), True  # ters bölü kaçış değil, yol ayırıcıdır
+                kalan = argumanlar[i + 1:]
+                if len(kalan) > 1:  # Windows boşluklu sözcüğü tırnağıyla iletir: git -C "a b" reset --hard
+                    kalan = [f'"{s}"' if not s or re.search(r'\s', s) else s for s in kalan]
+                return ' '.join(kalan), True  # ters bölü kaçış değil, yol ayırıcıdır
     return None
 
 

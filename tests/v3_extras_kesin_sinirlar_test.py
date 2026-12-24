@@ -97,6 +97,10 @@ class KesinSinirlarTest(unittest.TestCase):
             'git -C alt submodule foreach --recursive "git reset --hard"', 'cmd /c "git reset --hard"',
             'cmd.exe /d /c git push --force', 'cmd //c "cd alt && git clean -fd"', "bash -c 'git submodule foreach git reset --hard'"))
         self.hepsi('git-destructive', ('cmd /c "git reset --hard"', 'cmd /C C:\\Git\\bin\\git.exe push -f'), arac='PowerShell')
+        for arac in ('Bash', 'PowerShell'):  # boşluklu sözcük iç komutta da tek sözcüktür
+            self.hepsi('git-destructive', (
+                'cmd /c git -C "a b" reset --hard', 'cmd /c "C:\\Program Files\\Git\\bin\\git.exe" push -f'), arac=arac)
+            self.hepsi(None, ('cmd /c git -C "a b" status', 'cmd /c git commit -m "a && git reset --hard"'), arac=arac)
         self.hepsi('no-code-in-vault', ('cmd /c "echo x > a.py"',))
         self.hepsi(None, (
             'git submodule foreach git status', "git submodule foreach 'git clean -nfd'", 'git submodule update --init --force',
