@@ -124,7 +124,7 @@ def sohbet_kaydi(row, previous):
         koken = origin.get("kind") if isinstance(origin, dict) else None
         yazildi = koken == "human" and not yazilmadi(row) and not yazilmadi(attachment)
         ajan = koken in AJAN_KOKENI or any(kayit.get(k) for kayit in (row, attachment) for k in ISTEMCI_KAYDI)
-        row = {**row, "type": "user", "message": {"content": attachment.get("prompt")}}
+        row = {**row, "type": "user", "kuyruk": True, "message": {"content": attachment.get("prompt")}}
         if not yazildi:
             # Yazanı belli değilse metni alınmaz, ama [kaydetme] kullanıcının olabilir: yalnız işareti kalır.
             isaret = None if ajan else KAYDETME.search(HATIRLATMA.sub("", govde(row)))
@@ -389,7 +389,8 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
                 if tur == "user":
-                    isaretli = isaret
+                    if not d.get("kuyruk"):  # cevap sürerken eklenen mesaj aynı turdadır, işareti kaldırmaz
+                        isaretli = isaret
                     kullanici_var |= not isaretli
                 if yeni and not isaretli:
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
