@@ -2544,6 +2544,7 @@ def via_stdlib(url):
         def __init__(self):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
+            self.row_open = False
 
         def handle_starttag(self, tag, attrs):
             if tag in self.skip:
@@ -2552,6 +2553,12 @@ def via_stdlib(url):
                 self.in_title = True
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'tr', 'div', 'section', 'article'):
                 self.parts.append('\n')
+            if tag == 'tr':
+                self.row_open = False
+            elif tag in ('td', 'th') and not self.depth:
+                if self.row_open:
+                    self.parts.append(' | ')  # between cells, as in DOCX tables
+                self.row_open = True
 
         def handle_endtag(self, tag):
             if tag in self.skip and self.depth:
@@ -13519,6 +13526,7 @@ def _agent_fetch_source(url):
         def __init__(self):
             super().__init__(convert_charrefs=True)
             self.skip, self.in_title, self.title, self.parts, self.links = 0, False, [], [], []
+            self.row_open = False
 
         def handle_starttag(self, tag, attrs):
             if tag in ('script', 'style', 'noscript', 'svg', 'math'):
@@ -13527,8 +13535,14 @@ def _agent_fetch_source(url):
                 self.in_title = True
             if self.skip:
                 return
-            if tag in ('p', 'div', 'br', 'li', 'section', 'h1', 'h2', 'h3'):
+            if tag in ('p', 'div', 'br', 'li', 'section', 'h1', 'h2', 'h3', 'tr'):
                 self.parts.append('\n')
+            if tag == 'tr':
+                self.row_open = False
+            elif tag in ('td', 'th'):
+                if self.row_open:
+                    self.parts.append(' | ')  # between cells, as in DOCX tables
+                self.row_open = True
             attributes = dict(attrs)
             value = attributes.get('href') if tag == 'a' else attributes.get('src') if tag in ('audio', 'video', 'source') else None
             if tag == 'meta' and attributes.get('property', '').startswith(('og:audio', 'og:video')):
