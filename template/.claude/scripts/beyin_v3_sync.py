@@ -1558,10 +1558,11 @@ class SyncEngine:
                                  if isinstance(exc, RecursionError) else str(exc)})
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
-        if warnings:
-            # A source broken in place keeps the directory mtime, so --full can still find the old signature here.
+        if warnings or time.time_ns() - stat.st_mtime_ns <= 2_000_000_000:
+            # Drop the stored one too: a source broken in place keeps the directory mtime, and a copy tool
+            # can put back the mtime an earlier signature was stored for.
             db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
-        elif time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
+        else:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
         self._receipts_scanned = True
         return warnings, conflicts
@@ -1641,7 +1642,7 @@ class SyncEngine:
     def _view_issue_state(self, view_issues):
         """Fingerprint of the conflicting views, or None when one cannot be read."""
         try:
-            return _hash(_json(sorted([issue['source'], issue['reason'], _hash(self._path(issue['source']).read_bytes())]
+            return _hash(_json(sorted([issue['source'], issue['reason'], _hash(self._path(issue['source'], existing=True).read_bytes())]
                                       for issue in view_issues)))
         except (ValueError, OSError):
             return None

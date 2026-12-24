@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -276,6 +277,33 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         self.engine.sync(recover_views=True)
         self.assertTrue(self.indexed('mtime-hidden'))
         self.assertIn('Incoming synthetic outcome.', self.view.read_text(encoding='utf-8'))
+
+    def test_a_directory_mtime_put_back_after_a_recent_scan_is_not_a_known_one(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        directory = self.vault / 'receipts'
+        settled = directory.stat().st_mtime_ns
+        self.incoming('just-now')
+        self.engine.sync()
+        self.incoming('mtime-put-back')
+        os.utime(directory, ns=(settled, settled))
+        self.engine.sync()
+        self.assertTrue(self.indexed('just-now'))
+        self.assertTrue(self.indexed('mtime-put-back'))
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes unavailable')
+    def test_a_view_that_became_a_pipe_is_not_opened(self):
+        self.seed_view()
+        self.view.unlink()
+        os.mkfifo(self.view)
+        source, answers = self.view.relative_to(self.vault).as_posix(), []
+        reader = threading.Thread(daemon=True, target=lambda: answers.append(
+            self.engine._view_issue_state([{'source': source, 'reason': 'kept'}])))
+        reader.start()
+        reader.join(10)
+        self.assertEqual(answers, [None])
 
     def test_a_missing_receipts_directory_does_not_settle_a_new_view_edit(self):
         self.damage_view()
