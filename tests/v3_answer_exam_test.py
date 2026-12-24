@@ -1,6 +1,8 @@
 """The answer exam's grader, run check and question data. Never starts a client."""
 from collections import Counter
+from contextlib import redirect_stdout
 import importlib.util
+import io
 import json
 from pathlib import Path
 import unittest
@@ -43,14 +45,14 @@ class GradeTest(unittest.TestCase):
 
 
 class RunCheckTest(unittest.TestCase):
-    def read(self, arm, context=None, servers=(), plugins=(), subtype='success'):
+    def read(self, arm, context=None, servers=(), plugins=(), subtype='success', forbidden=()):
         hook = {'hookSpecificOutput': {'additionalContext': context}} if context else {}
         events = [dict(type='system', subtype='hook_response', output=json.dumps(hook)),
                   dict(type='system', subtype='init', mcp_servers=list(servers), plugins=list(plugins)),
                   dict(type='result', subtype=subtype, result='CEVAP: 36', modelUsage={
                       'm': dict(inputTokens=1, cacheReadInputTokens=20, cacheCreationInputTokens=300, outputTokens=5)}),
                   dict(type='exam', seconds=1.5, error='')]
-        return exam.read_run([json.dumps(event) for event in events], question(['36']), arm)
+        return exam.read_run([json.dumps(event) for event in events], question(['36'], forbidden), arm)
 
     def test_valid_runs(self):
         on, off = self.read('on', exam.CONTEXT_MARK + ': 36 saat'), self.read('off')
@@ -66,6 +68,17 @@ class RunCheckTest(unittest.TestCase):
                              (self.read('off', subtype='error_during_execution'), 'client error')):
             with self.subTest(problem=problem):
                 self.assertEqual((row['grade'], row['valid']), (problem, False))
+
+    def test_the_report_marks_what_the_hook_delivered(self):
+        # The hook's header, before the mark, holds today's date: its 24 is not a delivered value.
+        rows = [self.read('on', 'now=2026-12-24; ' + exam.CONTEXT_MARK + context, forbidden=['24', '48'])
+                for context in (': 36 saat', ': 36 saat (eskiden 48)', ': 24 saat', ': not yok')]
+        self.assertEqual([row['forbidden_in_context'] for row in rows], [False, True, True, False])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            exam.report([*rows, self.read('off', forbidden=['24'])], ['on', 'off'])
+        self.assertIn('on: correct (found), correct (found+trap), correct (trap), correct | off: correct\n',
+                      output.getvalue())
 
 
 class QuestionDataTest(unittest.TestCase):
