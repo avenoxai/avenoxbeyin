@@ -139,6 +139,42 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertIn("Acik urun ozeti.", text)
         self.assertFalse((PACK / "__pycache__").exists())
 
+    def test_ozet_leaves_out_closed_topics_and_old_sessions_under_every_heading_the_core_knows(self):
+        comp = self.vault / "🔮 850-Companion"
+        out = self.base / "BEYIN-OZET.md"
+        threads = {
+            **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
+                "## Closed", "## Closed Threads", "## Kapanan", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
+            "closed first": "# Threads\n\n## Closed Threads\nESKI\n\n## Active Threads\nAKTIF\n",
+            # A fence that never closes, or opened on a list line, must not hide the heading and let closed topics out.
+            "unclosed fence": "# Threads\n\n## Active Threads\nAKTIF\n```bash\nls\n\n## Closed Threads\nESKI\n",
+            "list fence": "# Threads\n\n## Active Threads\nAKTIF\n- ```bash\n  ls\n  ```\n\n## Closed Threads\nESKI\n",
+            "two spaces": "# Threads\n\n## Active Threads\nAKTIF\n\n##  Closed Threads\nESKI\n",
+            "tab": "# Threads\n\n## Active Threads\nAKTIF\n\n##\tKapanan konular\nESKI\n",
+            "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
+        }
+        for name, text in threads.items():
+            with self.subTest(threads=name):
+                (comp / "Threads.md").write_text(text, encoding="utf-8")
+                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+                written = out.read_text(encoding="utf-8")
+                self.assertIn("AKTIF", written)
+                self.assertNotIn("ESKI", written)
+        sessions = {
+            **{h: f"# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n{h}\nESKI\n" for h in (
+                "## Previous", "## Previous Sessions", "## Önceki", "## Önceki kartlar", "## Onceki oturumlar")},
+            "list fence": "# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n- ```bash\n  ls\n  ```\n\n## Previous\nESKI\n",
+            "tab": "# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n##\tÖnceki oturumlar\nESKI\n",
+        }
+        (comp / "Threads.md").write_text("# Threads\n", encoding="utf-8")
+        for name, text in sessions.items():
+            with self.subTest(sessions=name):
+                (comp / "Last-Session.md").write_text(text, encoding="utf-8")
+                self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out))
+                written = out.read_text(encoding="utf-8")
+                self.assertIn("YENI", written)
+                self.assertNotIn("ESKI", written)
+
     def test_ozet_task_line_title_and_status_follow_the_core(self):
         # A shell comment in a code block is not the task's heading, and an explicit title wins.
         (self.vault / "tasks" / "kurulum.md").write_text(

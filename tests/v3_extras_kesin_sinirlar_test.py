@@ -65,7 +65,9 @@ class KesinSinirlarTest(unittest.TestCase):
             '(git reset --hard)', 'echo $(git reset --hard)', "bash -c 'git push --force'", 'git push \\\n --force',
             'bash <<EOF\ngit reset --hard\nEOF'))
         self.hepsi('git-destructive', ('git.exe push --force', "git -C 'C:\\a b' reset --hard",
-                                       'pwsh -Command "git push -f"'), arac='PowerShell')
+                                       'pwsh -Command "git push -f"', 'pwsh -c git push -f'), arac='PowerShell')
+        self.hepsi('git-destructive', ('powershell.exe -NoProfile -Command git reset --hard',
+                                       'powershell -exec bypass -c git push -f', 'powershell -Comm git push -f'))
 
     def test_ordinary_git_passes(self):
         self.hepsi(None, (
@@ -73,7 +75,9 @@ class KesinSinirlarTest(unittest.TestCase):
             'git clean -nfd', 'git revert HEAD', "git commit -m 'git reset --hard yasak'", 'echo git push --force',
             'grep -rn "git push --force" .', 'git log --grep=--force', '# git push --force',
             'git commit -F - <<EOF\ngit reset --hard anlatımı\nEOF', "git commit -m 'a; git push -f'"))
-        self.hepsi(None, ("git commit -m @'\ngit push --force\n'@",), arac='PowerShell')
+        self.hepsi(None, ("git commit -m @'\ngit push --force\n'@", 'pwsh -c git push'), arac='PowerShell')
+        self.hepsi(None, ("bash -c 'git status' git push -f",  # bash -c tek sözcük alır, kalanı $0 ve $1'dir
+                          'pwsh -File not.ps1 -Desc x -Metin "yasak; git push -f"'))  # betiğin argümanı komut değildir
 
     def test_wrappers_and_piped_heredocs_do_not_hide_git(self):
         self.hepsi('git-destructive', (
@@ -85,6 +89,17 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --dry-run --force', 'git push -nf', 'git push -o ci.fast origin main', 'git push -oforce origin main',
             'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
             'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
+
+    def test_heredoc_ends_where_the_shell_ends_it(self):
+        self.hepsi(None, (
+            'cat > a.md <<\\EOF\ngit push --force\nEOF', "cat > a.md <<'END-OF-NOTE'\ngit push --force\nEND-OF-NOTE",
+            "cat > a.md <<'SON NOT'\ngit reset --hard\nSON NOT", 'cat > a.md <<"EOF.1"\ngit reset --hard\nEOF.1',
+            'cat > a.md <<EOF\n  EOF\ngit push --force\nEOF', 'cat > a.md <<EOF\nEOF \ngit push --force\nEOF',
+            'cat > a.md <<-EOF\n\tgit push --force\n\tEOF', 'cat > a.md <<EOF\r\ngit push --force\r\nEOF\r\n'))
+        self.hepsi('git-destructive', (
+            'cat > a.md <<\\EOF\nx\nEOF\ngit push --force', "cat > a.md <<'END-OF-NOTE'\nx\nEND-OF-NOTE\ngit push --force",
+            'cat > a.md <<EOF\nEOF\ngit push --force\nEOF', 'bash <<\\EOF\ngit reset --hard\nEOF',
+            'cat <<< selam\ngit push --force\nselam'))
 
     def test_code_written_into_the_vault_stops(self):
         self.hepsi('no-code-in-vault', (
