@@ -2,7 +2,8 @@
 
 Claude Code, Codex ve benzeri ajanlar ses dinleyemez, videoyu izleyemez. Google'ın Antigravity CLI'ı
 (`agy`) ses ve video dosyasını doğrudan okuyan Gemini modellerini terminalden çağırabiliyor. Bu paket,
-ajanının `agy`'yi alt ajan olarak **kulak ve göz** diye kullanmasının standart yolunu verir:
+ajanının `agy`'yi alt ajan olarak **kulak ve göz** diye kullanmasının standart yolunu verir. İstersen aynı
+işi `--motor codex` ile Codex CLI ve GPT Astra'ya yaptırırsın; hazırlık, istekler ve rapor aynıdır:
 
 1. Dosyayı modelin okuyabileceği hale getirir: küçük kopya, örtüşen dilimler, her dilim 100 MB altında.
    Ses, ekranında kaynağın saati akan küçük bir videoya sarılır; böylece uzun seste zaman kaymaz.
@@ -23,6 +24,9 @@ Paketin içinde yalnız `kulak_goz.py` (tek dosya, Python standart kütüphanesi
 - Antigravity CLI (`agy`) ve açık bir oturum. Kurulum için https://antigravity.google adresindeki
   adımları izle. Antigravity hesabı olan biri ek API anahtarı olmadan kullanır; çağrılar senin
   Antigravity kotandan düşer.
+- Ya da `--motor codex` için Codex CLI (https://developers.openai.com/codex), `codex login` ve ChatGPT hesabında
+  OpenAI'ın Video Understanding aracı. Çağrılar Codex kotandan düşer. Aracın hesabında olup olmadığını
+  `kontrol --motor codex` model çağırmadan söyler.
 
 ## Kurulum
 
@@ -40,7 +44,8 @@ python3 .agents/skills/kulak-goz/kulak_goz.py kontrol
 python3 .agents/skills/kulak-goz/kulak_goz.py sinav --hizli
 ```
 
-`sinav --hizli` iki `agy` çağrısıyla bu makinede kulak ve gözün ne kadar doğru olduğunu ölçer.
+`sinav --hizli` iki `agy` çağrısıyla bu makinede kulak ve gözün ne kadar doğru olduğunu ölçer. Codex için
+aynı komutlara `--motor codex` ekle.
 
 ## Ajana söyleyebileceklerin
 
@@ -48,6 +53,7 @@ python3 .agents/skills/kulak-goz/kulak_goz.py sinav --hizli
 - "Bu taslağı yayından önce izle; boş kare, ekranda kalan pencere, yazım hatası var mı bak, her
   bulguyu kareyle doğrula."
 - "Bu videodan öğren: ses tasarımını ve geçişlerini çöz, tekrar eden kuralları çıkar."
+- "Bu taslağı bir de Astra ile izle, iki modelin bulgularını karşılaştır."
 
 ## Neye güvenebilirsin
 
@@ -69,9 +75,13 @@ makine öğrenimi teknolojilerini geliştirmek için kullanır ve bunları insan
 Sayfa gizli bilgi göndermemeyi söyler. Bu kullanımı Antigravity ayarlarından değiştirebilirsin; Google
 veriyi hizmeti sunmak için yine kullanır. İş hesapları yöneticinin koşullarına tabidir.
 
+`--motor codex` ile dosyaların OpenAI'a yüklenir. Bireysel ChatGPT hesabında içerik model eğitiminde
+kullanılabilir ve bu ChatGPT ayarlarından kapatılabilir; iş hesapları ve API içeriği varsayılan olarak
+kullanılmaz (24 Aralık 2026'da okundu: https://help.openai.com/en/articles/5722486).
+
 Bu yüzden ajan yayımlanmamış ya da özel bir kaydı ilk kez göndermeden önce sana sorar ve içinde
 parola, anahtar ya da kişisel veri olduğunu bildiği dosyayı göndermez. Paket hiçbir anahtar okumaz ve
-yazmaz; `agy` kendi oturumunu kullanır. Çalışma kopyaları varsayılan olarak `~/kulak-goz-is/` altında,
+yazmaz; `agy` ve `codex` kendi oturumlarını kullanır. Çalışma kopyaları varsayılan olarak `~/kulak-goz-is/` altında,
 kasanın dışında durur; işin bitince silebilirsin.
 
 ## Sınırlar
