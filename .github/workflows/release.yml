@@ -108,8 +108,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/setup_v3_poppler.ps1
-      # Pull requests run both gates in v3.yml on this same OS/Python matrix.
-      # Standalone release dispatches must verify the full suite themselves.
+      # Pull requests run both gates in v3.yml, an ordinary one with a single macOS cell (Python 3.13);
+      # maint/train-* pull requests and pushes to main run both. Standalone release dispatches must
+      # verify the full suite themselves.
       - name: Offline contracts
         if: github.event_name == 'workflow_dispatch'
         run: python scripts/run_v3_tests.py --jobs 4
