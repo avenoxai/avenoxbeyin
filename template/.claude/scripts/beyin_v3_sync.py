@@ -512,6 +512,17 @@ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
 # title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
 _PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
+_PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)')
+
+
+def _header_says_private(text):
+    """True when a refused note's header holds the word itself: `visibility: private` above a line
+    sync cannot read, or `tags:` with an unindented `- gizli`. Its path is withheld the same way."""
+    lines = text.splitlines()
+    if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+        return False
+    end = next((i for i, line in enumerate(lines) if i and line.strip() == '---'), len(lines))
+    return any(_PRIVACY_WORD.search(_fold_privacy_token(line)) for line in lines[1:end])
 
 
 def _check_source_size(size):
@@ -1158,9 +1169,11 @@ class SyncEngine:
         raw = path.read_bytes()
         _check_source_size(len(raw))  # grew after the stat
         text = decode_utf8(raw)  # Names CESU-8 and lone surrogates in the warning.
-        if _has_conflict_markers(text):
-            raise ValueError('unresolved git conflict markers; resolve the merge before sync')
-        metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
+        try:
+            metadata, body, privacy_warnings, _ = _parse_frontmatter(text)  # refuses git conflict markers too
+        except (ValueError, RecursionError) as exc:
+            exc.header_says_private = _header_says_private(text)
+            raise
         _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
         if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
             raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
@@ -1410,8 +1423,9 @@ class SyncEngine:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
                     reason = FRONTMATTER_TOO_DEEP if isinstance(exc, RecursionError) else str(exc)
+                    hidden = _PRIVACY_REFUSAL.match(reason) or getattr(exc, 'header_says_private', False)
                     warnings.append({'source': relative, 'kind': 'privacy_refused', 'reason': reason}
-                                    if _PRIVACY_REFUSAL.match(reason) else {'source': relative, 'reason': reason})
+                                    if hidden else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
         self.source_ids = source_ids
         for id in sorted(duplicate):

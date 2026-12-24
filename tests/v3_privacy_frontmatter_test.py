@@ -842,6 +842,25 @@ class PrivacyAliasAgentOutputTest(unittest.TestCase):
         if 'warning_count' in source_sync:
             self.assertEqual(source_sync['warning_count'], 1, label)
 
+    def test_only_sync_names_a_private_note_whose_header_it_cannot_read(self):
+        named = {'notes/Bozuk Ayar.md': '---\nplan: {a: [}\ntitle: Not\n---\nZirkon acik.\n'}
+        held = {
+            'notes/Bosanma Davasi.md': '---\nvisibility: private\nplan: {a: [}\n---\nZirkon dava.\n',
+            'notes/Tahlil Sonucu.md': '---\ntags:\n- GİZLİ\n- ev\n---\nZirkon tahlil.\n',
+            'notes/Maas Pazarligi.md': '---\ntitle: Bir\ntitle: İki\nprivate: true\n---\nZirkon maas.\n',
+        }
+        for name, text in {**named, **held}.items():
+            (self.vault / name).write_text(text, encoding='utf-8', newline='\n')
+        synced = json.loads(self.cli('sync').stdout)
+        self.assertLessEqual({*named, *held}, {w['source'] for w in synced['warnings']})
+        for args in (('context', 'Zirkon'), ('recap',), ('history', 'yok')):
+            with self.subTest(command=args[0]):
+                proc = self.cli(*args)
+                self.assertEqual([name for name in held if Path(name).stem in proc.stdout + proc.stderr], [])
+        shown = json.loads(self.cli('context', 'Zirkon').stdout)['source_sync']
+        self.assertEqual([w['source'] for w in shown['warnings'] if 'source' in w], [*named])
+        self.assertEqual(shown['warning_count'], 5)
+
     def test_only_sync_names_alias_private_notes(self):
         synced = json.loads(self.cli('sync').stdout)
         self.assertEqual(synced['status'], 'degraded')
