@@ -12,9 +12,9 @@ class Review(unittest.TestCase):
         mask.start()
         self.addCleanup(mask.stop)
         self.view = dict(batch="a",project="p",pending=[],rejected=[],messages=[
-            dict(id="x",session="j",text="Kolu sarıya boya",role="user"),
-            dict(id="y",session="k",text="Kolu sarıya boya",role="user"),
-            dict(id="z",session="j",text="Hazır",role="assistant")])
+            dict(id="x",session="j",text="Kolu sarıya boya",role="user",at="2026-10-05T12:00:00+00:00"),
+            dict(id="y",session="k",text="Kolu sarıya boya",role="user",at="2026-10-06T12:00:00+00:00"),
+            dict(id="z",session="j",text="Hazır",role="assistant",at="2026-10-07T12:00:00+00:00")])
         self.item = dict(kind="rule",topic="Kol rengi",source_ids=["x","y"],confidence="high",
                          reason="İki oturumda istendi.",action="Proje kapsamında öner.")
         self.packet = dict(batch="a",notes={},candidates=[self.item])
@@ -28,6 +28,27 @@ class Review(unittest.TestCase):
         for kind in ("merge","skill","link"):
             row = dict(self.item, kind=kind,source_ids=["x","n"])
             self.assertTrue(review.check(self.view,[row],{"n":"Kolu sarıya boya"})["excluded"])
+
+    def test_request_typed_again_on_three_days_makes_a_skill(self):
+        def excluded(ids, kind="skill"):
+            row = dict(self.item, kind=kind, topic="Durum özeti", source_ids=ids)
+            return [r["code"] for r in review.check(self.view,[row],{})["excluded"]]
+        def ask(key, day, session, role="user"):
+            self.view["messages"].append(dict(id=key,session=session,text="nedir durum",role=role,
+                                              at=f"2026-10-{day:02}T12:00:00+00:00"))
+        for key, day in (("d1",5),("d2",6),("d3",7)):
+            ask(key,day,"s"+key)
+        for key in ("e1","e2","e3"):
+            ask(key,8,"s"+key)
+        for key, day in (("f1",5),("f2",6),("f3",7)):
+            ask(key,day,"tek")
+        for key, day in (("g1",5),("g2",6),("g3",7)):
+            ask(key,day,"s"+key,"assistant")
+        self.assertEqual(excluded(["d1","d2","d3"]),[])
+        self.assertEqual(excluded(["f1","f2","f3"]),[], "one session left open for days")
+        for ids in (["d1","d2"],["e1","e2","e3"],["d1","d2","g3"],["g1","g2","g3"]):
+            self.assertEqual(excluded(ids),["insufficient_evidence"], ids)
+        self.assertEqual(excluded(["d1","d2","d3"],"link"),["insufficient_evidence"])
 
     def test_audit_and_open(self):
         notes = {"n":"Kayıt geldi.\n- [ ] Rüzgar yönünü kontrol et.\n- [x] Bitti."}
