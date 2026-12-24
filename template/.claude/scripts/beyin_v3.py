@@ -2072,6 +2072,9 @@ def inside_nested_checkout(root, target):
     return False
 
 
+_WINDOWS_ODD_PATH = re.compile(r'[\\:]|[. ](?:/|\Z)')
+
+
 def _path_redirected(path):
     """Symlinks and Windows reparse points require a fresh realpath check."""
     try:
@@ -3099,7 +3102,8 @@ class MemoryStore:
         the full checks. A folder swapped during the pass goes unseen, so only a caller that
         checks what it delivers again may use this."""
         root = str(self.vault_root)
-        if os.name != "posix" or os.path.realpath(root) != root:
+        # A vault at a drive or filesystem root has no parent for plain_folder to stop below.
+        if os.path.realpath(root) != root or os.path.dirname(root) == root:
             return lambda source: False
 
         @functools.lru_cache(maxsize=None)
@@ -3110,9 +3114,14 @@ class MemoryStore:
         def plain(source):
             if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
                 return False
+            # Windows reads these as another path: a separator, a drive, a stream, a trimmed name.
+            if os.name != "posix" and _WINDOWS_ODD_PATH.search(source):
+                return False
             path = root + "/" + source
             try:
-                return stat.S_ISREG(os.lstat(path).st_mode) and plain_folder(os.path.dirname(path))
+                info = os.lstat(path)
+                return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_reparse_tag", 0)
+                        and plain_folder(os.path.dirname(path)))
             except (OSError, ValueError):
                 return False
         return plain
