@@ -2567,7 +2567,8 @@ class SyncEngine:
         if not row:
             raise RevisionConflict('created task missing from projection')
         record = json.loads(row[0])
-        if any(record.get(key) != value for key, value in metadata.items()) or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
+        # Not the revision: sync lifts the id of a deleted task above its old one (#762). The hash proves the file.
+        if any(record.get(key) != value for key, value in metadata.items() if key != 'revision') or record['source_sha256'] != _hash(intended) or path.read_bytes() != intended.encode('utf-8'):
             raise RevisionConflict('created task metadata or source readback mismatch')
         self._record_redactions(redacted)
         warnings, withheld = agent_sync_warnings(result['warnings'])
