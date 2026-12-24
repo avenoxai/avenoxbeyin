@@ -423,6 +423,38 @@ class UpdateMessageTest(unittest.TestCase):
         self.assertTrue(entry.release_notes_url({'version': 'x'}).endswith('/releases/latest'))
 
 
+class SkillSyncMessageTest(InstalledCase):
+    def test_replaced_copies_their_source_and_the_backup_are_named(self):
+        self.beyin('skill-sync')
+        edited = self.vault / '.kiro/skills/beyin/SKILL.md'
+        edited.write_text(edited.read_text(encoding='utf-8') + '\nBenim kuralım.\n', encoding='utf-8', newline='\n')
+        before = (self.vault / '.agents/skills/beyin/SKILL.md').read_bytes()
+        result = self.data('skill-sync')
+        rows = {row['copy']: row for row in result['overwritten']}
+        self.assertIn('.agents/skills/beyin', rows)
+        for row in rows.values():
+            self.assertEqual((row['skill'], row['source']), ('beyin', '.kiro/skills/beyin'))
+            self.assertEqual((self.vault / row['backup'] / 'SKILL.md').read_bytes(), before)
+        human = entry.human_result(result, 'skill-sync')
+        self.assertIn('Üzerine yazıldı: .agents/skills/beyin (yeni içerik: .kiro/skills/beyin). Eski hali: .agents/.skill-backups/', human)
+        self.assertNotIn('overwritten', self.data('skill-sync'))  # nothing left to replace
+
+    def test_a_skill_that_was_not_synced_is_named(self):
+        self.beyin('skill-sync')
+        for root in ('.agents', '.claude'):
+            path = self.vault / root / 'skills/veri-cek/SKILL.md'
+            path.write_text(path.read_text(encoding='utf-8') + root, encoding='utf-8', newline='\n')
+        human = self.beyin('skill-sync', '--human')
+        self.assertIn('Eşitlenmedi: veri-cek.', human)
+        self.assertIn('.claude/skills/veri-cek', human)
+        self.assertNotIn('tamamlandi', human)
+
+    def test_parts_names_what_lives_outside_the_vault(self):
+        last = self.beyin('parts', '--human').splitlines()[-1]
+        for command in ('kapi kaldir', 'yakala kaldir', 'launcher uninstall', 'bridge --harness claude --uninstall'):
+            self.assertIn(PY + ' beyin.py ' + command, last)
+
+
 class RollbackMessageTest(InstalledCase):
     def test_a_rollback_of_the_first_install_says_it_removes_beyin(self):
         self.assertTrue(entry.rollback_removes_beyin(self.state))

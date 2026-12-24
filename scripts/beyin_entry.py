@@ -1415,6 +1415,33 @@ def update_conflict_text(message):
     return '\n'.join(lines)
 
 
+def skill_sync_lines(result):
+    """What a skill sync did: the skills it left alone, the copies it replaced and where the old ones are."""
+    synced = result.get('synced') or []
+    lines = ['Beceriler eşitlendi (' + str(len(synced)) + ')' + (': ' + ', '.join(map(plain_text, synced)) if synced else '') + '.']
+    for name in result.get('conflicts') or []:
+        name = plain_text(name)
+        lines.append('Eşitlenmedi: ' + name + '. Kopyaları birbirinden farklı ya da biri silinmiş; hiçbirine dokunulmadı. '
+                     f'.agents/skills/{name}, .claude/skills/{name} ve .kiro/skills/{name} klasörlerini karşılaştırın, doğru olanı '
+                     'ötekilerin yerine koyun, sonra çalıştırın: ' + python_command() + ' beyin.py skill-sync')
+    for name in result.get('too_large') or []:
+        lines.append('Eşitlenmedi: ' + plain_text(name) + '. Klasör eşitlemek için çok büyük.')
+    for row in result.get('overwritten') or []:
+        lines.append('Üzerine yazıldı: ' + plain_text(row.get('copy')) + ' (yeni içerik: ' +
+                     plain_text(row.get('source') or 'aynı becerinin öteki kopyası') + '). Eski hali: ' + plain_text(row.get('backup')))
+    return lines
+
+
+OUTSIDE_PARTS = (  # what Beyin writes outside the vault, only when the user set it up, and the command that removes it
+    ('Kapı', 'kapi kaldir'), ('Yakala', 'yakala kaldir'), ('`beyin` terminal komutu', 'launcher uninstall'),
+    ('genel köprü', 'bridge --harness claude --uninstall (öteki istemciler için claude yerine codex, antigravity ya da opencode)'))
+
+
+def outside_parts_line():
+    return ('Kasanın dışında duran ve bu listede olmayan parçalar (yalnız siz kurduysanız): ' + '; '.join(
+        name + ', kaldırmak için ' + python_command() + ' beyin.py ' + command for name, command in OUTSIDE_PARTS) + '.')
+
+
 def learning_review_line(review):
     return (f"Son 7 günden {review['reviewed']} iş kaydı incelendi. "
             f"Öğrenilen satırı {review['missing_label']} kayıtta eksik, {review['empty_label']} kayıtta boş. "
@@ -1721,10 +1748,12 @@ def human_result(result, command, installed_version=None):
         return format_human(result)
     if command == 'parts':
         from beyin_v3_parts import format_human
-        return format_human(result)
+        return format_human(result) + '\n' + outside_parts_line()
     if command == 'skill-import' and 'findings' in result:
         from beyin_v3_imports import format_human
         return format_human(result)
+    if command in ('skill-sync', 'skill-import') and 'synced' in result and status != 'off':
+        return '\n'.join(skill_sync_lines(result))
     if command == 'companion-compact':
         if result.get('status') == 'off':
             return 'seed/companion kapalı veya beklemede. Hiçbir şey taşınmadı.'

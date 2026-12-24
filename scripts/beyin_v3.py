@@ -1013,6 +1013,51 @@ def sync_blocked(message):
     return exc
 
 
+def skill_backups(vault):
+    """Every parked skill copy beside the three skill roots, vault-relative."""
+    found = set()
+    for root in (".agents", ".claude", ".kiro"):
+        try:
+            found.update(root + "/.skill-backups/" + name for name in os.listdir(vault / root / ".skill-backups")
+                         if name.startswith(".v3-backup-"))
+        except OSError:
+            pass
+    return found
+
+
+def skill_overwrites(vault, before, present, relocated=()):
+    """What a skill sync replaced: the copy, the folder its new content came from and the old copy.
+
+    sync_skills parks each replaced folder as <root>/.skill-backups/.v3-backup-<name>-<32 hex>; a
+    backup that was not there before is therefore one overwritten copy. `present` holds the real
+    skill folders seen before the sync, the only possible sources."""
+    made = {}
+    for backup in sorted(skill_backups(vault) - before):
+        root, _, parked = backup.split("/")
+        match = re.fullmatch(r"\.v3-backup-(.+)-[0-9a-f]{32}", parked)
+        if match and parked not in relocated:
+            made.setdefault(match[1], []).append((root + "/skills/" + match[1], backup))
+    rows = []
+    for name, copies in sorted(made.items()):
+        replaced = {copy for copy, _ in copies}
+        source = next((root + "/skills/" + name for root in (".agents", ".claude", ".kiro")
+                       if root + "/skills/" + name in present and root + "/skills/" + name not in replaced), None)
+        rows += [{"skill": name, "copy": copy, "source": source, "backup": backup} for copy, backup in copies]
+    return rows
+
+
+def skill_folders(vault):
+    """The real (not linked) skill folders of the three roots, vault-relative."""
+    found = set()
+    for root in (".agents", ".claude", ".kiro"):
+        try:
+            with os.scandir(vault / root / "skills") as entries:
+                found.update(root + "/skills/" + entry.name for entry in entries if entry.is_dir(follow_symlinks=False))
+        except OSError:
+            pass
+    return found
+
+
 GIT_CONFLICT_REPAIR = ('Dosyada git cakisma isaretleri var: iki surumu birlestirip <<<<<<<, ======= ve >>>>>>> '
                        'satirlarini kaldirin. ')
 
@@ -4094,7 +4139,11 @@ def main(argv=None, return_result=False, outside_check=True):
                 result = {'status': 'off', 'part': 'jobs/skill-mirror', 'synced': [], 'conflicts': [],
                           'note': 'jobs/skill-mirror .beyin-parts.json ile kapalı; skill kökleri eşitlenmedi.'}
             else:
+                backups, folders = skill_backups(vault), skill_folders(vault)
                 result = load_skills().sync_skills(vault, state)
+                overwritten = skill_overwrites(vault, backups, folders, result.get('relocated_backups') or ())
+                if overwritten:
+                    result['overwritten'] = overwritten
         elif skill_plan:
             _ensure_scripts_path()
             import beyin_v3_imports as imports
