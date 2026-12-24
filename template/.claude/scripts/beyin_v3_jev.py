@@ -983,6 +983,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     result = PackedContext(context, **packed)
     result.sources, result.wider = packed.sources, packed.wider  # the final envelope repacks from these
     result.extensions = packed.extensions
+    result.seconds = getattr(context, 'seconds', {})
     result.evidence = {ident: evidence[ident] for ident in selected_ids if ident in evidence}
     result['jev'] = dict(dropped=len(known - selected_ids), added=len(selected_ids - known))
     return result
