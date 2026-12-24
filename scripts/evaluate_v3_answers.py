@@ -11,6 +11,8 @@ The second command is the exam: every question, brain on and off, `--repeat` tim
 
 `--exam tests/fixtures/v3/answer_exam_stale.json` asks 40 questions about out-of-date notes instead.
 Compare changes on `--half dev` and read `--half held-out` once, at the end. `--arm on` skips "off".
+`--inside` starts the agent in the vault, with the working folder under projects/: it can then open the
+notes too, as in a default install, where only a session in the vault gets notes with each prompt.
 
 Each run gets a new synthetic vault with Beyin installed from this checkout and a separate working
 folder. The agent can read the working folder, not the vault: only the installed hooks bring notes.
@@ -95,7 +97,8 @@ def ask(args, exam, question, arm, raw):
         prompt += '\n\nBilgi:\n' + '\n'.join(evidence)
     with tempfile.TemporaryDirectory(prefix='beyin-exam-') as temp:
         root = Path(temp).resolve()
-        vault, work = root / 'vault', root / exam.get('folder', 'pusula')
+        vault, folder = root / 'vault', exam.get('folder', 'pusula')
+        work = vault / 'projects' / folder if args.inside else root / folder
         write_files(vault, exam['vault'])
         write_files(work, exam['work'])
         setup = dict(env=environment('on'), check=True, capture_output=True, timeout=120)
@@ -109,8 +112,8 @@ def ask(args, exam, question, arm, raw):
                    '--output-format', 'stream-json', '--verbose', '--include-hook-events']
         start = time.perf_counter()
         try:
-            done = subprocess.run(command, cwd=work, env=environment(arm), stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=300)
+            done = subprocess.run(command, cwd=vault if args.inside else work, env=environment(arm),
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
             output, error = done.stdout, done.stderr.decode('utf-8', 'replace')[-500:]
         except subprocess.TimeoutExpired as expired:
             output, error = expired.stdout or b'', 'timeout'
@@ -174,6 +177,7 @@ def main():
     parser.add_argument('--exam', type=Path, default=EXAM, help='question file')
     parser.add_argument('--half', choices=('dev', 'held-out'), help='ask only this half of the questions')
     parser.add_argument('--arm', choices=('on', 'off'), help='run only this arm')
+    parser.add_argument('--inside', action='store_true', help='start the agent in the vault')
     parser.add_argument('--repeat', type=int, default=2)
     parser.add_argument('--jobs', type=int, default=3, help='runs at the same time')
     parser.add_argument('--repo', type=Path, default=ROOT, help='trusted checkout to install Beyin from')
@@ -190,6 +194,8 @@ def main():
     setup = dict(model=args.model, check=args.check, exam_sha256=hashlib.sha256(args.exam.read_bytes()).hexdigest(),
                  repo=str(args.repo), commit=subprocess.run(['git', '-C', args.repo, 'rev-parse', 'HEAD'],
                                                             capture_output=True, text=True).stdout.strip())
+    if args.inside:
+        setup['inside'] = True
     args.out.mkdir(parents=True, exist_ok=True)
     saved = args.out / 'setup.json'
     if saved.exists() and json.loads(saved.read_text(encoding='utf-8')) != setup:
