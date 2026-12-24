@@ -127,6 +127,8 @@ Uzun komut çıktıları sohbeti doldurmasın istersen [Uzun çıktı](extras/uz
 
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
+Notlarının birbirine nasıl bağlandığını ve o anda hangisinin okunduğunu ya da yazıldığını görmek için [Canlı ağ](extras/canli-ag/README.md): kasanı üç boyutlu, canlı bir galaksi olarak gösteren, yalnız okuyan ve elle başlatılan yerel sayfa.
+
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
 
 Notlarını ve oturumlarını arada bir gözden geçirip öneri çıkarmak için [Rüya](extras/ruya/README.md): isteğe bağlı, kapalı gelir; model kullanan bölümleri veri paylaşımı ve ücret için ayrıca izin ister.
