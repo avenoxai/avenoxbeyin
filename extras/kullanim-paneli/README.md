@@ -16,6 +16,9 @@ değiştirmez; kendi yerel (`127.0.0.1`) sunucusuyla ayrı çalışır.
 - **Ölçülen vs. tahmin:** API cevabındaki `usage` alanları (input, output, cache yazma 5m/1h, cache
   okuma) ölçülen değerlerdir. Araç çıktıları, hook bağlamı ve açılış bileşenleri karakter
   uzunluğundan (`4 karakter ≈ 1 token`) tahmin edilir ve arayüzde `tahmin` etiketiyle gösterilir.
+- **Bekleyen subagent'lar:** Subagent cache'i varsayılan olarak beş dakika yaşar. Beş dakikadan uzun
+  bekleyip bağlamını yeniden yazan istekler ölçülen `usage` sayılarından bulunur. En az iki kez
+  olmuşsa ve subagent cache yazmalarının onda birini geçiyorsa bir gözlem satırı çıkar.
 - **Jev istatistikleri:** `<state klasörü>/jev-calls.jsonl` varsa günlük çağrı sayısı, gecikme
   medyanı ve p95, degraded oranı, hata kodları ve cache isabeti gösterilir. Maliyet yalnız
   `jev-fiyat.json` dosyasına sayı yazıldığında hesaplanır; `null` ise `"fiyat girilmedi"` yazar.
