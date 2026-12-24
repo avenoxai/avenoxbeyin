@@ -43,6 +43,23 @@ class RebuildRegressionTest(unittest.TestCase):
             self.assertNotEqual(yakala.canonical(page + other), yakala.canonical(page), other)
         self.assertNotEqual(yakala.canonical(page + '?id=5&utm_source=a'), yakala.canonical(page + '?id=6'))
 
+    def test_parameters_that_only_look_like_trackers_still_choose_the_page(self):
+        page = 'https://example.org/harita?'
+        for one, two in (('utm_zone=35', 'utm_zone=36'), ('utm_source=x;id=5', 'utm_source=x;id=6')):
+            self.assertNotEqual(yakala.canonical(page + one), yakala.canonical(page + two), one)
+
+    def test_the_card_with_this_very_address_gets_the_new_note(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vault = Path(folder)
+            page = 'https://example.org/yazi'
+            tracked = yakala.capture(vault, url=page + '?utm_source=x')
+            box = (vault / tracked['path']).parent
+            for name, url, status in (('a', page + '?utm_source=x', 'islendi'), ('b', page, 'bekliyor')):
+                yakala.write_card(box / (name + '.md'), {'tur': 'yakala', 'durum': status, 'url': url}, '# kart')
+            (vault / tracked['path']).unlink()
+            again = yakala.capture(vault, url=page, why='not')
+            self.assertEqual((again['id'], again['durum']), ('b', 'bekliyor'))
+
     def test_documented_trackers_are_the_ignored_ones(self):
         text = (Path(__file__).resolve().parents[1] / 'docs/v3/YAKALA.md').read_text(encoding='utf-8')
         named = re.search(r'izleme parametreleri \(([^)]*)\)', text)

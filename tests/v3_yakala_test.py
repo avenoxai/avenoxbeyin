@@ -284,6 +284,17 @@ class YakalaUnitTest(unittest.TestCase):
         yakala.capture(self.vault, url=url, text='ikinci seçim')
         self.assertEqual(read()[0], '> Toplantı 14:00\n> bütçe 1500 TL\n\n> ikinci seçim')
 
+    def test_later_mail_selection_is_not_repeated_and_names_the_doubt(self):
+        for url, doubt in (('https://mail.google.com/mail/u/0/#inbox', True),
+                           ('https://outlook.live.com/mail/0/inbox/id/AQ1', False)):
+            card_id = yakala.capture(self.vault, url=url, text='ilk')['id']
+            read = lambda: yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})
+            self.assertNotIn('baska bir maile', read()[2])
+            yakala.capture(self.vault, url=url, text='ilk')
+            text, _, note = read()
+            self.assertEqual(text, '> ilk')
+            self.assertEqual('baska bir maile' in note, doubt, url)
+
     def test_two_gmail_threads_never_share_a_card(self):
         box = 'https://mail.google.com/mail/u/0/'
         first, second = 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtR', 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtS'
