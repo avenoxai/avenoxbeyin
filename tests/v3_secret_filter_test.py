@@ -770,6 +770,17 @@ class SecretFilterTest(unittest.TestCase):
         (self.state / 'secret-patterns.txt').write_text('değiştirilmedi.\n', encoding='utf-8')
         self.assertEqual(self.engine._protect(status), ('Şifre: [REDACTED]', 1))
 
+    def test_quoted_windows_tool_paths_keep_password_flags_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        base = 'C:\\Program Files\\Araclar\\'
+        for command in ('& "%smysql.exe" -u root -p%s app', "& '%smysqldump.exe' -uroot -p%s app",
+                        '& "%sdocker.exe" login -u ci -p %s', '& "%sredis-cli.exe" -a %s ping',
+                        '"%ssshpass.exe" -p %s ssh host', '& "%scurl.exe" -u admin:%s https://ornek.test'):
+            self.assert_flag_value_masked(command % (base, value), value)
+        for text in ('& "%smysql.exe" -u root -p app' % base, '& "%sdocker.exe" run -p 8080:80 nginx' % base,
+                     'find . -name "mysql" -print', 'where "curl.exe" ve sonra mkdir -u deneme'):
+            self.assert_flag_text_kept(text)
+
     def test_status_exception_in_free_text_metadata_only(self):
         save(self.vault, {'secret_filter': True})
         result = self.engine.task_create('tasks/status.md', 'Body.', {
