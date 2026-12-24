@@ -21,6 +21,9 @@ MIN_USABLE_EXCERPT = 50
 IDENTITY_WARN_SHARE = 400
 # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
 IDENTITY_SHARE = .25
+# Beside a core that fills the budget, the identity's floor may take at most this part of the
+# room the topic overview has (#1239).
+IDENTITY_TOPIC_SHARE = .25
 # Pinned identity items (#1239) take at most this share of the opening budget.
 IDENTITY_PIN_SHARE = .10
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
@@ -2558,6 +2561,19 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                 goal = len(body) if name == 'Kurallar.md' else needs[i]
                                 minimum[i] += max(0, min(available - sum(minimum), goal - minimum[i]))
             if sum(minimum) <= available:
+                # The identity that opens keeps its floor here too (#1239): what the spare room
+                # cannot cover comes out of the topic overview, up to IDENTITY_TOPIC_SHARE of it.
+                # The rules and the newest handoff card never pay for it.
+                for i, (_, _, name) in enumerate(parts):
+                    short = lengths[i] - minimum[i] if name == identity else 0
+                    if short > 0:
+                        spare = available - sum(minimum)
+                        for topic, item in enumerate(parts):
+                            if item[2] == 'Threads.md' and spare < short:
+                                give = min(short - spare, int(minimum[topic] * IDENTITY_TOPIC_SHARE))
+                                minimum[topic] -= give
+                                spare += give
+                        minimum[i] += min(spare, short)
                 for i, want in enumerate(reserve):
                     if want > minimum[i]:
                         minimum[i] += min(available - sum(minimum), want - minimum[i])

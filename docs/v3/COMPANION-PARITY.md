@@ -263,8 +263,13 @@ Düzeltme dört parçadır:
   yeni devir kartı ve konu özeti alır (#528). Onlardan kalan yer, bilgi haritası, receipt, eski
   kartlar ve kırpılan açılışta gelen vadesi gelmiş görev özeti gibi isteğe bağlı parçalardan önce
   etkin kimliğe gider; kimliğin bu korunan payı bütçenin en çok dörtte biridir (`IDENTITY_SHARE`,
-  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Bu ölçüm de
-  bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
+  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Korunan
+  parçalar bütçeyi doldurduğunda etkin kimliğe yine de küçük bir taban ayrılır: bütçenin en çok
+  %8'i (`FLOORS`). Artan yer yetmezse taban konu özetinden, oradaki yerin en çok dörtte birinden
+  (`IDENTITY_TOPIC_SHARE`) karşılanır; o açılışta konu satırları kısalabilir, son konular yalnız
+  başlığıyla gelebilir ya da özetin dışında kalabilir. Kurallar ve en yeni kart tabandan
+  etkilenmez. `Threads.md` hiç yoksa ya da bütçe en alt sınıra yakınsa kimlik yine yalnız okuma
+  işaretiyle gelebilir. Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`

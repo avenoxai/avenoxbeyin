@@ -255,7 +255,11 @@ class NarrowOpeningTest(unittest.TestCase):
                     if budget == 9500:
                         self.assertEqual(len(rules), self.RULES)
                         self.assertEqual(len(steps), self.TOPICS)
-                        self.assertGreater(identity, identity_before, 'the identity opens beyond its head')
+                        # Beyond the head it gets without the floor this path gives it too (#1239).
+                        with patch.object(companion, 'IDENTITY_SHARE', 0), \
+                                patch.dict(companion.FLOORS, {'Core.md': 0}):
+                            head = self.opening(harness, budget)[2]
+                        self.assertGreater(identity, head, 'the identity opens beyond its head')
 
     def test_after_compaction_the_sessions_own_card_still_opens_once(self):
         # Older cards are optional detail, so the identity's share can move this session's own
