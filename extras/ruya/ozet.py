@@ -49,7 +49,9 @@ GIZLI = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pa
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
 # Kullanıcının "bunu saklama" işaretleri (weekly.PRIVATE ile aynı): mesaj da ona verilen cevap da özete girmez.
 KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]")
-HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook")
+HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook",
+             # İstemcinin kullanıcı satırı olarak yazdığı, kullanıcının yazmadığı metin (sohbet geri doldurması da saymaz).
+             "another claude session sent a message:", "[request interrupted by user")
 
 OZET, ISARET = "ruya-ozet.md", ".ruya-kosu"
 JEV_ONIZLEME, JEV_SONUC = "jev-onizleme.jsonl", "jev-sonuc.jsonl"
