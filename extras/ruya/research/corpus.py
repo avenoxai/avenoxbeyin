@@ -494,6 +494,22 @@ class Exclusions:
             if not restricted_link(line):
                 continue
             blocked.add(i)
+            # A source on its own list item belongs only to that item, including nested paragraphs.
+            item = re.match(r"^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?", line)
+            if item and canonical(LINK_RE.sub("", line[item.end():])).strip(" :") in ("", "source", "kaynak"):
+                indent = len(item[1].expandtabs(4))
+                for j in range(i+1, len(lines)):
+                    if not lines[j].strip():
+                        continue
+                    child = lines[j].expandtabs(4)
+                    if len(child) - len(child.lstrip(" ")) <= indent:
+                        # Markdown permits a wrapped paragraph to lose its indentation.
+                        # A blank line or a new list/block at this level ends that paragraph.
+                        if not lines[j-1].strip() or re.match(
+                                r"^\s*(?:(?:[-+*]|\d{1,9}[.)]|#{1,6})(?:\s|$)|>|~{3,}|\x60{3,})", child):
+                            break
+                    blocked.add(j)
+                continue
             # A standalone source link also scopes the immediately preceding paragraph.
             if canonical(LINK_RE.sub("",line)).strip(" \t-*[]:") in ("", "source", "kaynak"):
                 j = i-1
