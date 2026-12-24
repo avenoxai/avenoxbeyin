@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -575,6 +576,15 @@ class CheckCommandTest(unittest.TestCase):
         code, payload = self.run_check(lambda n: f"/fake/{n}" if n in self.TOOLS else None, run)
         self.assertEqual(code, 1)
         self.assertIn("oturum ve kota", payload["ozet"]["engel"])
+
+    def test_piped_output_is_utf8_on_a_legacy_code_page(self):
+        # Windows gives a pipe the local code page; an agent reads the bytes as UTF-8.
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+        for args, expected in ((["istekler"], "Ne anlatıldığını"), (["sor", "yok.wav", "?"], "bulunamadı")):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, str(PACK / "kulak_goz.py"), *args], env=env,
+                                        capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+                self.assertIn(expected, (result.stdout + result.stderr).decode("utf-8"))
 
     def test_missing_agy_through_main_prints_turkish_error(self):
         err = io.StringIO()
