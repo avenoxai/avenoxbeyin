@@ -295,7 +295,9 @@ def _step_end(content, start, end):
     Compaction reads an undated line as part of the dated update above it and moves the oldest
     first, so a step after an older update (newest-first topics) would leave with it."""
     lines = LINE.findall(content[start:end])
-    parsed = blocks(lines, "Threads.md")
+    # The topic's only next-step field stays live on its own, but a second one later makes it part
+    # of the update above it again, with whatever was written below it. So it does not count here.
+    parsed = [block for block in blocks(lines, "Threads.md") if block["kind"] == "entry" or not block.get("field")]
     keys = [block["key"] for block in parsed if block["kind"] == "entry"]
     if parsed[-1]["kind"] != "entry" or keys[-1] == max(keys):
         return end

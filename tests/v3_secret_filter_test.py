@@ -780,6 +780,41 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_sql_server_tool_password_flags_are_redacted(self):
+        value = 'Synth3ticValue99xyz'
+        for text, kept in (('sqlcmd -S srv -U sa -P %s -Q "SELECT 1"', '-Q "SELECT 1"'), ('sqlcmd -S srv -Usa -P%s', '-Usa -P'),
+                           ("/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P '%s' -i a.sql", '-i a.sql'),
+                           ('sqlcmd.exe -S "tcp:srv,1433" -d Satis -U sa -P "%s"', '-d Satis'), ('osql -E -S srv -P %s', '-E -S srv'),
+                           ('bcp Satis.dbo.Urun out urun.dat -c -S srv -U sa -P %s', 'out urun.dat'),
+                           ('bcp "SELECT 1" queryout a.dat -c -U sa -P %s -S srv', '-S srv')):
+            with self.subTest(text=text):
+                filtered, count = redact(text % value, self.state)
+                self.assertEqual(count, 1)
+                self.assertNotIn(value, filtered)
+                self.assertIn(kept, filtered)
+        # Integrated login, statistics (-p), variables, placeholders and prose hold no password.
+        for text in ('sqlcmd -S srv -E -Q "SELECT 1"', 'sqlcmd -S srv -E -p 1', 'sqlcmd -S srv -U sa -P "$SA_PASSWORD"',
+                     'sqlcmd -S srv -U sa -P $(SA_PASS9)', 'sqlcmd -S srv -U sa -P <parola>', 'sqlcmd -S srv -U sa -P',
+                     'sqlcmd -P yerine -E kullan', 'sqlcmd kur, sonra ssh -P dosya99 h', 'scp -P 2222 a h:b',
+                     'bcp yerine sqlpackage -P dosya99'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_sql_server_rule_masks_a_weak_attached_value_and_hides_no_other_match(self):
+        # Attached to the flag it is a password even as a plain word, as in mysql -psecret.
+        self.assert_flag_value_masked('sqlcmd -S srv -Usa -Pgizlim', 'gizlim')
+        for text in ('sqlcmd -Parola', 'sqlcmd -S srv -Password', "sqlcmd -P'yi kullanma"):
+            self.assert_flag_text_kept(text)
+        # Another tool's password among its arguments, and a custom literal with a separator in
+        # it, were masked before this rule existed.
+        value = 'Synth3ticValue99xyz'
+        for text in ('osql -E yerine mysql -uroot -p%s -P 3306 db', 'sqlcmd -S srv -U sa -P sshpass -p %s ssh h',
+                     'sqlcmd -S srv -E sshpass -p %s scp -P 2222 a h:b'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        (self.state / 'secret-patterns.txt').write_text('S3ntetik;Deger99\n', encoding='utf-8')
+        self.assertEqual(redact('sqlcmd -U sa -P S3ntetik;Deger99', self.state), ('sqlcmd -U sa -P [REDACTED]', 1))
+
     def assert_flag_value_masked(self, text, value):
         """The value is gone in the note, in its JSON form and in a card's JSON inside JSON, and a
         masked text is clean, or every later edit and Jev query of the note would be refused."""
@@ -1518,7 +1553,7 @@ class SecretFilterTest(unittest.TestCase):
                      'mysql -a "' * 12000, 'mysql -p"a ' * 12000, 'mysql \\\n' * 15000, 'mysql -' + 'a' * 100000,
                      'mysql -p' + '\\a' * 50000, 'mysql -p' + "a'b" * 40000, 'mysql' + ' ' * 100000 + 'x',
                      'docker login ' * 10000, 'docker -a login -a ' * 6000, 'sshpass -P a -v ' * 8000,
-                     'redis-cli -h a ' * 8000):
+                     'redis-cli -h a ' * 8000, 'sqlcmd -S a ' * 8000, 'bcp a out b -c ' * 6000):
             with self.subTest(text=text[:12], length=len(text)):
                 # The bound is relative to plain text of the same length on this machine, so a slow
                 # runner does not fail a linear scan; a quadratic one is thousands of times slower.
