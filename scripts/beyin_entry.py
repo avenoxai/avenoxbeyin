@@ -2461,7 +2461,7 @@ def main(argv=None):
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.
-    guide = argv[:1] == ['rehber']
+    guide = command == 'rehber'
     if human or guide:
         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
         # write redirected human output as UTF-8 so stored text and paths survive intact.
@@ -2482,7 +2482,7 @@ def main(argv=None):
         if guide:  # The beyin skill's steps: text beside the runtime, so no state, index or CLI is needed.
             _guard_scripts_folder(vault / '.claude/scripts')
             import beyin_v3_rehber
-            return beyin_v3_rehber.main(argv[1:], vault, force_json, print_error)
+            return beyin_v3_rehber.main(argv[argv.index(command) + 1:], vault, force_json, print_error)
         try:  # shown only; a stamp that does not decode is unknown, as in --version
             installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
         except (OSError, UnicodeError):

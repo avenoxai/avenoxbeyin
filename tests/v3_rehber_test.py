@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -126,6 +127,31 @@ class RehberTest(unittest.TestCase):
         error = json.loads(wrong.stderr)
         self.assertEqual((set(error), error['error']), ({'error', 'message'}, 'SystemExit'))
         self.assertEqual(snapshot(self.base), before)
+
+    def test_help_lists_the_command_and_a_leading_vault_option_works(self):
+        self.installer.install(self.vault, self.state)
+        entry = [sys.executable, str(self.vault / 'beyin.py')]
+        run = lambda *args: subprocess.run([*entry, *args], cwd=self.vault, env=inherited_env(HOME=str(self.base)),
+                                           stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertRegex(run('--help').stdout.decode('utf-8'), r'(?m)^    rehber ')
+        self.assertEqual(run('--vault', '.', 'rehber', 'gorev').stdout, self.run_guide('gorev').stdout)
+        # The CLI module lists the name for --help only; it must not fall through to another command.
+        direct = subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_cli.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), 'rehber'], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertEqual(direct.returncode, 1)
+        self.assertIn('beyin.py rehber', json.loads(direct.stderr)['message'])
+
+    def test_the_receipt_sample_in_the_skill_runs_as_written(self):
+        self.installer.install(self.vault, self.state)
+        (self.vault / 'notes').mkdir(exist_ok=True)
+        (self.vault / 'notes/kaynak.md').write_text('# Kaynak\n', encoding='utf-8')
+        sample = re.search(r'```sh\n(python3 beyin\.py receipt .*?)\n```', self.skill, re.S)[1]
+        done = subprocess.run([sys.executable, *shlex.split(sample)[1:], '--json'], cwd=self.vault,
+                              env=inherited_env(HOME=str(self.base)), capture_output=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('hint', json.loads(done.stdout).get('learning') or {})  # its learning line is recognised
+        written = ''.join(path.read_text(encoding='utf-8') for path in (self.vault / 'daily').rglob('*.md'))
+        self.assertRegex(written, r'(?m)^\W*Öğrenilen: ')
 
     def test_switched_off_identity_protocol_is_not_handed_out(self):
         self.switch_identity_off()

@@ -2220,6 +2220,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     doctor_parser.add_argument("--query", default=None,
                                help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
+    sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
                            help="Opt-in OS notification when the result changes; issue kinds and counts only")
@@ -2710,6 +2711,8 @@ def main(argv=None, return_result=False, outside_check=True):
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
         if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
+        if args.command == "rehber":  # listed for --help; beyin.py answers it before it loads this CLI
+            raise ValueError("use beyin.py rehber <name>")
         if args.command == "hook":
             sys.dont_write_bytecode = True
             _ensure_scripts_path()

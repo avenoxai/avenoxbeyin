@@ -115,6 +115,13 @@ Adımlarını almadığında da geçerli:
 
 Anlamlı çalışma bittiğinde, kullanıcı hafızaya yazılmamasını istemediyse kısa bir kaynak bağlantılı sonuç kaydı gönder. İşin gerçek sonucunu ve varsa açık kalan adımı yaz; planı tamamlanmış sonuç gibi kaydetme. Yalnız kalıcı öğrenimler varsa bunları kullanıcının knowledge düzeninde kaynak bağlantılı Markdown olarak damıt. Her konuşmadan zorla öğrenim çıkarma; reasoning, ham araç logları veya bütün transkriptleri notlara kopyalama.
 
+Receipt örneği (`--harness` istemcine göre; hook `Receipt session=...` verdiyse `--session` ile ekle; `Öğrenilen:` ayrı satırdadır):
+
+```sh
+python3 beyin.py receipt --harness claude --event-id bu-sonuca-ozel-id --ref notes/kaynak.md --summary "Yapılan iş, doğrulama ve açık kalan adım.
+Öğrenilen: yok (rutin kontrol)"
+```
+
 Kullanıcının açıkça belirttiği kalıcı tercihi ya da düzeltmeyi yukarıdaki Kurallar.md adımıyla kendi kapsamında kaydet. Tek seferlik isteği kalıcı kurala çevirme. Kullanıcının doğrudan söylediği şey için ayrıca gözlem açma. Gözlem, kullanıcının bu oturumdaki sözünden senin çıkardığın ve kullanıcının açıkça söylemediği okuma içindir: bir eğilim, yaptığın işe bir tepki ya da bir düzeltmenin arkasındaki genel ders. Böyle bir okuman varsa `python3 beyin.py observation add --session SESSION --type tendency|reaction|correction --text "<tek satırlık okuman>" --quote "<kullanıcının bu oturumdaki sözü, aynen>"` çalıştır: sözü kısaltma, düzeltme, uydurma; gizli anahtar içeren söz reddedilir. Sonra `observation list` ile bekleyenleri al ve kullanıcıya bir kez, tek kısa mesajda sade sözlerle göster: her biri için okuman ve kullanıcının kendi sözü yan yana. Kullanıcı o ikiliye açıkça "evet" derse `observation approve <id> --confirm <confirm>` (list çıktısında o okuma ve sözün yanındaki kod; başka gözlemin kodunu kullanma), "hayır" derse `observation reject <id> --reason "<kullanıcının nedeni ya da 'kullanıcı reddetti'>"` çalıştır; belirsiz ya da cevapsız gözlemi bekleyende bırak, bunun için ek soru sorma, kimlik veya komut adı gösterme. Onaylı gözlemden Core.md'ye hiçbir şey yazma.
 
 Geçici JSON'u kullanıcı içerik klasörüne dağıtma.
