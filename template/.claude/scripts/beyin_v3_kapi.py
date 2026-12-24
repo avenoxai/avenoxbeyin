@@ -226,7 +226,8 @@ def _name(text):
 
 def _clean_link(value):
     """One grant: this folder object, under this name and id, with the sharing the person approved.
-    `summary` is True only when the window showed the project block; anything else is False."""
+    `summary` is True only when the window showed the project block, `worktrees` only when it named
+    the repository's git worktrees (3.33.0 on); anything else is False."""
     if not isinstance(value, dict):
         return None
     root, project, identity, minted = value.get('root'), value.get('project'), value.get('fs_id'), value.get('id')
@@ -235,7 +236,8 @@ def _clean_link(value):
             not _valid_fs_id(identity) or not isinstance(minted, str) or not _ID.fullmatch(minted)):
         return None
     link = {'root': root, 'project': project, 'fs_id': identity, 'id': minted,
-            'summary': value.get('summary') is True, 'linked_at': value.get('linked_at')}
+            'summary': value.get('summary') is True, 'worktrees': value.get('worktrees') is True,
+            'linked_at': value.get('linked_at')}
     if 'volume_uuid' in value:
         uuid = value['volume_uuid']
         if not isinstance(uuid, str) or not re.fullmatch(r'[0-9a-f]{32}', uuid) or uuid == '0' * 32:
@@ -405,8 +407,8 @@ def match(folder, links):
     """(link, reason) for one folder: walk up from it; the deepest link whose root names an
     ancestor decides. The same folder object there links, unless a git checkout of its own lies
     between (a submodule or a clone inside the project is a different project). A git worktree of the
-    linked repository is that project, wherever it lies. Another object
-    at that path is a replaced or restored folder: 'stale', and the walk stops there, so a linked
+    linked repository is that project, wherever it lies, when the grant names worktrees; under an
+    older grant it is 'worktree' and gets nothing. Another object at that path is a replaced or restored folder: 'stale', and the walk stops there, so a linked
     parent's project never reaches a folder that was linked on its own."""
     if not links:
         return None, 'none'
@@ -430,7 +432,9 @@ def match(folder, links):
             nested = current
             for link in by_key.get(_key(main), ()) if main else ():
                 if _same_place(main, link['root']):
-                    return (link, 'linked') if _same_identity(main, link, fs_id(main)) else (None, 'stale')
+                    if not _same_identity(main, link, fs_id(main)):
+                        return None, 'stale'
+                    return (link, 'linked') if link.get('worktrees') else (None, 'worktree')
     return None, 'none'
 
 
@@ -652,7 +656,7 @@ def _shared_lines(vault, state, candidate):
 
 def window_text(vault, state, candidate, notes=()):
     return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', candidate['root'], 'Beyin\'deki proje adı: ' + candidate['project'],
-                      'Alt klasörleri ve bu deponun git worktree\'leri de bu projeye sayılır; '
+                      'Alt klasörleri de, bu deponun başka yerde duran git worktree\'leri de bu projeye sayılır; '
                       'kendi git deposu olan alt klasörler hariç.', '',
                       *_shared_lines(vault, state, candidate), '',
                       'Beyin\'e yazılanlar: oturum özetleri ve ajanın kaydettiği notlar.',
@@ -720,7 +724,7 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         project = base[:NAME_LIMIT - len(suffix)] + suffix
         number += 1
     candidate = {'root': root, 'project': project, 'fs_id': identity, 'id': 'prj_' + secrets.token_hex(12),
-                 'summary': bridge.read_project_context(state)}
+                 'summary': bridge.read_project_context(state), 'worktrees': True}
     volume = _darwin_volume_uuid(root, identity)
     if volume is not None:
         candidate['volume_uuid'] = volume
@@ -1190,6 +1194,8 @@ def _lines(command, result):
                       'vault': 'Bu klasör: Beyin kasasının kendisi.',
                       'stale': 'Bu klasör: bağlıydı ama aynı yolda artık başka bir klasör var; bir şey almaz. Yeniden bağla ya da ayir.',
                       'nested_git': 'Bu klasör: bağlı bir projenin içindeki ayrı bir git deposu; bir şey almaz.',
+                      'worktree': 'Bu klasör: bağlı bir projenin git worktree\'si, ama bağ onaylanırken worktree\'ler '
+                                  'yoktu; bir şey almaz. Onları da kapsaması için projenin klasöründe ayir, sonra bagla.',
                       }.get(here['state'], 'Bu klasör: bağlı değil.'))
         if here.get('state') != 'linked':
             lines.extend(_coverage_lines(here))

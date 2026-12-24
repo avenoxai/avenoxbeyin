@@ -98,7 +98,7 @@ class Base(unittest.TestCase):
 
     def entry(self, folder, project):
         return {'root': os.path.realpath(folder), 'project': project, 'fs_id': kapi.fs_id(folder),
-                'id': 'prj_' + hashlib.sha256(project.encode()).hexdigest()[:24], 'summary': False}
+                'id': 'prj_' + hashlib.sha256(project.encode()).hexdigest()[:24], 'summary': False, 'worktrees': True}
 
 
 class FixtureTest(unittest.TestCase):
@@ -178,6 +178,30 @@ class ResolverTest(Base):
         self.assertEqual(kapi.match(self.root / 'ağaçlar' / 'bir' / 'src', [*links, own]), (own, 'linked'))
         inner = git_init(self.root / 'ağaçlar' / 'bir' / 'vendor')
         self.assertIsNone(kapi.match(inner, links)[0])
+
+    def test_a_grant_from_before_worktrees_were_in_the_window_does_not_reach_them(self):
+        shown = []
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: shown.append(text) or 'yes')
+        self.assertIn('git worktree', shown[0])
+        registry = self.state / kapi.REGISTRY
+        data = json.loads(registry.read_text(encoding='utf-8'))
+        self.assertIs(data['links'][0].pop('worktrees'), True)
+        folders = self.worktree(self.root / 'ağaç'), self.worktree(self.app / '.claude' / 'worktrees' / 'iki')
+        for old in ({}, {'worktrees': 'evet'}):
+            data['links'][0].update(old)
+            registry.write_text(json.dumps(data), encoding='utf-8')
+            links = kapi.read_links(self.state)
+            for folder in folders:
+                self.assertEqual(kapi.match(folder / 'src', links), (None, 'worktree'))
+                self.assertIsNone(kapi.linked_root([folder], self.vault, links))
+            self.assertEqual(kapi.linked_root([self.app / 'src'], self.vault, links), links[0])
+        result = kapi.status(self.vault, self.state, folders[0])
+        self.assertIn('ayir, sonra bagla', '\n'.join(kapi._lines('durum', result)))
+        # `ayir` there names no grant of that folder; in the project it does, and a new window covers both.
+        self.assertEqual(kapi.unlink(self.state, folders[0])['status'], 'not_linked')
+        self.assertEqual(kapi.unlink(self.state, self.app)['status'], 'unlinked')
+        kapi.link(self.vault, self.state, self.app, confirm=lambda text: 'yes')
+        self.assertEqual(kapi.match(folders[0], kapi.read_links(self.state))[1], 'linked')
 
     def test_a_worktree_with_relative_pointers_is_the_same_project(self):
         # Git 2.48+ writes these with worktree.useRelativePaths; older versions read them.
