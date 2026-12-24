@@ -186,6 +186,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
                 continue
             if ts <= start and role == "assistant":
                 continue
+            text = ozet.HATIRLATMA.sub("", text)  # not the person's words, and never part of the output
             safe = _mask(text)
             if role == "user" and safe != "":
                 marked = safe is None and bool(ozet.KAYDETME.search(text))

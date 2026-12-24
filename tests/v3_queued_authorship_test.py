@@ -126,6 +126,23 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 texts, _ = self.read(rows)
                 self.assertEqual({reader: len(found) for reader, found in texts.items()}, dict.fromkeys(texts, times))
 
+    def test_a_mark_inside_a_reminder_is_not_the_persons_mark(self):
+        reminder = '<system-reminder>[kaydetme] örnek, IBAN TR00</system-reminder>'
+        answer = said([{'type': 'text', 'text': 'Çizdim'}], 9, 'assistant')
+        for rows, own in (([said('Kule çiz', 0), said(reminder, 1), answer], ['Kule çiz']),
+                          ([said(reminder + '\nKule çiz', 0), answer], ['Kule çiz']),
+                          ([said(reminder + '\n[kaydetme] Kule çiz', 0), answer, said('Devam', 20)], ['Devam'])):
+            with self.subTest(rows=rows):
+                texts, left_out = self.read(rows)
+                self.assertEqual((texts['daily'], texts['weekly'], left_out), (own, own, own == ['Devam']))
+                with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ozet, 'motor', return_value=None):
+                    project = Path(tmp).resolve() / 'p'
+                    project.mkdir()
+                    (project / 's.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
+                    week = weekly.preview(project, Path(tmp).resolve() / 'state', enabled=True,
+                                          now=datetime(2026, 12, 24, tzinfo=timezone.utc))
+                self.assertEqual('Çizdim' in [m['text'] for m in week['messages']], own != ['Devam'])
+
 
 if __name__ == '__main__':
     unittest.main()
