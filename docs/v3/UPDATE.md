@@ -233,6 +233,9 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
 - `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
   komutları burada çalışmaz (aşağıdaki sandbox notu).
+- `journal_folder_refused`: bu süreç state içindeki `markdown-journal` klasörünü açamıyor; `note-create`,
+  `task-create`, `task-update`, `receipt`, `observation approve` ve `checkpoint` içindeki makbuz burada
+  yazılamaz. `sync` çalışır ama yarım kalmış yazmayı tamamlayamaz (aynı not).
 - `effective_state_differs`: bu çalışma sabitlenmiş kök yerine başka bir state okuyor
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
@@ -253,8 +256,10 @@ sahibine, yöneticilere ve SYSTEM'e açıktır. Kısıtlı yetkiyle çalışan b
 Windows `workspace-write` ortamı) klasör yazılabilir kök olarak verilse bile içini
 listeleyemeyebilir. Bu, bozuk kurulum değildir.
 
-- `doctor` bu durumda sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
-- `note-read` yalnız `.beyin-note-write` kapalıysa çalışır; `state` kapalıysa çalışmaz.
+- `state` kapalıysa `doctor` sağlık raporu üretmez; reddedilen klasörü ve ne yapılacağını yazar.
+  Yalnız `.beyin-note-write` ya da `markdown-journal` kapalıysa rapor çıkar, klasör `state_location`
+  altında uyarı olarak görünür.
+- `note-read`, `.beyin-note-write` ya da `markdown-journal` kapalıyken çalışır; `state` kapalıysa çalışmaz.
 - Yeniden kurma, state dosyası silme ya da klasörün izinlerini genişletme. Komutu istemcinin
   sandbox dışında çalıştırma onayıyla ya da normal bir terminalde çalıştır.
 

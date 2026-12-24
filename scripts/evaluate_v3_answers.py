@@ -128,8 +128,9 @@ def read_run(lines, question, arm):
     events = [json.loads(line) for line in lines if line.strip()]
     init = next((e for e in events if e.get('subtype') == 'init'), {})
     result = next((e for e in events if e.get('type') == 'result'), {})
-    context = '\n'.join(json.loads(e['output'])['hookSpecificOutput']['additionalContext'] for e in events
-                        if e.get('subtype') == 'hook_response' and CONTEXT_MARK in e.get('output', ''))
+    # Only what follows the mark: the header before it carries today's date, which can match a number.
+    context = '\n'.join(json.loads(e['output'])['hookSpecificOutput']['additionalContext'].partition(CONTEXT_MARK)[2]
+                        for e in events if e.get('subtype') == 'hook_response' and CONTEXT_MARK in e.get('output', ''))
     foreign = init.get('mcp_servers', ['no init']) or [
         plugin['name'] for plugin in init.get('plugins', []) if not plugin.get('source', '').endswith('@builtin')]
     problem = ('client error' if result.get('subtype') != 'success' or result.get('is_error') else
@@ -142,7 +143,14 @@ def read_run(lines, question, arm):
     return dict(id=question['id'], kind=question['kind'], arm=arm, grade=problem or grade(answer, question),
                 valid=not problem, answer=answer, models=sorted(usage), seconds=events[-1]['seconds'],
                 evidence_in_context=all(contains(context, part) for part in question['expected']),
+                forbidden_in_context=any(contains(context, part) for part in question['forbidden']),
                 output_tokens=tokens.pop('outputTokens'), input_tokens=sum(tokens.values()))
+
+
+def delivered(row):
+    """What the hook brought: the expected value (found), a forbidden one (trap), both or neither."""
+    marks = [mark for mark, key in (('found', 'evidence_in_context'), ('trap', 'forbidden_in_context')) if row[key]]
+    return f" ({'+'.join(marks)})" if row['arm'] == 'on' and marks else ''
 
 
 def report(rows, arms):
@@ -156,14 +164,14 @@ def report(rows, arms):
                 count = {name: sum(row['grade'] == name for row in group) for name in ('correct', 'forbidden')}
                 print(f"| {label} | {arm} | {count['correct']}/{len(group)} | {count['forbidden']} | "
                       f'{middle[0]:.1f} | {middle[1]:.0f} | {middle[2]:.0f} |')
-    print('\nPer question, one grade per repeat ("found" = the hook delivered the expected value):')
+    print('\nPer question, one grade per repeat (the hook delivered: '
+          '"found" = the expected value, "trap" = a forbidden one):')
     changed = 0
     for name in dict.fromkeys(row['id'] for row in rows):
         mine = [row for row in rows if row['id'] == name]
         changed += sum(len({row['grade'] for row in mine if row['arm'] == arm}) > 1 for arm in arms)
         print(f'  {name:15}', ' | '.join(f"{arm}: " + ', '.join(
-            row['grade'] + (' (found)' if arm == 'on' and row['evidence_in_context'] else '')
-            for row in mine if row['arm'] == arm) for arm in arms))
+            row['grade'] + delivered(row) for row in mine if row['arm'] == arm) for arm in arms))
     print(f"\nQuestion and arm pairs whose grade changed between repeats: {changed}")
     print(f"Runs: {len(rows)}, not counted: {sum(not row['valid'] for row in rows)}, "
           f"models: {sorted({model for row in rows for model in row['models']})}")

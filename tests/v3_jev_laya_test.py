@@ -256,7 +256,8 @@ class ConfigTest(LayaCase):
             self.assertEqual(set(row), {'gate', 'keep', 'rescue', 'confidence', 'verified'})
         self.assertIs(client.thresholds('typesafe', 'jev-1.13.0')['verified'], True)
         self.assertEqual(client.thresholds('vercel', 'x'), client.THRESHOLDS[('typesafe', '*')])
-        self.assertEqual((advisor.AUTO_GATE, advisor.AUTO_KEEP, advisor.AUTO_RESCUE, advisor.CONFIDENCE_GATE), (0.25, 0.4, 0.6, 0.8))
+        self.assertEqual(client.THRESHOLDS[('typesafe', '*')],
+                         dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=True))
 
 
 class ShadowOnlyTest(LayaCase):
