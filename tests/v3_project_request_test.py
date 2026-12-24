@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""A query naming the selected project plus one of its notes (#1549). Synthetic vault, no model."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unicodedata
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3 as runtime  # noqa: E402
+import beyin_v3_passage as passage  # noqa: E402
+
+PROJECT = 'lale-bahce'
+TARGET = 'projects/lale-bahce/Kararlar.md'
+DIARY = 'projects/lale-bahce/Saha.md'
+
+
+class ProjectRequestTest(unittest.TestCase):
+    def setUp(self):
+        unhurried = patch.object(passage, 'BUILD_SECONDS', 60)
+        unhurried.start()
+        self.addCleanup(unhurried.stop)
+        self.tmp = tempfile.TemporaryDirectory(prefix='v3-project-request-')
+        self.addCleanup(self.tmp.cleanup)
+        self.vault = Path(self.tmp.name) / 'vault'
+        self.vault.mkdir()
+        (self.vault / '.beyin-projects.json').write_text(json.dumps({
+            'folders': {'projects/lale-bahce': PROJECT, 'projects/deniz': 'deniz'},
+            'shared_unscoped': True}), encoding='utf-8')
+        self.store = runtime.MemoryStore(Path(self.tmp.name) / 'runtime', self.vault)
+        self.addCleanup(self.store.close)
+        for i in range(10):
+            self.note(f'ortak-{i}.md', f'# Ortak kararlar {i}\n\nKararlar ve rapor {i}.\n')
+        self.note('projects/deniz/Kararlar.md', '# Deniz kararlar\n\nMercan iskelesi yenileme kararları.\n')
+        self.note(DIARY, '# Saha\n\nBugün rapor yazıldı, kuvars taşındı.\n\n## Işık ölçümü\n\nGölge azaldı.\n')
+
+    def note(self, source, text, **extra):
+        path = self.vault / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode('utf-8'))
+        self.store.ingest(dict({'id': source, 'kind': 'note', 'visibility': 'internal', 'text': text, 'facts': {},
+                                'source': source, 'updated_at': '2026-09-20T10:00:00Z'}, **extra))
+
+    def decision(self, **extra):
+        self.note(TARGET, '# Lale Bahçe kararlar\n\nPlanlama ve tasarım kararları.\n', **extra)
+
+    def sources(self, query, project=PROJECT, **kwargs):
+        return [r['source'] for r in self.store.context_for('claude', query, project=project, strict=True,
+                                                            **kwargs)['records']]
+
+    def test_project_name_and_note_name_find_the_projects_note(self):
+        self.decision()
+        for query in ('Lale Bahce kararlar', 'Lale Bahçe kararları neler?', 'lale-bahce kararlarını göster',
+                      'lalebahce kararlar', 'Lale Bahçemizin kararlarımız'):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), [TARGET])
+
+    def test_turkish_suffixes_capitals_and_decomposed_letters(self):
+        self.decision()
+        for query in ("Lale Bahçe'nin kararları", 'Lale Bahçe’deki kararlarımız', 'LALE BAHÇE KARARLARI',
+                      'LALE BAHÇENİN KARARLARI', "LALE BAHÇE'NİN KARARLARINI GÖSTER"):
+            for form in ('NFC', 'NFD'):
+                with self.subTest(query=query, form=form):
+                    self.assertEqual(self.sources(unicodedata.normalize(form, query)), [TARGET])
+        self.note('projects/isik/Kararlar.md', '# Kararlar\n\nLamba seçildi.\n', project='ışık-istasyonu')
+        for query in ('IŞIK İSTASYONU KARARLARI', 'Işık İstasyonu’nun kararları', 'ışık istasyonu kararlar'):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query, 'ışık-istasyonu'), ['projects/isik/Kararlar.md'])
+
+    def test_a_heading_is_enough_and_its_section_is_delivered(self):
+        for query in ('Lale Bahçe ışık ölçümü', 'LALE BAHÇE IŞIK ÖLÇÜMÜ'):
+            result = self.store.context_for('claude', query, project=PROJECT, strict=True)['records']
+            self.assertEqual([r['source'] for r in result], [DIARY])
+            self.assertIn('Gölge azaldı', result[0]['text'])
+
+    def test_a_note_name_comes_before_headings_of_other_notes(self):
+        self.decision()
+        self.note('projects/lale-bahce/Toplanti.md', '# Toplantı\n\n## Kararlar\n\nÇay alınacak.\n')
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [TARGET])
+
+    def test_the_section_whose_body_matches_comes_along(self):
+        # The note's name is in every section, so the short one ranks first.
+        self.note(TARGET, '# Kayıtlar\n\n## Kısa\n\nTamam.\n\n## Boş\n\nHenüz yok, sonra bakılacak bir konu.\n\n'
+                          '## Uzun\n\nSon kararlar şunlar: ' + 'fidan seçimi, sulama düzeni, çit boyası; ' * 8 + '\n')
+        text = self.store.context_for('claude', 'Lale Bahce kararlar', project=PROJECT, strict=True)['records'][0]['text']
+        self.assertIn('Son kararlar şunlar', text)
+
+    def test_shared_notes_do_not_push_the_projects_note_out(self):
+        self.decision()
+        for i in range(120):  # makes "karar" rare enough for shared notes to pass the floor
+            self.note(f'diger-{i}.md', f'# Konu{i}\n\nBaşka{i} metin{i}.\n')
+        self.assertGreater(len(self.sources('kararlar')), 1)
+        found = self.sources('Lale Bahce kararlar')
+        self.assertEqual(found[0], TARGET)
+        self.assertEqual(len(found), len(set(found)))
+        self.assertLessEqual(len(found), 5)
+        self.assertEqual(self.sources('Lale Bahce kararlar', limit=1), [TARGET])
+        self.assertEqual(self.sources('Lale Bahce kararlar', limit=0), [])
+
+    def test_unrelated_queries_stay_empty(self):
+        self.decision()
+        for query in ('Lale Bahce', 'kararlar', 'Lale kararlar', 'Lale Bahce kuvars fiyordu', 'Lale Bahce rapor',
+                      'Lale Bahce kararlar fiyordu', 'Lale Bahce güncelle', 'Lale Bahce devam', 'Deniz kararlar',
+                      'Deniz mercan iskelesi yenileme', 'Lale Bahce projects'):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), [])
+
+    def test_gates_still_apply(self):
+        for extra in ({'visibility': 'private'}, {'trusted': False}, {'project': 'deniz'},
+                      {'status': 'archived'}):
+            with self.subTest(extra=extra):
+                self.decision(id='gate-' + next(iter(extra)), **extra)
+                self.assertNotIn(TARGET, self.sources('Lale Bahce kararlar'))
+        self.decision()
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [TARGET])
+        (self.vault / TARGET).write_text('# Değişti\n', encoding='utf-8')
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [])
+
+    def test_strict_exclude_still_applies(self):
+        self.decision()
+        (self.store.state_dir / passage.CONFIG_NAME).write_text(
+            json.dumps({'strict_exclude': ['projects/lale-bahce/']}), encoding='utf-8')
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [])
+
+    def test_records_with_their_own_project_need_no_scope_file(self):
+        (self.vault / '.beyin-projects.json').unlink()
+        self.decision(project=PROJECT)
+        self.assertEqual(self.sources('Lale Bahce kararlar'), [TARGET])
+
+
+if __name__ == '__main__':
+    unittest.main()

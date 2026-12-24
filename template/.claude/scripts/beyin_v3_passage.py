@@ -32,7 +32,7 @@ import unicodedata
 
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
-    _name_match_score, _query_compounds, _query_roots, _status_allowed,
+    _name_candidates, _name_match_score, _query_compounds, _query_roots, _status_allowed,
     _strict_terms, _tokens, pack_context, pack_widened,
 )
 
@@ -955,6 +955,7 @@ _REQUEST_WORDS = frozenset("""
     hakkında konusunda ilgili notu notunu dosyası dosyasını güncelle düzelt
     geç geçelim devam edelim tarafında ilerle dener dene neydi nedir durumdayız
 """.split())
+_REQUEST_STEMS = _tokens(" ".join(_REQUEST_WORDS))
 _CASE_SUFFIX = frozenset('i ı u ü yi yı yu yü a e ya ye da de ta te dan den tan ten ın in un ün nın nin nun nün'.split())
 
 
@@ -1051,6 +1052,62 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     return []
 
 
+def _project_request(store, index, query, project, ignored, limit, adjustments, due_ids):
+    """The selected project's own notes that a query names, ranked like search's results (#1549).
+
+    Project words never count as matches, so "<project> kararlar" keeps one common word: alone it
+    misses the floor, or shared notes repeating it take every place. A query that spells out the
+    selected project asks for that project's note, so every other word of it must be in the note's
+    name or in a heading. A body match is not enough. Only already eligible passages are read.
+    """
+    if not project or not limit or len(query) > 160:
+        return []
+    # The case ending after an apostrophe (Bahçe'nin) is no word of its own.
+    query = re.sub(r"(?<=\w)['’]\w{1,6}", " ", unicodedata.normalize("NFC", query))
+    written = _tokens(query)
+    parts = _tokens(re.sub("[-\u2010]", " ", project))  # written apart, or as one joined word
+    if not parts or not (parts <= written or (_tokens(project) - parts) & written):
+        return []
+    terms, compounds = _query_terms(query, ignored)
+    terms -= _REQUEST_STEMS
+    if terms <= ACK_WORDS:
+        return []
+    spellings = [{term, compounds.get(term, term)} for term in terms]
+    matching = zip(index.passages, index.head_only)
+    for term in terms:
+        _check_deadline()
+        probe, joined = " " + term + " ", " " + compounds.get(term, term) + " "
+        matching = [row for row in matching if probe in row[0][4] or joined in row[0][4]]
+    if not matching:
+        return []
+    from beyin_v3 import read_project_scopes, record_scope
+    scopes = read_project_scopes(store.vault_root)
+    names, heads, named, headed = {}, {}, [], []
+    for row in matching:
+        _check_deadline()
+        record, head = row[0][:2]
+        key = record["id"]
+        if key not in names:
+            own = key not in adjustments and project == (
+                record_scope(record, scopes) if scopes else record.get("project"))
+            names[key] = _passage_tokens(" ".join(_name_candidates(record))) if own else None
+        if names[key] is None:
+            continue
+        if head not in heads:
+            heads[head] = _passage_tokens(head)
+        if all(words & names[key] for words in spellings):
+            named.append(row)
+        elif all(words & (names[key] | heads[head]) for words in spellings):
+            headed.append(row)
+    # A note called "Kararlar" comes before every meeting note with such a section.
+    # Same corpus frequencies as the ordinary search; without a floor they only decide the order.
+    chosen = named or headed
+    chosen = Index([passage for passage, _only in chosen], index.block_df, index.source_df, index.sources,
+                   [only for _passage, only in chosen])
+    return search(chosen, terms, limit, 0.0, min_shared=1, ignored=ignored, with_runner_up=True,
+                  compounds=compounds, due_ids=due_ids)
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
                 budget_chars=8000, strict=True, today=None, fallback_pending=False, *, write=True):
     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
@@ -1129,6 +1186,10 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
                     due_ids=due_ids, link_terms=link_terms)
     if not ranked and limit and len(terms) > 1:
         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+    own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+    if own:
+        first_ids = {first[0]["id"] for _rank, first, _second in own}
+        ranked = (own + [row for row in ranked if row[1][0]["id"] not in first_ids])[:limit]
     for _rank, first, second in ranked:
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.
