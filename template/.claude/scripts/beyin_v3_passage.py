@@ -96,6 +96,10 @@ MAX_EXCLUDES = 64
 # Tokenising budget per call for records the cache does not know yet. At least one record
 # is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
+# A prompt leaves a correction of the saved index this small to the next one instead of writing the
+# whole cache (100 MB in a vault of 8,000 notes) after every edit.
+UNSAVED_NOTES = 32
+UNSAVED_CHARS = 65_536
 # Tokenising per saved step of warm() (beyin.py sync --passages), which has no hook budget: a
 # stopped warm-up keeps all but its last step, and a large cache is not rewritten every second.
 WARM_STEP_SECONDS = 5.0
@@ -759,6 +763,64 @@ class Index:
         self.head_only = head_only if head_only is not None else [" "] * len(passages)
 
 
+def _fingerprint(keys):
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()
+
+
+def _count(entry, block_df, source_df, step):
+    """Add (step 1) or take away (step -1) one note's passages; a count never stays at or below zero."""
+    seen = set()
+    for _head, _start, _end, tokens, _head_only in entry:
+        split = tokens.split()
+        seen.update(split)
+        for token in split:
+            block_df[token] = block_df.get(token, 0) + step
+    for token in seen:
+        source_df[token] = source_df.get(token, 0) + step
+        if step < 0:
+            if source_df[token] < 0 or block_df[token] < source_df[token]:
+                raise ValueError("saved frequencies do not hold this note")
+            if not source_df[token]:
+                if block_df[token]:
+                    raise ValueError("saved frequencies do not hold this note")
+                del source_df[token], block_df[token]
+
+
+def _frequencies(blob, fresh, added):
+    """(block_df, source_df, corrected) of exactly the notes in `fresh`.
+
+    One edited, moved or deleted note used to count the whole vault again. The saved counts are
+    corrected instead: the notes that left are taken away and the new ones added. corrected is how
+    many notes that was, None when everything was counted, because the saved counts are missing,
+    damaged or of a mostly different pool. Either way the counts equal a full count.
+    """
+    cached, counted, held = blob["records"], blob.get("counted"), None
+    if isinstance(counted, str) and len(counted) == len(cached):
+        held = {key for key, mark in zip(cached, counted) if mark == "1"}
+    elif blob.get("pool") == _fingerprint(key for key in fresh if key not in added):
+        held = fresh.keys() - added.keys()  # written by a release that kept only this
+    if held is not None:
+        gone, new = [key for key in held if key not in fresh], [key for key in fresh if key not in held]
+        block_df, source_df = blob.get("block_df"), blob.get("source_df")
+        if (len(gone) + len(new) < len(fresh) and held.isdisjoint(added)
+                and isinstance(block_df, dict) and isinstance(source_df, dict)):
+            try:
+                for key in gone:
+                    _check_deadline()
+                    _count(cached[key], block_df, source_df, -1)
+                for key in new:
+                    _check_deadline()
+                    _count(fresh[key], block_df, source_df, 1)
+                return block_df, source_df, len(gone) + len(new)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                pass  # a damaged cache: count everything
+    block_df, source_df = {}, {}
+    for entry in fresh.values():
+        _check_deadline()
+        _count(entry, block_df, source_df, 1)
+    return block_df, source_df, None
+
+
 def build(state_dir, pool, write=True, deadline=None, rank=True):
     """Index for `pool`; raises IndexPending when `deadline` stops a cold build midway.
 
@@ -781,39 +843,32 @@ def build(state_dir, pool, write=True, deadline=None, rank=True):
             entry = added[key] = _passages(record)
         fresh[key] = entry
     # A hook must not leave all frequency counting for the very last turn.
-    # Persist a valid index for exactly the built subset. Only extend it when
-    # its ordered keys still match; changed/removed records force a recount.
+    # Persist a valid index for exactly the built subset.
     in_hook = _context_deadline is not None and _context_deadline.get() is not None
     checkpoint = write and bool(added) and in_hook
-    changed = bool(added)
+    save = bool(added)
     if complete or checkpoint:
-        fingerprint = hashlib.sha256("\n".join(fresh).encode()).hexdigest()
-        previous = (hashlib.sha256("\n".join(k for k in fresh if k not in added).encode()).hexdigest()
-                    if added else fingerprint)
-        reuse = (blob.get("pool") == previous and isinstance(blob.get("block_df"), dict)
-                 and isinstance(blob.get("source_df"), dict))
-        block_df, source_df = (blob["block_df"], blob["source_df"]) if reuse else ({}, {})
-        changed = changed or not reuse
-        for entry in (added if reuse else fresh).values():
-            _check_deadline()
-            seen = set()
-            for _head, _start, _end, tokens, _head_only in entry:
-                split = tokens.split()
-                seen.update(split)
-                for token in split:
-                    block_df[token] = block_df.get(token, 0) + 1
-            for token in seen:
-                source_df[token] = source_df.get(token, 0) + 1
+        block_df, source_df, corrected = _frequencies(blob, fresh, added)
+        if corrected is None:
+            save = True
+        elif in_hook and complete:
+            # Rewriting a large cache costs a prompt far more than doing a few notes again next time.
+            save = corrected > UNSAVED_NOTES or sum(
+                len(record["text"]) for key, record in zip(keys, pool) if key in added) > UNSAVED_CHARS
+        else:
+            save = save or corrected > 0
     saved = True
     # A prompt must not put its one-second step over what another session or the background
     # warm-up saved meanwhile: that could turn a complete cache into a partial one.
-    if write and changed and not (in_hook and _signature(path) != before):
+    if write and save and not (in_hook and _signature(path) != before):
         # Keep other pools' entries (another audience or project) within a bound.
         records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
         if complete or checkpoint:
-            state.update(pool=fingerprint, block_df=block_df, source_df=source_df)
+            state.update(pool=_fingerprint(fresh),  # what releases before `counted` compare
+                         counted="".join("1" if key in fresh else "0" for key in records),
+                         block_df=block_df, source_df=source_df)
         saved = _write_cache(path, state)
     if not complete:
         raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records",
