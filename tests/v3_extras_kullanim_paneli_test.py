@@ -555,6 +555,11 @@ class PanelServerAndCliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['durum'], 'calismiyor')
 
+    def test_ozet_text_names_the_window_in_days(self):
+        data = {'toplam': {}, 'oturumlar': []}
+        self.assertIn('Token özeti (son 7 gün):', panel._human_ozet({**data, 'gun': 7}, {}))
+        self.assertIn('Token özeti (tüm kayıtlar):', panel._human_ozet({**data, 'gun': None}, {}))
+
     def test_state_inside_vault_is_refused(self):
         with self.assertRaises(panel.PanelError) as ctx:
             panel.resolve_state(vault=self.vault, state=self.vault / 'ic-state')
