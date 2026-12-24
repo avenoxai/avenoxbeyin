@@ -196,7 +196,7 @@ Bu denetim şu yazıcıları kapsamaz; her biri nereden çalıştırılırsa ça
 
 Çıplak `token` etiketi bir istisnadır. Etiket iki nokta ile değerini adlandırdığında (`token: ...`) ve değer bir sözcük ya da bir yer tutucu olduğunda (`{token_ids}` gibi) düz yazı sayılır ve maskelenmez; böylece “dosya yaklaşık 5,2 bin token: özetlemeden sonra” cümlesi geçen bir notun düzenlenmesini engellemez. Atama (`token=...`, `token:=...`), ön ekli ad (`GITHUB_TOKEN`), öteki sır adları (`access_token`), Türkçe iyelik (`token'ı`) ve sır biçiminde bir değer (rakam ya da simge içeren) eskisi gibi maskelenir. Sağlayıcı biçimindeki bir anahtar (`ghp_...`) etiketten bağımsız olarak maskelenmeye devam eder.
 
-`curl` kimlik bilgisi seçeneğin her yazımında aranır: birleşik `-su`, bitişik `-uKULLANICI:PAROLA`, `--proxy-user` / `-U` ve satır sonunda `\` ile sonraki satırda süren komut. Aynı seçenek bir komutta iki kez yazılırsa yalnız ilki maskelenir.
+`curl` kimlik bilgisi seçeneğin her yazımında aranır: birleşik `-su`, bitişik `-uKULLANICI:PAROLA`, `--proxy-user` / `-U` ve satır sonunda `\` ile sonraki satırda süren komut. Aynı seçenek bir komutta iki kez yazılırsa (`--next`) ikisi de maskelenir; üçüncüsü ve sonrası metin kalır.
 
 Groq, xAI, Replicate ve NVIDIA anahtarları, Docker Hub ve Supabase kişisel erişim jetonları ve `ya29.` önekinden sonra tek parçalı bir değer taşıyan Google OAuth erişim jetonları tek başlarına yazıldıklarında da tanınır.
 

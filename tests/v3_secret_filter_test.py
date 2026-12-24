@@ -1092,6 +1092,10 @@ class SecretFilterTest(unittest.TestCase):
             text = form.format('ops:FakePass63', 'proxy:FakePass84') + url
             with self.subTest(both=text):
                 self.assertEqual(redact(text, self.state), (form.format('[REDACTED]', '[REDACTED]') + url, 2))
+        for form in ('curl -su {} -u {}', 'curl -u {} https://a.test --next -u {}', 'curl -U{} \\\n --proxy-user {}'):
+            text = form.format('ops:FakePass63', 'ops:FakePass84') + url
+            with self.subTest(twice=text):
+                self.assertEqual(redact(text, self.state), (form.format('[REDACTED]', '[REDACTED]') + url, 2))
         for text in ('curl -su admin' + url, 'curl -uadmin' + url, 'curl -su user:pass' + url, 'curl -uuser:$PASS' + url,
                      'curl -su "admin:${DB_PASS}"' + url, 'curl --proxy-user user:changeme' + url,
                      'curl -ou:sonuc.txt' + url, 'curl -Tu:dosya' + url, 'curl -sS' + url + ' \\\n\ngit push -u origin:main',

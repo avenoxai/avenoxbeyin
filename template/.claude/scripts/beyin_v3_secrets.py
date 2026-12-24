@@ -750,6 +750,9 @@ BUILTIN_PATTERNS = (
     _XML_SECRET,
     _CURL_USER,
     _CURL_PROXY,
+    # Again: one match per command, so a masked value lets the same option be found a second time.
+    _CURL_USER,
+    _CURL_PROXY,
     _SHORT_PASSWORD_FLAG,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
