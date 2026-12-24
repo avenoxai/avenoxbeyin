@@ -42,6 +42,13 @@ HARNESS_TEXT = ("Another Claude session sent a message:",
                 "This is an app-generated request for a suggested next user message.")
 
 
+# The same wish typed on this many different days is worth a look as a skill (#1859).
+REPEAT_DAYS = 5
+SMALL_TALK = frozenset("""evet hayir tamam peki olur devam et edelim onayla onayliyorum hepsi hepsini yap yapalim gonder
+    basla bitti tesekkurler tesekkur ederim sagol eline ellerine saglik selam merhaba gunaydin iyi aksamlar geceler
+    gunler kolay gelsin super harika guzel ok okay yes no done go on continue thanks thank you hello hi""".split())
+
+
 def _digest(*fields):
     raw = json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -152,10 +159,13 @@ def _records(path):
                     raise ValueError
                 text = ozet.metin(content)
                 stamp = _timestamp(row["timestamp"])
+                # `claude -p` marks its prompts: a scheduled one is no habit of the person.
+                typed = role == "user" and not any(
+                    str(row.get(k)).startswith("sdk") for k in ("promptSource", "turnOrigin", "entrypoint"))
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
             if text and not (role == "user" and text.lstrip().startswith(HARNESS_TEXT)):
-                yield stamp, role, text, row.get("uuid") or number
+                yield stamp, role, text, row.get("uuid") or number, typed
         after = path.lstat()
         if not os.path.samestat(before, after) or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
             raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
@@ -177,14 +187,14 @@ def _mask(text):
 def _scan(project, key, start, now, seen, allow_large, deferred):
     paths, links = ozet.dokumler(project)
     messages, chars, private = [], 0, 0
-    fresh, retained = set(), {}
+    fresh, retained, wishes = set(), {}, {}
     for file in paths:
         if file.lstat().st_nlink != 1:
             links += 1
             continue
         session = _digest(key, file.name)[:20]
         user, part = False, []
-        for ts, role, text, uid in _records(file):
+        for ts, role, text, uid, typed in _records(file):
             if ts > now:
                 continue
             if ts <= start and role == "assistant":
@@ -199,6 +209,14 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
                 continue
             at = ts.isoformat()
             mid = _digest(session, uid, at, role, safe)
+            wish = _wish(safe) if typed else ""
+            if wish:
+                row = wishes.setdefault(wish, dict(days=set(), count=0, source_ids=[]))
+                row["text"] = safe
+                row["days"].add(ts.astimezone().date().isoformat())
+                row["count"] += 1
+                if mid not in seen:
+                    row["source_ids"].append(mid)
             if mid in deferred:
                 retained[mid] = dict(id=mid, session=session, at=at, role=role)
             if mid in seen or mid in fresh:
@@ -211,7 +229,19 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
                 raise PermissionError("300.000 karakter aşıldı. Büyük özet için ayrı onay gerekli.")
             messages.extend(part)
     messages.sort(key=lambda x: (x["at"], x["session"]))
-    return messages, links, private, chars, retained
+    # Closed messages count towards the days. Without a new one the wish has stopped or was already shown.
+    repeats = [dict(row, days=sorted(row["days"])) for row in wishes.values()
+               if len(row["days"]) >= REPEAT_DAYS and row["source_ids"]]
+    return messages, links, private, chars, retained, repeats
+
+
+def _wish(text):
+    """One key for the spellings of a short typed request, or "" for one that is never counted."""
+    if len(text) > 80 or "\n" in text or text.startswith("/"):
+        return ""
+    folded = unicodedata.normalize("NFC", text).replace("İ", "i").replace("I", "i").lower()
+    words = re.findall(r"[^\W_]+", folded.translate(str.maketrans("şğüöçıâîû", "sguociaiu")))
+    return "" if SMALL_TALK.issuperset(words) or not any(w.isalpha() for w in words) else " ".join(words)
 
 
 def _topic(text):
@@ -238,7 +268,7 @@ def _preview(project, state, key, now, allow_large):
     accepted = [d for d in latest.values() if d["decision"] == "accept"]
     pending = [d for d in latest.values() if d["decision"] == "defer"]
     deferred = {mid for d in pending for mid in d["source_ids"]}
-    messages, links, private, chars, retained = _scan(project, key, start, now, seen, allow_large, deferred)
+    messages, links, private, chars, retained, repeats = _scan(project, key, start, now, seen, allow_large, deferred)
     through = max([_timestamp(m["at"]) for m in messages] +
                   ([_timestamp(weeks[-1]["through"])] if weeks and weeks[-1]["through"] else []), default=None)
     batch = _digest(key, weeks, [m["id"] for m in messages], private, links, retained)
@@ -246,7 +276,7 @@ def _preview(project, state, key, now, allow_large):
                   through=through.isoformat() if through else None,
                   messages=messages, sessions=len({m["session"] for m in messages}), chars=chars,
                   skipped_links=links, skipped_private=private, rejected=rejected,
-                  accepted=accepted, pending=pending, pending_sources=retained, local_only=True)
+                  accepted=accepted, pending=pending, pending_sources=retained, repeats=repeats, local_only=True)
     return result, weeks, seen
 
 

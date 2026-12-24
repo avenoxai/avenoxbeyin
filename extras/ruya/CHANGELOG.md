@@ -1,5 +1,10 @@
 # Rüya sürüm geçmişi
 
+## Yayımlanmadı
+
+- Haftalık inceleme, en az beş ayrı günde yeniden yazdığın kısa isteği gün ve sayısıyla gösterir. Beceri adayı olabilir; ikinci dayanak yine gerekir. Onay ve selam sözleri, zamanlanmış istekler ve artık yazmadığın istekler sayılmaz. Yeni dosya okunmaz, yeni model çağrısı yoktur.
+- Başka ajandan veya istemciden gelen iletiler artık senin sözün sayılmaz.
+
 ## 0.6.0 · 22 Aralık 2026
 
 Tek Rüya paketi, E5 kurulumu ve Jev rehberi, isteğe bağlı sürekli 48 saat, Windows görevleri, sohbet bağlantısı ve ayrı review_only sayımı. Eski deneyler kendiliğinden uzamaz. Yarıda kesilen yükseltme aynı komutla tamamlanır. continuous izni geri alınırsa araştırma ilk haftadan sonra durur. Hafızasız oturumlarda sohbet önerisi gösterilmez. Özel etiketlerin her yazımı, özel nottan kopyalanan cümleler ve V3 klasör dışlamaları istemlerin ve görünümlerin dışında kalır. Gizlilik kararı her gönderimde ve sayfa yazımında notların diskteki halinden verilir, dayanağı bulunamayan metin gizli kalır. Kaynaklar, izinler ve durdurma dosyası her gönderimden hemen önce yeniden okunur. İlgisiz bir izni kapatmak ödenmiş raporu geçersiz kılmaz.

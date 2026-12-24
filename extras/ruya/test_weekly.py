@@ -68,6 +68,42 @@ class Weekly(unittest.TestCase):
         self.add("Kuleyi ben çizeyim", origin=dict(kind="human"))
         self.assertEqual([m["text"] for m in self.view()["messages"]], ["Kuleyi ben çizeyim"])
 
+    def test_a_wish_typed_on_five_days_is_counted_over_closed_weeks(self):
+        spellings = ["Haftalık SİPARİŞ özetini çıkar", "haftalık sipariş özetini çıkar!", "Haftalik siparis ozetini cikar"]
+        for age in (6, 5, 4):
+            self.add(spellings[age % 3], age=age)
+        self.add(spellings[0], age=3.99)  # twice on one day is one day
+        view = self.view()
+        self.assertEqual(view["repeats"], [])
+        self.done(view)
+        self.add(spellings[1], age=3)
+        self.assertEqual(self.view()["repeats"], [])  # four days
+        self.add(spellings[2], age=2)
+        view = self.view()
+        repeat, = view["repeats"]
+        self.assertEqual((repeat["text"], len(repeat["days"]), repeat["count"]), (spellings[2], 5, 6))
+        # Only messages of this batch can be cited, so the proof rules of close() stay as they are.
+        self.assertEqual(set(repeat["source_ids"]), {m["id"] for m in view["messages"]})
+        import ruya
+        summary = ruya.summary(view)  # what the command prints without --show-local
+        self.assertEqual(summary["repeats"], 1)
+        self.assertNotIn("sipari", json.dumps(summary, ensure_ascii=False).lower())
+        self.done(view)
+        self.add("Kule bitti")
+        self.assertEqual(self.view()["repeats"], [])  # not written again: the wish has stopped
+
+    def test_what_is_never_counted_as_a_wish(self):
+        for age in range(1, 7):
+            for text in ("devam et", "Tamam, teşekkürler!", "Günaydın", "/ozet", "kule\nkule", "k" * 81, "12 34",
+                         "özeti çıkar [kaydetme]"):
+                self.add(text, age=age)
+            self.add("sabah raporunu hazırla", age=age, promptSource="sdk")  # a scheduled claude -p
+            self.add("sabah raporunu yolla", age=age, entrypoint="sdk-cli")
+            self.add("tamamını hazırladım", "assistant", age=age)
+        view = self.view()
+        self.assertEqual(view["repeats"], [])
+        self.assertIn("sabah raporunu hazırla", [m["text"] for m in view["messages"]])
+
     def test_only_direct_selected_project_and_humans(self):
         self.add("eski", age=8)
         self.add("posttooluse hook")

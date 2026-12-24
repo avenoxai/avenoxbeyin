@@ -166,9 +166,9 @@ def _automatic(a, packet, view):
 
 def summary(entry):
     return {k:v for k,v in entry.items() if k not in
-            ("messages","rejected","accepted","pending","pending_sources","decisions")} | {
+            ("messages","rejected","accepted","pending","pending_sources","decisions","repeats")} | {
         k:(len(entry[k]) if isinstance(entry[k],list) else entry[k])
-        for k in ("messages","rejected","accepted","pending","decisions") if k in entry}
+        for k in ("messages","rejected","accepted","pending","decisions","repeats") if k in entry}
 
 
 def run(a):
