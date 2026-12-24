@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import zipfile
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import inherited_env, without_hook_client, without_hook_clock
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 COMPANION = '🔮 850-Companion'
@@ -106,17 +106,21 @@ class CompanionTest(unittest.TestCase):
 
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()
-        # One chosen size for all three: the default depends on the client (#1239).
-        (self.state / 'companion-context.json').write_text('{"schema": 1, "context_chars": 5000}', encoding='utf-8')
         contexts = []
         for harness in ('codex', 'claude', 'antigravity'):
+            # One chosen size for all three: the default depends on the client (#1239).
+            # The header names the client, so each budget gets exactly its name's length back.
+            budget = 5000 + len(harness) - len('CLIENT')
+            (self.state / 'companion-context.json').write_text(
+                json.dumps({'schema': 1, 'context_chars': budget}), encoding='utf-8')
             text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness)
             for canary in ('IDENTITY_CANARY', 'STYLE_CANARY', 'CORRECTION_CANARY', 'HANDOFF_CANARY', 'THREAD_BODY_CANARY', 'LATEST_JOURNAL_CANARY'):
                 self.assertIn(canary, text)
             for noise in ('WRONG_IDENTITY_CANARY', 'CLOSED_THREAD_NOISE', 'OLD_JOURNAL_NOISE', 'OLD_SESSION_NOISE'):
                 self.assertNotIn(noise, text)
-            self.assertLessEqual(len(text), 5000)
-            contexts.append(without_hook_clock(text))
+            self.assertLessEqual(len(text), budget)
+            self.assertIn('--harness ' + harness + '.', text)
+            contexts.append(without_hook_client(without_hook_clock(text)))
         self.assertEqual(contexts[0], contexts[1])
         self.assertEqual(contexts[0], contexts[2])
 
