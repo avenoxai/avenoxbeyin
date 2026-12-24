@@ -665,6 +665,8 @@ class Survey:
         records = self.records
         for rel, note in self.notes.items():
             self._paths[canonical(rel)].add(rel)
+            if rel.casefold().startswith(".trash/"):
+                continue  # An explicit path still resolves, but a live link never picks a discarded name.
             if rel.casefold().endswith(".md"):
                 self._files[canonical(Path(rel).stem)].add(rel)
             for name in (note.title, *(record.get("title") for record in records.get(rel, ()))):

@@ -292,6 +292,20 @@ class TestCorpus(unittest.TestCase):
         for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
             self.assertIn(word, sent)
 
+    def test_trash_does_not_compete_with_a_live_source_by_name_or_title(self):
+        self.note("knowledge/reference/Source.md", "# Defter\n\nSulama planı açık.")
+        self.note("knowledge/Sera.md", "Papatyalar çoğaldı.", sources=["Source.md"])
+        self.note("knowledge/Bahce.md", "Menekşeler çoğaldı.", sources=["Defter"])
+        self.corpus.refresh()
+        trash = self.vault / ".trash"
+        trash.mkdir()
+        (trash/"Source.md").write_text("# Defter\n\nKuzey raftaki orkide satılacak.", encoding="utf8")
+        survey = self.survey()
+        self.assertTrue(survey.allows(["knowledge/Sera.md"]))
+        self.assertTrue(survey.allows(["knowledge/Bahce.md"]))
+        self.assertFalse(survey.allows([], "Kuzey raftaki orkide satılacak."))
+        self.assertTrue(self.corpus.search("Papatyalar", remote=True))
+
     def test_trash_is_compared_only_for_privacy(self):
         sentence = "Kuzey raftaki orkide satılacak."
         self.note("knowledge/Sera.md", "# Sera\n\n" + sentence + "\n\nYeşil nane büyüyor.")
