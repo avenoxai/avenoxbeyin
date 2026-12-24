@@ -99,15 +99,12 @@ state klasörünü silmez**. Bunu kurucunun `--uninstall` seçeneği yapar. `rol
 geçmez: güncellenmiş bir kurulumda yalnız bir sürüm geri gider, ikinci kez çalıştırınca
 `no update backup available` der. Kullanmadığın bileşenin adımını geç:
 
-1. Kasanın klasör adını değiştirdiysen eski adını geri ver. Yeni adla `--uninstall` "uninstalled"
-   yazsa da dosyalar yerinde kalır.
+1. Kasanın klasör adını değiştirdiysen önce eski adını geri ver.
 2. `.beyin-runtime.json` içindeki `state` yolunu not et; kaldırdıktan sonra bu dosya bulunmaz.
 3. [Kapı](KAPI.md) kurduysan `python3 beyin.py kapi kaldir` çalıştır. Kendi proje kökleriyle
    kurduğun her global köprü için de, etkin her istemci adıyla,
    `python3 beyin.py bridge --harness codex --uninstall` çalıştır. Vault kaldırıldıktan sonra bu
-   komutlar çalışmaz.
-   3.25.1 ve öncesinden kalan bir köprü kancası, olmayan vault betiği yüzünden her oturumda
-   istemci hatası verir.
+   komutlar çalışmaz; 3.25.1 ve öncesinden kalan bir köprü kancası her oturumda istemci hatası verir.
 4. Yakala kuruluysa `python3 beyin.py yakala kaldir` kısayolu, başlangıç kaydını ve Yakala
    skill'ini kaldırır. Kartlar ve indirilen dosyalar kalır.
 5. Kurucu vault'ta durmaz, bu yüzden paketi yeniden indir:
@@ -125,8 +122,8 @@ geçmez: güncellenmiş bir kurulumda yalnız bir sürüm geri gider, ikinci kez
 6. Yerel indeksi ve geçmişi de istemiyorsan not ettiğin state klasörünü sil. Bu geri alınamaz.
    Yanındaki `beyin-v3-modules/` yalnız derlenmiş modül tutar, o da silinebilir.
 
-`.agents`, `.claude` gibi boş kalan gizli klasörleri ve istemci ayarlarının `.bak` kopyalarını
-sen silebilirsin.
+Boş kalmış `.agents`, `.claude` gibi gizli klasörleri ve istemci ayarlarının `.bak` kopyalarını sen
+silebilirsin.
 
 ## Bağlı ana sayfalardan eski sürüme dönüş
 

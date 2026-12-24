@@ -180,7 +180,7 @@ python3 beyin.py update
 python3 beyin.py doctor
 ```
 
-Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar ve yeni sürümü oturum açılışında hatırlatır; kendiliğinden kurmaz. GitHub'dan bildirim istersen depo sayfasında **Watch > Custom > Releases** seç. Sürümle ilgili sorunu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altına yazabilirsin.
+Beyin günde en fazla bir kez GitHub'daki sürüm bilgisine bakar ve yeni sürümü oturum açılışında hatırlatır. Not göndermez, kendiliğinden kurmaz. GitHub'dan bildirim istersen depo sayfasında **Watch > Custom > Releases** seç. Sürümle ilgili sorunu [Discussions](https://github.com/avenoxai/avenoxbeyin/discussions/categories/announcements) altına yazabilirsin.
 
 Güncelleme notlarına dokunmaz. Yönetilen bir dosyayı elle değiştirdiysen ezmez, çakışmayı bildirir. **Yakala kullanıyorsan** güncellemeden sonra `python3 beyin.py yakala kur` komutunu yeniden çalıştır. [Günlük komutlar](docs/v3/KOMUTLAR.md) · [Çevrimdışı güncelleme, `rollback` ve `recover`](docs/v3/UPDATE.md)
 

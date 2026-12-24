@@ -138,9 +138,10 @@ kullan. Toplu gecis yoktur. Ayrintilar:
 kurma. Plan hata vermezse ikinci komutu calistir. Sonuc `installed` ise vault paket
 surumune gecmistir; degismeyen dosyalar ayni kalir.
 
-- `State is bound to another vault path`: klasorun adi degismis ya da tasinmistir. En kolayi
-  klasore eski adini geri vermektir; kullaniciya bunu oner. Yeni ad kalacaksa iki komutun
-  sonuna, `--state <o-klasor>` yaninda, `--rebind-state` de ekle.
+- `State is bound to another vault path` ya da kasanin tasindigini soyleyen baska bir hata:
+  klasorun adi degismis ya da tasinmistir. En kolayi klasore eski adini geri vermektir;
+  kullaniciya bunu oner. Yeni ad kalacaksa iki komutun sonuna, `--state <o-klasor>`
+  yaninda, `--rebind-state` de ekle.
 - `Unmanaged file conflict`: bu vault'un V3 dosyalari bu makinede kurulmamistir (baska bir
   cihazdan, paylasilan bir kasadan veya klondan gelmistir) ya da kurulumdan sonra
   degistirilmistir. Dosyalari ezme veya silme ve vault'taki `beyin.py`'yi de deneme; listeyi
