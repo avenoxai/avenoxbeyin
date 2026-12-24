@@ -681,6 +681,21 @@ class FfmpegTest(unittest.TestCase):
                     last = kg.kare_cikar(video, [3.99 - 1 / fps], tmp / f"s{fps}-{sound}")[0]["dosya"]
                     self.assertEqual(Path(last).read_bytes(), Path(frames[1]["dosya"]).read_bytes())
 
+    def test_an_old_frame_that_cannot_be_removed_is_a_plain_error(self):
+        # Windows refuses to delete a file that another program holds open.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "v.mp4").write_bytes(b"x")
+            info = {"sure": 4.0, "video": True, "ses": False, "bicim": "mov", "baslangic": 0.0, "goruntu_sonu": 4.0}
+            err = io.StringIO()
+            with patch.object(kg, "ffmpeg_gerekli", return_value=("ffmpeg", "ffprobe")), \
+                    patch.object(kg, "kaynak_bilgisi", return_value=info), \
+                    patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")), \
+                    redirect_stderr(err):
+                code = kg.main(["kare", str(tmp / "v.mp4"), "2", "--is", str(tmp / "kareler")])
+        self.assertEqual(code, 1)
+        self.assertIn("HATA: Eski kare silinemedi", err.getvalue())
+
     def test_ask_rejects_unsupported_or_large_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             odd = Path(tmp) / "a.mkv"; odd.write_bytes(b"x")
