@@ -1562,7 +1562,10 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
             dakika, sn = divmod(t, 60)
             yol = hedef / f"kare-{int(dakika):02d}m{sn:04.1f}s.png"
-            yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
+            try:
+                yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
+            except OSError as hata:
+                raise Hata(f"Eski kare silinemedi: {yol} ({hata.strerror})") from None
             # Ses görüntüden uzunsa t son kareden sonraya düşer: ffmpeg 0 döner ama dosya yazmaz.
             # Oynatıcı orada son kareyi gösterir; görüntünün sonundan biraz geriden okunup
             # son yazılan kare alınır.
