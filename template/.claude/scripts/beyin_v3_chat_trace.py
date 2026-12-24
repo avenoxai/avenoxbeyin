@@ -25,7 +25,7 @@ ANTIGRAVITY_META_LIMIT = 65_536
 def _read(path, limit=4096):
     from beyin_v3_notes import _unlinked
     _unlinked(path)
-    with path.open(encoding='utf-8') as handle:
+    with path.open(encoding='utf-8-sig') as handle:
         raw = handle.read(limit + 1)
     if len(raw) > limit:
         raise ValueError('chat trace metadata is too large')

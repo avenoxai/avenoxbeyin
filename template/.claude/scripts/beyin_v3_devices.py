@@ -145,7 +145,7 @@ def read_settings(state):
     the default with valid False and is never overwritten silently."""
     path = Path(state) / SETTINGS_FILE
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return default_settings(), True
     except (OSError, ValueError):  # ValueError covers UnicodeDecodeError and broken JSON
