@@ -895,32 +895,32 @@ def tek_cagri(agy, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi, motor="
 # ---------------------------------------------------------------- codex çağrısı
 
 def codex_ozellikleri(codex, bayraklar=()):
-    """`codex features list` çıktısından açık özellik adları. Kaldırılmış bayrak bir şey açmaz, atlanır."""
+    """`codex features list` çıktısı: {ad: açık mı}. Kaldırılmış bayrak bir şey açmaz, kapatılamaz da; atlanır."""
     kod, cikti = calistir([codex, *bayraklar, "features", "list"])
-    acik = set()
-    bulunan = 0
+    ozellikler = {}
     for satir in cikti.splitlines():
         m = re.fullmatch(r"\s*([a-z][a-z0-9_.]*)\s+(\S.*?)\s+(true|false)\s*", satir)
-        if m:
-            bulunan += 1
-            if m[3] == "true" and m[2] != "removed":
-                acik.add(m[1])
-    if kod != 0 or not bulunan:
+        if m and m[2] != "removed":
+            ozellikler[m[1]] = m[3] == "true"
+    if kod != 0 or "shell_tool" not in ozellikler:
         raise Hata("Codex'in özellik listesi okunamadı (`codex features list`); model kısıtlanamadığı için "
                    "çağrılmadı. Codex'i güncelle.")
-    return acik
+    return ozellikler
 
 
 def codex_bayraklari(codex):
-    """Kabuk, tarayıcı, alt ajan gibi araçları kapatan bayraklar. Kapandıkları doğrulanmadan model çağrılmaz."""
-    acik = codex_ozellikleri(codex)
+    """Kabuk, tarayıcı, alt ajan gibi araçları kapatan bayraklar. Kapandıkları doğrulanmadan model çağrılmaz.
+    Liste kullanıcının ayarıyla okunur ama çağrı o ayarı yüklemez (--ignore-user-config): orada kapalı görünen
+    araç çağrıda varsayılanına, yani açığa döner. Bu yüzden bilinen her ad, durumuna bakılmadan kapatılır."""
+    bilinen = codex_ozellikleri(codex)
     bayraklar = []
     for ad in CODEX_KAPALI:
-        if ad in acik:
+        if ad in bilinen:
             bayraklar += ["--disable", ad]
-    kalan = codex_ozellikleri(codex, bayraklar) & set(CODEX_KAPALI) if bayraklar else set()
+    son = codex_ozellikleri(codex, bayraklar)
+    kalan = [ad for ad in CODEX_KAPALI if son.get(ad)]
     if kalan:
-        raise Hata("Codex'te şu araçlar kapatılamadı: " + ", ".join(sorted(kalan)) + ". Model çağrılmadı.")
+        raise Hata("Codex'te şu araçlar kapatılamadı: " + ", ".join(kalan) + ". Model çağrılmadı.")
     return bayraklar
 
 

@@ -101,13 +101,15 @@ class CodexCommandTest(CodexCase):
             with self.assertRaises(kg.Hata):
                 kg.codex_komutu("/fake/codex", name, [])
 
-    def test_only_known_and_enabled_features_are_disabled_and_checked(self):
+    def test_known_features_are_disabled_even_when_the_user_config_has_them_off(self):
+        """The list is read with the user's config, the model call ignores it: off there means on in the call."""
         seen = []
 
         def run(command, zaman_asimi=60):
             seen.append(command)
             off = {command[i + 1] for i, a in enumerate(command) if a == "--disable"}
             rows = {"shell_tool": "stable", "goals": "stable", "multi_agent": "removed", "apps": "stable"}
+            off.add("shell_tool")  # [features] shell_tool = false in the user's config.toml
             return 0, "\n".join(f"{n}   {s}   {'false' if n in off else 'true'}" for n, s in rows.items())
         with patch.object(kg, "calistir", side_effect=run):
             flags = kg.codex_bayraklari("/fake/codex")
@@ -115,7 +117,8 @@ class CodexCommandTest(CodexCase):
         self.assertEqual(len(seen), 2)  # listed again with the flags on
 
     def test_model_is_not_called_when_tools_stay_open_or_unknown(self):
-        for output in ((0, "shell_tool stable true"), (0, ""), (1, "shell_tool stable true"), (None, "")):
+        for output in ((0, "shell_tool stable true"), (0, ""), (0, "goals stable true"), (1, "shell_tool stable false"),
+                       (None, "")):
             with patch.object(kg, "calistir", return_value=output), self.assertRaises(kg.Hata):
                 kg.codex_bayraklari("/fake/codex")
 
