@@ -501,7 +501,11 @@ class Exclusions:
                         continue
                     child = lines[j].expandtabs(4)
                     if len(child) - len(child.lstrip(" ")) <= indent:
-                        break
+                        # Markdown permits a wrapped paragraph to lose its indentation.
+                        # A blank line or a new list/block at this level ends that paragraph.
+                        if not lines[j-1].strip() or re.match(
+                                r"^\s*(?:(?:[-+*]|\d{1,9}[.)]|#{1,6})(?:\s|$)|>|~{3,}|\x60{3,})", child):
+                            break
                     blocked.add(j)
                 continue
             # A standalone source link also scopes the immediately preceding paragraph.

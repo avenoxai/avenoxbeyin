@@ -270,6 +270,21 @@ class TestCorpus(unittest.TestCase):
         self.assertIn("ortakkanarya", sent)
         self.assertEqual([line for number, line in enumerate(marks) if f"gizlikanarya{number}" in sent], [])
 
+    def test_lazy_continuation_of_private_item_stays_local_until_a_block_boundary(self):
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        rel = "knowledge/Sera.md"
+        file = self.note(rel, "- [[Ek]]\n  Gizliorkide büyüdü.\nGizlilale de büyüdü.\n"
+                         "- Serbestnane ekildi.\n- [[Ek]]\nGizlisümbül satıldı.\n\nSerbestpapatya satıldı.")
+        sent = self.packets()
+        self.assertNotIn("Gizlilale", sent)
+        self.assertNotIn("Gizlisümbül", sent)
+        self.assertIn("Serbestnane", sent)
+        self.assertIn("Serbestpapatya", sent)
+        survey = self.survey()
+        digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        self.assertEqual([survey.allows([dict(path=rel, start=n, end=n, source_hash=digest)])
+                          for n in (3, 4, 6, 8)], [False, True, False, True])
+
     def test_private_list_item_keeps_its_children_but_not_its_siblings_local(self):
         self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
         rel = "knowledge/Sera.md"
