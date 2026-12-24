@@ -1287,6 +1287,12 @@ class WebReviewTest(WebFixture):
         self.assertEqual((status, data['tarihsiz_konular']), (200, []))
         self.assertNotIn('Undated topic', json.dumps(data))
 
+    def test_review_orders_undated_tasks_by_path(self):
+        rows = [{'path': f'tasks/{name}.md', 'title': name, 'status': 'active', 'age_days': None} for name in 'cab']
+        with patch.object(self.core, 'run', return_value={'tasks': {'undated_tasks': rows}}):
+            listed = self.core.review()['gorevler']['undated_tasks']
+        self.assertEqual([row['path'] for row in listed], ['tasks/a.md', 'tasks/b.md', 'tasks/c.md'])
+
     def test_review_drafts_read_the_turkish_durum_field(self):
         # The core reads `durum` when `status` is missing (_status_value); the draft list must too.
         self.write('notes/durum-taslak.md', '---\ntitle: Durum taslağı\ndurum: Taslak\n---\nGövde\n')

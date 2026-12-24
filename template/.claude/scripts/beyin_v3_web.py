@@ -367,7 +367,9 @@ class Core:
             'bayat_konular': with_preview(threads.get('stale_threads', [])),
             'tarihsiz_konular': with_preview(threads.get('undated_threads', [])),
             'gorevler': dict(tasks, stale_tasks=with_preview(tasks.get('stale_tasks', [])),
-                             undated_tasks=with_preview(tasks.get('undated_tasks', []))),
+                             # The page shows the first 20; the scan follows the order of the file system.
+                             undated_tasks=with_preview(sorted(tasks.get('undated_tasks', []),
+                                                               key=lambda row: row['path']))),
             'taslaklar': taslaklar,
         }
 
