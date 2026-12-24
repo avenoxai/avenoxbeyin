@@ -163,6 +163,20 @@ class StateRetentionTest(unittest.TestCase):
         self.assertGreater(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
         self.assertEqual(len(self.sequences('hot')), 1)
 
+    def test_a_day_with_a_future_date_deletes_nothing(self):
+        self.note('hot', revisions=6)
+        retention.maintain(self.store, now=T0)
+        kept = self.sequences('hot')
+        ahead = T0 + 365 * DAY
+        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+        self.assertEqual(retention.maintain(self.store, now=ahead + 3600)['status'], 'throttled')
+        self.assertEqual(retention.maintain(self.store, now=T0 + DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # After a real break of a year the second check prunes as before.
+        retention.maintain(self.store, now=ahead)
+        self.assertGreater(retention.maintain(self.store, now=ahead + DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
     def test_busy_index_skips_without_error(self):
         self.note('hot', revisions=15)
         busy = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)
