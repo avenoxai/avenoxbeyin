@@ -146,7 +146,11 @@ class WebKopruPackTest(unittest.TestCase):
             **{h: f"# Threads\n\n## Active Threads\nAKTIF\n\n{h}\nESKI\n" for h in (
                 "## Closed", "## Closed Threads", "## Kapanan", "## Kapananlar", "## Kapalı konular", "## KAPALI")},
             "closed first": "# Threads\n\n## Closed Threads\nESKI\n\n## Active Threads\nAKTIF\n",
-            "fenced example": "# Threads\n\n## Active Threads\n```\n## Closed Threads\n```\nAKTIF\n\n## Closed\nESKI\n",
+            # A fence that never closes, or opened on a list line, must not hide the heading and let closed topics out.
+            "unclosed fence": "# Threads\n\n## Active Threads\nAKTIF\n```bash\nls\n\n## Closed Threads\nESKI\n",
+            "list fence": "# Threads\n\n## Active Threads\nAKTIF\n- ```bash\n  ls\n  ```\n\n## Closed Threads\nESKI\n",
+            "two spaces": "# Threads\n\n## Active Threads\nAKTIF\n\n##  Closed Threads\nESKI\n",
+            "tab": "# Threads\n\n## Active Threads\nAKTIF\n\n##\tKapanan konular\nESKI\n",
             "no active heading": "# Threads\n\nAKTIF\n\n## Kapananlar\nESKI\n",
         }
         for name, text in threads.items():
@@ -159,7 +163,8 @@ class WebKopruPackTest(unittest.TestCase):
         sessions = {
             **{h: f"# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n{h}\nESKI\n" for h in (
                 "## Previous", "## Previous Sessions", "## Önceki", "## Önceki kartlar", "## Onceki oturumlar")},
-            "fenced example": "# Son oturum\n\n## 2026-12-10 · Demo\n```\n## Previous\n```\nYENI\n\n## Previous\nESKI\n",
+            "list fence": "# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n- ```bash\n  ls\n  ```\n\n## Previous\nESKI\n",
+            "tab": "# Son oturum\n\n## 2026-12-10 · Demo\nYENI\n\n##\tÖnceki oturumlar\nESKI\n",
         }
         (comp / "Threads.md").write_text("# Threads\n", encoding="utf-8")
         for name, text in sessions.items():

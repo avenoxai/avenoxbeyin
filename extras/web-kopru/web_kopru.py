@@ -48,7 +48,10 @@ MAX_CONFIG_BYTES = 64 * 1024
 IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
-PREVIOUS_SESSIONS_RE = re.compile(r"(?i)##[ \t]+(?:Previous|Önceki|Onceki)")
+# Çekirdeğin kapanış sözcükleri. Kod bloğuna bakılmaz: kapanmamış ya da listede açılmış bir çit başlığı gizler
+# ve kapanan konular dışarı çıkardı. Bloktaki örnek başlıkta erken kesmek zararsız yöndür.
+CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan|Kapalı)")
+PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Previous|Önceki|Onceki)")
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -492,15 +495,9 @@ def _read_vault_note(
     return body.strip(), record
 
 
-def _open_threads(text: str, companion_mod: ModuleType) -> str:
-    """The part the core's opening shows: closed topics never leave, whatever their heading is called."""
-    active, closed = companion_mod.thread_section(text)
-    return text[active or 0 : closed].strip()
-
-
-def _current_sessions(text: str, companion_mod: ModuleType) -> str:
-    starts = companion_mod.headings(text, 2)
-    return text[: next((i for i in starts if PREVIOUS_SESSIONS_RE.match(text, i)), None)].strip()
+def _trim_heading(text: str, pattern: re.Pattern[str]) -> str:
+    m = pattern.search(text)
+    return text[: m.start()].strip() if m else text.strip()
 
 
 def _collect_open_tasks(
@@ -626,10 +623,11 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
             threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
             if threads_raw:
-                threads_txt = _open_threads(threads_raw, core["beyin_v3_companion"])
+                active, _ = core["beyin_v3_companion"].thread_section(threads_raw)
+                threads_txt = _trim_heading(threads_raw[active or 0 :], CLOSED_THREADS_RE)
             last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
             if last_raw:
-                last_txt = _current_sessions(last_raw, core["beyin_v3_companion"])
+                last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)
 
         index_txt, _ = _read_vault_note(vault, vault / "knowledge" / "index.md", policy, core, state_dir, included, skipped, budget)
         open_tasks = _collect_open_tasks(vault, policy, core, state_dir, included, skipped, budget)
