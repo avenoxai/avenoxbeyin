@@ -374,6 +374,24 @@ beyin_v3_hook.main()
                         self.assertEqual(list(work.iterdir()), [])
                         self.assertEqual(list(target_vault.iterdir()), [])
 
+    @unittest.skipIf(os.name == "nt", "POSIX rejection of Windows drive --state paths")
+    def test_posix_installed_entry_commands_reject_windows_drive_state(self):
+        # beyin.py runs these itself; they never reach the check in the CLI's main.
+        env = isolated_env(self.state.parent / "home")
+        installed = install(self.vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        work = self.state.parent / "work"
+        work.mkdir()
+        for raw_state in ("E:" + SEP + "Beyin-State", "C:/"):
+            for command in ("recover", "rollback", "durum"):
+                with self.subTest(raw_state=raw_state, command=command):
+                    call = subprocess.run(
+                        [sys.executable, str(self.vault / "beyin.py"), "--state", raw_state, command, "--json"],
+                        capture_output=True, text=True, encoding="utf-8", cwd=str(work), env=env, timeout=60)
+                    self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
+                    self.assertIn("Windows drive", call.stderr)
+                    self.assertEqual(list(work.iterdir()), [])
+
     @unittest.skipIf(os.name == "nt", "POSIX fallback for foreign Windows MSIX container pins")
     def test_posix_resolve_state_falls_back_on_windows_msix_container_paths(self):
         home = self.state.parent / "home"
