@@ -355,6 +355,21 @@ class KapiNotesTest(unittest.TestCase):
         self.fire('SessionStart', 'gezgin', source='compact')  # compacted while it stood here
         self.assertEqual(self.ask(session='gezgin'), '')
         self.assertEqual(self.ask(session='hic-acilmadi'), '')
+        # Opened in the vault or in a folder the bridge does not serve, then compacted here: still not opened here.
+        self.beyin('sync')
+        opening = json.dumps(dict(hook_event_name='SessionStart', session_id='kasadan', cwd=str(self.vault), source='startup'))
+        subprocess.run([sys.executable, str(self.vault / '.claude/scripts/beyin_v3_hook.py'), '--vault', str(self.vault),
+                        '--state', str(self.state), '--harness', 'claude'], input=opening, text=True, encoding='utf-8',
+                       capture_output=True, check=True, env=self.env, cwd=self.vault, timeout=HANG_GUARD)
+        self.fire('SessionStart', 'bagsizdan', self.root / 'kod', source='startup')
+        for session in ('kasadan', 'bagsizdan'):
+            self.assertEqual(self.ask(session=session), '', session)
+            self.fire('SessionStart', session, source='compact')
+            self.assertEqual(self.ask(session=session), '', session)
+        # A session opened here keeps its notes over a compaction, also when its record was written before.
+        self.fire('SessionStart', 'burada', source='startup')
+        self.fire('SessionStart', 'burada', source='compact')
+        self.assertTrue(self.ask(session='burada'))
 
     # --- the shared event
     def test_the_deferred_reminder_and_the_notes_share_one_handler(self):

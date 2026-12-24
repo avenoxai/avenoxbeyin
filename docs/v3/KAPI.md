@@ -149,7 +149,7 @@ turlarında, `context_mode` `turn` değilken ve eşitleme kapalıyken de bir şe
 | İçindeki ayrı git deposu ya da alt modül; deponun klonu ya da kopyası | Hayır |
 | Klasörün içinden dışarı giden sembolik bağın hedefi | Hayır |
 | Taşınmış ya da aynı yola yeniden konmuş klasör | Hayır; yeniden bağla ve yeniden aç |
-| Başka klasörde açılıp `cd` ile buraya gelen oturum | Hayır; oturumu burada aç |
+| Kasada ya da başka klasörde açılıp `cd` ile buraya gelen oturum | Hayır, bağlam sıkıştırılsa da; oturumu burada aç |
 
 **Bedeli:** Kapalıyken yeni bir süreç çalışmaz. İlk klasörde açınca Claude Code ayarına tek bir
 `UserPromptSubmit` kancası eklenir; bu ayar genel olduğu için her klasördeki mesajda kısa bir Python süreci

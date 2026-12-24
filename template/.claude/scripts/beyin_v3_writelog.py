@@ -162,12 +162,14 @@ def opened_as(state, raw, session):
     return _opened(_bridged_path(state, raw)) == hashlib.sha256(session.encode('utf-8')).hexdigest()
 
 
-def remember_bridged(state, harness, raw, session):
+def remember_bridged(state, harness, raw, session, compacted=False):
     """The bridge's SessionStart: this client's raw ID is the namespaced `session` of an outside project (#1738).
 
     Hashes only, like the hook queue: no path and no raw ID. `session` None forgets it, because a
     session that starts inside the vault has the vault's own key. `opened` keeps the first project the
-    ID was seen in: a compaction after `cd` renames the session, not the project it was opened in."""
+    ID was seen in: a compaction after `cd` renames the session, not the project it was opened in. A
+    compacted session with no record was opened where the bridge does not serve, the vault or an unlinked
+    folder, so it was opened in no project."""
     try:
         path = _bridged_path(state, raw)
         if session is None:
@@ -175,7 +177,7 @@ def remember_bridged(state, harness, raw, session):
         else:
             from beyin_v3_hook import atomic
             digest = hashlib.sha256(session.encode('utf-8')).hexdigest()
-            atomic(path, {'harness': harness, 'session': digest, 'opened': _opened(path) or digest})
+            atomic(path, {'harness': harness, 'session': digest, 'opened': _opened(path) or (None if compacted else digest)})
     except (OSError, ValueError):
         pass  # without it a command run in the vault root keeps the vault's own key, as before
 
