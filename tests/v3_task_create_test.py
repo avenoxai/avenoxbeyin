@@ -35,6 +35,14 @@ class TaskCreateTest(unittest.TestCase):
         self.assertEqual(body, 'Prepare the synthetic launch.\n')
         self.assertEqual((self.vault/'tasks/atlas.md').read_text().count('---'), 2)
 
+    def test_the_skill_sample_accepts_the_due_date_field_it_names(self):
+        skill = (ROOT/'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        sample = json.loads(next(line for line in skill.splitlines() if line.startswith('{"source":"tasks/')))
+        self.assertIn('`due_at`', skill)
+        metadata = {**sample['metadata'], 'id': 'due-task', 'project': 'atlas', 'due_at': '2027-01-15'}
+        record = self.engine.task_create(sample['source'], sample['text'], metadata)
+        self.assertEqual(record['due_at'], '2027-01-15')
+
     def test_note_create_rejects_embedded_frontmatter_without_writes(self):
         with self.assertRaisesRegex(ValueError, 'frontmatter'):
             self.engine.note_create('notes/bad.md', '---\n{"status":"active"}\n---\nTask body', {'kind': 'fact'})

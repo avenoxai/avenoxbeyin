@@ -86,7 +86,7 @@ Kullanıcının seçtiği klasörü ve mevcut dosyaları koru. **Yeni görev iç
 {"source":"tasks/ornek-gorev.md","text":"Görevin kullanıcının istediği gerçek açıklaması.","metadata":{"id":"benzersiz-gorev-id","title":"Görev başlığı","kind":"task","revision":1,"status":"active","owner":"kullanıcının belirttiği sorumlu","visibility":"internal","project":"proje-adi"}}
 ```
 
-`text` yalnız açıklama gövdesidir; içine `---`, YAML veya JSON frontmatter koyma. `id`, `status`, `owner` ve diğer alanların tamamı `metadata` içinde bulunur. Komut tek frontmatter üretir, revision'ı 1 yapar ve kaynağı geri okuyarak alanları doğrular. `status` için `inbox`, `active`, `waiting`, `blocked`, `done` veya `cancelled` kullan. Sorumluyu uydurma; kullanıcı bağlamından belirle veya eksikse sor. Yeni dosya `tasks/` altındadır; mevcut farklı konumdaki görevleri taşımadan `task-update` ile güncelle.
+`text` yalnız açıklama gövdesidir; içine `---`, YAML veya JSON frontmatter koyma. `id`, `status`, `owner` ve diğer alanların tamamı `metadata` içinde bulunur. Komut tek frontmatter üretir, revision'ı 1 yapar ve kaynağı geri okuyarak alanları doğrular. `status` için `inbox`, `active`, `waiting`, `blocked`, `done` veya `cancelled` kullan. Son tarihi `metadata` içinde `due_at` alanına `YYYY-AA-GG` biçiminde yaz (`due` değil); kullanıcı tarih vermediyse alanı ekleme. Sorumluyu uydurma; kullanıcı bağlamından belirle veya eksikse sor. Yeni dosya `tasks/` altındadır; mevcut farklı konumdaki görevleri taşımadan `task-update` ile güncelle.
 
 Başarılı çıkışa ek olarak dönen `id`, `kind`, `revision`, `status`, `owner` ve `source` alanlarını istekle karşılaştır. Yalnız status doğruysa veya dosya oluşmuşsa tamam sayma. Aynı ID veya dosya zaten varsa üzerine yazma.
 
