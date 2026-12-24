@@ -94,11 +94,12 @@ def metin(icerik):
 def son_istek(dokum):
     """(metin, zaman, sonraki asistan metni): son gerçek kullanıcı isteği.
 
-    Kanca ve sistem bildirimleri (`<` ile başlayan) ve araç sonuçları istek sayılmaz."""
+    Kanca ve sistem bildirimleri (`<` ile başlayan) ve araç sonuçları istek sayılmaz.
+    Bağlam sıkıştırma özeti de kullanıcı kaydı olarak yazılır ama kullanıcının isteği değildir."""
     indeks = None
     for i in range(len(dokum) - 1, -1, -1):
         kayit = dokum[i]
-        if kayit.get('type') != 'user' or kayit.get('isMeta'):
+        if kayit.get('type') != 'user' or kayit.get('isMeta') or kayit.get('isCompactSummary'):
             continue
         yazi = metin((kayit.get('message') or {}).get('content')).strip()
         if yazi and not yazi.startswith('<'):
