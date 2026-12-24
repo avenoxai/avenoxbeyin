@@ -54,6 +54,14 @@ def _read_only(path):
         return False
 
 
+def _user_locked(path):
+    """True for a file this user cannot write or whose owner took the write bit away.
+
+    os.access alone misses the lock when the update runs as root, who may write to any file.
+    """
+    return not (os.access(path, os.W_OK) and path.stat().st_mode & stat.S_IWUSR)
+
+
 def _safe_replace(source, destination):
     """os.replace, retried briefly only for a Windows sharing violation.
 
@@ -691,7 +699,7 @@ def _apply(vault, state, journal, migration=None):
             # Windows refuses to replace or delete a read-only file (WinError 5); POSIX does not.
             # Lift the flag for the replacement only and put it back below: a user who locked a
             # managed file keeps the lock, and rollback restores the recorded old mode anyway.
-            read_only = path.exists() and not os.access(path, os.W_OK)
+            read_only = path.exists() and _user_locked(path)
             if read_only:
                 try:
                     path.chmod(stat.S_IWRITE | stat.S_IREAD)
@@ -704,7 +712,7 @@ def _apply(vault, state, journal, migration=None):
                 if new_mode is not None: path.chmod(new_mode)
                 if read_only:
                     path.chmod(stat.S_IMODE(path.stat().st_mode) & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
-        if path.exists() and new_mode is not None and os.access(path, os.W_OK):
+        if path.exists() and new_mode is not None and not _user_locked(path):
             path.chmod(new_mode)
         if path.exists() and operation.get('new_mtime') is not None:
             os.utime(path, (operation['new_mtime'], operation['new_mtime']))
@@ -942,7 +950,7 @@ def update(vault, state, package=None, check=False, *, preview=False):
                 previous = path.read_bytes() if path.exists() else None
                 current_mode = stat.S_IMODE(path.stat().st_mode) if previous is not None else None
                 mode_changed = (os.name != 'nt' and previous is not None and content is not None
-                                and name != '.beyin-version' and os.access(path, os.W_OK)
+                                and name != '.beyin-version' and not _user_locked(path)
                                 and current_mode != _planned_mode(plan.get('modes', {}).get(name, 0o644), current_mode))
                 if previous == content and not mode_changed:
                     action = 'unchanged'

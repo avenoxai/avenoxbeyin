@@ -31,6 +31,11 @@ def load_updater():
     return module
 
 
+def writable_mode(path):
+    """The owner's write bit. os.access answers True for root even on a read-only file."""
+    return bool(os.stat(path).st_mode & stat.S_IWUSR)
+
+
 class OfflineUpdateTest(unittest.TestCase):
     def setUp(self):
         self.module = load_updater()
@@ -867,29 +872,42 @@ class OfflineUpdateTest(unittest.TestCase):
         # the test fails without proper handling on every platform, not only on the Windows runner.
         original_replace = os.replace
         def windows_replace(source, destination):
-            if os.path.exists(destination) and not os.access(destination, os.W_OK):
+            if os.path.exists(destination) and not writable_mode(destination):
                 raise PermissionError(13, 'Access is denied', str(destination))
             return original_replace(source, destination)
         with patch.object(self.module.os, 'replace', side_effect=windows_replace):
             self.module._apply(self.vault, self.state, journal)
         self.assertEqual(file_path.read_text(encoding='utf-8'), 'restored content')
-        self.assertFalse(os.access(file_path, os.W_OK), 'the read-only flag is the user\'s lock')
+        self.assertFalse(writable_mode(file_path), 'the read-only flag is the user\'s lock')
 
     def test_update_and_rollback_keep_a_read_only_managed_file_locked(self):
         version = self.vault / '.beyin-version'
         os.chmod(version, stat.S_IREAD)
         original_replace = os.replace
         def windows_replace(source, destination):
-            if os.path.exists(destination) and not os.access(destination, os.W_OK):
+            if os.path.exists(destination) and not writable_mode(destination):
                 raise PermissionError(13, 'Access is denied', str(destination))
             return original_replace(source, destination)
         with patch.object(self.module.os, 'replace', side_effect=windows_replace):
             self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
             self.assertEqual(self.version(), '3.0.1')
-            self.assertFalse(os.access(version, os.W_OK))
+            self.assertFalse(writable_mode(version))
             self.module.rollback(self.vault, self.state)
         self.assertEqual(self.version(), '3.0.0')
-        self.assertFalse(os.access(version, os.W_OK))
+        self.assertFalse(writable_mode(version))
+
+    def test_an_update_run_as_root_keeps_read_only_managed_files_locked(self):
+        # Root may write to a read-only file, so os.access never tells it about the user's lock.
+        locked = [self.vault / name for name in ('.beyin-version', 'beyin.py')]
+        for path in locked:
+            os.chmod(path, stat.S_IREAD)
+        with patch.object(self.module.os, 'access', return_value=True):
+            self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
+            self.assertEqual(self.version(), '3.0.1')
+            self.assertEqual([writable_mode(path) for path in locked], [False, False])
+            self.module.rollback(self.vault, self.state)
+        self.assertEqual(self.version(), '3.0.0')
+        self.assertEqual([writable_mode(path) for path in locked], [False, False])
 
 
 if __name__ == '__main__':
