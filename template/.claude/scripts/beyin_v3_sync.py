@@ -587,8 +587,9 @@ def _outside_wish(text, body):
 
     A header counts only from the first line. An empty line above it makes all of it plain text, in
     Obsidian too, and the note is open although it says `private: true`."""
-    if body is text:
-        lines = text.lstrip('\ufeff').splitlines()
+    head = text.lstrip('\ufeff')
+    if body is text and head[:1].isspace():
+        lines = head.splitlines()
         start = next((i for i, line in enumerate(lines) if line.strip()), 0)
         if start and lines[start].strip() == '---':
             late = lines[start:]
@@ -598,15 +599,15 @@ def _outside_wish(text, body):
                 hides = (effective_visibility(metadata) not in ('public', 'internal') or metadata.get('trust') == 'untrusted'
                          or metadata.get('remote_allowed', True) is not True
                          or any('does not keep this note private' in warning for warning in warnings))
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 hides = bool(_PRIVACY_REFUSAL.match(str(exc)))
             if hides or any(_hides(line) for line in late[1:end]):
                 return ('the header starts below an empty line, so it does not keep this note private - '
                         'delete the empty lines above the first ---')
-    if any(_wishes(*found) for found in _VISIBILITY_LINE.findall(body)):
+    if any(_wishes(*found) for found in set(_VISIBILITY_LINE.findall(body))):
         from beyin_v3_lint import _lines_outside_code
         plain = '\n'.join(line for _, line in _lines_outside_code(body))  # an example in a code block says nothing
-        if any(_wishes(*found) for found in _VISIBILITY_LINE.findall(plain)):
+        if any(_wishes(*found) for found in set(_VISIBILITY_LINE.findall(plain))):
             return ("a visibility line outside the header does not keep this note private - write 'visibility: private' "
                     'between two --- lines at the very top of the note')
     return None
