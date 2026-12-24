@@ -2350,7 +2350,10 @@ def _fetch_html(url, complete=False, budget=None):
             return super().redirect_request(request, fp, code, msg, headers, new_url)
 
     def fetch():
-        request = Request(url, headers={'User-Agent': 'Mozilla/5.0 (beyin-yakala)'})
+        # http.client sends ASCII only. A readable address (/wiki/İstanbul) goes out percent-encoded, as
+        # browsers send it; what is ASCII already, %C4%B0 included, is left as it was written.
+        target = re.sub(r'[^\x00-\x7f]+', lambda found: quote(found.group()), url)
+        request = Request(target, headers={'User-Agent': 'Mozilla/5.0 (beyin-yakala)'})
         timeout = min(CHECK_TIMEOUT if complete else FETCH_TIMEOUT, budget)  # complete: the check
         with _public_opener(PublicRedirects()).open(request, timeout=timeout) as response:
             if 'html' not in response.headers.get('Content-Type', 'text/html'):
