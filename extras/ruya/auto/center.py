@@ -120,6 +120,20 @@ def _report(path, label):
     return "Rapor erişilemiyor"
 
 
+def _review_link(folder, label, shown):
+    """Withhold the link of a report while one of its notes is private. The file is the user's and stays as it is."""
+    report = folder / "REPORT.md"
+    link = _report(report, label)
+    try:
+        refs = list(_load(folder / "sources.json")["notes"].values())
+        if not _plain_file(report) or not shown.private(refs):
+            return link
+    except (AttributeError, LookupError, OSError, TypeError, ValueError):
+        return link  # An older or edited report without a readable source list says nothing about its notes.
+    return (f"{label} · bir kaynağı artık özel ya da denetlenemiyor, bağlantı gizlendi. "
+            f"Rapor yerinde duruyor: {folder.name}/REPORT.md")
+
+
 def _section(title, rows, empty="Kayıt yok."):
     return f"## {title}\n\n" + ("\n".join(f"- {line}" for line in rows) or empty)
 
@@ -195,7 +209,7 @@ class _Shown:
     """
     def __init__(self, vault, state, *, expanded=False):
         self.where = vault, state, expanded
-        self.asked, self.survey = [], None
+        self.asked, self.reports, self.survey = [], [], None
 
     def _survey(self):
         vault, state, expanded = self.where
@@ -212,10 +226,19 @@ class _Shown:
         self.asked.append((refs, texts, answer))
         return answer
 
+    def private(self, refs):
+        """Is a note behind a finished report private now, or can nobody tell because the scan is closed?"""
+        if self.survey is None:
+            self.survey = self._survey()
+        answer = not self.survey or self.survey.turned_private(refs)
+        self.reports.append((refs, answer))
+        return answer
+
     def still(self):
         """Asked right before a page is written. The notes are read again."""
-        survey = self._survey() if self.asked else None
-        return all((bool(survey) and survey.allows(refs, *texts)) == answer for refs, texts, answer in self.asked)
+        survey = self._survey() if self.asked or self.reports else None
+        return (all((bool(survey) and survey.allows(refs, *texts)) == answer for refs, texts, answer in self.asked)
+                and all((not survey or survey.turned_private(refs)) == answer for refs, answer in self.reports))
 
 
 def _research(vault, trial, now, rows, encoder=None, shown=None):
@@ -445,7 +468,7 @@ def _reports(private, project, now, rows, shown):
         counts = status["counts"]
         info = " · ".join(f"{_num(counts.get(key))} {label}" for key, label in fields)
         label = ("Hafta" if mode == "weekly" else "Ay") + " · " + date.fromisoformat(status["period_end"]).isoformat()
-        link = _report(folder / "REPORT.md", label)
+        link = _review_link(folder, label, shown)
         rows["reports"].append(link)
         rows[title].append(f"{link} · {info}")
         coverage = _load(folder / "coverage.json")
@@ -514,6 +537,9 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
     cards, topics = shown or (_Shown(vault, state), _Shown(vault, state, expanded=True))
     last, upcoming = _research(vault, trial, now, rows, encoder, cards)
     _reports(private, project, now, rows, topics)
+    closed = [f"**Gizlilik taraması tamamlanamadı** · Okunamayan yer: {_label(part.survey.unread)}. "
+              "Okunana kadar hiçbir not paylaşılmaz, kart ve konu metinleri gizli kalır."
+              for part in (cards, topics) if part.survey and part.survey.unread][:1]
     clock_rows = [f"| Araştırma | {last} | {upcoming} |"]
     for mode, name in (("weekly", "Haftalık"), ("monthly", "Stratejik")):
         last = next(iter(rows["last" + mode]), "Kayıt yok")
@@ -537,7 +563,7 @@ def render(*, vault, private, trial, project, now, first=None, encoder=None, sta
     policy = "Karar kaydı kaynak değişikliği anlamına gelmez. Uygulama ve fayda bildirimleri ayrı tutulur."
     pages = {
         HOME: ["**Rüya " + RELEASE + "** · Yüklü sürüm", " · ".join(map(_link, TITLES[1:4])), " · ".join(map(_link, TITLES[4:])),
-               pending + "\n\n" + verdicts, freshness,
+               *closed, pending + "\n\n" + verdicts, freshness,
                "## Çalışma takvimi\n\n| Akış | Son başlangıç | Sonraki plan |\n| --- | --- | --- |\n"
                + "\n".join(clock_rows) + "\n\nPlan saatleri yerel saatle gösterilir. Zamanlayıcının çalıştığını doğrulamaz.",
                group("Özel raporları aç", "reports", empty="Henüz tamamlanmış rapor yok."), policy],

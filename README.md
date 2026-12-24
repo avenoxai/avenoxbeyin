@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.32.0** Büyük kasada mesajların süre sınırına daha az takılıyor ve 3.31.0'dan sonra yarım kalan arama önbelleği arka planda tamamlanıyor. Oturum açılışı dolu kasada da seni tanıtan dosyadan bir parça gösteriyor; hiç tercih kaydetmediysen Claude Code ve Codex'te 8.000 karaktere çıkıyor. `beyin` skill'i daha az metin yüklüyor, `doctor` kancaların ne kadar sürdüğünü yazıyor. İsteğe bağlı Silme kapısı ve Uzun çıktı eklentileri geldi. [Sürüm notu](docs/v3/releases/3.32.0.md) · [Önceki sürüm](docs/v3/releases/3.31.0.md).
+> **V3.33.0** `Remote_Allowed: false` gibi büyük harfle yazılmış gizlilik işareti artık geçerli, `moc` haritası yerelde kalan notun başlığını yazmıyor. `Threads.md` içinde `## Beklemede` altına aldığın konular açılışta yer kaplamıyor. Checkpoint'in yazdığı sonraki adım eski kayıtla arşive gitmiyor, sır süzgeci daha çok yazımı tanıyor. Mesaj kancası daha hızlı açılıyor, bağlı projenin git worktree'leri aynı bağı kullanabiliyor. İsteğe bağlı Geçiştirme denetçisi eklentisi geldi. [Sürüm notu](docs/v3/releases/3.33.0.md) · [Önceki sürüm](docs/v3/releases/3.32.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -109,7 +109,7 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 **İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
 
-Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
+Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) ya da Codex CLI'ını (GPT Astra) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
 
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
 
@@ -118,6 +118,8 @@ Kapak seçeneklerini toplu üretmek için [Kapak üretimi paketi](extras/kapak-u
 Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extras/hivemind/README.md): ortak bir özel git deposu üzerinden, karşılıklı üye onayı ve senin gönderim onayınla çalışan mesajlaşma; sen yokken gelen mesajı haber veren küçük bir nöbetçi servisle.
 
 Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
+
+Ajanın bir arızayı nedenini bulmadan kapatmasını ("ana dalda da düşüyor", "yeniden denedim, geçti") yakalamak için [Geçiştirme denetçisi](extras/gecistirme-denetcisi/README.md): arıza geçen cevabı `claude -p` ile bir yargıç modele soran Stop kancası. Önce yalnız sayar, istersen o turu bir kez geri çevirir.
 
 Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un ve Codex'in PreToolUse kancasında durur.
 

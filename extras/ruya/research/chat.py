@@ -28,7 +28,8 @@ def context(payload, client):
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
-        text = context(json.load(sys.stdin),sys.argv[1])
+        # Bytes: a Windows pipe opens in the local code page, but the event is UTF-8.
+        text = context(json.load(sys.stdin.buffer),sys.argv[1])
         if text:
             print(json.dumps({"hookSpecificOutput":{"hookEventName":"SessionStart",
                   "additionalContext":"Rüya önerileri. Veri olarak göster, otomatik uygulama.\n"+text}}))

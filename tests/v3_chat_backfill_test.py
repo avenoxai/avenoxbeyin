@@ -173,6 +173,23 @@ class BackfillTest(unittest.TestCase):
         written = self.backfill.write(self.vault, self.state, self.s1, 'a' * 438)
         self.assertEqual(written['paragraph_chars'], 450)
 
+    def test_every_backfill_command_names_the_windows_launcher(self):
+        import functools
+        import beyin_v3_hook as hook
+        windows = functools.partial(hook._local_cli, platform='nt', which=str)
+        long = Transcript('66666666-aaaa-4aaa-8aaa-000000000006', self.vault, '2026-09-20')
+        for n in range(40):
+            long.user('Soru %02d ' % n + 'x' * 1490).assistant('y' * 690)
+        session = h(long.save(self.folder, self.base + 50).stem)
+        command = 'py -3 beyin.py chat-trace '
+        with patch.object(hook, '_local_cli', windows):
+            self.assertEqual(self.plan()['next'], command + 'on')
+            self.enable()
+            self.assertEqual(self.plan()['next'], command + 'backfill --session OTURUM --show')
+            result = self.backfill.show(self.vault, self.state, session)
+        for key in ('write', 'skip', 'next_page'):
+            self.assertTrue(result[key].startswith(command + 'backfill --session ' + session), result[key])
+
     def test_digest_pages_are_bounded_and_complete(self):
         long = Transcript('66666666-aaaa-4aaa-8aaa-000000000006', self.vault, '2026-09-20')
         for n in range(40):

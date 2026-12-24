@@ -170,6 +170,9 @@ def project_records(store, records, available=None):
             if hashlib.sha256(raw).hexdigest() != record['source_sha256']:
                 raise ValueError('stale homepage')
             home, body = parse(raw.decode('utf-8'))
+            # Empty means unset here, as in the index; an empty remote_allowed or sensitivity still restricts.
+            home = {key: value for key, value in home.items()
+                    if value is not None or key not in ('project', 'kind', 'status')}
             # Discard prior index-only restrictions before deriving current ones.
             for key in ('project', 'trust', 'trusted', 'status', 'remote_allowed', 'sensitivity'):
                 result.pop(key, None)

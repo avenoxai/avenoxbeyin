@@ -68,6 +68,12 @@ except ImportError:  # The same for a core that reads every question word as a t
     empty_question = asks_about_topic
 
 try:
+    from beyin_v3 import _case_roots
+except ImportError:  # The same for a core without the second stem of sitesini.
+    def _case_roots(query):
+        return {}
+
+try:
     from beyin_v3 import blank_person_form
 except ImportError:  # The same for a core that searches the blank form.
     def blank_person_form(record):
@@ -322,6 +328,50 @@ def _query_terms(query, ignored):
             compounds[identifier] = joined
             owner[joined] = identifier
     return terms, compounds
+
+
+_MARKS = re.compile("[çğıöşü]")
+_UNMARKED = str.maketrans("ıâîû", "iaiu")
+
+
+def second_stems(query, terms, ignored):
+    """{term: (second stem, test)} of _case_roots, for the search and the opening's own counts.
+    test(text): does it write the root as the question does?
+
+    A stem alone also holds other words: kulüp beside kulübe, yaşa beside yasa. A suffix may follow the
+    root. The marks of ç, ğ, ö, ş and ü count where both the question and the passage use such letters.
+    """
+    marked = _MARKS.search(_dotted_text(str(query)))
+
+    def spelled(root):
+        def pattern(text):
+            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))))
+
+        exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
+
+        def test(text):
+            text = _dotted_text(text)
+            if marked and _MARKS.search(text):
+                return exact.search(text.translate(_UNMARKED)) is not None
+            return folded.search(_fold(text)) is not None
+        return test
+
+    return {stem: (second, spelled(root)) for stem, (second, root) in _case_roots(query).items()
+            if stem in terms and second not in terms and second not in ignored}
+
+
+def _query_cases(query, terms, ignored):
+    """second_stems with a test of a passage and the fields its words come from."""
+    def reads(test):
+        def passage_test(passage):
+            record, head, start, end, _tokens_ = passage
+            aliases, facts = record.get("aliases"), record.get("facts")
+            return test(" ".join((
+                str(record.get("source", ""))[:META_CHARS], str(record.get("title", ""))[:META_CHARS],
+                _json(aliases)[:META_CHARS] if aliases else "", _json(facts)[:META_CHARS] if facts else "",
+                head, record["text"][start:end])))
+        return passage_test
+    return {stem: (second, reads(test)) for stem, (second, test) in second_stems(query, terms, ignored).items()}
 
 
 def topicless(query, project=None):
@@ -822,15 +872,17 @@ def _frequencies(blob, fresh, added):
     return block_df, source_df, None
 
 
-def build(state_dir, pool, write=True, seconds=None, rank=True):
+def build(state_dir, pool, write=True, seconds=None, rank=True, current=None):
     """Index for `pool`; raises IndexPending when tokenising new records takes more than `seconds`.
 
     rank=False only brings the cache up to date: the returned index holds no passages.
+    current: the keys of every note a prompt may use today. Saved passages of any other key (an old
+    version, a deleted or hidden note) leave the file.
     """
     path = Path(state_dir) / CACHE_NAME
     before = _signature(path)
     blob = _read_cache(path) or {"records": {}}
-    cached = blob["records"]
+    cached, counted = blob["records"], blob.get("counted")
     keys, entries, fresh, added, complete = [], [], {}, {}, True
     for record in pool:
         _check_deadline()
@@ -853,7 +905,7 @@ def build(state_dir, pool, write=True, seconds=None, rank=True):
     # Persist a valid index for exactly the built subset.
     in_hook = _context_deadline is not None and _context_deadline.get() is not None
     checkpoint = write and bool(added) and in_hook
-    save = bool(added)
+    save = bool(added) or (current is not None and not cached.keys() <= current)
     if complete or checkpoint:
         block_df, source_df, corrected = _frequencies(blob, fresh, added)
         if corrected is None:
@@ -865,19 +917,29 @@ def build(state_dir, pool, write=True, seconds=None, rank=True):
         else:
             save = save or corrected > 0
     saved = True
+    # The prompt of a small project in a large vault counts its own notes, which takes no time. Saving that
+    # would replace the counts of the whole vault and, by the bound below, throw out its passages.
+    small = (current is None and isinstance(counted, str) and len(counted) == len(cached)
+             and counted.count("1") > 2 * len(fresh) + 256)
+    save = save and not (small and complete)
     # A prompt must not put its one-second step over what another session or the background
     # warm-up saved meanwhile: that could turn a complete cache into a partial one.
     if write and save and not (in_hook and _signature(path) != before):
         # Keep other pools' entries (another audience or project) within a bound.
-        records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
+        records = dict(cached) if small or len(cached) <= 2 * len(fresh) + 256 else {}
+        if current is not None:
+            records = {key: entry for key, entry in records.items() if key in current}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
-        if complete or checkpoint:
+        if small:  # new notes of the project go beside the vault's, whose counts stay as they are
+            state.update(pool=blob.get("pool"), counted=counted + "0" * (len(records) - len(cached)),
+                         block_df=blob.get("block_df"), source_df=blob.get("source_df"))
+        elif complete or checkpoint:
             state.update(pool=_fingerprint(fresh),  # what releases before `counted` compare
                          counted="".join("1" if key in fresh else "0" for key in records),
                          block_df=block_df, source_df=source_df)
         saved = _write_cache(path, state)
-        if saved == OVERSIZED and len(records) > len(fresh):
+        if saved == OVERSIZED and len(records) > len(fresh) and not small:
             # Old versions of edited notes add up until nothing can be saved. Today's notes may still fit.
             state["records"] = fresh
             if "counted" in state:
@@ -906,18 +968,22 @@ def warm(store):
     frequencies as they are. Each step saves the passages it tokenised, as a stopped hook build
     does; frequencies are counted once the pool is complete. A step that finds no more of its
     records saved than the one before (an unwritable or oversized cache) ends the run instead
-    of repeating the same work.
+    of repeating the same work. What no longer belongs to a note prompts may use leaves the file.
     """
     started = time.monotonic()
     config = settings(store.state_dir)
-    records = store._records()
-    eligible, _stale = store._eligible("internal", None, records=records)
+    # Nothing is delivered here, so an unread file is enough: its saved signature vouches for it, as in a
+    # prompt's first pass. Reading every note was a third of the daily run in a vault of 8,000.
+    records, unchanged = store._signed_records()
+    eligible, _stale = store._eligible("internal", None, records=records, unchanged=unchanged)
     candidates = pool(store, eligible, None, config["exclude"], superseded=store._superseded_ids(records),
                       strict_keep=config.get("strict_keep", ()))
+    current = {_key(record) for record in eligible}  # other projects' notes are among them
     saved, written = None, True
     while True:
         try:
-            index = build(store.state_dir, candidates, seconds=WARM_STEP_SECONDS, rank=False)
+            index = build(store.state_dir, candidates, seconds=WARM_STEP_SECONDS, rank=False,
+                          current=current)
             written = index.saved  # it can be finished in memory and still not saved
             stuck = written in (False, OVERSIZED)
             break
@@ -939,12 +1005,13 @@ def _weight(shared, frequency, total, size):
 
 def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=STOPWORDS,
            rank_adjustments=None, with_runner_up=False, compounds=None, dotted_names=(), due_ids=frozenset(),
-           link_terms=frozenset(), passage_filter=None):
+           link_terms=frozenset(), passage_filter=None, cases=None):
     """Best admitted passage per source, ranked. Returns [(rank weight, passage), ...].
 
     ignored: stems a query root may not become (the caller's stopwords and project words).
     with_runner_up: [(rank weight, passage, second passage or None), ...] instead.
     compounds: {term: joined stem} from _query_compounds, used like a root.
+    cases: {term: (second stem, test)} from _query_cases; the test runs only where it can admit a passage.
     dotted_names: normalized dotted host/file identifiers from the raw query, ranking-only.
     due_ids: overdue tasks break relevance ties before recency, never change the score.
     passage_filter: narrow the search without changing corpus frequencies or the floor.
@@ -969,6 +1036,9 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     # A hyphenated name's joined stem stands in for its part like a root, never beside one.
     joined = [(" " + term + " ", " " + root_of.get(term, term) + " ", stem, " " + stem + " ")
               for term, stem in sorted((compounds or {}).items()) if term in terms]
+    # The second stem of sitesini, for a passage that has neither the word nor another spelling of it.
+    cased = [([" " + other + " " for other in (term, root_of.get(term), (compounds or {}).get(term)) if other],
+              second, " " + second + " ", test) for term, (second, test) in sorted((cases or {}).items()) if term in terms]
     dotted_patterns = _compile_dotted_patterns(dotted_names) if dotted_names else ()
     name_terms = terms - link_terms if link_terms else terms
     details = _detail_terms(name_terms)
@@ -976,6 +1046,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     # to its original query term exactly once (#430).
     owner = {root: term for term, root in root_of.items()}
     owner.update({stem: term for term, stem in (compounds or {}).items() if term in terms and stem not in terms})
+    owner.update({second: term for term, (second, _test) in (cases or {}).items() if term in terms})
     best, matches, dotted_meta = {}, {}, {}
     for passage in index.passages:
         _check_deadline()
@@ -987,6 +1058,11 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
         if joined:
             shared += [stem for term_probe, root_probe, stem, probe in joined
                        if term_probe not in tokens and root_probe not in tokens and probe in tokens]
+        if cased:
+            late = [(second, test) for others, second, probe, test in cased
+                    if probe in tokens and not any(other in tokens for other in others)]
+            if late and len(shared) + len(late) >= min_shared:
+                shared += [second for second, test in late if test(passage)]
         if len(shared) < min_shared and not minimum_exempt.intersection(shared):
             continue
         size = tokens.count(" ") - 1
@@ -1020,6 +1096,7 @@ def search(index, terms, limit=5, floor=FLOOR, min_shared=MIN_SHARED, ignored=ST
     ranked = ranked[:limit]
     if not with_runner_up:
         return ranked
+    joined += [(others[0], others[-1], second, probe) for others, second, probe, _test in cased]
     chosen = {passage[0]["id"]: passage for _rank, passage in ranked}
     siblings = {}
     for passage, head_only in zip(index.passages, index.head_only):
@@ -1279,7 +1356,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
     records, wider, evidence, extensions = [], {}, {}, {}
     topic, link_terms = _link_topic(query, terms)
     ranked = search(index, terms, limit, config["floor"], min_shared=min_shared, ignored=ignored,
-                    rank_adjustments=adjustments, with_runner_up=True,
+                    rank_adjustments=adjustments, with_runner_up=True, cases=_query_cases(query, terms, ignored),
                     compounds=compounds, dotted_names=_query_dotted_names(topic),
                     due_ids=due_ids, link_terms=link_terms)
     if not ranked and limit and len(terms) > 1:
@@ -1331,7 +1408,7 @@ def loose_ranking(store, query, project=None, limit=32):
     topic, link_terms = _link_topic(query, terms)
     return [passage[0]["id"] for _rank, passage in
             search(index, terms, limit, floor=0.0, min_shared=1, ignored=ignored, rank_adjustments=adjustments,
-                   compounds=compounds, dotted_names=_query_dotted_names(topic),
+                   compounds=compounds, cases=_query_cases(query, terms, ignored), dotted_names=_query_dotted_names(topic),
                    due_ids=due_ids, link_terms=link_terms)]
 
 

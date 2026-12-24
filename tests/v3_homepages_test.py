@@ -228,6 +228,18 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(parse(recipe.read_text(encoding='utf-8'))[0]['facts']['porsiyon'], 6)
         self.assert_replay()
 
+    def test_empty_optional_fields_on_the_homepage_are_read_as_unset(self):
+        metadata, body = parse(self.home.read_text(encoding='utf-8'))
+        metadata.update(kind=None, status=None, updated_at=None)
+        self.home.write_text(render(metadata, body), encoding='utf-8')
+        self.cli('sync')
+        self.source_edit('gorusme', '19 Kasım')
+        self.assertEqual(self.cli('sync')['warnings'], [])
+        self.assertIn('19 Kasım', self.home.read_text(encoding='utf-8'))
+        record, = [r for r in self.cli('context', 'Serbest metnim')['records'] if r['source'] == 'notes/Ana Sayfa.md']
+        self.assertEqual(record['kind'], 'note')
+        self.assertNotIn('status', record)
+
     def test_private_scope_cannot_flow_to_internal_homepage(self):
         path = self.vault/'notes/aksam.md'
         metadata, body = parse(path.read_text(encoding='utf-8'))

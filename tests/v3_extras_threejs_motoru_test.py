@@ -44,6 +44,37 @@ def run_kontrol(*args, path=""):
                           text=True, encoding="utf-8", env=env, timeout=60, check=False)
 
 
+class LocalCodePageTest(unittest.TestCase):
+    """A Windows pipe opens with the local code page, which may lack Turkish letters."""
+
+    def run_tool(self, name, *args):
+        env = inherited_env(PATH="", PYTHONIOENCODING="cp1252", PYTHONUTF8="0", PYTHONDONTWRITEBYTECODE="1", NODE_PATH="")
+        return subprocess.run([sys.executable, str(PACK / "arac" / name), *args], capture_output=True,
+                              env=env, timeout=60, check=False)
+
+    def test_kontrol_report_is_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for args, code in ((["--help"], 0), (["--proje", tmp], 1), (["--proje", tmp, "--json"], 1)):
+                with self.subTest(args=args):
+                    result = self.run_tool("kontrol.py", *args)
+                    output = result.stdout.decode("utf-8")
+                    self.assertNotIn(b"UnicodeEncodeError", result.stderr)
+                    self.assertEqual(result.returncode, code)
+                    if "--json" in args:
+                        self.assertFalse(json.loads(output)["ozet"]["ok"])
+                    else:
+                        self.assertIn("ön kontrolü", output)
+
+    def test_sunucu_help_and_errors_are_utf8(self):
+        result = self.run_tool("sunucu.py", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertIn("sessiz statik sunucu (yalnız", " ".join(result.stdout.decode("utf-8").split()))
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.run_tool("sunucu.py", "--kok", str(Path(tmp) / "yok"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Klasör yok", result.stderr.decode("utf-8"))
+
+
 class PackShapeTest(unittest.TestCase):
     def test_pack_imports_into_shared_and_client_roots(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -193,6 +193,32 @@ sıradan notlardır: soru onlarla eşleşirse ilgili kaynak olarak gelirler, aç
 eklenmezler. `Threads.md` açık konuların açılış görünümünü kendisi taşır; ayrı klasördeki
 konu dosyaları için bir kart, taslak üreten bir script ya da `doctor` denetimi bu sürümde yoktur.
 
+## Bekleyen konular (#1284)
+
+Bitmeyen ama yakında ele alınmayacak bir konu `Threads.md` içinde `## Beklemede` başlığı altına
+alınabilir. `## Parked` ve `## On hold` da aynı anlama gelir; büyük/küçük harf fark etmez.
+Başlığın devamında yalnız `olan`, `olanlar`, `konular`, `işler`, `threads`, `topics`, bir sayı, parantez içinde bir sayı
+ya da tarih ve iki nokta olabilir (`## Beklemede olan konular`, `## Beklemede 3`, `## Beklemede:`, `## On hold (2027)`). Bölüm bir sonraki `#` ya da `##` başlığına
+kadar sürer. `## Bekleyen işler`, `## Waiting` ve `## Beklemede olmayan işler` bu bölüm sayılmaz.
+
+- Açılış bu konuları göstermez, yerine tek satır yazar: `[Beklemede (parked): 3 topic(s) not shown; read source]`.
+  "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada bulunur. Açılışla birlikte gelen soruda
+  arama bu dosyayı bulursa sorunun sözcüklerini en çok taşıyan bekleyen konu başlığıyla eklenir. Açılıştaki bir
+  konu soruya daha çok uyuyorsa eklenmez.
+- Gövdesinde `Son tarih`, `Son gün`, `Teslim`, `Vade`, `Due` ya da `Deadline` etiketiyle yazılmış tarihi yedi gün içinde
+  olan veya geçmiş konunun adı ve tarihi aynı satırda görünür, çünkü o tarihi kullanıcı koymuştur.
+  Önce en yakın gelecek tarih, sonra en yeni geçmiş tarih gelir. En çok üç konu yazılır, kalanı `+N more` ile sayılır.
+  Tarih `2026-12-26` ya da `26 Aralık 2026` biçiminde olmalıdır, `26.12.2026` tanınmaz.
+  Alıntı ya da kod içindeki etiketli tarih de sayılır.
+- `companion-compact` bu bölümden hiçbir satırı taşımaz ve bölüm `Threads.md` sınırına sayılmaz,
+  yazma uyarısı da bu yüzden gelmez. Dosyanın kalanı sınırı yine aşarsa alınan tam metin yedeği bu bölümü de içerir.
+- `beyin.py checkpoint` yeni konuyu bu bölümün üstüne ekler, bekleyen konuya adım yazmaz.
+- `doctor` konu sayısını ve bölümün boyunu `companion_hygiene.files` altında `parked` ve `parked_chars` olarak ve `--human` çıktısında tek satırla verir.
+
+Aynı adlı bir bölümü başka amaçla kullanan kasada dosya değişmez, yalnız o bölüm açılıştan çıkar ve yerine
+yukarıdaki satır gelir. Bölümün eskisi gibi açılışa girmesi için başlığın adını değiştirmek yeter
+(ör. `## Yanıt bekleyenler`). Eski sürüme dönülürse bölüm yeniden açılışa ve sıkıştırmaya girer.
+
 ## Boyut sınırı ve arşivleme (#96)
 
 [Issue #96](https://github.com/avenoxai/avenoxbeyin/issues/96) beş haftalık bir kasada
@@ -272,6 +298,10 @@ Düzeltme dört parçadır:
   altı) onlardan yer alınmaz. Açılışın geri kalanı değişmez. Yer bulunamazsa ya da metin istemcinin
   kendi ölçüsünü (Codex'te bayt) aşıyorsa kimlik yine yalnız okuma işaretiyle gelebilir.
   Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
+  Açılış `Threads.md`'nin açık konularını kesiyorsa `doctor` en uzun konunun adını, boyunu ve görünen
+  karakter sayısını tek cümleyle söyler (`longest_topic`, `longest_topic_chars`, `visible_chars`, #1484).
+  Aynı cümle `Threads.md` sınırı aşan bir yazmadan sonraki uyarıya da eklenir; ölçü, `doctor` gibi
+  Claude Code referans açılışıdır. Hiçbir şey kesilmiyorsa cümle gelmez, uzun satır reddedilmez.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`
@@ -284,8 +314,11 @@ Düzeltme dört parçadır:
   halde taşınır (#118). Devir kartının
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
+  `## Beklemede` bölümünden de hiçbir satır taşınmaz (#1284).
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
-  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. Tek istisna #1289: arşiv bir klasör derinde
+  `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. `Arşiv` yoksa ve companion klasöründe `Arsiv` ya da
+  `Archive` klasörlerinden yalnız biri varsa (büyük/küçük harf fark etmez) o klasör kullanılır (#1269). `arşiv` ya da `ARŞİV` diye yazılmış klasör de `Arşiv` sayılır. İkisi ya da `Arşiv` ile biri birlikte varsa `Arşiv`
+  kullanılır ve öbür klasördeki eski yedekler aranmaz; dosyaları tek klasörde topla. Tek istisna #1289: arşiv bir klasör derinde
   olduğu için düz bir paragraf satırındaki tek satırlık bağlantı ve görsellerin `../` veya
   `./` ile başlayan hedeflerinin önüne `../` eklenir. Bağlantı arşivden aynı dosyaya gider.
   Sorgu, `#başlık`, başlık metni ve `<...>` biçimi korunur. Kapsam dışı kalıp olduğu gibi taşınanlar: kod blokları

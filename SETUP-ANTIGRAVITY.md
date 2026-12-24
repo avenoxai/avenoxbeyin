@@ -37,6 +37,11 @@ Yalnız V3: vault dışındaki proje klasörleri için isteğe bağlı köprü b
 vault konumunu ve proje köklerini içermez; Beyin CLI yolu yalnız seçilen proje köklerinde
 köprünün kendi mesajlarıyla gelir.
 
+Yalnız V3: betikle art arda çalışan `agy -p` işlerinin her biri receipt bekleyen bir kayıt bırakır.
+Hafıza gerekmeyen toplu işlerde değişkeni yalnız o komuta ver: `BEYIN_V3_SKIP=1 agy -p "..."`. PowerShell'de
+`$env:BEYIN_V3_SKIP='1'; agy -p "..."; Remove-Item Env:BEYIN_V3_SKIP` kullan. Bu ayar kaydı da hafıza
+bağlamını da kapatır; o çağrı notlarını otomatik görmez.
+
 Kurulumdan sonra Antigravity'yi doğrudan vault kökünde aç. İlk gerçek konuşmadan sonra
 `daily/YYYY-MM-DD.md` oluşmasını bekle; oluşmazsa `beyin doktor` çalıştır ve
 `.claude/scripts/.state/health.json` dosyasındaki son motor hatasını raporla.

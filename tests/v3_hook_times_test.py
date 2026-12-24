@@ -194,7 +194,8 @@ class HookTimesTest(unittest.TestCase):
         path = self.write([self.opening(0, 800), *self.turn(10, 1), *[filler] * 16_000, *self.turn(100, 2)])
         self.assertGreater(path.stat().st_size, 60_000_000)
         for number in range(backfill.HOOK_MAX_FILES + 20):
-            self.write(self.turn(200, 1), f'small-{number}')
+            small = self.write(self.turn(200, 1), f'small-{number}')
+            os.utime(small, (self.now, self.now))  # the large file stays the newest, however long writing it took
         read, opened, real = [], [], Path.open
 
         class Counted:

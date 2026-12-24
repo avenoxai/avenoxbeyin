@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,9 @@ class BackgroundWarmTest(unittest.TestCase):
             self.note(number)
         SyncEngine(self.vault, self.state).sync()
         self.cache = self.state / passage.CACHE_NAME
+        small = patch.object(hook, 'WARM_SMALL', NOTES - 1)  # these few notes stand for a large vault
+        small.start()
+        self.addCleanup(small.stop)
 
     def note(self, number, front=''):
         (self.vault / f'notes/n{number}.md').write_text(
@@ -63,7 +67,18 @@ class BackgroundWarmTest(unittest.TestCase):
             hook.main()
         return [cmd for cmd in started if '--warm-passages' in cmd]
 
+    def test_a_new_small_vault_starts_no_process(self):
+        with patch.object(hook, 'WARM_SMALL', NOTES):
+            self.assertEqual(self.worker(), [])  # its prompt has not built the cache yet
+            hook.record_timeout(self.state)
+            self.assertEqual(len(self.worker()), 1)  # it could not, whatever the number of notes
+            (self.state / hook.TIMEOUT_LOG).unlink()
+            self.note(NOTES)
+            self.assertEqual(len(self.worker()), 1)
+
     def test_real_worker_completes_a_missing_cache_and_a_previous_format(self):
+        for number in range(150):  # the real process has the real limit
+            (self.vault / f'notes/more{number}.md').write_text(f'# Garden {number}\n\nTomato bed {number}.\n', encoding='utf-8')
         for old in (None, {'version': passage.CACHE_VERSION - 1, 'params': passage._PARAMS, 'records': {}}):
             if old is None:
                 self.assertFalse(self.cache.exists())
@@ -87,6 +102,14 @@ class BackgroundWarmTest(unittest.TestCase):
                     pass
             self.assertTrue(finished, 'the worker left prompts without a passage cache')
             self.assertEqual(len(self.complete()), 5)
+
+    def test_the_background_run_inherits_python_b(self):
+        # A hook process too: without -B it would open the module cache the user turned off.
+        flags = {name: getattr(sys.flags, name) for name in dir(sys.flags) if name.islower() and name[0] != '_'}
+        for on in (1, 0):
+            with self.subTest(on=on), patch.object(sys, 'flags', SimpleNamespace(**dict(flags, dont_write_bytecode=on))):
+                command, = self.worker()
+                self.assertEqual(command[1] == '-B', bool(on))
 
     def test_a_ready_cache_starts_nothing(self):
         command, = self.worker()  # a hook may be waiting: the run starts late
@@ -158,6 +181,105 @@ class BackgroundWarmTest(unittest.TestCase):
             with self.later(hook.WARM_CUT_SECONDS + 1):
                 six_turns()
         self.assertEqual(len(runs), 2)
+
+    def prompt(self, seconds=60.0):
+        """An ordinary prompt within its time limit; `seconds` is its budget for new notes."""
+        store = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        with patch.object(passage, 'BUILD_SECONDS', seconds):
+            return store.context_for('claude', 'quartz observatory calibration', strict=True,
+                                     deadline=time.monotonic() + 60)
+
+    def test_a_deleted_or_hidden_note_leaves_the_cache_within_a_day(self):
+        words = ('deletedword', 'Deletedheading', 'hiddenword', 'Hiddenheading', 'oldword')
+        for name, front, text in (('gone', '', '## Deletedheading\n\ndeletedword'), ('hide', '', '## Hiddenheading\n\nhiddenword'),
+                                  ('edit', '', 'oldword')):
+            (self.vault / f'notes/{name}.md').write_text(f'{front}# Quartz {name}\n\n{text} observatory.\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
+        hook.warm_passages(self.vault, self.state)
+        self.assertTrue(all(word in self.cache.read_text(encoding='utf-8') for word in words))
+        (self.vault / 'notes/gone.md').unlink()
+        (self.vault / 'notes/hide.md').write_text('---\nvisibility: private\n---\n# Quartz\n\nhiddenword\n', encoding='utf-8')
+        (self.vault / 'notes/edit.md').write_text('# Quartz edit\n\nnewword observatory.\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
+        self.prompt()  # three changes are too few for a prompt to rewrite the file
+        self.assertFalse(hook.passage_warm_due(self.state))
+        with self.later(hook.WARM_CLEAN_SECONDS + 60):
+            self.assertEqual(len(self.worker()), 1)
+            hook.warm_passages(self.vault, self.state)
+            self.assertFalse(hook.passage_warm_due(self.state))  # once a day, also for a ready cache
+        saved = self.cache.read_text(encoding='utf-8')
+        self.assertEqual([word for word in words if word in saved], [])
+        blob = json.loads(saved)
+        self.assertEqual((len(blob['records']), blob['counted']), (NOTES + 1, '1' * (NOTES + 1)))
+        full = passage._frequencies({'records': {}}, blob['records'], blob['records'])
+        self.assertEqual((blob['block_df'], blob['source_df']), full[:2])
+        self.assertTrue(self.complete())
+
+    def test_a_cache_that_prompts_built_starts_no_process_and_is_cleaned_after_a_day(self):
+        # A new vault, or one updated from a release that kept no record: nothing is missing, nothing to clean yet.
+        # On Windows the needless process kept the folders of short tests open.
+        (self.vault / 'notes/gone.md').write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
+        self.prompt()
+        self.assertTrue(passage.cache_current(self.state))
+        self.assertEqual(self.worker(), [])
+        (self.vault / 'notes/gone.md').unlink()
+        SyncEngine(self.vault, self.state).sync()
+        with self.later(hook.WARM_CLEAN_SECONDS - 60):
+            self.assertEqual(self.worker(), [])
+        with self.later(hook.WARM_CLEAN_SECONDS + 60):
+            self.assertEqual(len(self.worker()), 1)
+            hook.warm_passages(self.vault, self.state)
+            self.assertEqual(self.worker(), [])
+        self.assertNotIn('deletedword', self.cache.read_text(encoding='utf-8'))
+
+    def test_the_first_note_of_the_time_delays_no_other_reason(self):
+        for reason in (lambda: hook.record_timeout(self.state), self.cache.unlink):
+            for name in (hook.WARM_LOG, hook.TIMEOUT_LOG):
+                (self.state / name).unlink(missing_ok=True)
+            self.prompt()
+            self.assertFalse(hook.passage_warm_due(self.state))
+            time.sleep(0.01)
+            reason()
+            self.assertTrue(hook.passage_warm_due(self.state))
+        # 3.32.0 kept a record of its own runs, which never took a word out.
+        self.prompt()
+        saved = dict(self.log(), at=time.time() - hook.WARM_CLEAN_SECONDS - 60, wait=hook.WARM_RETRY_SECONDS, saved=True)
+        del saved['bytes']
+        hook.atomic(self.state / hook.WARM_LOG, saved)
+        self.assertTrue(hook.passage_warm_due(self.state))
+
+    def test_the_passages_command_takes_a_deleted_note_out_at_once(self):
+        (self.vault / 'notes/gone.md').write_text('# Quartz\n\ndeletedword\n', encoding='utf-8')
+        (self.vault / 'notes/other.md').write_text('---\nproject: alfa\n---\n# Quartz\n\nprojectword\n', encoding='utf-8')
+        SyncEngine(self.vault, self.state).sync()
+        store = runtime.MemoryStore(self.state, self.vault)
+        passage.warm(store)
+        (self.vault / 'notes/gone.md').unlink()
+        SyncEngine(self.vault, self.state).sync()
+        self.assertEqual(passage.warm(store)['status'], 'complete')
+        saved = self.cache.read_text(encoding='utf-8')
+        self.assertNotIn('deletedword', saved)
+        self.assertIn('projectword', saved)
+        with patch.object(passage, '_write_cache', side_effect=AssertionError('rewritten')):
+            passage.warm(store)  # nothing left to take out
+
+    def test_a_lost_cache_that_a_prompt_began_again_is_finished_after_five_minutes(self):
+        for number in range(NOTES, 40):
+            self.note(number)
+        SyncEngine(self.vault, self.state).sync()
+        hook.warm_passages(self.vault, self.state)
+        self.cache.unlink()
+        self.prompt(seconds=-1.0)
+        self.assertEqual(len(json.loads(self.cache.read_text(encoding='utf-8'))['records']), 1)
+        self.assertTrue(passage.cache_current(self.state))
+        hook.record_timeout(self.state)
+        self.assertFalse(hook.passage_warm_due(self.state))
+        with self.later(hook.WARM_CUT_SECONDS + 1):
+            self.assertTrue(hook.passage_warm_due(self.state))
+            hook.warm_passages(self.vault, self.state)
+            self.assertFalse(hook.passage_warm_due(self.state))
+        self.assertTrue(self.complete())
 
     def refusing(self, times):
         """os.replace of the cache refused `times` times, as while a prompt or Defender has it open."""

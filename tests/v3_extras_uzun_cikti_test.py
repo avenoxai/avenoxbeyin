@@ -158,6 +158,46 @@ class UzunCikti(unittest.TestCase):
         self.assertIsNone(self.kanca(yanit(UZUN)))
         self.assertEqual(list(hedef.iterdir()), [])
 
+    def test_vault_root_folder_itself_is_refused(self):
+        self.klasor.mkdir(parents=True)
+        (self.klasor / '.beyin-runtime.json').write_text('{}', encoding='utf-8')
+        self.assertIsNone(self.kanca(yanit(UZUN)))
+        self.assertEqual(self.sonuc.returncode, 1)
+        self.assertEqual([d.name for d in self.dosyalar()], ['.beyin-runtime.json'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction')
+    def test_windows_junction_folder_is_refused_for_cleanup_and_save(self):
+        self.klasor.parent.mkdir(parents=True)
+        hedef = self.ev / 'hedef'
+        hedef.mkdir()
+        eski = hedef / 'cikti-1.txt'
+        eski.write_text('eski', encoding='utf-8')
+        os.utime(eski, (time.time() - 4 * 86400,) * 2)
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(self.klasor), str(hedef)], check=True, capture_output=True)
+        self.assertIsNone(self.kanca(yanit(UZUN)))
+        self.assertEqual(self.sonuc.returncode, 1)
+        self.assertTrue(eski.exists())
+        self.assertEqual([p.name for p in hedef.iterdir()], ['cikti-1.txt'])
+        self.assertEqual(self.calistir('kaldir').returncode, 0)
+        self.assertTrue(eski.exists())
+
+    def test_remove_does_not_claim_to_have_emptied_a_linked_folder(self):
+        self.klasor.parent.mkdir(parents=True)
+        hedef = self.ev / 'hedef'
+        hedef.mkdir()
+        (hedef / 'cikti-1.txt').write_text('eski', encoding='utf-8')
+        if os.name == 'nt':
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(self.klasor), str(hedef)], check=True, capture_output=True)
+        else:
+            self.klasor.symlink_to(hedef, target_is_directory=True)
+        self.calistir('kur')
+        s = self.calistir('kaldir')
+        self.assertEqual(s.returncode, 0)
+        self.assertEqual(json.loads(self.ayar.read_text(encoding='utf-8')), {})
+        self.assertTrue((hedef / 'cikti-1.txt').exists())
+        self.assertIn('silinmedi', s.stdout.decode('utf-8'))
+        self.assertNotIn('çıktılar silindi', s.stdout.decode('utf-8'))
+
     def test_install_and_remove_keep_the_users_settings(self):
         self.ayar.parent.mkdir()
         once = {'model': 'x', 'hooks': {'PostToolUse': [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': 'benim'}]}]}}

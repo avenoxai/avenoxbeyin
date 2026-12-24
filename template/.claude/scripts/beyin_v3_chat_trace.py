@@ -256,7 +256,7 @@ def hint(state, harness, payload):
     """Only called on UserPromptSubmit. Fail open; never return a Stop decision."""
     if not settings(state)['enabled']:
         return ''
-    from beyin_v3_hook import _get_session_receipt, has_opt_out, prompt_text
+    from beyin_v3_hook import _get_session_receipt, _local_cli, has_opt_out, prompt_text
     from beyin_v3_sync import atomic
     suppress = has_opt_out(prompt_text(payload))
     # Human refusal survives silent clients, but agent quotations cannot opt out.
@@ -300,7 +300,7 @@ def hint(state, harness, payload):
             atomic(path, json.dumps(value))
             if due:
                 return ('[Sohbet izi] Anlamli bir sonuc varsa tek kisa paragrafla kaydet: '
-                        'python3 beyin.py chat-trace write --harness ' + harness + ' --session ' + session +
+                        + _local_cli('python3 beyin.py chat-trace write') + ' --harness ' + harness + ' --session ' + session +
                         ' --file IZ_DOSYASI. Tarihle birlikte en cok 450 karakter; hassas bilgiyi ekleme. '
                         'Kaydedilecek sonuc yoksa devam et. [kaydetme] bu oturumun iz ipuclarini susturur.\n')
     except Exception:

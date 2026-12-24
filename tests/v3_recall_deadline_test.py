@@ -156,6 +156,14 @@ class RecallDeadlineTest(unittest.TestCase):
             _, related, calls = self.related('son oturumda Tersane Feneri için ne yaptık')
         self.assertIn('adli/Tersane Feneri.md', related)
         self.assertEqual(calls, [('Tersane Feneri için', True)])
+        path = self.vault / 'adli/Kestane Sitesi.md'
+        path.write_text('---\ntitle: Kestane Sitesi\n---\nEleventy ile yayınlanıyor.\n', encoding='utf-8')
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        _, related, calls = self.related('son oturumda Kestane sitesini ne yaptık')  # its name, in another case
+        self.assertIn('adli/Kestane Sitesi.md', related)
+        self.assertEqual([strict for _, strict in calls], [True])
         question = 'son oturumda mercek ile hangi bütçeyi konuştuk'
         _, _, calls = self.related(question, deadline=time.monotonic() + 60)
         self.assertEqual(calls, [('mercek ile hangi bütçeyi konuştuk', True), (question, False)])
@@ -164,6 +172,31 @@ class RecallDeadlineTest(unittest.TestCase):
             self.assertEqual(calls, [] if large else [('nerede kalmıştık', False)])
             self.assertIn(HANDOFF, text)
             self.assertNotIn('ran out of time', text)
+
+    def test_another_word_with_the_same_stem_is_not_the_note_a_question_names(self):
+        # kulübe and kulüp share a stem: the quick answer "Kulüp" does not end the search.
+        for name, text in (('Kulüp', 'Kulüp vernik astar günü yapıldı.'), ('Köpek evi', 'Kulübesini marangoz ölçtü.')):
+            path = self.vault / f'adli/{name}.md'
+            path.write_text(f'---\ntitle: {name}\n---\n{text}\n', encoding='utf-8')
+            self.addCleanup(path.unlink)
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        sync.SyncEngine(self.vault, self.state).sync()
+        text, _, calls = self.related('nerede kalmıştık, kulübesini vernik astar')
+        self.assertEqual([strict for _, strict in calls], [True, False])
+        self.assertIn('marangoz', text)
+
+    def test_a_large_vault_shows_a_cut_note_as_a_small_one_does(self):
+        # The cut marker is retrieval's own: without its uncut copy the line before it is taken for a label.
+        path = self.vault / 'notes/uzun.md'
+        path.write_text('# Pusula ayarı\n\n[ ] Pusula ayarı ' + 'uzun bir satır ' * 900 + '\n', encoding='utf-8')
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        small, _, _ = self.related('pusula ayarı için nerede kalmıştık', large=False)
+        large, _, calls = self.related('pusula ayarı için nerede kalmıştık')
+        self.assertEqual([strict for _, strict in calls], [True, False])
+        self.assertIn('[ ] Pusula ayarı', small)
+        self.assertIn('[ ] Pusula ayarı', large)
 
     def test_the_quick_answer_stands_when_the_time_ends_in_the_second_search(self):
         question = 'nerede kalmıştık nebula kalibrasyon planında'

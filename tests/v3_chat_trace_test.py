@@ -66,6 +66,15 @@ class TraceTest(unittest.TestCase):
         self.assertNotIn('synthetic-chat', marker)
         self.assertEqual(list(self.vault.iterdir()), [])
 
+    def test_nudge_names_the_windows_launcher(self):
+        import functools
+        import beyin_v3_hook as hook
+        windows = functools.partial(hook._local_cli, platform='nt', which=str)
+        self.enable()
+        with patch.object(hook, '_local_cli', windows):
+            self.hint(1)
+            self.assertIn('py -3 beyin.py chat-trace write --harness claude', self.hint(2))
+
     def test_unattended_unknown_and_synthetic_origins_stay_silent(self):
         self.enable()
         cases = ({}, {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}, {'CLAUDE_CODE_ENTRYPOINT': 'cli'},

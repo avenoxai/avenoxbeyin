@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from copy import copy
 from dataclasses import dataclass, replace
+import errno
 import hashlib
 import hmac
 import json
@@ -222,6 +223,7 @@ def unlinked(line):
 # What stands in a line without being read as its text: comments, footnotes, fields, block IDs, tags, task dates.
 MARKS = re.compile(r"<!--.*?-->|</?[A-Za-z][^<>]*>|\[\^[^\]\s]+\]|\[\w+::[^\]]*\]|\s\^[\w-]+\s*$|(?<!\S)#[^\s#]+|"
                    r"[📅⏳🛫➕✅❌🔺⏫🔼🔽⏬]\ufe0f?(?:\s*\d{4}-\d{2}-\d{2})?")
+LIST_ITEM = re.compile(r"[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[^\]]\][ \t]+)?")
 LEAD = re.compile(r"^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?(?:\[[^\]]\]\s+|\[![\w-]+\][+-]?\s*)?(?:\d{1,2}[:.]\d{2}\s+)?")
 
 
@@ -402,7 +404,7 @@ class Exclusions:
                         if any(part.strip().casefold().startswith(("jev istekleri ", "puanlanan "))
                                for part in fields) or canonical(path.stem) in {
                                    "haftalık incelemeler", "stratejik rüyalar", "rüya merkezi"
-                               } and "file:" in line:
+                               } and re.search(r"file:|REPORT\.md|Rapor erişilemiyor", line):
                             continue
                         fields = fields[1:]
                     for field in fields:
@@ -494,8 +496,15 @@ class Exclusions:
             if not restricted_link(line):
                 continue
             blocked.add(i)
+            item = LIST_ITEM.match(line)
+            said = canonical(LINK_RE.sub("", line[item.end():] if item else line)).strip(" \t-*[]:")
+            if item and said in ("", "source", "kaynak"):
+                own, listed = self._entry(lines, i)
+                blocked |= own
+                if listed and not said:  # "Kaynak:" speaks for the whole list, a bare link for its own entry.
+                    continue
             # A standalone source link also scopes the immediately preceding paragraph.
-            if canonical(LINK_RE.sub("",line)).strip(" \t-*[]:") in ("", "source", "kaynak"):
+            if said in ("", "source", "kaynak"):
                 j = i-1
                 while j >= 0 and not lines[j].strip():
                     j -= 1
@@ -509,6 +518,40 @@ class Exclusions:
                     blocked.add(j)
                     j += 1
         return blocked
+
+    @staticmethod
+    def _entry(lines, i):
+        """The lines a list entry speaks for, and whether it has a list around it.
+
+        Its own lines, and the entries or the paragraph the list hangs from. Not the entries beside it.
+        """
+        def width(j):
+            line = lines[j].expandtabs(4)
+            return len(line) - len(line.lstrip())
+        depth, own, rest, listed = width(i), set(), set(), False
+        for j in range(i+1, len(lines)):
+            if not lines[j].strip():
+                continue
+            if width(j) <= depth and (LIST_ITEM.match(lines[j]) or HEADING.match(lines[j])):
+                listed = bool(LIST_ITEM.match(lines[j]))
+                break
+            # Without a blank line before it, a line belongs to the entry whatever its indentation.
+            if width(j) < max(depth, 1) and not lines[j-1].strip():
+                break
+            own.add(j)
+        j = i-1
+        while j >= 0 and not lines[j].strip():
+            j -= 1
+        while j >= 0 and lines[j].strip():
+            rest.add(j)
+            if LIST_ITEM.match(lines[j]):
+                listed = True
+                if width(j) < depth:
+                    own |= rest
+                if width(j) <= depth:
+                    rest, depth = set(), width(j)
+            j -= 1
+        return own | rest, listed
 
     def echoes(self, text, restricted):
         historic = restricted is self.center and self.historic
@@ -626,6 +669,18 @@ _PHRASES = {}
 _sensitive_name = lru_cache(maxsize=None)(lambda policy, name: policy.sensitive_excluded(name))
 
 
+def _origin(rel):
+    """Where a note of the trash was. Obsidian keeps the folder only when the folder itself was deleted."""
+    return rel[7:] if rel.casefold().startswith(".trash/") else rel
+
+
+def _below(vault, name):
+    try:
+        return Path(name).relative_to(vault).as_posix()
+    except (TypeError, ValueError):
+        return "?"
+
+
 class Survey:
     """The one privacy decision, over every note as it is on disk now.
 
@@ -639,14 +694,26 @@ class Survey:
         self.source, self.gate, self.records = source, gate, records
         self.exclusions, self.expanded = exclusions, expanded
         self.notes, self.private, self._answers, self._blocked = {}, set(), {}, {}
+        self.unread = ""  # The place that closed this survey.
         self._paths, self._files, self._titles = defaultdict(set), defaultdict(set), defaultdict(set)
         if gate is None:
             return  # Without a readable policy nothing may leave, so there is nothing to compare either.
-        for rel in (*source.scan(Counter()), *records):  # V3 also knows notes below a nested checkout.
-            if rel not in self.notes and not CENTER_NAME.search(rel) and (note := source.note(rel)):
-                self.notes[rel] = note
+        try:
+            # V3 also knows notes below a nested checkout.
+            for rel in dict.fromkeys(source.scan(Counter(), privacy=True)) | records:
+                if not CENTER_NAME.search(rel) and (note := source.note(rel)):
+                    self.notes[rel] = note
+            self._compare()
+        except OSError as err:
+            # What cannot be read may hold the original of any sentence. Nothing leaves until it can be read.
+            self.gate, self.unread = None, _below(source.vault, err.filename)
+
+    def _compare(self):
+        records = self.records
         for rel, note in self.notes.items():
             self._paths[canonical(rel)].add(rel)
+            if _origin(rel) != rel:
+                continue  # An explicit path still resolves, but a live link never picks a discarded name.
             if rel.casefold().endswith(".md"):
                 self._files[canonical(Path(rel).stem)].add(rel)
             for name in (note.title, *(record.get("title") for record in records.get(rel, ()))):
@@ -685,12 +752,13 @@ class Survey:
         hide([(phrase, STATEMENT) for phrase in names])
 
     def _kept(self, rel, note):
+        records, rel = self.records.get(rel, ()), _origin(rel)  # An ordinary note stays ordinary in the trash.
         policy, area = self.source.policy, area_for(rel)
         personal = area in PERSONAL_AREAS or area == "companion" and PERSONAL_COMPANION.search(Path(rel).stem)
         if (not note.readable and not rel.startswith(".") or personal and not self.expanded
                 or any(_sensitive_name(policy, part) for part in (*Path(rel).parts[:-1], Path(rel).stem))):
             return True
-        return any(self._withheld(rel, facts) for facts in (note.meta, *self.records.get(rel, ())))
+        return any(self._withheld(rel, facts) for facts in (note.meta, *records, *self.records.get(rel, ())))
 
     def _withheld(self, rel, facts):
         try:
@@ -752,7 +820,7 @@ class Survey:
 
     def shareable(self, rel):
         """May this note, as it is now, still lend its words to a prompt, a notice or a page?"""
-        if not isinstance(rel, str):
+        if self.gate is None or not isinstance(rel, str):
             return False
         if rel not in self._answers:
             self._answers[rel] = False  # Also the answer for notes that name each other as origin.
@@ -811,6 +879,12 @@ class Survey:
             return True
         except (OSError, LookupError, TypeError, ValueError, RecursionError):
             return False
+
+    def turned_private(self, refs):
+        """Is one of these notes private now, also under a new name? A note that is gone says nothing."""
+        private = {rel for rel, note in self.notes.items() if rel in self.private or note.marked}
+        same = {self.notes[rel].digest for rel in private}
+        return self.gate is None or any(ref["path"] in private or ref.get("source_hash") in same for ref in refs)
 
     def clean(self, text):
         return isinstance(text, str) and not (
@@ -896,8 +970,10 @@ class Permissions:
                 return held
             started = time.time_ns()
             raw = path.read_bytes()
-        except OSError:
-            return None
+        except OSError as err:
+            if err.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL, errno.ENAMETOOLONG):
+                raise
+            return None  # V3 can still list a path that is gone, or that this system cannot hold.
         try:
             text, readable = raw.decode("utf-8-sig"), True
         except UnicodeDecodeError:
@@ -916,10 +992,7 @@ class Permissions:
         return found
 
     def file_text(self, rel):
-        try:
-            text = _ruya3_loose((self.vault / rel).read_bytes())
-        except OSError:
-            return ""
+        text = _ruya3_loose((self.vault / rel).read_bytes())
         # A canvas keeps the lines of a card in one JSON string.
         return text.replace("\\n", "\n") if rel.casefold().endswith(".canvas") else text
 
@@ -932,10 +1005,7 @@ class Permissions:
         found = private_phrases(self.file_text(rel), *names, whole=whole)
         if not note.readable:
             # A stray byte read as a letter hides the private words it touches; read it as no letter too.
-            try:
-                plain = (self.vault / rel).read_bytes().decode("utf-8", "replace")
-            except OSError:
-                plain = ""
+            plain = (self.vault / rel).read_bytes().decode("utf-8", "replace")
             merged = dict(found)
             for phrase, how in private_phrases(plain, *names, whole=whole):
                 merged[phrase] = min(how, merged.get(phrase, how))
@@ -954,8 +1024,13 @@ class Permissions:
         return Survey(self, self.policy_context()[0], records, Exclusions(self, core_only=True),
                       expanded=self.expanded if expanded is None else expanded)
 
-    def scan(self, omissions):
-        for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
+    def scan(self, omissions, *, privacy=False):
+        def unreadable(err):
+            if privacy:
+                raise err
+            omissions["directory_error"] += 1
+
+        for root, dirs, names in os.walk(self.vault, onerror=unreadable):
             path = Path(root)
             rel = path.relative_to(self.vault).as_posix()
             for name in dirs[:]:
@@ -974,11 +1049,15 @@ class Permissions:
                         reason = "repository_or_dependency"
                     elif (child / ".git").exists():
                         reason = "nested_checkout"
+                    elif privacy and parts[0].casefold() == ".trash":
+                        pass  # Comparison only, never part of the search index.
                     elif parts[0].startswith(".") and not child_rel.startswith(
                             (".agents/skills", ".local-tools", ".claude/skills")) and child_rel not in (
                             ".agents", ".claude"):
                         reason = "runtime_cache_backup_or_client_state"
                 except OSError:
+                    if privacy and (parts[0].casefold() == ".trash" or not parts[0].startswith(".")):
+                        raise
                     reason = "directory_error"
                 if reason:
                     dirs.remove(name)

@@ -32,8 +32,8 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from beyin_v3_companion import (LIMITS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
-                                 read_limits, thread_section)
+from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
+                                 parked_sections, read_limits, thread_section, without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -70,6 +70,7 @@ CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
 ACTIVE = re.compile(r'(?i)#{1,2}[ \t]+(?:Active|Aktif|Açık|Acik|Open)|#[ \t]')
 ADDED_HISTORY = {'Last-Session.md': '## Önceki oturumlar', 'Threads.md': '## Kapanan konular'}
 ARCHIVE_DIRECTORY = 'Arşiv'
+ARCHIVE_ALTERNATIVES = ('arsiv', 'archive')  # in any case: a vault with ASCII folder names (#1269)
 POINTER = 'Arşivlenen metin: `{}`'
 BACKUP = '{} karakter tam metin yedeği (needs_rewrite)'
 BACKUP_LOOKBACK_MONTHS = 12
@@ -122,6 +123,28 @@ _UNREAD = object()
 
 def _hash(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def archive_directory(target):
+    """Name of the archive folder beside the companion files: an existing one, else `Arşiv` (#1269).
+
+    `Arşiv` wins when it exists, and two alternatives are not guessed between. The name comes back as the
+    folder spells it: `archive` answers to `Archive`, and an NFD `Arşiv` from a Mac to `Arşiv`, on macOS
+    and Windows only, and a Linux machine that shares the vault would open a second folder.
+    """
+    if os.path.lexists(target / ARCHIVE_DIRECTORY):
+        return ARCHIVE_DIRECTORY
+    names = {}
+    try:
+        with os.scandir(target) as entries:
+            for entry in entries:
+                name = unicodedata.normalize('NFC', entry.name).casefold().replace('i\u0307', 'i')  # İ
+                if name in ('arşiv', *ARCHIVE_ALTERNATIVES) and entry.is_dir(follow_symlinks=False):
+                    names.setdefault(name == 'arşiv', []).append(entry.name)
+    except OSError:
+        pass
+    found = names.get(True) or names.get(False, ())
+    return found[0] if len(found) == 1 else ARCHIVE_DIRECTORY
 
 
 def _source(target, name, vault):
@@ -299,7 +322,7 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     copy and never loses text. now=None reads every month; only the offline,
     read-only recovery tool uses that.
     """
-    archives = target / ARCHIVE_DIRECTORY
+    archives = target / archive_directory(target)
     stem = Path(name).stem
     if now is None:
         paths = sorted(archives.glob(stem + '-????-??.md'), reverse=True)
@@ -612,7 +635,7 @@ def blocks(lines, name):
     found = []
     container = None
     fence = None
-    in_history = False
+    in_history = in_parked = False
     boundary = True
 
     def begin(kind, index, key=None, level=None):
@@ -645,9 +668,10 @@ def blocks(lines, name):
         heading = HEADING.match(bare)
         if heading:
             level = len(heading[1])
-            if in_history and level > 2:
+            if (in_history or in_parked) and level > 2:
                 continue
             in_history = False
+            in_parked = name == 'Threads.md' and bool(PARKED_THREADS.match(bare))  # stays whole (#1284)
             if level == 2 and history.match(bare):
                 in_history = True
                 begin('history', index)
@@ -668,7 +692,7 @@ def blocks(lines, name):
                 begin('static', index)
             boundary = True
             continue
-        if in_history:
+        if in_history or in_parked:
             continue
         key = stamp(bare) if bare.strip() and not card else None
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
@@ -718,7 +742,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
     lines = LINE.findall(text[len(prefix):])
     parsed = blocks(lines, name)
     marker_lines = {i for i, line in enumerate(lines) if THREAD_CHECKPOINT_MARKER.fullmatch(line)} if name == 'Threads.md' else set()
-    chars = len(text) - sum(len(lines[i]) for i in marker_lines)
+    chars = companion_chars(name, text)
     newline = '\r\n' if '\r\n' in text else '\n'
     pointer_line = pointer + newline
     # Newest entry per container stays. Equal timestamps follow the container's own
@@ -975,8 +999,10 @@ def _new_open_items(existing, found):
     """Items Threads.md does not already hold, each once: a retry or a hand-copied item adds nothing."""
     known = (existing or '').replace('\r\n', '\n')
     # Only the active section: an item closed under the same words is open again, not a duplicate.
+    # A parked item is still open, so it is not carried a second time.
+    parked, known = [known[a:b] for a, b in parked_sections(known)], without_parked(known)
     active, closed = thread_section(known)
-    known = known[active or 0:closed]
+    known = '\n'.join([known[active or 0:closed], *parked])
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):
@@ -1288,6 +1314,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     now = now or datetime.now(timezone.utc)
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
+    archive_folder = archive_directory(target)
     files = {}
     active_keys, sessions_unknown = None, False
     if state is not None:
@@ -1325,7 +1352,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                                reason='running sessions could not be read; nothing moved')
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
-        archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'
+        archive_relative = f'{relative}/{archive_folder}/{archive_name}'
         # Leave headroom only after crossing the configured limit.
         # Whole cards and protected sessions take precedence over the soft target.
         goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
@@ -1385,7 +1412,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             else:
                 files[name] = dict(report, status='planned')
             continue
-        archive = target / ARCHIVE_DIRECTORY / archive_name
+        archive = target / archive_folder / archive_name
         _inside(archive, vault)
         previous = archive.read_bytes() if archive.exists() else None
         try:

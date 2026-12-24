@@ -14,6 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # module passed there in 222 s on Python 3.11 (job 155848931129) and then hit the former 180 s
 # limit of one suite (job 156856868104), while 3.13 passed the same commit in 132 s.
 SUITE_TIMEOUT = 600
+# The Rüya package of each Beyin version since 3.31.0, as upgrade.pack_digest(). The commit that raises VERSION adds
+# its line. Never remove one: the test below keeps every line here known to the installer.
+PACKAGES = {
+    "3.31.0": "4d116ed520e8bedbae18c9d8e45fdd19bcb69d41f5b3767097ced0ccd90cc442",
+    "3.32.0": "3472d830c8922de05d0efafc92f783398d6de2208d0c21a3b6db55b3538bc0a8",
+    "3.33.0": "3370ea5edf347b082cbd87dd3454db5be827493f5edc4a26e32d993bc35a7edd",
+}
 
 
 class RuyaPackage(unittest.TestCase):
@@ -353,6 +360,90 @@ lab["apply"](vault, write=True, rollback=sys.argv[5] == "rollback")
                 self.assertEqual(lab["apply"](vault), [str(target)], index)
                 pack.clear()
                 pack.update(kept)
+
+    def package(self, lab, folder):
+        import shutil
+        shutil.copytree(ROOT/"extras/ruya", folder, ignore=shutil.ignore_patterns("__pycache__"))
+        return lab["pack_digest"](lab["files"](folder))
+
+    def test_every_published_package_is_known_before_the_package_changes(self):
+        # 3.32.0 changed one file and could not upgrade the 3.31.0 package any more. Needs no tags.
+        import runpy
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        version = (ROOT/"VERSION").read_text(encoding="utf-8-sig").strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            now = self.package(lab, Path(tmp).resolve()/"ruya")
+        self.assertIn(version, PACKAGES, f'New VERSION: add  "{version}": "{now}",  to PACKAGES in this file.')
+        for release, digest in PACKAGES.items():
+            self.assertTrue(digest == now or digest in lab["PUBLISHED"].values(), (
+                f'The Rüya package differs from the one of {release}. If {release} is published, add  '
+                f'"{release}": "{digest}",  to PUBLISHED in extras/ruya/upgrade.py, or nobody can upgrade it. '
+                f'If it is not published yet, its line in PACKAGES becomes "{now}".'))
+
+    def test_a_later_package_is_upgraded_only_while_nobody_edited_it(self):
+        import runpy
+        import shutil
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        apply, files = lab["apply"], lab["files"]
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            vault, old = base/"kasa", base/"eski"
+            self.package(lab, old)
+            (old/"SKILL.md").write_bytes("Önceki sürüm\n".encode("utf8"))
+            lab["PUBLISHED"]["test"] = lab["pack_digest"](files(old))
+            (vault/".agents/skills").mkdir(parents=True)
+            (vault/"beyin.py").touch()
+            target = vault/".agents/skills/ruya"
+            shutil.copytree(old, target)
+            script = target/"auto/runner.py"  # Windows checks files out with CRLF.
+            script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            kept = files(target, normalize=False)
+            apply(vault, write=True)
+            self.assertEqual(files(target), files(lab["SOURCE"]))
+            script.write_bytes(script.read_bytes() + b"# Benim\n")
+            for rollback, step in ((False, "kur.py install --apply"), (True, "elle yerine koyun")):
+                edited = files(target, normalize=False)
+                with self.assertRaisesRegex(ValueError, "unexpected installation: .agents/skills/ruya .*" + step):
+                    apply(vault, write=True, rollback=rollback)
+                self.assertEqual(files(target, normalize=False), edited)
+            script.write_bytes(script.read_bytes().removesuffix(b"# Benim\n"))
+            apply(vault, write=True, rollback=True)
+            self.assertEqual(files(target, normalize=False), kept)
+
+    def test_real_released_packages_are_upgraded_and_come_back(self):
+        # Only where the release tags are present. This also proves the digests recorded above.
+        import io
+        import runpy
+        import tarfile
+        lab = runpy.run_path(str(ROOT/"extras/ruya/upgrade.py"))
+        apply, files, seen = lab["apply"], lab["files"], 0
+        for release in ("3.28.2", "3.29.0", "3.30.0", *PACKAGES):
+            try:
+                found = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", f"v{release}", "extras/ruya"],
+                                       capture_output=True, timeout=120)
+            except OSError:
+                self.skipTest("git is not available")
+            if found.returncode:
+                continue
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as tmp:
+                vault = Path(tmp).resolve()
+                with tarfile.open(fileobj=io.BytesIO(found.stdout)) as tar:
+                    tar.extractall(vault, filter="data")
+                target = vault/".agents/skills/ruya"
+                target.parent.mkdir(parents=True)
+                (vault/"extras/ruya").rename(target)
+                (vault/"beyin.py").touch()
+                kept, seen = files(target, normalize=False), seen + 1
+                if release in PACKAGES:
+                    self.assertEqual(lab["pack_digest"](files(target)), PACKAGES[release])
+                if files(target) == files(lab["SOURCE"]):
+                    continue
+                apply(vault, write=True)
+                self.assertEqual(files(target), files(lab["SOURCE"]))
+                apply(vault, write=True, rollback=True)
+                self.assertEqual(files(target, normalize=False), kept)
+        if not seen:
+            self.skipTest("release tags are not available")
 
     def test_the_installed_copy_cannot_vouch_for_itself(self):
         import runpy

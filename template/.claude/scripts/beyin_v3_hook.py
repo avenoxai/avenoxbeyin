@@ -14,6 +14,12 @@ if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", F
             exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
         if guard.protect(folder) is not True:
             return False
+        try:  # reuse compiled modules between prompts, from a folder next to the default state root
+            path = __import__("os").path
+            options = {name: sys.argv[sys.argv.index(name) + 1] for name in ("--state", "--vault")}
+            guard.cache_in(options["--state"], options["--vault"], path.dirname(path.dirname(folder)))
+        except Exception:
+            pass  # without the cache every process compiles its modules, as before
         sys.modules["beyin_v3_import_guard"] = guard
         return True
     _folder = sys.path.pop(0)
@@ -336,6 +342,8 @@ WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker fi
 WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down) or whose cache is gone
 WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
 WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
+WARM_CLEAN_SECONDS = 86400  # prompts leave old versions and deleted notes in the cache; a run a day takes them out
+WARM_SMALL = 100  # a prompt indexes this many notes within a third of its own step and needs no process for it
 WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
 
 
@@ -345,20 +353,47 @@ def _indexed_notes(state):
     return count if type(count) is int else 0
 
 
+def _cache_bytes(state):
+    from beyin_v3_passage import CACHE_NAME
+    try:
+        return (Path(state) / CACHE_NAME).stat().st_size
+    except OSError:
+        return 0
+
+
+def _note_warm(state, wait, indexed, saved=False):
+    from beyin_v3_passage import CACHE_VERSION, _PARAMS
+    atomic(Path(state) / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
+                                    "bytes": _cache_bytes(state) if saved else 0,
+                                    "format": [CACHE_VERSION, _PARAMS]})
+
+
 def passage_warm_due(state):
     """Whether prompts lack a usable passage cache: none in this version's format (first install, new
-    computer, update), or a prompt ran out of time since the last warm-up. Reads a few small files."""
+    computer, update), a prompt ran out of time since the last warm-up, or that was a day ago. Reads a
+    few small files, and notes the time when it first meets a cache that prompts built themselves."""
     from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
     try:
         last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
         ended, wait, indexed, saved = float(last["at"]), float(last["wait"]), int(last["indexed"]), last["saved"]
+        size = int(last.get("bytes", 0))
         if last["format"] != [CACHE_VERSION, _PARAMS]:
             raise ValueError  # another version's outcome says nothing about this one
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-        ended, wait, indexed, saved = 0.0, 0.0, 0, False
-    now, current = time.time(), cache_current(state)
-    if current and not any(at > ended for at in recent_timeouts(state, now)):
-        return False
+        ended, wait, indexed, saved, size = 0.0, 0.0, 0, False, 0
+    # A prompt after a lost cache writes a new one with the few notes it had time for: still lost.
+    now, current = time.time(), cache_current(state) and 2 * _cache_bytes(state) >= size
+    late = any(at > ended for at in recent_timeouts(state, now))
+    if not (current or ended or late) and 0 < _indexed_notes(state) <= WARM_SMALL:
+        return False  # a new small vault: the prompt that waits for this worker builds the cache itself
+    if current and not late:
+        if not ended:
+            # No run yet and nothing missing: the day until the first cleaning begins now. Without this every
+            # new vault started a process with nothing to do.
+            _note_warm(state, 0, _indexed_notes(state))
+            return False
+        if 0 <= now - ended < WARM_CLEAN_SECONDS:
+            return False
     if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
         return True
     # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
@@ -371,7 +406,7 @@ def warm_passages(vault, state, delay=0):
     """One background warm-up of passages.json: never two at a time, never again without a new reason."""
     from beyin_v3 import MemoryStore
     from beyin_v3_learning import _ledger_lock
-    from beyin_v3_passage import CACHE_VERSION, _PARAMS, warm
+    from beyin_v3_passage import warm
 
     with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
         if not passage_warm_due(state):
@@ -381,15 +416,10 @@ def warm_passages(vault, state, delay=0):
         time.sleep(delay)
         store = MemoryStore(state, vault, read_only=True)
         indexed = _indexed_notes(state)
-
-        def note(wait, saved=False):
-            atomic(state / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
-                                      "format": [CACHE_VERSION, _PARAMS]})
-
-        note(WARM_CUT_SECONDS)  # first, so a state folder that refuses this cannot loop
+        _note_warm(state, WARM_CUT_SECONDS, indexed)  # first, so a state folder that refuses this cannot loop
         result = warm(store)
-        note(WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS,
-             saved=result["status"] == "complete")
+        _note_warm(state, WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS, indexed,
+                   saved=result["status"] == "complete")
 
 
 def _background_options():
@@ -1966,11 +1996,24 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
         context.local_feedback = version_warnings(state, context.get("records", []))
     except Exception:
         pass  # Optional local counters must not cost the turn.
-    text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
-    smaller = client_rebudget(harness, limit, notice + text)
-    if smaller is not None:
-        limit = smaller
+    budget = limit
+    while True:
+        limit = budget
         text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+        smaller = client_rebudget(harness, limit, notice + text)
+        if smaller is not None:
+            limit = smaller
+            text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+        again = []
+        if dedupe_enabled and delivered.get("records"):
+            try:
+                from beyin_v3_dedupe import drop_repeated
+                context, again = drop_repeated(state, harness, topic_session, context, delivered["records"])
+            except Exception:
+                pass
+        if not again:
+            break
+        duplicates += again  # each round holds back at least one record, so this ends
     # unmatched_terms (#909, the context command's #768 field): prompt words that no
     # delivered record contains, nor one held back as already delivered. It goes only
     # into the room the rendered turn left: the records, their clipping, the receipt
@@ -2070,6 +2113,8 @@ def main(*, grant_origin=None, gate=None):
     parser.add_argument("--warm-passages", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-only", action="store_true", help="Queue lifecycle metadata without injecting vault context")
     args = parser.parse_args()
+    # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
+    no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
     vault = args.vault.resolve()
     raw_stdin = None
     early_payload = None
@@ -2152,8 +2197,8 @@ def main(*, grant_origin=None, gate=None):
             # start or prompt hook may be waiting for this worker.
             try:
                 if passage_warm_due(state):
-                    warm = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault), "--state",
-                            str(state), "--harness", args.harness, "--worker", "--warm-passages"]
+                    warm = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
+                            "--state", str(state), "--harness", args.harness, "--worker", "--warm-passages"]
                     subprocess.Popen(warm + ["--maintenance"] * args.maintenance, **_background_options())
             except Exception:
                 pass  # the sync above has already succeeded
@@ -2388,7 +2433,7 @@ def main(*, grant_origin=None, gate=None):
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
             sync_note = STATE_WRITE_REFUSED_NOTE
-        command = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault),
+        command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
             command.append("--maintenance")  # no hook waits for this worker
@@ -2590,12 +2635,16 @@ def main(*, grant_origin=None, gate=None):
                 if sync.get('skill_conflicts'):
                     warning += 'Shared skills differ between harnesses; both versions are preserved. Run doctor before trusting skill text.\n'
                 # Only recent gaps reach the prompt; the all-time count never clears and stays in doctor (#373).
-                # Checkpoints without observed edits are reported separately (#462).
+                # Gaps without observed edits come second (#462) and never open the warning alone (#1749).
                 recent = sync.get('recent_missing_receipts') if gate else None
                 no_edits = sync.get('recent_no_observed_edit', 0)
-                if isinstance(recent, int) and not isinstance(recent, bool) and recent > 0:
-                    if isinstance(no_edits, int) and not isinstance(no_edits, bool) and no_edits > 0:
-                        detail = f'{recent} in the last 7 days ({no_edits} without observed edits)'
+                if not isinstance(no_edits, int) or isinstance(no_edits, bool):
+                    no_edits = 0
+                if isinstance(recent, int) and not isinstance(recent, bool) and recent > max(no_edits, 0):
+                    if no_edits > 0:
+                        # "possible": a client that cannot report edits (Hermes) counts here too.
+                        detail = (f'{recent - no_edits} with possible edits in the last 7 days, '
+                                  f'{no_edits} more without observed edits')
                     else:
                         detail = f'{recent} in the last 7 days'
                     from beyin_v3_companion import enabled as companion_enabled
@@ -2790,10 +2839,12 @@ def main(*, grant_origin=None, gate=None):
                 if dedupe_enabled and (delivered.get("records") or receipt_only):
                     try:
                         from beyin_v3_dedupe import record_delivered
-                        # Only a receipt the client is shown in full counts as delivered.
-                        shown = bool(suffix) and fit_client(args.harness, (notice + text)[:limit]).endswith(suffix.lstrip("\n"))
-                        record_delivered(state, args.harness, topic_session, delivered["records"],
-                                         receipt=receipt if shown else None)
+                        # Only a note or a receipt the client is shown in full counts as delivered.
+                        shown = fit_client(args.harness, (notice + text)[:limit])
+                        record_delivered(state, args.harness, topic_session,
+                                         [r for r in delivered["records"]
+                                          if json.dumps(r.get("text"), ensure_ascii=False) in shown],
+                                         receipt=receipt if suffix and shown.endswith(suffix.lstrip("\n")) else None)
                     except Exception:
                         pass
                 usage_records = delivered.get("records", [])

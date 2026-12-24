@@ -90,6 +90,41 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
             'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
 
+    def test_commands_run_by_submodule_foreach_and_cmd_are_read(self):
+        self.hepsi('git-destructive', (
+            'git submodule foreach git reset --hard', 'git submodule foreach --recursive git clean -ffdx',
+            "git submodule foreach 'git reset --hard && git clean -fd'", "git submodule --quiet foreach -q 'git push -f'",
+            'git -C alt submodule foreach --recursive "git reset --hard"', 'cmd /c "git reset --hard"',
+            'cmd.exe /d /c git push --force', 'cmd //c "cd alt && git clean -fd"', "bash -c 'git submodule foreach git reset --hard'"))
+        self.hepsi('git-destructive', ('cmd /c "git reset --hard"', 'cmd /C C:\\Git\\bin\\git.exe push -f'), arac='PowerShell')
+        for arac in ('Bash', 'PowerShell'):  # boşluklu sözcük iç komutta da tek sözcüktür
+            self.hepsi('git-destructive', (
+                'cmd /c git -C "a b" reset --hard', 'cmd /c "C:\\Program Files\\Git\\bin\\git.exe" push -f'), arac=arac)
+            self.hepsi(None, ('cmd /c git -C "a b" status', 'cmd /c git commit -m "a && git reset --hard"'), arac=arac)
+        self.hepsi('no-code-in-vault', ('cmd /c "echo x > a.py"',))
+        self.hepsi(None, (
+            'git submodule foreach git status', "git submodule foreach 'git clean -nfd'", 'git submodule update --init --force',
+            "git submodule foreach 'echo git reset --hard'", "git submodule foreach 'echo x > a.py'", 'git submodule foreach',
+            'cmd /c dir', 'cmd /c "echo x > a.md"', 'cmd /c', 'echo cmd /c git push --force', 'git commit -m "submodule foreach git reset --hard"'))
+
+    def test_cmd_switches_written_together_are_read(self):
+        self.hepsi('git-destructive', ('cmd /s/c "git reset --hard"', 'cmd /c"git push -f"', 'cmd /cgit clean -fd'))
+        self.hepsi(None, ('cmd /s/c "echo git reset --hard"', 'cmd /c"git status"', 'cmd /t:0c git reset --hard'))
+
+    def test_text_that_cmd_echoes_is_not_a_command(self):
+        self.hepsi(None, ('cmd /c "echo (git reset --hard) yasak > a.md"', 'cmd /c "echo yasak; git push -f > a.md"',
+                          'cmd /c "cd notlar && @echo it\'s (git push -f) >> a.md"', 'cmd /c "rem (git push -f)"'))
+        self.hepsi('git-destructive', ('cmd /c "echo a & git reset --hard"', 'cmd /c "echo (a) 2>&1 && git push -f"',
+                                       'cmd /c "(git reset --hard)"', 'cmd /c "echo a | git push -f"'))
+        self.hepsi('no-code-in-vault', ('cmd /c "echo (x) > a.py"',))
+
+    def test_a_very_long_line_inside_another_command_is_quick(self):
+        # Tek satırda heredoc olmaz; iç komutta yeniden aramak kancanın 10 saniyesini aşıyordu.
+        for bas in ('git submodule foreach', 'cmd /c'):
+            basla = time.monotonic()
+            self.assertIsNone(self.bak(f'{bas} "echo ' + "<<'a " * 4000 + '"'))
+            self.assertLess(time.monotonic() - basla, 2, bas)
+
     def test_heredoc_ends_where_the_shell_ends_it(self):
         self.hepsi(None, (
             'cat > a.md <<\\EOF\ngit push --force\nEOF', "cat > a.md <<'END-OF-NOTE'\ngit push --force\nEND-OF-NOTE",

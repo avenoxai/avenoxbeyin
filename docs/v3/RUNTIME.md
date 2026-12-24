@@ -71,6 +71,8 @@ satırından oluşur. Mevcut arşiv taraması o ayı ve toplam 8 MiB bütçeyle 
 çok 12 önceki ayı kapsar. `companion-compact` kartı oturum açılışından veya son
 gerçek istemden sonraki 45 dakika boyunca canlı dosyada tutar.
 
+Açılıştaki eksik receipt satırı, son 7 günün eksiklerinin hiçbirinde düzenleme görülmediyse çıkmaz (#1749). Kasa dışındaki düzenlemeler görülmediği için böyle bir eksik yalnız `doctor` içindeki `receipt_coverage` ve `missing_no_observed_edit` sayılarında bulunur.
+
 ### Kaydedilmemiş düzeltme sinyali
 
 Her istemcide UserPromptSubmit, insanın yazdığı en çok 500 karakterlik bir istemde düzeltme veya tercih ipucu (`hayır` ile başlayan istem, `yanlış anladın/yaptın/oldu`, `öyle değil`, `bundan sonra`, `her zaman`, `tercih ediyorum`, `istemiyorum`, `demiştim`, `no,` ile başlayan istem, `that's wrong`, `that’s wrong` ya da `thats wrong`, `from now on`, `I prefer`, `I told you`; `feedback_hint` gibi `sensitive_fold` ile katlanmış metinde) bulursa `correction-cues/<istemci>-<oturum>.json` dosyasını yalnız iki alanla yeniden yazar: son ipucunun zamanı (`last`) ve kural dosyalarının imzası (`rules`). İmza, companion klasöründeki `Kurallar.md`, `Core.md`, `Soul.md` ile proje köklerinin (`projects/`, şablonun `🏰 300-Projects/` ve benzerleri) alt klasörlerindeki `Kurallar.md`, `.rules.md`, `rules.md` dosyalarının yol, boyut ve `mtime_ns` listesinin sha256 özetidir; durumda proje adı kalmaz, dosyalar okunmaz, kasa taranmaz. Bir klasör veya dosya okunamazsa imza yoktur: ipucu yazılmaz, açılış hiçbir oturumu adlandırmaz. İstem metni tutulmaz, eski dosya okunmaz. Sentetik tur, alt ajan veya devredilmiş istem (`agent_id`, `agent_type`, sohbet izinin insan denetimi), `no_memory` ve sohbet izinin otomatik saydığı turlar (Codex `codex_exec`, Claude Code `sdk-cli` veya `CLAUDE_CODE_SESSION_ATTENDED=0`) ipucu sayılmaz; bu turlardaki `[kaydetme]` (veya İngilizce takma adı `[nosave]`, büyük/küçük harf duyarsız) yine geçerlidir. İlk istemi SessionStart ile gönderen istemcilerde (OpenCode, Hermes) o istemdeki işaret de geçerlidir; makbuz hatırlatıcısının o oturum için bıraktığı `.optout` işareti de ipucu yazımını durdurur. Bu işaret oturumun dosyasını siler ve `<istemci>-<oturum>.optout` işaretini bırakır; makbuz hatırlatıcısı kapalıyken de oturumun sonraki ipuçları yazılmaz.
@@ -190,6 +192,22 @@ Both clients call `shared_context(store, harness, query, **kwargs)` or `store.co
 
 ### Pasaj önbelleği ve süre sınırı
 
+Her kanca yeni bir Python süreci açar ve kasaya derlenmiş dosya yazılmaz. Modüller her istemde
+yeniden derlenmesin diye kanca, derlenmiş Beyin modüllerini varsayılan `beyin-v3/` klasörünün
+yanındaki `beyin-v3-modules/` içinde tutar. Klasör bilerek `beyin-v3/` dışındadır; içindeki kod
+sandbox dışındaki kancada çalıştığı için onu sandbox'ın yazma izinli yollarına ekleme. Yeri state
+yolundan çıkarılmaz: `--state` ile başka bir yer seçilmişse önbellek açılmaz, modüller eskisi gibi
+her istemde derlenir.
+
+Her dosya, kaynağı ve derlenmiş içeriği birlikte kapsayan tek bir SHA-256 özetiyle denetlenir; tutmayan,
+eksik ya da yarım kalan dosya yok sayılır ve modül kaynaktan yeniden derlenir. Kanca yalnız kendi kurduğu,
+içinde `.beyin-v3-modules` işaret dosyası olan klasörü kullanır; aynı adlı başka bir klasöre dokunmaz ve o
+kurulumda önbellek açılmaz. Önbellek klasörü kasanın içindeyse, o klasör ya da runtime klasörü sembolik bağ
+ya da Windows junction'ıysa ya da (POSIX'te) başka bir hesap yazabiliyorsa da önbellek kullanılmaz.
+`python -B` ve `PYTHONDONTWRITEBYTECODE` önbelleği, kancanın başlattığı işçi dahil, kapatır. Klasör kasa ve
+Python sürümü başına yaklaşık 2 MB tutar, eski sürümlerin dosyaları kendiliğinden silinmez; istediğin zaman
+silebilirsin, sonraki istem yeniden kurar.
+
 İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
 [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).
 `beyin.py doctor` son `hook-error.json` kaydını gösterir. Başarılı bir işçi
@@ -201,13 +219,17 @@ onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve
 
 Önbellek yoksa ya da başka bir sürümün biçimindeyse (ilk kurulum, yeni bilgisayar, güncelleme),
 yahut son ısıtmadan sonra bir istem süre sınırını aştıysa eşitleme işçisi işini bitirince
-önbelleği arka planda bir kez tamamlar (#1534). Yalnız `context_mode: turn` iken çalışır. Oturum
+önbelleği arka planda bir kez tamamlar (#1534). En çok 100 notluk yeni kasada bunu ilk istem kendisi yapar, süreç
+açılmaz. Yalnız `context_mode: turn` iken çalışır. Oturum
 açılışında ya da istemde başlayan ısıtma, bekleyen kancadan işlemci almamak için üç saniye bekler.
 `passage-warm.lock` aynı anda tek ısıtma çalıştırır; `passage-warm.json` yalnız zamanı ve önbellek
 biçimini, not sayısını ve sonucu saklar. Biten bir ısıtma bir saat, önbellek 128 MiB sınırını
 aşıyorsa bir gün, yarıda kaldıysa ya da kaydedilen önbellek sonradan silindiyse beş dakika yeniden
-denenmez. İndekse 500'den çok not eklenirse beklenmez. Arada başka bir oturumun
-yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
+denenmez. Kayıp önbelleğin yerine bir istem yarım bir dosya yazmışsa o da kayıp sayılır. İndekse 500'den
+çok not eklenirse beklenmez. İstemler küçük değişiklikleri dosyaya yazmaz; silinen, gizlenen ve düzenlenen
+notların eski kelimelerini günde bir çalışan ısıtma dosyadan çıkarır. Kaydı olmayan hazır bir önbellekte gün, işçinin onu ilk gördüğü andan sayılır. `beyin.py sync --passages` bunu hemen yapar. Isıtma,
+imzası değişmemiş notu dosyadan yeniden okumaz. Az notlu bir projenin istemi, büyük kasanın kayıtlı
+kelimelerinin üzerine yazmaz. Arada başka bir oturumun yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
 
 ### Kanca süreleri
 
@@ -429,8 +451,12 @@ görmek için bayraksız `project-scope list` kullan.
   kendi okuyucularının da görebildiği notları listeler: notun proje kapsamı (`project` alanı
   veya `.beyin-projects.json` klasörü) MOC dosyasının kapsamıyla aynı olmalı, görünürlüğü
   MOC'unkinden dar olmamalı (`visibility: public` bir MOC yalnız public notları listeler) ve
-  `trust: untrusted` ya da reddedilmiş çıkarım olmamalı. İç içe kapsamda her proje klasörü için
-  ayrı `moc --folder <klasör>` çalıştır; atlanan notlar çıktıdaki `skipped` sayılarında görünür.
+  `trust: untrusted` ya da reddedilmiş çıkarım olmamalı. Jev'e gönderilmeyen notun başlığı
+  (`remote_allowed: false`, `sensitivity: sensitive`, `.beyin-remote.json` ya da `daily/`) yalnız
+  kendisi de yerelde tutulan bir MOC'a yazılır (`skipped.local_only`). Hepsini listelemek için MOC'un
+  ön bilgisine `remote_allowed: false` ekle. Daha önce yazılmış bir MOC, `moc` yeniden çalıştırılınca
+  düzelir. İç içe kapsamda her proje klasörü için ayrı `moc --folder <klasör>` çalıştır; atlanan
+  notlar çıktıdaki `skipped` sayılarında görünür.
   Yolunda `[`, `]`, `|`, `#`, `^`, satır sonu veya MOC işaret metni geçen not wikilink ile
   bağlanamaz; listeye girmez ve `skipped.unlinkable` içinde sayılır.
   Bağlantı etiketi JSON veya YAML ön bilgisindeki `title` alanından alınır. Bu alan kullanılamıyorsa
