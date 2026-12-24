@@ -723,11 +723,15 @@ def blocks(lines, name):
             continue
         if in_history or in_parked:
             continue
-        if index in fields and found[-1]['kind'] == 'entry' and not card:
-            begin('static', index)  # the topic's current field, not the end of the update above it
+        key = stamp(bare) if bare.strip() and not card else None
+        if index in fields and not card and (key or found[-1]['kind'] == 'entry'):
+            # The topic's current field, not the end of the update above it. The blank line between
+            # them stays too, or the next run would read the field as part of the update left above.
+            # A field with a date of its own is still that day's entry, but plan() never moves it.
+            begin('entry' if key else 'static', index - (found[-1]['kind'] == 'entry'), key)
+            found[-1]['field'] = True
             boundary = False
             continue
-        key = stamp(bare) if bare.strip() and not card else None
         if key and (boundary or ITEM.match(bare) or LEADING.match(unicodedata.normalize('NFC', bare))):
             begin('entry', index, key)
         boundary = not bare.strip()
@@ -801,6 +805,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
             if name == 'Last-Session.md' and _card_session_protected(parsed[p], lines, active_keys, owner_keys):
                 protected.add(p)
         protected.add(max(positions, key=order.get))
+        protected.update(p for p in positions if parsed[p].get('field'))
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
                      if POINTER_LINE.match(lines[i])}
