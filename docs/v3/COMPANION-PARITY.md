@@ -358,7 +358,8 @@ Düzeltme dört parçadır:
   yoluyla kelimesi kelimesine eklenir. Aynı satır ikinci kez eklenmez; dosya yalnız eklenerek
   büyür. `Kararlar.md` `visibility: internal` bir nottur, arşivin aksine aramaya ve bağlama
   girer; böylece kartı arşive giden bir karar görünür kalır. Canlı kartta kalan karar
-  kopyalanmaz. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
+  kopyalanmaz. Girintili devam satırları, tek başına duran `**Karar:**` etiketinin altındaki maddeler ve
+  virgülden sonra alt satıra sarılan cümle de kararla birlikte kopyalanır. Rapor `decisions_added` (`--dry-run`'da `decisions_planned`) sayısını verir.
 - **Açık işler.** Taşınan Last-Session kartındaki açık iş satırları (`**Açık:**`, `**Açık iş:**`,
   `**Open:**`; etiketi yalnız `iş`, `işler`, `is`, `isler`, `kalan`, `item(s)`, `work`, `task(s)`, `görevler`,
   `gorevler`, `maddeler` sözcükleri uzatır; liste maddesi
