@@ -52,7 +52,7 @@ python -I -B -X utf8 auto/runner.py view
 
 ## Araştırma ve ilk hafta ölçümü
 
-Araştırma işçisi Windows gerektirir. Ayrı ve kalıcı bir Python ortamında numpy, onnxruntime, tokenizers ve pywin32 kullanır. Başka bir deneyin geçici ortamını seçerseniz o ortam kaldırıldığında araştırma durur. Güvenilir yerel çok dilli E5-base ONNX modelinin 768 boyutlu model.onnx ve tokenizer.json dosyalarını e5_dir altına koyun. e5_python bu ortamın yorumlayıcısıdır. Ağırlıklar dağıtıma girmez. Çevrimdışı işçi öneklerle kodlar, 192 token sınırı ve ortalama havuzlama kullanır.
+Araştırma işçisi Windows gerektirir. Ayrı ve kalıcı bir Python ortamında sürümleri sabitlenmiş `numpy==2.3.5`, `onnxruntime==1.32.0`, `tokenizers==0.23.3` ve `pywin32==312` paketlerini kullanır (`e5.py --apply` bunları `--only-binary=:all:` ile kurar; geçişli bağımlılıklar ve PyPI paket özetleri ayrıca kilitlenmez). Başka bir deneyin geçici ortamını seçerseniz o ortam kaldırıldığında araştırma durur. Güvenilir yerel çok dilli E5-base ONNX modelinin 768 boyutlu model.onnx ve tokenizer.json dosyalarını e5_dir altına koyun. e5_python bu ortamın yorumlayıcısıdır. Ağırlıklar dağıtıma girmez. Çevrimdışı işçi öneklerle kodlar, 192 token sınırı ve ortalama havuzlama kullanır.
 
 ~~~text
 python -E -s -B -X utf8 research/trial.py init
