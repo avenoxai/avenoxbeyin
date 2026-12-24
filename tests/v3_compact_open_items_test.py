@@ -416,6 +416,20 @@ class OpenItemNoiseTest(unittest.TestCase):
         report, threads = self.carry('**Açık:** Teklifi gönder,', '**Dosyalar:** a.py')
         self.assertIn('- Açık: Teklifi gönder, (kart:', threads)
 
+    def test_an_item_threads_already_holds_wrapped_is_not_added_again(self):
+        for lines, copy in ((('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,\nama onay gelmeden gönderme.'),
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve\n  geri yüklemeyi dene.')):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(copy=copy, newline=newline):
+                    held = THREADS.replace('**Durum:** sürüyor.\n', copy + '\n').replace('\n', newline)
+                    report, _ = self.carry(*lines, threads=held)
+                    self.assertEqual(report.get('open_items_carried', 0), 0)
+                    self.assertEqual(self.threads.read_bytes().decode('utf-8'), held)
+        # Only the first half of it is there: the whole item still goes.
+        report, threads = self.carry('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.',
+                                     threads=THREADS.replace('**Durum:** sürüyor.\n', '- Teklifi gönder,\n\nBaşka cümle.\n'))
+        self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
+
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
             with self.subTest(label=label):
