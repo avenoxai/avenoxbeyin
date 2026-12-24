@@ -144,7 +144,6 @@ def inputs(mode, end, now):
         try:
             stamp=snapshot()
             view=weekly.preview(PROJECT, PRIVATE/"history", enabled=True, now=now)
-            if not stamp==snapshot(): raise RuntimeError("project changed")
             scope.update(chat_status="ok",messages_seen=len(view["messages"]),
                          skipped_private=view["skipped_private"],skipped_links=view["skipped_links"],
                          sessions=view["sessions"])
@@ -177,9 +176,21 @@ def run_review(mode,end,now,dest,*,probe=False):
         # The notes were chosen under this scope. Narrowing it stops the run, widening it changes nothing.
         return (config.permitted(mode,"astra",*extra,stops=(HERE,PRIVATE))
                 and config.allowed("expanded_astra") is notes_auto.EXPANDED)
+    def same_chat():
+        # The user may keep writing while the answer is on its way. A message later than the scan waits for the
+        # next week and must not discard the paid report. A change in the scanned batch still stops the run.
+        nonlocal stamp
+        for _ in range(3): # a transcript can grow while it is read
+            current=snapshot()
+            if stamp==current: return True
+            try:
+                if weekly.preview(PROJECT,PRIVATE/"history",enabled=True,now=now)["batch"]!=view["batch"]: return False
+                stamp=current
+            except (OSError,ValueError,ozet.Hata): continue
+        return False
     def guard():
         return ((probe and config.permitted(stops=(HERE,PRIVATE)) or permitted())
-                and (stamp is None or stamp == snapshot())
+                and (stamp is None or same_chat())
                 and notes_auto.guard(VAULT,STATE,PRIVATE,notes,mapping,raw))
     if probe:
         if view:
