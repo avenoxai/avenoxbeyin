@@ -1,6 +1,7 @@
 """Regression checks for reconstructed Windows capture fixes; no Win32 GUI required."""
 import sys
 import os
+import re
 import types
 import tempfile
 import unittest
@@ -41,6 +42,14 @@ class RebuildRegressionTest(unittest.TestCase):
         for other in ('?id=5', '?utm=5', '?xutm_source=a', '?q=utm_source', '?gclid_page=2'):
             self.assertNotEqual(yakala.canonical(page + other), yakala.canonical(page), other)
         self.assertNotEqual(yakala.canonical(page + '?id=5&utm_source=a'), yakala.canonical(page + '?id=6'))
+
+    def test_documented_trackers_are_the_ignored_ones(self):
+        text = (Path(__file__).resolve().parents[1] / 'docs/v3/YAKALA.md').read_text(encoding='utf-8')
+        named = re.search(r'izleme parametreleri \(([^)]*)\)', text)
+        self.assertIsNotNone(named)
+        page = 'https://example.org/yazi?id=5'
+        for name in re.findall(r'`(\w+)`', named.group(1)):
+            self.assertEqual(yakala.canonical(page + '&' + name + '=x'), yakala.canonical(page), name)
 
     def test_chromium_hidden_scheme_is_not_invented(self):
         # Only a renderer's explicit URL can complete a hidden scheme; this string alone cannot.

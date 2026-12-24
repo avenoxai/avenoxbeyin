@@ -408,7 +408,9 @@ aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `mu
 ve aynı X/Twitter gönderisi tek kartta toplanır; alan adı tam eşleşir (`notyoutube.com` YouTube
 sayılmaz). Diğer sayfalarda şema, `www.`/`m.` öneki, sondaki `/` ve bölüm işareti (`#baslik`)
 fark yaratmaz; varsayılan dışı port (`:8443`) ve yönlendirme işaretleri (`#/sayfa`, `#!sayfa`)
-ayrı sayfa sayılır. Gmail'de açık mail adresin yalnız `#` kısmında durduğu için her mail kendi kartını alır;
+ayrı sayfa sayılır. Bülten ve reklamların adrese eklediği izleme parametreleri (`utm_source`, `utm_medium`,
+`utm_campaign`, `fbclid`, `gclid`) ile Türkçe harfin yüzde kodlu yazımı da fark yaratmaz; diğer parametreler
+sayfayı ayırır. Kartta yazılı adres değişmez. Gmail'de açık mail adresin yalnız `#` kısmında durduğu için her mail kendi kartını alır;
 aynı mail gelen kutusundan da aramadan da yakalansa tek kartta kalır. Bir mail kartına sonradan metin
 seçerek yapılan yakalama, kart yeniden işlenince ilk seçimle birlikte okunur.
 
