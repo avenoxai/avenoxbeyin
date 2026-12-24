@@ -227,7 +227,7 @@ def project_context_settings(state):
     if not path.is_file() or path.is_symlink():
         return False, not os.path.lexists(path)
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
     except (ValueError, OSError):
         return False, False
     enabled = data.get('enabled') if isinstance(data, dict) else None

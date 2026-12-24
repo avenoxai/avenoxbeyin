@@ -209,7 +209,7 @@ def read_inbox_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_inbox_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return dict(INBOX_DEFAULTS), False
 
@@ -247,7 +247,7 @@ def read_settings(state):
     try:
         if path.is_symlink():
             raise ValueError('symlink')
-        return check_settings(json.loads(path.read_text(encoding='utf-8'))), True
+        return check_settings(json.loads(path.read_text(encoding='utf-8-sig'))), True
     except (ValueError, OSError):
         return dict(SETTINGS_DEFAULTS), False
 
