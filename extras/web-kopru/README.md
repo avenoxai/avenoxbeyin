@@ -15,6 +15,7 @@ Paketin içinde yalnız `web_kopru.py` (tek dosya, Python 3.11+ standart kütüp
 
 - **Çekirdek kurallarla tam uyum:** `web_kopru.py`, kurulu kasadaki çekirdek modülleri (`beyin_v3`, `beyin_v3_sync`, `beyin_v3_jev`, `beyin_v3_secrets`) doğrudan kullanır; gizlilik/güven/sır mantığını ayrı kopyalamaz.
 - **Dışarıda bırakılanlar:** `visibility: private`, `remote_allowed: false`, güvenilmeyen (`trust: untrusted` / `false` / `no`, `trusted: false`, Web Clipper kartları), bozuk/kapanmamış frontmatter, NUL baytı, sembolik bağ/junction (Windows OneDrive/Google Drive bulut dosyaları korunur) ve kasa kökündeki `.beyin-remote.json` (`local_only_folders`, `local_only_files`) kurallarına takılan kaynaklar dışa aktarılmaz. `.beyin-remote.json` bozuksa komut fail-closed durur.
+- **Çalışma alanı ana sayfaları:** Ana sayfa başka notların değerlerini gösterir. Bu notlardan biri yukarıdaki kurallara takılırsa ya da bulunamazsa sayfanın tamamı dışarıda bırakılır (`homepage_source_blocked`).
 - **Sır eşiği (`v3.25.1`):** Çekirdek sır taramasında herhangi bir gizli değer örüntüsü yakalanan kaynak kısmen maskelenip yollanmak yerine **bütünüyle dışarıda bırakılır** (`contains_secret`).
 - **Ağ çağrısı ve dosya izinleri:** `web_kopru.py` ağa hiç çıkmaz ve `__pycache__` yazmaz. Çıktı dosyası aynı dizinde geçici dosyaya (macOS/Linux'ta `0600` izinle; Windows'ta kullanıcı klasörünün mevcut ACL'siyle) yazılıp atomik olarak taşınır. `--dry-run` dosya yazmadan yalnızca hangi kaynakların dahil edilip atlandığını gösterir.
 

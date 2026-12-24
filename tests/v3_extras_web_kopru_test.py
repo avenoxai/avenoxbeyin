@@ -301,6 +301,40 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(info["status"], "dry_run")
         self.assertFalse(out.exists())
 
+    def test_homepage_is_left_out_when_a_source_of_its_values_is_not_shareable(self):
+        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        from beyin_v3_homepages import cell
+        proje = self.vault / "projects" / "acme"
+        proje.mkdir(parents=True)
+        home, maas = proje / "Home.md", proje / "maas.md"
+        home.write_text("---\ntitle: Acme\nworkspace_homepage: true\n---\n# Acme\n\n- Tutar: "
+                        + cell("projects/acme/maas.md", "maas", "facts.tutar", "TUTAR_KANARYA") + "\n", encoding="utf-8")
+        cfg = self.base / "kopru.json"
+        cfg.write_text(json.dumps({"ek_notlar": ["projects/acme/Home.md"]}), encoding="utf-8")
+        policy = self.vault / ".beyin-remote.json"
+        out = self.base / "OZET.md"
+
+        def summary(front="", rule=None, source=True):
+            policy.unlink(missing_ok=True)
+            if rule:
+                policy.write_text(json.dumps(rule), encoding="utf-8")
+            maas.unlink(missing_ok=True)
+            if source:
+                maas.write_text("---\nid: maas\n" + front + "facts:\n  tutar: TUTAR_KANARYA\n---\nNot.\n", encoding="utf-8")
+            out.unlink(missing_ok=True)
+            result = self.run_cli("ozet", "--vault", str(self.vault), "--config", str(cfg), "--out", str(out), "--json")
+            return out.read_text(encoding="utf-8"), json.loads(result.stdout)
+
+        self.assertIn("TUTAR_KANARYA", summary()[0])
+        for case in (dict(front="visibility: private\n"), dict(front="trust: untrusted\n"),
+                     dict(front="remote_allowed: false\n"), dict(rule={"local_only_files": ["projects/acme/maas.md"]}),
+                     dict(source=False)):
+            with self.subTest(**case):
+                text, report = summary(**case)
+                self.assertNotIn("TUTAR_KANARYA", text)
+                self.assertIn("homepage_source_blocked", json.dumps(report))
+
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
         outside = self.base / "outside.md"
