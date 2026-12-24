@@ -295,6 +295,30 @@ beyin_v3_hook.main()
             self.assertIn("State konumu (bilgi)", output)
             self.assertIn("Her şey yolunda", output)
 
+    def test_human_doctor_counts_a_foreign_pin_only_without_a_local_installation(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        with patch.dict(os.environ, env, clear=True):
+            local = CLI.default_state(self.vault)
+        done = install(self.vault, local, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pins = ([r"C:\Users\ayse\AppData\Local\beyin-v3\0123456789abcdef"] if os.name == "nt" else
+                ["/Users/ayse/Library/Application Support/beyin-v3/0123456789abcdef", r"E:\Beyin-State"])
+        for installed, summary in ((True, "Her şey yolunda"), (False, "Bakmanız gereken 1 şey var.")):
+            if not installed:
+                local.rename(local.with_name("lost"))
+            for pin in pins:
+                with self.subTest(pin=pin, installed=installed):
+                    self.pin(pin)
+                    done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    output = done.stdout.decode("utf-8")
+                    self.assertTrue(output.startswith(summary), output)
+                    self.assertIn(".beyin-runtime.json içindeki state yolu", output)
+                    self.assertEqual("kurulum kaydı yok" in output, not installed, output)
+                    self.assertNotIn("yeni --state ile", output)
+        self.assertFalse(local.exists())
+
     def test_installed_doctor_counts_empty_local_pin(self):
         env = isolated_env(self.state.parent / "home")
         env["BEYIN_UPDATES_OFF"] = "1"

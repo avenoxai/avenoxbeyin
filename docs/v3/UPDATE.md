@@ -228,6 +228,8 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
   symlink her süreç için aynı yere gider, bölünme doğurmaz.
 - `pinned_state_not_absolute`: sabitlenen yol bu makinede mutlak değil. Yol çalışma dizinine
   göre çözümlenmez ve sabitlenen kökte kurulum aranmaz.
+- `foreign_default_state`: sabitlenen yol başka bir kullanıcının ya da bilgisayarın varsayılan
+  state klasörü. Bu makinenin varsayılan klasörü kullanılır.
 - `pinned_state_empty`: sabitlenmiş kökte kurulum bulunamadı.
 - `note_folder_refused`: bu süreç kasadaki `.beyin-note-write` klasörünü açamıyor; not yazma
   komutları burada çalışmaz (aşağıdaki sandbox notu).
@@ -235,8 +237,9 @@ yarıyı okuduğunun sürecin paket içinde olup olmamasına bağlı olmasıdır
   (örneğin kaynak CLI farklı bir `--state` ile çağrıldı).
 
 `state_location` uyarıları JSON sağlık durumunu değiştirmez. İnsan çıktısındaki özet,
-gösterilen yerel state uyarılarını tek bir dikkat maddesi olarak sayar. Bu makinede mutlak olmayan
-sabitlenmiş yol ve varsa onun paket kapsayıcısı bilgisi bu sayıya girmez.
+gösterilen yerel state uyarılarını tek bir dikkat maddesi olarak sayar. Başka makineden gelen
+sabitlenmiş yol (`pinned_state_not_absolute`, `foreign_default_state`) bu makinenin state klasöründe
+kurulum varsa bu sayıya girmez; kurulum yoksa girer.
 Bölünme görürsen hangi yarının
 güncel olduğuna karar ver (`memory.sqlite3` tarihleri ve makbuz sayısı yardımcı olur),
 onu yukarıdaki adımlarla taşı; diğerini ancak adım 7 doğrulaması geçtikten sonra sil.

@@ -259,12 +259,21 @@ def terminal_text(value):
 
 
 def state_location_lines(location, *, include_foreign_pin=True):
-    """Doctor lines for the state_location warnings (#113); information only, never a status."""
+    """Doctor lines for the state_location warnings (#113); information only, never a status.
+
+    include_foreign_pin=False is the attention count: a pin written on another machine is left out
+    while this machine has its own installation, and counted when it has none (a lost state).
+    """
     if not isinstance(location, dict):
         return []
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
-    if not include_foreign_pin and 'pinned_state_not_absolute' in codes:
-        codes.difference_update(('pinned_state_not_absolute', 'pinned_in_package_container'))
+    foreign = codes & {'pinned_state_not_absolute', 'foreign_default_state'}
+    not_installed = bool(foreign) and location.get('installed_at_effective_state') is False
+    if 'foreign_default_state' in codes:
+        # Both only restate that this machine does not use that pin; it was not moved.
+        codes.difference_update(('pinned_state_empty', 'effective_state_differs'))
+    if foreign and not include_foreign_pin and not not_installed:
+        codes.difference_update(foreign, ('pinned_in_package_container',))
     prefix = 'State konumu (bilgi): '  # docs/v3/UPDATE.md step 7 tells users to look for this prefix
     lines = []
     if 'note_folder_refused' in codes:
@@ -287,6 +296,14 @@ def state_location_lines(location, *, include_foreign_pin=True):
         lines.append(prefix + '.beyin-runtime.json içindeki state yolu bu makinede mutlak bir yol değil; başka bir'
                      ' işletim sisteminden eşitlenmiş olabilir. beyin.py bu makinenin varsayılan state klasörünü'
                      ' kullanıyor. Kurulum dosyaları makineye özeldir, eşitlemeyin: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
+    if 'foreign_default_state' in codes:
+        lines.append(prefix + '.beyin-runtime.json içindeki state yolu başka bir kullanıcının ya da bilgisayarın varsayılan'
+                     ' klasörü; kasa oradan eşitlenmiş ya da taşınmış olabilir. beyin.py bu makinenin varsayılan state klasörünü'
+                     ' kullanıyor. Kurulum dosyaları makineye özeldir, eşitlemeyin: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
+    if not_installed:
+        lines.append(prefix + 'bu makinenin state klasöründe kurulum kaydı yok. Kasayı buraya taşıdıysanız ya da state klasörü'
+                     ' silindiyse kurulumu bu makinede yenileyin; aynı klasörü iki işletim sistemi açıyorsa kurmayın:'
+                     ' https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
     if 'pinned_state_empty' in codes:
         lines.append(prefix + 'sabitlenmiş state klasöründe kurulum bulunamadı. Klasör taşındıysa kurucuyu yeni'
                      ' --state ile yeniden çalıştırın.')
