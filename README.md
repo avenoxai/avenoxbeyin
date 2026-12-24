@@ -121,6 +121,8 @@ Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/k
 
 Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un PreToolUse kancasında durur.
 
+Ajan bir şeyi silmeden önce senin cümleni göstersin istersen [Silme kapısı](extras/silme-kapisi/README.md): `rm`, `git reset --hard`, `DROP TABLE` gibi komutları, kullanıcının o işi isteyen sözü aynen alıntılanana kadar durduran PreToolUse kancası.
+
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
