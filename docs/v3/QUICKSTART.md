@@ -510,7 +510,8 @@ To roll back adapter installation using the saved exact originals:
 python3 scripts/install_v3.py --vault /absolute/path/to/vault --uninstall
 ```
 
-Use the same `--state` if installation used an override. Uninstall refuses files
+Use the same `--state` if installation used an override; `"restored": 0` in the
+result means nothing was removed. Uninstall refuses files
 whose managed part changed since installation rather than overwriting edits. Text
 you added outside that part (below the block in `AGENTS.md`, permissions in
 `.claude/settings.local.json`, tables in `.codex/config.toml`) stays, also after a

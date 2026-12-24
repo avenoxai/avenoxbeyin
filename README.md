@@ -188,7 +188,7 @@ Güncelleme notlarına dokunmaz. Yönetilen bir dosyayı elle değiştirdiysen e
 
 ## Kaldırma
 
-Notların yerinde kalır. Kasanın klasör adını değiştirdiysen önce eski adını geri ver.
+Notların yerinde kalır. Kasanın klasör adını ya da yerini değiştirdiysen önce eski haline getir: kurucu ve Yakala, kurulumu eski yoluyla tanır.
 
 1. Kapı ya da Yakala kurduysan **vault klasöründe** önce onları kaldır:
 
@@ -197,11 +197,13 @@ Notların yerinde kalır. Kasanın klasör adını değiştirdiysen önce eski a
    python3 beyin.py yakala kaldir
    ```
 
-2. [Son sürümün](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'ini indirip aç, **paket klasöründe** çalıştır. Kurulu sürümün daha eski olması sorun değil:
+2. [Son sürümün](https://github.com/avenoxai/avenoxbeyin/releases/latest) ZIP'ini indirip aç, **paket klasöründe** kendi klasörünün yoluyla çalıştır. Kurulu sürümün daha eski olması sorun değil:
 
    ```sh
    python3 scripts/install_v3.py --vault ~/Beynim --uninstall
    ```
+
+   Sonuçta `"restored": 0` yazıyorsa komut hiçbir şey kaldırmamıştır. Yolu kontrol et; kurarken `--state` verdiysen aynısını ekle.
 
 Vault dışındaki yerel indeks de kalır. Onu silmek ve diğer ayrıntılar: [Tam kaldırma](docs/v3/UPDATE.md#tam-kaldırma-kalan-bileşenleri-kontrol-et).
 

@@ -104,8 +104,11 @@ state klasörünü silmez**. Bunu kurucunun `--uninstall` seçeneği yapar. `rol
 geçmez: güncellenmiş bir kurulumda yalnız bir sürüm geri gider, ikinci kez çalıştırınca
 `no update backup available` der. Kullanmadığın bileşenin adımını geç:
 
-1. Kasanın klasör adını değiştirdiysen önce eski adını geri ver.
-2. `.beyin-runtime.json` içindeki `state` yolunu not et; kaldırdıktan sonra bu dosya bulunmaz.
+1. Kasanın klasör adını ya da yerini değiştirdiysen önce eski haline getir: Yakala kısayolu kurulduğu
+   yola bağlıdır, başka yoldan kaldırılamaz. Taşımayı `--rebind-state` ile tamamlayıp Yakala'yı yeni
+   yolda kurduysan gerek yok.
+2. `.beyin-runtime.json` içindeki `state` yolunu not et. 5. ve 6. adımda gerekir, kaldırdıktan sonra
+   bu dosya bulunmaz.
 3. [Kapı](KAPI.md) kurduysan `python3 beyin.py kapi kaldir` çalıştır. Kendi proje kökleriyle
    kurduğun her global köprü için de, etkin her istemci adıyla,
    `python3 beyin.py bridge --harness codex --uninstall` çalıştır. Vault kaldırıldıktan sonra bu
@@ -118,8 +121,11 @@ geçmez: güncellenmiş bir kurulumda yalnız bir sürüm geri gider, ikinci kez
    paketiyle denendi):
 
    ```sh
-   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --uninstall
+   python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --state "/not/ettiğin/state" --uninstall
    ```
+
+   Sonuçta `"restored": 0` yazıyorsa komut **hiçbir şey kaldırmamıştır**: iki yolu düzelt ve komutu
+   yinele. Bu haldeyken 6. adıma geçme, silinen klasör tek kurulum kaydını (`v3-install.json`) taşır.
 
    `Uninstall conflict` elle değiştirilmiş bir sistem dosyasını adıyla gösterir. Kendi satırlarını
    başka bir yere al, dosyayı eski haline getir ve komutu yinele.
