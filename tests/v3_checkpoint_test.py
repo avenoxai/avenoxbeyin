@@ -116,6 +116,47 @@ class CheckpointTest(unittest.TestCase):
         self.assertNotIn("İlk gövde.", last_session_text)
         self.assertIn("12345678", last_session_text)
 
+    def test_open_code_fence_in_a_card_does_not_hide_the_cards_below(self):
+        path = self.comp / "Last-Session.md"
+        original = path.read_bytes()
+        cases = (("```\nTraceback", "```\nTraceback\n```\n"),
+                 ("~~~~text\n~~~\nTraceback", "~~~~text\n~~~\nTraceback\n~~~~\n"),
+                 ("```\nTraceback\n```", "```\nTraceback\n```\n"))  # already closed: unchanged
+        for newline in ("\n", "\r\n"):
+            for body, closed in cases:
+                with self.subTest(body=body, newline=newline):
+                    path.write_bytes(original.replace(b"\n", newline.encode()))
+
+                    def checkpoint(session, text, now):
+                        result = run_checkpoint(self.sync, self.vault, self.state, {
+                            "card": {"label": session, "body": text}, "now": now}, session=session)
+                        self.assertEqual(result["steps"]["card"], "written")
+                        return path.read_bytes().decode("utf-8")
+
+                    checkpoint("open-session", "İş sürüyor.", "2026-11-22T10:00:00")
+                    text = checkpoint("other-session", body, "2026-11-22T10:10:00")
+                    self.assertIn((closed + "<!-- /beyin-checkpoint:").replace("\n", newline), text)
+                    # The session below still finds its own card and replaces it.
+                    text = checkpoint("open-session", "İş bitti.", "2026-11-22T10:20:00")
+                    self.assertNotIn("İş sürüyor.", text)
+                    self.assertEqual(text.count("· open-session ·"), 1)
+
+    def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
+        from beyin_v3_parallel import touch
+        path = self.comp / "Last-Session.md"
+        path.write_text("# Last-Session\n", encoding="utf-8")
+        now = datetime(2026, 11, 22, 10, 0, tzinfo=timezone.utc)
+        touch(self.state, "claude", "open-session", now=now.timestamp(), vault=self.vault)
+        for session, body in (("open-session", "İş sürüyor."), ("other-session", "```\nTraceback"),
+                              ("last-session", "x" * 3000)):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "card": {"label": session, "body": body}, "now": now.isoformat()}, session=session)
+            now += timedelta(minutes=1)
+        self.assertEqual(result["steps"]["compact"], "compacted")
+        live = path.read_text(encoding="utf-8")
+        self.assertNotIn("Traceback", live)  # the finished session's card moved to the archive
+        self.assertIn("İş sürüyor.", live)
+
     def test_first_card_updates_in_place_after_a_bom(self):
         path = self.comp / "Last-Session.md"
         session = "123456789012345678901234"

@@ -187,11 +187,22 @@ def _line_headings(content, level):
             if pos == 0 or content[pos - 1] == "\n" or (pos == 1 and content[0] == "\ufeff")]
 
 
+def _closed_fence(body):
+    """body with a code fence it leaves open closed, so it cannot hide the cards written below it."""
+    fence = None
+    for line in body.split("\n"):
+        if not fence:
+            fence = _open_fence(line)
+        elif _close_fence(line, fence):
+            fence = None
+    return f"{body}\n{fence}" if fence else body
+
+
 def _prepare_card(content, card, session, now):
     label = (card.get("label") or card.get("title") or "oturum").strip() or "oturum"
     if label.splitlines() != [label]:
         raise ValueError("checkpoint card label must be one line")
-    body = card.get("body", "").strip().replace("\r\n", "\n").replace("\r", "\n")
+    body = _closed_fence(card.get("body", "").strip().replace("\r\n", "\n").replace("\r", "\n"))
     revision = _step_key(session, "card", label, body)
     # An anonymous handoff can replay its own text but has no session whose card it can replace.
     owner = _step_key(session, "card-owner") if session else revision
