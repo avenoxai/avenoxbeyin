@@ -2555,14 +2555,31 @@ def via_stdlib(url, info=None):
     from html.parser import HTMLParser
 
     class Text(HTMLParser):
-        skip = {'script', 'style', 'nav', 'footer', 'header', 'noscript', 'svg', 'form', 'aside'}
+        skip = {'script', 'style', 'nav', 'footer', 'noscript', 'svg', 'select', 'aside'}
 
         def __init__(self):
             super().__init__()
             self.parts, self.depth, self.title, self.in_title = [], 0, '', False
+            self.form, self.login = None, False  # where the open form starts in `parts`; it asks a password
+            self.regions, self.headers = 0, []  # open article/main tags; for each open header, skipped or not
+
+        def end_form(self):
+            """Search, comment and login forms stay out. A form can also hold the page: ASP.NET wraps the
+            whole body in one, and an old page may leave its search form open."""
+            if self.form is not None and (self.login or len(' '.join(''.join(self.parts[self.form:]).split())) <= 200):
+                del self.parts[self.form:]
+            self.form, self.login = None, False
 
         def handle_starttag(self, tag, attrs):
-            if tag in self.skip:
+            if tag == 'form':
+                self.form, self.login = len(self.parts), False
+            if tag == 'input' and (dict(attrs).get('type') or '').lower() == 'password':
+                self.login = True
+            if tag in ('article', 'main'):
+                self.regions += 1
+            if tag == 'header':
+                self.headers.append(not self.regions)  # an article's own header holds its title and lead
+            if tag in self.skip or tag == 'header' and self.headers[-1]:
                 self.depth += 1
             if tag == 'title':
                 self.in_title = True
@@ -2570,7 +2587,11 @@ def via_stdlib(url, info=None):
                 self.parts.append('\n')
 
         def handle_endtag(self, tag):
-            if tag in self.skip and self.depth:
+            if tag == 'form':
+                self.end_form()
+            if tag in ('article', 'main') and self.regions:
+                self.regions -= 1
+            if (tag in self.skip or tag == 'header' and self.headers and self.headers.pop()) and self.depth:
                 self.depth -= 1
             if tag == 'title':
                 self.in_title = False
@@ -2586,6 +2607,7 @@ def via_stdlib(url, info=None):
         return None
     parser = Text()
     parser.feed(html)
+    parser.end_form()
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', ''.join(parser.parts))).strip()
     return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
 

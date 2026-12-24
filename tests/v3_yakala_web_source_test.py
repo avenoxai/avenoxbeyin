@@ -154,5 +154,47 @@ class FileLinkTest(WebSourceCase):
         self.assertEqual(self.isle(SITE + '/buyuk-harf')[0].get('yontem'), 'http')
 
 
+class PageShapeTest(WebSourceCase):
+    """Parts of a page the plain-HTTP text used to lose, and the furniture it still leaves out."""
+
+    def text(self, html):
+        self.page('/sayfa', '<html><head><title>Sayfa</title></head><body>' + html + '</body></html>')
+        entry, text = self.isle(SITE + '/sayfa')
+        return text if entry['durum'] == 'cikarildi' else None
+
+    def test_a_page_inside_a_form_is_read(self):
+        # ASP.NET WebForms wraps the whole body in one form; old pages leave a search form unclosed.
+        options = '<select><option>Adana ili</option><option>Adıyaman ili</option></select>'
+        for name, html in (('aspnet', '<form id="aspnetForm" action="./Duyuru.aspx"><input type="hidden" value="x">' + options + BODY + '</form>'),
+                           ('unclosed', '<form action="/ara"><input name="q">' + BODY)):
+            with self.subTest(name=name):
+                text = self.text(html)
+                self.assertIn('herkese açık metni', text or '')
+                self.assertNotIn('Adana ili', text)
+
+    def test_search_comment_and_login_forms_stay_out(self):
+        search = '<form action="/ara"><label>Sitede ara</label><input name="q"><button>Bul</button></form>'
+        login = ('<form><label>E-posta</label><input type="email"><label>Parola</label><input type=PASSWORD>'
+                 + '<p>Parolanı unuttuysan yardım sayfasına bak. </p>' * 8)
+        self.assertIsNone(self.text('<h1>Giriş yap</h1>' + login + '</form>'))  # a login page is still no source
+        self.assertIsNone(self.text('<h1>Giriş yap</h1>' + login))
+        text = self.text(search + login + '</form>' + BODY + '<form><p>Yorum yaz</p><textarea></textarea></form>')
+        self.assertIn('herkese açık metni', text)
+        for part in ('Sitede ara', 'Bul', 'E-posta', 'Parola', 'Yorum yaz'):
+            self.assertNotIn(part, text)
+
+    def test_the_header_of_an_article_is_text_and_the_site_header_is_not(self):
+        lead = '<header><h1>Köprü açıldı</h1><p>Köprü bugün trafiğe açıldı.</p></header>'
+        menu = '<header><p>Site menüsü</p></header>'
+        for name, html in (('article', menu + '<article>' + lead + BODY + '</article>' + menu),
+                           ('main', menu + '<main>' + lead + BODY + '</main>'),
+                           ('unclosed article in the site header', '<header><p>Site menüsü</p><article></header>' + lead + BODY)):
+            with self.subTest(name=name):
+                text = self.text(html)
+                self.assertIn('Köprü bugün trafiğe açıldı.', text or '')
+                self.assertIn('herkese açık metni', text)
+                self.assertNotIn('Site menüsü', text)
+
+
 if __name__ == '__main__':
     unittest.main()
