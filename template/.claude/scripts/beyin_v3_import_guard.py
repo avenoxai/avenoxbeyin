@@ -122,26 +122,30 @@ def _own_folder(path):
 
 
 def cache_in(state, *vaults):
-    """Keep compiled modules in the runtime state folder; returns whether it applies.
+    """Keep compiled modules in a folder next to the runtime state; returns whether it applies.
 
     Every prompt starts a new process and the vault gets no bytecode, so without this each one
     compiles the same modules again. Cached code runs, so the folder must be the user's own and
-    outside the vault, which other devices and tools write to. Otherwise nothing changes."""
+    outside the vault, which other devices and tools write to. It is also outside the state folder:
+    a sandboxed client may be allowed to write there (docs/v3/DIS-ICERIK-GUVENLIGI.md), and hooks
+    run outside that sandbox. Otherwise nothing changes."""
     _CACHE[0] = None
     if not state or sys.flags.dont_write_bytecode:  # python -B or PYTHONDONTWRITEBYTECODE
         return False
     try:
         if not os.path.isabs(state) or not _own_folder(state):
             return False
-        real = os.path.realpath(state)
+        base = os.path.realpath(state)
+        if os.path.basename(os.path.dirname(base)) == 'beyin-v3':  # default <base>/beyin-v3/<vault key>
+            base = os.path.dirname(base)
+        folder = base + '-modules'
         for vault in vaults:
             root = os.path.normcase(os.path.realpath(vault))
             try:
-                if os.path.normcase(os.path.commonpath((real, root))) == root:
+                if os.path.normcase(os.path.commonpath((folder, root))) == root:
                     return False
             except ValueError:  # another drive on Windows
                 continue
-        folder = os.path.join(real, 'module-cache')
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:

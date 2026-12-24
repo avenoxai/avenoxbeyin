@@ -191,11 +191,15 @@ Both clients call `shared_context(store, harness, query, **kwargs)` or `store.co
 ### Pasaj önbelleği ve süre sınırı
 
 Her kanca yeni bir Python süreci açar ve kasaya derlenmiş dosya yazılmaz. Modüller her istemde
-yeniden derlenmesin diye kanca, derlenmiş Beyin modüllerini runtime klasöründeki `module-cache/`
-altında tutar. Her dosya kaynağın ve kendi içeriğinin SHA-256 özetiyle denetlenir; tutmayan, eksik ya da
-yarım kalan dosya yok sayılır ve modül kaynaktan yeniden derlenir. Runtime klasörü kasanın içindeyse,
-sembolik bağsa ya da (POSIX'te) başka bir hesap yazabiliyorsa önbellek kullanılmaz. `python -B` ve
-`PYTHONDONTWRITEBYTECODE` da önbelleği kapatır. Klasör silinebilir, sonraki istem yeniden kurar.
+yeniden derlenmesin diye kanca, derlenmiş Beyin modüllerini runtime klasörünün yanında tutar:
+varsayılan kurulumda `beyin-v3-modules/`, `--state` ile seçilen yerde `<state>-modules/`. Klasör
+bilerek runtime klasörünün dışındadır; içindeki kod sandbox dışındaki kancada çalıştığı için onu
+sandbox'ın yazma izinli yollarına ekleme.
+
+Her dosya kaynağın ve kendi içeriğinin SHA-256 özetiyle denetlenir; tutmayan, eksik ya da yarım kalan
+dosya yok sayılır ve modül kaynaktan yeniden derlenir. Önbellek klasörü kasanın içindeyse, o klasör ya da
+runtime klasörü sembolik bağsa ya da (POSIX'te) başka bir hesap yazabiliyorsa önbellek kullanılmaz.
+`python -B` ve `PYTHONDONTWRITEBYTECODE` da önbelleği kapatır. Klasör silinebilir, sonraki istem yeniden kurar.
 
 İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
 [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).

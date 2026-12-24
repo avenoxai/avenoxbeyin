@@ -1,4 +1,4 @@
-"""Hook processes reuse compiled Beyin modules from the state folder, never from the vault."""
+"""Hook processes reuse compiled Beyin modules from a folder next to the state, never from the vault or the state."""
 import json
 import os
 from pathlib import Path
@@ -44,7 +44,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         self.scripts = self.vault / '.claude/scripts'
         shutil.rmtree(self.scripts / '__pycache__', ignore_errors=True)
-        self.cache = self.state / 'module-cache'
+        self.cache = self.root / 'state-modules'
 
     def hook(self, session, state=None, **env):
         payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.vault),
@@ -126,7 +126,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertTrue(self.cache_in(self.state))
         for state in (inside, 'relative', '', self.root / 'missing'):
             self.assertFalse(self.cache_in(state), state)
-        self.assertFalse((inside / 'module-cache').exists())
+        self.assertFalse((self.vault / 'state-modules').exists())
         if os.name == 'posix':
             link = self.root / 'link'
             link.symlink_to(self.state)
@@ -138,6 +138,16 @@ class HookBytecodeCacheTest(unittest.TestCase):
             shutil.rmtree(self.cache, ignore_errors=True)
             self.cache.symlink_to(self.vault / 'notes')
             self.assertFalse(self.cache_in(self.state))
+
+    def test_the_folder_is_outside_everything_a_sandboxed_client_may_write(self):
+        default = self.root / 'share/beyin-v3/0123456789abcdef'
+        default.mkdir(parents=True, mode=0o700)
+        self.assertTrue(self.cache_in(default))
+        self.assertTrue((self.root / 'share/beyin-v3-modules').is_dir())
+        self.assertEqual(list((self.root / 'share/beyin-v3').rglob('*')), [default])
+        self.hook('one')
+        self.assertTrue(self.cached())
+        self.assertEqual(sorted(self.state.rglob('*.bin')), [])
 
     def test_a_cache_that_cannot_be_used_changes_nothing(self):
         self.cache.write_text('not a folder', encoding='utf-8')
