@@ -346,6 +346,19 @@ class TestCorpus(unittest.TestCase):
         for word in ("kadife", "sardunya", "nane"):  # Not private: another paragraph, a public source, own text.
             self.assertIn(word, sent)
 
+    def test_a_link_to_a_name_with_turkish_capitals_is_resolved(self):
+        for name in ("Şehir Planı", "Ölçüm", "knowledge/İş Akışı"):
+            self.note(f"{name}.md", "# Taşınma adımları\nKoliler salı günü gelir.\n")
+        self.note("knowledge/Ana.md", "Ayrıntı [[Şehir Planı]] notunda.\n\nTartım [[ölçüm]] notunda.\n\n"
+                  "Sıra [[İş Akışı]] notunda.\n\nEksik [[Çatı Planı]] notunda.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        for word in ("Ayrıntı", "Tartım", "Sıra"):
+            self.assertIn(word, sent)
+        self.assertNotIn("Eksik", sent)
+        with self.corpus.read_only() as current:
+            self.assertIn("Ayrıntı", " ".join(chunk.text for chunk in current.chunks(remote=True)))
+
     def test_trash_does_not_compete_with_a_live_source_by_name_or_title(self):
         self.note("knowledge/reference/Source.md", "# Defter\n\nSulama planı açık.")
         self.note("knowledge/Sera.md", "Papatyalar çoğaldı.", sources=["Source.md"])
@@ -477,6 +490,18 @@ class TestCorpus(unittest.TestCase):
                 self.assertNotIn("depokanarya", self.packets())
                 file.unlink()
         self.assertIn("depokanarya", self.packets())
+
+    def test_a_link_to_a_name_with_a_dot_is_resolved(self):
+        self.note("26.12 toplantısı.md", "# Gündem\nKoliler salı günü gelir.")
+        self.note("knowledge/v3.2 planı.md", "# Sürüm\nEşik haftalık ölçülür.")
+        self.note("knowledge/Ana.md", "Karar [[26.12 toplantısı]] notunda.\n\n"
+                  "Ayrıntı [[knowledge/v3.2 planı]] notunda.\n\nEksik [[27.12 toplantısı]] notunda.")
+        self.note("knowledge/Kaynakli.md", "Sulama eşiği kaynağından alınır.", sources=["[[knowledge/v3.2 planı]]"])
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        for word in ("Karar", "Ayrıntı", "Sulama"):
+            self.assertIn(word, sent)
+        self.assertNotIn("Eksik", sent)
 
     def test_a_stored_title_follows_its_note(self):
         from corpus import Permissions
