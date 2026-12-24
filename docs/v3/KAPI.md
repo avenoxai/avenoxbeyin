@@ -107,6 +107,9 @@ Proje, bağdaki adla seçilir. Kasadaki proje adı farklıysa komut bunu söyler
 başındaki `project:` satırında yazan adı ver: `kapi notlar ac --proje "Mağaza"`. Açıkken açılış notu da
 yeni notlar için bu proje adını gösterir.
 
+**Ne kazandırır:** Ajan Beyin komutunu çalıştırabiliyorsa bağdaki proje adıyla ilgili notu çoğu zaman
+kendisi arayıp bulur. Bu seçenek o adımı kaldırır ve komuta izin vermediğin oturumda da çalışır.
+
 **Ne gider:** Mesaj başına en çok üç not. Her birinin başlığı, kasadaki yolu ve en çok 450 karakterlik,
 mesajla eşleşen bölümü. Aynı bölüm bir oturumda bir kez gider; not değişirse ya da bağlam sıkıştırılırsa
 yeniden gidebilir. Tanınan şifre ve anahtarlar maskelenir. Not eklendiğinde Claude Code ekranında adı
@@ -248,6 +251,7 @@ Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin i
   penceresiz paylaşıma açabilir. Bu komut mevcut kurulumlarla uyum için korunur.
 - Mesajla gelen notlardaki kapı, notun kendiliğinden gitmesini önler. Ajan Beyin komutuyla başka notları
   yine arayabilir; bu, bağın kendisinde de böyledir.
+- Açık bir konuşma, `ayir` ya da `kapi notlar kapat` öncesinde aldığı proje notlarını bağlamında tutar.
 - Açık bir konuşma, `ayir`dan önce aldığı açılış notunu tutar (OpenCode onu her turda yeniden
   ekler); `ayir` yeni oturumlarda ve sonraki olaylarda geçerlidir.
 - Aynı klasör boşaltılıp başka bir iş için kullanılırsa Kapı bunu fark edemez. Oturum notunun ilk
