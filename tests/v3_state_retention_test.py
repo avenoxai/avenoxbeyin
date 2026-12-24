@@ -147,6 +147,36 @@ class StateRetentionTest(unittest.TestCase):
             db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (retention.MARKS_KEY, '{not json'))
         self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
 
+    def test_a_day_with_a_past_date_does_not_age_recent_events(self):
+        # An empty clock battery: one day runs with an old year, then the clock is right again.
+        self.note('hot', revisions=6)
+        retention.maintain(self.store, now=T0)
+        self.store.update_task('hot', 6, {'status': 'yanlış yıl'})
+        past = T0 - 7 * 365 * DAY
+        self.assertEqual(retention.maintain(self.store, now=past)['events_removed'], 0)
+        self.assertEqual(retention.maintain(self.store, now=past + DAY)['events_removed'], 0)
+        kept = self.sequences('hot')
+        self.assertEqual(retention.maintain(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        self.assertEqual(retention.compact(self.store, now=T0 + 2 * DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # The window still ends: a full one after the wrong day, the old snapshots go.
+        self.assertGreater(retention.maintain(self.store, now=T0 + 33 * DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
+    def test_a_day_with_a_future_date_deletes_nothing(self):
+        self.note('hot', revisions=6)
+        retention.maintain(self.store, now=T0)
+        kept = self.sequences('hot')
+        ahead = T0 + 365 * DAY
+        self.assertEqual(retention.maintain(self.store, now=ahead)['status'], 'waiting')
+        self.assertEqual(retention.maintain(self.store, now=ahead + 3600)['status'], 'throttled')
+        self.assertEqual(retention.maintain(self.store, now=T0 + DAY)['events_removed'], 0)
+        self.assertEqual(self.sequences('hot'), kept)
+        # After a real break of a year the second check prunes as before.
+        retention.maintain(self.store, now=ahead)
+        self.assertGreater(retention.maintain(self.store, now=ahead + DAY)['events_removed'], 0)
+        self.assertEqual(len(self.sequences('hot')), 1)
+
     def test_busy_index_skips_without_error(self):
         self.note('hot', revisions=15)
         busy = runtime.MemoryStore(self.state, self.vault, busy_timeout=0.05)
@@ -227,6 +257,27 @@ class StateRetentionTest(unittest.TestCase):
         self.assertEqual(retention.compact(self.store)['session_markers_removed'], 1)
         self.assertFalse(again.exists())
         self.assertEqual(retention.sweep_session_markers(self.state), 0)
+
+    def test_receipt_reminder_files_go_after_the_window_and_an_opt_out_stays(self):
+        folder = self.state / 'receipt-reminders'
+        age = retention.EVENT_RETENTION_DAYS * DAY + 60
+        old = [self.stale(folder / (HEX64 + suffix), age=age)
+               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge')]
+        for path in old[:3]:
+            path.write_text('{"at": 1}', encoding='utf-8')
+            os.utime(path, (time.time() - age,) * 2)
+        kept = [self.stale(folder / ('c' * 64 + '.edited'), age=age - 120),
+                self.stale(folder / ('d' * 64 + '.optout'), age=age),
+                self.stale(folder / 'receipt-reminder.lock', age=age)]
+        legacy = [folder / ('e' * 64 + suffix) for suffix in ('.done', '.kdone')]
+        for path in legacy:
+            self.stale(path, age=age).write_bytes(b'')
+            os.utime(path, (time.time() - age,) * 2)
+        self.assertEqual(retention.stale_session_markers(self.state), sorted(old))
+        self.assertEqual(retention.maintain(self.store)['session_markers_removed'], len(old))
+        self.assertTrue(all(path.exists() for path in kept + legacy))
+        self.assertTrue(hook.reminder_opt_out(folder, 'd' * 64))
+        self.assertTrue(hook.reminder_opt_out(folder, 'e' * 64))
 
     def test_antigravity_notices_go_after_a_day(self):
         folder = self.state / 'antigravity-notices'
