@@ -46,6 +46,11 @@ class KanitDenetcisiTest(unittest.TestCase):
         kural.update(ek)
         self.kurallar.write_text(json.dumps({'kurallar': [kural]}, ensure_ascii=False), encoding='utf-8')
 
+    def test_a_rule_file_saved_with_a_bom_is_read(self):
+        beklenen = kanit.kurallari_oku(self.kurallar)
+        self.kurallar.write_bytes(b'\xef\xbb\xbf' + self.kurallar.read_bytes())
+        self.assertEqual(kanit.kurallari_oku(self.kurallar), beklenen)
+
     def dokum(self, istek=GIZLI_ISTEK, yanit='Gmail boş.', ek=()):
         yol = self.root / 'oturum.jsonl'
         kayitlar = [

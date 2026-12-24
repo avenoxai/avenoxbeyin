@@ -114,7 +114,7 @@ def son_istek(dokum):
 
 
 def kurallari_oku(yol):
-    with open(yol, encoding='utf-8') as girdi:
+    with open(yol, encoding='utf-8-sig') as girdi:  # Not Defteri ve PowerShell 5.1 başa BOM koyar
         veri = json.load(girdi)
     kurallar = veri.get('kurallar') if isinstance(veri, dict) else None
     if not isinstance(kurallar, list):
