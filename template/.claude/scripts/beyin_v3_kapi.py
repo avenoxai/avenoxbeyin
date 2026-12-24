@@ -1180,7 +1180,8 @@ def _lines(command, result):
         words = {'ok': 'yerinde', 'missing': 'klasör yok', 'changed': 'aynı yolda başka klasör var, yeniden bağla'}
         if result['links']:
             lines = ['Bağlı klasörler (' + str(len(result['links'])) + '):']
-            lines += ['- ' + row['project'] + ': ' + row['root'] + ' (' + words[row['state']] + ')' for row in result['links']]
+            lines += ['- ' + row['project'] + ': ' + row['root'] + ' (' + words[row['state']] +
+                      ('; mesajla "' + row['notes'] + '" notları gelir' if row.get('notes') else '') + ')' for row in result['links']]
         else:
             lines = ['Bu bilgisayarda ' + str(result.get('count', 0)) + ' bağlı klasör var (liste için: beyin.py durum --hepsi).']
         here = result['here']

@@ -7,6 +7,7 @@ notes, or nothing when no note clearly matches. The pool is filtered before the 
 may not be sent is never compared with the message. No model call, no sync, no stored message.
 """
 import math
+import os
 from pathlib import Path
 import shutil
 import time
@@ -176,12 +177,14 @@ def forget_folder(state, link):
 def handler_ready(state):
     """Whether Claude Code's settings hold both this vault's opening and its message handler."""
     import beyin_v3_bridge as bridge
+
+    def ours(command):
+        binding = (bridge._owner_binding(bridge.hook_arguments(command))
+                   if 'beyin_v3_bridge.py' in bridge._decoded_command(command) else None)
+        return binding is not None and binding[0] == Path(state).resolve()
     try:
         hooks = bridge._settings_snapshot(bridge.global_hook_path('claude'))[1].get('hooks', {})
-        return all(any(bridge._owner_binding(bridge.hook_arguments(handler.get('command', ''))) is not None
-                       and bridge._owner_binding(bridge.hook_arguments(handler['command']))[0] == Path(state).resolve()
-                       for group in hooks.get(event, []) for handler in group.get('hooks', [])
-                       if 'beyin_v3_bridge.py' in bridge._decoded_command(handler.get('command')))
+        return all(any(ours(handler.get('command')) for group in hooks.get(event, []) for handler in group.get('hooks', []))
                    for event in ('SessionStart', bridge.NEXT_PROMPT_EVENT))
     except (OSError, ValueError, AttributeError, TypeError):
         return False
@@ -214,7 +217,6 @@ def window_text(link, project, notes):
 
 def turn_on(vault, state, target=None, project=None, confirm=None):
     """Save the project whose notes this linked folder's messages may get, after the window said so."""
-    import os
     import beyin_v3_bridge as bridge
     import beyin_v3_kapi as kapi
     from beyin_v3 import MemoryStore
