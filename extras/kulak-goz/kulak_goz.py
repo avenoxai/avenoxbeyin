@@ -1568,9 +1568,9 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
                 raise Hata(f"Eski kare silinemedi: {yol} ({hata.strerror})") from None
             # Ses görüntüden uzunsa t son kareden sonraya düşer: ffmpeg 0 döner ama dosya yazmaz.
             # Oynatıcı orada son kareyi gösterir; görüntünün sonundan biraz geriden okunup
-            # son yazılan kare alınır.
+            # son yazılan kare alınır. Ekran kaydının donuk sonunda son kare 5 saniyeden de eski olabilir.
             son = t if bilgi["goruntu_sonu"] is None else min(t, bilgi["goruntu_sonu"])
-            for bas, secim in ((t, ("-frames:v", "1")), (son - 1, ("-update", "1")), (son - 5, ("-update", "1"))):
+            for bas, secim in ((t, ("-frames:v", "1")), *((son - geri, ("-update", "1")) for geri in (1, 5, 60))):
                 kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, bas):.3f}",
                                        *kaynak_girdisi(video, bilgi.get("bicim")), *secim, str(yol)],
                                       zaman_asimi=120)
