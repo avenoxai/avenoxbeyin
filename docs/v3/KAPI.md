@@ -145,9 +145,9 @@ turlarında, `context_mode` `turn` değilken ve eşitleme kapalıyken de bir şe
 | Klasör | Not gelir mi |
 |---|---|
 | Bağlı klasör ve alt klasörleri; oraya giden sembolik bağ | Evet |
-| İçindeki ayrı git deposu, alt modül ya da worktree (`.claude/worktrees` altındakiler dahil) | Hayır |
+| Bağlı deponun git worktree'leri (`.claude/worktrees` altındakiler ve başka yerdekiler) | Evet, bağın penceresi worktree'leri yazdıysa (3.33.0'dan beri) |
+| İçindeki ayrı git deposu ya da alt modül; deponun klonu ya da kopyası | Hayır |
 | Klasörün içinden dışarı giden sembolik bağın hedefi | Hayır |
-| Başka yerdeki worktree | Ayrıca bağlayıp açarsan; `--proje` ile aynı kasa projesi seçilebilir |
 | Taşınmış ya da aynı yola yeniden konmuş klasör | Hayır; yeniden bağla ve yeniden aç |
 | Başka klasörde açılıp `cd` ile buraya gelen oturum | Hayır; oturumu burada aç |
 

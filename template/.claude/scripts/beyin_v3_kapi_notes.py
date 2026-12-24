@@ -128,7 +128,7 @@ def _for_prompt(prompt, session, vault, state, link):
     from beyin_v3 import _WEB_LINK, STOPWORDS, MemoryStore, _list_snippet, _list_title, _tokens
     from beyin_v3_bridge import _one_line
     from beyin_v3_dedupe import filter_novel, record_delivered
-    from beyin_v3_passage import ACK_WORDS, _query_terms, build
+    from beyin_v3_passage import ACK_WORDS, _key, _query_terms, build
     project = link['notes']
     prompt = _WEB_LINK.sub(' ', prompt)  # the words of a pasted link are not its topic
     terms = _query_terms(prompt, STOPWORDS | _tokens(project))[0]
@@ -138,8 +138,10 @@ def _for_prompt(prompt, session, vault, state, link):
     folder = Path(state) / CACHE / link['id']
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     # The folder's own small cache: the vault's passage cache covers every note and is replaced by a
-    # smaller pool. A cold one that does not finish keeps its progress for the next message.
-    index = build(folder, candidates(store, project), deadline=time.monotonic() + BUILD_SECONDS)
+    # smaller pool. A cold one that does not finish keeps its progress for the next message. No daily run
+    # cleans this one, so the words of a note that turned private or left leave it with this message.
+    pool = candidates(store, project)
+    index = build(folder, pool, seconds=BUILD_SECONDS, current={_key(record) for record in pool})
     found = [dict(record, title=_list_title(record), text=record['text'][start:end])
              for record, start, end in strong_matches(index, terms)[:NOTES]]
     fresh = filter_novel(state, LEDGER, session, found, always=True)[0]
@@ -211,7 +213,9 @@ def window_text(link, project, notes):
         'Nereye gider: bu klasörde açtığın Claude Code oturumuna, oradan oturumun kullandığı modele.',
         'Ne gitmez: başka projenin ya da projesi yazılmamış notlar; özel, güvenilmeyen ve remote_allowed: false '
         'notlar; .beyin-remote.json ile yerelde tutulanlar; görevler; kimlik ve kural dosyaları.',
-        'Alt klasörler dahildir. Kendi git deposu olan alt klasörler ve başka yerdeki worktree\'ler hariç.', '',
+        ('Alt klasörler ve bu deponun git worktree\'leri dahildir (başka yerdekiler de). Kendi git deposu olan alt '
+         'klasörler hariç.' if link.get('worktrees') else
+         'Alt klasörler dahildir. Kendi git deposu olan alt klasörler ve worktree\'ler hariç.'), '',
         'Kapatmak için bu klasörde: beyin.py kapi notlar kapat'])
 
 

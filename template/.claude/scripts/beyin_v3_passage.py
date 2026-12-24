@@ -909,14 +909,15 @@ def build(state_dir, pool, write=True, seconds=None, rank=True, current=None):
     # Persist a valid index for exactly the built subset.
     in_hook = _context_deadline is not None and _context_deadline.get() is not None
     checkpoint = write and bool(added) and in_hook
-    save = bool(added) or (current is not None and not cached.keys() <= current)
+    outdated = current is not None and not cached.keys() <= current
+    save = bool(added) or outdated
     if complete or checkpoint:
         block_df, source_df, corrected = _frequencies(blob, fresh, added)
         if corrected is None:
             save = True
         elif in_hook and complete:
             # Rewriting a large cache costs a prompt far more than doing a few notes again next time.
-            save = corrected > UNSAVED_NOTES or sum(
+            save = outdated or corrected > UNSAVED_NOTES or sum(
                 len(record["text"]) for key, record in zip(keys, pool) if key in added) > UNSAVED_CHARS
         else:
             save = save or corrected > 0

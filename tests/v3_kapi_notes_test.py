@@ -3,6 +3,7 @@ isolated homes and scratch vaults only. The confirmation window is answered in t
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -248,6 +249,8 @@ class KapiNotesTest(unittest.TestCase):
             self.assertEqual(self.ask(), '')  # before the sync
             self.beyin('sync')
             self.assertEqual(self.ask(), '')
+            cache, = (self.state / 'kapi-notes').glob('*/passages.json')
+            self.assertNotIn('zirkon', cache.read_text(encoding='utf-8'))  # nor do its words stay behind
 
     def test_a_note_that_changes_while_the_message_is_matched_is_not_sent(self):
         self.ready()
@@ -302,11 +305,33 @@ class KapiNotesTest(unittest.TestCase):
         (self.app / 'disari').symlink_to(outside)
         (self.root / 'kisayol').symlink_to(self.app)
         self.ready()
-        for folder in (self.app, self.app / 'src', self.root / 'kisayol/src'):
+        self.assertIn('worktree\'leri dahildir', self.asked[-1][0])
+        clone, copy = self.root / 'kod/klon', self.root / 'kod/kopya'
+        self.git('clone', '-q', self.app, clone)
+        shutil.copytree(self.app, copy, symlinks=True)
+        self.git('worktree', 'add', '-q', self.root / 'kod/klon-dal', cwd=clone)
+        shutil.copytree(tree, self.root / 'kod/dal-kopyasi')
+        trees = (tree, self.app / 'icteki-dal')
+        for folder in (self.app, self.app / 'src', self.root / 'kisayol/src', *trees):
             self.assertTrue(self.ask(cwd=folder), folder)
-        for folder in (inner, tree, self.app / 'icteki-dal', outside, self.app / 'disari', self.root / 'kod', self.vault):
+        for folder in (inner, outside, self.app / 'disari', self.root / 'kod', self.vault, clone, copy, copy / 'src',
+                       self.root / 'kod/klon-dal', self.root / 'kod/dal-kopyasi'):
             self.assertEqual(self.ask(cwd=folder), '', folder)
-        # A worktree elsewhere is linked and switched on by itself, for the same vault project.
+        # A session that moves into a worktree of the same repository is still in the project it was opened in.
+        self.fire('SessionStart', 'dala-gecen', source='startup')
+        self.assertTrue(self.ask(session='dala-gecen', cwd=tree))
+        # A grant approved before its window named worktrees does not reach them, with its notes neither.
+        registry = self.state / 'kapi.json'
+        saved = registry.read_text(encoding='utf-8')
+        old = json.loads(saved)
+        del old['links'][0]['worktrees']
+        registry.write_text(json.dumps(old), encoding='utf-8')
+        self.assertTrue(self.ask())
+        for folder in trees:
+            self.assertEqual(self.ask(cwd=folder), '', folder)
+        self.assertIn('ve worktree\'ler hariç', notes.window_text(kapi.read_links(self.state)[0], PROJECT, []))
+        registry.write_text(saved, encoding='utf-8')
+        # A worktree may also be linked by itself; that link decides, and it starts without notes.
         self.link(tree)
         self.assertEqual(self.ask(cwd=tree), '')
         self.on(tree)
