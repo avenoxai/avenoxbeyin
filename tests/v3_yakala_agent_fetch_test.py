@@ -290,6 +290,37 @@ class TableTextTest(unittest.TestCase):
         with patch.object(yakala, '_agent_public_get', return_value=fetched):
             self.assertEqual(self.rows(yakala._agent_fetch_source(fetched['url'])['text']), self.ROWS)
 
+    def both(self, table):
+        """The lines after the article's own paragraph, from the plain fallback and from the agent bridge."""
+        page = f'<html><title>T</title><body><p>{"Uzun makale metni. " * 15}SON</p>{table}</body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            texts = [yakala.via_stdlib('https://kaynak.example/sayfa')]
+        fetched = {'url': 'https://kaynak.example/sayfa', 'body': page.encode('utf-8'), 'bytes': len(page),
+                   'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched):
+            texts.append(yakala._agent_fetch_source(fetched['url'])['text'])
+        return [[line.strip() for line in text.split('SON', 1)[1].splitlines() if line.strip()] for text in texts]
+
+    def test_a_row_stays_on_one_line_however_the_html_is_indented(self):
+        rows = ['2023 | 1200', '2024 |', 'Sonra']
+        for name, table in {
+            'indented': '<table>\n <tr>\n  <td>2023</td>\n  <td>1200</td>\n </tr>\n <tr>\n  <td>2024</td>\n  <td></td>\n </tr>\n</table>\nSonra',
+            'wiki': '<table>\n<tbody><tr>\n<td>2023\n</td>\n<td>1200\n</td></tr>\n<tr>\n<td>2024\n</td>\n<td>\n</td></tr></tbody></table>\n<p>Sonra',
+            'blocks in cells': '<table><tr><td><p>2023</p></td><td><div>1200</div></td></tr><tr><td><p>2024</p></td><td><p></p></td></tr></table>Sonra',
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.both(table), [rows, rows])
+
+    def test_code_in_a_cell_keeps_its_lines(self):
+        table = '<table><tr><td><pre>1\n2</pre></td><td><pre>if a:\n    b</pre></td></tr></table>'
+        self.assertEqual(self.both(table), [['1', '2 | if a:', 'b']] * 2)
+
+    def test_an_empty_grid_is_not_taken_for_an_article(self):
+        page = '<html><body><table>' + ('<tr>' + '<td> </td>' * 7 + '</tr>') * 40 + '</table><p>Yükleniyor</p></body></html>'
+        with patch.object(yakala, '_fetch_html', return_value=page):
+            self.assertIsNone(yakala.via_stdlib('https://kaynak.example/sayfa'))
+
+
 
 class SourceCharsetTest(unittest.TestCase):
     def fetch(self, body, content_type):
