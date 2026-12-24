@@ -471,8 +471,16 @@ _SHORT_PASSWORD_FLAG = re.compile(
     r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
     r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
     r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
+# An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
+# the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
+# the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
+# "Token authentication is required." stays text.
+_QUOTED_AUTHORIZATION = re.compile(
+    r"""(?i)\bauthorization(?:\\{0,8}["'][ \t]*:[ \t]*(?:\\{0,8}["'])?|[ \t]*:[ \t]*\\{0,8}["'])"""
+    r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
+    r"""|[a-z._~+/=-]{8,}(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60]))))""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _MARKED_ASSIGNMENT, _TABLE_ROW)
+                    _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -787,7 +795,8 @@ BUILTIN_PATTERNS = (
     # A copied API-key header ends at the line or its shell/Markdown quote.
     re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}"
                r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}"
-               r"""(?=[ \t]*(?:\r?\n|\Z|["'\x60])))"""),
+               r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
+    _QUOTED_AUTHORIZATION,
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # Provider formats with a fixed, distinctive prefix. Stripe keys use underscores,
@@ -1186,7 +1195,7 @@ def _match_span(pattern, text, match):
     if pattern is _SHORT_PASSWORD_FLAG:
         start, stop = match.span('redact')
         return None if _is_flag_text(text[start:stop], text[start - 1] == 'p') else (start, stop)
-    if pattern is _EVM_PRIVATE_KEY:
+    if pattern is _EVM_PRIVATE_KEY or pattern is _QUOTED_AUTHORIZATION:
         return match.span('redact')
     return match.start(), match.end()
 
