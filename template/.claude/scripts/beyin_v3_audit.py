@@ -719,6 +719,10 @@ def audit_memory(
                     if pair_key not in evaluated_pairs:
                         evaluated_pairs.add(pair_key)
                         pairs_compared += 1
+                        # `count` is already the shared-term count, so the overlap gate of
+                        # _evaluate_pair is decided here without building the set again.
+                        if count / min(len(c['tokens']), len(candidates[j]['tokens'])) < threshold:
+                            continue
                         f = _evaluate_pair(candidates[i], candidates[j], threshold=threshold, min_shared=min_shared)
                         if f is _LINKED_PAIR:
                             linked_pairs_skipped += 1

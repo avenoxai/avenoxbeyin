@@ -612,6 +612,30 @@ class MemoryAuditorTest(unittest.TestCase):
         self.assertEqual(report['findings'], [])
         self.assertGreater(report['pairs_compared'], 0)
 
+    def test_full_scan_scores_only_pairs_that_pass_the_overlap_gate(self):
+        shared = 'elma armut kiraz vişne ceviz'
+        notes = {
+            'a.md': f'{shared} masa sandalye dolap lamba perde halı',
+            'b.md': f'{shared} deniz kumsal dalga martı yelken liman',
+            'c.md': f'{shared} masa sandalye dolap lamba perde kilim',
+        }
+        for name, body in notes.items():
+            (self.vault / 'knowledge' / name).write_text(
+                f'---\ntitle: {name[0]}\ncreated: 2026-01-01\n---\n{body}\n', encoding='utf-8')
+        real, scored = audit_module._evaluate_pair, []
+
+        def spy(a, b, **kwargs):
+            scored.append(tuple(sorted((a['path'], b['path']))))
+            return real(a, b, **kwargs)
+
+        with mock.patch.object(audit_module, '_evaluate_pair', spy):
+            report = audit_module.audit_memory(self.vault, state=self.state)
+        self.assertEqual(scored, [('knowledge/a.md', 'knowledge/c.md')])
+        # Every pair with enough shared terms is still counted as compared.
+        self.assertEqual(report['pairs_compared'], 3)
+        self.assertEqual([(f['older_note'], f['newer_note']) for f in report['findings']],
+                         [('knowledge/a.md', 'knowledge/c.md')])
+
     def test_created_dates_determine_status_order_despite_rewritten_mtime(self):
         old = self.knowledge / 'eski.md'
         new = self.knowledge / 'yeni.md'
