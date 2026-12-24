@@ -356,6 +356,38 @@ def passage_cache_lines(passages):
     return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
 
 
+REMOTE_ONLY_TEXT = ("Bu yalnız Jev'e gönderimi durdurur; kullandığınız AI istemcisi (Claude, Codex) notu yine görür. "
+                    'Ondan da gizlemek için üst bilgiye visibility: private yazın.')
+
+
+def remote_only_line(count, sources=()):
+    """Notes marked against remote sending that the AI client still reads; [] when there is none."""
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        return []
+    named = ', '.join(plain_text(source) for source in sources) + (' ve ' + str(count - len(sources)) + ' not daha'
+                                                                   if count > len(sources) else '') if sources else ''
+    return ['Uzak gönderim (bilgi): ' + str(count) + ' notta remote_allowed: false ya da sensitivity: sensitive gibi bir işaret '
+            'var ama visibility: private yok' + (' (' + named + ')' if named else '') + '. ' + REMOTE_ONLY_TEXT]
+
+
+def privacy_summary_lines(result):
+    """Doctor's one line about what stays out: how many notes are private, which folders are never searched."""
+    privacy = result.get('privacy') if isinstance(result.get('privacy'), dict) else {}
+    boundary = result.get('boundary') if isinstance(result.get('boundary'), dict) else {}
+    folders = privacy.get('unsearched_folders') or boundary.get('sensitive_excluded') or []
+    deeper = privacy.get('unsearched_subfolder_count') or 0  # counted, never named: the path can be the secret
+    private = privacy.get('private_notes')
+    parts = [str(private) + ' not'] if private or (folders or deeper) and private == 0 else []
+    if folders or deeper:
+        names = [plain_text(name) for name in folders[:5]] + ([str(len(folders) - 5) + ' klasör daha'] if len(folders) > 5 else [])
+        parts.append('aranmayan klasörler: ' + ' ve '.join(filter(None, (
+            ', '.join(names), str(deeper) + ' alt klasör' if deeper else ''))))
+    lines = ['Özel: ' + ', '.join(parts) + ' (bilgi).' + (
+        ' Bu klasörlerin adı yerleşik gizlilik süzgecine takılıyor; içlerindeki notlar aranmaz ve hatırlanmaz. Not başka bir '
+        'klasöre taşınırsa ya da klasörün adı değişirse aranır.' if folders or deeper else '')] if parts else []
+    return lines + remote_only_line(privacy.get('remote_only_notes'))
+
+
 def privacy_frontmatter_lines(result):
     """Sync lines for non-standard privacy frontmatter warnings (#963)."""
     items = [w for w in result.get('warnings') or []
@@ -1501,6 +1533,8 @@ def human_result(result, command, installed_version=None):
         lines += index_exclusion_lines(result.get('index_exclusions'))
         if result.get('index_exclusions_notice') and not (result.get('index_exclusions') or {}).get('error'):
             lines.append(result['index_exclusions_notice'])
+        if result.get('index_include_notice'):
+            lines.insert(0, plain_text(result['index_include_notice']))
         lines += env_override_lines(result.get('env_overrides'))
         lines.append('Acikken gunde en fazla bir kez GitHub surum bilgisi okunur; notlar gonderilmez.')
         lines.append('Yerel kontroller model cagirmaz. Zamanlayici kurulmaz.')
@@ -1970,6 +2004,7 @@ def human_result(result, command, installed_version=None):
                          (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
         supersedes = result.get('supersedes') or {}
         lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'))
+        lines += privacy_summary_lines(result)
         boundary_report = result.get('boundary') or {}
         boundary_lines = {
             'parent_obsidian_index': 'Kök sınırı (bilgi): üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.',
@@ -1977,10 +2012,7 @@ def human_result(result, command, installed_version=None):
         }
         for finding in boundary_report.get('findings') or []:
             code = str(finding).split(':', 1)[0]
-            if code == 'kasa_excluded':
-                lines.append('Kasa sınıfı klasör (bilgi): ' + ', '.join(plain_text(name) for name in boundary_report.get('sensitive_excluded') or []) +
-                             '; hijyen taramaları bunları atlar, tam garanti için kaynaklarına visibility: private ekleyin.')
-            elif code == 'code_inside_vault':
+            if code == 'code_inside_vault':  # kasa_excluded: privacy_summary_lines names those folders
                 lines.append('Kök sınırı (bilgi): kasa içinde kod klasörü var (' + ', '.join(plain_text(name) for name in boundary_report.get('code_dirs', [])[:5]) +
                              '); kod deposunu hafıza kasasının dışında tutun.')
             elif code == 'nested_git_repository':

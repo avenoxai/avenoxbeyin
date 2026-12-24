@@ -883,6 +883,87 @@ def moved_vault_hint(state, vault):
     return "\n".join(lines)
 
 
+UNSEARCHED_WALK_LIMIT = 2000  # folders looked at for the names below, so an empty search stays quick
+
+
+def unsearched_folders(vault):
+    """What the built-in privacy name filter keeps out of the index: (top-level names, how many deeper).
+
+    The rule of the sync scan (beyin_v3_source_paths.scan_skips_dir), asked about names only: no note
+    is opened. Doctor and search answers reach agents, so a deeper folder is counted, never named: its
+    path can say what the private part of a project is about."""
+    _ensure_scripts_path()
+    from beyin_v3 import sensitive_excluded
+    from beyin_v3_source_paths import EXCLUDED_DIRS
+    top, deeper, stack, visited = [], 0, [str(vault)], 0
+    while stack and visited < UNSEARCHED_WALK_LIMIT:
+        directory = stack.pop(0)
+        at_root, visited = not visited, visited + 1
+        try:
+            with os.scandir(directory) as listing:
+                entries = [entry for entry in listing if entry.is_dir(follow_symlinks=False) or entry.name == ".git"]
+        except OSError:
+            continue
+        if not at_root and any(entry.name == ".git" for entry in entries):
+            continue  # another repository: the scan does not enter it either
+        for entry in sorted(entries, key=lambda entry: entry.name):
+            if entry.name.startswith(".") or entry.name.casefold() in EXCLUDED_DIRS:
+                continue
+            if not sensitive_excluded(entry.name):
+                stack.append(entry.path)
+            elif at_root:
+                top.append(entry.name)
+            else:
+                deeper += 1
+    return top, deeper
+
+
+def unsearched_text(folders, deeper, limit=5):
+    """The folders as one phrase: `Finans, Müşteriler ve 2 alt klasör`."""
+    named = ", ".join(folders[:limit]) + (" ve " + str(len(folders) - limit) + " klasör daha" if len(folders) > limit else "")
+    below = str(deeper) + " alt klasör" + ("" if named else " (adı Müşteriler, Finans, Gizli ya da Şifre gibi olanlar)")
+    return (named + " ve " + below if named else below) if deeper else named
+
+
+def unsearched_hint(folders, deeper):
+    """One line for an empty search: what was not searched and what changes that."""
+    return ("Aranmayan klasörler: " + unsearched_text(folders, deeper) + ". Adları yerleşik gizlilik süzgecine takılıyor; "
+            "içlerindeki notlar aranmaz ve hatırlanmaz. Not başka bir klasöre taşınırsa ya da klasörün adı değişirse aranır; "
+            "karar sizin.")
+
+
+def privacy_records(records, companion=None):
+    """(private notes, sources whose own fields stop only the remote advisor) of the indexed records.
+
+    `remote_allowed: false` or a restricting `sensitivity` keeps a note from Jev, not from the AI
+    client. Records Beyin itself writes with that mark (chat traces, homepages, the decision ledger
+    in the companion folder) are its own design, not a person's wish to hide a note."""
+    from beyin_v3 import effective_visibility
+    private, remote_only = 0, []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if effective_visibility(record) == "private":
+            private += 1
+            continue
+        closed = (record.get("remote_allowed", True) is not True
+                  or record.get("sensitivity", "internal") not in ("public", "internal", "normal"))
+        source = record.get("source")
+        if (closed and isinstance(source, str) and not record.get("chat_trace") and record.get("workspace_homepage") is not True
+                and not (companion and source.startswith(companion + "/"))):
+            remote_only.append(source)
+    return private, sorted(remote_only)
+
+
+def companion_name(vault):
+    try:
+        from beyin_v3_companion import directory
+        found = directory(vault)
+        return found.name if found is not None else None
+    except Exception:  # a naming detail of one information line
+        return None
+
+
 GIT_CONFLICT_REPAIR = ('Dosyada git cakisma isaretleri var: iki surumu birlestirip <<<<<<<, ======= ve >>>>>>> '
                        'satirlarini kaldirin. ')
 
@@ -3007,6 +3088,18 @@ def main(argv=None, return_result=False, outside_check=True):
                     raise ValueError('inbox-report.json in the runtime state is invalid; fix or remove it first')
                 hygiene.check_inbox_settings(dict(current_inbox, **inbox_changes))
             import beyin_v3_index as index_settings
+            # A name in the built-in privacy filter stays closed whatever the user's lists say. Taking it
+            # off a list that holds it is still saved; asking to open it saves nothing and says why.
+            from beyin_v3 import sensitive_excluded
+            filtered_names = list(dict.fromkeys(
+                name for name in (*args.index_include_dir, *args.index_include_root_dir) if sensitive_excluded(name)))
+            if filtered_names:
+                listed = {index_settings.dir_key(name) for name in index_settings.read(state, vault)[0]}
+                root_listed = {index_settings.dir_key(name) for name in index_settings.read_root(state, vault)[0]}
+                args.index_include_dir = [name for name in args.index_include_dir
+                                          if name not in filtered_names or index_settings.dir_key(name) in listed]
+                args.index_include_root_dir = [name for name in args.index_include_root_dir
+                                               if name not in filtered_names or index_settings.dir_key(name) in root_listed]
             index_changes = bool(args.index_exclude_dir or args.index_include_dir
                                  or args.index_exclude_root_dir or args.index_include_root_dir)
             if index_changes:  # validated before anything is saved
@@ -3222,6 +3315,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['index_exclusions_notice'] = (
                     bad_file + ' gecersiz; listede okunabilen adlar ve son taramanin '
                     'disarida tuttugu klasorler indeks disinda kalmaya devam ediyor.')
+            if filtered_names:
+                result['index_include_blocked'] = filtered_names
+                result['index_include_notice'] = (
+                    'Bu ad yerleşik gizlilik süzgecinde: ' + ', '.join(filtered_names) + '. Bu seçenek onu aramaya açamaz; '
+                    'klasör aranmaz ve hatırlanmaz. Aranmasını istediğiniz notu başka bir klasöre taşıyın ya da klasörün '
+                    'adını değiştirin.')
             # Machine-local (#170): an older release would reject a new .beyin-preferences.json key.
             import beyin_v3_parallel as parallel
             if args.parallel_sessions is not None:
@@ -3830,6 +3929,11 @@ def main(argv=None, return_result=False, outside_check=True):
                             rows = db.execute('SELECT m.source, r.payload FROM markdown_sources m LEFT JOIN records r ON r.id = m.id').fetchall()
                 indexed_sources = [row[0] for row in rows]
                 indexed_records = [json.loads(row[1]) if row[1] else {'source': row[0]} for row in rows]
+                # Counts and folder names only: how much is private, and what the search never sees.
+                private_notes, remote_only = privacy_records(indexed_records, companion_name(vault))
+                skipped, deeper = unsearched_folders(vault)
+                result['privacy'] = {'private_notes': private_notes, 'remote_only_notes': len(remote_only),
+                                     'unsearched_folders': skipped[:20], 'unsearched_subfolder_count': deeper}
                 result['index_exclusions'] = index_settings.doctor(state, vault, indexed_sources, records=indexed_records)
                 result['index_exclusions']['always_excluded'] = sorted(sys.modules['beyin_v3_sync'].EXCLUDED_DIRS)
             except Exception as exc:  # never hides the rest of doctor
@@ -4487,6 +4591,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
                                if engine._stem(word) not in engine.STOPWORDS | covered})
 
+            hints = []
             if not args.jev and also is None and result.get('abstained'):
                 import beyin_v3_preferences as preferences
                 try:
@@ -4494,8 +4599,16 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (ValueError, OSError):
                     language = ''
                 if language:
-                    result['hint'] = (f'The configured note language is {language}. If your query uses another '
-                                      'language, retry with --also and subject words in the note language. Keep names as given.')
+                    hints.append(f'The configured note language is {language}. If your query uses another '
+                                 'language, retry with --also and subject words in the note language. Keep names as given.')
+            # Nothing found, and part of the vault was never looked at: say so (never to a public reader).
+            if not result.get('records') and params['audience'] == 'internal':
+                skipped, deeper = unsearched_folders(vault)
+                if skipped or deeper:
+                    result['unsearched_folders'], result['unsearched_subfolder_count'] = skipped[:20], deeper
+                    hints.append(unsearched_hint(skipped, deeper))
+            if hints:
+                result['hint'] = ' '.join(hints)
             result['unmatched_terms'] = unmatched(params['query'])
             if also is not None:
                 result['also_unmatched_terms'] = unmatched(also)

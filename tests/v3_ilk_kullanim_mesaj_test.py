@@ -73,6 +73,65 @@ class InstalledCase(unittest.TestCase):
         return json.loads(self.beyin(*args, code=code))
 
 
+class UnsearchedFolderTest(InstalledCase):
+    def test_an_empty_search_names_the_folders_it_did_not_look_in(self):
+        self.note('Projeler/Gizli/plan.md', 'Selin plan.\n')
+        for flags in ((), ('--no-sync',)):
+            with self.subTest(flags=flags):
+                self.beyin('sync')
+                found = self.data('context', 'Selin sözleşme', *flags)
+                self.assertEqual(found['records'], [])
+                # A deeper folder is counted only: this answer reaches agents and its path may say too much.
+                self.assertEqual((found['unsearched_folders'], found['unsearched_subfolder_count']), (['Finans', 'Müşteriler'], 1))
+                self.assertIn('Aranmayan klasörler: Finans, Müşteriler ve 1 alt klasör.', found['hint'])
+                self.assertNotIn('Projeler', json.dumps(found, ensure_ascii=False))
+                self.assertIn(found['hint'], self.beyin('context', 'Selin sözleşme', *flags, '--human'))
+
+    def test_a_search_that_finds_something_or_a_public_one_says_nothing_about_them(self):
+        found = self.data('context', 'kahve tarifi')
+        self.assertTrue(found['records'])
+        public = self.data('context', 'Selin sözleşme', '--audience', 'public')
+        for result in (found, public):
+            self.assertNotIn('unsearched_folders', result)
+            self.assertNotIn('Müşteriler', json.dumps(result, ensure_ascii=False))
+
+    def test_a_vault_without_such_folders_keeps_its_answer(self):
+        for name in ('Müşteriler', 'Finans'):
+            (self.vault / name).rename(self.vault / ('Alan ' + name[:1]))
+        found = self.data('context', 'zürafa')
+        self.assertEqual(found['records'], [])
+        self.assertNotIn('unsearched_folders', found)
+        self.assertNotIn('hint', found)
+
+    def test_doctor_counts_private_notes_and_says_what_the_folders_mean(self):
+        self.note('Notlar/gunluk.md', '---\nvisibility: private\n---\nÖzel.\n')
+        self.beyin('sync')
+        human = self.beyin('doctor', '--human')
+        line = next(line for line in human.splitlines() if line.startswith('Özel: '))
+        self.assertTrue(line.startswith('Özel: 1 not, aranmayan klasörler: Finans, Müşteriler (bilgi).'), line)
+        self.assertIn('aranmaz ve hatırlanmaz', line)
+        self.assertNotIn('hijyen taramaları', human)
+        self.assertNotIn('gunluk', human)
+        self.assertEqual(self.data('doctor')['privacy'],
+                         {'private_notes': 1, 'remote_only_notes': 0, 'unsearched_folders': ['Finans', 'Müşteriler'],
+                          'unsearched_subfolder_count': 0})
+
+    def test_the_include_option_does_not_claim_to_open_a_filtered_folder(self):
+        result = self.data('preferences', '--index-include-dir', 'Müşteriler')
+        self.assertEqual((result['status'], result['index_include_blocked']), ('current', ['Müşteriler']))
+        self.assertFalse((self.state / 'index.json').exists())
+        human = self.beyin('preferences', '--index-include-dir', 'Müşteriler', '--human')
+        self.assertIn('yerleşik gizlilik süzgecinde: Müşteriler. Bu seçenek onu aramaya açamaz', human.splitlines()[0])
+        self.assertNotIn('kaydedildi', human)
+        # Taken off the user's own list it is saved, and still said to stay closed.
+        self.beyin('preferences', '--index-exclude-dir', 'Finans', '--index-exclude-dir', 'taslak')
+        result = self.data('preferences', '--index-include-dir', 'Finans')
+        self.assertEqual((result['status'], result['index_include_blocked']), ('saved', ['Finans']))
+        self.assertEqual(result['index_exclusions']['excluded_dirs'], ['taslak'])
+        # An ordinary name is saved as before.
+        self.assertNotIn('index_include_blocked', self.data('preferences', '--index-include-dir', 'taslak'))
+
+
 class MovedVaultTest(InstalledCase):
     def test_the_error_names_both_folders_the_simplest_fix_and_one_command(self):
         self.beyin('sync')
