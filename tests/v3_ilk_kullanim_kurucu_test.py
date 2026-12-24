@@ -4,6 +4,7 @@ Everything runs against synthetic vaults in a temporary HOME; nothing opens a cl
 """
 from contextlib import closing
 import base64
+import hashlib
 import importlib.util
 import json
 import os
@@ -294,6 +295,203 @@ class InstallerAfterRenameTest(Case):
         before = snapshot(self.old), snapshot(self.new), snapshot(self.state)
         self.assertIn(str(self.old), self.refused(INSTALLER, '--vault', self.new, '--uninstall'))
         self.assertEqual((snapshot(self.old), snapshot(self.new), snapshot(self.state)), before)
+
+
+class UninstallTest(Case):
+    def uninstall(self, *args):
+        return self.ok(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall', *args)
+
+    def test_kapi_goes_too_and_the_result_says_what_stays(self):
+        self.install()
+        self.ok(CLI, '--vault', self.old, '--state', self.state, 'sync')
+        (self.home / '.claude').mkdir()
+        (self.home / '.codex').mkdir()
+        (self.home / '.claude/settings.json').write_text('{"model": "opus"}\n', encoding='utf-8')
+        self.ok(self.old / 'beyin.py', '--json', 'kapi', 'kur', '--istemci', 'claude', '--istemci', 'codex', cwd=self.old)
+        project = self.base / 'proje'
+        project.mkdir()
+        self.ok(CLI, '--vault', self.old, '--state', self.state, 'bridge', '--harness', 'opencode', '--install',
+                '--project-root', project)
+        skills = [self.home / '.claude/skills/beyin-bagla/SKILL.md', self.home / '.agents/skills/beyin-bagla/SKILL.md']
+        self.assertTrue(all(path.is_file() for path in skills))
+        with (self.old / 'AGENTS.md').open('a', encoding='utf-8') as out:
+            out.write('\nK\u0131sa cevap ver.\n')
+        for name in ('beyin.py', '.claude/scripts/beyin_v3_web.py', 'CLAUDE.md'):
+            (self.old / name).unlink()  # deleted by hand: nothing is left to do for them
+        done = self.uninstall()
+        self.assertEqual(sorted(done['already_gone']), ['.claude/scripts/beyin_v3_web.py', 'CLAUDE.md', 'beyin.py'])
+        self.assertEqual((sorted(done['kapi']['hooks']), done['kapi']['kept']), (['claude', 'codex'], []))
+        self.assertFalse(any(path.exists() for path in skills))
+        self.assertEqual(json.loads((self.home / '.claude/settings.json').read_text(encoding='utf-8')), {'model': 'opus'})
+        self.assertNotIn('beyin', (self.home / '.codex/hooks.json').read_text(encoding='utf-8'))
+        said = '\n'.join(done['remaining'])
+        for part in (str(self.old), str(self.state), 'kopyas\u0131 var', 'AGENTS.md', '--harness opencode --uninstall'):
+            self.assertIn(part, said)
+        # Only the user's own things are left in the vault, no empty tool folder.
+        self.assertEqual(sorted(path.name for path in self.old.iterdir()),
+                         sorted(['AGENTS.md', 'notlar', '\U0001f4cb Templates', '\U0001f52e 850-Companion']))
+        self.assertEqual((self.old / 'AGENTS.md').read_text(encoding='utf-8').strip(), 'K\u0131sa cevap ver.')
+
+    def test_an_installed_yakala_stops_it_before_any_change(self):
+        self.install()
+        (self.state / 'yakala.json').write_text('{"schema": 1}', encoding='utf-8')
+        before = snapshot(self.old), snapshot(self.state)
+        self.assertIn('beyin.py yakala kaldir', self.refused(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall'))
+        (self.old / 'beyin.py').unlink()
+        message = self.refused(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall')
+        self.assertIn('beyin_v3_yakala.py', message)
+        after = snapshot(self.old), snapshot(self.state)
+        before[0].pop('beyin.py')
+        self.assertEqual(after, before)
+
+    def test_a_folder_with_something_of_the_users_stays(self):
+        self.install()
+        kept = [self.old / '.codex/prompts/benim.md', self.old / '.beyin-note-write/backups/yedek.json']
+        for path in kept:
+            path.parent.mkdir(parents=True)
+            path.write_text('benim', encoding='utf-8')
+        said = '\n'.join(self.uninstall()['remaining'])
+        self.assertTrue(all(path.read_text(encoding='utf-8') == 'benim' for path in kept))
+        self.assertIn('.beyin-note-write', said)
+        self.assertFalse((self.old / '.pi').exists())
+
+
+class ChangedTextTest(Case):
+    """One changed sentence inside Beyin's own text used to stop every way on."""
+
+    def setUp(self):
+        super().setUp()
+        self.install()
+        self.router, self.skill = self.old / 'AGENTS.md', self.old / '.agents/skills/beyin/SKILL.md'
+        self.clean = self.router.read_text(encoding='utf-8'), self.skill.read_text(encoding='utf-8')
+        self.edited = (self.clean[0].replace('Bilmedi\u011fin kullan\u0131c\u0131', 'Bilmedi\u011fin hi\u00e7bir kullan\u0131c\u0131') +
+                       '\nBenim kural\u0131m.\n', self.clean[1].replace('\n\n', '\n\nKendi sat\u0131r\u0131m.\n\n', 1))
+        self.assertTrue(self.edited[0].replace('\nBenim kural\u0131m.\n', '') != self.clean[0] and self.edited[1] != self.clean[1])
+        self.router.write_text(self.edited[0], encoding='utf-8')
+        self.skill.write_text(self.edited[1], encoding='utf-8')
+
+    def copies(self, done):
+        folder = Path(done['restored_changed']['folder'])
+        self.assertTrue(folder.is_relative_to(self.state))
+        self.assertEqual(done['restored_changed']['files'], ['.agents/skills/beyin/SKILL.md', 'AGENTS.md'])
+        self.assertEqual((folder / 'AGENTS.md').read_text(encoding='utf-8'), self.edited[0])
+        self.assertEqual((folder / '.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8'), self.edited[1])
+
+    def test_install_stops_by_default_and_names_the_way_out(self):
+        before = snapshot(self.old), snapshot(self.state)
+        for extra in ([], ['--plan'], ['--uninstall']):
+            message = self.refused(INSTALLER, '--vault', self.old, '--state', self.state, *extra)
+            self.assertIn('managed file changed', message)
+            self.assertIn('--restore-changed', message)
+        plan = self.install(None, '--plan', '--restore-changed')
+        self.assertEqual(plan['restore_changed'], ['.agents/skills/beyin/SKILL.md', 'AGENTS.md'])
+        self.assertEqual((snapshot(self.old), snapshot(self.state)), before)
+        done = self.install(None, '--restore-changed')
+        self.copies(done)
+        self.assertEqual(self.skill.read_text(encoding='utf-8'), self.clean[1])
+        self.assertEqual(self.router.read_text(encoding='utf-8'), self.clean[0] + '\nBenim kural\u0131m.\n')
+        self.assertNotIn('restored_changed', self.install())
+
+    def test_uninstall_takes_the_changed_text_out_and_keeps_the_copy(self):
+        self.copies(self.ok(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall', '--restore-changed'))
+        self.assertEqual(self.router.read_text(encoding='utf-8').strip(), 'Benim kural\u0131m.')
+        self.assertFalse(self.skill.exists())
+
+    def test_update_does_it_at_the_same_version_and_doctor_names_the_lines(self):
+        rows = {row['path']: row for row in
+                self.ok(self.old / 'beyin.py', '--json', 'doctor', cwd=self.old)['katman']['degisen_yonetilen']}
+        line = self.edited[0].split('\n').index(next(row for row in self.edited[0].split('\n') if 'hi\u00e7bir kullan' in row)) + 1
+        self.assertIn('de\u011fi\u015fen sat\u0131rlar: ' + str(line) + '. ', rows['AGENTS.md']['hint'])
+        self.assertIn('beyin-v3:end', rows['AGENTS.md']['hint'])
+        package = build_package(self.base / 'ayni.zip', '3.0.0', self.env)
+        self.assertEqual(self.call_update(self.old, package)['status'], 'noop')
+        self.assertEqual(self.call_update(self.old, package, preview=True, restore_changed=True)['restore_changed'],
+                         ['.agents/skills/beyin/SKILL.md', 'AGENTS.md'])
+        self.copies(self.call_update(self.old, package, restore_changed=True))
+        self.assertEqual(self.ok(self.old / 'beyin.py', '--json', 'doctor', cwd=self.old)['katman']['degisen_yonetilen'], [])
+
+    def test_the_block_says_where_own_rules_go(self):
+        block = self.clean[0].split('<!-- beyin-v3:start -->\n', 1)[1]
+        self.assertRegex(block.split('\n', 1)[0], 'beyin-v3:end sat\u0131r\u0131n\u0131n alt\u0131na')
+
+
+class RollbackTest(Case):
+    """Normal use between an install or update and the rollback: a permission, a rule, an own hook."""
+
+    MINE = {'hooks': [{'type': 'command', 'command': 'benim-kancam'}]}
+
+    def use(self):
+        for name in (CLAUDE, CODEX):
+            path = self.old / name
+            data = json.loads(path.read_text(encoding='utf-8'))
+            data['permissions'] = {'allow': ['Bash(ls)']}
+            data['hooks']['Stop'].append(self.MINE)
+            data['hooks']['Notification'] = [self.MINE]
+            path.write_text(json.dumps(data), encoding='utf-8')
+        for name, text in (('AGENTS.md', '\nBenim kural\u0131m.\n'), ('CLAUDE.md', '\nK\u0131sa yaz.\n'),
+                           ('.codex/config.toml', '\n[tui]\ntheme = "dark"\n')):
+            with (self.old / name).open('a', encoding='utf-8') as out:
+                out.write(text)
+
+    def rollback(self):
+        return self.ok(self.old / 'beyin.py', '--json', 'rollback', cwd=self.old)
+
+    def test_a_first_install_goes_back_and_the_additions_stay(self):
+        self.install()
+        self.use()
+        done = self.rollback()
+        self.assertEqual(done['status'], 'uninstalled')
+        self.assertEqual(done['kept_user_text'], ['.claude/settings.local.json', '.codex/config.toml', '.codex/hooks.json',
+                                                  'AGENTS.md', 'CLAUDE.md'])
+        for name in (CLAUDE, CODEX):
+            self.assertEqual(json.loads((self.old / name).read_text(encoding='utf-8')),
+                             {'permissions': {'allow': ['Bash(ls)']}, 'hooks': {'Stop': [self.MINE], 'Notification': [self.MINE]}})
+        self.assertEqual((self.old / 'AGENTS.md').read_text(encoding='utf-8').strip(), 'Benim kural\u0131m.')
+        self.assertEqual((self.old / '.codex/config.toml').read_text(encoding='utf-8').strip(), '[tui]\ntheme = "dark"')
+        self.assertFalse((self.old / 'beyin.py').exists())
+
+    def test_an_update_goes_back_to_the_older_hooks_and_block(self):
+        installer = load(INSTALLER, 'ilk_installer_rollback')
+        older = '## V3 eski blok'
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(installer, 'commands', unguarded(installer)):
+            installer.install(self.old, self.state, version='3.0.0')
+        commands = hook_commands(self.old)
+        router = self.old / 'AGENTS.md'
+        text = router.read_text(encoding='utf-8').replace('## V3 companion', older)
+        router.write_text(text, encoding='utf-8')
+        record = json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))
+        record['files']['AGENTS.md'].update(installed_content=base64.b64encode(text.encode()).decode(),
+                                            installed_hash=hashlib.sha256(text.encode()).hexdigest())
+        (self.state / 'v3-install.json').write_text(json.dumps(record), encoding='utf-8')
+        package = build_package(self.base / 'surum.zip', '9.9.9', self.env)
+        self.ok(self.old / 'beyin.py', '--json', 'update', '--package', package, cwd=self.old)
+        self.assertNotIn(older, router.read_text(encoding='utf-8'))
+        self.use()
+        self.assertEqual(self.rollback()['status'], 'rolled_back')
+        back = hook_commands(self.old)
+        self.assertEqual(sorted(row for row in back if row[2] != 'benim-kancam'), sorted(commands))
+        self.assertEqual(sum(row[2] == 'benim-kancam' for row in back), 4)
+        self.assertEqual(router.read_text(encoding='utf-8'), text + '\nBenim kural\u0131m.\n')
+        self.assertIn('Bash(ls)', (self.old / CLAUDE).read_text(encoding='utf-8'))
+
+    def test_a_repeated_install_goes_back_without_touching_the_additions(self):
+        self.install()
+        self.install()
+        self.use()
+        names = (CLAUDE, CODEX, 'AGENTS.md', 'CLAUDE.md', '.codex/config.toml')
+        before = [(self.old / name).read_bytes() for name in names]
+        self.assertEqual(self.rollback()['status'], 'rolled_back')
+        self.assertEqual([(self.old / name).read_bytes() for name in names], before)
+
+    def test_a_change_inside_beyins_own_part_still_stops_it(self):
+        self.install()
+        router = self.old / 'AGENTS.md'
+        router.write_text(router.read_text(encoding='utf-8').replace('## V3 companion', '## Benim'), encoding='utf-8')
+        before = snapshot(self.old), snapshot(self.state)
+        self.assertIn('rollback conflict: changed managed file AGENTS.md',
+                      self.refused(self.old / 'beyin.py', '--json', 'rollback', cwd=self.old))
+        self.assertEqual((snapshot(self.old), snapshot(self.state)), before)
 
 
 if __name__ == '__main__':

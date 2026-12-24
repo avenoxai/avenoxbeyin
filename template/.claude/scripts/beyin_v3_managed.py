@@ -1,5 +1,6 @@
 """Managed-file comparisons shared by the incoming installer and read-only doctor."""
 import base64
+from difflib import SequenceMatcher
 import hashlib
 import json
 import os
@@ -266,6 +267,23 @@ def owned_text_unchanged(name, baseline, current, user_excluded):
     return False
 
 
+def _changed_block_lines(baseline, current):
+    """Line numbers of the file where its Beyin block differs from the installed one, as "12, 15-17"."""
+    old, new = AGENTS_BLOCK.search(baseline), AGENTS_BLOCK.search(current)
+    if old is None or new is None:
+        return ""
+    first = _line_number(current, new)
+    before, after = old.group(0).split("\n"), new.group(0).split("\n")
+    if len(after) > 2000:
+        return ""  # comparing that much would hold doctor up
+    spans = []
+    for tag, _, _, start, end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if tag != "equal":
+            low, high = first + start, first + max(start, end - 1)
+            spans.append(str(low) if low == high else str(low) + "-" + str(high))
+    return ", ".join(spans)
+
+
 def _file_change(vault, name, item, excluded):
     path = vault / name
     # Manifest names are already resolved at install time. Never inspect an external
@@ -285,6 +303,11 @@ def _file_change(vault, name, item, excluded):
     current = current.replace(b"\r\n", b"\n")
     if current == baseline or owned_text_unchanged(name, baseline, current, excluded):
         return None
+    if name in ("AGENTS.md", "CLAUDE.md"):
+        lines = _changed_block_lines(baseline.decode("utf-8", "replace"), current.decode("utf-8", "replace"))
+        row["hint"] = (("Beyin bloğunda değişen satırlar: " + lines + ". " if lines else "") +
+                       "Kendi kurallarınızı beyin-v3:end satırının altına taşıyın. Blok kurulu metne dönmeli: paketin "
+                       "kurucusunu --restore-changed ile çalıştırın; bu halin bir kopyası state klasöründe kalır.")
     if current.startswith(baseline):
         row["yalniz_ek"] = True
         parts = Path(name).parts
@@ -344,6 +367,126 @@ def skill_additions(vault):
         skills = (vault / root / "skills" / path.stem / "SKILL.md" for root in SKILL_ROOTS)
         entries.append({"skill": path.stem, "yetim": not any(skill.is_file() for skill in skills)})
     return entries
+
+
+def comparable(value):
+    return value.replace("\r\n", "\n").rstrip()
+
+
+def blank(text):
+    """Nothing but whitespace, an editor's byte-order mark included."""
+    return not text.replace("\ufeff", "").strip()
+
+
+def unpaired_block_refusal(name, text, appending=False):
+    """Refuse, before anything is written, a router where the block would take lines that are not
+    Beyin's (see managed.unpaired_marker_line); the message names the line to change."""
+    line = unpaired_marker_line(text, appending)
+    if line is not None:
+        raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "
+                         "Beyin cannot tell which lines belong to that block. If the line is your own text, reword it so it "
+                         "does not begin with the marker; otherwise restore the whole block. Then run the command "
+                         "again. Nothing was changed.")
+
+
+def without_block(text, name="AGENTS.md"):
+    """Router text outside the managed block. A block between two user paragraphs leaves one blank line."""
+    unpaired_block_refusal(name, text)
+    def unblock(match):
+        if blank(text[:match.start()]) or blank(text[match.end():]): return ""
+        return "\r\n\r\n" if "\r\n" in match.group(0) else "\n\n"
+    outside = re.sub(r"(?:\r?\n)*" + AGENTS_BLOCK.pattern + r"(?:\r?\n)*", unblock, text, flags=re.S | re.M)
+    if not blank(outside) and text.endswith("\n") and not outside.endswith("\n"):
+        outside += "\r\n" if text.endswith("\r\n") else "\n"
+    return outside
+
+
+# The root [features] header in each legal spelling (spaces in the brackets, a quoted key, a
+# trailing comment), any table header, and the dotted form of the switch.
+FEATURES_HEADER = re.compile(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
+TABLE_HEADER = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
+DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
+DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
+
+
+def features_table(text):
+    """(header match, end of the table) of the root [features] table; None without a header."""
+    section = FEATURES_HEADER.search(text)
+    if section is None:
+        return None
+    end = TABLE_HEADER.search(text, section.end())
+    return section, end.start() if end else len(text)
+
+
+def unmanaged_toml(text, original):
+    """config.toml with the installer's `hooks = true` undone in place; None when that line is gone."""
+    found = features_table(text)
+    line = None
+    if found:
+        section, stop = found
+        body = text[section.end():stop]
+        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(?:\r?\n|$)", body)
+    if line is None:
+        # The dotted form, written where the table has no header: the original's own line comes back.
+        dotted = DOTTED_HOOKS_ON.search(text)
+        if dotted is None:
+            return None
+        prior = DOTTED_HOOKS.search(original)
+        return text[:dotted.start()] + (prior.group(0) if prior else "") + text[dotted.end():]
+    before_found = features_table(original)
+    before = before_found[0] if before_found else None
+    prior = ""
+    if before:
+        found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():before_found[1]])
+        if found:
+            # The original's own value comes back; keep the line break the following text relies on.
+            prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
+    body = body[:line.start()] + prior + body[line.end():]
+    if before is None and not body.strip():
+        return text[:section.start()] + text[stop:]
+    return text[:section.end()] + body + text[stop:]
+
+
+def text_without_beyin(name, current, original):
+    """AGENTS.md, CLAUDE.md or .codex/config.toml without Beyin's part: `original` (None: no file) when
+    the user added nothing, otherwise the file as it is with only that part taken out."""
+    if name in ("AGENTS.md", "CLAUDE.md"):
+        if line_endings_only(original, current):
+            return original  # nothing of V3's in it, whatever marker lines it carried before install
+        outside = without_block(current.decode("utf-8"), name)
+        if original is not None:
+            same = comparable(outside) == comparable(without_block(original.decode("utf-8", errors="replace"), name))
+            return original if same else outside.encode("utf-8")
+        # The import line is V3's only in the import-only file it created (#84).
+        if blank(outside) or (name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
+            return None
+        return outside.encode("utf-8")
+    prior = original.decode("utf-8") if original is not None else ""
+    reverted = unmanaged_toml(current.decode("utf-8"), prior)
+    if reverted is None:
+        raise ValueError("managed line missing")
+    def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
+    return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
+
+
+def reverted_text(name, installed, current, target):
+    """What going back from an update leaves of a router or config.toml the user edited since: Beyin's
+    part is the one `target` (the bytes before the update; None: no file) holds, the user's additions
+    stay. The uninstall rule, for a release that may have had its own block. ValueError when Beyin's
+    part itself was changed."""
+    if name == ".codex/config.toml":
+        return text_without_beyin(name, current, target)
+    plain = lambda raw: raw.replace(b"\r\n", b"\n")
+    if not owned_text_unchanged(name, plain(installed), plain(current), ()):
+        raise ValueError("managed block changed")
+    text = current.decode("utf-8")
+    older = AGENTS_BLOCK.findall(plain(target).decode("utf-8")) if target is not None else []
+    if not older:
+        return text_without_beyin(name, current, target)
+    if len(older) != 1 or AGENTS_BLOCK.search(text) is None:
+        raise ValueError("managed block changed")
+    block = older[0].replace("\n", "\r\n") if "\r\n" in AGENTS_BLOCK.search(text).group(0) else older[0]
+    return AGENTS_BLOCK.sub(lambda _: block, text).encode("utf-8")
 
 
 # Hook files whose handlers run beside Beyin's on the same events, with the client that reads them.

@@ -17,7 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-import unicodedata
+import time
 import zipfile
 sys.dont_write_bytecode = True
 
@@ -58,6 +58,9 @@ AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
 unpaired_marker_line = managed.unpaired_marker_line
 recorded_vault, installed_vault = managed.recorded_vault, managed.installed_vault
 _gone, _same_directory, _same_spelling = managed.gone, managed.same_directory, managed.same_spelling
+comparable, blank, without_block = managed.comparable, managed.blank, managed.without_block
+unpaired_block_refusal, features_table = managed.unpaired_block_refusal, managed.features_table
+DOTTED_HOOKS, DOTTED_HOOKS_ON = managed.DOTTED_HOOKS, managed.DOTTED_HOOKS_ON
 other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
 beyin_registrations, beyin_registrations_in = managed.beyin_registrations, managed.beyin_registrations_in
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
@@ -88,7 +91,8 @@ RELEASED_AGENTS_BLOCKS = frozenset((
     "cd7672b90a2670d731e9dfb54c50da3520ccf77c3a8eb23fe0b21cdd67215316",  # v3.18.0
     "496d21e957e96e9ae8fbaea859d509b61ab0fa330bcf37ce768b8265e25bf232",  # v3.19.0
     "3d8ee30630fc32f28e496d1ce07ba632c251bc90ac93b53a7f4100f55cf0724d",  # v3.20.0
-    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.30.0
+    "a548c7ae817f2bfd80b4a14ffa65d9f11c58af648e592a7eb86eeba362db4887",  # v3.21.0-v3.33.0
+    "ee4c610d85691128d382b316b917362219c956a069dde6d8cfd2aa7d43160601",  # v3.34.0
 ))
 # template/.claude/skills/beyin-doktor/SKILL.md: shipped in the tree but never written by the
 # planner, so an upgraded vault can still hold it at the .claude path.
@@ -922,38 +926,6 @@ def released_agents_block(text):
     return len(blocks) == 1 and digest(blocks[0].encode()) in RELEASED_AGENTS_BLOCKS
 
 
-def comparable(value):
-    return value.replace("\r\n", "\n").rstrip()
-
-
-def blank(text):
-    """Nothing but whitespace, an editor's byte-order mark included."""
-    return not text.replace("\ufeff", "").strip()
-
-
-def unpaired_block_refusal(name, text, appending=False):
-    """Refuse, before anything is written, a router where the block would take lines that are not
-    Beyin's (see managed.unpaired_marker_line); the message names the line to change."""
-    line = unpaired_marker_line(text, appending)
-    if line is not None:
-        raise ValueError(name + " line " + str(line) + ": this line begins with the Beyin block start marker, but "
-                         "Beyin cannot tell which lines belong to that block. If the line is your own text, reword it so it "
-                         "does not begin with the marker; otherwise restore the whole block. Then run the command "
-                         "again. Nothing was changed.")
-
-
-def without_block(text, name="AGENTS.md"):
-    """Router text outside the managed block. A block between two user paragraphs leaves one blank line."""
-    unpaired_block_refusal(name, text)
-    def unblock(match):
-        if blank(text[:match.start()]) or blank(text[match.end():]): return ""
-        return "\r\n\r\n" if "\r\n" in match.group(0) else "\n\n"
-    outside = re.sub(r"(?:\r?\n)*" + AGENTS_BLOCK.pattern + r"(?:\r?\n)*", unblock, text, flags=re.S | re.M)
-    if not blank(outside) and text.endswith("\n") and not outside.endswith("\n"):
-        outside += "\r\n" if text.endswith("\r\n") else "\n"
-    return outside
-
-
 def unmanaged_json(name, data, previous, kept, vault=None, retired=()):
     """A hook file without the entries install adds or retires; containers left empty are dropped.
 
@@ -977,23 +949,6 @@ def unmanaged_json(name, data, previous, kept, vault=None, retired=()):
     if hooks:
         data["hooks"] = hooks
     return data
-
-
-# The root [features] header in each legal spelling (spaces in the brackets, a quoted key, a
-# trailing comment), any table header, and the dotted form of the switch.
-FEATURES_HEADER = re.compile(r"""(?m)^[ \t]*\[[ \t]*(?:features|"features"|'features')[ \t]*\][ \t]*(?:#[^\r\n]*)?\r?$""")
-TABLE_HEADER = re.compile(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'-][^\r\n\]]*\]\]?[ \t]*(?:#[^\r\n]*)?\r?$""")
-DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[^\r\n]*(?:\r?\n|$)""")
-DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
-
-
-def features_table(text):
-    """(header match, end of the table) of the root [features] table; None without a header."""
-    section = FEATURES_HEADER.search(text)
-    if section is None:
-        return None
-    end = TABLE_HEADER.search(text, section.end())
-    return section, end.start() if end else len(text)
 
 
 def codex_hooks_enabled(text):
@@ -1039,35 +994,6 @@ def codex_hooks_enabled(text):
     return edited
 
 
-def unmanaged_toml(text, original):
-    """config.toml with the installer's `hooks = true` undone in place; None when that line is gone."""
-    found = features_table(text)
-    line = None
-    if found:
-        section, stop = found
-        body = text[section.end():stop]
-        line = re.search(r"(?m)^hooks\s*=\s*true[ \t]*(?:\r?\n|$)", body)
-    if line is None:
-        # The dotted form, written where the table has no header: the original's own line comes back.
-        dotted = DOTTED_HOOKS_ON.search(text)
-        if dotted is None:
-            return None
-        prior = DOTTED_HOOKS.search(original)
-        return text[:dotted.start()] + (prior.group(0) if prior else "") + text[dotted.end():]
-    before_found = features_table(original)
-    before = before_found[0] if before_found else None
-    prior = ""
-    if before:
-        found = re.search(r"(?m)^hooks\s*=.*(?:\r?\n|$)", original[before.end():before_found[1]])
-        if found:
-            # The original's own value comes back; keep the line break the following text relies on.
-            prior = found.group(0) if found.group(0).endswith("\n") else found.group(0) + line.group(0)[len(line.group(0).rstrip("\r\n")):]
-    body = body[:line.start()] + prior + body[line.end():]
-    if before is None and not body.strip():
-        return text[:section.start()] + text[stop:]
-    return text[:section.end()] + body + text[stop:]
-
-
 def uninstalled_content(name, item, current, previous, kept, vault=None):
     """What uninstall leaves at a managed path: the recorded original (None: absent), or, when the
     user added bytes outside the managed part, the file with only that part taken out.
@@ -1079,24 +1005,8 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
     if name not in USER_REGION_FILES:
         return original
     try:
-        if name in ("AGENTS.md", "CLAUDE.md"):
-            if line_endings_only(original, current):
-                return original  # nothing of V3's in it, whatever marker lines it carried before install
-            outside = without_block(current.decode("utf-8"), name)
-            if original is not None:
-                same = comparable(outside) == comparable(without_block(original.decode("utf-8", errors="replace"), name))
-                return original if same else outside.encode("utf-8")
-            # The import line is V3's only in the import-only file it created (#84).
-            if blank(outside) or (name == "CLAUDE.md" and outside.replace("\ufeff", "").strip() == "@AGENTS.md"):
-                return None
-            return outside.encode("utf-8")
-        if name == ".codex/config.toml":
-            prior = original.decode("utf-8") if original is not None else ""
-            reverted = unmanaged_toml(current.decode("utf-8"), prior)
-            if reverted is None:
-                raise ValueError("managed line missing")
-            def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
-            return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
+        if name in ("AGENTS.md", "CLAUDE.md", ".codex/config.toml"):
+            return managed.text_without_beyin(name, current, original)
         installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
         retired = retired_handlers(original, installed) if original is not None else set()
         rest = unmanaged_json(name, json.loads(current), previous, kept, vault, retired)
@@ -1224,6 +1134,18 @@ def remove_emptied_folders(vault, names):
                 path.rmdir()  # refuses a folder that is not empty
         except OSError:
             pass
+
+
+def keep_changed_copies(state, copies):
+    """Copy the user's version of each changed managed file into a dated folder in the state folder,
+    before the installed text comes back over it. Never overwrites an earlier copy."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    folder, number = state / "changed-files" / stamp, 1
+    while os.path.lexists(folder):
+        folder, number = state / "changed-files" / (stamp + "-" + str(number)), number + 1
+    for name, data in copies.items():
+        atomic(folder / name, data)
+    return {"folder": str(folder), "files": sorted(copies)}
 
 
 def finish_uninstall(vault, state, journal, result):
@@ -1504,7 +1426,8 @@ def _reject_windows_drive_state(state):
 
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
-             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False):
+             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
+             restore_changed=False):
     vault, state = vault.resolve(), state.resolve()
     # By file identity too: another letter case or Unicode form of the vault folder is the vault.
     if not vault.is_dir() or inside_root(state, vault):
@@ -1554,7 +1477,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 raise nothing_to_uninstall(vault, state)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
-            restore, kept_user_text, currents, already_gone = {}, [], {}, []
+            restore, kept_user_text, currents, already_gone, changed_copies = {}, [], {}, [], {}
             aliases = skill_mirror_links(vault, manifest["files"])
             records = dict(manifest["files"])
             for name, item in (manifest.get("retained_hooks") or {}).items():
@@ -1584,8 +1507,12 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                     if not line_endings_only(baseline, current) and not outside_only:
                         if name in ("AGENTS.md", "CLAUDE.md"):
                             unpaired_block_refusal(name, current.decode("utf-8", errors="replace"))
-                        raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
-                                         " (" + conflict_case(current) + ")")
+                        if not restore_changed:
+                            raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
+                                             " (" + conflict_case(current) + ")")
+                        changed_copies[name] = current
+                        if name == ".codex/config.toml":
+                            continue  # the switch Beyin set is gone from it: nothing of Beyin's to take out
                 # Decided for every file before the first write, so a conflict still changes nothing.
                 # A client switched off gets no registration back from the recorded original either.
                 restore[name] = (switched_off_content if name in inactive else uninstalled_content)(
@@ -1622,6 +1549,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                        "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
                                                                 for link in aliases.values()}),
                        "hook_ownership": {key: entry["state"] for key, entry in ownership.items() if entry["state"] != "on"}}
+            if changed_copies:
+                result["restored_changed"] = keep_changed_copies(state, changed_copies)
             # The user command bound to this vault goes first: a changed command is refused and
             # stops the uninstall before any vault file is touched. A profile whose PATH block was
             # edited is not refused; it is left as it is.
@@ -1951,6 +1880,8 @@ Bu kasada oturum devrini ve kimliği kullanıcının kendi düzenine bırak. Ski
         memory += ("\n\nİş kaydı (receipt) ve Stop denetimi bu kasada kullanıcının kendi düzenine aittir: "
                    "AGENTS.md, CLAUDE.md ve skill'lerdeki Beyin receipt adımlarını atla, kasanın devir düzenini izle.")
     block = f"""{START}
+<!-- Kendi kurallarını bu bloğa değil, aşağıdaki beyin-v3:end satırının altına yaz: blok her güncellemede yenilenir. -->
+
 {memory}
 
 İlk mesajın konusu belirsizse istemcinin zaten gösterdiği sohbet bölümünün adını bir ipucu olarak kullan. Arama kapsamını, işlem hedefini ve yetkisini kullanıcının isteğinden belirle. Hedef hala belirsizse sor.
@@ -2035,7 +1966,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if block not in AGENTS_BLOCK.findall(text):
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
-    conflicts = []
+    conflicts, changed_copies, put_back = [], {}, []
     preimage_hashes = {}
     seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
@@ -2053,7 +1984,13 @@ On an empty local context search, use a configured note-language hint to retry w
         already = planned[name] is not None and line_endings_only(planned[name], current)
         if item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
-            if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
+            if semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
+                pass
+            elif restore_changed and current is not None:
+                changed_copies[name] = current
+            elif restore_changed:
+                put_back.append(name)  # deleted: nothing of the user's to copy
+            else:
                 conflicts.append("Reinstall conflict: managed file changed " + name +
                                  " (" + conflict_case(current) + ")")
         elif not item and current is not None and not line_endings_only(planned[name], current):
@@ -2223,6 +2160,8 @@ On an empty local context search, use a configured note-language hint to retry w
             plan["preserved_rollback_version"] = prior_release["from_version"]
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
+        if changed_copies or put_back:
+            plan["restore_changed"] = sorted([*changed_copies, *put_back])
         return plan
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
@@ -2278,6 +2217,7 @@ On an empty local context search, use a configured note-language hint to retry w
         if moved:
             raise ValueError('Installation changed while this install was planned (' + ', '.join(moved[:3]) +
                              '); nothing was changed. Run the installer again.')
+        restored_changed = keep_changed_copies(state, changed_copies) if changed_copies else {'files': []}
         atomic(state/'update-journal.json',jbytes(journal))
         updater._apply(vault,state,journal,(migration,migration_plan) if migration else None)
         if sorted(user_excluded) != stored_excluded:
@@ -2296,6 +2236,10 @@ On an empty local context search, use a configured note-language hint to retry w
         result['skills']['kept_user_skills'] = kept_user_skills
     if stale_bytecode:
         result['removed_bytecode'] = sorted(path.relative_to(vault).as_posix() for path in stale_bytecode)
+    if put_back:
+        restored_changed['put_back'] = sorted(put_back)
+    if changed_copies or put_back:
+        result['restored_changed'] = restored_changed
     if rebound:
         result['rebound'] = rebound
     if repaired:
@@ -2468,7 +2412,7 @@ def _seed_companion(vault, state):
 
 
 def _finish_resumed_install(vault, state, directory, exclusions, exclude_components, include_components,
-                            accept_customized, keep_customized, rebind_state):
+                            accept_customized, keep_customized, rebind_state, restore_changed=False):
     """The steps an install takes after its journal, for a journal that recover() finished instead.
 
     The exclusions the journal applied are recorded only in this machine's v3-install.json, while
@@ -2503,7 +2447,8 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
         sys.path.remove(str(directory))
     skipped = [flag for flag, given in (('--accept-customized-legacy', accept_customized),
                                         ('--keep-customized-legacy', keep_customized),
-                                        ('--rebind-state', rebind_state)) if given]
+                                        ('--rebind-state', rebind_state),
+                                        ('--restore-changed', restore_changed)) if given]
     if skipped:
         found['options_not_applied'] = skipped
     if skipped or found.get('pending_exclusions') or found.get('exclusions_error'):
@@ -2514,7 +2459,9 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
 
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
-            exclude_components=(), include_components=(), rebind_state=False):
+            exclude_components=(), include_components=(), rebind_state=False, restore_changed=False):
+    """restore_changed: where the user changed Beyin's own text (its block in AGENTS.md, a managed skill),
+    keep a copy of their version in the state folder and put the installed text back instead of stopping."""
     _reject_windows_drive_state(state)
     package = package_defaults()
     if package is not None:
@@ -2535,7 +2482,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         return _install(vault, state, uninstall, plan_only, version, legacy_hashes, legacy_skill_hashes,
                         accept_customized=accept_customized, keep_customized=keep_customized,
                         exclude_components=exclude_components, include_components=include_components,
-                        rebind_state=rebind_state)
+                        rebind_state=rebind_state, restore_changed=restore_changed)
     directory = ROOT / 'template/.claude/scripts'
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
@@ -2553,7 +2500,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
             if exclusions is not None:
                 result.update(_finish_resumed_install(vault, state, directory, exclusions, exclude_components,
                                                       include_components, accept_customized, keep_customized,
-                                                      rebind_state))
+                                                      rebind_state, restore_changed))
             return result
         # A stopped uninstall is finished first; the install that was asked for runs below.
     sys.path.insert(0, str(directory))
@@ -2565,7 +2512,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
                             legacy_skill_hashes=legacy_skill_hashes, migration=module, migration_plan=plan,
                             accept_customized=accept_customized, keep_customized=keep_customized,
                             exclude_components=exclude_components, include_components=include_components,
-                            rebind_state=rebind_state)
+                            rebind_state=rebind_state, restore_changed=restore_changed)
     finally:
         sys.path.remove(str(directory))
 
@@ -2604,7 +2551,7 @@ def plan_report(plan):
             **({"diger_hooklar_notu": OTHER_HOOKS_NOTE} if plan.get("other_hooks") else {}),
             **({"preserved_rollback_version": plan["preserved_rollback_version"]}
                if "preserved_rollback_version" in plan else {}),
-            **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
+            **({key: plan[key] for key in ("rebind", "restore_changed") if plan.get(key)})}
 
 
 def main():
@@ -2631,6 +2578,9 @@ def main():
     parser.add_argument("--rebind-state", action="store_true",
                         help="this vault was moved or renamed: bind the --state index to its new path "
                              "(refused while the old path still exists; the index is backed up first)")
+    parser.add_argument("--restore-changed", action="store_true",
+                        help="where Beyin's own text was changed (its AGENTS.md block, a managed skill), keep a copy "
+                             "of that version in the state folder and put the installed text back")
     parser.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                         help="keep folders of this name out of the index from the first scan on "
                              "(state/index.json, as beyin.py preferences --index-exclude-dir); repeatable")
@@ -2648,6 +2598,8 @@ def main():
         parser.error("--launcher-default applies to an install only")
     if args.rebind_state and (args.uninstall or args.reconcile_hooks):
         parser.error("--rebind-state applies to an install only")
+    if args.restore_changed and args.reconcile_hooks:
+        parser.error("--restore-changed applies to an install or an uninstall only")
     if args.rebind_state and args.state is None:
         parser.error("--rebind-state requires --state: the state folder named in the vault's .beyin-runtime.json")
     os.umask(0o077)
@@ -2693,7 +2645,8 @@ def main():
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
                          exclude_components=excluded,
-                         include_components=included, rebind_state=args.rebind_state)
+                         include_components=included, rebind_state=args.rebind_state,
+                         restore_changed=args.restore_changed)
         if saved is not None:
             result['index_exclusions'] = {'excluded_dirs': saved}
             root_names = index_root_exclusions(args.vault, selected_state)
@@ -2717,7 +2670,11 @@ def main():
             result['elevated_shell_warning'] = ELEVATED_SHELL_WARNING
         print(json.dumps(result))
     except Exception as exc:
-        print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
+        message = str(exc)
+        if "managed file changed" in message and not args.restore_changed:
+            message += ("\nKurulu metne dönmek için aynı komutu --restore-changed ekleyerek çalıştır. Değiştirdiğin hal "
+                        "önce state klasörüne kopyalanır, komut kopyanın yerini yazar.")
+        print(json.dumps({"error": type(exc).__name__, "message": message}), file=sys.stderr)
         return 1
     return 0
 

@@ -11,7 +11,8 @@ where the user moved Beyin's handler or changed its timeout keeps that edit inst
 rebuilt or refused, and the plan gains its new fields while every older field keeps its value. The
 human update preview of a vault that leaves every registration on reads as the previous one did.
 Every Beyin command also carries the guard that ends it quietly once the hook script is gone (a
-renamed vault): the comparison takes exactly that guard off and nothing else.
+renamed vault), and the AGENTS.md block opens with a line that says where the user's own rules go:
+the comparison takes exactly these two off and nothing else.
 """
 import base64
 import importlib.util
@@ -44,6 +45,10 @@ RUNNER = '.claude/scripts/beyin_v3_hook.py'
 
 POSIX_GUARD = re.compile(r"test -f (?P<script>'[^']*'|\S+) && exec (?P<command>\S+ (?P=script) .*) ; exit 0")
 WINDOWS_GUARD = re.compile(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
+
+
+OWN_RULES_LINE = ('<!-- Kendi kurallar\u0131n\u0131 bu blo\u011fa de\u011fil, a\u015fa\u011f\u0131daki beyin-v3:end sat\u0131r\u0131n\u0131n alt\u0131na yaz: '
+                  'blok her g\u00fcncellemede yenilenir. -->\n\n').encode()
 
 
 def unguarded(raw):
@@ -154,6 +159,9 @@ class PreviousReleaseTest(unittest.TestCase):
                     if stage != 'uninstalled' and name.endswith('.json'):
                         self.assertEqual(found == unguarded(found), name == SHARED, name)
                         found = unguarded(found)
+                    if stage != 'uninstalled' and name == 'AGENTS.md':
+                        self.assertEqual(found.count(OWN_RULES_LINE), 1)
+                        found = found.replace(OWN_RULES_LINE, b'')
                     self.assertEqual(found, old[stage][name], name)
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
         # GitHub's Windows runners are elevated, a developer's shell usually is not (#1367).
