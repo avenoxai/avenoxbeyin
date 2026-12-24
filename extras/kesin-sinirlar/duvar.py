@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import unicodedata
 
@@ -235,6 +236,27 @@ def yazma_hedefleri(ad, argumanlar):
     return []
 
 
+def ic_komut(ad, argumanlar):
+    """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell gibi mi), yoksa None."""
+    if ad == 'git':
+        i = 0
+        while i < len(argumanlar) and argumanlar[i].startswith('-'):
+            i += 2 if argumanlar[i] in GIT_DEGERLI else 1
+        kalan = [a for a in argumanlar[i:i + 3] if a not in ('-q', '--quiet')]
+        if kalan[:2] != ['submodule', 'foreach']:
+            return None
+        ic = argumanlar[argumanlar.index('foreach', i) + 1:]
+        while ic and ic[0].startswith('-'):  # --recursive, -q
+            ic = ic[1:]
+        # Tek sözcüğü kabuk yeniden okur, birden çok sözcük olduğu gibi çalışır
+        return (ic[0] if len(ic) == 1 else shlex.join(ic)), False
+    if ad == 'cmd':
+        for i, a in enumerate(argumanlar):
+            if re.fullmatch(r'//?[ck]', a, re.IGNORECASE):  # Git Bash'te //c
+                return ' '.join(argumanlar[i + 1:]), True  # ters bölü kaçış değil, yol ayırıcıdır
+    return None
+
+
 def kabuga_gider(m):
     """Heredoc'u okuyan komut (cd a; bash <<E) ya da boru hattının devamı (cat <<E | bash) bir kabuk mu."""
     okuyan = re.split(r'[;&|]', m.group('bas'))[-1] + ' ' + re.split(r'&&|\|\||;', m.group('kalan'))[0]
@@ -271,6 +293,12 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                 neden = git_nedeni(argumanlar)
                 if neden:
                     return 'git-destructive', neden
+            ic = ic_komut(ad, argumanlar) if derinlik < 3 else None
+            if ic:
+                # foreach her alt modülün kendi klasöründe çalışır; hangisi olduğu bilinmez
+                neden = kabuk_nedeni(ic[0], cwd if ad == 'cmd' else None, acik, kasa, serbest, ic[1], derinlik + 1)
+                if neden:
+                    return neden
             if ad in KABUK and derinlik < 3:
                 ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
                 for i, a in enumerate(argumanlar[:-1]):

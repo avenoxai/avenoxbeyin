@@ -78,6 +78,8 @@ Execpolicy kuralı (`prefix_rule`) bu işin yerini tutmaz, çünkü yalnız komu
 - **Güvenlik sınırı değildir.** Unutkanlığı yakalar, kötü niyeti değil. Betik ya da `python -c` içinden yapılan
   işi, MCP araçlarını, git takma adlarını, `eval`, `ssh` ya da `docker exec` ile çalışan komutu, `cp`, `mv`,
   `sed -i`, `curl -o` ya da `Copy-Item` ile yazılan dosyayı ve çift tırnak ya da heredoc içindeki `$(...)` komutunu görmez.
+- Komutu çalıştıran komutlardan yalnız kabukları, `sudo`, `env`, `timeout`, `xargs` gibi sarmalayıcıları,
+  `git submodule foreach` ve `cmd /c`'yi tanır. `find -exec`, `wsl` ve `git rebase --exec` gibileri görmez.
 - `rm`, `git checkout -- .`, `git branch -D` gibi silmeleri durdurmaz; yalnız tablodaki işleri tanır.
 - Tek bir komutu yasaklamak istiyorsanız Claude Code'un `permissions.deny` listesi yeter
   (`"Bash(git reset --hard *)"`). Bu paket aynı işin farklı yazımlarını (`git push origin +dal`, `git push -uf`)
