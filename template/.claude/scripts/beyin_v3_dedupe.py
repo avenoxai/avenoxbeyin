@@ -79,6 +79,11 @@ def read_settings(state):
     """Return (enabled, valid). Missing file: off and valid. Damaged file: off and invalid."""
     if os.environ.get('BEYIN_V3_CONTEXT_DEDUPE') == '1':
         return True, True
+    return read_file(state)
+
+
+def read_file(state):
+    """read_settings without the environment variable: what the file itself says."""
     path = Path(state) / SETTINGS_FILE
     if not path.exists() and not path.is_symlink():
         return False, True

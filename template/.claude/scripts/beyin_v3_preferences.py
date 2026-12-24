@@ -306,16 +306,39 @@ def save_context_share(state, mode):
     return mode
 
 
-def _keep_beside(path):
+def damaged_switch(state, name, read):
+    """The path of a damaged machine-local switch its own flag may replace; None when absent or valid.
+
+    Raises for a link, a folder, a pipe or an unreadable file, whose bytes could not be kept. The
+    caller asks before it saves anything, and keeps the file with _keep_beside(path, link=False).
+    """
+    path = Path(state) / name
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(name + ' in the runtime state must be a regular file; fix or remove it first')
+    try:
+        if read(state)[1]:
+            return None
+    except RecursionError:  # nested too deep to parse
+        pass
+    with path.open('rb'):  # a file this user cannot read is not known to be damaged
+        return path
+
+
+def _keep_beside(path, link=True):
     """Keep the bytes of path under a new .invalid-<time> name while path itself stays in place.
 
     A hard link where the folder allows one, otherwise an exclusive copy: never replaces a name.
+    link=False always copies, so the kept file is 0600 whatever the mode of the damaged one was.
     """
     stamp = time.strftime('%Y%m%d-%H%M%S')
     for attempt in range(100):
         kept = path.with_name(path.name + '.invalid-' + stamp + ('' if not attempt else '-' + str(attempt)))
         try:
-            if not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
+            if not link or not hasattr(os, 'link'):  # Termux CPython has no os.link; same as a volume without hard links
                 raise OSError(errno.ENOSYS, 'hard links are not available on this platform')
             os.link(path, kept)
             return kept
@@ -337,7 +360,7 @@ def _keep_beside(path):
             os.unlink(kept)  # only the partial copy made just above; the original is untouched
             raise
         return kept
-    raise ValueError('could not find a free name to keep the damaged .beyin-preferences.json')
+    raise ValueError('could not find a free name to keep the damaged ' + path.name)
 
 
 def replace_invalid(vault, changes, profile):

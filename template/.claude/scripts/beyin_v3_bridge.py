@@ -196,16 +196,22 @@ def origin(payload, harness, vault=None):
     return dict(project=name, project_id=hashlib.sha256(str(cwd).encode()).hexdigest()[:24])
 
 
-def read_project_context(state):
-    """Machine-local opt-in (default off); outside the vault so rollback never sees a new preference key."""
+def project_context_settings(state):
+    """(enabled, valid). Missing file: off and valid. A damaged or redirected file reads as off and invalid."""
     path = Path(state) / 'project-context.json'
     if not path.is_file() or path.is_symlink():
-        return False
+        return False, not os.path.lexists(path)
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (ValueError, OSError):
-        return False
-    return isinstance(data, dict) and data.get('enabled') is True
+        return False, False
+    enabled = data.get('enabled') if isinstance(data, dict) else None
+    return enabled is True, type(enabled) is bool
+
+
+def read_project_context(state):
+    """Machine-local opt-in (default off); outside the vault so rollback never sees a new preference key."""
+    return project_context_settings(state)[0]
 
 
 def save_project_context(state, enabled):
