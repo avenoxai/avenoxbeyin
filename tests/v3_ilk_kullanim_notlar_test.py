@@ -513,5 +513,56 @@ class CopiedVaultTest(NotesCase):
                     self.assertNotIn('copy of one', self.hook(event, cwd))
 
 
+class PrivateHandoverTest(NotesCase):
+    CARD = {'label': 'Zirkon', 'body': 'Doktor zirkon ilacını değiştirdi.'}
+
+    def setUp(self):
+        super().setUp()
+        for name in ('Core.md', 'Last-Session.md', 'Threads.md', 'Kurallar.md', 'Journal.md'):
+            self.write('🔮 850-Companion/' + name, '# ' + name + '\n\n## Active Threads\n\n### Sağlık\nNot.\n')
+        self.write('notes/saglik.md', header('visibility: private'))
+        self.write('notes/etiket.md', header('tags: [özel]'))
+        self.write('notes/belirsiz.md', header('up: [[Doktor]]\ngizlilik: gizli'))
+        self.write('Müşteriler/ayla.md', 'Zirkon müşteri.\n')
+        self.write('Arşivlik/eski.md', 'Zirkon eski.\n')
+        self.write('notes/acik.md', 'Zirkon açık.\n')
+        self.write('notes/bozuk.md', header('meta: {a: 1}'))
+        self.write('AGENTS.md', 'Kurallar.\n')
+        self.state.mkdir(exist_ok=True)
+        (self.state / 'index.json').write_text('{"schema": 1, "excluded_dirs": ["Arşivlik"]}', encoding='utf-8')
+        self.engine.sync()
+
+    def checkpoint(self, ref, dry_run=False):
+        from beyin_v3_checkpoint import run_checkpoint
+        request = {'card': dict(self.CARD), 'threads': [{'heading': 'Sağlık', 'next_step': 'Zirkon ilacını al.'}],
+                   'receipt': {'event_id': 'kart ' + ref, 'summary': 'Zirkon özeti.', 'refs': [ref]}}
+        return run_checkpoint(self.engine, self.vault, self.state, request, harness='claude', session='a' * 24, dry_run=dry_run)
+
+    def companion(self):
+        return ''.join((self.vault / '🔮 850-Companion' / name).read_text(encoding='utf-8') for name in ('Last-Session.md', 'Threads.md'))
+
+    def test_a_card_about_a_private_note_is_not_written_in_the_open(self):
+        before = self.companion()
+        for ref in ('notes/saglik.md', 'notes/etiket.md', 'notes/belirsiz.md', 'Müşteriler/ayla.md', 'Arşivlik/eski.md'):
+            for dry_run in (True, False):
+                with self.subTest(ref=ref, dry_run=dry_run):
+                    result = self.checkpoint(ref, dry_run)
+                    for step in ('card', 'threads'):
+                        self.assertEqual((result['steps'][step]['status'], result['steps'][step]['refs']), ('needs_attention', [ref]))
+                        self.assertIn('was not written', result['steps'][step]['message'])
+                    self.assertEqual(result['status'], 'partial')
+                    self.assertEqual(self.companion(), before)
+
+    def test_an_open_note_and_a_card_on_its_own_are_written(self):
+        for ref in ('notes/acik.md', 'notes/bozuk.md', 'AGENTS.md'):
+            with self.subTest(ref=ref):
+                self.assertIn(self.checkpoint(ref)['steps']['card'], ('written', 'unchanged'))
+                self.assertIn('zirkon ilacını', self.companion())
+        from beyin_v3_checkpoint import run_checkpoint
+        result = run_checkpoint(self.engine, self.vault, self.state, {'card': {'label': 'Kısa', 'body': 'Not düzenlendi.'}},
+                                harness='claude', session='b' * 24)
+        self.assertEqual(result['steps']['card'], 'written')
+
+
 if __name__ == '__main__':
     unittest.main()

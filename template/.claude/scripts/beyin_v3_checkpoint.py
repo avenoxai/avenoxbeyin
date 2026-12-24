@@ -466,6 +466,40 @@ def _learning_source(sync, source):
     return relative
 
 
+def _withheld_refs(vault, state, refs):
+    """The receipt refs whose summary stays withheld for privacy: a note the header keeps private or may
+    want to, and anything in a sensitive folder or one the user keeps out of the index."""
+    from beyin_v3 import effective_visibility
+    from beyin_v3_hygiene import sensitive_source
+    from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
+    from beyin_v3_source_paths import EXCLUDED_DIRS
+    from beyin_v3_sync import _PRIVACY_REFUSAL, parse
+    names, report = exclusions(state, vault)
+    names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
+    withheld = []
+    for ref in refs if isinstance(refs, list) else ():
+        try:
+            path = (vault / ref).resolve()
+            source = path.relative_to(vault).as_posix()
+            hidden = sensitive_source(source) or path_excluded(source, names, root_names)
+            if not hidden and path.suffix.casefold() == ".md" and path.stat().st_size <= _MAX_PREVIEW_BYTES:
+                hidden = effective_visibility(parse(path.read_text(encoding="utf-8"))[0]) not in ("public", "internal")
+        except ValueError as exc:  # also a path outside the vault and bytes that are not UTF-8
+            hidden = bool(_PRIVACY_REFUSAL.match(str(exc)))
+        except (OSError, TypeError, RecursionError):
+            continue  # the receipt step says what is wrong with this ref
+        if hidden:
+            withheld.append(ref)
+    return withheld
+
+
+def _private_text(kind, refs):
+    return {"status": "needs_attention", "refs": refs, "message": (
+        f"The {kind} was not written: this request's receipt cites a private or excluded note, and the {kind} is "
+        f"plain text that opens in every session. Take what that note says out of the {kind}, then send the {kind} "
+        "again in a request without that ref.")}
+
+
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
@@ -501,6 +535,13 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     steps = {}
     evidence = None
 
+    # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
+    # withheld there; its card must not say the same thing in the open.
+    receipt_refs = request.get("receipt")
+    receipt_refs = receipt_refs.get("refs") if isinstance(receipt_refs, dict) else None
+    private_refs = (_withheld_refs(vault, state, receipt_refs)
+                    if receipt_refs and (request.get("card") or request.get("threads")) else [])
+
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()
     preview_overrides = {}
@@ -526,7 +567,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
             lines.append('Hedefte adı geçmeyen notlar: ' + ', '.join(review['other_named_sources']))
         lines.append('Hedef tamamlandı mı? Hedef dışında neye dokunuldu?')
         card_data = dict(card_data, body='\n'.join(lines) + '\n' + (card_data.get('body') or ''))
-    if card_data:
+    if card_data and private_refs:
+        steps["card"] = _private_text("card", private_refs)
+    elif card_data:
         if dry_run:
             steps["card"] = "planned"
             if companion_dir is not None:
@@ -558,7 +601,9 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # 2. Threads update
     threads_data = request.get("threads")
-    if threads_data:
+    if threads_data and private_refs:
+        steps["threads"] = _private_text("next step", private_refs)
+    elif threads_data:
         if dry_run:
             steps["threads"] = "planned"
             if companion_dir is not None:
