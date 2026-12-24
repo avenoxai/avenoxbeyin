@@ -344,8 +344,8 @@ latest turn a person started.
 
 The per-turn context names receipt gaps only for sessions that finished in the
 last 7 days, with their count as measured by the latest sync. Checkpoints from
-edit-observing harnesses that saw no file edits are reported separately in the
-warning (`(N without observed edits)`) and tagged in `receipt-gaps.json`,
+edit-observing harnesses that saw no file edits come second in the warning
+(`N more without observed edits`), do not trigger it on their own (#1749) and are tagged in `receipt-gaps.json`,
 matching `doctor`'s `no_observed_edit` counter (#462). Antigravity counts as
 edit-observing since its file writes reach `PostToolUse` (3.18.0); its checkpoints
 recorded before that release saw no edits by construction, so they can appear

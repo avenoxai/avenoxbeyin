@@ -464,7 +464,7 @@ hook.run_installed()"""), encoding='utf-8')
 
                 # Another session is independent and receives the notice once.
                 other = f'other-{setting}'
-                self.assertIn(self.COVERAGE + ' (299 in the last 7 days (3 without observed edits))',
+                self.assertIn(self.COVERAGE + ' (296 with possible edits in the last 7 days, 3 more without observed edits)',
                               self.context_of(self.invoke('UserPromptSubmit', session_id=other,
                                                           prompt='why is the GoPlus quota wasted')))
                 self.set_missing_receipts(305)

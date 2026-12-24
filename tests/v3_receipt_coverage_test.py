@@ -541,7 +541,48 @@ class ReceiptCoverageTest(unittest.TestCase):
                               env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
         out = json.loads(proc.stdout)
         context = out.get('hookSpecificOutput', {}).get('additionalContext', '')
-        self.assertIn('Prior checkpoints may lack structured receipts (3 in the last 7 days (1 without observed edits))', context)
+        self.assertIn('Prior checkpoints may lack structured receipts (2 with possible edits in the last 7 days, '
+                      '1 more without observed edits)', context)
+
+    def opening(self, session):
+        proc = subprocess.run([sys.executable, str(ROOT / 'template/.claude/scripts/beyin_v3_hook.py'),
+                               '--vault', str(self.vault), '--state', str(self.state), '--harness', 'claude'],
+                              input=json.dumps({'hook_event_name': 'SessionStart', 'session_id': session}),
+                              capture_output=True, text=True, check=True, env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
+        return json.loads(proc.stdout).get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def test_opening_is_silent_until_a_gap_has_an_edit(self):
+        """Headless `agy -p` runs leave gaps without edits; alone they say nothing at the opening (#1749)."""
+        warning = 'Prior checkpoints may lack structured receipts'
+        SyncEngine(self.vault, self.state)
+        now = time.time()
+        for index in range(2):
+            self._enqueue('SessionStart', f'agy_{index}', at=now - 60 + index, harness='antigravity', prompted=True)
+            self._enqueue('Stop', f'agy_{index}', at=now - 50 + index, harness='antigravity')
+        hook.drain_queue(self.vault, self.state)
+        self.assertNotIn(warning, self.opening('only_without_edits'))
+        # The counts stay in the files doctor reads.
+        recent = json.loads((self.state / 'receipt-gaps.json').read_text(encoding='utf-8'))['receipt_coverage']['last_7d']
+        self.assertEqual((recent['missing'], recent['missing_no_observed_edit']), (2, 2))
+
+        self._enqueue('SessionStart', 'edited', at=now - 40)
+        self._enqueue('UserPromptSubmit', 'edited', at=now - 35)
+        self._enqueue('PostToolUse', 'edited', at=now - 30)
+        self._enqueue('Stop', 'edited', at=now - 25)
+        hook.drain_queue(self.vault, self.state)
+        self.assertIn(warning + ' (1 with possible edits in the last 7 days, 2 more without observed edits)',
+                      self.opening('mixed'))
+
+    def test_opening_names_gaps_that_all_have_edits_as_before(self):
+        SyncEngine(self.vault, self.state)
+        now = time.time()
+        self._enqueue('SessionStart', 'edited', at=now - 40)
+        self._enqueue('UserPromptSubmit', 'edited', at=now - 35)
+        self._enqueue('PostToolUse', 'edited', at=now - 30)
+        self._enqueue('Stop', 'edited', at=now - 25)
+        hook.drain_queue(self.vault, self.state)
+        self.assertIn('Prior checkpoints may lack structured receipts (1 in the last 7 days); ',
+                      self.opening('only_with_edits'))
 
     def test_antigravity_read_only_turn_reports_no_observed_edit_and_turn_scope(self):
         """Antigravity observes file edits and per-turn boundaries (#903): read-only turns report no_observed_edit and scope='turn'."""
