@@ -344,7 +344,11 @@ durumu `steps` alanındadır. `partial` sonucu bazı adımların tamamlandığı
 `failed` sonucu hiçbir adımın tamamlanmadığını bildirir. Geçici bir hatadan
 sonra aynı oturum kimliği ve aynı istekle tekrar çalıştır. Receipt için aynı
 `event_id` değerini koru. Kart ve Threads içindeki görünmez Markdown işaretleri
-tekrar denemede tamamlanan yazıların tanınmasını sağlar.
+tekrar denemede tamamlanan yazıların tanınmasını sağlar. Aynı oturumda eski metin geri
+gelmiş ve yeni metin dosyadan çıkmışsa aynı `old`/`new` isteği yeniden uygulanır (ör. durumu
+`bekliyor` ve `sürüyor` arasında gidip gelen konu). Daha önce yazılıp konudan çıkmış bir
+`next_step` ise geri eklenmez; sonuçtaki `threads_not_written` onu adıyla verir. Adım hala
+gerekiyorsa farklı sözcüklerle gönder.
 
 Sıkıştırma adımı kart ve Threads yazımından sonra çalışır; yeni kart dosyayı
 sınırın üstüne çıkarırsa aynı çağrı bunu görür. Bu çağrının kartı, üstüne yeni

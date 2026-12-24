@@ -948,6 +948,64 @@ class CheckpointTest(unittest.TestCase):
         self.assertIn(example + "\n### Aktif İşler\n- gerçek\n- Güncel iş.\n",
                       threads.read_text(encoding="utf-8"))
 
+    def test_a_status_that_comes_back_in_the_same_session_is_written_again(self):
+        threads = self.comp / "Threads.md"
+        initial = "# Threads\n\n### Bağlantı\n**Durum:** bekliyor\n\n### Fatura\n**Durum:** bitti\n"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                threads.write_bytes(initial.replace("\n", newline).encode("utf-8"))
+                for old, new in (("bekliyor", "sürüyor"), ("sürüyor", "bekliyor"), ("bekliyor", "sürüyor")):
+                    request = {"threads": [{"old": "### Bağlantı\n**Durum:** " + old,
+                                            "new": "### Bağlantı\n**Durum:** " + new}]}
+                    result = run_checkpoint(self.sync, self.vault, self.state, request, session="status")
+                    self.assertEqual(result["steps"]["threads"], "written")
+                    written = threads.read_bytes().decode("utf-8")
+                    self.assertIn("**Durum:** " + new, written)
+                    self.assertNotIn("**Durum:** " + old, written)
+                    retry = run_checkpoint(self.sync, self.vault, self.state, request, session="status")
+                    self.assertEqual(retry["steps"]["threads"], "unchanged")
+                    self.assertNotIn("threads_not_written", retry)
+                    self.assertEqual(threads.read_bytes().decode("utf-8"), written)
+                # The third edit reuses the mark of the first one.
+                self.assertEqual(written.count("<!-- beyin-checkpoint-thread:"), 2)
+
+    def test_a_retried_edit_that_kept_its_old_text_is_not_applied_twice(self):
+        threads = self.comp / "Threads.md"
+        batch = {"threads": [{"old": "- eski görev", "new": "- eski görev\n- ek görev"},
+                             {"heading": "Aktif İşler", "next_step": "ara adım"},
+                             {"old": "- ara adım", "new": "- son adım"}]}
+        first = run_checkpoint(self.sync, self.vault, self.state, batch, session="append")
+        self.assertEqual(first["steps"]["threads"], "written")
+        written = threads.read_bytes()
+        retry = run_checkpoint(self.sync, self.vault, self.state, batch, session="append")
+        self.assertEqual(retry["steps"]["threads"], "unchanged")
+        self.assertNotIn("threads_not_written", retry)  # this request itself reworded the step
+        self.assertEqual(threads.read_bytes(), written)
+
+    def test_a_removed_step_that_is_asked_for_again_is_named(self):
+        threads = self.comp / "Threads.md"
+        request = {"threads": [{"heading": "Aktif İşler", "next_step": "Raporu gönder"}]}
+        for session in ("weekly", None):
+            with self.subTest(session=session):
+                threads.write_text("# Threads\n\n### Aktif İşler\n- eski görev\n", encoding="utf-8", newline="\n")
+                first = run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+                self.assertEqual(first["steps"]["threads"], "written")
+                self.assertNotIn("threads_not_written", first)
+                retry = run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+                self.assertNotIn("threads_not_written", retry)
+                threads.write_text(threads.read_text(encoding="utf-8").replace("- Raporu gönder\n", ""),
+                                   encoding="utf-8", newline="\n")
+                removed = threads.read_bytes()
+                for dry_run in (True, False):
+                    again = run_checkpoint(self.sync, self.vault, self.state, request, session=session, dry_run=dry_run)
+                    self.assertEqual(again["threads_not_written"], ["Raporu gönder"])
+                    self.assertEqual(again["steps"]["threads"], "planned" if dry_run else "unchanged")
+                    self.assertEqual(threads.read_bytes(), removed)
+        script = Path(__file__).resolve().parents[1] / "scripts" / "beyin_entry.py"
+        with patch.object(sys, "dont_write_bytecode", True):
+            entry = runpy.run_path(str(script))
+        self.assertIn("yeniden yazılmadı: Raporu gönder.", entry["human_result"](again, "checkpoint"))
+
     def test_replay_marks_stay_out_of_the_opening_without_an_active_heading(self):
         import beyin_v3_companion
         threads = self.comp / "Threads.md"

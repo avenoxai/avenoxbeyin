@@ -1611,6 +1611,10 @@ def human_result(result, command, installed_version=None):
         lines = [f"Oturum kontrol noktasi ({result.get('status', 'tamamlandi')}): {summary}."]
         if result.get('previous_card_archived') is True:
             lines.append('Bu oturumun önceki devir kartı arşivde.')
+        if result.get('threads_not_written'):
+            lines.append('Daha önce yazıldığı için yeniden yazılmadı: ' +
+                         ', '.join(plain_text(text) for text in result['threads_not_written']) +
+                         '. Hala gerekiyorsa farklı sözcüklerle gönder.')
         if isinstance(result.get('evidence'), dict):
             evidence_status = result['evidence'].get('status', 'unknown')
             label = 'Kayıt kanıtı: ' if evidence_status == 'verified' else 'Uyarı: Kayıt kanıtı: '
