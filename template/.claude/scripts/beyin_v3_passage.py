@@ -163,7 +163,8 @@ def _particle_stripped_tokens(query):
 # prompt's identifier is one term whose alternative is the catenated form. A Turkish apostrophe suffix
 # (D-68'i) ends the match at the last digit. A one-digit number (utf-8, gpt-4) is an
 # encoding or version designator, not an identifier: the two-term gate stays for it (#430). Plain letter+digit words (d68, s2) and hex ids already tokenize.
-_IDENTIFIER = re.compile(r"(?<![a-z0-9-])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
+# A date or a project name may stand before it: 2026-12-01-GÖREV-42.md, proje-ADR-0007.md.
+_IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
 
 
 def _identifier_tokens(text):
@@ -718,9 +719,9 @@ def _valid(entry, text):
 # word every new rule changes; the #430 verb and vowel-loss rules left the 3.11 probe alone,
 # and the later active verb, devir and hyphenated name rules left the 3.12 probe alone.
 # No earlier probe word has the Azerbaijani ə, so its folding needs məktəb. An identifier with a
-# Turkish letter needs GÖREV-42.
+# Turkish letter needs GÖREV-42, one after a date 2026-12-01-ADR-42.
 _PROBE = ("Kütüphanesindeki notlarımızı güncellediler; running tests quickly İstanbul ŞEHİR 2026 kurulmalı metni claude"
-          " çalışıyor devri claude-mem məktəb GÖREV-42")
+          " çalışıyor devri claude-mem məktəb GÖREV-42 2026-12-01-ADR-42")
 _PARAMS = [BLOCK_TARGET, BLOCK_OVERLAP, hashlib.sha256(" ".join(sorted(_passage_tokens(_PROBE + " D-68"))).encode()).hexdigest()[:16]]
 
 
