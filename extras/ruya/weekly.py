@@ -172,12 +172,21 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
     messages, chars, private = [], 0, 0
     fresh, retained = set(), {}
     for file in paths:
-        if file.lstat().st_nlink != 1:
+        meta = file.lstat()
+        if meta.st_nlink != 1:
             links += 1
             continue
         session = _digest(key, file.name)[:20]
         user, part = False, []
-        for ts, role, text, uid in _records(file):
+        try:
+            records = list(_records(file))
+        except ValueError:
+            # A damaged file untouched since the first lower bound holds nothing to review.
+            # Raising for it would block every later review.
+            if datetime.fromtimestamp(meta.st_mtime, UTC) >= start:
+                raise
+            continue
+        for ts, role, text, uid in records:
             if ts > now:
                 continue
             if ts <= start and role == "assistant":
