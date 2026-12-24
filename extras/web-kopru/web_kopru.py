@@ -437,19 +437,36 @@ def _homepage_sources_allowed(
     """A workspace homepage shows values of other notes: each of those must be shareable too.
 
     The core decides on the index whether the page still stands for its sources (a value removed
-    from its source, another note at the old path, a retired source); then every source passes
-    this pack's own gates. Found by content, so the bytes exported are the bytes the core checked.
+    from its source, another note at the old path, a retired source) and whether it may leave this
+    machine; then every source passes this pack's own gates and must still hold the value shown.
+    Found by content, so the bytes exported are the bytes the core checked.
     """
     digest = hashlib.sha256(raw_bytes).hexdigest()
     try:
         store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
         pages, _ = store._eligible(records=[r for r in store._records() if r.get("source_sha256") == digest])
+        homepages = importlib.import_module("beyin_v3_homepages")  # loaded by the core for these pages
     except Exception:  # no index on this machine, a locked or an older one: nothing vouches for the values
         return False
-    names = {item["source"] for page in pages for item in page.get("homepage_dependencies", [])}
-    for name in names:
-        source = _safe_rel_md_path(vault, name)
-        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[0] is None:
+    for page in pages:
+        # The index can be stricter than the files: a source restricted there restricts the page.
+        if not core["beyin_v3_jev"].remote_allowed(page):
+            return False
+        notes = {}
+        for item in page.get("homepage_dependencies", []):
+            source = _safe_rel_md_path(vault, item["source"])
+            note = None if source is None else _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1]
+            if note is None:
+                return False
+            notes[item["source"]] = note
+        try:
+            for match in homepages.CELL.finditer(page["text"]):
+                binding = homepages._binding(match[1])
+                value = homepages._fact(notes[binding["source"]], binding["field"])
+                # An index-only refresh leaves the old value in the cell and in its comment.
+                if match[0] != homepages._cell(dict(binding, base=value), value):
+                    return False
+        except (KeyError, TypeError, ValueError):
             return False
     return bool(pages)
 
