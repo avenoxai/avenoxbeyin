@@ -283,6 +283,65 @@ class CheckpointTest(unittest.TestCase):
                     self.assertEqual(live.count("Üçüncü gövde."), 1)
                     self.assertEqual(live.count(note), 1)
 
+    def test_level_two_headings_in_a_card_body_do_not_end_it_in_the_opening(self):
+        from beyin_v3_companion import context, handoff_card, own_card_span
+        session = "123456789012345678901234"
+        path = self.comp / "Last-Session.md"
+        original = path.read_bytes()
+        done = "".join(f"- Yapılan iş {i}: kaynak notu güncellendi ve doğrulandı.\n" for i in range(18))
+        body = ("## Yapılanlar\n" + done + "\n```md\n<!-- /beyin-checkpoint:" + "a" * 64 + " -->\n## Örnek\n```\n"
+                "\n## Açık kalanlar\n- KAPORA iste.\n\n## Sonraki adım\nAYSE aranacak.")
+        (self.comp / "Threads.md").write_text("# Threads\n\n## Active Threads\n\n" + "".join(
+            f"### Konu {i}\n**Durum:** Sürüyor, ayrıntı aşağıda.\n**Sonraki adım:** Belgeyi hazırla.\n\n"
+            for i in range(12)), encoding="utf-8", newline="\n")
+        for style in ("## ", "### "):
+            with self.subTest(style=style):
+                path.write_bytes(original)
+                request = {"card": {"label": "Teklif", "body": body.replace("## ", style)}, "now": "2026-11-22T10:00:00"}
+                run_checkpoint(self.sync, self.vault, self.state, request, session=session)
+                # A line typed below the end mark still belongs to the card above it.
+                written = path.read_text(encoding="utf-8").replace("\n\n## 2026-11-01", "\nELLE satır.\n\n## 2026-11-01")
+                path.write_text(written, encoding="utf-8", newline="\n")
+                for rules in (60, 70, 80, 90):
+                    (self.comp / "Kurallar.md").write_text("# Kurallar\n\n" + "".join(
+                        f"- **kural:** Kural {i}: müşteri işlerinde kaynak notu yaz ve tarih ekle.\n" for i in range(rules)),
+                        encoding="utf-8", newline="\n")
+                    self.sync.sync()
+                    opening = context(self.sync.store, 8000, "", "claude")
+                    self.assertIn("KAPORA iste.", opening, rules)
+                    self.assertIn("AYSE aranacak.", opening, rules)
+                older = written.index("## 2026-11-01")
+                self.assertEqual(handoff_card(written), written[:older].rstrip() + "\n")
+                self.assertIn("ELLE satır.", handoff_card(written))
+
+                other = {"card": {"label": "Başka iş", "body": "Paralel not."}, "now": "2026-11-22T10:30:00"}
+                run_checkpoint(self.sync, self.vault, self.state, other, session="parallel")
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual(own_card_span(text, session[:8]),
+                                 text[text.index("## 2026-11-22 10:00"):text.index("## 2026-11-01")].rstrip())
+
+    def test_a_card_without_its_own_end_mark_ends_at_the_next_heading(self):
+        from beyin_v3_companion import handoff_card
+        first, other = ("## 2026-11-22 10:%02d · Teklif · 1234567%d <!-- beyin-checkpoint:%s:%s -->\n"
+                        % (30 - i, i, mark * 64, "f" * 64) for i, mark in enumerate("ab"))
+        end = "<!-- /beyin-checkpoint:%s -->\n"
+        for rest in ("## Not\nB\n", "## Not\nB\n" + end % ("b" * 64), other + "B\n" + end % ("a" * 64)):
+            with self.subTest(rest=rest):
+                self.assertEqual(handoff_card(first + "A\n" + rest), first + "A\n")
+                history = first + "A\n" + rest.replace("## Not", "## Önceki oturumlar")
+                self.assertEqual(excerpt("Last-Session.md", history), history.partition("## Önceki")[0])
+
+    def test_a_previous_heading_in_a_card_body_does_not_start_the_history(self):
+        session = "123456789012345678901234"
+        body = "Bitti.\n\n## Önceki oturumdan kalan\n- KAPORA iste.\n\n## Previous notes\nAYSE aranacak."
+        path = self.comp / "Last-Session.md"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                path.write_bytes("# Last-Session\n\n## Önceki oturumlar\nESKI_KART\n".replace("\n", newline).encode("utf-8"))
+                run_checkpoint(self.sync, self.vault, self.state, {"card": {"label": "Teklif", "body": body}}, session=session)
+                written = path.read_bytes().decode("utf-8")
+                self.assertEqual(excerpt("Last-Session.md", written), written[:written.index("## Önceki oturumlar")])
+
     def test_a_card_sent_with_the_typed_line_leaves_no_second_copy(self):
         path = self.comp / "Last-Session.md"
         request = {"card": {"label": "Teklif", "body": "Gövde."}, "now": "2026-11-22T10:00:00"}

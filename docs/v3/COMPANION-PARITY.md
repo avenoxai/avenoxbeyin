@@ -79,6 +79,7 @@ alan öbür kaynaklara geri döner.
 Konu ve devir kartı sınırları bulunurken kod çiti yalnız aynı işaretle, en az açılış
 uzunluğunda ve ardından yalnız boşluk varsa kapanır. İşaretten sonra örnek metin bulunan
 satır çiti kapatmaz; içindeki başlıklar yeni konu veya eski devir kartı sayılmaz.
+`checkpoint` kartı kendi bitiş işaretine kadar tek karttır; gövdesindeki `##` başlıkları onu bölmez.
 
 `Threads.md` içindeki `###` başlıklarının her biri kısa görünümde korunur. `**Status:**` /
 `**Durum:**` ile `**Next step:**` / `**Sonraki adım:**` paragrafları varsa bunlar, devam
