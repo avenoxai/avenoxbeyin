@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from v3_package_helpers import install, isolated_env, run_python
@@ -373,6 +374,21 @@ class CrossPlatformPinTest(unittest.TestCase):
                 self.assertNotIn(b'mutlak bir yol degil', done.stdout)
                 if '--human' not in argv:
                     json.loads(done.stdout)  # the JSON contract holds
+
+    def test_explicit_state_is_used_and_the_foreign_pin_is_not_mentioned(self):
+        # #1769: --state chooses the folder for this run, so there is no fallback to warn about.
+        pin(self.vault, FOREIGN_PIN)
+        before = (self.vault / '.beyin-runtime.json').read_bytes()
+        chosen = self.root / 'secilen-state'
+        for args in (['--state', str(chosen)], [f'--state={chosen}']):
+            for command in (['init'], ['sync'], ['recover']):
+                with self.subTest(args=args, command=command):
+                    done = run_python(self.vault / 'beyin.py', [*args, *command], self.vault, self.env)
+                    self.assertEqual((done.returncode, done.stderr), (0, b''))
+        started = run_python(self.vault / 'beyin.py', ['--state', str(chosen), 'init'], self.vault, self.env)
+        self.assertEqual(json.loads(started.stdout)['state'], str(chosen))
+        self.assertEqual((self.vault / '.beyin-runtime.json').read_bytes(), before)
+        self.assertEqual(list((self.root / 'home').rglob('beyin-v3')), [], 'the default state folder is not touched')
 
     @unittest.skipIf(sys.platform == 'win32', 'a colon is not a valid Windows path character')
     def test_absolute_posix_pin_with_colon_and_backslash_is_used_as_is(self):
@@ -763,6 +779,56 @@ class LeadingGlobalOptionsTest(unittest.TestCase):
         edit_payload = json.loads(out2.getvalue())
         self.assertEqual(edit_payload['status'], 'written')
         self.assertEqual(note_path.read_bytes(), b'# TTY Note Updated\n')
+
+    def test_leading_state_and_vault_reach_the_entry_commands(self):
+        # #1769: update, kapi and the others are dispatched here, not by the installed CLI's parser.
+        other = self.root / 'baska-state'
+        for args in (['--state', str(other)], [f'--state={other}'], ['--vault', str(self.vault), '--state', str(other)]):
+            for command, expected in ((['yakala', 'liste'], 0), (['durum'], 0), (['web', 'durum'], 0),
+                                      (['recover'], 0), (['rollback'], 1)):
+                with self.subTest(args=args, command=command):
+                    result = self.run_entry(*args, '--json', *command)
+                    self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                    self.assertNotIn(b'invalid choice', result.stderr)
+        inside = self.run_entry('--state', str(self.vault / 'icerde'), 'recover')
+        self.assertEqual(inside.returncode, 1)
+        self.assertIn('--state must be outside the vault', inside.stderr.decode('utf-8'))
+        self.assertFalse((self.vault / 'icerde').exists())
+
+    def test_entry_commands_get_the_given_state_and_their_own_arguments(self):
+        entry = self.load_entry_module('v3_entry_leading_state')
+        other, calls = self.root / 'verilen-state', []
+        def cli(name):
+            return SimpleNamespace(main=lambda argv, vault, state, **_: calls.append((name, argv, vault, state)) or 0)
+        updater = SimpleNamespace(rollback=lambda vault, state: calls.append(('update', ['rollback'], vault, state)) or {},
+                                  recover=lambda vault, state: calls.append(('update', ['recover'], vault, state)) or {})
+        fakes = {'beyin_v3_yakala': cli('yakala'), 'beyin_v3_kapi': cli('kapi'), 'beyin_v3_web': cli('web'),
+                 'beyin_v3_update': updater}
+        original_path = sys.path[:]
+        try:
+            with patch.object(entry, '__file__', str(self.vault / 'beyin.py')), patch.dict(sys.modules, fakes), \
+                 patch.object(sys, 'stdout', io.StringIO()), patch.dict(os.environ, self.env, clear=False):
+                for command, name, argv in ((['yakala', 'liste'], 'yakala', ['liste']), (['kapi', 'kur'], 'kapi', ['kapi', 'kur']),
+                                            (['web', 'durum'], 'web', ['durum']), (['rollback'], 'update', ['rollback']),
+                                            (['recover'], 'update', ['recover'])):
+                    for leading, state in (([], self.state), (['--state', str(other)], other), ([f'--state={other}'], other),
+                                           (['--state', str(self.root / 'x'), '--vault', str(self.vault), '--state', str(other)], other)):
+                        with self.subTest(command=command, leading=leading):
+                            calls.clear()
+                            self.assertEqual(entry.main([*leading, *command]), 0)
+                            self.assertEqual(calls, [(name, argv, self.vault, state)])
+        finally:
+            sys.path[:] = original_path
+
+    def test_entry_command_refuses_another_vault(self):
+        another = self.root / 'baska-kasa'
+        another.mkdir()
+        for command in (['recover'], ['yakala', 'liste'], ['durum']):
+            with self.subTest(command=command):
+                result = self.run_entry('--vault', str(another), '--json', *command)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(str(another / 'beyin.py'), json.loads(result.stderr)['message'])
+        self.assertEqual(list(another.iterdir()), [])
 
     def test_no_subcommand_with_vault_defaults_to_doctor_and_preserves_help_and_errors(self):
         direct_human = self.run_entry('doctor', '--human')

@@ -2381,6 +2381,8 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
+# Commands with their own small CLI below; the installed CLI's parser does not know them.
+_ENTRY_COMMANDS = frozenset(('yakala', 'bagla', 'ayir', 'durum', 'kapi', 'web', 'update', 'rollback', 'recover'))
 _ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
                                    'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
@@ -2418,6 +2420,23 @@ def _scan_leading_argv(argv):
             continue
         return arg, False
     return None, can_default
+
+
+def _leading_values(argv):
+    """The --vault/--state values typed before the subcommand, and argv from the subcommand on (#1769)."""
+    values, i = {}, 0
+    while i < len(argv):
+        flag, inline, value = argv[i].partition('=')
+        if flag not in _GLOBAL_VALUE_FLAGS:
+            break
+        if not inline:
+            i += 1
+            if i == len(argv) or argv[i] == '-h' or argv[i].startswith('--'):
+                break  # a flag without its value: argparse reports it
+            value = argv[i]
+        values[flag] = value
+        i += 1
+    return values, argv[i:]
 
 
 def _extract_command(argv):
@@ -2493,7 +2512,10 @@ def main(argv=None):
         _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
-        if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
+        given, rest = _leading_values(argv)
+        if given.get('--state'):
+            state = Path(given['--state'])  # chosen for this run: the pin is not used, so nothing to warn about
+        elif isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
             cli = load_cli(directory)
             state = cli.resolve_state(vault, Path(raw_state))
             try:
@@ -2521,6 +2543,16 @@ def main(argv=None):
                       'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
                       'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
                       'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
+        if given and rest and rest[0] in _ENTRY_COMMANDS:
+            argv = rest
+            cli = cli or load_cli(directory)
+            named = Path(given.get('--vault') or vault).expanduser().resolve()
+            if named != vault and not (named.exists() and named.samefile(vault)):
+                raise ValueError(command + ' yalniz kendi kasasinda calisir; o kasanin beyin.py dosyasini kullanin: ' +
+                                 str(named / 'beyin.py'))
+            state = state.expanduser().resolve()
+            if cli.state_inside_vault(state, vault):
+                raise ValueError('--state must be outside the vault')
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
