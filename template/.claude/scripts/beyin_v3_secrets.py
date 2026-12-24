@@ -409,6 +409,11 @@ _XML_SECRET = re.compile(
 
 # Blanks between two arguments of a command, also over a backslash at the end of a line.
 _ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
+# The .exe of a Windows tool. A full path with spaces is quoted, so the closing quote of the
+# path may follow it ("C:\Program Files\...\mysql.exe" -u root -p...). Without .exe a quoted
+# name stays text: find -name "mysql" -print is a search.
+_PATH_QUOTE = r"""(?:(?<=\.exe)\\{0,8}["'])?"""
+_EXE = r"(?:\.exe)?" + _PATH_QUOTE
 # curl -u / --user and proxy credentials of one command (user:password, quoted
 # or unquoted, with optional preceding flags). The short option may end a cluster
 # of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
@@ -424,7 +429,7 @@ def _curl_credential(name, letter):
     option = (r"(?:--" + name + "(?:" + _ARG_GAP + r"|=)|(?-i:-[0-46aBfgGiIjJklLMnNOpqRsSvZ#]*" + letter + ")"
               r"(?:" + _ARG_GAP + r"""|(?=\\{0,8}["']|[^\s"':;,\x60]{0,256}:)))""")
     return re.compile(
-        r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
+        r"""(?i)(?a:(?<![a-z0-9_-]))curl""" + _EXE +
         r"""(?:""" + _ARG_GAP + r"""(?!""" + option + _CURL_USER_VALUE + r"""|&&|\|\||[;|&])"""
         r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
         r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
@@ -467,15 +472,15 @@ _ARG_WORD = _ARG_GAP + "(?!-)" + _ARG
 
 def _own_options(flag, words, most=24):
     """Options of the tool before its password flag, each with at most `words` plain words after it."""
-    return ("(?:" + _ARG_GAP + "(?=-)(?!(?-i:" + flag + "))" + _ARG
+    return (_PATH_QUOTE + "(?:" + _ARG_GAP + "(?=-)(?!(?-i:" + flag + "))" + _ARG
             + "(?:" + _ARG_WORD + "){0,%d}){0,%d}?" % (words, most))
 
 
 _SHORT_PASSWORD_FLAG = re.compile(
     r"(?i)(?a:(?<![a-z0-9_-]))(?:"
-    r"sshpass(?:\.exe)?(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
+    r"sshpass" + _EXE + "(?:" + _ARG_GAP + "(?-i:-v|-P(?:" + _ARG_GAP + ")?" + _ARG + ")){0,4}?"
     + _ARG_GAP + "(?-i:-p)(?:" + _ARG_GAP + ")?"
-    r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?(?:\.exe)?"
+    r"|(?:mysql|mariadb)(?:-?(?:dump|admin|import|check|show|slap|pump|binlog|upgrade|sh)|_upgrade)?" + _EXE +
     # Several words (mysqldump db table -u root) need a client option after them.
     r"(?:(?:" + _ARG_WORD + "){2,6}(?=" + _ARG_GAP + "(?-i:-[uh]|--user|--host))|" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
