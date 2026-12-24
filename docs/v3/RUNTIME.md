@@ -432,7 +432,9 @@ görmek için bayraksız `project-scope list` kullan.
   kendi okuyucularının da görebildiği notları listeler: notun proje kapsamı (`project` alanı
   veya `.beyin-projects.json` klasörü) MOC dosyasının kapsamıyla aynı olmalı, görünürlüğü
   MOC'unkinden dar olmamalı (`visibility: public` bir MOC yalnız public notları listeler) ve
-  `trust: untrusted` ya da reddedilmiş çıkarım olmamalı. İç içe kapsamda her proje klasörü için
+  `trust: untrusted` ya da reddedilmiş çıkarım olmamalı. `remote_allowed: false`,
+  `sensitivity: sensitive` ya da `.beyin-remote.json` ile yerelde tutulan notun başlığı yalnız
+  kendisi de yerelde tutulan bir MOC'a yazılır (`skipped.local_only`). İç içe kapsamda her proje klasörü için
   ayrı `moc --folder <klasör>` çalıştır; atlanan notlar çıktıdaki `skipped` sayılarında görünür.
   Yolunda `[`, `]`, `|`, `#`, `^`, satır sonu veya MOC işaret metni geçen not wikilink ile
   bağlanamaz; listeye girmez ve `skipped.unlinkable` içinde sayılır.
