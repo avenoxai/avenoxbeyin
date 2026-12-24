@@ -22,7 +22,7 @@ import tempfile
 import unicodedata
 import unittest
 
-from v3_package_helpers import ROOT, inherited_env, isolated_env
+from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env
 
 INSTALLER = ROOT / 'scripts/install_v3.py'
 CLI = ROOT / 'scripts/beyin_v3.py'
@@ -156,6 +156,38 @@ class VaultSpellingTest(unittest.TestCase):
         blocking, foreign = writelog.restore_journals(self.typed, {'notes/zebra.md'}, store=store)
         self.assertEqual([name for name, _ in blocking], ['a' * 24])
         self.assertEqual([name for name, _ in foreign], [] if link is None else ['b' * 24])
+
+    def test_an_update_made_under_one_spelling_is_undone_and_recovered_under_the_other(self):
+        def run(vault, *args):
+            return self.run_python(vault / 'beyin.py', '--json', *args)
+
+        def done(result, status):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['status'], status)
+
+        package = build_package(self.base / 'next.zip', '99.0.0', self.env)
+        before = (self.real / '.beyin-version').read_text(encoding='utf-8')
+        done(run(self.real, 'update', '--package', package), 'updated')
+        # Stopped at its last step: the journal is still there beside the finished backup.
+        journal = self.state / 'update-journal.json'
+        journal.write_bytes((self.state / 'last-update.json').read_bytes())
+        done(run(self.typed, 'recover'), 'recovered')
+        self.assertFalse(journal.exists())
+        # Moved, with a link left under the old name: that is a move, not a spelling.
+        moved, link = self.base / 'Tasinan', self.real
+        os.rename(self.real, moved)
+        try:
+            os.symlink(moved, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            link = None
+        refused = run(moved, 'rollback')
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn('belongs to another vault', json.loads(refused.stderr)['message'])
+        if link is not None:
+            link.unlink()
+        os.rename(moved, self.real)
+        done(run(self.typed, 'rollback'), 'rolled_back')
+        self.assertEqual((self.real / '.beyin-version').read_text(encoding='utf-8'), before)
 
     def test_a_link_under_another_name_is_still_another_vault(self):
         self.cli(self.real, 'sync')
