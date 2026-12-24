@@ -345,12 +345,48 @@ def _step_end(content, start, end):
     return start + len(lines[0]) + len(above)
 
 
-def _refuse_open_fence(above, heading):
-    """A step below a fence that never closes is code: its topic is not found again and each step adds one."""
-    if fence := _left_open(above):
+# A code block that opens on the line of its list item, as "- ```sh". headings() reads only its closing
+# line, as the opening of another block.
+_ITEM_FENCE = re.compile(r"([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)+)(`{3,}(?=[^`]*$)|~{3,})")
+
+
+def _without_item_fences(text):
+    """text without the blocks of _ITEM_FENCE. Closed or not, such a block ends with its list item."""
+    kept, fence, column = [], "", 0
+    for line in text.splitlines(keepends=True):
+        bare = line.strip()
+        if fence and bare and len(re.match(r"[ \t]*", line)[0].expandtabs(4)) < column:
+            fence = ""
+        if fence:
+            if bare.startswith(fence) and not bare.strip(fence[0]):
+                fence = ""
+        elif opened := _ITEM_FENCE.match(line):
+            fence, column = opened[2], len(opened[1].expandtabs(4))
+        else:
+            kept.append(line)
+    return "".join(kept)
+
+
+def _refuse_open_fence(above, heading, known=False):
+    """A step below a fence that never closes is code: its topic is not found again and each step adds one.
+
+    A closed block of _ITEM_FENCE is no reason to refuse, unless it hides a topic: a hidden one would be added
+    again, and its text would take the step of a known topic, with which above then begins."""
+    above = above.removeprefix("\ufeff")
+    plain = _without_item_fences(above)
+    if fence := _left_open(plain):
         raise HiddenThread(f"Threads has a code block that is never closed ({fence.strip()}), so a step for "
                            f"{heading!r} would become part of it; close the block and send the step again. "
                            "No Threads step of this request was written")
+    if plain == above:
+        return
+    titles = [plain[start:].splitlines()[0].rstrip() for level in (1, 2, 3) for start in _line_headings(plain, level)]
+    if len(titles) > 1 if known else (_left_open(above) or f"### {heading}" in titles):
+        line = next(line.strip() for line in above.splitlines() if _ITEM_FENCE.match(line))
+        raise HiddenThread(f"Threads has a code block that opens on the line of a list item ({line[:60]!r}) and "
+                           f"hides the topics below it, so a step for {heading!r} would land in the wrong place; "
+                           f"move the {_ITEM_FENCE.match(line)[2]} to its own line below the item and send the "
+                           "step again. No Threads step of this request was written")
 
 
 def _prepare_threads(content, threads, session):
@@ -414,7 +450,7 @@ def _prepare_threads(content, threads, session):
                 if line in body.splitlines():
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
-                _refuse_open_fence(content[:step_end], heading)
+                _refuse_open_fence(content[matches[0].start():step_end], heading, known=True)
                 last = content.find(placed[heading], start, end) if heading in placed else -1
                 if step_end < end and last >= 0:
                     step_end = last + len(placed[heading])
