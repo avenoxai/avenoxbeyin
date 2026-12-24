@@ -2128,6 +2128,10 @@ class SyncEngine:
             if before['status'] == 'done' and before['completion_contract'] == 'strict':
                 linked = self._ref_identities(before['evidence_refs']) if 'evidence_refs' in changes else None
             metadata.update(changes)
+            # Triage and recency read this stamp, so a task that carries it must not keep its creation
+            # day. A task without the key (hand-written, or dated by an Obsidian alias) gets none.
+            if 'updated_at' in metadata and 'updated_at' not in changes:
+                metadata['updated_at'] = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')
             metadata['revision'] = expected_revision + 1
             # The criterion is judged as it stood before completion, so neither it nor the
             # opt-in can arrive with the closing update. Compared exactly, as stored.

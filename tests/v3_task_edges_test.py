@@ -50,6 +50,27 @@ class TaskEdgesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "updated_at must be an ISO date or timestamp"):
             self.engine.update_task('edge-task', 1, {'updated_at': '2025-13-45'})
 
+    def test_task_update_refreshes_updated_at_unless_one_is_given(self):
+        old = dict(self.metadata, created_at='2026-01-05', updated_at='2026-01-05')
+        self.engine.task_create('tasks/edge.md', 'Test body.', old)
+        before = datetime.now().strftime('%Y-%m-%d')
+        updated = self.engine.update_task('edge-task', 1, {'status': 'waiting'})
+        self.assertIn(updated['updated_at'], (before, datetime.now().strftime('%Y-%m-%d')))
+        self.assertEqual(updated['created_at'], '2026-01-05')
+        meta, _ = parse((self.vault / 'tasks/edge.md').read_text(encoding='utf-8'))
+        self.assertEqual(meta['updated_at'], updated['updated_at'])
+        given = self.engine.update_task('edge-task', 2, {'updated_at': '2026-02-01'})
+        self.assertEqual(given['updated_at'], '2026-02-01')
+
+    def test_task_update_adds_no_updated_at_to_a_task_without_one(self):
+        (self.vault / 'tasks').mkdir()
+        hand = self.vault / 'tasks/hand.md'
+        hand.write_text('---\nid: hand-task\nkind: task\nrevision: 1\nstatus: active\nowner: Tester\n---\nElle.\n',
+                        encoding='utf-8')
+        self.engine.sync()
+        self.engine.update_task('hand-task', 1, {'status': 'waiting'})
+        self.assertNotIn('updated_at', parse(hand.read_text(encoding='utf-8'))[0])
+
     def test_task_files_from_older_versions_stay_indexed(self):
         """Status and date checks guard task-create/task-update only. A task file an older
         version wrote (or a hand edit) and an Obsidian `updated` date must not drop out of
