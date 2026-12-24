@@ -46,8 +46,9 @@ class Refused(Exception):
 
 
 # The runtime modules the pack takes its rules and writer from, all from the vault's own scripts.
-RUNTIME = ('beyin_v3', 'beyin_v3_index', 'beyin_v3_jev', 'beyin_v3_observations', 'beyin_v3_projections',
-           'beyin_v3_secrets', 'beyin_v3_sync')
+RUNTIME = ('beyin_v3', 'beyin_v3_index', 'beyin_v3_jev', 'beyin_v3_mutation', 'beyin_v3_observations',
+           'beyin_v3_projections', 'beyin_v3_secrets', 'beyin_v3_sync')
+_DEFAULT_STATE = re.compile(r'/beyin-v3/[0-9a-f]{16}/?')
 
 
 def _runtime(vault):
@@ -75,25 +76,32 @@ def _runtime(vault):
         raw_state = json.loads(config.read_text(encoding='utf-8')).get('state')
         pinned = Path(raw_state).expanduser() if isinstance(raw_state, str) else None
         state = core.resolve_state(root, pinned) if pinned is not None and pinned.is_absolute() else core.default_state(root)
-        excluded, _ = index.exclusions(state, root)
+        if pinned is not None and Path(state).resolve() != pinned.resolve() and not _DEFAULT_STATE.search(
+                raw_state.replace('\\', '/')):
+            raise Refused('kasanın kayıtlı state klasörü bu bilgisayarda kullanılamıyor; gizli anahtar listen '
+                          'okunamadığı için hiçbir şey dışa aktarılmadı: ' + raw_state)
+        excluded, report = index.exclusions(state, root)
         return SimpleNamespace(
             parse=sync.parse, instant=modules['beyin_v3_projections']._receipt_instant,
             identity=observations._identity, open_private_new=observations.open_private_new,
-            remote_gate=modules['beyin_v3_jev'].remote_gate, sensitive_source=core.sensitive_source,
-            untrusted=core._untrusted,
+            advisor_gate=modules['beyin_v3_jev'].advisor_gate, privacy_marks=modules['beyin_v3_mutation']._privacy_marks,
+            sensitive_source=core.sensitive_source,
             redact=modules['beyin_v3_secrets'].redact, state=state,
-            folder_excluded=any(index.dir_key(part) in excluded for part in Path(FOLDER).parts))
+            folder_excluded=index.path_excluded(FOLDER + '/x', excluded, index.root_keys(report)))
     except (ImportError, AttributeError, TypeError, OSError, ValueError):
         raise old from None
 
 
 def _remote_gate(vault, runtime):
-    """The core's one remote-send decision, with the vault's `.beyin-remote.json`."""
+    """The core's one remote-send decision (`remote_allowed: false`, visibility, sensitivity,
+    `.beyin-remote.json`, session logs), then its privacy marks: private, untrusted and the policy
+    fields in any spelling of the key (`Remote_Allowed`)."""
     from types import SimpleNamespace
     try:
-        return runtime.remote_gate(SimpleNamespace(vault_root=Path(os.path.abspath(vault))))
+        gate = runtime.advisor_gate(SimpleNamespace(vault_root=Path(os.path.abspath(vault))))
     except ValueError as error:
         raise Refused(f'.beyin-remote.json kullanılamıyor, hiçbir şey dışa aktarılmadı: {error}') from None
+    return lambda record: gate(record) and not runtime.privacy_marks(record)
 
 
 def _approved(metadata, runtime):
@@ -127,11 +135,8 @@ def _clean(runtime, *texts):
 
 
 def _exportable(source, metadata, words, allowed, runtime):
-    """The rules every outgoing record passes: the remote gate (visibility with private aliases and
-    tags, `remote_allowed: false`, sensitivity, `.beyin-remote.json`), the trust gate of retrieval,
-    the sensitive folder rule, and the secret screen on the words that leave."""
-    record = dict(metadata, source=source)
-    return (not runtime.sensitive_source(source) and allowed(record) and not runtime.untrusted(record)
+    """The remote gate, the sensitive folder rule, and the secret screen on the words that leave."""
+    return (not runtime.sensitive_source(source) and allowed(dict(metadata, source=source))
             and _clean(runtime, *words))
 
 
@@ -143,20 +148,21 @@ def cases(vault, runtime):
     found, unreadable, withheld = [], 0, 0
     if not runtime.folder_excluded and folder.is_dir():
         for path in sorted(folder.glob('*.md')):
-            source = path.relative_to(root).as_posix()
             try:
+                # The name as the disk has it (`Notes/` on Windows), which the vault's search also gives.
+                source = path.resolve().relative_to(real_root).as_posix()
                 # The file and every folder above it inside the vault are themselves, not links.
-                if path.is_symlink() or path.resolve().relative_to(real_root).as_posix() != source:
+                if path.is_symlink() or source.casefold() != path.relative_to(root).as_posix().casefold():
                     raise ValueError('redirected')
                 metadata, body = runtime.parse(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
+                if not _approved(metadata, runtime) or path.stem != metadata['observation_of']:
+                    continue  # `observation approve` names the note by its id: notes/gozlemler/<id>.md
+                words = _approved_words(metadata, body, runtime)
+                if words is None or not _exportable(source, metadata, words, allowed, runtime):
+                    withheld += 1  # a number only: neither its words nor its name leave the vault
+                    continue
+            except (OSError, ValueError, TypeError, AttributeError):  # also fields of a wrong type
                 unreadable += 1  # a count only: a file name can say what the note is about
-                continue
-            if not _approved(metadata, runtime) or path.stem != metadata['observation_of']:
-                continue  # `observation approve` names the note by its id: notes/gozlemler/<id>.md
-            words = _approved_words(metadata, body, runtime)
-            if words is None or not _exportable(source, metadata, words, allowed, runtime):
-                withheld += 1  # a number only: neither its words nor its name leave the vault
                 continue
             found.append({'id': source, 'observation_type': metadata['observation_type'],
                           'expected': words[0], 'quotes': [words[1]]})
@@ -165,10 +171,14 @@ def cases(vault, runtime):
 
 def _outside(vault, out):
     target = Path(os.path.abspath(out))
-    root = Path(os.path.abspath(vault))
-    for candidate in (target, target.resolve()):
-        if candidate == root or root in candidate.parents or root.resolve() in candidate.parents:
-            raise Refused('çıktı kasanın içine yazılamaz: ' + str(target))
+    for path in (target, target.resolve()):
+        for folder in (path, *path.parents):
+            try:
+                inside = os.path.samefile(folder, vault)  # one folder has many spellings
+            except OSError:
+                continue  # not there yet
+            if inside:
+                raise Refused('çıktı kasanın içine yazılamaz: ' + str(target))
     return target
 
 
@@ -185,47 +195,62 @@ def _write_new(target, data, open_private_new):
     try:
         with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)
-    except BaseException:
+    except BaseException as error:
         target.unlink(missing_ok=True)  # never a half file
+        if isinstance(error, (OSError, ValueError)):
+            raise Refused(f'dosya yazılamadı: {target}: {error}') from None
         raise
 
 
 def _search(root, situation, project):
-    """The records `beyin.py context` gives an agent for this text, read without a sync."""
+    """What `beyin.py context` gives an agent for this text, read without a sync: the records and how
+    many notes it left out because they changed after the last sync."""
     query = {'query': situation, **({'project': project} if project else {})}
     try:
         done = subprocess.run(
             [sys.executable, '-X', 'utf8', str(root / 'beyin.py'), '--json', 'context', '--no-sync', '--file', '-'],
-            input=json.dumps(query), capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=root,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'), timeout=120)
+            input=json.dumps(query), capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=root, timeout=120)
         result = json.loads(done.stdout) if done.returncode == 0 else {}
-        return [dict(record, source=str(record['source']), text=str(record['text'])) for record in result['records']]
+        records = [dict(record, source=str(record['source']), text=str(record['text'])) for record in result['records']]
+        return records, int(result.get('stale_count') or 0)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         raise Refused('kasanın araması çalışmadı (beyin.py context --no-sync); beyin.py doctor ile bak') from None
 
 
+def _deliverable(root, record, allowed, runtime):
+    """The record passes the gate, and so does the file of each note its text comes from. The whole
+    file is screened for secrets: the search can cut the text in the middle of one."""
+    try:
+        if not allowed(record):
+            return False
+        for source in [record['source'], *(note['source'] for note in record.get('homepage_dependencies', []))]:
+            whole = (root / source).read_text(encoding='utf-8')
+            if not allowed(dict(runtime.parse(whole)[0], source=source)) or not _clean(runtime, source, whole):
+                return False
+        return _clean(runtime, record['text'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False  # a note that cannot be checked stays in
+
+
 def context(vault, cases_file, situations_file, out, project, runtime):
-    """One file per situation for the evaluator, and `ulasan.json`: whose note it was given."""
-    check(cases_file, situations_file)
-    _, rows = _rows(cases_file, situations_file, 'situation')
+    """One file per situation for the evaluator, and `ulasan.json`: whose approved words it was given."""
+    known, rows = _checked(cases_file, situations_file)
     root = Path(os.path.abspath(vault))
     folder = _outside(vault, out)
     allowed = _remote_gate(vault, runtime)
-    files, reached = [], []
+    files, reached, found, stale = [], [], 0, 0
     for number, (ident, row) in enumerate(rows.items(), 1):
-        records = _search(root, row['situation'], project)
-        kept = []
-        for record in records:
-            source, text = record['source'], record['text']
-            try:
-                whole = (root / source).read_text(encoding='utf-8')  # the text can be cut inside a secret
-            except (OSError, ValueError):
-                continue
-            if allowed(record) and _clean(runtime, source, text, whole):
-                kept.append({'source': source, 'text': text})
+        records, changed = _search(root, row['situation'], project)
+        found, stale = found + len(records), max(stale, changed)
+        kept = [{'source': record['source'], 'text': record['text']} for record in records
+                if _deliverable(root, record, allowed, runtime)]
+        expected = _plain(known[ident]['expected'])
         name = f'{number}.json'
         files.append((name, {'situation': row['situation'], 'context': kept}))
-        reached.append({'id': ident, 'file': name, 'reached': any(note['source'] == ident for note in kept),
+        reached.append({'id': ident, 'file': name,
+                        # The search can deliver the note without the approved words: it cuts long texts.
+                        'reached': any(note['source'].casefold() == ident.casefold() and expected in _plain(note['text'])
+                                       for note in kept),
                         'withheld': len(records) - len(kept)})
     try:
         folder.mkdir()
@@ -238,7 +263,8 @@ def context(vault, cases_file, situations_file, out, project, runtime):
         shutil.rmtree(folder, ignore_errors=True)  # this run made it: never a half set
         raise
     return {'durum': len(reached), 'ulasan': sum(row['reached'] for row in reached),
-            'disa_aktarilmayan': sum(row['withheld'] for row in reached), 'yol': str(folder)}
+            'bulunan_not': found, 'disa_aktarilmayan': sum(row['withheld'] for row in reached),
+            'eskimis_not': stale, 'yol': str(folder)}
 
 
 def _load(path):
@@ -250,7 +276,14 @@ def _load(path):
 
 def _rows(cases_file, rows_file, field, allowed=None):
     """The rows by id, after every id of the cases appears exactly once."""
-    known = {case['id']: case for case in _load(cases_file)['cases']}
+    data = _load(cases_file)
+    found = data.get('cases') if isinstance(data, dict) else None
+    if not isinstance(found, list) or not all(
+            isinstance(case, dict) and isinstance(case.get('id'), str) and isinstance(case.get('expected'), str)
+            and isinstance(case.get('quotes'), list) and all(isinstance(quote, str) for quote in case['quotes'])
+            for case in found):
+        raise Refused(f'{cases_file}: `tanima.py cases` çıktısı değil')
+    known = {case['id']: case for case in found}
     rows = _load(rows_file)
     if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get('id'), str) for row in rows):
         raise Refused(f'{rows_file}: [{{"id": ..., "{field}": ...}}] listesi bekleniyor')
@@ -272,18 +305,25 @@ def _rows(cases_file, rows_file, field, allowed=None):
 
 
 def _plain(value):
+    """Letters and digits only, so that a comma, a dash, bold marks or a hidden character hide nothing."""
     folded = unicodedata.normalize('NFC', value).casefold().replace('i\u0307', 'i').replace('ı', 'i')
-    return ' '.join(folded.split())
+    visible = ''.join(char for char in folded if unicodedata.category(char) != 'Cf')
+    return ' '.join(re.findall(r'[^\W_]+', visible))
 
 
-def check(cases_file, situations_file):
+def _checked(cases_file, situations_file):
+    """The cases and situations by id, after no situation names its observation."""
     known, rows = _rows(cases_file, situations_file, 'situation')
     leaks = [ident for ident, row in rows.items()
              if any(needle and needle in _plain(row['situation'])
                     for needle in map(_plain, [known[ident]['expected'], *known[ident]['quotes']]))]
     if leaks:
         raise Refused('\n'.join('durum gözlemi söylüyor: ' + ident for ident in leaks))
-    return f'{len(rows)} durum hazır'
+    return known, rows
+
+
+def check(cases_file, situations_file):
+    return f'{len(_checked(cases_file, situations_file)[1])} durum hazır'
 
 
 def score(cases_file, context_file, verdicts_file):

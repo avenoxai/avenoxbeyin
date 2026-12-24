@@ -191,6 +191,7 @@ class TanimaPackTest(unittest.TestCase):
             'visibility': {'visibility': 'private'}, 'alias': {'gizli': True}, 'tag': {'tags': ['private/health']},
             'local': {'remote_allowed': False}, 'sensitivity': {'sensitivity': 'secret'},
             'untrusted': {'trust': 'untrusted'}, 'case': {'Visibility': 'private'},
+            'localcase': {'remote_allowed': True, 'Remote_Allowed': False}, 'sensitivitycase': {'SENSITIVITY': 'secret'},
         }
         for name, extra in withheld.items():
             text, quote = f'WITHHELD_TEXT_{name}', f'WITHHELD_QUOTE_{name}'
@@ -225,7 +226,8 @@ class TanimaPackTest(unittest.TestCase):
             (self.vault / f'notes/gozlemler/{ident}.md').write_bytes(
                 render(metadata, f'# {text}\n\n{text}\n\nKanıt: "{quote}"\n').encode('utf-8'))
         summary, dump = self.exported()
-        self.assertEqual(summary['vaka'], 2)
+        # status: Untrusted is no current approval, so it is not counted as withheld either.
+        self.assertEqual((summary['vaka'], summary['disa_aktarilmayan']), (2, 4))
         self.assertNotIn('WITHHELD_', dump)
 
     def test_pinned_state_secret_rules_are_used(self):
@@ -241,6 +243,43 @@ class TanimaPackTest(unittest.TestCase):
         summary, dump = self.exported()
         self.assertEqual(summary['vaka'], 0)
         self.assertEqual(json.loads(dump)['cases'], [])
+
+    def test_a_custom_state_of_another_system_stops_the_export(self):
+        # The user's own secret list is in that state folder, so nothing can be proven clean.
+        path = self.vault / '.beyin-runtime.json'
+        pin = json.loads(path.read_text(encoding='utf-8'))
+        for foreign in ('/srv/beyin-state', 'Q:/beyin-state'):
+            if Path(foreign).is_absolute():
+                continue  # this system can use it
+            path.write_text(json.dumps(dict(pin, state=foreign)), encoding='utf-8')
+            out = self.work / 'cases.json'
+            result = self.run_script('cases', '--vault', str(self.vault), '--out', str(out), ok=False)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertFalse(out.exists())
+
+    def test_a_folder_that_only_the_vault_root_excludes_is_not_read(self):
+        (self.state / 'index-root.json').write_text('{"root_excluded_dirs": ["notes"]}', encoding='utf-8')
+        summary, _ = self.exported()
+        self.assertEqual(summary['vaka'], 0)
+
+    def test_one_malformed_note_does_not_stop_the_others(self):
+        ident = self.write_approval(0, 'BAD_TEXT reading', 'BAD_QUOTE words')
+        path = self.vault / f'notes/gozlemler/{ident}.md'
+        path.write_text(path.read_text(encoding='utf-8').replace('"quote": "BAD_QUOTE', '"quote": "\\ud800'), encoding='utf-8')
+        self.policy({'local_only_folders': ['Yerel']})
+        self.write_approval(0, 'DEPS_TEXT reading', 'DEPS_QUOTE words', homepage_dependencies='x')
+        summary, dump = self.exported()
+        self.assertEqual((summary['vaka'], summary['okunamayan']), (2, 2))
+        self.assertNotIn('_TEXT', dump)
+
+    @unittest.skipUnless(os.path.normcase('A') == 'a', 'needs file names without case')
+    def test_a_notes_folder_in_another_case_is_read(self):
+        (self.vault / 'notes').rename(self.vault / 'notes-moved')
+        (self.vault / 'notes-moved').rename(self.vault / 'Notes')
+        self.engine.sync()
+        _, folder, _ = self.context({APPROVED[0][1]: 'Prepare the weekly digest'})
+        rows = json.loads((folder / 'ulasan.json').read_text(encoding='utf-8'))
+        self.assertEqual((len(rows), sum(row['reached'] for row in rows)), (2, 1))
 
     def write_approval(self, number, text, quote, header=None, body=None, **extra):
         """An approval-shaped note made by hand, with the id of its words unless extra says otherwise."""
@@ -346,7 +385,8 @@ class TanimaPackTest(unittest.TestCase):
         first = data['cases'][0]['id']
         text = next(case['expected'] for case in data['cases'] if case['id'] == first)
         quote = next(q for _, t, q in APPROVED if t == text)
-        for leak in (text.upper(), 'Remember: ' + quote, ' '.join(quote.lower().split())):
+        for leak in (text.upper(), 'Remember: ' + quote, ' '.join(quote.lower().split()),
+                     '**' + quote.replace(' ', ', ', 1) + '**', quote.replace(' ', '-'), quote[:3] + '\u200b' + quote[3:]):
             path = self.write('situations.json', self.situations(data, **{first: {'situation': leak}}))
             result = self.run_script('check', '--cases', str(out), '--situations', str(path), ok=False)
             self.assertEqual(result.returncode, 2, leak)
@@ -402,15 +442,17 @@ class TanimaPackTest(unittest.TestCase):
         self.note('notes/sensitive.md', {'sensitivity': 'sensitive'}, body.format('sensitive'))
         self.note('Yerel/folder.md', {}, body.format('folder'))
         self.note('notes/secret.md', {}, body.format('secret') + secret + '\n')
+        self.note('notes/localcase.md', {'REMOTE_ALLOWED': False}, '# Vexmoor\n\nVexmoor CANARY_localcase\n')
         self.engine.sync()
-        _, folder, _ = self.context({APPROVED[0][1]: 'Write the quillfern offer'})
+        _, folder, _ = self.context({APPROVED[0][1]: 'Write the quillfern offer', APPROVED[1][1]: 'Vexmoor'})
         row, seen = self.delivered(folder)[self.sources[APPROVED[0][1]]]
         self.assertEqual(seen['situation'], 'Write the quillfern offer')
         self.assertIn('notes/open.md', [note['source'] for note in seen['context']])
         self.assertIn('CANARY_open', json.dumps(seen))
+        self.assertEqual(self.delivered(folder)[self.sources[APPROVED[1][1]]][0]['withheld'], 1)
         self.assertEqual(row['withheld'], 4)  # the private note never leaves the vault's own search
         everything = ''.join(path.read_text(encoding='utf-8') for path in folder.iterdir())
-        for name in ('local', 'private', 'sensitive', 'folder', 'secret'):
+        for name in ('local', 'private', 'sensitive', 'folder', 'secret', 'localcase'):
             self.assertNotIn('CANARY_' + name, everything)
             self.assertNotIn(name + '.md', everything)
         self.assertNotIn(secret, everything)
@@ -424,6 +466,30 @@ class TanimaPackTest(unittest.TestCase):
         self.assertFalse(rows[self.sources[jargon]][0]['reached'])
         # The evaluator's file does not say which case it is.
         self.assertEqual(sorted(rows[self.sources[jargon]][1]), ['context', 'situation'])
+
+    def test_a_session_log_and_a_note_with_a_cut_secret_stay_in(self):
+        self.note('daily/2026-12-20.md', {}, '# Quillfern day\n\nQuillfern CANARY_daily\n')
+        # The search cuts a long note; its secret is only in the part that is cut.
+        self.note('notes/long.md', {}, '# Quillfern long\n\nQuillfern CANARY_long\n' + 'filler words here\n' * 3000
+                  + 'ghp_' + 'Z9y8X7w6' * 4 + '\n')
+        self.engine.sync()
+        _, folder, _ = self.context({APPROVED[0][1]: 'Quillfern'})
+        row, seen = self.delivered(folder)[self.sources[APPROVED[0][1]]]
+        self.assertEqual(row['withheld'], 2)
+        self.assertNotIn('CANARY_', json.dumps(seen))
+
+    def test_a_note_whose_reading_was_cut_out_did_not_reach_the_agent(self):
+        reading = 'Quillfern plan: ' + 'the numbers come before the story and ' * 6 + 'quillfern last'
+        ident = self.write_approval(0, reading, 'Numbers first')
+        for number in range(3):
+            self.note(f'notes/big{number}.md', {}, f'# Quillfern plan {number}\n\n' + 'Quillfern plan last numbers story\n' * 120)
+        self.engine.sync()
+        _, folder, _ = self.context({reading: 'Quillfern plan last numbers'})
+        row, seen = self.delivered(folder)[f'notes/gozlemler/{ident}.md']
+        texts = [note['text'] for note in seen['context'] if ident in note['source']]
+        self.assertEqual(len(texts), 1)
+        self.assertNotIn(reading, texts[0])  # the search really cut it
+        self.assertFalse(row['reached'])
 
     def test_context_reads_only_the_named_project(self):
         for name in ('alfa', 'beta'):
@@ -472,6 +538,53 @@ class TanimaPackTest(unittest.TestCase):
         (self.vault / '.beyin-remote.json').write_text('{', encoding='utf-8')
         refused(self.work / 'baglam', '.beyin-remote.json')
         self.assertFalse((self.work / 'baglam').exists())
+
+    def test_a_set_that_breaks_in_the_middle_leaves_no_folder(self):
+        spec = importlib.util.spec_from_file_location('tanima_half_set', PACK / 'tanima.py')
+        tanima = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tanima)
+        out, data = self.cases()
+        rows = self.write('situations.json', self.situations(data))
+        folder = self.work / 'baglam'
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, 'path', list(sys.path)):
+            for name in [name for name in sys.modules if name.startswith('beyin_v3')]:
+                del sys.modules[name]
+            sys.path.remove(str(SCRIPTS))
+            tanima._runtime(str(self.vault))
+            observations = sys.modules['beyin_v3_observations']
+            real, calls = observations.open_private_new, []
+
+            def full(path):  # the disk is full at the second file
+                calls.append(path)
+                if len(calls) == 2:
+                    raise OSError(28, 'No space left on device')
+                return real(path)
+            with mock.patch.object(observations, 'open_private_new', full):
+                self.assertEqual(tanima.main(['context', '--vault', str(self.vault), '--cases', str(out), '--situations',
+                                              str(rows), '--out', str(folder)]), 2)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(folder.exists())
+
+    def test_no_spelling_of_the_vault_path_lets_an_output_in(self):
+        inside = self.vault / 'notes'
+        link = self.work / 'link'
+        if os.name == 'nt':
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(inside)], capture_output=True, check=True)
+            targets = [link / 'leak.json', '\\\\?\\' + str(inside / 'leak.json')]
+        else:
+            os.symlink(inside, link)
+            targets = [link / 'leak.json']
+        for target in targets:
+            result = self.run_script('cases', '--vault', str(self.vault), '--out', str(target), ok=False)
+            self.assertEqual(result.returncode, 2, target)
+            self.assertFalse((inside / 'leak.json').exists())
+
+    def test_a_malformed_input_file_is_refused(self):
+        rows = self.write('rows.json', [])
+        for bad in ([], {}, {'cases': 'x'}, {'cases': [{'id': 'a'}]}, {'cases': [{'id': 'a', 'expected': 'b', 'quotes': [1]}]}):
+            result = self.run_script('check', '--cases', str(self.write('bad.json', bad)), '--situations', str(rows), ok=False)
+            self.assertEqual(result.returncode, 2, bad)
+            self.assertNotIn('Traceback', result.stderr)
 
     def test_a_search_that_fails_leaves_no_context(self):
         (self.vault / '.beyin-workspaces.json').write_text('{', encoding='utf-8')

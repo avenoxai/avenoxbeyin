@@ -20,8 +20,8 @@ düştüğünü gösterdi; beyin içindeki hiçbir sinyal bunu yakalamadı.
 3. `tanima.py context` her durum için kasanın kendi aramasını çalıştırır, aynı gizlilik kurallarını
    uygular ve kalan notları bir dosyaya yazar.
 4. Taze bir alt ajan her durumu yalnız bu dosyayla cevaplar. Gözlemin sınandığını bilmez.
-5. Ana ajan her cevabı gözlemle karşılaştırır, `tanima.py score` sonucu sayar. Bir gözlem, notu ajana
-   ulaştıysa **ve** cevap ona uyuyorsa uygulanmış sayılır. Not ulaşmadan uyan cevap ayrı yazılır:
+5. Ana ajan her cevabı gözlemle karşılaştırır, `tanima.py score` sonucu sayar. Bir gözlem, onayladığın
+   söz ajana ulaştıysa **ve** cevap ona uyuyorsa uygulanmış sayılır. Not ulaşmadan uyan cevap ayrı yazılır:
    model onu zaten öyle yapıyordur. Eksik, fazla ya da yinelenen kararı reddeder.
 
 ## Ne okunur, nereye yazılır
@@ -29,8 +29,9 @@ düştüğünü gösterdi; beyin içindeki hiçbir sinyal bunu yakalamadı.
 - **Okunan:** `cases` yalnız `notes/gozlemler/` altındaki notları okur; bağlantı olan klasör ve not
   okunmaz. `context`, `beyin.py context --no-sync` aramasının bulduğu notları okur.
 - **Alt ajana giden:** iş durumu ve süzülmüş notlar. `remote_allowed: false` işaretli, yerelde
-  tutulan, hassas ya da gizli anahtar içeren not gitmez; yalnız sayısı söylenir. İşaretlemediğin bir
-  not, içeriği kişisel olsa da gidebilir.
+  tutulan, hassas ya da gizli anahtar içeren not ve `daily/` oturum notları gitmez; aramanın bulup
+  paketin tuttuğu notların yalnız sayısı söylenir. İşaretlemediğin bir not, içeriği kişisel olsa da
+  gidebilir. Giden bir not, gitmeyen bir nota bağlantı veriyorsa o notun adı görünür.
 - **Yazılan:** kasanın dışında, bu koşu için açılan geçici klasörde vaka, durum, bağlam ve
   karar dosyaları. Paketin yazdığı dosya her zaman yeni bir dosyadır: var olan bir dosyanın üzerine yazmaz. İşletim sistemi
   dosyanın yalnız sana açık olduğunu gösteremezse (ör. erişim listesi olmayan bir USB bellek) hiç
