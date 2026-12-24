@@ -231,6 +231,12 @@ def _evidence(index, session, doc, packet):
     note = dict(id=key, project=project, date=when.isoformat(), text=text)
     local = dict(path=doc["path"], source_hash=doc["sha"], chunk=packet["id"],
                  start=packet["start"], end=packet["end"], area=doc["area"])
+    # Survey._evidence numbers only nonblank source lines within the passage.
+    source = session[2][doc["id"]]
+    rows = [row for row in packet["lines"] if source[row["number"] - 1].strip()]
+    sent = [i for i, row in enumerate(rows) if row.get("text", "").strip()]
+    if len(sent) != len(rows):
+        local["sent"] = sent
     return note,local
 
 
@@ -393,7 +399,11 @@ def guard(vault,state,work,notes,mapping,messages=()):
             if len(projections) != len(notes):
                 return False
             for n,p in zip(notes,projections):
-                if _evidence(index,session,index._doc(p["doc_id"]),p) != (n,mapping[n["id"]]):
+                current = _evidence(index,session,index._doc(p["doc_id"]),p)
+                original = mapping[n["id"]]
+                if current and "sent" not in original:  # Old paid packets still compare every projected word.
+                    current[1].pop("sent", None)
+                if current != (n,original):
                     return False
             return True
     except (KeyError,TypeError,ValueError,OverflowError,RecursionError,OSError,sqlite3.Error,weekly.ozet.Hata):

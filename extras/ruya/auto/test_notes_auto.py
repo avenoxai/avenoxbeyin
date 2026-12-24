@@ -323,6 +323,20 @@ class NoteBoundary(unittest.TestCase):
                        role="user",text=text)
             self.assertFalse(n.filter_messages(*self.args,[msg]))
 
+    def test_report_evidence_covers_only_the_lines_sent(self):
+        allowed, copied = "Vana iki kez kontrol edildi.", "Kuzey raftaki orkide satılacak."
+        self.add("tasks/Ozel.md", copied, remote_allowed=False)
+        self.add("tasks/Sera.md", copied + "\n" + allowed)
+        text, notes, mapping = self.sent()
+        self.assertEqual(text, allowed)
+        ref, = mapping.values()
+        self.assertTrue(n.survey(self.vault, self.state).allows([ref], text))
+        self.assertEqual(ref["sent"], [1])
+        old = {key: {k: v for k, v in row.items() if k != "sent"} for key, row in mapping.items()}
+        self.assertTrue(n.guard(*self.args, notes, old))
+        self.add("tasks/Yeni.md", allowed, remote_allowed=False)
+        self.assertFalse(n.survey(self.vault, self.state).allows([ref]))
+
     def test_weekly_prompt_leaves_out_tags_copies_and_excluded_folders(self):
         self.add("tasks/Etiket.md","---\ntag: sensitive\n---\nKaranfil siparişi için karar bekliyor.")
         self.add("tasks/Asil.md","---\ntags: [sensitive]\n---\nKiraz fidanı için karar bekliyor.")
