@@ -9,7 +9,7 @@ En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımlar�
    ```
 
 2. **Pencere normal olsun.** PowerShell'i yönetici olarak açma. O pencerede kurulan klasörü istemcin sonradan açamayabilir (`WinError 5`).
-3. **Not klasörünü hazırla.** Kurucu klasörü kendisi açmaz. Zaten bir not klasörün varsa onu kullan. Kısa bir yol seç:
+3. **Not klasörünü hazırla.** Zaten bir not klasörün varsa bu adımı atla. Yoksa kısa bir yol seç ve oluştur, kurucu klasörü kendisi açmaz:
 
    ```powershell
    mkdir C:\Notlar\Beynim
@@ -23,15 +23,21 @@ En kısa yol [README'deki kurulum mesajı](README.md#kurulum): ajan bu adımlar�
    ```
 
    Değerler farklıysa ZIP'i açma, yeniden indir.
-5. **Kur.** ZIP'i aç, açılan klasörde terminal başlat. İlk komut hiçbir şey yazmaz, yalnız ne olacağını gösterir. Sonundaki `index_scope` alanı hangi klasörlerin aranmayacağını söyler ([gizlilik](README.md#gizlilik)):
+5. **Plana bak.** ZIP'i aç, açılan klasörde terminal başlat. `C:\Notlar\Beynim` yerine **kendi not klasörünün yolunu yaz**. Bu komut hiçbir şey yazmaz:
 
    ```powershell
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim" --plan
+   ```
+
+   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Türkçe harfler kodlu çıkar: `M\u00fc\u015fteriler`, `Müşteriler` demektir. Alan yoksa bu listelere giren klasör yoktur; boş klasörde böyledir. `Danışanlar`, `Sağlık` gibi adlar listelenmez ama aranır; onlara kendin karar ver ([gizlilik](README.md#gizlilik)).
+6. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
+
+   ```powershell
    py -3 scripts/install_v3.py --vault "C:\Notlar\Beynim"
    ```
 
-6. **İstemcide aç.** Not klasörünü AI istemcinde aç, güven sorusunu onayla ve yeni oturum başlat. Codex'te `/hooks` ekranındaki Beyin tanımlarını incele; onaya kadar otomatik hafıza çalışmaz.
-7. **Dene.** Not klasöründe `py -3 beyin.py doctor` çalıştır, sonra [ilk 5 dakika](README.md#ilk-5-dakika) adımlarına geç.
+7. **İstemcide aç.** Not klasörünü AI istemcinde aç, güven sorusunu onayla ve yeni oturum başlat. Codex'te `/hooks` ekranındaki Beyin tanımlarını incele; onaya kadar otomatik hafıza çalışmaz.
+8. **Dene.** Not klasöründe `py -3 beyin.py doctor` çalıştır, sonra [ilk 5 dakika](README.md#ilk-5-dakika) adımlarına geç.
 
 **Ajanına not:** Bir komuta JSON verecekse onu UTF-8 bir dosyaya yazıp `--file DOSYA` ile versin. Windows PowerShell 5.1, borudan geçirilen Türkçe harfleri bozabilir.
 

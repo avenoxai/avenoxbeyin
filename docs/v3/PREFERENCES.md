@@ -597,11 +597,10 @@ Bir adı listeden `--index-include-dir target` çıkarır.
 - **Kurulumda, ilk taramadan önce:** mevcut bir kasaya kurarken aynı adlar kurucuya verilebilir; böylece ilk tarama o klasörlere hiç girmez:
 
   ```bash
-  python3 scripts/install_v3.py --vault /mutlak/kasa --plan --index-exclude-dir "🔐 400-Vault" --index-exclude-dir Wallet
   python3 scripts/install_v3.py --vault /mutlak/kasa --index-exclude-dir "🔐 400-Vault" --index-exclude-dir Wallet
   ```
 
-  Seçenek var olan listeye ekler. Plan sonucu `index_scope.excluded_dirs` alanında gösterir ve hiçbir şey yazmaz. Reddedilen bir ad (yol, korunan ad) kurulumu hiçbir dosya değişmeden durdurur. Liste ilk kancadan önce diske yazılır; kurulum sonradan başarısız olursa yerinde kalır, aynı komut aynı adları yeniden ekler. Kurucu kasayı taramaz; ilk tarama ilk istemci oturumunda ya da `beyin.py sync` ile olur. Seçenek verilmezse `index.json` yazılmaz.
+  Seçenek var olan listeye ekler. Komuta `--plan` da eklersen hiçbir şey yazmaz, listeyi `index_scope.excluded_dirs` alanında gösterir. Reddedilen bir ad (yol, korunan ad) kurulumu hiçbir dosya değişmeden durdurur. Liste ilk kancadan önce diske yazılır; kurulum sonradan başarısız olursa yerinde kalır, aynı komut aynı adları yeniden ekler. Kurucu kasayı taramaz; ilk tarama ilk istemci oturumunda ya da `beyin.py sync` ile olur. Seçenek verilmezse `index.json` yazılmaz.
 - Liste klasör **adı** tutar, yol değil: `3rdparty` yazınca vault'un her derinliğindeki `3rdparty` klasörleri taranmaz. Eşleşme yol parçasının tamamıyla yapılır (`3rdparty-notlari` ya da `my3rdparty` etkilenmez), büyük/küçük harf ve Unicode biçimi (NFC/NFD) fark etmez, Türkçe `İ/i/I/ı` aynı harf sayılır. En fazla 64 ad.
 - Yalnız **vault kökündeki** bir üst klasörü dışlamak için ayrı bir kök listesi vardır; bir ajanın vault köküne bıraktığı `tmp/` kopyası her derinlikteki `tmp` klasörlerini değil, sadece kökteki `tmp` klasörünü dışlar:
 

@@ -6,10 +6,15 @@ Vault içindeki `beyin.py` tek giriş noktasıdır. Komutları vault klasöründ
 
 [Son kararlı release sayfasından](https://github.com/avenoxai/avenoxbeyin/releases/latest) `beyin-v3-X.Y.Z.zip` paketini indirip aç. GitHub'ın otomatik kaynak arşivi ürün paketi değildir. Doğrulama komutları: [README](../../README.md#kurulum).
 
-Vault klasörünü seç, yoksa önce oluştur; kurucu onu açmaz. Açılan paketin içinde önce planı gör, sonra kur:
+Vault klasörünü seç, yoksa önce oluştur; kurucu onu açmaz. `/tam/yol/Beynim` yerine kendi klasörünün yolunu yaz. Açılan paketin içinde önce plana bak, bu komut hiçbir şey yazmaz:
 
 ```sh
 python3 scripts/install_v3.py --vault "/tam/yol/Beynim" --plan
+```
+
+Hangi klasörlerin aranacağına planın `index_scope` alanıyla karar ver ([nasıl okunur](../../README.md#kurulum)), sonra kur:
+
+```sh
 python3 scripts/install_v3.py --vault "/tam/yol/Beynim"
 ```
 

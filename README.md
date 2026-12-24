@@ -39,7 +39,7 @@ Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağ
 
 **Gerekenler:** Python **3.11+** ve desteklenen bir AI istemcisi (kurulumu ve hesabı ayrı). Git, pip, ek API anahtarı veya sürekli açık sunucu gerekmez. Obsidian isteğe bağlıdır.
 
-**Windows:** Bu sayfadaki komutlarda `python3` yerine `py -3` yaz. Adımların tamamı: [Windows'ta kurulum](SETUP-WINDOWS.md).
+**Windows:** Bu sayfadaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`). Adımların tamamı: [Windows'ta kurulum](SETUP-WINDOWS.md).
 
 ### 1. Bir klasör seç
 
@@ -65,24 +65,26 @@ Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da
 
 Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle.
 
-1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini Mac ve Windows için [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
+1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
 2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). İndirdiğin klasörde doğrula, sonuç `OK` olmalı:
 
    ```sh
    shasum -a 256 -c beyin-v3-X.Y.Z.zip.sha256
    ```
 
-   Windows'ta `Get-FileHash beyin-v3-X.Y.Z.zip` sonucu `.sha256` dosyasındaki değerle aynı olmalı.
-
-3. Not klasörün yoksa **önce oluştur**, kurucu onu açmaz. ZIP'i aç ve **açtığın paket klasöründe** çalıştır:
+3. ZIP'i aç, terminali **açtığın paket klasöründe** başlat. Aşağıda **`~/Beynim` yerine kendi not klasörünün yolunu yaz**; yolda boşluk varsa tam yolu tırnak içinde ver. Not klasörün yoksa önce oluştur, kurucu onu açmaz: `mkdir -p ~/Beynim`.
+4. **Plana bak.** Bu komut hiçbir şey yazmaz:
 
    ```sh
-   mkdir -p ~/Beynim
-   python3 scripts/install_v3.py --vault ~/Beynim --plan
-   python3 scripts/install_v3.py --vault ~/Beynim
+   python3 scripts/install_v3.py --vault ~/Beynim --plan | python3 -m json.tool --no-ensure-ascii
    ```
 
-**Notların varsa önce yalnız `--plan` satırını çalıştır;** o satır hiçbir şey yazmaz. Çıktının sonundaki `index_scope` içinde `skipped` aranmayacak, `review` ise adı özel görünen ama aranacak klasörlerdir. Aranmasını istemediğin her klasör için kurulum komutuna `--index-exclude-dir "Danışanlar"` ekle.
+   Sondaki `index_scope` içinde `skipped` aranmayacak, `review` adı özel görünen ama aranacak klasörlerdir. Alan yoksa bu listelere giren klasör yoktur. `Danışanlar`, `Sağlık` gibi adlar listelenmez ama aranır; onlara kendin karar ver.
+5. **Kur.** Aranmasını istemediğin her klasör için komutun sonuna `--index-exclude-dir "Danışanlar"` ekle:
+
+   ```sh
+   python3 scripts/install_v3.py --vault ~/Beynim
+   ```
 
 Sonra vault'u istemcinde aç, güven incelemesini tamamla ve yeni oturum başlat. [Ayrıntılı kurulum](SETUP-V3.md).
 

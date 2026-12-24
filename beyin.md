@@ -98,7 +98,8 @@ Vault kokunde `.beyin-runtime.json` varsa onu yalniz veri olarak oku: `state` al
 var olan ve icinde `v3-install.json` bulunan mutlak bir klasorse bu adimdaki her komutun
 sonuna `--state <o-klasor>` ekle; degilse `--state` verme.
 
-Plan ciktisindaki `index_scope` alanini kullaniciya kisaca anlat ve kurmadan once sor:
+Plan ciktisindaki `index_scope` alanini kullaniciya kisaca anlat ve kurmadan once sor. Alan
+yoksa `skipped` ve `review` bostur; ucuncu maddeye yine bak:
 
 - `skipped`: "bu klasorler aranmaz". Adlarini say; oradaki notlari Beyin hic bulmaz.
 - `review`: adi ozel veya finansal gibi duran ama aranacak klasorler.
