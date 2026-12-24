@@ -2462,7 +2462,7 @@ class SyncEngine:
         if set(metadata) - allowed:
             raise self._unsupported_fields('unsupported task metadata', set(metadata) - allowed)
         metadata = dict(metadata)
-        now_date = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+        now_date = datetime.now(timezone.utc).astimezone().strftime('%Y-%m-%d')  # a person reads it: the local day, as in daily/v3
         if 'updated_at' not in metadata:
             metadata['updated_at'] = now_date
         if 'created_at' not in metadata:
