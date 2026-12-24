@@ -126,6 +126,11 @@ def extract_docx(raw):
                 walk(node)
                 return ''.join(pieces)
 
+            def columns(node, path):
+                found = node.find(path)
+                value = found.get(W + 'val', '') if found is not None else ''
+                return min(int(value), 63) if re.fullmatch('[1-9][0-9]{0,3}', value) else 0  # Word's own limit is 63
+
             blocks = []
             size = 0
             for block in body:
@@ -137,16 +142,15 @@ def extract_docx(raw):
                     # One line per row; an empty cell keeps its column so values stay aligned.
                     rows = []
                     for row in block.findall(W + 'tr'):
-                        cells, spanned = [], 0
+                        # A row can start further right: w:gridBefore columns come before its first cell.
+                        cells, spanned = [], columns(row, W + 'trPr/' + W + 'gridBefore')
                         for cell in row.findall(W + 'tc'):
                             if cell.find('.//' + W + 'tbl') is not None:
                                 issues.add('nested_table')
                             texts = (' '.join(paragraph(p).split()) for p in cell.findall(W + 'p'))
                             # A merged cell (w:gridSpan) keeps the columns it covers when another cell follows.
                             cells += [''] * spanned + [' / '.join(text for text in texts if text)]
-                            span = cell.find(W + 'tcPr/' + W + 'gridSpan')
-                            width = span.get(W + 'val', '') if span is not None else ''
-                            spanned = min(int(width), 63) - 1 if re.fullmatch('[1-9][0-9]{0,3}', width) else 0
+                            spanned = max(columns(cell, W + 'tcPr/' + W + 'gridSpan') - 1, 0)
                         if any(cells):
                             rows.append(' | '.join(cells))
                     lines = ['\n'.join(rows)]
