@@ -286,7 +286,8 @@ A new semantic knowledge note can be created from UTF-8 JSON:
 
 `note-create` only creates new Markdown files under `notes/`, `knowledge/`, a project
 folder inside a project parent that already exists in the vault (`<project parent>/<project>/...`,
-for example `🏰 300-Projects/<project>/Kurallar.md` or `projects/<project>/Kurallar.md`), or a
+for example `🏰 300-Projects/<project>/Kurallar.md`, `🚀 Projeler/<project>/Kurallar.md` or
+`projects/<project>/Kurallar.md`), or a
 folder registered in `.beyin-workspaces.json` (`rules_file`, `note_roots`) or
 `.beyin-projects.json`, and refuses an existing destination. A project or workspace
 path must use the spelling already on disk (letter case and Unicode form); a missing
