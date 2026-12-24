@@ -1,0 +1,104 @@
+"""An Obsidian property name may hold spaces (`son tarih:`); it must not drop the note from the index."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
+from beyin_v3_sync import SyncEngine, parse
+
+UNSUPPORTED = 'unsupported YAML metadata; use JSON frontmatter'
+
+
+class SpacedPropertyTest(unittest.TestCase):
+    def test_spaced_names_read_like_the_same_json_key(self):
+        for header, expected in (
+                ('son tarih: 2027-01-15', {'son tarih': '2027-01-15'}),
+                ('Ödeme günü 2: 5', {'Ödeme günü 2': 5}),
+                ('due date:', {'due date': None}),
+                ('ilgili kişiler:\n  - Ayşe\n  - "Can"', {'ilgili kişiler': ['Ayşe', 'Can']}),
+                ('ek bilgi:\n  oda: 3', {'ek bilgi': {'oda': 3}}),
+                ('toplantı notu: saat 10: salon', {'toplantı notu': 'saat 10: salon'})):
+            with self.subTest(header=header):
+                metadata, body = parse(f'---\n{header}\n---\nGövde.\n')
+                self.assertEqual((metadata, body), (expected, 'Gövde.\n'))
+                self.assertEqual(parse(f'---\n{json.dumps(expected)}\n---\nGövde.\n')[0], expected)
+
+    def test_text_that_is_not_a_property_stays_refused(self):
+        for header in ('saat bilgisi 10:30', 'bir satır düz yazı', '2 tarih: x', 'son (tarih): x',
+                       'son tarih : x', 'son\ttarih: x'):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+                parse(f'---\n{header}\n---\nGövde.\n')
+        with self.assertRaisesRegex(ValueError, 'unsupported YAML metadata: line 3 repeats the field of line 2;'):
+            parse('---\nson tarih: a\nson tarih: b\n---\nGövde.\n')
+
+    def test_spaced_name_with_a_privacy_or_trust_word_stays_refused(self):
+        # Such a key is no gate, and the note was never indexed: an update must not open it.
+        for key in ('is private', 'Gizli not', 'GİZLİ NOT', 'note visibility', 'trust level', 'not trusted',
+                    'untrusted source', 'remote allowed', 'Remote  Allowed', 'is-private note',
+                    'my remote_allowed flag'):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+                parse(f'---\n{key}: true\n---\nGövde.\n')
+
+    def test_spaced_property_that_says_private_stays_refused(self):
+        for header in ('Gizlilik düzeyi: yüksek', 'privacy level: 3', 'erişim izni: private', 'Erişim izni: "GİZLİ"',
+                       'note status: untrusted', "kimler görür: 'private'  # aile"):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+                parse(f'---\n{header}\n---\nGövde.\n')
+        self.assertEqual(parse('---\nkonu adı: private equity\n---\n')[0], {'konu adı': 'private equity'})
+
+    def test_no_other_way_to_say_private_or_untrusted_opens_a_note(self):
+        # Every one of these notes was refused before spaced names were read.
+        for header in ('erişim izni:\n  - private', 'erişim izni: [internal, "GİZLİ"]', 'etiket listesi: ["#private", ev]',
+                       'etiket listesi:\n  - gizli/aile', 'not durumu: [untrusted]', 'erişim izni: private, aile',
+                       'erişim izni: Private.', 'erişim izni: "#gizli"', 'erişim izni: {{private}}',
+                       'erişim izni: "\\u0070rivate"', 'erişim izni: priv\u200bate', 'erişim izni: ｐrivate', 'erişim izni: özel',
+                       'ek bilgi:\n  gizli: true', 'ek bilgi:\n  durum: private', 'ek bilgi:\n  kimler: [private]',
+                       'ek bilgi:\n  private:', 'ｐrivate note: true', 'gizlidir bu: evet', 'güvenilmez kaynak: evet',
+                       'trustworthy source: no', 'remoteallowed bu: false', 'confidential note: 1', 'hassas bilgi: var',
+                       'Özel not: evet', 'kişisel not: true', 'not public: true', 'public mi: hayır', 'paylaşım izni: yok',
+                       'access level: none', 'sensitivity level: high', 'Uzak gönderim: hayır', 'web e gönderme: yok',
+                       'remote upload: false', 'erişim izni: kişiye özel', 'erişim izni: ["Kişiye  Özel"]',
+                       'son tarih: x\nerişim izni: [private]'):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'unsupported YAML metadata'):
+                parse(f'---\n{header}\n---\nGövde.\n')
+        for header in ('özel gün: 2027-05-01', 'kişisel gelişim: kitap listesi', 'güvenlik kodu yeri: çekmece',
+                       'erişim izni: herkes', 'public url: https://example.com', 'konu listesi: [private equity, ev]',
+                       'konu adı: private equity', 'özel gün: 5 Mayıs', 'proje adı: Özel Okul Sitesi', 'Uzak gönderim: evet',
+                       'web e gönderme: var', 'gönderim tarihi: 2027-01-15', 'remote work: Salı', 'upload date: 2027-01-15',
+                       'hediye türü: kişiye özel kupa'):
+            with self.subTest(header=header):
+                self.assertEqual(len(parse(f'---\n{header}\n---\nGövde.\n')[0]), 1)
+
+    def test_a_note_refused_before_is_read_after_the_update_without_an_edit(self):
+        import beyin_v3_sync as sync
+        with tempfile.TemporaryDirectory() as root:
+            vault, state = Path(root).resolve() / 'vault', Path(root).resolve() / 'state'
+            vault.mkdir()
+            note = vault / 'kira.md'
+            note.write_text('---\nson tarih: 2027-01-15\n---\nKira sözleşmesi uzatıldı.\n', encoding='utf-8')
+            before = note.stat()
+            with patch.object(sync, '_spaced_property', return_value=None):  # what 3.31.0 reads
+                for _ in range(2):  # twice, so that anything a sync remembers is settled
+                    result = SyncEngine(vault, state).sync()
+                    self.assertEqual((result['status'], result['indexed']), ('degraded', 0))
+            result = SyncEngine(vault, state).sync()
+            self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 1, []))
+            self.assertEqual((note.stat().st_mtime_ns, note.stat().st_size), (before.st_mtime_ns, before.st_size))
+
+    def test_note_with_a_spaced_property_is_indexed(self):
+        with tempfile.TemporaryDirectory() as root:
+            vault = Path(root) / 'vault'
+            vault.mkdir()
+            (vault / 'kira.md').write_text(
+                '---\nson tarih: 2027-01-15\n---\n# Kira\n\nKira sözleşmesi iki yıl uzatıldı.\n', encoding='utf-8')
+            engine = SyncEngine(vault, Path(root) / 'state')
+            result = engine.sync()
+            self.assertEqual((result['status'], result['indexed'], result['warnings']), ('succeeded', 1, []))
+
+
+if __name__ == '__main__':
+    unittest.main()

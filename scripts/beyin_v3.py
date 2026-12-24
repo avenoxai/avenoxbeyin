@@ -38,7 +38,7 @@ import importlib.util
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sqlite3
 import subprocess
 import sys
@@ -65,6 +65,7 @@ WRITE_LOG_ENV = {
     "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
     "pi": "PI_SESSION_ID",
     "codex": "CODEX_THREAD_ID",
+    "opencode": "OPENCODE_SESSION_ID",
 }
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
 RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
@@ -204,7 +205,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 def raw_env_session(harness=None):
     """Session ID of the agent whose shell runs this command, as its hooks key it (#212).
 
-    Claude Code, Antigravity, Pi and Codex can export a session ID to shell subprocesses. A receipt
+    Claude Code, Antigravity, Pi, Codex and OpenCode can export a session ID to shell subprocesses. A receipt
     names its client, so `--harness pi` or `--harness antigravity` reads that client's ID even when
     it runs inside a Claude Code shell and inherits the outer CLAUDE_CODE_SESSION_ID. Nothing is
     guessed in a plain shell.
@@ -212,6 +213,7 @@ def raw_env_session(harness=None):
     names = (("CODEX_THREAD_ID", "BEYIN_V3_SESSION_ID") if harness == "codex"
              else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness in ("pi", "omp")  # OMP's shell exports it too
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
+             else ("OPENCODE_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "opencode"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
     return next((os.environ[name] for name in names if os.environ.get(name)), None)
@@ -303,6 +305,22 @@ def _foreign_windows_drive_state(raw: str) -> bool:
     return os.name != "nt" and bool(re.match(r"^[A-Za-z]:(?:$|[/\\])", raw))
 
 
+# Complete standard layouts, rather than a generic /state/ or /local/ suffix.
+# A copied vault normally changes its absolute path and therefore its hash.
+_CONVENTIONAL_STATE = re.compile(
+    r"(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|"
+    r"/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}", re.IGNORECASE)
+
+
+def _other_os_path(raw, windows=None) -> bool:
+    """True for a path only the other operating system can open: E:\\Beyin-State here, /mnt/state on Windows."""
+    if not isinstance(raw, str):
+        return False
+    if os.name == "nt" if windows is None else windows:
+        return raw.startswith("/") and not PureWindowsPath(raw).is_absolute()
+    return PureWindowsPath(raw).is_absolute() and not PurePosixPath(raw).is_absolute()
+
+
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
@@ -320,12 +338,7 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
             pass
         return expected
     portable = raw.replace("\\", "/")
-    # Match complete standard layouts, rather than a generic /state/ or /local/ suffix.
-    # A copied vault normally changes its absolute path and therefore its hash.
-    conventional = re.fullmatch(
-        r"(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|"
-        r"/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}",
-        portable, re.IGNORECASE)
+    conventional = _CONVENTIONAL_STATE.fullmatch(portable)
     local_parent = str(expected.parent).replace("\\", "/").casefold()
     if conventional and portable.rsplit("/", 1)[0].casefold() != local_parent:
         return expected
@@ -1153,6 +1166,15 @@ def _load_script_module(filename: str, module_name: str):
     return module
 
 
+def _windows_side_hook(command) -> bool:
+    """True off Windows for a commandWindows whose runner is a Windows path.
+
+    This machine never runs it and cannot tell whether it still works there."""
+    return os.name != "nt" and isinstance(command, str) and any(
+        argument.replace("\\", "/").endswith("/beyin_v3_hook.py") and _other_os_path(argument)
+        for argument in _hook_arguments(command))
+
+
 def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
@@ -1196,6 +1218,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                     for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
                         for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
                             if isinstance(handler, dict) and isinstance(handler.get(field), str):
+                                if field == "commandWindows" and _windows_side_hook(handler[field]):
+                                    continue  # a shared vault's Windows side (#1768)
                                 handlers.append((event, handler[field]))
         for event, command in handlers:
             arguments = _hook_arguments(command)
@@ -1384,6 +1408,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     Creates a .bak backup of each modified hook file before changing it.
     Replaces stale Python and vault paths with current local interpreter and vault paths.
+    A custom state pin and a commandWindows that only the other OS of a shared vault can use
+    stay as they are unless force is set (#1768).
     Never runs automatically or silently.
     """
     vault = vault.resolve()
@@ -1417,13 +1443,19 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     expected_state = str(state.resolve())
     runtime_stale = False
+    kept_pin = {}
     runtime_path = vault / ".beyin-runtime.json"
     if runtime_path.is_file():
         _local_hook_file(vault, runtime_path)
         try:
             rdata = json.loads(runtime_path.read_text(encoding="utf-8-sig"))
             if isinstance(rdata, dict) and rdata.get("state") != expected_state:
-                runtime_stale = True
+                pinned = rdata.get("state")
+                # Another OS's default layout can go: that machine finds its own default again.
+                if not force and _other_os_path(pinned) and not _CONVENTIONAL_STATE.fullmatch(pinned.replace("\\", "/")):
+                    kept_pin = {"kept_state_pin": {"pinned": pinned, "hooks_state": expected_state}}
+                else:
+                    runtime_stale = True
         except (OSError, ValueError):
             pass
 
@@ -1484,11 +1516,14 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale and not adapters_stale:
         return {
-            "status": "ok",
+            "status": "pin_kept" if kept_pin else "ok",
             "checked": paths_report.get("checked", 0),
             "reconciled_count": 0,
             "files": [],
-            "message": "Hook paths are already valid; no reconciliation needed.",
+            "message": ("Hook paths are valid, but .beyin-runtime.json still names another operating system's state "
+                        "folder. If only this machine uses the vault, run hook-reconcile --force."
+                        if kept_pin else "Hook paths are already valid; no reconciliation needed."),
+            **kept_pin,
         }
 
     stale_files = set(paths_report.get("stale_files", ())) if not force else set(HOOK_FILES)
@@ -1497,6 +1532,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     total_reconciled = 0
     all_new_commands = []
     reconciled_originals = {}
+    kept_windows = {}  # (event, managed handler number): commandWindows left for the other OS, for the recorded baseline too
 
     def rewrite(name, data):
         """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
@@ -1571,6 +1607,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     if not isinstance(groups, list):
                         continue
                     timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
+                    number = 0
                     for group in groups:
                         if not isinstance(group, dict):
                             continue
@@ -1585,8 +1622,12 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                             script = next((a for a in args if a.replace("\\", "/").endswith("/beyin_v3_hook.py")), None)
                             if script is None:
                                 continue
+                            number += 1
+                            if harness == "codex" and not force and _windows_side_hook(handler.get("commandWindows")):
+                                kept_windows[event, number] = handler["commandWindows"]
+                            shell = kept_windows.get((event, number), windows)
                             needs_update = (old_cmd != target_cmd or force or
-                                            (harness == "codex" and handler.get("commandWindows") != windows))
+                                            (harness == "codex" and handler.get("commandWindows") != shell))
                             if needs_update:
                                 changes.append({
                                     "event": event,
@@ -1598,7 +1639,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                 handler["command"] = target_cmd
                                 handler["timeout"] = timeout
                                 if harness == "codex":
-                                    handler["commandWindows"] = windows
+                                    handler["commandWindows"] = shell
                                 file_reconciled += 1
         return file_reconciled, changes
 
@@ -1799,10 +1840,11 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             pass
 
     result = {
-        "status": "reconciled" if total_reconciled > 0 else "noop",
+        "status": "reconciled" if total_reconciled > 0 else "pin_kept" if kept_pin else "noop",
         "checked": paths_report.get("checked", 0),
         "reconciled_count": total_reconciled,
         "files": reconciled_files,
+        **kept_pin,
     }
     if unreadable_files:
         result["unreadable_files"] = unreadable_files
@@ -2227,6 +2269,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     doctor_parser.add_argument("--query", default=None,
                                help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
+    sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
                            help="Opt-in OS notification when the result changes; issue kinds and counts only")
@@ -2236,7 +2279,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     hook.add_argument("--harness", required=True, choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"))
     hook.add_argument("--budget-ms", type=int, default=None, help="Remaining time in milliseconds")
     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
-    hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale")
+    hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
+                               "a state pin and Windows commands that belong to another operating system")
     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
     recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
                                                 "not allowed with --since/--until")
@@ -2496,6 +2540,9 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     update.add_argument("--file", default="-", help="JSON {id, expected_revision, changes}")
     history = sub.add_parser("history", help="Read ordered revision snapshots for a record")
     history.add_argument("record_id")
+    for report in (recap, history, journey):
+        report.add_argument("--no-wait", action="store_true",
+                            help="Fail immediately on a busy SQLite index instead of waiting for the lock")
     writes = sub.add_parser("session-writes", help="Read-only: sources a client session wrote, or sessions that wrote a source")
     who = writes.add_mutually_exclusive_group(required=True)
     who.add_argument("--session", help="Client session ID, hashed as the writer hashes it")
@@ -2550,7 +2597,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     bridge.add_argument("--install", action="store_true", help="Install global bridge hooks")
     bridge.add_argument("--uninstall", action="store_true", help="Uninstall global bridge hooks")
     bridge.add_argument("--print-config", action="store_true", help="Print global hook JSON without installing")
-    bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd"), action="append")
+    bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd", "UserPromptSubmit"), action="append")
     bridge.add_argument("--context-chars", type=int, default=1500)
     bridge.add_argument("--replace", action="store_true", help="Overwrite an existing global bridge owned by another vault")
     observation = sub.add_parser("observation", help="Keep what the user showed in a session, or write the user's decision on it as a note")
@@ -2684,6 +2731,8 @@ def main(argv=None, return_result=False, outside_check=True):
                     or any((value is not None) != adding for value in (args.observation_type, args.text, args.quote))
                     or (not adding and (args.session is not None or args.harness is not None))):
                 argument_parser.error(OBSERVATION_USAGE)
+        if args.command == "journey" and args.no_wait and args.write:
+            argument_parser.error("--no-wait cannot be combined with journey --write")
         if args.command == "doctor" and args.harness is not None and args.query is None:
             argument_parser.error("--harness requires --query")
         if args.command == "recap":
@@ -2714,6 +2763,8 @@ def main(argv=None, return_result=False, outside_check=True):
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
         if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
+        if args.command == "rehber":  # listed for --help; beyin.py answers it before it loads this CLI
+            raise ValueError("use beyin.py rehber <name>")
         if args.command == "hook":
             sys.dont_write_bytecode = True
             _ensure_scripts_path()
@@ -2769,7 +2820,14 @@ def main(argv=None, return_result=False, outside_check=True):
                 raise ValueError("--also requires local context with a positional query")
             if len(args.also) != 1 or not args.also[0].strip():
                 raise ValueError("--also accepts one nonempty alternate query")
-        sync = load_sync()(vault, state) if args.command in ("sync", "recover-views", "recap", "journey", "receipt", "task-update", "note-create", "note-edit", "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory", "history") and not read_only_context or (args.command == "observation" and args.action in ("approve", "reject")) else None
+        sync = None
+        if args.command in ("recap", "history", "journey"):
+            # A busy index must never bypass the source refresh, even for read-only reports.
+            sync = load_sync()(vault, state, busy_timeout=0 if args.no_wait else None)
+        elif ((args.command in ("sync", "recover-views", "receipt", "task-update", "note-create", "note-edit",
+                                "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory")
+               and not read_only_context) or (args.command == "observation" and args.action in ("approve", "reject"))):
+            sync = load_sync()(vault, state)
         if args.command == "note-read":
             sync = note_reader(vault, state)
         if sync is not None and policy:
@@ -2955,6 +3013,25 @@ def main(argv=None, return_result=False, outside_check=True):
                 if not fill_valid:
                     raise ValueError(context_fill.CONTEXT_FILL_FILE + ' in the runtime state is invalid; fix or remove it first')
                 context_fill.check_config(dict(current_fill, **fill_changes))
+            # The flag of these four switches also repairs a damaged file (#1770). A file that cannot be
+            # kept refuses here, before anything is saved; the others are kept before the first state write.
+            damaged = []
+            if args.parallel_sessions is not None:
+                import beyin_v3_parallel as parallel
+                damaged.append(preferences.damaged_switch(state, parallel.SETTINGS_FILE, parallel.read_settings))
+            if args.context_dedupe is not None:
+                import beyin_v3_dedupe as dedupe
+                damaged.append(preferences.damaged_switch(state, dedupe.SETTINGS_FILE, dedupe.read_file))
+            if args.project_context is not None:
+                from beyin_v3_bridge import project_context_settings
+                damaged.append(preferences.damaged_switch(state, 'project-context.json', project_context_settings))
+            if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms:
+                try:
+                    import beyin_v3_hermes as hermes_settings
+                    damaged.append(preferences.damaged_switch(state, hermes_settings.SETTINGS_FILE,
+                                                              hermes_settings.read_platforms))
+                except ImportError:
+                    pass  # named below, where the setting is written
             changes = {key: getattr(args, key) for key in ('interval_minutes', 'context_mode', 'context_chars') if getattr(args, key) is not None}
             if args.auto_sync is not None:
                 changes['auto_sync'] = args.auto_sync == 'on'
@@ -2977,6 +3054,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
             set_aside = settings = None
+            opening_was_default = companion.default_opening(state, vault)
             try:
                 if args.profile and hasattr(preferences, 'replace_invalid'):
                     # A whole profile is an explicit replacement: a damaged file is kept beside it,
@@ -2997,6 +3075,9 @@ def main(argv=None, return_result=False, outside_check=True):
             result = {'status': 'saved' if changes or args.profile or (args.exclude_component or args.include_component) else 'current',
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
+            for path in filter(None, damaged):
+                settings_notices.append(path.name + ' bozuktu; eski hali ' + preferences._keep_beside(path, link=False).name +
+                                        ' adiyla yaninda saklandi.')
             if fill_changes:
                 cfg = dict(current_fill, **fill_changes)
                 context_fill.save_config(state, cfg)
@@ -3037,6 +3118,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['companion_context'], context_valid = companion.read_context(state)
                 if not context_valid:
                     result['companion_context_notice'] = companion.CONTEXT_FILE + ' gecersiz; oturum basi baglami context_chars ile sinirli.'
+                if companion.default_opening(state, vault):
+                    result['companion_context_default'] = companion.DEFAULT_OPENING
+                elif opening_was_default and args.context_chars is None and settings['context_mode'] != 'off':  # never shrink it silently
+                    result['companion_context_notice'] = (
+                        f"Tercih dosyasi olustu: Claude Code ve Codex'te oturum basi baglami artik {settings['context_chars']} karakter. "
+                        f'{companion.DEFAULT_OPENING} icin: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
             widest = max(result['companion_context']['context_chars'], settings['context_chars'])
             if companion.client_budget('claude', widest) < widest:  # #175: say so instead of silently using less
                 result['client_context_notice'] = (f"Claude Code ve Codex oturumlarinda otomatik baglam {companion.client_budget('claude', widest)} "
@@ -3046,11 +3133,14 @@ def main(argv=None, return_result=False, outside_check=True):
             result['update_notifications'] = releases.preferences(state, None if args.update_notifications is None else args.update_notifications == 'on')
             if args.update_notifications is not None:
                 result['status'] = 'saved'
-            from beyin_v3_bridge import read_project_context, save_project_context
+            from beyin_v3_bridge import project_context_settings, save_project_context
             if args.project_context is not None:
                 save_project_context(state, args.project_context == 'on')
                 result['status'] = 'saved'
-            result['project_context'] = 'on' if read_project_context(state) else 'off'
+            project_on, project_valid = project_context_settings(state)
+            result['project_context'] = 'on' if project_on else 'off'
+            if not project_valid:
+                result['project_context_notice'] = 'project-context.json gecersiz; proje oturum basi baglami kapali sayiliyor.'
             # Machine-local and rollback-safe like companion limits: never a .beyin-preferences.json key.
             if hygiene_changes:
                 result['hygiene'] = hygiene.save_settings(state, hygiene_changes)
@@ -3230,6 +3320,12 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['context_timeouts'] = {'days': TIMEOUT_LOG_DAYS, 'count': len(timeouts), 'last_at': timeouts[-1]}
             except ImportError:
                 pass  # an interrupted update can leave an older hook module beside this CLI
+            if done['lifecycle'].get('claude', {}).get('events'):  # other clients keep no such record (#1534)
+                try:
+                    from beyin_v3_chat_backfill import hook_times
+                    result['claude_hook_times'] = hook_times(vault, state)
+                except Exception:  # information only: never hides the rest of doctor, never names a path
+                    result['claude_hook_times'] = {'status': 'unavailable'}
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
                 if not gate and filename == 'receipt-gaps.json':
                     result[filename] = None
@@ -3423,7 +3519,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['companion_opening'] = {'status': 'context_off'}
                 else:
                     from beyin_v3_hook import receipt_context
-                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars']))
+                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
                     ro_store = engine.MemoryStore(state, vault, read_only=True)
                     opening_receipt = receipt_context(vault, state)
                     rules, opening = companion.opening_report(ro_store, budget, opening_receipt)
@@ -4487,9 +4583,9 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "learn":
             _ensure_scripts_path()
             from beyin_v3_learning import stage_candidate, list_candidates, resolve_candidates
-            # A Codex receipt binds CODEX_THREAD_ID, so a candidate staged in a Codex-only shell must
-            # use it too. Any other client identity in the environment still comes first.
-            sess = args.session or env_session() or env_session("codex") or "cli"
+            # Codex and OpenCode receipts bind their own shell ID, so a candidate staged in such a
+            # shell must use it too. Any other client identity in the environment still comes first.
+            sess = args.session or env_session() or env_session("codex") or env_session("opencode") or "cli"
             if getattr(args, "all", False):
                 target_sess = None
             else:

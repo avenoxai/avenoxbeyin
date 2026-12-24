@@ -397,6 +397,74 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         for canary in ('ISSUE963_A_CANARY', 'ISSUE963_B_CANARY', 'ISSUE963_C_CANARY', 'ISSUE963_D_CANARY', 'ISSUE963_E_CANARY'):
             self.assertNotIn(canary, ctx_proc.stdout)
 
+    REMOTE_BLOCKED = (
+        ('cap', 'Remote_allowed: false\n'), ('title', 'Remote_Allowed: false\n'), ('upper', 'REMOTE_ALLOWED: false\n'),
+        ('empty', 'Remote_allowed:\n'), ('text', 'Remote_allowed: "false"\n'),
+        ('sensitivity', 'Sensitivity: sensitive\n'), ('turkish', 'SENS\u0130T\u0130V\u0130TY: gizli\n'),
+        ('json', '{"Remote_allowed": false}\n'), ('json-sensitivity', '{"Sensitivity": "sensitive"}\n'),
+        # Two spellings that disagree: the restricting one wins, in either order.
+        ('open-first', 'remote_allowed: true\nRemote_allowed: false\n'),
+        ('open-last', 'Remote_allowed: false\nremote_allowed: true\n'),
+        ('sensitivity-pair', 'Sensitivity: sensitive\nsensitivity: internal\n'),
+        ('number', 'remote_allowed: true\nRemote_allowed: 1\n'),
+        ('json-repeated', '{"remote_allowed": false, "remote_allowed": true}\n'),
+    )
+
+    def test_remote_flags_in_any_letter_case_keep_a_note_local(self):
+        paths = {f'notes/{name}.md': self.write_note(f'notes/{name}.md', f'---\n{header}---\nZirkon {name}.\n')
+                 for name, header in self.REMOTE_BLOCKED}
+        before = {rel: path.read_bytes() for rel, path in paths.items()}
+        report = self.engine.sync()
+        self.assertEqual(report['status'], 'succeeded', report)
+        gate = beyin_v3_jev.advisor_gate(self.engine.store)
+        rows = {r['source']: r for r in self.engine.store._records()}
+        self.assertEqual(set(rows), set(paths))
+        for rel, row in rows.items():
+            with self.subTest(source=rel):
+                self.assertFalse(gate(row), row)
+                self.assertEqual(row['visibility'], 'internal')  # still found locally
+        # Named like every other non-standard privacy spelling, and the notes stay as written.
+        self.assertEqual({w['source'] for w in report['warnings'] if w.get('kind') == 'privacy_frontmatter'}, set(paths))
+        self.assertEqual({rel: path.read_bytes() for rel, path in paths.items()}, before)
+
+    def test_open_remote_flags_stay_open_and_canonical_ones_stay_silent(self):
+        for name, header in (('cap', 'Remote_allowed: true\n'), ('sensitivity', 'Sensitivity: internal\n')):
+            self.write_note(f'notes/{name}.md', f'---\n{header}---\nZirkon {name}.\n')
+        self.engine.sync()
+        gate = beyin_v3_jev.advisor_gate(self.engine.store)
+        self.assertEqual([gate(r) for r in self.engine.store._records()], [True, True])
+        for metadata in ({'title': 'a', 'remote_allowed': False}, {'sensitivity': 'sensitive', 'remote_allowed': True}):
+            normalized, warnings, conflict = beyin_v3.normalize_privacy_metadata(metadata)
+            self.assertIs(normalized, metadata)
+            self.assertEqual((warnings, conflict), ([], False))
+
+    def test_a_plain_no_is_the_value_kept_from_two_restricting_spellings(self):
+        # A rewritten note holds only the kept value, and Yakala reads `remote_allowed: 1` as a yes.
+        for pairs in ((('Remote_allowed', 1), ('remote_allowed', False)), (('remote_allowed', False), ('Remote_allowed', 'x'))):
+            with self.subTest(pairs=pairs):
+                self.assertIs(beyin_v3.normalize_privacy_metadata(dict(pairs))[0]['remote_allowed'], False)
+
+    def test_rows_indexed_before_the_remote_spelling_fix_fail_closed(self):
+        for flags in ({'Remote_allowed': False}, {'remote_allowed': True, 'Remote_allowed': False},
+                      {'Sensitivity': 'sensitive'}):
+            with self.subTest(flags=flags):
+                self.assertFalse(beyin_v3_jev.remote_allowed(dict(flags, visibility='internal')))
+        # The audit trail of a note deleted before the upgrade keeps its old spelling.
+        payload = json.dumps({'id': 'gone', 'source': 'notes/gone.md', 'revision': 1, 'text': 'Zirkon',
+                              'visibility': 'internal', 'Remote_allowed': False})
+        with closing(sqlite3.connect(self.state / 'memory.sqlite3')) as db:
+            db.execute("INSERT INTO events(event_type,record_id,revision,record) VALUES ('delete','gone',1,?)", (payload,))
+            db.commit()
+        self.assertEqual([e['record'].get('remote_allowed') for e in self.engine.store.history('gone')], [False])
+
+    def test_task_update_keeps_a_case_variant_remote_flag_restricting(self):
+        path = self.write_note('tasks/t.md', '---\nid: t1\nkind: task\nrevision: 1\nstatus: active\n'
+                                             'Remote_allowed: false\n---\nZirkon task.\n')
+        self.engine.sync()
+        self.engine.update_task('t1', 1, {'status': 'waiting'})
+        metadata, _ = beyin_v3_sync.parse(path.read_text(encoding='utf-8'))
+        self.assertEqual({k: v for k, v in metadata.items() if k.casefold() == 'remote_allowed'}, {'remote_allowed': False})
+
 
 class PrivacyNormalizationInvariantTest(unittest.TestCase):
     """Class tests for normalize_privacy_metadata instead of one example per spelling."""

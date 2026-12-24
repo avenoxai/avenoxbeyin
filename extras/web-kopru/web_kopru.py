@@ -48,8 +48,10 @@ MAX_CONFIG_BYTES = 64 * 1024
 IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 IO_REPARSE_TAG_SYMLINK = 0xA000000C
 
-CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed Threads|Kapanan konular)\b")
-PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Önceki oturumlar|Onceki oturumlar|Previous sessions)\b")
+# Çekirdeğin kapanış sözcükleri. Kod bloğuna bakılmaz: kapanmamış ya da listede açılmış bir çit başlığı gizler
+# ve kapanan konular dışarı çıkardı. Bloktaki örnek başlıkta erken kesmek zararsız yöndür.
+CLOSED_THREADS_RE = re.compile(r"(?im)^##[ \t]+(?:Closed|Kapan|Kapalı)")
+PREVIOUS_SESSIONS_RE = re.compile(r"(?im)^##[ \t]+(?:Previous|Önceki|Onceki)")
 
 
 def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -197,7 +199,7 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
         added = True
     try:
         mods: dict[str, ModuleType] = {}
-        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev"):
+        for name in ("beyin_v3", "beyin_v3_secrets", "beyin_v3_sync", "beyin_v3_jev", "beyin_v3_companion"):
             mod_path = scripts_dir / f"{name}.py"
             if _is_link_or_junction(mod_path):
                 return None, f"core_symlink:{name}"
@@ -621,7 +623,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
             threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
             if threads_raw:
-                threads_txt = _trim_heading(threads_raw, CLOSED_THREADS_RE)
+                active, _ = core["beyin_v3_companion"].thread_section(threads_raw)
+                threads_txt = _trim_heading(threads_raw[active or 0 :], CLOSED_THREADS_RE)
             last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
             if last_raw:
                 last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)

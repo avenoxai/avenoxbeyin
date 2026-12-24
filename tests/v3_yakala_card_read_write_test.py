@@ -299,6 +299,37 @@ class YakalaCardReadWriteTest(unittest.TestCase):
         self.assertEqual((again['meta'], again['body']),
                          ({'tur': 'yakala', 'durum': 'hata', 'baslik': 'Kart', 'not': 'synced'}, '# Kart\n\nmetin\n'))
 
+    def test_a_card_saved_with_a_utf8_bom_stays_a_card(self):
+        # PowerShell 5.1 `Set-Content -Encoding utf8` and some editors put a BOM first; sync reads past it.
+        path = self.inbox / 'gercek.md'
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        self.assertEqual([item['id'] for item in yakala.cards(self.vault, self.state)], ['gercek'])
+        self.assertEqual(yakala.pending(self.vault, self.state), 1)
+        for reader in (yakala, notice):
+            self.assertIn('Yakalanan 1 kaynak bekliyor', reader.session_notice(self.vault, self.state))
+        again = yakala.capture(self.vault, url='https://example.com/gercek', why='ikinci', state=self.state)
+        self.assertEqual((again['status'], again['id']), ('mevcut_karta_eklendi', 'gercek'))
+        text = path.read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('---\ntur: yakala\n'), 'the rewrite keeps the header lines, without the BOM')
+        self.assertIn('Ozetle', text)
+        self.assertIn('ikinci', text)
+        path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        self.assertEqual(yakala.finish(self.vault, 'gercek', state=self.state)['status'], 'islendi')
+        self.assertEqual(yakala.find_card(self.vault, 'gercek', self.state)['meta']['durum'], 'islendi')
+
+    def test_queue_processes_a_bom_card_and_still_compares_its_original_bytes(self):
+        for path in self.two_text_cards():
+            path.write_bytes(b'\xef\xbb\xbf' + path.read_bytes())
+        first, second = sorted(self.inbox.glob('*.md'))
+        plain = first.read_bytes()[3:]
+        # Only the BOM goes while the first card is extracted: other bytes, so no commit over it.
+        rows = {row['id']: row for row in self.run_queue(lambda: first.write_bytes(plain))['kartlar']}
+        self.assertEqual({key: row['durum'] for key, row in rows.items()},
+                         {first.stem: 'hata', second.stem: 'cikarildi'})
+        self.assertIn('Kart islenirken degisti', rows[first.stem]['not'])
+        self.assertEqual(first.read_bytes(), plain)
+        self.assertEqual(yakala.find_card(self.vault, second.stem, self.state)['meta']['durum'], 'cikarildi')
+
     def test_failed_card_write_leaves_no_staging_copy(self):
         with patch.object(yakala.os, 'replace', side_effect=OSError('disk dolu')):
             with self.assertRaises(OSError):

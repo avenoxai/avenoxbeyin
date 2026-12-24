@@ -58,12 +58,12 @@ def configure(state, enabled):
 
 def _human_content(payload):
     """Reject synthetic and delegated messages before considering an opt-out."""
-    from beyin_v3_hook import HARNESS_SYNTHETIC_PROMPT_PREFIXES, prompt_text
+    from beyin_v3_hook import is_harness_text, prompt_text
     origin = payload.get('origin')
     kind = origin.get('kind') if isinstance(origin, dict) else origin
     if (payload.get('no_memory') is True or payload.get('agent_id') or payload.get('agent_type')
             or not prompt_text(payload).strip() or kind in ('task-notification', 'peer', 'coordinator')
-            or prompt_text(payload).lstrip().startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES)):
+            or is_harness_text(prompt_text(payload))):
         return False
     return True
 

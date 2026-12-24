@@ -34,6 +34,8 @@ python3 beyin.py update
 
 Resmi becerilere (`beyin`, `beyin-doktor`, `beyin-guncelle`, `beyin-kontrol`, `veri-cek`) kasana özel kural eklemek için `.agents/skills-local/<beceri-adı>.md` dosyasına yaz. Örneğin `.agents/skills-local/beyin-doktor.md` aynı becerinin tüm istemcilerdeki kopyaları için geçerlidir. Ajan beceriyi okurken bu eki de okur. Güvenlik ve onay kuralları dışında çelişkide eke öncelik verir. `beyin.py doctor --human` ekleri ve değişen yönetilen dosyaları gösterir. Daha önce bir `SKILL.md` dosyasına paragraf eklediysen önce paragrafı ek dosyasına al, ardından değişen her kopyayı kurulu sürümün temiz içeriğine döndür. Güncelleme ve geri alma ek dosyanı korur. Eski sürüme dönersen o sürümün becerileri eki kendiliğinden okumaz.
 
+`beyin` becerisinin iş adımlarını `python3 beyin.py rehber <ad>` gösterir; adsız çağrı bölümleri listeler. Komut yalnız kurulu metni yazar: not, indeks ya da state açmaz.
+
 Tamamlanmamış bir güncelleme veya geri alma varsa `doctor`, `update --check` ve `update --check --metadata-only` kurtarma gerektiğini bildirir. Önce devam eden bir güncellemenin bitmesini bekle. İşlem kesildiyse `python3 beyin.py recover` çalıştır, ardından `doctor` ile kontrol et. Açık web görünümü işlem sürerken kapanır.
 
 `update --check` resmi stable release'i inceler ve paketi geçici alanda doğrular. Vault ve mevcut runtime dosyalarını değiştirmez. Paket verilmezse ağ erişimi gerekir. `update` aynı doğrulamadan sonra yeni sürümü uygular. Aynı sürüme ikinci güncelleme no-op'tur; sayısal sürüm sırası kullanılır. Eski bir paketi yükleyerek downgrade yapılmaz; geri dönüş için `rollback` kullanılır.
@@ -345,7 +347,7 @@ Kullanıcı gereksinim duymadığı bileşenleri (`skills/<ad>`, `adapters/<ad>`
 Repo kökünde:
 
 ```sh
-python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.30.0.zip" --version 3.30.0
+python3 scripts/build_v3_release.py --output "/tmp/beyin-v3-3.32.0.zip" --version 3.32.0
 ```
 
 Bu komut yalnız yerel ZIP oluşturur, GitHub'a yayınlamaz. Paket `manifest.json`, izin verilen installer/giriş dosyaları, runtime modülleri ve üç dosya tabanlı skill'i (`beyin`, `beyin-doktor`, `beyin-guncelle`) içerir; `beyin-kontrol` ve `veri-cek` ise kurucu (`scripts/install_v3.py`) içine gömülüdür. Manifest sürüm, schema/runtime schema, minimum Python, dosya hashleri ve tanınan legacy hashlerini taşır. Release yayınlama ve final platform CI ayrı işlemlerdir.

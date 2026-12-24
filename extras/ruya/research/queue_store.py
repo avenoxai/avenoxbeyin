@@ -46,8 +46,8 @@ def write(path,body):
 
 
 def remember(c,snapshot,path,raw):
-    from delivery import _ruya3_parts,_ruya3_digests
-    parts=_ruya3_parts(raw.decode('utf-8-sig'))
+    from delivery import _ruya3_parts,_ruya3_digests,_ruya3_text
+    parts=_ruya3_parts(_ruya3_text(path,raw))
     data=b''.join(_ruya3_digests(parts,snapshot))
     c.execute('INSERT OR IGNORE INTO delivery_lines VALUES(?,?,?)',(snapshot,path,data))
 

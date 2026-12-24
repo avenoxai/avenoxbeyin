@@ -413,6 +413,16 @@ APP_JS = r"""
     dugme.addEventListener('click', function () { gozdenOnizle(row.record_id); });
     return dugme;
   }
+  function gozdenTarihsiz(hedef, rows) {
+    if (!rows.length) { return; }
+    const ul = el('ul', { class: 'liste' });
+    rows.slice(0, 20).forEach(function (row) {
+      ul.append(el('li', {}, el('strong', { text: row.title }),
+        el('div', { class: 'ust-bilgi' }, gozdenKaynak(row), el('span', { text: row.status || '' }), el('span', { text: 'Tarihsiz' }))));
+    });
+    if (rows.length > 20) { ul.append(el('li', { class: 'bos', text: '… ve ' + (rows.length - 20) + ' kayıt daha' })); }
+    hedef.append(ul);
+  }
 
   async function gozgecir() {
     const istek = ++sonGozdenYukleme;
@@ -421,6 +431,7 @@ APP_JS = r"""
     $('gozden-onizleme').textContent = 'Kayıt seçin…';
     const inboxDiv = bosalt($('gozden-inbox'));
     const konularList = bosalt($('gozden-konular'));
+    const tarihsizDiv = bosalt($('gozden-tarihsiz-konular'));
     const gorevDiv = bosalt($('gozden-gorevler'));
     const taslaklarList = bosalt($('gozden-taslaklar'));
     try {
@@ -450,8 +461,12 @@ APP_JS = r"""
           ));
         });
       }
+      const tarihsizKonular = veri.tarihsiz_konular || [];
+      if (tarihsizKonular.length) { tarihsizDiv.append(el('p', { text: 'Tarihsiz: ' + tarihsizKonular.length })); }
+      gozdenTarihsiz(tarihsizDiv, tarihsizKonular);
       const gorevlerData = veri.gorevler || {};
-      gorevDiv.append(el('p', { text: 'Açık: ' + (gorevlerData.open_count ?? 0) + ' · Bayat: ' + (gorevlerData.stale_count ?? 0) }));
+      gorevDiv.append(el('p', { text: 'Açık: ' + (gorevlerData.open_count ?? 0) + ' · Bayat: ' + (gorevlerData.stale_count ?? 0) +
+        ' · Tarihsiz: ' + (gorevlerData.undated_count ?? 0) }));
       const staleTasks = gorevlerData.stale_tasks || [];
       if (staleTasks.length) {
         const ul = el('ul', { class: 'liste' });
@@ -462,6 +477,7 @@ APP_JS = r"""
         });
         gorevDiv.append(ul);
       }
+      gozdenTarihsiz(gorevDiv, gorevlerData.undated_tasks || []);
       const taslaklar = veri.taslaklar || [];
       if (!taslaklar.length) {
         taslaklarList.append(el('li', { class: 'bos', text: 'Taslak not yok.' }));
@@ -608,6 +624,7 @@ _INDEX = """<!DOCTYPE html>
           <div id="gozden-inbox"></div>
           <h2>Bayat konular</h2>
           <ul id="gozden-konular" class="liste"></ul>
+          <div id="gozden-tarihsiz-konular"></div>
           <h2>Bayat görevler</h2>
           <div id="gozden-gorevler"></div>
           <h2>Taslak notlar</h2>

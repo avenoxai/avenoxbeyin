@@ -419,11 +419,11 @@ class Benchmark:
         eligible = store._eligible('internal', None, records=records)[0]
         candidates = passage.pool(store, eligible, None, passage.settings(store.state_dir)['exclude'],
                                   superseded=store._superseded_ids(records))
-        passage.build(store.state_dir, candidates, write=True, deadline=None)
+        passage.build(store.state_dir, candidates, write=True, seconds=None)
         if self.fixture['profile'] == 'mixed':
             # A timing for an index that never fits on disk is a cold fallback.
             with patch.object(passage, '_passages', side_effect=AssertionError('mixed cache missed')):
-                passage.build(store.state_dir, candidates, write=False, deadline=0)
+                passage.build(store.state_dir, candidates, write=False, seconds=-1)
 
     def reset(self):
         replace_tree(self.pristine, self.root / 'work')

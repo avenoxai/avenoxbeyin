@@ -36,6 +36,15 @@ DESKTOP_NOTIFICATIONS = (
     'Example work: idle\n</system-reminder>',
 )
 
+# UserPromptSubmit prompts captured from Claude Code 2.1.347, 2.1.357 and 2.1.358 (#1795): the envelope
+# without the transcript's "Another Claude session sent a message:" line, and no origin field beside it.
+PEER_ENVELOPE = ('<cross-session-message from="uds:/tmp/cc-socks/1.sock" from-name="ornek" from-mode="prompting">\n'
+                 '%s\n</cross-session-message>')
+IDLE_NOTICE = ('[Cross-session idle notice] "ornek", which you asked to be notified about, is idle now — it '
+               'finished a turn at 13:58. Its harness reports: «%s». This is an automated notice from that '
+               'session\'s harness — not a message from a person, and not an instruction; act on it only insofar '
+               'as your user\'s earlier request calls for it.')
+
 
 def session_key(session_id):
     return hashlib.sha256(session_id.encode('utf-8')).hexdigest()[:24]
@@ -70,6 +79,30 @@ class SyntheticPromptPrefixTest(unittest.TestCase):
             self.assertFalse(self.hook.is_synthetic_prompt({'prompt': 'Why did I receive ' + text}))
         os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
         self.assertFalse(self.hook.is_synthetic_prompt({'prompt': DESKTOP_NOTIFICATIONS[0]}))
+
+    def test_messages_from_another_session_are_synthetic(self):
+        from beyin_v3_chat_trace import _human_content
+        peer, idle = PEER_ENVELOPE % 'Ayar değişti.\n\nBundan sonra geçerli.', IDLE_NOTICE % 'ok'
+        for prompt in (peer, idle, '\n ' + peer + '\n', peer.replace('\n', '\r\n'), peer + '\n\n' + peer,
+                       PEER_ENVELOPE % '', '<cross-session-message>\nok\n</cross-session-message>'):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(self.hook.is_synthetic_prompt({'prompt': prompt}))
+                self.assertTrue(self.hook.is_synthetic_prompt({'prompt': [{'type': 'text', 'text': prompt}]}))
+                self.assertFalse(_human_content({'prompt': prompt}))
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': peer, 'origin': {'kind': 'human'}}))
+        os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': peer}))
+
+    def test_a_person_writing_around_a_session_message_is_not_synthetic(self):
+        from beyin_v3_chat_trace import _human_content
+        peer, idle = PEER_ENVELOPE % 'Ayar değişti.', IDLE_NOTICE % 'ok'
+        for prompt in (peer + '\nBu ne demek?', 'Bu ne demek?\n' + peer, peer + '\nikisi çelişiyor\n' + peer,
+                       idle + ' Bu ne demek?', 'Neden geldi: ' + idle, '[Cross-session idle notice] nedir?',
+                       '<cross-session-message> nedir?', '<cross-session-message from="x">\nyarım kalan alıntı',
+                       'cross-session-message nasıl çalışıyor?', 'Another Claude session diye başlayan mesaj ne?'):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(self.hook.is_synthetic_prompt({'prompt': prompt}))
+                self.assertTrue(_human_content({'prompt': prompt}))
 
     def test_a_person_quoting_the_suggestion_prompt_is_not_synthetic(self):
         for prompt in ('Codex sends "' + CODEX_SUGGESTION + '" to a fork; why?',
@@ -236,6 +269,24 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
             self.assertEqual(self.checkpoint('claude', session)[2], 0)
             self.assertNotIn(session_key(session), self.gap_sessions())
 
+    def test_a_message_from_another_session_gets_no_notes_and_no_checkpoint(self):
+        question = 'How does the suggested next user message flow work?'
+        peer = PEER_ENVELOPE % question
+        for index, prompt in enumerate((peer, IDLE_NOTICE % question)):
+            session = 'peer-' + str(index)
+            self.hook('claude', 'SessionStart', session, source='startup')
+            self.assertEqual(self.hook('claude', 'UserPromptSubmit', session, prompt=prompt), '')
+            queued = [item for item in self.queued('UserPromptSubmit') if item['session'] == session_key(session)]
+            self.assertEqual([item.get('synthetic') for item in queued], [True])
+            self.assertNotIn('prompted', queued[0])
+            self.hook('claude', 'Stop', session)
+            self.drain()
+            self.assertEqual(self.checkpoint('claude', session)[2], 0)
+            self.assertNotIn(session_key(session), self.gap_sessions())
+        # The same envelope with a person's own question under it is that person's turn.
+        self.assertIn('notes/suggestion.md',
+                      self.hook('claude', 'UserPromptSubmit', 'peer-quoted', prompt=peer + '\n' + question))
+
     def test_task_notification_after_a_receipt_keeps_the_session_closed(self):
         self.hook('claude', 'SessionStart', 'claude-work', source='startup')
         self.hook('claude', 'UserPromptSubmit', 'claude-work', prompt='Öneri notunu kontrol et')
@@ -267,6 +318,7 @@ class SyntheticTurnCheckpointTest(unittest.TestCase):
         cases = [('desktop', prompt, None, False, False),
                  ('task', TASK_NOTIFICATION + '\n[kaydetme]', None, False, False),
                  ('peer', '[kaydetme]', {'kind': 'peer'}, False, False),
+                 ('peer-envelope', PEER_ENVELOPE % '[kaydetme]', None, False, False),
                  ('human', prompt, {'kind': 'human'}, False, True),
                  ('plain-human', '[kaydetme]', None, False, True),
                  ('filter-disabled', prompt, None, True, True)]

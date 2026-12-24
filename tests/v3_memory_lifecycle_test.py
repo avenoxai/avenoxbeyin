@@ -203,6 +203,27 @@ class MemoryLifecycleDoDTest(unittest.TestCase):
         nested = cli(dict(codex, CLAUDE_CODE_SESSION_ID='outer-claude'), 'learn', '--candidate', 'Nested')
         self.assertEqual(nested['session'], hashlib.sha256(b'outer-claude').hexdigest()[:24])
 
+    def test_opencode_only_shell_candidate_is_resolved_by_its_opencode_receipt(self):
+        (self.vault / 'notes' / 'opencode-ref.md').write_text('# OpenCode test\n', encoding='utf-8')
+        thread = 'ses_synthetic_learning'
+        key = hashlib.sha256(thread.encode()).hexdigest()[:24]
+
+        def cli(env, *args):
+            done = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                   '--state', str(self.state), *args],
+                                  capture_output=True, text=True, check=True, env=env, timeout=30)
+            return json.loads(done.stdout)
+
+        opencode = dict(self.env, OPENCODE_SESSION_ID=thread)
+        staged = cli(opencode, 'learn', '--candidate', 'OpenCode candidate', '--source', 'notes/opencode-ref.md')
+        self.assertEqual(staged['session'], key)
+        done = cli(opencode, 'receipt', '--harness', 'opencode', '--event-id', 'rcpt-opencode-env',
+                   '--summary', 'OpenCode work.\nÖğrenilen: OpenCode candidate', '--ref', 'notes/opencode-ref.md')
+        self.assertEqual(done.get('candidates_resolved'), 1)
+        # A Claude identity in the same shell still names the candidate's session, as before.
+        nested = cli(dict(opencode, CLAUDE_CODE_SESSION_ID='outer-claude'), 'learn', '--candidate', 'Nested')
+        self.assertEqual(nested['session'], hashlib.sha256(b'outer-claude').hexdigest()[:24])
+
     def test_five_session_lifecycle_and_sixth_fresh_session_recall_dod(self):
         """RFC #368 P0-A Definition of Done: 5 consecutive sessions + fresh 6th session recall."""
         # -------------------------------------------------------------

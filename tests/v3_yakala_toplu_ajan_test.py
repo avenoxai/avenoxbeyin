@@ -75,6 +75,15 @@ class BatchPreviewTest(BatchFiles):
         self.assertEqual(before, card['path'].read_bytes())
         self.no_submissions()
 
+    def test_a_card_with_a_utf8_bom_is_selected_and_sent(self):
+        self.configure()
+        _, card = self.card()
+        card['path'].write_bytes(b'\xef\xbb\xbf' + card['path'].read_bytes())
+        self.assertEqual([row['id'] for row in self.bulk()['kartlar']], [card['id']])
+        job = self.members(self.submit())[0]
+        meta = yakala.find_card(self.vault, card['id'], self.state)['meta']
+        self.assertEqual((meta['durum'], meta['ajan_isi']), ('ajanda', job['id']))
+
     def test_request_source_and_bounds_are_explicit(self):
         self.card()
         invalid = [dict(), dict(request='x', use_why=True), dict(request=''), dict(request='x\0y'),
@@ -336,6 +345,26 @@ class BatchSelectedSourceTest(BatchFiles):
             self.submit(request='\U0001f642' * yakala.AGENT_MAX_REQUEST)
         self.assertEqual(before, [card['path'].read_bytes() for card in cards])
         self.no_submissions()
+
+    def test_block_list_extra_links_are_sent_and_a_local_one_is_still_refused(self):
+        self.configure()
+        rows = {}
+        for name, item in (('acik', 'https://example.org/kaynak'), ('yerel', 'http://127.0.0.1/ic')):
+            saved = yakala.capture(self.vault, url='https://example.com/' + name, why='Incele.', state=self.state)
+            path = self.vault / saved['path']
+            # Obsidian saves a list property as `- item` lines.
+            path.write_text(path.read_text(encoding='utf-8').replace('\n---\n', '\nek_urller:\n  - ' + item + '\n---\n', 1),
+                            encoding='utf-8')
+            rows[name] = saved['id']
+        preview = {row['id']: row['hata'] for row in self.bulk()['kartlar']}
+        self.assertEqual(preview[rows['acik']], '')
+        self.assertIn('yerel IP', preview[rows['yerel']])
+        result = self.submit(ids=[rows['acik']])
+        self.assertEqual(self.members(result)[0]['extra_urls'], ['https://example.org/kaynak'])
+        path = yakala.find_card(self.vault, rows['acik'], self.state)['path']
+        self.assertIn('ek_urller:\n  - https://example.org/kaynak\n', path.read_text(encoding='utf-8'))
+        with self.assertRaisesRegex(ValueError, 'yerel IP'):
+            yakala.enqueue_agent(self.vault, self.state, rows['yerel'], 'Incele.')
 
 
 class BatchQueueTest(BatchFiles):

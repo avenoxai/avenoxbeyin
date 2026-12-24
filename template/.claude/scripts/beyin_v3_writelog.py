@@ -130,6 +130,7 @@ def scoped_session(raw, vault=None, cwd=None, *, state=None, harness=None):
             harness = ('pi' if os.environ.get('PI_SESSION_ID') == raw
                        else 'antigravity' if os.environ.get('ANTIGRAVITY_CONVERSATION_ID') == raw
                        else 'codex' if os.environ.get('CODEX_THREAD_ID') == raw
+                       else 'opencode' if os.environ.get('OPENCODE_SESSION_ID') == raw
                        else 'claude')
         if harness in HARNESSES:
             link = linked_root([cwd], vault, read_links(state, vault, harness))

@@ -310,6 +310,7 @@ runpy.run_path({str(CLI)!r}, run_name='__main__')
         import beyin_v3
         import beyin_v3_companion
         store = beyin_v3.MemoryStore(self.state, self.vault, read_only=True)
+        beyin_v3_companion.save_context(self.state, 0)  # the opening uses the 60 characters below too
         tight = beyin_v3_companion.diagnose_project_rule_query(
             store, 'claude', 'Atlas', 60, cwd=self.vault / 'projects/Atlas')
         for key in ('opening', 'turn'):

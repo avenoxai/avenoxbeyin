@@ -1,7 +1,9 @@
 """#486: a local or private extra link is kept as a reference; the capture is not cancelled."""
 from email.message import Message
 import io
+import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -166,6 +168,107 @@ class LocalExtraLinkTest(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 yakala.capture(self.vault, url=url, extra_urls=['https://example.org/a'])
         self.assertEqual(yakala.cards(self.vault), [])
+
+
+class BlockListCardTest(unittest.TestCase):
+    """Obsidian saves a card's list properties as `- item` lines; no reader or rewrite may drop them."""
+
+    ITEMS = {
+        'indented': '  - {}\n',
+        'unindented': '- {}\n',
+        'double quoted': '  - "{}"\n',
+        'single quoted': "- '{}'\n",
+        'commented': '  - {} # kendi notum\n',
+        'folded': '  - >-\n    {}\n',
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='yakala-blok-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def blocks(self, path, item='  - {}\n'):
+        """Rewrite every one-line JSON list of the card as a YAML block list."""
+        def block(match):
+            return match[1] + ':\n' + ''.join(item.format(value) for value in json.loads(match[2]))
+        text, count = re.subn(r'(?m)^([a-z_]+): (\[.*\])\n', block, path.read_text(encoding='utf-8'))
+        self.assertGreater(count, 0)
+        path.write_text(text, encoding='utf-8', newline='\n')
+        return text
+
+    def test_a_recapture_keeps_links_files_and_capture_ids(self):
+        public, local = ['https://example.org/kaynak', 'https://example.org/b#bolum'], ['http://192.168.1.5/ic']
+        for index, (name, item) in enumerate(self.ITEMS.items()):
+            with self.subTest(style=name):
+                vault = self.root / ('vault-%d' % index)
+                vault.mkdir()
+                files = [self.root / 'a.txt', self.root / 'b.txt']
+                for source in files:
+                    source.write_text(source.name, encoding='utf-8')
+                first = yakala.capture(vault, url='https://example.com/sayfa', why='ilk', files=files[:1],
+                                       extra_urls=public + local, capture_id='a' * 32)
+                path = vault / first['path']
+                stored = yakala.read_card(path)[0]
+                self.blocks(path, item)
+                yakala.capture(vault, url='https://example.com/sayfa', why='ikinci')
+                meta, body = yakala.read_card(path)
+                self.assertEqual((meta.get('ek_urller'), meta.get('ek_urller_yerel'), meta['visibility']),
+                                 (public, local, 'private'))
+                for part in ['## Ek bağlantılar', '## ' + yakala.LOCAL_LINKS, 'ikinci'] + public + local:
+                    self.assertIn(part, body)
+                yakala.capture(vault, url='https://example.com/sayfa', files=files[1:], capture_id='b' * 32,
+                               extra_urls=['https://example.org/yeni', 'http://10.0.0.7/yeni'])
+                meta, body = yakala.read_card(path)
+                self.assertEqual(meta['ek_urller'], public + ['https://example.org/yeni'])
+                self.assertEqual(meta['ek_urller_yerel'], local + ['http://10.0.0.7/yeni'])
+                self.assertEqual(meta['ekli_dosyalar'][:1], stored['ekli_dosyalar'])
+                self.assertEqual(len(meta['ekli_dosyalar']), 2)
+                self.assertEqual(meta['yakalama_idleri'], ['a' * 32, 'b' * 32])
+                self.assertEqual(body.count('## Ek bağlantılar'), 1)
+                again = yakala.capture(vault, url='https://example.com/sayfa', capture_id='a' * 32)
+                self.assertEqual(again['status'], 'ayni_yakalama')
+
+    def test_a_local_address_in_a_public_block_list_makes_the_card_private(self):
+        first = yakala.capture(self.root, url='https://example.com/sayfa', extra_urls=['https://example.org/a'])
+        path = self.root / first['path']
+        path.write_text(self.blocks(path).replace('  - https://example.org/a\n',
+                                                  '  - https://example.org/a\n  - http://127.0.0.1/elle\n'),
+                        encoding='utf-8', newline='\n')
+        self.assertEqual(yakala.read_card(path)[0]['visibility'], 'internal')
+        yakala.capture(self.root, url='https://example.com/sayfa', why='ikinci')
+        meta, body = yakala.read_card(path)
+        self.assertEqual((meta.get('ek_urller'), meta.get('ek_urller_yerel'), meta['visibility']),
+                         (['https://example.org/a'], ['http://127.0.0.1/elle'], 'private'))
+        self.assertIn(yakala.LOCAL_LINKS_NOTE, body)
+
+    def test_isle_hands_on_the_links_and_keeps_the_block_lists(self):
+        first = yakala.capture(self.root, url='https://example.com/sayfa',
+                               extra_urls=['https://example.org/a', 'http://10.0.0.1/x'])
+        path = self.root / first['path']
+        self.blocks(path)
+        with patch.object(yakala, 'tools', return_value=NO_TOOLS), \
+                patch.object(yakala, 'extract', return_value=(None, None, 'yok')):
+            entry = yakala.process(self.root, [first['id']])['kartlar'][0]
+        self.assertEqual((entry.get('ek_urller'), entry.get('ek_urller_yerel')),
+                         (['https://example.org/a'], ['http://10.0.0.1/x']))
+        yakala.finish(self.root, first['id'])
+        text = path.read_text(encoding='utf-8')
+        self.assertIn('ek_urller:\n  - https://example.org/a\nek_urller_yerel:\n  - http://10.0.0.1/x\n', text)
+
+    def test_a_field_without_list_lines_reads_as_before(self):
+        path = self.root / 'kart.md'
+        for front, expected in (
+                ('ek_urller:\nurl: x', {'ek_urller': '', 'url': 'x'}),
+                ('ek_urller:', {'ek_urller': ''}),
+                ('ek_urller:\n  -\n  - ', {'ek_urller': ''}),
+                ('ek_urller: ""\n  - a', {'ek_urller': ''}),
+                ('ek_urller: tek\n  - a', {'ek_urller': 'tek'}),
+                ('ek:\n  alt:\n    - a', {'ek': ''}),
+                ('ek_urller:\nözel:\n  - a', {'ek_urller': ''}),
+                ('ek_urller: ["a"]\ntags:\n  - "b"', {'ek_urller': ['a'], 'tags': ['b']})):
+            with self.subTest(front=front):
+                path.write_text('---\n' + front + '\n---\n\n- govde\n', encoding='utf-8')
+                self.assertEqual(yakala.read_card(path), (expected, '- govde\n'))
 
 
 if __name__ == '__main__':

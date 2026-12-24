@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kesin sınırlar: Kurallar.md'deki işaretli satırları Claude Code PreToolUse engeline çevirir.
+"""Kesin sınırlar: Kurallar.md'deki işaretli satırları Claude Code ve Codex PreToolUse engeline çevirir.
 
     - Force-push ve reset --hard yok. <!-- beyin-guard: git-destructive -->
     - Beyinde kod yazılmaz. <!-- beyin-guard: no-code-in-vault -->
@@ -39,9 +39,14 @@ YAZAN = {'out-file', 'set-content', 'add-content'}
 PS_YOL = {'-filepath', '-path', '-literalpath'}
 PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
-HEREDOC = re.compile(r"^(?P<bas>[^\n]*?)<<-?[ \t]*(['\"]?)(?P<son>\w+)\2(?P<kalan>[^\n]*)\n.*?^[ \t]*(?P=son)[ \t]*$",
-                     re.DOTALL | re.MULTILINE)
+# Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
+HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
+                     r"""(?:(?P<tirnak>['"])(?P<son>[^\n]{1,80}?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
+                     r"""(?P<kalan>[^\n]*)\n.*?^(?(sekme)\t*)(?:(?P=son)|(?P=yalin))\r?$""", re.DOTALL | re.MULTILINE)
 PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
+# Codex yaması: içerik '+', '-' ya da boşlukla başlar, başlık satırıyla karışmaz. Silme kod yazmak değildir;
+# taşınan dosyanın eski yolu da silinir, o yüzden yalnız 'Move to' yolu sayılır.
+YAMA_YOLU = re.compile(r'^\*\*\* (?:Add File|Update File|Move to):(?!.*\n\*\*\* Move to:)(.+)$', re.MULTILINE)
 
 
 def isaretler(metin):
@@ -267,10 +272,14 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                 if neden:
                     return 'git-destructive', neden
             if ad in KABUK and derinlik < 3:
+                ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
                 for i, a in enumerate(argumanlar[:-1]):
-                    if re.fullmatch(r'-[a-z]*c|-command', a, re.IGNORECASE):
-                        neden = kabuk_nedeni(argumanlar[i + 1], cwd, acik, kasa, serbest,
-                                             ad in ('pwsh', 'powershell'), derinlik + 1)
+                    if ps and re.fullmatch(r'-f(?:ile)?|.*\.ps1', a, re.IGNORECASE):
+                        break  # kalanı betiğin kendi argümanıdır
+                    # -exec bypass ve -ec <base64> komut metni değildir
+                    if (len(a) > 1 and '-command'.startswith(a.lower())) if ps else re.fullmatch(r'-[a-z]*c', a, re.IGNORECASE):
+                        ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
+                        neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
                         if neden:
                             return neden
                         break
@@ -282,14 +291,21 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
     return None
 
 
-def karar(olay, acik, kasa, serbest=()):
+def karar(olay, acik, kasa, serbest=(), powershell=False):
     """PreToolUse olayı bir sınıra takılıyorsa (guard adı, ne olduğu), yoksa None."""
     arac, girdi = olay.get('tool_name'), olay.get('tool_input') or {}
     cwd = olay.get('cwd') or os.getcwd()
     if arac in ('Bash', 'PowerShell'):
-        return kabuk_nedeni(str(girdi.get('command') or ''), cwd, acik, kasa, serbest, arac == 'PowerShell')
-    if arac in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit') and 'no-code-in-vault' in acik:
-        yol = girdi.get('file_path') or girdi.get('notebook_path') or ''
+        return kabuk_nedeni(str(girdi.get('command') or ''), cwd, acik, kasa, serbest, powershell or arac == 'PowerShell')
+    if 'no-code-in-vault' not in acik:
+        return None
+    if arac == 'apply_patch':  # Codex: yamanın metni command alanındadır
+        yollar = [y.strip() for y in YAMA_YOLU.findall(str(girdi.get('command') or ''))]
+    elif arac in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit'):
+        yollar = [girdi.get('file_path') or girdi.get('notebook_path') or '']
+    else:
+        return None
+    for yol in yollar:
         if yol and kasada_kod(os.path.realpath(os.path.join(cwd, yol)), kasa, serbest):
             return 'no-code-in-vault', yol
     return None
@@ -299,7 +315,8 @@ def kanca(args):
     acik = {ad for _, ad in isaretler(args.kurallar.read_text(encoding='utf-8-sig'))} & GUARDS.keys()
     if 'no-code-in-vault' in acik and not args.kasa:
         raise ValueError('no-code-in-vault için --kasa gerekli')
-    neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8')), acik, args.kasa, args.serbest)
+    neden = karar(json.loads(sys.stdin.buffer.read().decode('utf-8')), acik, args.kasa, args.serbest,
+                  args.powershell)
     if not neden:
         return 0
     guard, ne = neden
@@ -335,6 +352,7 @@ def main(argv=None):
         if ad == 'kanca':
             p.add_argument('--kasa')
             p.add_argument('--serbest', action='append', default=[], help='kasada kod yazılabilen klasör')
+            p.add_argument('--powershell', action='store_true', help='Bash adıyla gelen komut PowerShell (Windows Codex)')
     try:
         args = parser.parse_args(argv)
         return args.islev(args)

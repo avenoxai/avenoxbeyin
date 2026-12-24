@@ -150,7 +150,11 @@ class ArchivePrivacyTest(Base):
 
 
 class ArchiveScanTest(Base):
-    """One archive line full of record prefixes is scanned once, not once per prefix."""
+    """One archive line full of record prefixes is scanned once, not once per prefix.
+
+    Time limits are processor time: on Windows, opening a file that was just written can
+    wait for seconds (a virus scanner, a busy disk), and that says nothing about the scan.
+    """
 
     PREFIX = '<!-- beyin-compact-v1: {'
 
@@ -158,9 +162,9 @@ class ArchiveScanTest(Base):
         self.write(self.last, cards())
         line = self.PREFIX * (1024 * 1024 // len(self.PREFIX))
         self.write(self.archive, '---\n{"kind": "note", "visibility": "private"}\n---\n# Arşiv\n\n' + line + '\n')
-        started = time.monotonic()
+        started = time.process_time()
         report = self.compact()['files']['Last-Session.md']
-        elapsed = time.monotonic() - started
+        elapsed = time.process_time() - started
         self.assertEqual(report['status'], 'compacted')
         self.assertLess(elapsed, 8.0, 'a 1 MiB line must cost a linear scan')
 
@@ -178,9 +182,9 @@ class ArchiveScanTest(Base):
             return real(text)
 
         with mock.patch.object(compact_module, '_hash', counting):
-            started = time.monotonic()
+            started = time.process_time()
             report = self.compact()['files']['Last-Session.md']
-            elapsed = time.monotonic() - started
+            elapsed = time.process_time() - started
         return report, elapsed, sum(hashed), max(hashed)
 
     def test_headers_that_never_verify_do_not_stall_compaction(self):
@@ -198,9 +202,9 @@ class ArchiveScanTest(Base):
             return real(content, start, size, digest)
 
         with mock.patch.object(compact_module, '_newline_equivalent_record', counting):
-            started = time.monotonic()
+            started = time.process_time()
             report = self.compact()['files']['Last-Session.md']
-            elapsed = time.monotonic() - started
+            elapsed = time.process_time() - started
         self.assertEqual(report['status'], 'compacted')
         self.assertLess(sum(scanned), WORK_FLOOR + 16 * length,
                         'unverified headers must share one linear budget per archive')

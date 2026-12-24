@@ -15,7 +15,7 @@ from v3_package_helpers import build_package, inherited_env, run_python
 from beyin_v3_sync import SyncEngine, parse
 
 TEMPLATE = ROOT / 'template/📋 Templates/Kisi.md'
-SKILL = ROOT / 'template/.agents/skills/beyin/SKILL.md'
+GUIDE = ROOT / 'template/.claude/scripts/beyin_v3_rehber.py'
 
 
 class PersonNotesTest(unittest.TestCase):
@@ -152,8 +152,7 @@ class PersonNotesTest(unittest.TestCase):
         self.assertEqual(subprocess.run(plan, capture_output=True, text=True, env=env, timeout=60).stdout.strip(), 'True')
 
     def test_skill_example_is_valid_note_create_json(self):
-        skill = SKILL.read_text(encoding='utf-8')
-        section = skill.split('## Kişi notları', 1)[1].split('\n## ', 1)[0]
+        section = GUIDE.read_text(encoding='utf-8').split("\n    'kisi': (", 1)[1].split('\n    \'', 1)[0]
         example = json.loads(re.search(r'```json\n(.*?)\n```', section, re.S)[1])
         self.assertEqual(example['metadata']['kind'], 'person')
         self.assertTrue(example['source'].startswith('notes/kisiler/'))

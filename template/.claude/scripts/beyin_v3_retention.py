@@ -82,7 +82,7 @@ AUTO_VACUUM = {0: 'none', 1: 'full', 2: 'incremental'}
 # "<name>.<uuid4 hex>.tmp", and tempfile.mkstemp/NamedTemporaryFile names
 # (prefix + 8 characters of [a-z0-9_]) of the writers whose targets live there.
 _ROOT_TEMP = re.compile(
-    r'hook-(?:error|health)\.json\.[0-9a-f]{32}\.tmp'
+    r'(?:hook-(?:error|health)|passage-warm)\.json\.[0-9a-f]{32}\.tmp'
     r'|\.(?:beyin|beyin-update|index|inbox|hygiene|hermes-platforms|hermes-turns|hermes-local-context|parallel-sessions|scheduled|release|mqueue|context-share)-[a-z0-9_]{8}'
     r'|\.(?:token-counts|passages)-[a-z0-9_]{8}\.tmp')
 _FOLDER_TEMP = {

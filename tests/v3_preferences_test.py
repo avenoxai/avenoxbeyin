@@ -27,10 +27,10 @@ class PreferencesTest(unittest.TestCase):
         self.vault = self.root / 'Örnek Vault'; self.vault.mkdir()
         self.state = self.root / 'state'
 
-    def cli(self, *args):
+    def cli(self, *args, **env):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
             '--vault', str(self.vault), '--state', str(self.state), *args],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
+            capture_output=True, text=True, encoding='utf-8', env=inherited_env(**env), timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -210,6 +210,46 @@ class PreferencesTest(unittest.TestCase):
         self.assertLessEqual(len(fallback), 12000)
         self.assertIn('IDENTITY_CANARY', fallback)
         self.assertIn('companion_context_notice', self.cli('preferences'))
+
+    def full_companion(self, text):
+        directory = self.vault / '🔮 850-Companion'
+        directory.mkdir(exist_ok=True)
+        cards = '\n'.join(f'## 2026-12-{day:02d} 10:00 · iş · {day:08x}\n{text * 12}\n' for day in range(20, 10, -1))
+        topics = '\n'.join(f'### Konu {number}\n- {text * 4}\n- Sıradaki adım: {text * 3}\n' for number in range(30))
+        for name, body in (('Core.md', '# Kimlik\n' + f'- {text}\n' * 200), ('Kurallar.md', '# Kurallar\n' + f'- {text}\n' * 90),
+                           ('Last-Session.md', '# Son oturum\n' + cards), ('Threads.md', '# Threads\n## Active Threads\n' + topics)):
+            (directory / name).write_text(body, encoding='utf-8')
+        self.cli('sync')
+
+    def test_where_no_size_was_chosen_known_clients_open_with_more_room(self):
+        # #1239: 8000 characters for the clients whose own limit is known. No file records the
+        # default, and any saved size (0 and a saved default included) keeps what it gave before.
+        opening = lambda harness: self.hook('SessionStart', harness=harness)['hookSpecificOutput']['additionalContext']
+        self.full_companion('kısa ve somut bir madde ')
+        chosen = self.state / 'companion-context.json', self.vault / '.beyin-preferences.json'
+        for harness in ('claude', 'codex'):
+            self.assertTrue(7000 < len(opening(harness)) <= 8000, harness)
+        self.assertLessEqual(len(opening('opencode')), 5000)
+        self.assertEqual(self.cli('doctor')['companion_opening']['budget'], 8000)
+        shown = self.cli('preferences')
+        self.assertEqual((shown['companion_context'], shown['companion_context_default']), ({'context_chars': 0}, 8000))
+        self.assertFalse(any(path.exists() for path in chosen))
+        self.cli('preferences', '--companion-context-chars', '0')
+        self.assertLessEqual(len(opening('claude')), 5000)
+        chosen[0].unlink()
+        saved = self.cli('preferences', '--secret-filter', 'on')  # stores context_chars 5000 as well
+        self.assertIn('--companion-context-chars 8000', saved['companion_context_notice'])
+        self.assertLessEqual(len(opening('claude')), 5000)
+        again = self.cli('preferences', '--secret-filter', 'off')
+        self.assertNotIn('companion_context_notice', again)
+        self.assertNotIn('companion_context_default', again)
+
+    def test_the_wider_opening_stays_below_the_client_cutoff_in_any_script(self):
+        for text, harness, encoding, unit in (('🎯🧪 ', 'claude', 'utf-16-le', 2), ('決定資料', 'codex', 'utf-8', 1)):
+            self.full_companion(text)
+            shown = self.hook('SessionStart', harness=harness)['hookSpecificOutput']['additionalContext']
+            self.assertLessEqual(len(shown.encode(encoding)) // unit, 10000, harness)
+            self.assertIn('Threads.md]', shown)
 
     def test_claude_context_stays_below_its_file_cutoff(self):
         # #175: Claude Code files an additionalContext over 10,000 characters away and shows only
@@ -428,6 +468,113 @@ class PreferencesTest(unittest.TestCase):
         self.assertTrue((self.state / 'context-dedupe.json').exists())
         self.cli('preferences', '--context-dedupe', 'off')
         self.assertEqual(self.cli('preferences')['context_dedupe'], 'off')
+
+    # The machine-local switches whose own flag may replace a damaged file (#1770).
+    SWITCHES = {
+        'parallel-sessions.json': (('--parallel-sessions', 'on'), {'schema': 1, 'enabled': True}),
+        'context-dedupe.json': (('--context-dedupe', 'off'), {'schema': 1, 'enabled': False}),
+        'project-context.json': (('--project-context', 'on'), {'schema': 1, 'enabled': True}),
+        'hermes-platforms.json': (('--hermes-attended-platform', 'slack'),
+                                  {'schema': 1, 'attended': ['slack'], 'unattended': []}),
+    }
+
+    def refused(self, *args):
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), 'preferences', *args],
+                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_a_damaged_switch_is_kept_beside_and_named_before_its_flag_replaces_it(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        self.state.mkdir()
+        flags = []
+        for name, (flag, _) in self.SWITCHES.items():
+            (self.state / name).write_bytes(b'{broken ' + name.encode())
+            os.chmod(self.state / name, 0o644)
+            flags += flag
+        saved = self.cli('preferences', *flags)
+        human = beyin_entry.human_result(saved, 'preferences')
+        for name, (_, value) in self.SWITCHES.items():
+            with self.subTest(name):
+                self.assertEqual(json.loads((self.state / name).read_text(encoding='utf-8')), value)
+                kept = list(self.state.glob(name + '.invalid-*'))
+                self.assertEqual([path.read_bytes() for path in kept], [b'{broken ' + name.encode()])
+                if os.name != 'nt':
+                    self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
+                self.assertEqual(len([line for line in saved['settings_notices'] if kept[0].name in line]), 1)
+                self.assertIn(kept[0].name, human)
+        # A sound file is written as before: no copy, no notice.
+        listing = sorted(os.listdir(self.state))
+        self.assertNotIn('settings_notices', self.cli('preferences', *flags))
+        self.assertEqual(sorted(os.listdir(self.state)), listing)
+
+    def test_a_reset_and_the_dedupe_variable_do_not_lose_a_damaged_switch(self):
+        self.state.mkdir()
+        (self.state / 'hermes-platforms.json').write_bytes(b'{broken')
+        self.cli('preferences', '--hermes-reset-platforms')
+        self.assertFalse((self.state / 'hermes-platforms.json').exists())
+        # The variable answers for the switch without reading its file; the file is still damaged.
+        # The nesting is too deep to parse, which is not a ValueError.
+        deep = b'[' * 200000
+        (self.state / 'context-dedupe.json').write_bytes(deep)
+        self.cli('preferences', '--context-dedupe', 'off', BEYIN_V3_CONTEXT_DEDUPE='1')
+        for name, raw in (('hermes-platforms.json', b'{broken'), ('context-dedupe.json', deep)):
+            self.assertEqual([path.read_bytes() for path in self.state.glob(name + '.invalid-*')], [raw], name)
+
+    def test_a_switch_that_cannot_be_kept_refuses_before_anything_is_saved(self):
+        self.state.mkdir()
+        target = self.root / 'elsewhere.json'
+        target.write_text('{"schema": 1, "enabled": true}', encoding='utf-8')
+        for name, (flag, _) in self.SWITCHES.items():
+            path = self.state / name
+            for kind in ('folder', 'link', 'dangling link', 'unreadable', 'refused value'):
+                with self.subTest(name=name, kind=kind):
+                    extra = ('--auto-sync', 'off')
+                    if kind == 'folder':
+                        path.mkdir()
+                    elif kind.endswith('link'):
+                        try:
+                            path.symlink_to(target if kind == 'link' else self.root / 'missing.json')
+                        except OSError:
+                            continue  # Windows without the symlink privilege
+                    else:
+                        path.write_bytes(b'{broken')
+                        if kind == 'refused value':
+                            extra = ('--context-chars', '50')
+                        elif os.name == 'nt' or os.geteuid() == 0:
+                            path.unlink()
+                            continue
+                        else:
+                            path.chmod(0)
+                    before = os.lstat(path)
+                    output = self.refused(*flag, *extra)
+                    if kind != 'refused value':
+                        self.assertIn(name, output)
+                    self.assertEqual(os.lstat(path)[:4], before[:4], 'mode, inode and links are as they were')
+                    self.assertEqual([entry for entry in os.listdir(self.state) if entry.startswith(name)], [name])
+                    self.assertFalse((self.vault / '.beyin-preferences.json').exists())
+                    if kind == 'folder':
+                        path.rmdir()
+                    else:
+                        path.unlink()
+        self.assertEqual(target.read_text(encoding='utf-8'), '{"schema": 1, "enabled": true}')
+
+    def test_a_damaged_project_context_switch_is_named_like_the_others(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        self.state.mkdir()
+        path = self.state / 'project-context.json'
+        for raw in (b'{broken', b'[true]', b'{"schema": 1, "enabled": "yes"}'):
+            path.write_bytes(raw)
+            current = self.cli('preferences')
+            self.assertEqual(current['project_context'], 'off')
+            self.assertIn('project-context.json', current.get('project_context_notice', ''))
+            self.assertIn('project-context.json', beyin_entry.human_result(current, 'preferences'))
+            self.assertEqual(path.read_bytes(), raw)
+        path.write_bytes(b'{"enabled": true}')
+        self.assertNotIn('project_context_notice', self.cli('preferences'))
 
     def test_hygiene_opt_ins_are_machine_local_and_rollback_safe(self):
         # V3.5.1 and older validate() reject any other .beyin-preferences.json key, so a

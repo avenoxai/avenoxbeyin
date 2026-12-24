@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.30.0** Yeni sürüm hatırlatması sen kurana ya da susturana kadar günde en çok bir kez geliyor. Yalnız kökteki bir klasörü indeks dışında tutabiliyorsun; Yakala Firefox 162'de sayfa adresini yeniden okuyor; salt okunur istemciler ve Termux notlarla sorunsuz çalışıyor. Jev'i istersen Google, OpenAI, Anthropic ve OpenAI uyumlu hizmetlerle de kullanabilirsin; hepsi sen seçene kadar kapalı. [Sürüm notu](docs/v3/releases/3.30.0.md) · [Önceki sürüm](docs/v3/releases/3.29.0.md).
+> **V3.32.0** Büyük kasada mesajların süre sınırına daha az takılıyor ve 3.31.0'dan sonra yarım kalan arama önbelleği arka planda tamamlanıyor. Oturum açılışı dolu kasada da seni tanıtan dosyadan bir parça gösteriyor; hiç tercih kaydetmediysen Claude Code ve Codex'te 8.000 karaktere çıkıyor. `beyin` skill'i daha az metin yüklüyor, `doctor` kancaların ne kadar sürdüğünü yazıyor. İsteğe bağlı Silme kapısı ve Uzun çıktı eklentileri geldi. [Sürüm notu](docs/v3/releases/3.32.0.md) · [Önceki sürüm](docs/v3/releases/3.31.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
@@ -119,11 +119,17 @@ Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extr
 
 Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
 
-Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un PreToolUse kancasında durur.
+Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un ve Codex'in PreToolUse kancasında durur.
+
+Ajan bir şeyi silmeden önce senin cümleni göstersin istersen [Silme kapısı](extras/silme-kapisi/README.md): `rm`, `git reset --hard`, `DROP TABLE` gibi komutları, kullanıcının o işi isteyen sözü aynen alıntılanana kadar durduran PreToolUse kancası.
+
+Uzun komut çıktıları sohbeti doldurmasın istersen [Uzun çıktı](extras/uzun-cikti/README.md): 12.000 karakteri aşan Bash çıktısını özel bir yerel dosyaya yazan, ajana başını, sonunu ve hata satırlarını veren Claude Code kancası.
 
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
+
+Notlarını ve oturumlarını arada bir gözden geçirip öneri çıkarmak için [Rüya](extras/ruya/README.md): isteğe bağlı, kapalı gelir; model kullanan bölümleri veri paylaşımı ve ücret için ayrıca izin ister.
 
 </details>
 

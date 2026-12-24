@@ -65,7 +65,9 @@ class KesinSinirlarTest(unittest.TestCase):
             '(git reset --hard)', 'echo $(git reset --hard)', "bash -c 'git push --force'", 'git push \\\n --force',
             'bash <<EOF\ngit reset --hard\nEOF'))
         self.hepsi('git-destructive', ('git.exe push --force', "git -C 'C:\\a b' reset --hard",
-                                       'pwsh -Command "git push -f"'), arac='PowerShell')
+                                       'pwsh -Command "git push -f"', 'pwsh -c git push -f'), arac='PowerShell')
+        self.hepsi('git-destructive', ('powershell.exe -NoProfile -Command git reset --hard',
+                                       'powershell -exec bypass -c git push -f', 'powershell -Comm git push -f'))
 
     def test_ordinary_git_passes(self):
         self.hepsi(None, (
@@ -73,7 +75,9 @@ class KesinSinirlarTest(unittest.TestCase):
             'git clean -nfd', 'git revert HEAD', "git commit -m 'git reset --hard yasak'", 'echo git push --force',
             'grep -rn "git push --force" .', 'git log --grep=--force', '# git push --force',
             'git commit -F - <<EOF\ngit reset --hard anlatımı\nEOF', "git commit -m 'a; git push -f'"))
-        self.hepsi(None, ("git commit -m @'\ngit push --force\n'@",), arac='PowerShell')
+        self.hepsi(None, ("git commit -m @'\ngit push --force\n'@", 'pwsh -c git push'), arac='PowerShell')
+        self.hepsi(None, ("bash -c 'git status' git push -f",  # bash -c tek sözcük alır, kalanı $0 ve $1'dir
+                          'pwsh -File not.ps1 -Desc x -Metin "yasak; git push -f"'))  # betiğin argümanı komut değildir
 
     def test_wrappers_and_piped_heredocs_do_not_hide_git(self):
         self.hepsi('git-destructive', (
@@ -85,6 +89,24 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --dry-run --force', 'git push -nf', 'git push -o ci.fast origin main', 'git push -oforce origin main',
             'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
             'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
+
+    def test_heredoc_ends_where_the_shell_ends_it(self):
+        self.hepsi(None, (
+            'cat > a.md <<\\EOF\ngit push --force\nEOF', "cat > a.md <<'END-OF-NOTE'\ngit push --force\nEND-OF-NOTE",
+            "cat > a.md <<'SON NOT'\ngit reset --hard\nSON NOT", 'cat > a.md <<"EOF.1"\ngit reset --hard\nEOF.1',
+            'cat > a.md <<EOF\n  EOF\ngit push --force\nEOF', 'cat > a.md <<EOF\nEOF \ngit push --force\nEOF',
+            'cat > a.md <<-EOF\n\tgit push --force\n\tEOF', 'cat > a.md <<EOF\r\ngit push --force\r\nEOF\r\n'))
+        self.hepsi('git-destructive', (
+            'cat > a.md <<\\EOF\nx\nEOF\ngit push --force', "cat > a.md <<'END-OF-NOTE'\nx\nEND-OF-NOTE\ngit push --force",
+            'cat > a.md <<EOF\nEOF\ngit push --force\nEOF', 'bash <<\\EOF\ngit reset --hard\nEOF',
+            'cat <<< selam\ngit push --force\nselam'))
+
+    def test_quoted_heredoc_word_is_bounded(self):
+        # Sınırsız arama, kapanmamış bin <<' içeren tek satırda kancanın 10 saniyesini aşıyordu.
+        for uzunluk, beklenen in ((80, None), (81, 'git-destructive')):
+            son = 'S' * uzunluk
+            with self.subTest(uzunluk=uzunluk):
+                self.assertEqual(self.bak(f"cat > a.md <<'{son}'\ngit push --force\n{son}"), beklenen)
 
     def test_code_written_into_the_vault_stops(self):
         self.hepsi('no-code-in-vault', (
@@ -132,6 +154,34 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertTrue(yaz(self.kasa / 'Video-Motoru-2/a.py', serbest=['Video-Motoru']))
         self.assertIsNone(yaz(self.kasa / 'notlar/.araclar/a.py'))
         self.assertTrue(yaz(self.kasa / '.yardimci.py'))  # noktayla başlayan dosya, klasör değil
+
+    def test_codex_apply_patch(self):
+        def yama(*satirlar, cwd=None, acik=HEPSI):
+            metin = '\n'.join(('*** Begin Patch', *satirlar, '*** End Patch'))
+            olay = {'tool_name': 'apply_patch', 'tool_input': {'command': metin}, 'cwd': str(cwd or self.kasa)}
+            sonuc = duvar.karar(olay, acik, str(self.kasa))
+            return sonuc and sonuc[0]
+        for satirlar in (('*** Add File: a.py', '+print(1)'), ('*** Update File: notlar/a.py', '@@', '-x', '+y'),
+                         ('*** Update File: a.md', '*** Move to: a.py', '@@', '-x', '+y'),
+                         ('*** Add File: a.md', '+x', '*** Add File: notlar/b.js', '+x'),
+                         (f'*** Add File: {self.kasa / "a.py"}', '+x'), ('*** Add File: a.py\r', '+x\r')):
+            with self.subTest(satirlar=satirlar):
+                self.assertEqual(yama(*satirlar), 'no-code-in-vault')
+        for satirlar in (('*** Add File: a.md', '+merhaba'), ('*** Add File: a.md', '+*** Add File: a.py'),
+                         ('*** Delete File: a.py',), ('*** Add File: .agents/a.py', '+x'),
+                         ('*** Update File: a.py', f'*** Move to: {self.proje / "a.py"}', '@@', '-x', '+y'),
+                         ('*** Update File: a.py\r', '*** Move to: a.md\r', '@@\r', '-x\r', '+y\r'),
+                         (f'*** Add File: {self.proje / "a.py"}', '+x')):
+            with self.subTest(satirlar=satirlar):
+                self.assertIsNone(yama(*satirlar))
+        self.assertIsNone(yama('*** Add File: a.py', '+x', cwd=self.proje))
+        self.assertIsNone(yama('*** Add File: a.py', '+x', acik={'git-destructive'}))
+
+    def test_codex_on_windows_sends_powershell_as_bash(self):
+        # ` PowerShell'de satırı sürdürür, Bash'te komutu böler
+        olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push `\n --force'}}
+        self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa)).returncode, 0)
+        self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa), '--powershell').returncode, 2)
 
     def test_turkish_folder_names_match_in_either_unicode_form(self):
         nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
