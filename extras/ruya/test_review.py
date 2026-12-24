@@ -427,3 +427,31 @@ class ManualReview(unittest.TestCase):
             pass
         with self.assertRaises(ValueError):
             self.invoke("review",packet=self.packet(view))
+
+    def test_a_packet_scanned_before_the_last_closing_says_why_it_cannot_be_closed(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import sys
+        import ruya
+        old = self.invoke("preview")
+        automatic = dict(batch=old["batch"],notes={},audit=[],candidates=[],automation=dict(at=old["at"]))
+        self.say("Kapı mavi olsun",self.later(old["at"],microseconds=1))
+        while self.now() <= self.later(old["at"],microseconds=1):
+            pass
+        new = self.invoke("preview")
+        self.assertEqual(len(new["messages"]),2)
+        row = self.invoke("review",packet=self.packet(new,at=new["at"]))
+        self.invoke("close",answers=self.answers(row))
+        for packet in (automatic,self.packet(old,at=old["at"])):
+            for command in ("review","close"):
+                with self.assertRaises(ruya.Superseded):
+                    self.invoke(command,packet=packet)
+        # The sentence is fixed: nothing from the packet or the error is printed.
+        shown = subprocess.run([sys.executable,"-I","-B","-X","utf8",str(Path(ruya.__file__).resolve()),"review","--enable",
+                                "--project",str(self.project),"--state",str(self.root/"history"),
+                                "--input",str(self.root/"packet.json")],capture_output=True,text=True,encoding="utf8",timeout=120)
+        self.assertEqual((shown.returncode,shown.stdout),(1,""))
+        self.assertIn("Paket artık kapatılamaz",shown.stderr)
+        self.assertNotIn("Kule",shown.stderr)
+        self.assertNotIn("Traceback",shown.stderr)
