@@ -222,7 +222,8 @@ class SilmeKapisiTest(unittest.TestCase):
     def test_sql_written_against_the_option_stops(self):
         self.hepsi(['mysql -e"DROP TABLE k" db', "psql -c'DELETE FROM k' db", 'psql -tAc"TRUNCATE TABLE k" db',
                     'mariadb -uroot -e"drop database k"', "duckdb a.db -c'DROP TABLE k'", 'sudo -u postgres psql -c"DROP TABLE k"',
-                    'docker exec db psql -c"DELETE FROM k"'], True)
+                    'docker exec db psql -c"DELETE FROM k"',
+                    'psql -XAt1c"DROP TABLE k"'], True)
         self.hepsi(['mysql -e"SELECT 1" db', "psql -c'select * from deleted_from' db", 'psql -h sunucu -d backdrop -c"select 1"',
                     'sqlite3 /tmp/a.db -cmd ".mode csv" "delete from k"'], False)
 
@@ -242,6 +243,13 @@ class SilmeKapisiTest(unittest.TestCase):
                     "echo 'rm x' | docker-compose exec -T web sh", "echo 'rm x' | docker-compose run -T web sh"], True)
         self.hepsi(['docker-compose exec web ls -la', 'docker-compose up -d', 'docker-compose down',
                     'docker-compose run --rm web npm test', 'docker-compose exec web rm -rf /tmp/a --help'], False)
+
+    def test_output_of_a_command_in_a_container_is_followed(self):
+        for kap in ('docker-compose', 'docker compose', 'docker'):
+            self.hepsi([kap + ' exec -T web echo "rm -rf /srv/x" | bash', kap + ' exec web echo "rm x" > a.sh',
+                        'echo "DELETE FROM k" | ' + kap + ' exec -T web cat | mysql'], True)
+            self.hepsi([kap + ' exec web echo "rm x"', kap + ' exec web cat /etc/hosts | sort',
+                        kap + ' exec db pg_dump app > yedek.sql', kap + ' exec web echo tamam > a.sh'], False)
 
     def test_prefix_cannot_smuggle_a_made_up_quote(self):
         for komut in ('KULLANICI_SOZU=uydurma rm -rf ~/x', 'KULLANICI_SOZU=uydurma\\ söz rm ~/x',

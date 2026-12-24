@@ -31,7 +31,7 @@ EV = os.path.expanduser('~').replace('\\', '/')
 SOZ = re.compile(r"""^\s*KULLANICI_SOZU=(?:'((?:[^']|'\\'')*)'|"([^"$`\\]*)")\s+""")
 ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
-BITISIK_SQL = re.compile(r'^-[A-Za-z]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
+BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
 IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
@@ -495,9 +495,8 @@ def kap(args, d, giris):
     kalan = ayir(args[yer + 1:], KAP_DEGERLI)[1][1:]
     ayrac = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
     kalan = kalan[ayrac + 1:] if ayrac is not None else kalan
-    if kalan:
-        komutu_denetle(list(kalan), d.kopya(uzak=True), giris)
-    return None
+    # Çıktısı da geçer: docker exec web echo "rm x" | bash
+    return komutu_denetle(list(kalan), d.kopya(uzak=True), giris) if kalan else None
 
 
 def compose(args, d, giris):
