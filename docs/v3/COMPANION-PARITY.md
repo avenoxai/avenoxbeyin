@@ -95,6 +95,7 @@ sığamayacak kadar küçük bütçelerde bütün başlıkların görünmesi gar
 Bu seçim anlamsal bir özet değildir; etiketsiz veya farklı ifadeli bir sonraki adımı
 bulacağı garanti edilmez. Kısa görünüm ayrıntı ve etiketsiz adımlar için kaynağa yönlendirir.
 Kapalı konular ve kod çitlerindeki örnek başlıklar bu görünümün parçası değildir.
+`checkpoint`'in tekrar denemeyi tanımak için dosyaya yazdığı görünmez işaretler açılışa girmez.
 Kod çitlerinin içindeki örnek durum/sonraki adım alanları ve bekleyen iş cümleleri de kısa
 görünüme alınmaz; alan yetip tam konu kartı gösterildiğinde kod örnekleri aynen korunur.
 Kısa görünüm de sığmadığında bütün başlıklar korunur; alan dosyadaki sırayla konulara en az

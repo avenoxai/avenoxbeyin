@@ -948,6 +948,30 @@ class CheckpointTest(unittest.TestCase):
         self.assertIn(example + "\n### Aktif İşler\n- gerçek\n- Güncel iş.\n",
                       threads.read_text(encoding="utf-8"))
 
+    def test_replay_marks_stay_out_of_the_opening_without_an_active_heading(self):
+        import beyin_v3_companion
+        threads = self.comp / "Threads.md"
+        topic = "### Vergi\n**Durum:** Belgeler hazır.\n"
+        for number, (head, newline) in enumerate((head, newline) for newline in ("\n", "\r\n") for head in (
+                "# Konular\n\n## Devam eden konular\n\n", "# Konular\n\n", "")):
+            with self.subTest(head=head, newline=newline):
+                threads.write_bytes((head + topic).replace("\n", newline).encode("utf-8"))
+                requests = [{"threads": [{"heading": "Vergi", "next_step": f"Adım {step}"}]} for step in range(3)]
+                for request in requests:
+                    result = run_checkpoint(self.sync, self.vault, self.state, request, session=f"mark-{number}")
+                    self.assertEqual(result["steps"]["threads"], "written")
+                written = threads.read_bytes().decode("utf-8")
+                self.assertEqual(written.count("<!-- beyin-checkpoint-thread:"), 3)
+                visible = (head + topic + "- Adım 0\n- Adım 1\n- Adım 2\n").replace("\n", newline)
+                self.assertEqual(excerpt("Threads.md", written), visible)
+                opening = beyin_v3_companion.context(self.sync.store, 12000, f"mark-{number}", "claude")
+                self.assertIn("- Adım 2", opening)
+                self.assertNotIn("beyin-checkpoint-thread", opening)
+                # The file keeps its marks: a retry is still recognized.
+                retry = run_checkpoint(self.sync, self.vault, self.state, requests[0], session=f"mark-{number}")
+                self.assertEqual(retry["steps"]["threads"], "unchanged")
+                self.assertEqual(threads.read_bytes().decode("utf-8"), written)
+
     def test_threads_retry_keeps_replacement_key_after_closed_threads_are_compacted(self):
         limits = self.state / "companion-limits.json"
         limits.write_text('{"Threads.md": 0}', encoding="utf-8")

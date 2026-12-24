@@ -1399,6 +1399,9 @@ def excerpt(name, text, project=None):
         plain = without_parked(text)
         active, closed = thread_section(plain)
         shown = plain if active is None else plain[active:closed]
+        # `beyin.py checkpoint` keeps its retry marks under the title. They are not text for the model,
+        # and without an active heading every past step would cost the topics 101 characters here.
+        shown = ''.join(line for line in io.StringIO(shown) if not THREAD_CHECKPOINT_MARKER.fullmatch(line))
         if parked := parked_topics(text):
             # One line however many there are: the agent knows where to look when asked what is waiting.
             first = shown.find('\n') + 1 if shown.lstrip('\ufeff').startswith('#') else 0
