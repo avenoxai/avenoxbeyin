@@ -15,6 +15,8 @@ import sys
 
 _PROTECTED = {}  # directory identity -> the path it was protected under
 _CACHE = [None]  # folder outside the vault that keeps this process's compiled Beyin modules
+_MARKER = '.beyin-v3-modules'  # only a folder carrying this file is ever used as the cache
+_MARK = b'Compiled Beyin modules, written by beyin_v3_import_guard.py. Safe to delete.\n'
 
 
 def _protected(path):
@@ -66,8 +68,9 @@ def _use_cache(spec):
     """Fetch this module's code through the cache folder outside the vault.
 
     Python's own .pyc is not used: it checks only the source's time and size, and a file cut short
-    by a full disk would fail every later import. Here the source and the stored code are both
-    compared by hash; whatever does not match is compiled again and replaced."""
+    by a full disk would fail every later import. Here one hash covers the source and the stored code
+    together, so an old body under a new header fails too; whatever does not match is compiled again
+    and replaced."""
     plain = type(spec.loader)
     if plain.__name__ != 'SourceFileLoader':
         return
@@ -81,30 +84,37 @@ def _use_cache(spec):
                 key = hashlib.sha256(repr((sys.version, sys.flags.optimize, self.path)).encode('utf-8', 'replace'))
                 path = os.path.join(_CACHE[0], fullname + '.' + key.hexdigest()[:16] + '.bin')
                 key.update(source)
-                key = key.digest()
+                key = hashlib.sha256(key.digest())  # fixed length, so source and body cannot run together
             except Exception:
                 return self.source_to_code(source, self.path)
             try:
                 with open(path, 'rb') as stored:
                     data = stored.read()
-                if data[:32] == key and data[32:64] == hashlib.sha256(data[64:]).digest():
-                    return marshal.loads(data[64:])
+                if data[:32] == _seal(key, data[32:]):
+                    return marshal.loads(data[32:])
             except Exception:
                 pass  # missing or unreadable: compile and try to replace it
             code = self.source_to_code(source, self.path)
-            _store(path, key, hashlib, marshal, code)
+            _store(path, key, marshal, code)
             return code
 
     spec.loader = Cached(spec.loader.name, spec.loader.path)
 
 
-def _store(path, key, hashlib, marshal, code):
+def _seal(key, body):
+    """The one digest a cache file starts with: which source, and exactly which compiled body."""
+    seal = key.copy()
+    seal.update(body)
+    return seal.digest()
+
+
+def _store(path, key, marshal, code):
     """Replace one cache file atomically; a failure only means compiling again next time."""
     part = path + '.' + str(os.getpid()) + '.tmp'
     try:
         body = marshal.dumps(code)
         with open(part, 'wb') as out:
-            out.write(key + hashlib.sha256(body).digest() + body)
+            out.write(_seal(key, body) + body)
         os.replace(part, path)
     except Exception:
         try:
@@ -116,9 +126,37 @@ def _store(path, key, hashlib, marshal, code):
 def _own_folder(path):
     """A real folder of this user that no other account can write to (Windows: only a real folder)."""
     info = os.lstat(path)
-    if info.st_mode & 0o170000 != 0o040000:
+    # A Windows junction is a directory to lstat; only its reparse tag tells it apart.
+    if info.st_mode & 0o170000 != 0o040000 or getattr(info, 'st_reparse_tag', 0):
         return False
     return not hasattr(os, 'getuid') or (info.st_uid == os.getuid() and not info.st_mode & 0o022)
+
+
+def _marked(folder):
+    """Whether this module made `folder`; a user's folder that happens to have the name did not."""
+    path = os.path.join(folder, _MARKER)
+    info = os.lstat(path)
+    if info.st_mode & 0o170000 != 0o100000 or getattr(info, 'st_reparse_tag', 0):
+        return False
+    with open(path, 'rb') as marker:
+        return marker.read(len(_MARK) + 1) == _MARK
+
+
+def _make_folder(folder):
+    """Create `folder` with its marker already inside, so no other process sees it without one."""
+    part = folder + '.' + os.urandom(8).hex() + '.tmp'  # a killed process's leftover never blocks a later one
+    marker = os.path.join(part, _MARKER)
+    os.mkdir(part, 0o700)
+    try:
+        with open(marker, 'wb') as out:
+            out.write(_MARK)
+        os.rename(part, folder)
+    except OSError:  # another hook was first, or the disk is full: the caller looks at what is there
+        for remove, path in ((os.unlink, marker), (os.rmdir, part)):
+            try:
+                remove(path)
+            except OSError:
+                pass
 
 
 def cache_in(state, *vaults):
@@ -128,7 +166,8 @@ def cache_in(state, *vaults):
     compiles the same modules again. Cached code runs, so the folder must be the user's own and
     outside the vault, which other devices and tools write to. It is also outside the state folder:
     a sandboxed client may be allowed to write there (docs/v3/DIS-ICERIK-GUVENLIGI.md), and hooks
-    run outside that sandbox. Otherwise nothing changes."""
+    run outside that sandbox. A folder of that name that this module did not make is left alone.
+    Otherwise nothing changes."""
     _CACHE[0] = None
     if not state or sys.flags.dont_write_bytecode:  # python -B or PYTHONDONTWRITEBYTECODE
         return False
@@ -146,11 +185,9 @@ def cache_in(state, *vaults):
                     return False
             except ValueError:  # another drive on Windows
                 continue
-        try:
-            os.mkdir(folder, 0o700)
-        except FileExistsError:
-            pass
-        if not _own_folder(folder):
+        if not os.path.lexists(folder):
+            _make_folder(folder)
+        if not _own_folder(folder) or not _marked(folder):
             return False
     except (OSError, ValueError):
         return False

@@ -99,6 +99,25 @@ class HookBytecodeCacheTest(unittest.TestCase):
                 self.assertIn('kuantum.md', self.hook('damaged-' + name))
                 self.assertEqual(compiled.read_bytes(), whole)
 
+    def test_a_new_header_over_an_old_body_is_not_used(self):
+        # A half-finished restore: the first 64 bytes of one version, the compiled code of another.
+        marker = self.root / 'version.txt'
+        module = self.scripts / 'beyin_v3_continuity.py'
+        text = module.read_text(encoding='utf-8')
+        stored = {}
+        for version in ('A', 'B'):
+            module.write_text(text + f"\nPath({str(marker)!r}).write_text({version!r})\n", encoding='utf-8')
+            self.hook('header-' + version)
+            [compiled] = self.cached('beyin_v3_continuity')
+            stored[version] = compiled.read_bytes()
+        for cut in (32, 64):
+            with self.subTest(cut):
+                compiled.write_bytes(stored['B'][:cut] + stored['A'][cut:])
+                marker.unlink()
+                self.hook(f'header-mixed-{cut}')
+                self.assertEqual(marker.read_text(), 'B')
+                self.assertEqual(compiled.read_bytes(), stored['B'])
+
     def test_bytecode_planted_in_the_vault_is_not_used(self):
         import importlib.util
         import py_compile
@@ -149,6 +168,67 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertTrue(self.cached())
         self.assertEqual(sorted(self.state.rglob('*.bin')), [])
 
+    def test_a_folder_the_cache_did_not_make_is_left_alone(self):
+        marker = self.cache / '.beyin-v3-modules'
+        for name, content in (('empty', None), ('another vault', None), ('marker of something else', b'mine')):
+            with self.subTest(name):
+                self.cache.mkdir(mode=0o700)
+                if name == 'another vault':
+                    (self.cache / 'notes').mkdir()
+                if content is not None:
+                    marker.write_bytes(content)
+                before = sorted(self.cache.rglob('*'))
+                self.assertFalse(self.cache_in(self.state))
+                self.assertIn('kuantum.md', self.hook('foreign-' + name[:5]))
+                self.assertEqual(sorted(self.cache.rglob('*')), before)
+                shutil.rmtree(self.cache)
+        self.assertTrue(self.cache_in(self.state))
+        self.assertTrue(marker.is_file())
+        self.assertTrue(self.cache_in(self.state))
+        self.assertEqual(sorted(path.name for path in self.root.glob('state-modules*')), ['state-modules'])
+
+    def test_a_setup_that_was_killed_does_not_block_the_next_one(self):
+        code = ('import os, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
+                'os.getpid = lambda: 7; os.rename = os.rename if sys.argv[4] == "0" else lambda *_: os._exit(9); '
+                'print(guard.cache_in(sys.argv[2], sys.argv[3]))')
+        answers = [subprocess.run([sys.executable, '-c', code, str(self.scripts), str(self.state), str(self.vault), killed],
+                                  capture_output=True, text=True, env=self.env, timeout=60) for killed in ('1', '0')]
+        self.assertEqual([(done.returncode, done.stdout.strip()) for done in answers], [(9, ''), (0, 'True')])
+
+    def test_many_first_hooks_share_one_folder(self):
+        code = ('import sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_import_guard as guard; '
+                'print(guard.cache_in(sys.argv[2], sys.argv[3]))')
+        command = [sys.executable, '-c', code, str(self.scripts), str(self.state), str(self.vault)]
+        started = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+                   for _ in range(12)]
+        for process in started:
+            _, errors = process.communicate(timeout=60)
+            self.assertEqual((process.returncode, errors), (0, ''))
+        self.assertTrue(self.cache_in(self.state))
+        self.assertEqual(sorted(path.name for path in self.root.glob('state-modules*')), ['state-modules'])
+
+    @unittest.skipUnless(os.name == 'nt', 'junctions are a Windows feature')
+    def test_a_junction_is_not_a_real_folder(self):
+        import _winapi
+        elsewhere = self.root / 'elsewhere'
+        elsewhere.mkdir()
+        (elsewhere / '.beyin-v3-modules').write_bytes(self.marker_bytes())
+        _winapi.CreateJunction(str(elsewhere), str(self.cache))
+        self.assertFalse(self.cache_in(self.state))
+        self.assertIn('kuantum.md', self.hook('junction'))
+        self.assertEqual([path.name for path in elsewhere.iterdir()], ['.beyin-v3-modules'])
+        os.rmdir(self.cache)
+        linked = self.root / 'linked-state'
+        _winapi.CreateJunction(str(self.state), str(linked))
+        self.assertFalse(self.cache_in(linked))
+        os.rmdir(linked)
+
+    def marker_bytes(self):
+        self.assertTrue(self.cache_in(self.state))
+        content = (self.cache / '.beyin-v3-modules').read_bytes()
+        shutil.rmtree(self.cache)
+        return content
+
     def test_a_cache_that_cannot_be_used_changes_nothing(self):
         self.cache.write_text('not a folder', encoding='utf-8')
         self.assertIn('kuantum.md', self.hook('one'))
@@ -158,6 +238,38 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.assertIn('kuantum.md', self.hook('one', PYTHONDONTWRITEBYTECODE='1'))
         self.assertFalse(self.cache.exists())
         self.assertVaultClean()
+
+    def test_processes_the_hook_starts_inherit_python_b(self):
+        # The worker is a hook process too: without -B it would open the cache the user turned off.
+        code = ('import json, runpy, subprocess, sys\n'
+                'seen = []\n'
+                'def start(command, **options):\n'
+                '    seen.append(command)\n'
+                '    raise OSError("not started by this test")\n'
+                'subprocess.Popen = subprocess.run = start\n'
+                'sys.argv = sys.argv[1:]\n'
+                'sys.path[0] = str(__import__("pathlib").Path(sys.argv[0]).parent)\n'
+                'try:\n'
+                '    runpy.run_path(sys.argv[0], run_name="__main__")\n'
+                'except (OSError, SystemExit):\n'
+                '    pass\n'
+                'print(json.dumps(seen), file=sys.stderr)\n')
+        payload = json.dumps({'session_id': 'worker', 'hook_event_name': 'SessionStart', 'cwd': str(self.vault)})
+        env = {**self.env, 'BEYIN_V3_NO_SPAWN': '0'}
+        for number, (script, extra) in enumerate((('beyin_v3_hook.py', ['--harness', 'claude']),
+                                                  ('beyin_v3_kiro.py', ['--event', 'SessionStart']))):
+            for flags in (['-B'], []):
+                with self.subTest(script, flags=flags):
+                    state = self.root / f'worker-state-{number}{len(flags)}'
+                    shutil.copytree(self.state, state)
+                    done = subprocess.run([sys.executable, *flags, '-c', code, str(self.scripts / script),
+                                           '--vault', str(self.vault), '--state', str(state), *extra],
+                                          input=payload, capture_output=True, text=True, encoding='utf-8',
+                                          env=env, timeout=60)
+                    started = [command for command in json.loads(done.stderr.splitlines()[-1])
+                               if any(str(part).endswith('beyin_v3_hook.py') for part in command)]
+                    self.assertEqual(len(started), 1, done.stderr[-2000:])
+                    self.assertEqual(started[0][1] == '-B', bool(flags))
 
 
 if __name__ == '__main__':

@@ -196,10 +196,13 @@ varsayılan kurulumda `beyin-v3-modules/`, `--state` ile seçilen yerde `<state>
 bilerek runtime klasörünün dışındadır; içindeki kod sandbox dışındaki kancada çalıştığı için onu
 sandbox'ın yazma izinli yollarına ekleme.
 
-Her dosya kaynağın ve kendi içeriğinin SHA-256 özetiyle denetlenir; tutmayan, eksik ya da yarım kalan
-dosya yok sayılır ve modül kaynaktan yeniden derlenir. Önbellek klasörü kasanın içindeyse, o klasör ya da
-runtime klasörü sembolik bağsa ya da (POSIX'te) başka bir hesap yazabiliyorsa önbellek kullanılmaz.
-`python -B` ve `PYTHONDONTWRITEBYTECODE` da önbelleği kapatır. Klasör silinebilir, sonraki istem yeniden kurar.
+Her dosya, kaynağı ve derlenmiş içeriği birlikte kapsayan tek bir SHA-256 özetiyle denetlenir; tutmayan,
+eksik ya da yarım kalan dosya yok sayılır ve modül kaynaktan yeniden derlenir. Kanca yalnız kendi kurduğu,
+içinde `.beyin-v3-modules` işaret dosyası olan klasörü kullanır; aynı adlı başka bir klasöre dokunmaz ve o
+kurulumda önbellek açılmaz. Önbellek klasörü kasanın içindeyse, o klasör ya da runtime klasörü sembolik bağ
+ya da Windows junction'ıysa ya da (POSIX'te) başka bir hesap yazabiliyorsa da önbellek kullanılmaz.
+`python -B` ve `PYTHONDONTWRITEBYTECODE` önbelleği, kancanın başlattığı işçi dahil, kapatır. Klasör silinebilir,
+sonraki istem yeniden kurar.
 
 İstem kancası 3,8 saniyelik süreyi aşarsa o turda not getirmediğini
 [oturumda bir kez bildirir](PARTS.md#receipt-kapısını-devretmek).

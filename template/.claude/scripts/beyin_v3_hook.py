@@ -2275,7 +2275,9 @@ def main(*, grant_origin=None, gate=None):
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
             sync_note = STATE_WRITE_REFUSED_NOTE
-        command = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault),
+        # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
+        no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
+        command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
             command.append("--maintenance")  # no hook waits for this worker
