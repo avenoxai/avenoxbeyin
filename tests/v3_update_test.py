@@ -594,6 +594,42 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(restored['custom_product_preference'], value['custom_product_preference'])
         self.assertEqual(restored['post_update_user_preference'], after['post_update_user_preference'])
 
+    def test_rollback_keeps_router_text_the_user_added_outside_the_block(self):
+        agents, claude = self.vault / 'AGENTS.md', self.vault / 'CLAUDE.md'
+        self.module.update(self.vault, self.state, self.package)
+        agents.write_bytes(b'# Kendi kural\xc4\xb1m\r\n\r\n' + agents.read_bytes().replace(b'\n', b'\r\n'))
+        claude.write_bytes(claude.read_bytes() + b'\nKendi satirim.\n')
+        expected = agents.read_bytes(), claude.read_bytes()
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual((agents.read_bytes(), claude.read_bytes()), expected)
+        self.assertEqual(self.version(), '3.0.0')
+
+    def test_rollback_still_refuses_an_edit_inside_the_router_block(self):
+        agents = self.vault / 'AGENTS.md'
+        self.module.update(self.vault, self.state, self.package)
+        edited = agents.read_bytes().replace(b'<!-- beyin-v3:end -->', b'Blok ici ek.\n<!-- beyin-v3:end -->')
+        agents.write_bytes(edited)
+        with self.assertRaisesRegex(ValueError, r'rollback conflict: changed managed file AGENTS\.md'):
+            self.module.rollback(self.vault, self.state)
+        self.assertEqual(agents.read_bytes(), edited)
+        self.assertEqual(self.version(), '3.0.1')
+
+    def test_rollback_restores_the_old_block_around_the_users_router_text(self):
+        start, end = b'<!-- beyin-v3:start -->', b'<!-- beyin-v3:end -->'
+        before = b'ust\n\n' + start + b'\neski\n' + end + b'\n'
+        after = before.replace(b'eski', b'yeni')
+        restore = self.module._router_restore
+        self.assertEqual(restore(before, after, after + b'kendi\n'), before + b'kendi\n')
+        self.assertEqual(restore(before, after, (after + b'kendi\n').replace(b'\n', b'\r\n')),
+                         (before + b'kendi\n').replace(b'\n', b'\r\n'))
+        # The update changed text outside the block too: not something to merge.
+        self.assertIsNone(restore(before, after + b'eklendi\n', after + b'eklendi\nkendi\n'))
+        self.assertIsNone(restore(before, after, b'\xff\n'))
+        self.assertIsNone(restore(None, after, after + b'kendi\n'))
+        imported = b'@AGENTS.md\n'
+        self.assertEqual(restore(imported, imported, imported + b'kendi\n'), imported + b'kendi\n')
+        self.assertIsNone(restore(imported, imported, b'bambaska\n'))
+
     def test_semver_uses_numeric_order_and_rejects_downgrade(self):
         newer = build_package(self.base / 'newer.zip', '3.0.10', self.env)
         self.assertEqual(self.module.update(self.vault, self.state, newer)['status'], 'updated')
