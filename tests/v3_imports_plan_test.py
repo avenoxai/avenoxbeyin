@@ -416,6 +416,18 @@ class HostileTreeTest(Base):
         quoted = write(self.base / 'ktad', {'SKILL.md': b'---\n"name": x\n\'description\': y\n---\n'})
         self.assertEqual(self.review(quoted)[1], set())
 
+    def test_other_yaml_key_spellings_do_not_hide_a_capability(self):
+        # Each is a valid YAML spelling of a top-level hooks or allowed-tools key.
+        for rows in ('? hooks\n: Bash', '"h\\x6foks": Bash', '"allowed\\u002dtools": Bash', '&a hooks: Bash',
+                     '!!str hooks: Bash', 'metadata: &a {hooks: Bash}\n<<: *a'):
+            content = ('---\nname: x\ndescription: y\n' + rows + '\n---\n').encode()
+            source = write(self.base / ('ky' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
+            self.assertEqual(self.review(source)[1], {'frontmatter_capability'}, rows)
+        for rows in ('tags:\n- a\n- "b\\x20c"', 'tags: [\n  a\n]', '# not', "'lisans': MIT", 'özet: "\\x41"'):
+            content = ('---\nname: x\ndescription: y\n' + rows + '\n---\n').encode()
+            source = write(self.base / ('kn' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
+            self.assertEqual(self.review(source)[1], set(), rows)
+
     @unittest.skipUnless(POSIX, 'symlinks and named pipes')
     def test_links_are_not_followed(self):
         source = write(self.base / 'baglar', {'SKILL.md': skill_md()})
