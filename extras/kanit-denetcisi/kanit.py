@@ -26,6 +26,10 @@ MODLAR = ('rapor', 'engelle')
 PARCA_DURUMLARI = ('tamam', 'hata')
 AD = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 OKUMA_SINIRI = 8 * 1024 * 1024  # baytlar: daha uzun dökümün yalnız sonu okunur
+# İstemcinin yazılan mesajın önüne eklediği bloklar: editör eki ve sesle söylenen cümlenin notu (#1202).
+EDITOR_EKI = re.compile(r'\s*<(ide_opened_file|ide_selection)>.*?</\1>', re.S)
+SES_NOTU = re.compile(r'\s*<system-reminder>[^<]*came from a voice call[^<]*</system-reminder>')
+HATIRLATMA = re.compile(r'\s*<system-reminder>.*?</system-reminder>', re.S)
 
 
 def simdi():
@@ -91,6 +95,18 @@ def metin(icerik):
     return ''
 
 
+def yazilan(yazi):
+    """Mesajın, baştaki istemci blokları atılmış hali. Ses notundan sonraki durum notları da istemcinindir."""
+    sesli = False
+    while True:
+        not_ = SES_NOTU.match(yazi)
+        sesli = sesli or bool(not_)
+        blok = not_ or EDITOR_EKI.match(yazi) or (sesli and HATIRLATMA.match(yazi))
+        if not blok:
+            return yazi.strip()
+        yazi = yazi[blok.end():]
+
+
 def son_istek(dokum):
     """(metin, zaman, sonraki asistan metni): son gerçek kullanıcı isteği.
 
@@ -100,14 +116,14 @@ def son_istek(dokum):
         kayit = dokum[i]
         if kayit.get('type') != 'user' or kayit.get('isMeta'):
             continue
-        yazi = metin((kayit.get('message') or {}).get('content')).strip()
+        yazi = yazilan(metin((kayit.get('message') or {}).get('content')))
         if yazi and not yazi.startswith('<'):
             indeks = i
             break
     if indeks is None:
         return None, None, ''
     kayit = dokum[indeks]
-    yazi = metin((kayit.get('message') or {}).get('content')).strip()
+    yazi = yazilan(metin((kayit.get('message') or {}).get('content')))
     yanit = ' '.join(metin((k.get('message') or {}).get('content'))
                      for k in dokum[indeks + 1:] if k.get('type') == 'assistant')
     return yazi, zaman(kayit.get('timestamp')), yanit
