@@ -21,6 +21,8 @@ budget clipping never touches (the smallest excerpt keeps 150), so another secti
 seen is still delivered while the same window, clipped or not, is held back. A note delivered in full
 is marked WHOLE instead: every section of that revision is already in the session. Not so for a client
 in SILENT_COMPACTION, whose ledger outlives what the session still holds.
+A note may leave in another form than the search had it (less room, another start), so a section is also
+kept by the hash of its whole text: what the final text would repeat word for word is held back as well.
 The ledger keeps at most MAX_RECORDS ids and MAX_WINDOWS windows per id (oldest dropped first), so it
 never outgrows MAX_FILE_BYTES and silently resets; session files older than MAX_AGE_SECONDS are pruned
 on write.
@@ -45,7 +47,7 @@ MAX_SESSIONS = 128
 MAX_AGE_SECONDS = 24 * 3600
 MAX_FILE_BYTES = 262144
 MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
-MAX_WINDOWS = 8      # windows remembered per id
+MAX_WINDOWS = 16     # keys remembered per id, two for each section delivered
 WHOLE = '*'          # stands for every window of a revision delivered in full
 SILENT_COMPACTION = frozenset(('hermes', 'kiro'))  # they compact without sending any event
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
@@ -139,6 +141,10 @@ def _window(record):
     return hashlib.sha256(text[:WINDOW_PREFIX].encode('utf-8')).hexdigest()[:16]
 
 
+def _exact(record):
+    return '=' + hashlib.sha256(str(record.get('text')).encode('utf-8')).hexdigest()[:16]
+
+
 def receipt_key(receipt):
     """Stable key of a rendered receipt block: its text names the receipt source and carries its body."""
     return hashlib.sha256(receipt.encode('utf-8')).hexdigest()
@@ -222,20 +228,33 @@ def drop_delivered(state, harness, session, context, now=None):
     of re-clipping earlier clips.
     """
     records = list(context.get('records') or [])
-    novel, duplicates = filter_novel(state, harness, session, records, now=now)
+    return _without(context, filter_novel(state, harness, session, records, now=now)[1])
+
+
+def drop_repeated(state, harness, session, context, shown, now=None):
+    """drop_delivered for the records as rendered: the ones this session was given word for word before."""
+    delivered = _read_ledger(_session_file(state, harness, session), now=now)[0] if is_enabled(state) else {}
+    held = {r['id'] for r in shown if (entry := delivered.get(r.get('id')))
+            and entry['sha'] == r.get('source_sha256') and _exact(r) in entry['windows']}
+    return _without(context, [r for r in context.get('records') or [] if r.get('id') in held])
+
+
+def _without(context, duplicates):
     if not duplicates:
         return context, []
+    records = list(context.get('records') or [])
+    held = {id(r) for r in duplicates}
+    novel = [r for r in records if id(r) not in held]
     kept = type(context)(context)
     kept['records'] = novel
     sources = getattr(context, 'sources', ())
     if len(sources) == len(records):
-        held = {id(r) for r in duplicates}
         kept.sources = tuple(s for s, r in zip(sources, records) if id(r) not in held)
     kept_ids = {r.get('id') for r in novel if isinstance(r, dict)}
     # Every per-record attribute travels with its kept record (#530, #574): the
     # final envelope repacks from these, so a dropped record must not take a
     # retained record's second passage, extensions or evidence ranges with it.
-    for name in ('wider', 'extensions', 'evidence'):
+    for name in ('wider', 'extensions', 'evidence', 'local_feedback'):
         value = getattr(context, name, None)
         if isinstance(value, dict):
             setattr(kept, name, {key: item for key, item in value.items() if key in kept_ids})
@@ -298,8 +317,8 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
         before = existing.pop(r['id'], None)  # re-insert: the dict order is the drop order
         windows = before['windows'] if before is not None and before['sha'] == r['source_sha256'] else []
         whole = r.get('text_truncated') is False and harness not in SILENT_COMPACTION
-        window = WHOLE if whole else _window(r)
-        windows = ([w for w in windows if w != window] + [window])[-MAX_WINDOWS:]
+        keys = [WHOLE] if whole else [_window(r), _exact(r)]
+        windows = ([w for w in windows if w not in keys] + keys)[-MAX_WINDOWS:]
         existing[r['id']] = {'sha': r['source_sha256'], 'windows': windows}
         changed = True
     if not changed:

@@ -160,6 +160,46 @@ hook.run_installed()"""), encoding='utf-8')
         self.assertIn('weekdays', turn('when does the irrigation valve open'))
         self.assertEqual(turn('where is the packaging carton'), '')
 
+    def test_a_note_that_left_in_another_form_than_the_search_had_is_held_back(self):
+        # The search has room for the whole section, the finished turn beside its header only for the paragraph
+        # that answers. The two begin differently, so the note came back word for word with every prompt.
+        import beyin_v3_dedupe as dedupe
+        import beyin_v3_hook as hook
+        from beyin_v3 import MemoryStore
+        self.cli('preferences', '--context-dedupe', 'on')
+        prompt, other_form = 'when does the irrigation valve open', 0
+        for size in range(96, 114, 2):
+            self.note_a_path.write_text(
+                '# Greenhouse\n\n## Rota\n\n' + 'The gardeners swap their shifts on Friday. ' * size
+                + '\n\nThe irrigation valve opens at dawn on weekdays.\n', encoding='utf-8')
+            self.sync_engine(self.vault, self.state).sync()
+            store, payload = MemoryStore(self.state, self.vault), {'session_id': f's{size}', 'prompt': prompt}
+            found = []
+            for _ in range(2):
+                lookup = hook._prompt_lookup(store, 'claude', payload, prompt, None, 5000, '', cache=False)
+                turn = hook.prompt_context(store, 'claude', payload, 5000, lookup=lookup, session='s', dedupe_enabled=True)
+                found.append([r['text'] for r in turn.delivered['records']])
+                dedupe.record_delivered(self.state, 'claude', payload['session_id'], turn.delivered['records'])
+                other_form += len(found) == 1 and [r['text'][:150] for r in lookup[1]['records']] != [
+                    text[:150] for text in found[0]]
+            self.assertEqual((len(found[0]), found[1]), (1, []), size)
+            self.assertIn('irrigation valve opens', found[0][0])
+        self.assertGreater(other_form, 0)  # some size between the two rooms must have been met
+
+    def test_a_second_passage_is_new_beside_one_already_given(self):
+        import beyin_v3_dedupe as dedupe
+        from beyin_v3 import PackedContext
+        self.cli('preferences', '--context-dedupe', 'on')
+        def record(text):
+            return {'id': 'a', 'source_sha256': 'c' * 64, 'text': text, 'text_truncated': True}
+        first, both = record('x' * 200), record('x' * 200 + '\n\nsecond passage')
+        dedupe.record_delivered(self.state, 'claude', 's', [first])
+        context = PackedContext(records=[both])
+        context.local_feedback = {'a': 'stale', 'b': 'wrong'}
+        self.assertEqual(dedupe.drop_repeated(self.state, 'claude', 's', context, [both]), (context, []))
+        kept, held = dedupe.drop_repeated(self.state, 'claude', 's', context, [first])
+        self.assertEqual((kept['records'], held, kept.local_feedback), ([], [both], {}))
+
     def test_dedupe_reinjects_when_source_sha256_changes(self):
         self.cli('preferences', '--context-dedupe', 'on')
         # Turn 1: delivers Note A

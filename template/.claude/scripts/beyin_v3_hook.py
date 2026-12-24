@@ -1979,11 +1979,24 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
         context.local_feedback = version_warnings(state, context.get("records", []))
     except Exception:
         pass  # Optional local counters must not cost the turn.
-    text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
-    smaller = client_rebudget(harness, limit, notice + text)
-    if smaller is not None:
-        limit = smaller
+    budget = limit
+    while True:
+        limit = budget
         text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+        smaller = client_rebudget(harness, limit, notice + text)
+        if smaller is not None:
+            limit = smaller
+            text, delivered = render_context(context, max(0, limit - len(notice)), prefix=prefix, suffix=suffix)
+        again = []
+        if dedupe_enabled and delivered.get("records"):
+            try:
+                from beyin_v3_dedupe import drop_repeated
+                context, again = drop_repeated(state, harness, topic_session, context, delivered["records"])
+            except Exception:
+                pass
+        if not again:
+            break
+        duplicates += again  # each round holds back at least one record, so this ends
     # unmatched_terms (#909, the context command's #768 field): prompt words that no
     # delivered record contains, nor one held back as already delivered. It goes only
     # into the room the rendered turn left: the records, their clipping, the receipt
