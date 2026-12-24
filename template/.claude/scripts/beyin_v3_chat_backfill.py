@@ -291,14 +291,18 @@ def _queued(record, counts):
     """Same as _human for a message typed while the assistant worked.
 
     Notifications and messages from other sessions are stored the same way, so the text counts only
-    when the record says a person sent it. Without an origin only the opt-out is honoured.
+    when the record says a person sent it. Without an origin only the opt-out is honoured. The client
+    also marks a button's or an agent's text; a message typed on the phone carries both text marks (#1832).
     """
     attachment = record['attachment']
     origin = attachment.get('origin')
     text, opt_out = _human({**record, 'origin': origin, 'isMeta': record.get('isMeta') or attachment.get('isMeta'),
                             'message': {'content': attachment.get('prompt')}}, counts)
     kind = origin.get('kind') if isinstance(origin, dict) else origin
-    return text if kind == 'human' else None, opt_out
+    marks = {**record, **attachment}
+    typed = kind == 'human' and not (marks.get('hostSaysNotTyped') or marks.get('isSynthetic')
+                                     or marks.get('textNotTyped') and not marks.get('mayNotBeTyped'))
+    return text if typed else None, opt_out
 
 
 def _assistant(record):
