@@ -337,8 +337,9 @@ _MARKS = re.compile("[çğıöşü]")
 _UNMARKED = str.maketrans("ıâîû", "iaiu")
 
 
-# konusunu, kendisini, aynısını, gerisini, birini: the root is a word of the question, not its topic.
-_EVERYDAY_ROOTS = _tokens("konu kendi aynı geri biri")
+# konusunu, kendisini, birisini, burasını: the plain root is a word any note writes, not the topic asked about.
+# Such a root counts only with its possessive: "tezimin konusunu" finds "Tez konusu: ...", not "üç konu".
+_EVERYDAY_ROOTS = frozenset(("konu", "kendi", "ayni", "geri", "biri", "baska", "bura", "sura"))
 
 
 def second_stems(query, terms, ignored):
@@ -351,8 +352,10 @@ def second_stems(query, terms, ignored):
     marked = _MARKS.search(_dotted_text(str(query)))
 
     def spelled(root):
+        ending = "s[iu]" if _fold(root) in _EVERYDAY_ROOTS else ""
+
         def pattern(text):
-            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))))
+            return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending)
 
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
 
@@ -364,7 +367,7 @@ def second_stems(query, terms, ignored):
         return test
 
     return {stem: (second, spelled(root)) for stem, (second, root) in _case_roots(query).items()
-            if stem in terms and second not in terms and second not in ignored | _EVERYDAY_ROOTS}
+            if stem in terms and second not in terms and second not in ignored}
 
 
 def _query_cases(query, terms, ignored):
