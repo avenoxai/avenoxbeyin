@@ -660,11 +660,13 @@ def _planned_mode(new_mode, old_mode):
 
     Install and update merge into files the user owns (client configs that may hold credentials,
     AGENTS.md). A file kept at 0600 stays private; a new file gets the planned mode as it is, and a
-    launcher still gets its execute bit back for its owner.
+    launcher still gets its execute bit back for its owner. A file the user locked read-only stays
+    locked, also when recover finishes a replacement that stopped before its mode was put back.
     """
     if new_mode is None or old_mode is None:
         return new_mode
-    return (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
+    mode = (new_mode & ~0o077) | (new_mode & old_mode & 0o077)
+    return mode if old_mode & stat.S_IWUSR else mode & ~0o222
 
 
 def previous_release(vault, state, installed, target):
