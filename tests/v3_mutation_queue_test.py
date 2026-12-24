@@ -105,6 +105,24 @@ class MutationQueueTest(unittest.TestCase):
         for source, (_, kept) in cases.items():
             self.assertEqual((self.vault / source).read_bytes(), kept + b'new\n', source)
 
+    def test_note_update_text_behind_a_bom_never_becomes_frontmatter(self):
+        from beyin_v3_sync import parse
+        texts = {'notes/rule.md': '\ufeff---\nhr', 'notes/open.md': '\ufeff---\nvisibility: public\n---\nb'}
+        (self.vault / 'notes').mkdir()
+        for source in texts:
+            (self.vault / source).write_bytes(b'old\n')
+        self.sync.sync()
+        for source, text in texts.items():
+            mutation.enqueue_mutation(self.state, 'note_update', source,
+                {'text': text, 'expected_hash': _hash(b'old\n')})
+        result = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((result['applied'], result['failed'], result['conflicts']), (2, 0, 0), result)
+        for source, text in texts.items():
+            raw = (self.vault / source).read_bytes().decode('utf-8')
+            self.assertEqual(parse(raw), ({}, text + '\n'), source)
+            # A replay after a lost acknowledgement finds its own result.
+            self.assertEqual(mutation._updated_note(self.sync, raw, {'text': text}), raw)
+
     def test_empty_edit_anchor_cannot_insert_into_nonempty_source(self):
         path = self.vault / 'notes/live.md'
         path.parent.mkdir()
