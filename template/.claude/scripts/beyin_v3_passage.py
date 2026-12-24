@@ -352,7 +352,8 @@ def second_stems(query, terms, ignored):
     marked = _MARKS.search(_dotted_text(str(query)))
 
     def spelled(root):
-        ending = "s[iu]" if _fold(root) in _EVERYDAY_ROOTS else ""
+        # To the end of the word: without its marks konuşuldu begins with konusu too.
+        ending = r"s[iu](?:n[iuaed]\w*|yl[ae]\w*)?(?!\w)" if _fold(root) in _EVERYDAY_ROOTS else ""
 
         def pattern(text):
             return re.compile(r"(?<!\w)" + "[-\u2010]?".join(map(re.escape, re.split("[-\u2010]", text))) + ending)
