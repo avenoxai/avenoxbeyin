@@ -6,15 +6,17 @@ there by name with the way out, and the rest of doctor must still run. The hook 
 for vault context but says which file is at fault, and a damaged preferences file can be replaced
 with a profile without losing the old bytes.
 """
+import importlib.util
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, patient_hook, run_python
+from v3_package_helpers import ROOT, changed_runtime_release, install, isolated_env, patient_hook, run_python, snapshot
 
 MARKER = 'KAHVE-MARKER-S63'
 # Runs beyin.py with os.replace wrapped: records what .beyin-preferences.json holds at the moment it is
@@ -152,6 +154,61 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         self.assertTrue(result['preferences']['secret_filter'])  # unknown choice: the safe side
         self.assertIn(MARKER, self.prompt_hook())
         self.assertNotIn('damaged_files', self.doctor())
+
+    def test_an_update_names_the_damaged_state_file_and_the_repair_works(self):
+        package = changed_runtime_release()
+        (self.root / 'next.zip').write_bytes(package)
+        update = ('--json', 'update', '--package', self.root / 'next.zip')
+
+        def stops(name, damage):
+            path = self.state / name
+            whole = path.read_bytes()
+            path.write_bytes(damage)
+            before = snapshot(self.vault)
+            code, out = self.beyin(*update)
+            self.assertEqual(code, 1, out)
+            message = json.loads(out)['message']
+            self.assertIn(name, message)
+            self.assertNotIn('busy', message)
+            self.assertEqual(snapshot(self.vault), before)
+            return path, whole, message
+
+        path, whole, message = stops('update-lock.sqlite3', b'not a database' * 40)
+        self.assertIn('move it out', message)
+        os.replace(path, self.root / 'lock.old')
+
+        path, whole, message = stops('v2-migration.json', b'{"status": ')
+        self.assertIn('doctor', message)
+        self.damaged(self.doctor(), 'v2-migration.json')
+        path.write_bytes(whole)
+
+        path, whole, message = stops('memory.sqlite3', b'not a database' * 40)
+        self.assertIn('doctor', message)
+        self.damaged(self.doctor(), 'memory.sqlite3')
+        path.write_bytes(whole)
+
+        # The install record without a backup: set it aside, then the same release's installer.
+        path, whole, message = stops('v3-install.json', b'{"files": ')
+        self.assertIn('baska bir yere tasiyin', self.damaged(self.doctor(), 'v3-install.json')['repair'])
+        os.replace(path, self.root / 'record.old')
+        again = install(self.vault, self.state, self.env)
+        self.assertEqual(again.returncode, 0, again.stderr.decode('utf-8', errors='replace'))
+        self.assertNotIn('damaged_files', self.doctor())
+        code, out = self.beyin(*update)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)['status'], 'updated')
+
+    def test_a_full_state_disk_is_not_called_busy(self):
+        spec = importlib.util.spec_from_file_location('beyin_full_disk_updater',
+                                                      ROOT / 'template/.claude/scripts/beyin_v3_update.py')
+        updater = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(updater)
+        for code, said in ((sqlite3.SQLITE_FULL, 'full'), (sqlite3.SQLITE_BUSY, 'busy')):
+            error = sqlite3.OperationalError('synthetic')
+            error.sqlite_errorcode = code
+            with self.assertRaisesRegex(ValueError, said):
+                with updater.locked(self.vault, self.state):
+                    raise error
 
     def damage_chosen_preferences(self):
         """The user chose no automatic context and the secret filter on; a hand edit then breaks the file."""

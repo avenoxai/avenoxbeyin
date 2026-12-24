@@ -860,10 +860,12 @@ DAMAGED_REPAIRS = {
                                  'aciktir; kapali kalsin istiyorsaniz tasidiktan sonra beyin.py preferences '
                                  '--update-notifications off calistirin.'),
     'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayi yeniden yazar; state klasorunden silebilirsiniz.',
-    'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin ya da paketteki '
-                        'install_v3.py kurucusunu ayni vault ve state ile yeniden calistirin.'),
-    'v2-migration.json': ('Dosyayi state klasorunun yedeginden geri yukleyin; duzelene kadar daily oturum ozeti '
-                          'gorunumleri oldugu gibi kalir, kayit ve arama calisir.'),
+    'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin. Yedek yoksa dosyayi '
+                        'state klasorunden baska bir yere tasiyin ve kasadaki surumle ayni paketin install_v3.py '
+                        'kurucusunu ayni vault ve state ile calistirin; notlariniza dokunmaz.'),
+    'v2-migration.json': ('Dosyayi state klasorunun yedeginden geri yukleyin; duzelene kadar guncelleme durur ve daily '
+                          'oturum ozeti gorunumleri oldugu gibi kalir, kayit ve arama calisir. Yedek yoksa ve kasa '
+                          "V2'den gecmediyse dosyayi state klasorunden baska bir yere tasimak yeterlidir."),
     'memory.sqlite3': ('Yerel indeks bozuk; Markdown notlarindan yeniden kurulur: state klasorundeki memory.sqlite3 '
                        'dosyasini yedege tasiyin (ornegin memory.sqlite3.bozuk), sonra beyin.py sync ve '
                        'beyin.py sync --recover-views calistirin.'),
