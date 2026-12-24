@@ -542,15 +542,15 @@ def _where(days, project, a='', extra=None, day=None, hour=None, now=None):
 
 
 def _jumps(con, where, args):
-    """Bağlamı bir önceki istekten JUMP_TOKENS'tan fazla büyüyen istekler, projeye göre, ölçülen usage'dan.
+    """Bağlamı önceki iki istekten JUMP_TOKENS'tan fazla büyüyen istekler, projeye göre, ölçülen usage'dan.
 
-    Önceki iki isteğin büyüğüyle karşılaştırılır: araya giren sayaçsız ya da küçük bir yan istekten sonra
-    aynı bağlama dönmek büyüme değildir. Her transkriptin ilk isteği sayılmaz: o büyüme değil açılıştır, ayrı gösterilir."""
+    Önceki iki isteğin büyüğüyle karşılaştırılır: araya giren küçük bir yan istekten sonra aynı
+    bağlama dönmek büyüme değildir. Sayacı boş istek hiç katılmaz. Her transkriptin ilk isteği sayılmaz: o büyüme değil açılıştır, ayrı gösterilir."""
     return _rows(con.execute(
         'SELECT project, COUNT(*) kez, SUM(buyume) token, MAX(buyume) en_buyuk FROM ('
         'SELECT day, ts, project, baglam - MAX(baglam) OVER (PARTITION BY file ORDER BY ctx_idx '
         'ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) buyume FROM ('
-        'SELECT *, inp + cc5 + cc1h + cr baglam FROM ureq))' + where + (' AND' if where else ' WHERE') +
+        'SELECT *, inp + cc5 + cc1h + cr baglam FROM ureq WHERE inp + cc5 + cc1h + cr > 0))' + where + (' AND' if where else ' WHERE') +
         ' buyume > ? GROUP BY project ORDER BY token DESC', [*args, JUMP_TOKENS]))
 
 
@@ -746,7 +746,7 @@ def _tips(data):
     jumps = data['sicrama']
     if jumps:
         tips.append({'baslik': 'Tek adımda sıçrayan bağlam',
-                     'metin': f"{sum(j['kez'] for j in jumps)} istekte bağlam bir öncekine göre {_fmt(JUMP_TOKENS)} token'dan fazla büyümüş, "
+                     'metin': f"{sum(j['kez'] for j in jumps)} istekte bağlam önceki iki isteğe göre {_fmt(JUMP_TOKENS)} token'dan fazla büyümüş, "
                               f"toplam {_fmt(sum(j['token'] for j in jumps))} (ölçülen). Token olarak en çoğu {jumps[0]['project']} projesinde: {jumps[0]['kez']} kez, {_fmt(jumps[0]['token'])}. "
                               'Neden ölçülmez; olası nedenler büyük bir dosya, uzun bir araç çıktısı ya da bağlı MCP araçlarının '
                               'tanımlarının ToolSearch olmadan topluca yüklenmesidir.'})

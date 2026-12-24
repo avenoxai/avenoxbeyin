@@ -25,8 +25,8 @@ class ContextJumpTest(unittest.TestCase):
         path.write_text(''.join(json.dumps(
             {'type': 'assistant', 'timestamp': f'2026-11-30T12:{n:02d}:00Z', 'requestId': f'{project}-{n}',
              'message': {'id': f'{project}-m{n}', 'model': 'claude-haiku-4-5',
-                         'usage': {'input_tokens': 10, 'output_tokens': 5, 'cache_creation_input_tokens': 90,
-                                   'cache_read_input_tokens': context - 100}}}) + '\n'
+                         'usage': {'input_tokens': 10 if context else 0, 'output_tokens': 5, 'cache_creation_input_tokens': 90 if context else 0,
+                                   'cache_read_input_tokens': max(context - 100, 0)}}}) + '\n'
             for n, context in enumerate(contexts)), encoding='utf-8')
 
     def _summary(self, **filters):
@@ -52,7 +52,8 @@ class ContextJumpTest(unittest.TestCase):
         self.assertEqual(self._summary(day='2026-11-29')['sicrama'], [])
 
     def test_returning_after_an_empty_or_small_side_request_is_no_jump(self):
-        self._contexts('sayacsiz', [150_000, 170_000, 100, 175_000])
+        self._contexts('sayacsiz', [150_000, 170_000, 0, 0, 175_000])
+        self._contexts('bos-acilis', [0, 130_000])
         self._contexts('yan', [180_000, 20_000, 181_000, 21_000, 182_000])
         self.assertEqual(self._summary()['sicrama'], [])
 
@@ -63,6 +64,7 @@ class ContextJumpTest(unittest.TestCase):
         self.assertIn('5 istekte', tip)
         self.assertIn('Token olarak en çoğu buyuk projesinde: 1 kez, 500 K.', tip)
         self.assertIn('Neden ölçülmez', tip)
+        self.assertIn('önceki iki isteğe göre', tip)
 
     def test_steady_growth_gives_no_tip(self):
         self._contexts('duz', [50_000, 90_000, 150_000, 249_000])
