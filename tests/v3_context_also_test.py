@@ -38,6 +38,16 @@ class AlternateContextTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_aliases_carry_the_words_a_note_is_searched_by_and_tags_do_not(self):
+        # What the beyin skill tells the agent to write on an idea note (#1835).
+        words = ['randevu görünümü', 'takvim ekranı']
+        self.note('plain', 'Kartları saat sırasına dizmek boş saatleri gösterir.', tags=words)
+        flags = ('randevu takvimi ekranını tasarla', '--project', 'household')
+        self.assertEqual(self.search(*flags)['records'], [])
+        self.note('named', 'Kartları saat sırasına dizmek boş saatleri gösterir.', aliases=words)
+        self.note('old', 'Kartları saat sırasına dizmek boş saatleri gösterir.', aliases=words, status='archived')
+        self.assertEqual([r['id'] for r in self.search(*flags)['records']], ['named'])
+
     def test_reported_boiler_search_and_single_query_contract(self):
         self.note('schedule', 'The boiler is serviced in October.')
         primary, alternate = 'Kombi bakımı ne zaman', 'boiler service'

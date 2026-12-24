@@ -93,7 +93,7 @@ Her `old` tam bir kez geçmeli; BOM ve CRLF dahil okunan metni ve satır sonlar�
 
 `.beyin-note-write/` klasörünü ve içindeki yedekleri silme; iş bitince yalnız kendi geçici istek dosyanı sil.
 
-Genel notlar frontmatter olmadan da indekslenir. Kalıcı karar veya öğrenimde `kind: fact` kullanabilir, dayandığı kaynakları notun gövdesinde bağlayabilirsin. Kullanıcının söylediği ile bağımsız doğruladığın sonucu ayır. Var olan dosyanın gövdesini ve ilgisiz alanlarını koru.
+Genel notlar frontmatter olmadan da indekslenir. Kullanıcının sonra başka sözlerle arayacağı bir notta (fikir, yöntem, liste) o işi isterken yazacağı 3-6 özgül sözü `aliases` alanına ekle: `aliases: [takvim ekranı, randevu görünümü]`; `plan`, `fikir` gibi genel söz yazma. Kalıcı karar veya öğrenimde `kind: fact` kullanabilir, dayandığı kaynakları notun gövdesinde bağlayabilirsin. Kullanıcının söylediği ile bağımsız doğruladığın sonucu ayır. Var olan dosyanın gövdesini ve ilgisiz alanlarını koru.
 
 Kaynak yazıldıktan sonra `python3 beyin.py sync` çalıştır.
 
