@@ -702,7 +702,8 @@ def neden(komut, cwd=None):
 
 # İstemcinin mesaja eklediği bloklar: adında tire ya da alt çizgi olan etiketler (system-reminder, ide_selection ...)
 ETIKET = re.compile(r'<(/?)([a-z]+(?:[-_][a-z]+)+|wake|event)\b([^<>]*)>')
-YAZILMADI = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped', 'textNotTyped', 'mayNotBeTyped')
+# textNotTyped ve mayNotBeTyped burada yok: telefondan (Remote Control) yazılan gerçek mesajlarda da true gelebiliyor
+YAZILMADI = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped')
 KESINTI = re.compile(r'\[Request interrupted by user[^\]]*\]')
 
 
@@ -776,7 +777,8 @@ def kullanici_sozleri(yol):
                 if sonuclar:
                     if (isinstance(cevaplar, dict) and koken(kayit) in (None, 'human')
                             and all(isinstance(b.get('tool_use_id'), str) and b['tool_use_id'] in kartlar for b in sonuclar)):
-                        yield from (temiz(c) for c in cevaplar.values() if isinstance(c, str))
+                        for cevap in cevaplar.values():  # çoklu seçimde cevap, işaretlenen seçeneklerin listesidir
+                            yield from (temiz(c) for c in (cevap if isinstance(cevap, list) else [cevap]) if isinstance(c, str))
                 elif koken(kayit) == 'human':
                     yield from metinler(icerik)
 
