@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -217,6 +218,137 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         self.engine.sync()
         with self.engine.store._connect() as db:
             self.assertIsNotNone(db.execute("SELECT 1 FROM receipts WHERE id='mtime-hidden'").fetchone())
+
+    def settled_receipts(self):
+        """The scan signature is only kept once the directory mtime is older than a timestamp tick."""
+        old_ns = time.time_ns() - 10_000_000_000
+        os.utime(self.vault / 'receipts', ns=(old_ns, old_ns))
+
+    def reads(self):
+        """Receipt files the next sync parses, with its report."""
+        with patch.object(self.engine, '_receipt_event', wraps=self.engine._receipt_event) as read:
+            report = self.engine.sync()
+        return read.call_count, report
+
+    def test_a_kept_view_edit_rescans_the_receipts_once(self):
+        self.damage_view()
+        self.settled_receipts()
+        reads = []
+        for _ in range(4):
+            count, report = self.reads()
+            self.assert_view_warning(report)
+            reads.append(count)
+        self.assertEqual(reads[-2:], [0, 0], reads)
+        self.assertGreater(sum(reads), 0, reads)
+
+    def test_a_changed_view_edit_rescans_and_finds_a_hidden_receipt(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        self.assertEqual(self.reads()[0], 0)
+        directory = self.vault / 'receipts'
+        before = directory.stat()
+        self.incoming('mtime-hidden')
+        os.utime(directory, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.view.write_bytes(b'Another device merged this view.\n')
+        self.engine.sync()
+        self.engine.sync()
+        with self.engine.store._connect() as db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM receipts WHERE id='mtime-hidden'").fetchone())
+
+    def hide(self, event_id):
+        """A receipt that arrives without moving the directory mtime, as a settled two-way rsync -a leaves it."""
+        directory = self.vault / 'receipts'
+        before = directory.stat()
+        self.incoming(event_id)
+        os.utime(directory, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    def indexed(self, event_id):
+        with self.engine.store._connect() as db:
+            return db.execute('SELECT 1 FROM receipts WHERE id=?', (event_id,)).fetchone() is not None
+
+    def test_recovering_a_view_rescans_the_receipts(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        self.hide('mtime-hidden')
+        self.engine.sync(recover_views=True)
+        self.assertTrue(self.indexed('mtime-hidden'))
+        self.assertIn('Incoming synthetic outcome.', self.view.read_text(encoding='utf-8'))
+
+    def test_a_directory_mtime_put_back_after_a_recent_scan_is_not_a_known_one(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        directory = self.vault / 'receipts'
+        settled = directory.stat().st_mtime_ns
+        self.incoming('just-now')
+        self.engine.sync()
+        self.incoming('mtime-put-back')
+        os.utime(directory, ns=(settled, settled))
+        self.engine.sync()
+        self.assertTrue(self.indexed('just-now'))
+        self.assertTrue(self.indexed('mtime-put-back'))
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'named pipes unavailable')
+    def test_a_view_that_became_a_pipe_is_not_opened(self):
+        self.seed_view()
+        self.view.unlink()
+        os.mkfifo(self.view)
+        source, answers = self.view.relative_to(self.vault).as_posix(), []
+        reader = threading.Thread(daemon=True, target=lambda: answers.append(
+            self.engine._view_issue_state([{'source': source, 'reason': 'kept'}])))
+        reader.start()
+        reader.join(10)
+        self.assertEqual(answers, [None])
+
+    def test_a_missing_receipts_directory_does_not_settle_a_new_view_edit(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        self.hide('mtime-hidden')
+        self.view.write_bytes(b'Another device merged this view.\n')
+        directory, away = self.vault / 'receipts', self.root / 'receipts-away'
+        directory.rename(away)
+        self.engine.sync()
+        away.rename(directory)
+        self.engine.sync()
+        self.engine.sync()
+        self.assertTrue(self.indexed('mtime-hidden'))
+
+    def test_a_kept_view_edit_does_not_hide_a_diverged_receipt(self):
+        self.damage_view()
+        path = self.vault / 'receipts' / (hashlib.sha256(b'initial').hexdigest() + '.md')
+        path.write_bytes(path.read_bytes().replace(b'Initial synthetic outcome.', b'Another device wrote this.'))
+        self.settled_receipts()
+        self.engine.sync(full=True)
+        for _ in range(3):
+            report = self.engine.sync()
+            self.assertIn('receipt_divergence', [c.get('kind') for c in report['conflicts']], report)
+
+    def test_a_broken_receipt_found_by_a_full_sync_stays_reported(self):
+        path = self.vault / 'receipts' / (hashlib.sha256(b'initial').hexdigest() + '.md')
+        for label, damage, recover in (('clean views', False, False), ('kept view edit', True, False),
+                                       ('recovered view edit', True, True)):
+            with self.subTest(label):
+                self.seed_view()
+                original = path.read_bytes()
+                if damage:
+                    self.view.write_bytes(b'Preserved local view edit.\r\n')
+                self.settled_receipts()
+                for _ in range(3):
+                    self.engine.sync()
+                path.write_bytes(b'no frontmatter\n')  # in place: the directory mtime does not move
+                self.engine.sync(full=True, recover_views=recover)
+                for _ in range(3):
+                    report = self.engine.sync()
+                    self.assertIn('receipts/' + path.name, [w['source'] for w in report['warnings']], report)
+                path.write_bytes(original)
+                self.assertEqual(self.engine.sync(full=True, recover_views=True)['status'], 'succeeded')
 
     def test_receipt_success_readback_and_idempotence_keep_view_diagnostics(self):
         original = self.damage_view()
