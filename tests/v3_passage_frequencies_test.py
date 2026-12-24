@@ -162,6 +162,24 @@ class FrequencyTest(unittest.TestCase):
         self.assertEqual(self.counting(pool[1:], hook=False)[2], 1)
         self.assertSavedCountsHold()
 
+    def test_old_versions_of_edited_notes_give_way_at_the_size_limit(self):
+        def pool(version):
+            return [note(number, f'nebula {number} sürüm {version} ' + 'ayna ' * 20) for number in range(40)]
+        self.counting(pool(0))
+        limit = int(self.cache.stat().st_size * 1.7)  # room for the notes of today, not for two versions of each
+        with patch.object(passage, 'CACHE_MAX_BYTES', limit):
+            for version in range(1, 5):
+                with self.subTest(version=version):
+                    index, _counted, _written = self.counting(pool(version))
+                    self.assertSameIndex(index, pool(version))
+                    self.assertEqual(index.saved, True)
+                    self.assertEqual(self.counting(pool(version))[1:], (0, 0))
+                    self.assertLessEqual(self.cache.stat().st_size, limit)
+                    self.assertSavedCountsHold()
+            # Notes that do not fit by themselves are still reported.
+            many = pool(9) + [note(100 + number, 'mercek ' * 40) for number in range(80)]
+            self.assertEqual(self.counting(many)[0].saved, passage.OVERSIZED)
+
     def test_damaged_or_older_counts_are_counted_again(self):
         pool = [note(number, f'nebula kalibrasyon {number}') for number in range(20)]
         self.counting(pool)

@@ -870,6 +870,12 @@ def build(state_dir, pool, write=True, deadline=None, rank=True):
                          counted="".join("1" if key in fresh else "0" for key in records),
                          block_df=block_df, source_df=source_df)
         saved = _write_cache(path, state)
+        if saved == OVERSIZED and len(records) > len(fresh):
+            # Old versions of edited notes add up until nothing can be saved. Today's notes may still fit.
+            state["records"] = fresh
+            if "counted" in state:
+                state["counted"] = "1" * len(fresh)
+            saved = _write_cache(path, state)
     if not complete:
         raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records",
                            cached=len(fresh) - len(added), saved=saved)
