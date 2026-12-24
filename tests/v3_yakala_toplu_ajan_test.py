@@ -75,6 +75,15 @@ class BatchPreviewTest(BatchFiles):
         self.assertEqual(before, card['path'].read_bytes())
         self.no_submissions()
 
+    def test_a_card_with_a_utf8_bom_is_selected_and_sent(self):
+        self.configure()
+        _, card = self.card()
+        card['path'].write_bytes(b'\xef\xbb\xbf' + card['path'].read_bytes())
+        self.assertEqual([row['id'] for row in self.bulk()['kartlar']], [card['id']])
+        job = self.members(self.submit())[0]
+        meta = yakala.find_card(self.vault, card['id'], self.state)['meta']
+        self.assertEqual((meta['durum'], meta['ajan_isi']), ('ajanda', job['id']))
+
     def test_request_source_and_bounds_are_explicit(self):
         self.card()
         invalid = [dict(), dict(request='x', use_why=True), dict(request=''), dict(request='x\0y'),

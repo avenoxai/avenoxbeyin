@@ -878,7 +878,7 @@ def _card_bytes(path, limit):
 
 def _card_head(path):
     """The first 600 characters of a card, as SessionStart reads them."""
-    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8-sig', 'ignore')
     return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
 
 
@@ -891,7 +891,7 @@ def _card_snapshot(path):
 
 
 def _card_text(path):
-    return _card_snapshot(path).decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+    return _card_snapshot(path).decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
 
 
 def read_card(path):
@@ -2909,7 +2909,7 @@ def process(vault, card_ids=None, allow_audio=True, retry=False, state=None):
     for card in targets:
         try:  # a sync can replace a listed card while earlier cards are extracted
             expected = _card_snapshot(card['path'])
-            meta, body = _parse_card_text(expected.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n'))
+            meta, body = _parse_card_text(expected.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n'))
         except (OSError, ValueError):
             results.append({'id': card['id'], 'durum': 'hata',
                             'not': 'Kart artik normal bir dosya degil ya da okunamadi; islenmedi.'})
@@ -15200,7 +15200,7 @@ def _agent_batch_cards(vault, state):
             unreadable.append({'id': path.stem, 'neden': 'Not 200 KiB okuma sinirini asiyor; toplu ise alinmadi.'})
             continue
         try:
-            text = raw.decode('utf-8')
+            text = raw.decode('utf-8-sig')
         except UnicodeDecodeError:
             unreadable.append({'id': path.stem, 'neden': 'Not UTF-8 degil; toplu ise alinmadi.'})
             continue
