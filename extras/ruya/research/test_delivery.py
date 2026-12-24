@@ -509,6 +509,82 @@ class Delivery(unittest.TestCase):
         self.assertEqual((ref['start'],ref['source_hash']),(2,q.digest(path.read_bytes())))
         self.assertEqual(self.answer('uygula')['state'],'accepted')
 
+    def unreadable(self):
+        """One note as Windows PowerShell 5.1 or an old Turkish editor leaves it."""
+        text='Alışveriş listesi, süt ve şeker\r\n'
+        return {name:text.encode(name) for name in ('utf-16','cp1254')}
+
+    def test_an_undecodable_note_does_not_stop_publication(self):
+        for name,raw in self.unreadable().items():
+            with self.subTest(encoding=name):
+                (self.v/'liste.txt').write_bytes(raw)
+                self.card.update(target='Mercek bakımı '+name.replace('-',' '))
+                self.k=self.publish()['ids'][0]
+                self.assertEqual(self.inspect()['reason'],'fresh')
+                self.rest()
+                self.assertIn('Mercek',self.call())
+                self.assertIn('Mercek',self.page())
+
+    def test_an_undecodable_note_added_later_does_not_hold_the_offer(self):
+        for name,raw in self.unreadable().items():
+            with self.subTest(encoding=name):
+                self.rest()
+                (self.v/'liste.txt').write_bytes(raw)
+                self.assertEqual(self.inspect()['reason'],'fresh')
+                self.assertIn('Fener',self.call())
+                self.assertIn('Fener',self.page())
+        # What can still be read of it is compared as before.
+        refusal='Fener kontrolü iptal edildi, şimdilik.'
+        for raw in (refusal.encode('cp1254'),refusal.encode('utf-16'),b'\xfe\xff'+refusal.encode('utf-16-be')):
+            with self.subTest(refusal=raw[:2]):
+                self.rest()
+                (self.v/'liste.txt').write_bytes(raw)
+                self.assertNotEqual(self.inspect()['reason'],'fresh')
+                self.assertFalse(self.call())
+        # Without a byte order mark its words cannot be seen, so the card stays closed.
+        self.rest()
+        (self.v/'liste.txt').write_bytes(refusal.encode('utf-16-le'))
+        self.assertFalse(self.call())
+
+    def test_daily_refresh_passes_an_undecodable_note(self):
+        for name,raw in self.unreadable().items():
+            with self.subTest(encoding=name):
+                path=self.dir/'s.md'
+                path.write_text('\n'+path.read_text('utf8'),encoding='utf8')
+                (self.v/'liste.txt').write_bytes(raw)
+                self.assertEqual(self.daily()['review'],dict(refreshed=1,blocked=0))
+                self.assertEqual(self.inspect()['reason'],'fresh')
+
+    def test_an_undecodable_source_or_rule_still_holds_the_card(self):
+        source=self.dir/'s.md'
+        kept=source.read_bytes()
+        for name in ('utf-16','cp1254'):
+            with self.subTest(source=name):
+                source.write_bytes(self.refs['s']['text'].replace('iyi','ışıklı').encode(name))
+                self.assertEqual(self.daily()['review'],dict(refreshed=0,blocked=1))
+                self.assertEqual(self.inspect()['reason'],'source')
+                self.assertFalse(self.call())
+                self.assertNotIn('Fener',self.page())
+                with self.assertRaises(ValueError):self.answer('uygula')
+                refs=dict(self.refs,s=dict(self.refs['s'],source_hash=q.digest(source.read_bytes())))
+                with self.c:result=q.publish(self.c,self.v,self.h,'r',[dict(self.card,target='Mercek bakımı')],refs)
+                self.assertEqual(result['published'],0)
+                source.write_bytes(kept)
+        for rel in ('knowledge/Kurallar.md','Kurallar.md','notes/RULES.md'):
+            for raw in self.unreadable().values():
+                with self.subTest(rule=rel,raw=raw[:2]):
+                    self.rest()
+                    rule=self.v/rel
+                    rule.parent.mkdir(exist_ok=True)
+                    rule.write_bytes(raw)
+                    self.assertFalse(self.call())
+                    self.assertNotIn('Fener',self.page())
+                    with self.assertRaises(ValueError):self.answer('uygula')
+                    # An unread rule may not become the baseline of a new card either.
+                    with self.assertRaises(ValueError):self.publish()
+                    with self.assertRaises(ValueError):self.daily()
+                    rule.unlink()
+
     def test_daily_keeps_changed_heading_revocation_and_duplicate_ambiguous(self):
         original=self.refs['s']['text']
         for s in ('# İptal\n'+original,original+'\n'+original,original+' Ancak artık geçersiz.',
