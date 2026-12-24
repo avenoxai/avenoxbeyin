@@ -113,19 +113,37 @@ class Died(BaseException):
 
 @unittest.skipUnless(HAS_GIT, "git is required")
 class HivemindPackTest(unittest.TestCase):
+    ready = None  # two members who approved each other: built once, every test gets its own copy
+
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name).resolve()
         # No user or system git settings: signing, hooks, aliases and autocrlf stay out of the test.
         self.env = inherited_env(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
-        self.remote = self.base / "uzak.git"
-        self.git(self.base, "init", "-q", "--bare", str(self.remote))
-        self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
-        self.a, self.b = self.base / "a", self.base / "b"
-        self.hive(self.a, "kur", "--ad", "ayse", "--adres", str(self.remote))
-        self.hive(self.b, "kur", "--ad", "bora", "--adres", str(self.remote))
-        self.hive(self.a, "onayla", "--uye", "bora")
-        self.hive(self.b, "onayla", "--uye", "ayse")
+        cls = type(self)
+        if cls.ready is None:
+            self.use(self.folder(cls.addClassCleanup))
+            self.git(self.base, "init", "-q", "--bare", str(self.remote))
+            self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+            self.hive(self.a, "kur", "--ad", "ayse", "--adres", str(self.remote))
+            self.hive(self.b, "kur", "--ad", "bora", "--adres", str(self.remote))
+            self.hive(self.a, "onayla", "--uye", "bora")
+            self.hive(self.b, "onayla", "--uye", "ayse")
+            cls.ready = self.base
+            cls.addClassCleanup(setattr, cls, "ready", None)
+        self.use(self.folder(self.addCleanup))
+        # copy, not copy2: the copies must look as recent as a hive that was just set up.
+        shutil.copytree(cls.ready, self.base, copy_function=shutil.copy, dirs_exist_ok=True)
+        # The hives name the remote by its full path; only the random folder name in it differs.
+        for path in (hive / name for hive in (self.a, self.b) for name in ("config", "FETCH_HEAD")):
+            path.write_bytes(path.read_bytes().replace(cls.ready.name.encode(), self.base.name.encode()))
+
+    @staticmethod
+    def folder(add_cleanup):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        add_cleanup(tmp.cleanup)
+        return Path(tmp.name).resolve()
+
+    def use(self, base):
+        self.base, self.remote, self.a, self.b = base, base / "uzak.git", base / "a", base / "b"
 
     def git(self, cwd, *args, ok=True, env=None):
         result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
@@ -157,6 +175,16 @@ class HivemindPackTest(unittest.TestCase):
 
     def remote_head(self):
         return self.git(self.remote, "rev-parse", "refs/heads/main").stdout.strip()
+
+    def test_a_test_never_reaches_the_shared_fixture(self):
+        shared = type(self).ready
+        for path in self.base.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(shared.name.encode(), path.read_bytes(), path)
+        before = self.git(shared / "uzak.git", "rev-parse", "refs/heads/main").stdout
+        self.send(self.a, "ayri", "Yalnız bu testin kopyasına.")
+        self.assertNotEqual(self.remote_head(), before.strip())
+        self.assertEqual(self.git(shared / "uzak.git", "rev-parse", "refs/heads/main").stdout, before)
 
     def by_hand(self, relative, body="x", link_to=None, remove=False):
         """Someone with push access changes the repo by hand, outside the tool."""
