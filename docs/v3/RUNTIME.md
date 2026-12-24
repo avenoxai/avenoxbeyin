@@ -208,8 +208,9 @@ biçimini, not sayısını ve sonucu saklar. Biten bir ısıtma bir saat, önbel
 aşıyorsa bir gün, yarıda kaldıysa ya da kaydedilen önbellek sonradan silindiyse beş dakika yeniden
 denenmez. Kayıp önbelleğin yerine bir istem yarım bir dosya yazmışsa o da kayıp sayılır. İndekse 500'den
 çok not eklenirse beklenmez. İstemler küçük değişiklikleri dosyaya yazmaz; silinen, gizlenen ve düzenlenen
-notların eski kelimelerini günde bir çalışan ısıtma dosyadan çıkarır. `beyin.py sync --passages` bunu hemen yapar. Arada başka bir oturumun
-yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
+notların eski kelimelerini günde bir çalışan ısıtma dosyadan çıkarır. `beyin.py sync --passages` bunu hemen yapar. Isıtma,
+imzası değişmemiş notu dosyadan yeniden okumaz. Az notlu bir projenin istemi, büyük kasanın kayıtlı
+kelimelerinin üzerine yazmaz. Arada başka bir oturumun yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
 
 ### Kanca süreleri
 

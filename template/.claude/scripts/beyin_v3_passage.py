@@ -832,7 +832,7 @@ def build(state_dir, pool, write=True, seconds=None, rank=True, current=None):
     path = Path(state_dir) / CACHE_NAME
     before = _signature(path)
     blob = _read_cache(path) or {"records": {}}
-    cached = blob["records"]
+    cached, counted = blob["records"], blob.get("counted")
     keys, entries, fresh, added, complete = [], [], {}, {}, True
     for record in pool:
         _check_deadline()
@@ -867,21 +867,29 @@ def build(state_dir, pool, write=True, seconds=None, rank=True, current=None):
         else:
             save = save or corrected > 0
     saved = True
+    # The prompt of a small project in a large vault counts its own notes, which takes no time. Saving that
+    # would replace the counts of the whole vault and, by the bound below, throw out its passages.
+    small = (current is None and isinstance(counted, str) and len(counted) == len(cached)
+             and counted.count("1") > 2 * len(fresh) + 256)
+    save = save and not (small and complete)
     # A prompt must not put its one-second step over what another session or the background
     # warm-up saved meanwhile: that could turn a complete cache into a partial one.
     if write and save and not (in_hook and _signature(path) != before):
         # Keep other pools' entries (another audience or project) within a bound.
-        records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
+        records = dict(cached) if small or len(cached) <= 2 * len(fresh) + 256 else {}
         if current is not None:
             records = {key: entry for key, entry in records.items() if key in current}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
-        if complete or checkpoint:
+        if small:  # new notes of the project go beside the vault's, whose counts stay as they are
+            state.update(pool=blob.get("pool"), counted=counted + "0" * (len(records) - len(cached)),
+                         block_df=blob.get("block_df"), source_df=blob.get("source_df"))
+        elif complete or checkpoint:
             state.update(pool=_fingerprint(fresh),  # what releases before `counted` compare
                          counted="".join("1" if key in fresh else "0" for key in records),
                          block_df=block_df, source_df=source_df)
         saved = _write_cache(path, state)
-        if saved == OVERSIZED and len(records) > len(fresh):
+        if saved == OVERSIZED and len(records) > len(fresh) and not small:
             # Old versions of edited notes add up until nothing can be saved. Today's notes may still fit.
             state["records"] = fresh
             if "counted" in state:
@@ -914,8 +922,10 @@ def warm(store):
     """
     started = time.monotonic()
     config = settings(store.state_dir)
-    records = store._records()
-    eligible, _stale = store._eligible("internal", None, records=records)
+    # Nothing is delivered here, so an unread file is enough: its saved signature vouches for it, as in a
+    # prompt's first pass. Reading every note was a third of the daily run in a vault of 8,000.
+    records, unchanged = store._signed_records()
+    eligible, _stale = store._eligible("internal", None, records=records, unchanged=unchanged)
     candidates = pool(store, eligible, None, config["exclude"], superseded=store._superseded_ids(records),
                       strict_keep=config.get("strict_keep", ()))
     current = {_key(record) for record in eligible}  # other projects' notes are among them
