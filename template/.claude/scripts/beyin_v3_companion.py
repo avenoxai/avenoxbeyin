@@ -1227,7 +1227,7 @@ _CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapal
 # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
 PARKED_THREADS = re.compile(
     r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
-    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\))?\s*$')
+    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?[ \t]*:?\s*$')
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
 PARKED_DUE = re.compile(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
 
@@ -1280,7 +1280,7 @@ def _topics(text):
 
 
 def _short_title(title):
-    title = re.sub(r'[*_`]{2,}', '', title).strip()
+    title = re.sub(r'^#+ |[*_`]{2,}', '', title).strip()
     return title if len(title) <= 60 else title[:59].rstrip() + '…'
 
 
@@ -1341,21 +1341,38 @@ def parked_topics(text):
     """The topics of each parked section; a section with only other text is one."""
     found = []
     for start, end in parked_sections(text):
-        topics = _topics(text[start:end].partition('\n')[2])
-        found += [topic for topic in topics if topic[2]] or topics[:1]
+        section = text[start:end].partition('\n')[2]
+        topics = _topics(section)
+        found += [topic for topic in topics if topic[2]] or [(title, section, False) for title, _, _ in topics[:1]]
     return found
 
 
 def _parked_due(topics):
-    """`; due: title (date)` for parked topics whose own labelled date is past or near: the user set it."""
+    """`; due: title (date)` for parked topics whose own labelled date is past or near: the user set it.
+    The next date comes first, then the latest past one, within a topic and among the three named."""
     from beyin_v3_compact import DATE, _iso
-    last, due = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d'), []
+    today, due = datetime.now().date(), []
     for title, body, _ in topics:
         dates = (DATE.match(body, label.end()) for label in PARKED_DUE.finditer(body))
-        day = next((day for match in dates if match and (day := _iso(match))), None)
-        if day and day <= last:
-            due.append((day, _short_title(title)))
-    return '; due: ' + ', '.join(f'{title} ({day})' for day, title in sorted(due)[:3]) if due else ''
+        days = [(datetime.fromisoformat(day).date() - today).days for match in dates if match and (day := _iso(match))]
+        if near := [(left < 0, abs(left)) for left in days if left <= 7]:
+            due.append((*min(near), _short_title(title)))
+    named = [f'{title} ({today + timedelta(days=-left if past else left)})' for past, left, title in sorted(due)[:3]]
+    more = f' +{len(due) - 3} more' if len(due) > 3 else ''
+    return '; due: ' + ', '.join(named) + more if due else ''
+
+
+def _parked_part(record, sources):
+    """A retrieved window of the opening's own Threads.md cut to its parked sections, None without any:
+    the opening holds the rest. The window can start below the heading, so it is placed in the full text."""
+    text = record['text']
+    full = next((source['text'] for source in sources if source.get('id') == record.get('id')), text)
+    head = text if text in full else text.removesuffix(_RETRIEVAL_CUT)
+    at = full.find(head)
+    stop = at + len(head)
+    part = ''.join(text[max(start - at, 0):end - at if end < stop else None]
+                   for start, end in parked_sections(full) if start < stop and end > at >= 0)
+    return dict(record, text=part) if part.strip() else None
 
 
 def _excerpt_headings(text, pattern):
@@ -3044,11 +3061,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         clean = label.strip()
         if clean.startswith('[') and clean.endswith(']'):
             used.add(clean[1:-1].strip())
-    if query:
-        # The opening holds only the count of the parked topics: a question about one still finds it (#1284).
-        used -= {r['source'] for r in snapshot['records']
-                 if Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
-    else:
+    # The opening holds only the count of the parked topics: a question about one still finds it (#1284).
+    parked = {r['source'] for r in snapshot['records'] if query and
+              Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
+    used -= parked
+    if not query:
         # The unqueried opening stays within the person notes shown above; a person note the
         # prompt itself matches is still retrieval's to show.
         try:
@@ -3064,6 +3081,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if disabled and not query and Path(record['source']).name in NAMES:
             continue
         if record['source'] in used:
+            continue
+        if record['source'] in parked and (record := _parked_part(record, uncut)) is None:
             continue
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))

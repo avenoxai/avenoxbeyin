@@ -197,14 +197,18 @@ konu dosyaları için bir kart, taslak üreten bir script ya da `doctor` denetim
 
 Bitmeyen ama yakında ele alınmayacak bir konu `Threads.md` içinde `## Beklemede` başlığı altına
 alınabilir. `## Parked` ve `## On hold` da aynı anlama gelir; büyük/küçük harf fark etmez.
-Başlığın devamında yalnız `olan`, `olanlar`, `konular`, `işler`, `threads`, `topics` ve parantez içinde bir sayı
-ya da tarih olabilir (`## Beklemede olan konular`, `## On hold (2027)`). Bölüm bir sonraki `#` ya da `##` başlığına
+Başlığın devamında yalnız `olan`, `olanlar`, `konular`, `işler`, `threads`, `topics`, bir sayı, parantez içinde bir sayı
+ya da tarih ve iki nokta olabilir (`## Beklemede olan konular`, `## Beklemede 3`, `## Beklemede:`, `## On hold (2027)`). Bölüm bir sonraki `#` ya da `##` başlığına
 kadar sürer. `## Bekleyen işler`, `## Waiting` ve `## Beklemede olmayan işler` bu bölüm sayılmaz.
 
 - Açılış bu konuları göstermez, yerine tek satır yazar: `[Beklemede (parked): 3 topic(s) not shown; read source]`.
-  "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada ve açılışla birlikte gelen soruda bulunur.
+  "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada bulunur. Açılışla birlikte gelen soruda
+  arama bu dosyadan yalnız Beklemede bölümünü ekler, çünkü kalanı zaten açılıştadır.
 - Gövdesinde `Son tarih`, `Son gün`, `Teslim`, `Vade`, `Due` ya da `Deadline` etiketiyle yazılmış tarihi yedi gün içinde
-  olan veya geçmiş konunun adı ve tarihi aynı satırda görünür (en çok üç konu), çünkü o tarihi kullanıcı koymuştur.
+  olan veya geçmiş konunun adı ve tarihi aynı satırda görünür, çünkü o tarihi kullanıcı koymuştur.
+  Önce en yakın gelecek tarih, sonra en yeni geçmiş tarih gelir. En çok üç konu yazılır, kalanı `+N more` ile sayılır.
+  Tarih `2026-12-26` ya da `26 Aralık 2026` biçiminde olmalıdır, `26.12.2026` tanınmaz.
+  Alıntı ya da kod içindeki etiketli tarih de sayılır.
 - `companion-compact` bu bölümden hiçbir satırı taşımaz ve bölüm `Threads.md` sınırına sayılmaz,
   yazma uyarısı da bu yüzden gelmez. Dosyanın kalanı sınırı yine aşarsa alınan tam metin yedeği bu bölümü de içerir.
 - `beyin.py checkpoint` yeni konuyu bu bölümün üstüne ekler, bekleyen konuya adım yazmaz.
