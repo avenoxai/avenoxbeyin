@@ -1,7 +1,7 @@
 """`## Beklemede` in Threads.md (#1284): out of the opening and the archive, never out of reach.
 
 Synthetic data only."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
@@ -36,7 +36,7 @@ PARKED = ('### Kitap çevirisi\n**Durum:** zerdali yayınevi yazın dönecek.\n\
           f'2026-01-05: {FILLER}\n\n2026-02-05: {FILLER}\n\n'
           f'### Balkon bahçesi\n2026-01-07: {FILLER}\n\n2026-02-07: {FILLER}\n\n')
 ACTIVE = '### Site yenileme\n**Durum:** sürüyor.\n**Sonraki adım:** menüyü bitir.\n\n'
-SPELLINGS = ('Beklemede', 'BEKLEMEDE', 'beklemede olan konular', 'Parked', 'Parked Threads', 'On hold', 'On Hold (2027)')
+SPELLINGS = ('Beklemede', 'BEKLEMEDE', 'beklemede olan konular', 'BEKLEMEDE OLAN İŞLER', 'Beklemede (3)', 'Parked', 'Parked Threads', 'On hold', 'On Hold (2027)')
 
 
 def threads(heading='Beklemede', active=ACTIVE, parked=PARKED, closed='### Eski iş\nbitti\n'):
@@ -87,7 +87,8 @@ class ParkedThreadsTest(unittest.TestCase):
     def test_without_such_a_section_the_excerpt_is_the_same_text(self):
         text = threads().replace('## Beklemede\n', '')
         self.assertEqual(companion.excerpt('Threads.md', text), text[text.index('## Aktif'):text.index('## Kapanan')])
-        for heading in ('Beklemedekiler', 'Bekleyen işler', 'Parkur', 'Park planı', 'Waiting'):
+        for heading in ('Beklemedekiler', 'Bekleyen işler', 'Parkur', 'Park planı', 'Waiting', 'Beklemede olmayan acil işler',
+                        'Parked car', 'On hold değil'):
             text = threads(heading)
             self.assertEqual(companion.excerpt('Threads.md', text),
                              text[text.index('## Aktif'):text.index('## Kapanan')], heading)
@@ -107,6 +108,42 @@ class ParkedThreadsTest(unittest.TestCase):
         headless = companion.excerpt('Threads.md', '\ufeff# Threads\n' + ACTIVE + '## Beklemede\n' + PARKED)
         self.assertIn('Site yenileme', headless)
         self.assertNotIn('Balkon', headless)
+
+    def test_any_text_in_the_section_leaves_a_trace(self):
+        for parked in ('  - Vergi beyannamesi', '#### Vergi beyannamesi', '```\nvergi --yil 2026\n```', '- [x] vergi'):
+            with self.subTest(parked=parked):
+                text = self.write(threads(parked=parked + '\n\n'))
+                self.assertNotIn('ergi', companion.excerpt('Threads.md', text))
+                self.assertIn('1 topic(s) not shown', self.opening())
+                self.assertEqual(companion.hygiene(self.vault, self.state)['files']['Threads.md']['parked'], 1)
+
+    def test_a_question_that_also_opens_the_session_reaches_a_parked_topic(self):
+        # "nerede kalmıştık" brings the opening, which used to count the whole file as already shown.
+        self.write(threads(parked=PARKED + '### Vergi beyannamesi\nMuhasebeci Nurhan belge istedi.\n\n'))
+        store = engine.MemoryStore(self.state, self.vault, read_only=True)
+        for harness in ('claude', 'codex', 'antigravity', 'hermes', 'opencode', 'omp', 'kiro', 'pi'):
+            text = companion.context(store, 8000, '0' * 24, harness, query='nerede kalmıştık, vergi beyannamesi ne oldu')
+            self.assertIn('Muhasebeci Nurhan', text, harness)
+            self.assertLessEqual(len(text), 8000)
+        # Without a parked section the opening already holds the file, so it does not come twice.
+        self.write(threads().replace('## Beklemede\n', ''))
+        text = companion.context(store, 8000, '0' * 24, 'claude', query='nerede kalmıştık, balkon bahçesi ne oldu')
+        self.assertNotIn('[Related source: ' + COMPANION + '/Threads.md]', text)
+
+    def test_a_topic_whose_own_date_is_near_or_past_is_named(self):
+        day = lambda days: (datetime.now() + timedelta(days=days)).strftime('%Y-%m-%d')
+        parked = (f'### Vergi\n**Son tarih:** {day(2)}\n\n### Pasaport\nTeslim: {day(-30)}\n\n'
+                  f'### Tatil\nSon tarih: {day(60)}\n\n### Not\n{day(1)}: konuşuldu, tarih yok\n\n')
+        shown = companion.excerpt('Threads.md', threads(parked=parked))
+        self.assertIn(f'4 topic(s) not shown; due: Pasaport ({day(-30)}), Vergi ({day(2)}); read source]', shown)
+
+    def test_after_update_tells_existing_users(self):
+        steps = json.loads((ROOT / 'after-update.json').read_text(encoding='utf-8'))['steps']
+        step = next(step for step in steps if step['id'] == 'threads-parked-section')
+        self.assertEqual(step['condition'], 'always')
+        self.assertNotIn('component', step)  # a vault without our starter files can have the section too
+        for name in ('## Beklemede', '## Parked', '## On hold'):
+            self.assertIn(name, step['text'])
 
     def test_compaction_leaves_the_section_alone_wherever_it_stands(self):
         dated = ('### Site yenileme\n' + ''.join(f'2026-{m:02d}-01: {FILLER}{FILLER}\n\n' for m in range(1, 12)))
@@ -149,15 +186,16 @@ class ParkedThreadsTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding='utf-8'), text)
 
     def test_a_carried_open_item_lands_in_the_active_part_and_parked_ones_are_not_repeated(self):
-        self.write(threads(parked=PARKED + '- Açık: çeviri sözleşmesini iste\n\n'))
+        self.write(threads(parked=PARKED + '- Açık: çeviri sözleşmesini iste\n\n## Notlar\n- Açık: faturayı öde\n\n'))
         card = ('## 2026-12-{:02d} 10:00 · iş · aaaaaaa{}\n**Açık:** {}\n' + FILLER * 4 + '\n\n')
-        items = ('taze kart', 'çeviri sözleşmesini iste', 'menü rengini seç')
+        items = ('taze kart', 'çeviri sözleşmesini iste', 'faturayı öde', 'menü rengini seç')
         (self.folder / 'Last-Session.md').write_text(
             ''.join(card.format(20 - i, i, item) for i, item in enumerate(items)), encoding='utf-8')
         compact.compact(self.vault, self.state, now=NOW)
         text = self.path.read_text(encoding='utf-8')
         self.assertIn('menü rengini seç', companion.excerpt('Threads.md', text))
         self.assertEqual(text.count('çeviri sözleşmesini iste'), 1)
+        self.assertEqual(text.count('faturayı öde'), 1)
 
     def test_search_doctor_and_triage_still_know_the_topics(self):
         self.write(threads())
@@ -173,7 +211,7 @@ class ParkedThreadsTest(unittest.TestCase):
                                 env=inherited_env(HOME=str(self.base), USERPROFILE=str(self.base)), timeout=120)
         report = json.loads(doctor.stdout)
         self.assertEqual(report['companion_hygiene']['files']['Threads.md']['parked'], 2)
-        self.assertIn('Threads.md içinde 2 konu', entry.human_result(report, 'doctor'))
+        self.assertIn('Threads.md içinde 2 konu, {} karakter'.format(len('## Beklemede\n' + PARKED)), entry.human_result(report, 'doctor'))
         self.assertNotIn('parked', companion.hygiene(self.vault, self.state)['files']['Core.md'])
 
 

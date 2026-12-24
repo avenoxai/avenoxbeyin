@@ -1,7 +1,7 @@
 """User-owned companion bootstrap and compact, source-verified session context."""
 import bisect
 import copy
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import io
 import json
@@ -707,13 +707,11 @@ def companion_chars(name, text):
 
 
 def size(path):
-    """Characters of a companion file that count toward its limit (_measure)."""
     return _measure(path)[0]
 
 
 def _measure(path):
-    """(characters, parked topics) of a companion file.
-
+    """(characters that count toward the limit, what the parked section holds) of a companion file.
     Unicode characters as stored: not bytes and not UTF-16 units, so a Turkish or
     emoji-rich file is not reported larger than it is. Line endings are not translated
     (CRLF counts as two), the same measure companion-compact fits a file to. Streams with
@@ -726,14 +724,16 @@ def _measure(path):
                 if at_line_start and PARKED_THREADS.match(part.removeprefix('\ufeff')):
                     source.seek(0)  # only a file with such a section is read whole
                     text = source.read()
-                    return companion_chars('Threads.md', text), parked_topics(text)
+                    parked = parked_topics(text)
+                    return companion_chars('Threads.md', text), {
+                        'parked': len(parked), 'parked_chars': len(text) - len(without_parked(text))} if parked else {}
                 if not at_line_start or not THREAD_CHECKPOINT_MARKER.fullmatch(part):
                     count += len(part)
                 at_line_start = part.endswith(('\n', '\r'))
         else:
             for chunk in iter(lambda: source.read(1 << 16), ''):
                 count += len(chunk)
-    return count, 0
+    return count, {}
 
 
 def _project_companion_dirs(vault, state=None):
@@ -884,9 +884,7 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
             if path.is_symlink() or not path.is_file():
                 continue
             chars, parked = _measure(path)
-            entry = {'chars': chars}
-            if parked:
-                entry['parked'] = parked
+            entry = {'chars': chars, **parked}
             if name in LIMITS:
                 entry['limit'] = configured[name]
                 entry['over_limit'] = bool(configured[name]) and entry['chars'] > configured[name]
@@ -1225,11 +1223,13 @@ _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
                              r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
 _CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapalı)')
-# Topics the user put aside (#1284): not opened, not archived. Only names that say "on hold";
-# "Bekleyen işler" or "Waiting" often lists the next things to do, so it stays in the opening.
-PARKED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t][^\n]*)?\s*$')
-
-PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown; read source]\n'
+# Topics the user put aside (#1284): not opened, not archived. Only a heading that says just that:
+# "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
+PARKED_THREADS = re.compile(
+    r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
+    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\))?\s*$')
+PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
+PARKED_DUE = re.compile(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
 
 
 def thread_section(text):
@@ -1249,9 +1249,7 @@ def parked_sections(text):
     """(start, end) of every parked section, heading included, up to the next heading of its level or higher."""
     starts = headings(text, 2)
     parked = [i for i in starts if PARKED_THREADS.match(text, i)]
-    if not parked:
-        return []
-    ends = [i for i in starts + headings(text, 1) if re.compile('(?m)' + _LINE_START).match(text, i)]
+    ends = parked and [i for i in starts + headings(text, 1) if re.compile('(?m)' + _LINE_START).match(text, i)]
     return [(start, min((i for i in ends if i > start), default=len(text))) for start in parked]
 
 
@@ -1261,107 +1259,102 @@ def without_parked(text):
     return text
 
 
-def shown_threads(text):
-    """(start, end) of the Threads.md parts the opening shows: the active part, or a file without an
-    active heading as a whole, without the parked sections."""
-    starts = headings(text, 2)
-    at = next((i for i in starts if _ACTIVE_THREADS.match(text, i)), None)
-    stop = len(text) if at is None else next(
-        (i for i in starts if i > at and _CLOSED_THREADS.match(text, i)), len(text))
-    at, spans = at or 0, []
-    for start, end in parked_sections(text):
-        if at < stop and end > at:
-            spans.append((at, min(start, stop)))
-            at = end
-    return [(start, end) for start, end in [*spans, (at, stop)] if start < end]
-
-
 def _topics(text):
-    """(title, characters) of each topic: ### headings, else list items, else plain lines."""
-    starts = headings(text, 3)
-    if starts:
-        cards = (text[a:b].strip() for a, b in zip(starts, [*starts[1:], len(text)]))
-        return [(card.split('\n', 1)[0][4:], len(card)) for card in cards]
+    """(title, text, True) of each ### card and top-level list item; a part between headings that has
+    neither gives its lines with False, so nested lists, deeper headings and code still count as text."""
     from beyin_v3_compact import _placeholder
     from beyin_v3_triage import _bullet_topics
-    lines = [line for line in thread_prose(text).splitlines() if not re.match(r'#{1,6} ', line)]
-    return ([(title, len(body.strip())) for title, body in _bullet_topics(lines) if not _placeholder(title)] or
-            [(line.strip(), len(line.strip())) for line in lines
-             if line.strip() and not ITEM_LINE.match(line) and not _placeholder(line.strip())])
+    cuts = sorted({0, len(text), *(i for level in (1, 2, 3) for i in headings(text, level))})
+    found = []
+    for part in (text[a:b].removeprefix('\ufeff') for a, b in zip(cuts, cuts[1:])):
+        title, _, rest = part.partition('\n')
+        if title.startswith('### '):
+            found.append((title[4:].strip(), part.strip(), True))
+            continue
+        part = rest if re.match('#{1,2} ', title) else part
+        items = _bullet_topics(thread_prose(part).splitlines())
+        found += [(title, body.strip(), True) for title, body in items if not _placeholder(title)] or [
+            (line, line, False) for raw in part.splitlines()
+            if (line := re.sub(r'^[ \t]*(?:[-*+]|\d+[.)])[ \t]', '', raw).strip()) and not _placeholder(line)]
+    return found
 
 
-ITEM_LINE = re.compile(r'[ \t]*(?:[-*+]|\d+[.)])[ \t]')
+def _short_title(title):
+    title = re.sub(r'[*_`]{2,}', '', title).strip()
+    return title if len(title) <= 60 else title[:59].rstrip() + '…'
 
 
-def longest_open_topic(body, displayed):
+def longest_open_topic(body, displayed, state):
     """What to shorten when the opening cuts Threads.md (#1484): the longest topic of its excerpt
-    and the characters of it that show, markers aside. Empty when all of it shows."""
-    for marker in (THREAD_OVERVIEW_MARKER, THREAD_CLIPPED_MARKER, CLIP_MARKER):
-        displayed = displayed.replace(marker, '')
+    and the characters of it that show, markers aside. Empty when all of it shows.
+    """
+    displayed = re.sub(r'\n\[(?:Thread overview|truncated)[^\]\n]*\]\n', '', displayed)
     topics = _topics(body)
     if len(displayed) >= len(body.rstrip()) or not topics:
         return {}
-    title, chars = max(topics, key=lambda topic: topic[1])
-    title = re.sub(r'[*_`]{2,}', '', title).strip()
-    return {'longest_topic': title if len(title) <= 60 else title[:59].rstrip() + '…',
-            'longest_topic_chars': chars, 'visible_chars': len(displayed)}
+    title, topic, _ = max(topics, key=lambda item: len(item[1]))
+    return {'longest_topic': _short_title(title), 'longest_topic_chars': len(topic), 'visible_chars': len(displayed)}
 
 
 def _cut_sentence(vault, state):
     """One sentence for a write warning about Threads.md, '' when the opening cuts none of it (#1484).
 
-    Measured on doctor's reference opening. A direct edit is not indexed yet: its text then passes
-    the secret filter here, as sync would do; the caller has already refused a withheld file."""
+    Measured on doctor's reference opening. A direct edit is not indexed yet, so its text is read
+    here; the caller has already refused a withheld file."""
     try:
         from beyin_v3 import MemoryStore
         from beyin_v3_preferences import read
-        from beyin_v3_sync import parse, redact_secrets
+        from beyin_v3_sync import parse
         store = MemoryStore(Path(state), Path(vault), read_only=True, busy_timeout=0.1)
         indexed = store.source_snapshot
-
         def current(names, **options):
             found = indexed(names, **options)
             if found['stale_excluded'] and 'Threads.md' in names and 'Threads.md' in found['missing_sources']:
                 path = Path(vault) / options['source_directory'] / 'Threads.md'
-                text = redact_secrets(parse(path.read_bytes().decode('utf-8'))[1], state)[0]
+                text = parse(path.read_bytes().decode('utf-8'))[1]
                 found['missing_sources'].remove('Threads.md')
                 found['stale_excluded'] -= 1
                 found['records'].append({'source': options['source_directory'] + '/Threads.md',
                                          'text': options['text_transform']('Threads.md', text)})
                 found['records'].sort(key=lambda record: names.index(Path(record['source']).name))
             return found
-
         store.source_snapshot = current
         budget = client_budget('claude', opening_budget(state, read(vault)['context_chars'], vault, 'claude'))
-        entry = opening_report(store, budget)[1]['files'].get('Threads.md', {})
-        if 'longest_topic' not in entry:
-            return ''
+        entry = opening_report(store, budget)[1]['files']['Threads.md']
         from beyin_v3_hygiene import display_name
         return (f' Longest topic: {display_name(entry["longest_topic"])} ({entry["longest_topic_chars"]} chars); '
                 f'the opening shows {entry["visible_chars"]} of {entry["chars"]} open-topic chars.')
     except Exception:
-        return ''  # advice only: the size warning stands without it
+        return ''  # nothing is cut, or it cannot be measured: the size warning stands without it
 
 
 def _limit_notice(vault, state, report, withheld=False):
-    """The write-time size warning, with what to shorten in Threads.md."""
     from beyin_v3_parallel import enabled as parallel_enabled
     notice = hygiene_notice(report, parallel=parallel_enabled(state))
     if 'Threads.md' in report['over_limit'] and not (withheld or report['files']['Threads.md'].get('withheld')):
-        first, lf, rest = notice.partition('\n')
-        notice = first + _cut_sentence(vault, state) + lf + rest
+        return re.sub(r'(?=\n|\Z)', lambda _: _cut_sentence(vault, state), notice, count=1)
     return notice
 
 
 def parked_topics(text):
-    """How many topics wait in the parked sections; a section of plain text is one."""
-    count = 0
+    """The topics of each parked section; a section with only other text is one."""
+    found = []
     for start, end in parked_sections(text):
-        section = text[start:end].partition('\n')[2]
-        found = len(_topics(section))
-        listed = headings(section, 3) or any(ITEM_LINE.match(line) for line in thread_prose(section).splitlines())
-        count += found if listed else min(found, 1)
-    return count
+        topics = _topics(text[start:end].partition('\n')[2])
+        found += [topic for topic in topics if topic[2]] or topics[:1]
+    return found
+
+
+def _parked_due(topics):
+    """`; due: title (date)` for parked topics whose own labelled date is past or near: the user set it."""
+    from beyin_v3_compact import DATE, _iso
+    last, due = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d'), []
+    for title, body, _ in topics:
+        dates = (DATE.match(body, label.end()) for label in PARKED_DUE.finditer(body))
+        day = next((day for match in dates if match and (day := _iso(match))), None)
+        if day and day <= last:
+            due.append((day, _short_title(title)))
+    return '; due: ' + ', '.join(f'{title} ({day})' for day, title in sorted(due)[:3]) if due else ''
 
 
 def _excerpt_headings(text, pattern):
@@ -1374,11 +1367,13 @@ def _excerpt_headings(text, pattern):
 
 def excerpt(name, text, project=None):
     if name == 'Threads.md':
-        shown = ''.join(text[start:end] for start, end in shown_threads(text))
+        plain = without_parked(text)
+        active, closed = thread_section(plain)
+        shown = plain if active is None else plain[active:closed]
         if parked := parked_topics(text):
             # One line however many there are: the agent knows where to look when asked what is waiting.
             first = shown.find('\n') + 1 if shown.lstrip('\ufeff').startswith('#') else 0
-            shown = shown[:first] + PARKED_NOTE.format(parked) + shown[first:]
+            shown = shown[:first] + PARKED_NOTE.format(len(parked), _parked_due(parked)) + shown[first:]
         return shown
     if name == 'Journal.md':
         text = text.removeprefix('\ufeff')
@@ -2277,7 +2272,6 @@ def thread_cards(text, brief=False):
 
 
 THREAD_SLICE = 80
-THREAD_CLIPPED_MARKER = '\n[Thread overview clipped; read source]\n'
 
 
 def clip_threads(text, budget):
@@ -2285,7 +2279,7 @@ def clip_threads(text, budget):
     whole topics in order where the headings would leave fewer topics any status at all."""
     if len(text) <= budget or not (starts := headings(text, 3)):
         return clip(text, budget)
-    marker = THREAD_CLIPPED_MARKER
+    marker = '\n[Thread overview clipped; read source]\n'
     cards = []
     for i, start in enumerate(starts):
         title, _, body = text[start:starts[i + 1] if i + 1 < len(starts) else len(text)].partition('\n')
@@ -2857,7 +2851,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             entry['source_chars'] = (0 if omitted else len(body) if len(body) <= share
                                      else max(0, share - len(CLIP_MARKER)))
         if name == 'Threads.md' and entry['clipped'] and report is not None and report.get('measure_topics'):
-            entry.update(longest_open_topic(body, displayed))
+            entry.update(longest_open_topic(body, displayed, store.state_dir))
         if name in pinned_items and not len(body) <= share:
             # Pinned items that did not reach the opening, past the cap or cut (#1239).
             missing = sum(1 for a, b in pinned_items[name]
@@ -3049,7 +3043,11 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         clean = label.strip()
         if clean.startswith('[') and clean.endswith(']'):
             used.add(clean[1:-1].strip())
-    if not query:
+    if query:
+        # The opening holds only the count of the parked topics: a question about one still finds it (#1284).
+        used -= {r['source'] for r in snapshot['records']
+                 if Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
+    else:
         # The unqueried opening stays within the person notes shown above; a person note the
         # prompt itself matches is still retrieval's to show.
         try:

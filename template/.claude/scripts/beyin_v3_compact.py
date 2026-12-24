@@ -33,7 +33,7 @@ import unicodedata
 from urllib.parse import unquote
 
 from beyin_v3_companion import (LIMITS, PARKED_THREADS, STARTERS, THREAD_CHECKPOINT_MARKER, companion_chars, directory, headings,
-                                 parked_sections, read_limits, thread_section)
+                                 parked_sections, read_limits, thread_section, without_parked)
 from beyin_v3_notes import NoteConflict, vault_locked
 
 LINE = re.compile(r'[^\n]*\n|[^\n]+$')
@@ -977,8 +977,9 @@ def _new_open_items(existing, found):
     known = (existing or '').replace('\r\n', '\n')
     # Only the active section: an item closed under the same words is open again, not a duplicate.
     # A parked item is still open, so it is not carried a second time.
-    active, end = thread_section(known)
-    known = '\n'.join([known[active or 0:end], *(known[a:b] for a, b in parked_sections(known))])
+    parked, known = [known[a:b] for a, b in parked_sections(known)], without_parked(known)
+    active, closed = thread_section(known)
+    known = '\n'.join([known[active or 0:closed], *parked])
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):

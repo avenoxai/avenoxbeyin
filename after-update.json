@@ -12,6 +12,11 @@
       "text": "Resmi becerilere kasana özel kural eklemek istersen artık .agents/skills-local/<beceri-adı>.md dosyasına yaz. SKILL.md dosyalarına yazılan ek sonraki güncellemeyi durdurur."
     },
     {
+      "id": "threads-parked-section",
+      "condition": "always",
+      "text": "Threads.md içinde ## Beklemede, ## Parked ya da ## On hold başlıklı bir bölümün varsa konuları artık açılışta tek tek görünmez, yalnız sayıları yazar. Her oturumda görmek istediğin konuyu aktif bölüme al ya da başlığın adını değiştir."
+    },
+    {
       "id": "restart-hermes-backend",
       "condition": "always",
       "component": "adapters/hermes",
