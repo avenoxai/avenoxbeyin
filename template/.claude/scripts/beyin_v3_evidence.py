@@ -3,6 +3,7 @@
 Offsets address indexed record text, not raw Markdown bytes. References live on
 PackedContext attributes, never in the model envelope or the remote card schema.
 """
+import json
 
 
 _GAP_MARKER = '[…]'
@@ -65,6 +66,52 @@ def delivered_ranges(ref, record):
             return [[start, start + min(end - start, len(prefix) - offset)]
                     for start, end, offset in variant['spans'] if offset < len(prefix)]
     return []
+
+
+def omitted_headings(store, records, evidence, query, missing, limit=3, chars=80):
+    """{source: headings} of partly delivered notes: unread sections whose heading holds a missing word (#1596).
+
+    The agent is told that the note goes on, not what the section says or which one is newer.
+    Headings holding more of the missing words come first, otherwise the note's own order stays.
+    A chat trace is left out for the same reason as in strict_extensions.
+    """
+    from beyin_v3 import query_term_coverage
+    from beyin_v3_passage import split_blocks
+
+    def held(text):
+        return len(missing) - len(set(missing).intersection(query_term_coverage(query, [{'text': text}])[1]))
+
+    found = []
+    for record in records:
+        ref = evidence.get(record['id'])
+        shown = delivered_ranges(ref, record) if ref and record.get('text_truncated') else []
+        if not shown or record.get('chat_trace'):
+            continue
+        with store._connect() as db:
+            row = db.execute('SELECT payload FROM records WHERE id=?', (record['id'],)).fetchone()
+        whole = json.loads(row[0]) if row else {}
+        # Only the exact revision whose passages were just checked and delivered.
+        if any(whole.get(key) != record.get(key) for key in ('source', 'revision', 'source_sha256')):
+            continue
+        unread = {}
+        for head, start, end in split_blocks(whole['text'][:200_000]):  # bounds one turn's work
+            seen = any(start < stop and begin < end for begin, stop in shown)
+            unread[head] = unread.get(head, True) and not seen
+        heads = [head for head, omitted in unread.items() if head and omitted]
+        if not held('\n'.join(heads)):
+            continue
+        for head in heads:
+            words = held(head)
+            if words:
+                # The nearest heading that has one of the words, without its parent.
+                title = next((part for part in reversed(head.split(' > ')) if held(part)), head)
+                found.append((words, record['source'], title if len(title) <= chars else title[:chars - 1] + '…'))
+    found.sort(key=lambda item: -item[0])
+    result = {}
+    for _, source, title in found[:limit]:
+        if title not in result.setdefault(source, []):
+            result[source].append(title)
+    return result
 
 
 def _score(text, terms, ignored=None):

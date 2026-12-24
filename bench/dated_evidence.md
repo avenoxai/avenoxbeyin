@@ -64,6 +64,15 @@ Altı durumu birlikte sayarsak açık komut 12/17 → 14/17 ve otomatik iş
 12/17 → 14/17. Bilinen kaynağa bakmanın bu örnekteki üst sınırı 17/17.
 Konu adıyla karşılaşmak, iddiayı destekleyen cümleyi bulmak anlamına gelmiyor.
 
+## Eksik bölümün başlığı
+
+Otomatik bağlam, gönderilmeyen bir bölümün başlığında sorunun karşılanmayan bir
+kelimesi geçiyorsa bunu `omitted_sections` alanında söyler. `late` ve `revised`
+durumunda açılış tarihi, `mention` ve `reversed` durumunda rota seçimi başlığı
+görünür. Yukarıdaki sayılar değişmez, çünkü alan bölümün içeriğini taşımaz.
+`mention` durumunda açılış tarihinin eksik olduğu söylenmez: kelimeler dönen
+metinde geçer.
+
 ## Denenen yaklaşım ve sınırı
 
 1. Birleşik soruya dönen metinde “açılış tarihi” ifadesi yoksa bir ek sorgu

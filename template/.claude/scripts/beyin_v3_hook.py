@@ -1886,18 +1886,31 @@ def prompt_context(store, harness, payload, limit, *, lookup=None, warning='', s
     # not fit is left out, never a record. A continuation is judged by its earlier
     # topic, not by its own vague words; a withheld turn already carries the field.
     if not abstained and not inherited and delivered.get("records") and text.startswith(prefix):
-        missing = query_term_coverage(query, delivered["records"] + duplicates)[1][:UNMATCHED_SHOWN]
+        unmatched = query_term_coverage(query, delivered["records"] + duplicates)[1]
+        missing = unmatched[:UNMATCHED_SHOWN]
         try:
             envelope, closing = json.JSONDecoder().raw_decode(text, len(prefix))
             closing -= 1  # the envelope's final "}"
         except ValueError:
             envelope = None
         if missing and isinstance(envelope, dict) and envelope and "unmatched_terms" not in envelope:
-            annexed = (text[:closing] + ', "unmatched_terms": ' + json.dumps(missing, ensure_ascii=False)
-                       + text[closing:])
-            if (len(notice) + len(annexed) <= limit
-                    and client_rebudget(harness, limit, notice + annexed) is None):
-                text = annexed
+            fields = [', "unmatched_terms": ' + json.dumps(missing, ensure_ascii=False)]
+            try:
+                # Where a long note was cut, its unread headings that hold such a word (#1596).
+                from beyin_v3_evidence import omitted_headings
+                unread = omitted_headings(store, delivered["records"], delivered.evidence, query, unmatched)
+                if unread:
+                    fields.append(', "omitted_sections": ' + json.dumps(
+                        {source: "bu notta ayrıca: " + "; ".join(heads) for source, heads in unread.items()},
+                        ensure_ascii=False))
+            except Exception:
+                pass  # A hint cannot cost the turn its records.
+            for field in fields:
+                annexed = text[:closing] + field + text[closing:]
+                if (len(notice) + len(annexed) > limit
+                        or client_rebudget(harness, limit, notice + annexed) is not None):
+                    break
+                text, closing = annexed, closing + len(field)
     # Every match was held back but the receipt is new to the session: it alone is the news,
     # without an empty envelope that would read as an abstained search.
     receipt_only = bool(duplicates and suffix and not context.get("records")
