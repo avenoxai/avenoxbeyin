@@ -299,7 +299,17 @@ def _step_end(content, start, end):
     if parsed[-1]["kind"] != "entry" or keys[-1] == max(keys):
         return end
     first = next(block["start"] for block in parsed if block["kind"] == "entry")
-    return start + sum(map(len, lines[:first]))
+    # A step inside the list item, quote or HTML that holds the update would split or hide it.
+    if lines[first][:1] in " \t":
+        while first > 1 and lines[first][:1] in " \t\r\n":
+            first -= 1
+    while first > 1 and lines[first][:1] == lines[first - 1][:1] == ">":
+        first -= 1
+    above = "".join(lines[1:first])
+    for opened, closed in (("<!--", "-->"), ("<details", "</details")):
+        if above.rfind(opened) > above.rfind(closed):
+            above = above[:above.rfind("\n", 0, above.rfind(opened)) + 1]
+    return start + len(lines[0]) + len(above)
 
 
 def _prepare_threads(content, threads, session):

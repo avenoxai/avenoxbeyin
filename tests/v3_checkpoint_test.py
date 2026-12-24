@@ -599,6 +599,41 @@ class CheckpointTest(unittest.TestCase):
                 self.assertEqual(dates[0], ["2026-12-24", "2026-12-23", "2026-12-22"])
                 self.assertEqual(dates[1], dates[0])
 
+    def test_next_step_goes_above_the_structure_that_holds_the_newest_update(self):
+        updates = ("2026-12-24: yeni", "2026-12-23: orta", "2026-12-22: eski")
+        structures = {
+            "callout": "> [!note] Güncellemeler\n" + "".join(f"> {text}\n" for text in updates),
+            "nested list": "- Güncellemeler\n\n" + "\n".join(f"  - {text}\n" for text in updates),
+            "comment": "<!--\n" + "".join(f"- {text}\n" for text in updates) + "-->\n",
+            "details": "<details>\n<summary>Geçmiş</summary>\n\n" + "".join(
+                f"- {text}\n" for text in updates) + "</details>\n",
+        }
+        threads = self.comp / "Threads.md"
+        for number, (name, structure) in enumerate(structures.items()):
+            for top in ("**Durum:** sürüyor\n\n", ""):
+                for newline in ("\n", "\r\n"):
+                    with self.subTest(structure=name, top=top, newline=newline):
+                        head = "# Threads\n\n## Active Threads\n### Fatura\n" + top
+                        threads.write_bytes((head + structure + "\n## Closed Threads\n")
+                                            .replace("\n", newline).encode("utf-8"))
+                        result = run_checkpoint(self.sync, self.vault, self.state, {"threads": [
+                            {"heading": "Fatura", "next_step": "Birinci"}, {"heading": "Fatura", "next_step": "İkinci"},
+                        ]}, session=f"yapi-{number}-{len(top)}-{len(newline)}")
+                        self.assertEqual(result["steps"]["threads"], "written")
+                        live = threads.read_bytes().decode("utf-8").replace("\r\n", "\n")
+                        self.assertIn(structure, live)
+                        self.assertLess(live.index("- Birinci\n"), live.index("- İkinci\n"))
+                        self.assertLess(live.index("- İkinci\n"), live.index(structure))
+
+    def test_next_step_stays_below_a_heading_with_an_open_html_mark(self):
+        for heading in ("Fatura <!-- not", "Fatura <details"):
+            with self.subTest(heading=heading):
+                initial = self._dated_topic((24, 23), repeat=1).replace("### Fatura", "### " + heading)
+                written = self._checkpoint_thread_section(initial, heading)
+                self.assertEqual(written.count("### " + heading), 1)
+                self.assertLess(written.index("### " + heading), written.index("- Sonraki adımı bitir"))
+                self.assertLess(written.index("- Sonraki adımı bitir"), written.index("- 2026-12-24"))
+
     def test_steps_of_a_batch_keep_their_order_above_the_newest_update(self):
         threads = self.comp / "Threads.md"
         threads.write_bytes(self._dated_topic((24, 23), repeat=1).encode("utf-8"))
