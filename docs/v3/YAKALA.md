@@ -385,6 +385,8 @@ Ek bağlantılardan biri yerel veya özel ağ adresiyse (`127.0.0.1`, `192.168.x
 adresleri açmaz. Ana `url` yine yalnız herkese açık adres olabilir; seçenek, `file://`, kullanıcı
 bilgisi veya kodlanmış IP yazımı içeren ek bağlantı reddedilir. Elle düzenlenmiş ya da eşitlenmiş
 bir karttaki bozuk `ek_urller` değeri o sayfanın yeni yakalamasını engellemez.
+Obsidian'ın `- öğe` satırlarıyla kaydettiği liste alanları da liste olarak okunur; yeniden yakalama
+ek bağlantıları ve ek dosya kaydını korur.
 Aynı popup'ın kayıt kimliği tekrar oynatılsa bile ikinci
 commit yapılmaz.
 
