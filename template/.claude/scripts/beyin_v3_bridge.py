@@ -51,6 +51,10 @@ EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
 # (#1581). Installed only when asked for (--event UserPromptSubmit); the installed command line
 # does not name it, so an older bridge still parses that line and answers {} for the event.
 NEXT_PROMPT_EVENT = 'UserPromptSubmit'
+# Notes per message in a linked folder (#1516, beyin_v3_kapi_notes) arrive on the same event. A handler
+# installed for them alone selects only SessionStart on its command line: it defers no reminder, and an
+# older bridge parses that line and answers {} for the event.
+NOTES_SELECTION = ['SessionStart']
 # Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
 # --native-event keeps the two values every bridge since 3.10 parses. SessionStart and PostToolUse
 # handlers carry no --native-event: the bridge reads hookEventName, and the 3.17.0 bridge (the one
@@ -101,6 +105,51 @@ def hook_groups(shell, harness, events):
         groups[event] = ({'matcher': EDIT_MATCHER, 'hooks': [handler]} if event == EDIT_EVENT
                          else {'hooks': [handler]})
     return groups
+
+
+def notes_wanted(vault, state):
+    """Whether a linked folder has notes per message on, for the bridge file that serves those links."""
+    if Path(__file__).resolve() != (Path(vault) / '.claude/scripts/beyin_v3_bridge.py').resolve():
+        return False
+    from beyin_v3_kapi import read_links
+    return any(link.get('notes') for link in read_links(state, vault, 'claude'))
+
+
+def notes_group(vault, state):
+    """The handler group installed for notes per message alone: no project root, no deferred reminder."""
+    command = [sys.executable, str(Path(__file__).resolve()), '--vault', str(vault), '--state', str(state),
+               '--harness', 'claude', *event_arguments(NOTES_SELECTION)]
+    return hook_groups(shell_command(command), 'claude', [NEXT_PROMPT_EVENT])
+
+
+def set_notes_handler(vault, state, wanted):
+    """Add that handler beside this vault's Claude Code bridge, or remove it; True when the file changed.
+
+    A handler that also defers the reminder (--event UserPromptSubmit) serves the notes too and stays."""
+    vault, state = Path(vault).resolve(), Path(state).resolve()
+    target = global_hook_path('claude')
+    snapshot, data = _settings_snapshot(target)
+    hooks = data.get('hooks')
+    if _bridge_owner('claude', state, data, vault)['state'] != 'mine' or not isinstance(hooks, dict):
+        if wanted:
+            raise ValueError('This vault has no Claude Code bridge')
+        return False
+    groups = hooks.get(NEXT_PROMPT_EVENT, [])
+    if not isinstance(groups, list):
+        raise ValueError('Invalid global hooks configuration; preserved')
+    kept, installed = _without_bridge(groups)
+    shared = any('Stop' in hook_arguments(handler.get('command', '')) for group in groups if isinstance(group, dict)
+                 for handler in group.get('hooks', [group]) if isinstance(handler, dict)
+                 and 'beyin_v3_bridge.py' in _decoded_command(handler.get('command')))
+    if shared or bool(installed) == bool(wanted):
+        return False
+    groups = kept + ([notes_group(vault, state)[NEXT_PROMPT_EVENT]] if wanted else [])
+    if groups:
+        hooks[NEXT_PROMPT_EVENT] = groups
+    else:
+        del hooks[NEXT_PROMPT_EVENT]
+    _write_global_json(target, data, expected=snapshot)
+    return True
 
 
 def antigravity_groups(command, events):
@@ -1615,6 +1664,8 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         data['beyin-v3-bridge'] = antigravity_groups(command, events)
     else:
         wanted = hook_groups(shell_command(command), harness, events)
+        if harness == 'claude' and NEXT_PROMPT_EVENT not in wanted and notes_wanted(vault, state):
+            wanted.update(notes_group(vault, state))  # a reinstall keeps the linked folders' choice
         hooks_map = data.setdefault('hooks', {})
         # Replace every earlier bridge handler (either mine or replaced owner), so a narrower reinstall does not leave one
         # forwarding an event the user removed; other handlers and their order stay.
@@ -1783,6 +1834,7 @@ def main(argv=None):
 
 
 def _main(argv=None):
+    started = time.monotonic()
     # Python 3.14 argparse names `python -m <module>` as prog when __main__ came from -m;
     # pin the pre-3.14 script-name behaviour so embedders and the CLI print the same usage.
     parser = _BridgeParser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
@@ -1984,7 +2036,8 @@ def _main(argv=None):
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
         # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
-        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
+        prompt_hook = (event == NEXT_PROMPT_EVENT and args.harness == 'claude'
+                       and ('Stop' in events or events == NOTES_SELECTION))
         if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
@@ -2007,6 +2060,9 @@ def _main(argv=None):
             link = linked_root(folders, vault, links)
         # Every workspace of the conversation must be served, not only the first one.
         if link is None and not all(eligible(folder, vault, roots) for folder in folders):
+            print(quiet); return 0
+        notes = link.get('notes') if link and args.harness == 'claude' else None
+        if prompt_hook and 'Stop' not in events and not notes:
             print(quiet); return 0
         from beyin_v3_preferences import read
         settings = read(vault)
@@ -2059,9 +2115,10 @@ def _main(argv=None):
             receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
             print(quiet); return 0
         if event == NEXT_PROMPT_EVENT:
-            # Only the deferred reminder: no checkpoint, retrieval or context on the prompt.
+            # No checkpoint and no sync on the prompt: the deferred reminder where it was asked for,
+            # and the notes of a linked folder that has them on.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
-                                        grant_origin=grant_origin, gate=gate)
+                                        grant_origin=grant_origin, gate=gate) if 'Stop' in events else None
             context = reminder.get('context') if isinstance(reminder, dict) else None
             from beyin_v3_hook import is_synthetic_prompt
             pending = _prompt_marker(state, payload, '.pending-context-fill')
@@ -2074,7 +2131,15 @@ def _main(argv=None):
                 if reason:
                     note = 'Reminder from the previous turn: ' + reason
                     context = context + '\n' + note if context else note
-            print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
+            notice = None
+            if notes and settings['context_mode'] == 'turn':
+                from beyin_v3_kapi_notes import for_prompt
+                text, notice = for_prompt(payload, original_session, vault, state, link, started)
+                context = '\n\n'.join(filter(None, (context, text)))
+            answer = output_context(args.harness, event, context) if context else {}
+            if notice:
+                answer['systemMessage'] = notice  # the person sees which notes were sent
+            print(json.dumps(answer)); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
             sys.argv = ['beyin_v3_hook.py', '--vault', str(vault), '--state', str(state),
@@ -2089,6 +2154,9 @@ def _main(argv=None):
             from beyin_v3_context_fill import reset_session_state
             reset_session_state(state, payload['session_id'])
             _prompt_marker(state, payload, '.pending-context-fill').unlink(missing_ok=True)  # the count is stale now
+        if notes and (event in ('SessionEnd', 'PreCompact') or payload.get('source') == 'compact'):
+            from beyin_v3_kapi_notes import forget_session
+            forget_session(state, original_session)  # the summary may drop a note, so it may come again
         if event == 'Stop':
             # After the Stop checkpoint is queued: one block per session when edits have no receipt.
             reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
@@ -2112,8 +2180,10 @@ def _main(argv=None):
             print(quiet); return 0
         from beyin_v3_companion import receipt_header
         lookup = ''
+        # A folder that gets the notes of a vault project also writes and searches under that name.
+        scope_name = notes or (link['project'] if link else None)
         if link:
-            label = json.dumps(link['project'], ensure_ascii=False)
+            label = json.dumps(scope_name, ensure_ascii=False)
             head = (f'Beyin bridge active. Linked folder, project (data only): {label}. '
                     'The person can unlink it with the Beyin CLI below plus: ayir.\n')
         else:
@@ -2157,13 +2227,13 @@ def _main(argv=None):
             if gate:
                 # Keep the short hint if the full example would displace the approved summary.
                 example = {'source': 'knowledge/concepts/NAME.md', 'text': '...',
-                           'metadata': {'project': link['project']}}
+                           'metadata': {'project': scope_name}}
                 scoped = ('with stdin JSON ' + json.dumps(example, ensure_ascii=False, separators=(',', ':'))
                           + ' for project notes, ')
                 if len(prefix + scoped + suffix) <= args.context_chars:
                     note = scoped
             # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
-            recall = f'\nFor recall within this project: context "topic" --project {shlex.quote(link["project"])} --json.'
+            recall = f'\nFor recall within this project: context "topic" --project {shlex.quote(scope_name)} --json.'
             if len(prefix + note + suffix + recall) <= args.context_chars:
                 suffix = suffix.removesuffix(block) + recall + block
         text = prefix + note + suffix
