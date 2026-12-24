@@ -26,6 +26,7 @@ if _MODULE_DIR not in sys.path:
 # No local fallback: a weaker copy of the kasa-word list would silently widen what the
 # report may print. The runtime modules always ship next to this file.
 from beyin_v3 import (
+    MemoryStore,
     _tokens,
     _status_value,
     _status_word,
@@ -137,6 +138,10 @@ def _auditable(path: Path, rel_path: str, *, strict: bool = False) -> tuple[dict
     if meta.get('visibility', 'internal') not in ('public', 'internal') or not _trusted_record(meta):
         return None
     if meta.get('kind') == 'receipt' or meta.get('generated') is True or _status_word(meta) in RETIRED_STATUSES:
+        return None
+    if MemoryStore._homepage_dependent([dict(meta, text=body)]):
+        # A workspace homepage repeats values of other notes: no duplicate of them, and a source
+        # that has turned private since would show through it.
         return None
     return meta, body
 
