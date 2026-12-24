@@ -97,6 +97,9 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
   reddedildi. 0.180.0'da Codex'in araç sarmalı (`exec`) içindeki düz JavaScript dosya ve ağ açamadı.
   Sarmal olayı neyin çağrıldığını yazmıyor ve reddedilen dosya yazma ayrıca görünmedi: asıl koruma bu kapatmalar
   ve salt okunur kum havuzudur, ihlal denetimi ikinci kattır.
+- Codex'in video aracının yalnız verilen dosyayı açabildiği doğrulanmadı. İzlenen dosyadaki bir yazı modeli
+  bilgisayardaki başka bir videoya yönlendirirse o video da OpenAI'a yüklenebilir; betik bunu ancak çağrı bitince
+  ihlal olarak gösterir.
 - Ölçümler tek modelde yapıldı. `--model` ile başka model seçersen yukarıdaki tablo geçerli olmayabilir;
   önce `sinav` çalıştır.
 - `agy` motorunda araç ihlali denetimi `stream-json` olaylarına dayanır. Okuma aracının adı değişirse

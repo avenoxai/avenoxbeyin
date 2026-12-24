@@ -7,6 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -207,6 +208,18 @@ class CodexRecordTest(CodexCase):
             record = self.run_call([*clean[:4], wrapped(name), *clean[4:]])
             self.assertEqual([v["ad"] for v in record["ihlal"]], [str(name)])
 
+    def test_unknown_answer_shape_is_a_violation_not_a_crash(self):
+        """The tool is hosted by OpenAI and may change; one odd answer must not lose the other slices' report."""
+        odd_window, odd_length = view(), view()
+        for event, change in ((odd_window, {"window_seconds": [0, None]}), (odd_length, {"video_duration_seconds": "1:00"})):
+            event["item"]["result"]["structured_content"] = {
+                "video_duration_seconds": 60.0, "window_seconds": [0.0, 60.0], "audio_status": "present", **change}
+        odd_arguments = view(); odd_arguments["item"]["arguments"] = "start=0"
+        for event in (odd_window, odd_length, odd_arguments):
+            record = self.run_call([load(self.file), event, message(ANSWER), DONE], ses=True)
+            self.assertEqual((record["durum"], record["kapsam"]), ("okunmadi", 0.0))
+            self.assertTrue(self.run_call([load(self.file), event, message(ANSWER), DONE], tamami=False)["ihlal"])
+
     def test_quota_failure_and_plain_failure(self):
         failed = {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again later."}}
         record = self.run_call([failed], code=1)
@@ -331,6 +344,53 @@ for line in sys.stdin:
         print(json.dumps({"method": "bildirim", "params": {}}), flush=True)
         print(json.dumps({"id": m["id"], "result": {"soru": m["method"]}}), flush=True)
 '''
+
+
+# npm installs codex as a wrapper; the process that uploads and spends quota is its child.
+WRAPPER = r'''
+import signal, subprocess, sys
+child = subprocess.Popen([sys.executable, *sys.argv[1:]])
+signal.signal(signal.SIGTERM, lambda *_: child.terminate())
+sys.exit(child.wait())
+'''
+WORKER = r'''
+import sys, time
+for _ in range(150):
+    with open(sys.argv[1], "a", encoding="utf-8") as f:
+        f.write("x")
+    time.sleep(0.2)
+'''
+
+
+class CodexProcessTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.wrapper = self.root / "wrapper.py"
+        self.wrapper.write_text(WRAPPER, encoding="utf-8")
+
+    def test_timeout_also_stops_the_process_behind_the_wrapper(self):
+        worker, trace = self.root / "worker.py", self.root / "trace"
+        worker.write_text(WORKER, encoding="utf-8")
+        code = kg.agy_cagir([sys.executable, str(self.wrapper), str(worker), str(trace)], str(self.root),
+                            self.root / "log", self.root / "err", 4, girdi="x")
+        self.assertIsNone(code)
+        steps = trace.stat().st_size
+        self.assertGreater(steps, 0)
+        time.sleep(1)
+        self.assertEqual(trace.stat().st_size, steps)
+
+    def test_check_does_not_wait_for_a_wrapped_server(self):
+        script = self.root / "server.py"
+        script.write_text(FAKE_SERVER, encoding="utf-8")
+        real, begin = kg.subprocess.Popen, time.monotonic()
+
+        def popen(command, **kw):
+            return real([sys.executable, str(self.wrapper), str(script)] if "app-server" in command else command, **kw)
+        with patch.object(kg.subprocess, "Popen", side_effect=popen):
+            self.assertIn("model/list", kg.codex_sunucu_sor("/fake/codex", ("model/list",), zaman_asimi=20))
+        self.assertLess(time.monotonic() - begin, 5)  # the reader thread used to wait out its five seconds
 
 
 class CodexServerTest(unittest.TestCase):

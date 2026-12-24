@@ -24,7 +24,8 @@ Windows'ta `python3` yerine `py -3` kullan.
 | Dosyayı nasıl okur | Tamamını tek seferde | Pencere pencere; baktığı kısım denetlenir |
 | Dilim | ses 10 dk, video 4 dk | ses 5 dk, video 2 dk |
 
-Kullanıcı motor söylemediyse varsayılanı kullan. "Astra ile", "Codex ile" derse ya da `agy` kurulu değilse
+Kullanıcı motor söylemediyse varsayılanı kullan. "Astra ile", "Codex ile" derse `--motor codex` ver. `agy` kurulu
+değilse Codex'e kendin geçme: dosyanın OpenAI'a yükleneceğini ve Codex kotasından düşeceğini söyle, kabul ederse
 `--motor codex` ver. Motor değişince dosyanın gittiği şirket de değişir: bir motor için alınan onay ötekini
 kapsamaz. Kalıcı seçim için `KULAK_GOZ_MOTOR=codex` ortam değişkeni yeter. Bütün komutlar aynıdır:
 

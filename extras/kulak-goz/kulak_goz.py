@@ -775,20 +775,41 @@ def istem_kur(govde, dosya, plan, dilim, dil="tr", tarz=None, motor="agy"):
 
 # ---------------------------------------------------------------- agy çağrısı
 
+def sureci_bitir(surec):
+    """npm kurulumunda codex bir sarmalayıcıdır; yüklemeyi yapan ve kotayı harcayan süreç onun çocuğudur. SIGKILL
+    çocuğa geçmez, SIGTERM'i sarmalayıcı iletir. Windows'ta taskkill ağacın tamamını kapatır."""
+    if surec.poll() is None:
+        try:
+            if os.name == "nt":
+                # Tam yol: çıplak ad önce bulunduğun klasörde (not kasası) aranır.
+                taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+                subprocess.run([taskkill, "/F", "/T", "/PID", str(surec.pid)], capture_output=True, check=False)
+            else:
+                surec.terminate()
+            surec.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    surec.kill()
+    surec.wait()
+
+
 def agy_cagir(komut, cwd, log, err, zaman_asimi, girdi=None):
     """Tek agy ya da codex süreci. Testler bu fonksiyonu sahtesiyle değiştirir."""
-    kaynak = {"stdin": subprocess.DEVNULL} if girdi is None else {"input": girdi.encode("utf-8")}
     with open(log, "wb") as lf, open(err, "wb") as ef:
         try:
-            sonuc = subprocess.run(komut, cwd=cwd, stdout=lf, stderr=ef, timeout=zaman_asimi, check=False,
-                                   env=cocuk_ortami(), **kaynak)
-        except subprocess.TimeoutExpired:
-            ef.write(b"\nzaman asimi\n")
-            return None
+            surec = subprocess.Popen(komut, cwd=cwd, stdin=subprocess.DEVNULL if girdi is None else subprocess.PIPE,
+                                     stdout=lf, stderr=ef, env=cocuk_ortami())
         except OSError as hata:
             ef.write(str(hata).encode("utf-8", "replace"))
             return None
-    return sonuc.returncode
+        try:
+            surec.communicate(None if girdi is None else girdi.encode("utf-8"), timeout=zaman_asimi)
+        except subprocess.TimeoutExpired:
+            ef.write(b"\nzaman asimi\n")
+            return None
+        finally:
+            sureci_bitir(surec)
+    return surec.returncode
 
 
 def agy_komutu(agy, model, istem, zaman_asimi):
@@ -1068,11 +1089,14 @@ def codex_cagrisi(codex, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi, b
         onbellek = int(kullanim.get("cached_input_tokens") or 0)
         kullanim = {"input_tokens": max(0, int(kullanim.get("input_tokens") or 0) - onbellek),
                     "cached_input_tokens": onbellek, "output_tokens": int(kullanim.get("output_tokens") or 0)}
-    kapsam = codex_kapsami(araclar, ses)
+    try:
+        kapsam, ihlal = codex_kapsami(araclar, ses), codex_ihlal(araclar, Path(cwd) / dosya, cwd)
+    except (TypeError, ValueError, AttributeError):  # aracın cevap biçimi değişmiş: denetlenemeyen cevap temiz sayılmaz
+        kapsam, ihlal = 0.0, araclar
     kayit = {"durum": "tamam" if sonuc.get("status") == "SUCCESS" else "hata",
              "motor_durum": sonuc.get("status") or f"cikis-{kod}", "yanit": sonuc.get("response"),
              "kullanim": kullanim, "sure_sn": round(time.time() - t0, 1), "model": model, "motor": "codex",
-             "araclar": araclar, "ihlal": codex_ihlal(araclar, Path(cwd) / dosya, cwd), "kapsam": round(kapsam, 3)}
+             "araclar": araclar, "ihlal": ihlal, "kapsam": round(kapsam, 3)}
     if kayit["durum"] != "tamam":
         codex_hatasi = str(sonuc.get("error") or "").strip()
         kota = codex_kota_mesaji(f"{codex_hatasi}\n{hata_metni}")
@@ -1135,12 +1159,9 @@ def codex_sunucu_sor(codex, istekler, zaman_asimi=30):
     except OSError:
         pass
     finally:
-        surec.kill()
-        surec.wait()
-        okuyucu.join(5)
-        for boru in (surec.stdin, surec.stdout):
+        for bitir in (surec.stdin.close, lambda: sureci_bitir(surec), lambda: okuyucu.join(5), surec.stdout.close):
             try:
-                boru.close()
+                bitir()
             except OSError:
                 pass  # ölen sürece yazılamayan son baytlar
     return sonuclar
