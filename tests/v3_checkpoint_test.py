@@ -373,6 +373,7 @@ class CheckpointTest(unittest.TestCase):
         for label, prefix, content in (
             ("private", "---\nvisibility: private\n---\n", saved),
             ("remote disallowed", "---\nremote_allowed: false\n---\n", saved),
+            ("remote disallowed, other case", "---\nRemote_allowed: false\n---\n", saved),
             ("corrupt move", "", corrupt),
             ("fenced example", "", fenced),
         ):
