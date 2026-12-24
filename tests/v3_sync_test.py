@@ -849,6 +849,9 @@ class SourceSyncTest(unittest.TestCase):
                 # Supersedes explicitly accepts a sequence of record IDs.
                 if field == 'supersedes' and value:
                     continue
+                # An empty optional text field is an unset one, see the next test.
+                if field in ('kind', 'status', 'project', 'updated_at') and not value:
+                    continue
                 with self.subTest(field=field, value=value):
                     source.write_text('---\n' + field + ': ' + value +
                                       '\n---\nNebula calibration invalid metadata.\n', encoding='utf-8')
@@ -857,6 +860,42 @@ class SourceSyncTest(unittest.TestCase):
                     self.assertEqual(report['indexed'], 0)
                     self.assertEqual(len(report['warnings']), 1)
                     self.assertEqual(self.engine.store.snapshot_context()['records'], [])
+
+    def test_empty_optional_text_fields_are_read_as_unset(self):
+        # An Obsidian template leaves every property the user did not fill in as "project:".
+        source = self.vault / 'template.md'
+        headers = [field + ':' for field in ('kind', 'status', 'project', 'updated_at')]
+        headers += ['\n'.join(headers), 'project: null\nstatus: null', '{"kind": null, "project": null}']
+        for header in headers:
+            with self.subTest(header=header):
+                source.write_text('---\n' + header + '\n---\nNebula calibration template note.\n', encoding='utf-8')
+                report = self.engine.sync()
+                self.assertEqual((report['status'], report['indexed'], report['warnings']), ('succeeded', 1, []))
+                record, = self.engine.store.retrieve('Nebula calibration')['records']
+                self.assertEqual((record['source'], record['kind']), ('template.md', 'note'))
+                for field in ('status', 'project', 'updated_at'):
+                    self.assertNotIn(field, record)
+
+    def test_empty_fields_fall_back_like_missing_ones(self):
+        (self.vault / 'work').mkdir()
+        (self.vault / '.beyin-projects.json').write_text('{"folders": {"work": "nebula"}}', encoding='utf-8')
+        (self.vault / 'work/template.md').write_text(
+            '---\nproject:\nupdated_at:\nupdated: 2026-12-20\n---\nNebula calibration template note.\n', encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        record, = self.records()
+        self.assertEqual((record['source'], record['updated_at']), ('work/template.md', '2026-12-20'))
+
+    def test_task_with_an_empty_project_can_be_updated_but_not_given_one(self):
+        path = self.vault / 'task.md'
+        path.write_text('---\nid: t-1\nkind: task\nrevision: 1\nstatus: active\nproject:\n---\nNebula task.\n',
+                        encoding='utf-8')
+        self.assertEqual(self.engine.sync()['status'], 'succeeded')
+        self.assertEqual(self.engine.update_task('t-1', 1, {'status': 'done'})['status'], 'done')
+        before = path.read_bytes()
+        for field in ('project', 'updated_at'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field + ' must be a string'):
+                self.engine.update_task('t-1', 2, {field: None})
+        self.assertEqual(path.read_bytes(), before)
 
     def test_block_list_vault_sync_and_context_cli_succeed(self):
         (self.vault / 'plain.md').write_text('Nebula calibration plain note.\n', encoding='utf-8')
