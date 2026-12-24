@@ -2230,6 +2230,15 @@ class SyncEngine:
             'for other Markdown files use note-edit with expected_sha256: null and content'
         )
 
+    def _refuse_id_in_use(self, db, source, record_id):
+        """A new note must not take another record's id: sync quarantines every copy of an id."""
+        row = db.execute('SELECT m.source FROM records r LEFT JOIN markdown_sources m ON m.id=r.id '
+                         'WHERE r.id=?', (record_id,)).fetchone()
+        # A row whose file was moved or deleted since the last sync no longer holds its id.
+        if row and (row[0] is None or (row[0] != source and (self.root / row[0]).is_file())):
+            raise ValueError('record id already in use; edit that note or choose another id '
+                             '(run sync first if its id was just changed)')
+
     def note_create(self, source, text, metadata=None, idempotency_key=None, evidence_refs=None):
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
@@ -2314,11 +2323,12 @@ class SyncEngine:
                 db.execute('BEGIN IMMEDIATE')
                 if path.exists():
                     raise ValueError('source exists; preserve and edit deliberately')
+                record_id = metadata.get('id', 'md-' + _hash(source)[:24])
+                self._refuse_id_in_use(db, source, record_id)
                 if idempotency_file:
                     _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
                 self._intent(source, None, intended, 'note')
             result = self.sync()
-            record_id = metadata.get('id', 'md-' + _hash(source)[:24])
             if self._source_issues(result, source, record_id):
                 raise RevisionConflict('note requires projection review')
             with self.store._connect() as db:
