@@ -378,6 +378,11 @@ def passage_cache_lines(passages):
 _PRIVACY_REASONS = (
     (r"'(?P<a>.+)' does not keep this note private - .*",
      "'{a}' alanı bu notu gizlemiyor. Gizlemek için üst bilgiye visibility: private yazın"),
+    (r"the header starts below an empty line, .*",
+     'üst bilgi boş bir satırın altında başladığı için notu gizlemiyor. İlk --- satırının üstündeki boş satırları silin'),
+    (r"a visibility line outside the header does not keep .*",
+     'visibility satırı üst bilginin dışında kaldığı için notu gizlemiyor. Notun en üstüne, iki --- satırının arasına '
+     'visibility: private yazın'),
     (r"privacy frontmatter alias '(?P<a>.+)' is non-standard; .*",
      "'{a}' standart alan değil; not özel sayıldı. Yerine visibility: private yazın"),
     (r"privacy tag '(?P<a>.+)' in '(?P<b>.+)' is not a visibility gate by itself; .*",
@@ -1165,6 +1170,24 @@ def _companion_hygiene_entries(hygiene):
     return entries
 
 
+# What sync asks for when it refuses a header line and names it: the start of its text, and ours.
+_HEADER_FIXES = (
+    ('may mean that this note is private or untrusted', 'notu gizlemek istediğinizi söylüyor olabilir; gizlemek için '
+     'visibility: private yazın, yoksa alanın adını değiştirin'),
+    ('may mean that this note is private', 'notu gizlemek istediğinizi söylüyor olabilir; gizlemek için visibility: private, '
+     'hafızada kalması için visibility: internal yazın'),
+    ('put the value in double quotes', 'değeri çift tırnak içine alın (ör. ad: "değer")'),
+    ('put the list item in double quotes', 'liste öğesini çift tırnak içine alın (ör. - "değer")'),
+    ('close the quotes', 'açılan tırnağı kapatın, tırnaktan sonra bir şey yazmayın'),
+    ('write one `- value` line', 'her öğeyi alan adının altında ayrı bir "- değer" satırına yazın'),
+    ('write each `key: value`', 'her "ad: değer" çiftini alan adının altında, iki boşluk içeriden, ayrı satıra yazın'),
+    ('indent every line below', 'alan adının altındaki satırları aynı sayıda boşlukla başlatın, sekme kullanmayın'),
+    ('write it as `name: value`', 'satırı "ad: değer" biçiminde yazın; ad harfle başlasın'),
+    ('keep the whole value on the line', 'değerin tamamını alan adıyla aynı satıra yazın'),
+    ('write one value as text', 'tek bir metin yazın ve tırnak içine alın (ör. id: "2024")'),
+)
+
+
 def unreadable_note_reason(reason):
     """Map sync warning reasons to plain, actionable Turkish for doctor --human (#964)."""
     raw = str(reason or '').strip()
@@ -1182,6 +1205,10 @@ def unreadable_note_reason(reason):
     repeated = re.search(r'line (\d+) repeats the field of line (\d+)', low)
     if repeated:
         return f'üst bilgide aynı alan iki kez yazılı ({repeated[2]}. ve {repeated[1]}. satır); doğru olanı bırakıp diğerini silin'
+    named = re.match(r'unsupported yaml metadata: (?:line (\d+)|a field)[; ]+(.*)', low, re.S)
+    fix = next((ours for start, ours in _HEADER_FIXES if named[2].startswith(start)), None) if named else None
+    if fix:
+        return ('üst bilgide ' + named[1] + '. satır: ' if named[1] else 'üst bilgide bir alan: ') + fix
     if 'unsupported yaml metadata' in low:
         return 'desteklenmeyen veya bozuk YAML üst bilgisi; üst bilgiyi sade YAML veya JSON olarak düzeltin'
     if 'frontmatter must be an object' in low:
@@ -1268,7 +1295,7 @@ def left_out_notes(result):
             w for w in (raw or [])
             if isinstance(w, dict)
             and not str(w.get('reason', '')).startswith('possible file sync copy')
-            and w.get('kind') not in ('missing_receipt_source', 'receipt_view', 'privacy_frontmatter')
+            and w.get('kind') not in ('missing_receipt_source', 'receipt_view', 'privacy_frontmatter', 'task_date')
             and w.get('reason') not in ('manual receipt view edit preserved', 'untracked receipt view preserved')
         ]
         count = len(items)
@@ -1357,6 +1384,11 @@ def sync_lines(result):
         lines.append('Elle değiştirilmiş oturum özeti olduğu gibi bırakıldı: ' +
                      ', '.join(plain_text(item.get('source')) for item in views[:5]) +
                      '. Arşivleyip yeniden üretmek için: ' + sync + ' --recover-views')
+    dates = [item for item in result.get('warnings') or [] if isinstance(item, dict) and item.get('kind') == 'task_date']
+    if dates:  # these tasks are in the index
+        lines.append('Son tarihi okunamayan görev: ' + ', '.join(plain_text(item.get('source')) for item in dates[:5]) +
+                     (' ve ' + str(len(dates) - 5) + ' görev daha' if len(dates) > 5 else '') +
+                     '. due_at alanını 2026-12-31 ya da 31.12.2026 gibi yazın.')
     status, indexed = result.get('status'), result.get('indexed')
     if status not in (None, 'succeeded') and not lines:
         lines.append('Eşitleme bir uyarıyla bitti (' + plain_text(status) + '). Ayrıntı için: ' + sync + ' --json')

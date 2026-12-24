@@ -313,6 +313,33 @@ class SyncMessageTest(InstalledCase):
                 self.assertNotEqual(entry.privacy_reason_text(reason), reason)
         self.assertEqual(entry.privacy_reason_text('a text of a later release'), 'a text of a later release')
 
+    def test_a_refusal_that_names_its_line_keeps_the_line_and_the_fix(self):
+        prefix = 'unsupported YAML metadata: '
+        cases = (('line 4; put the value in double quotes, as in `name: "value"`', '4. satır: değeri çift tırnak içine alın'),
+                 ("line 3 may mean that this note is private; write 'visibility: private' to hide it or 'visibility: internal' "
+                  'to keep it in memory', '3. satır: notu gizlemek istediğinizi söylüyor olabilir'),
+                 ("a field may mean that this note is private or untrusted; write 'visibility: private' to hide it or rename "
+                  'the property', 'bir alan: notu gizlemek istediğinizi söylüyor olabilir'),
+                 ('line 2; write one value as text, as in `id: "value"`', '2. satır: tek bir metin yazın'))
+        for reason, text in cases:
+            with self.subTest(reason=reason):
+                self.assertTrue(entry.unreadable_note_reason(prefix + reason).startswith('üst bilgide ' + text))
+        self.assertIn('desteklenmeyen', entry.unreadable_note_reason(prefix + 'line 4; a form of a later release'))
+        self.assertIn('iki kez', entry.unreadable_note_reason(prefix + 'line 4 repeats the field of line 2; keep the right one'))
+
+    def test_a_warning_about_an_indexed_task_is_not_counted_as_an_unread_note(self):
+        result = {'status': 'succeeded', 'indexed': 2, 'conflicts': [], 'warnings': [
+            {'source': 'Görevler/fatura.md', 'kind': 'task_date', 'reason': 'due_at is not a date'}]}
+        self.assertEqual(entry.human_result(result, 'sync').splitlines(), [
+            'Son tarihi okunamayan görev: Görevler/fatura.md. due_at alanını 2026-12-31 ya da 31.12.2026 gibi yazın.',
+            'Eşitleme bitti: 2 not okundu.'])
+
+    def test_a_privacy_line_in_the_wrong_place_is_explained(self):
+        for reason in ('the header starts below an empty line, so it does not keep this note private - delete the empty lines',
+                       "a visibility line outside the header does not keep this note private - write 'visibility: private'"):
+            with self.subTest(reason=reason):
+                self.assertIn('için notu gizlemiyor', entry.privacy_reason_text(reason))
+
     def test_a_note_beyin_wrote_with_that_mark_is_not_reported(self):
         records = [{'source': 'a.md', 'remote_allowed': False, 'chat_trace': 1}, {'source': 'H/b.md', 'remote_allowed': False},
                    {'source': 'c.md', 'remote_allowed': False, 'workspace_homepage': True}, {'source': 'd.md', 'sensitivity': 'internal'}]
