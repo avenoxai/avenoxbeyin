@@ -546,6 +546,34 @@ class Delivery(unittest.TestCase):
         (self.v/'liste.txt').write_bytes(refusal.encode('utf-16-le'))
         self.assertFalse(self.call())
 
+    def test_turkish_letters_of_a_windows_1254_refusal_are_still_read(self):
+        # In UTF-8 each of these holds the card. A replacement character would hide the refusal or the topic.
+        cases=[('Fener kontrolü','Fener işinden vazgeçildi.'),('Fener kontrolü','Fener denemesi bırakıldı.'),
+               ('Yağış ölçümü','Yağış ölçümü iptal edildi.'),('Yağış ölçümü','Yağış ölçümü yasak.')]
+        for target,refusal in cases:
+            self.card.update(target=target)
+            ids=self.publish()['ids']
+            if ids:self.k=ids[0]
+            # The last one is a UTF-8 note with one broken byte.
+            for raw in (refusal.encode('utf8'),refusal.encode('cp1254'),refusal.encode('utf8')+b' \xe7'):
+                with self.subTest(refusal=refusal,raw=raw):
+                    self.rest()
+                    (self.v/'liste.txt').write_bytes(raw)
+                    self.assertIn(self.inspect()['reason'],('refusal','overlap'))
+                    self.assertNotIn(target,self.call())
+            (self.v/'liste.txt').unlink()
+
+    def test_a_sentence_of_an_undecodable_private_note_stays_private(self):
+        sentence='Şirketin yıllık bütçesi çok düşük kalacak'
+        self.card.update(target='Yağış ölçümü',reason=sentence)
+        for name in ('utf8','cp1254','utf-16'):
+            with self.subTest(encoding=name):
+                (self.v/'Ozel.md').write_bytes(('---\ntags: [gizli]\n---\n\n'+sentence+'\n').encode(name))
+                self.assertEqual(self.publish()['published'],0)
+                self.assertNotIn(sentence,self.page())
+        (self.v/'Ozel.md').unlink()
+        self.assertEqual(self.publish()['published'],1)
+
     def test_daily_refresh_passes_an_undecodable_note(self):
         for name,raw in self.unreadable().items():
             with self.subTest(encoding=name):

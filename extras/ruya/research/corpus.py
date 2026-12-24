@@ -21,6 +21,8 @@ from functools import lru_cache
 from itertools import dropwhile
 from urllib.parse import unquote, urlsplit
 
+from delivery import _ruya3_loose
+
 
 SCHEMA = 1
 INDEX_POLICY = 11
@@ -899,7 +901,7 @@ class Permissions:
         try:
             text, readable = raw.decode("utf-8-sig"), True
         except UnicodeDecodeError:
-            text, readable = raw.decode("utf-8", "replace"), False
+            text, readable = _ruya3_loose(raw), False
         try:
             meta, _, _, conflict = self.parse(text)
             readable = readable and not conflict
@@ -915,7 +917,7 @@ class Permissions:
 
     def file_text(self, rel):
         try:
-            text = (self.vault / rel).read_bytes().decode("utf-8-sig", "replace")
+            text = _ruya3_loose((self.vault / rel).read_bytes())
         except OSError:
             return ""
         # A canvas keeps the lines of a card in one JSON string.
