@@ -1302,8 +1302,9 @@ def _level(paragraph):
 
 
 def without_v2_window(text):
-    # Normalize the opening's rule text before scope matching and counting items.
-    text = text.removeprefix('\ufeff')
+    # Normalize the opening's rule text before scope matching and counting items. In a CRLF
+    # file no blank line splits at LF alone, so the whole file was one paragraph to drop.
+    text = text.removeprefix('\ufeff').replace('\r\n', '\n')
     pieces = re.split(r'(\n(?:[ \t]*\n)+)', text)
     paragraphs, gaps = pieces[0::2], [''] + pieces[1::2]
     drop = {i for i, item in enumerate(paragraphs)
@@ -2462,7 +2463,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     else:
         snapshot = store.source_snapshot(NAMES, budget_chars=200000,
                                          source_directory=target.relative_to(store.vault_root).as_posix(),
-                                         text_transform=lambda name, text: excerpt(name, text, project=rules_project))
+                                         # Shown, never written back: a CRLF file is cut and
+                                         # summarized by the same LF paragraph rules.
+                                         text_transform=lambda name, text: excerpt(name, text.replace('\r\n', '\n'),
+                                                                                   project=rules_project))
     records = snapshot['records']
     if harness == 'codex' and identity_bytes and report is not None:
         records = separate_identity(records, identity_bytes, report)
