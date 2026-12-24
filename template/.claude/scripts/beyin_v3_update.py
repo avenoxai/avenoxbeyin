@@ -897,7 +897,7 @@ def _require_bound_vault(vault, state):
         managed = _managed_helpers()
     except FileNotFoundError:
         return  # deleted by hand: the incoming installer names that, and has its own check for a moved vault
-    bound = managed.installed_vault(state)
+    bound = managed.installed_vault(state, vault)
     if bound is not None and bound != str(vault) and not managed.same_spelling(bound, vault):
         raise ValueError('runtime belongs to another vault')
 

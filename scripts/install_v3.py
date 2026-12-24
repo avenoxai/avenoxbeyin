@@ -3,13 +3,13 @@
 import argparse
 import base64
 from copy import deepcopy
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import importlib.util
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shlex
 import sqlite3
@@ -1136,6 +1136,118 @@ def switched_off_content(name, item, current, previous, kept, vault=None):
         raise ValueError("Hook file changed; preserve and reconcile " + name + " (content differs)") from None
 
 
+@contextmanager
+def runtime_modules():
+    """Import this package's own runtime modules by name inside the block; nothing comes from the vault."""
+    directory = str(ROOT / "template/.claude/scripts")
+    sys.path.insert(0, directory)
+    try:
+        yield
+    finally:
+        sys.path.remove(directory)
+
+
+def stop_for_yakala(vault, state, moved_from):
+    """Yakala's shortcut and login entry live outside the vault and call its script. Only Yakala's own
+    command takes them out, so it has to run first; asked before the uninstall changes anything."""
+    if not os.path.lexists(state / "yakala.json"):
+        return
+    run = ("py -3" if os.name == "nt" else "python3") + " beyin.py yakala kaldir"
+    if moved_from is not None:
+        steps = ("Yakala eski yola bağlı: " + moved_from + "\nKlasöre eski adını ve yerini geri ver, o klasörde bu komutu "
+                 "çalıştır:\n" + run)
+    elif (vault / "beyin.py").is_file():
+        steps = "Kasa klasöründe önce bu komutu çalıştır:\n" + run
+    else:
+        steps = "Önce bu komutu çalıştır:\n" + installer_command(
+            "--vault", vault, "kaldir", script="template/.claude/scripts/beyin_v3_yakala.py")
+    raise ValueError("Yakala hala kurulu. Hiçbir şey değiştirilmedi. " + steps +
+                     "\nSonra kaldırmayı yeniden çalıştır. Yakaladığın kartlar yerinde kalır.")
+
+
+def remove_kapi(vault, state):
+    """Take Kapı's hooks and skill out of the clients with its own uninstall; returns the files it left.
+
+    Runs after every conflict check and before the first vault file changes, so a refusal by Kapı
+    still leaves everything as it was. Files it cannot prove its own stay and are named."""
+    if not (state / "kapi-kur.json").is_file():
+        return None
+    with runtime_modules():
+        import beyin_v3_kapi as kapi
+        done = kapi.uninstall(state, vault)
+    kept = {row.get("file") or row.get("skill") for row in done["kept"]} - {None}
+    return {"hooks": done["hooks"], "skills": done["skills"], "links": done["links"],
+            "kept": sorted(path for path in kept if os.path.lexists(path))}
+
+
+def own_bridges(vault, state):
+    """[(client, command)] for global bridges this state still owns: `bridge --install` with the user's
+    own project folders. Their removal is the user's call; a file that cannot be read is skipped."""
+    found = []
+    with runtime_modules():
+        import beyin_v3_bridge as bridge
+        for client in ("claude", "codex", "antigravity", "opencode"):
+            try:
+                mine = bridge.bridge_owner(client, state)["state"] == "mine"
+            except Exception:  # the uninstall is done; an odd client file must not make it look failed
+                continue
+            if mine:
+                found.append((client, installer_command("--vault", vault, "--state", state, "bridge", "--harness", client,
+                                                        "--uninstall", script="scripts/beyin_v3.py")))
+    return found
+
+
+def remove_emptied_folders(vault, names):
+    """Folders that held only what the install put there. A folder with anything else in it stays."""
+    lock = vault / ".beyin-note-write"  # the note writers' lock; anything else in it is the user's data
+    try:
+        if not lock.is_symlink() and {entry.name for entry in lock.iterdir()} <= {".gitignore", "writer.lock"}:
+            with runtime_modules():
+                from beyin_v3_notes import NoteConflict, vault_locked
+                try:
+                    with vault_locked(vault, timeout=0):
+                        pass
+                    for entry in list(lock.iterdir()):
+                        entry.unlink()
+                    lock.rmdir()
+                except NoteConflict:
+                    pass  # a client is writing a note right now: its lock stays
+    except (OSError, ValueError):
+        pass
+    folders = {parent for name in names for parent in PurePosixPath(name).parents if parent.parts}
+    linked = [root for root in (vault / name / "skills" for name in SKILL_ROOTS) if root.is_symlink() or _junction(root)]
+    for folder in sorted(folders, key=lambda item: -len(item.parts)):
+        path = vault / folder
+        try:
+            # The user's own link to a shared skills folder must not be left pointing at nothing.
+            if path not in linked and not path.is_symlink() and not any(_same_directory(path, link) for link in linked):
+                path.rmdir()  # refuses a folder that is not empty
+        except OSError:
+            pass
+
+
+def finish_uninstall(vault, state, journal, result):
+    """The last steps, which a resumed uninstall takes too, and the short list the user reads."""
+    remove_emptied_folders(vault, journal.get("managed_names") or
+                           [item["name"] for item in journal["operations"] if item["scope"] == "vault"])
+    lines = ["Notların yerinde duruyor: " + str(vault)]
+    lines.append("State klasörü duruyor: " + str(state) + (
+        " İçinde notlarının bir kopyası var. Beyin'i yeniden kurmayacaksan bu klasörü kendin silebilirsin."
+        if (state / "memory.sqlite3").exists() else " Beyin'i yeniden kurmayacaksan bu klasörü kendin silebilirsin."))
+    left = [name + " (kendi yazdıkların)" for name in result.get("kept_user_text", ())]
+    left += [row["file"] + " (elle değiştirilmiş kanca kaydı)" for row in result.get("hook_registrations_left", ())]
+    left += sorted(entry.name for entry in vault.iterdir() if entry.name.startswith(".beyin-"))
+    left += (result.get("kapi") or {}).get("kept", ())
+    if left:
+        lines.append("Geride kalanlar: " + ", ".join(left))
+    modules = state.parent.with_name("beyin-v3-modules")
+    if state.parent.name == "beyin-v3" and (modules / ".beyin-v3-modules").is_file():
+        lines.append("Derlenmiş modül klasörü duruyor, silinebilir: " + str(modules))
+    for client, command in own_bridges(vault, state):
+        lines.append("Kendi kurduğun " + client + " köprüsü duruyor. Kaldırmak için: " + command)
+    return dict(result, remaining=lines)
+
+
 def nothing_to_uninstall(vault, state):
     return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı: " + str(vault) + " Bakılan state klasörü: " +
                       str(state) + " Hiçbir şey değiştirilmedi. Klasörün yolunu kontrol et; kurulumda --state "
@@ -1181,7 +1293,7 @@ def state_for(vault, default, uninstall=False):
     pinned = _pinned_state(vault)
     if pinned is None or not _has_record(pinned):
         return default
-    bound = installed_vault(pinned)
+    bound = installed_vault(pinned, vault)
     if uninstall or (bound is not None and (bound == str(vault) or _same_spelling(bound, vault) or
                                             (Path(bound).is_absolute() and _gone(bound)))):
         return pinned
@@ -1190,7 +1302,7 @@ def state_for(vault, default, uninstall=False):
 
 def stop_moved_vault(vault, state):
     """Say that the folder was moved or renamed, before the conflicts that follow from it are listed."""
-    bound = installed_vault(state)
+    bound = installed_vault(state, vault)
     if bound is None or bound == str(vault) or not Path(bound).is_absolute() or not _gone(bound):
         return
     old = Path(bound)
@@ -1202,9 +1314,9 @@ def stop_moved_vault(vault, state):
         installer_command("--vault", vault, "--state", state, "--rebind-state"))
 
 
-def installer_command(*arguments):
-    """This installer's own command line, ready to paste into the system's terminal."""
-    words = [str(Path(__file__).resolve()), *map(str, arguments)]
+def installer_command(*arguments, script="scripts/install_v3.py"):
+    """A command line of this package, ready to paste into the system's terminal."""
+    words = [str(ROOT / script), *map(str, arguments)]
     if os.name == "nt":
         return "py -3 " + subprocess.list2cmdline(words)
     return shlex.join([sys.executable, *words])
@@ -1420,12 +1532,14 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         journal_path = state / "update-journal.json"
         if not manifest_path.exists() and not journal_path.exists():
             raise nothing_to_uninstall(vault, state)
-        bound = installed_vault(state)
+        bound = installed_vault(state, vault)
         if (bound is not None and bound != str(vault) and not _same_spelling(bound, vault)
                 and state_in_use_elsewhere(bound, vault, state)):
             raise ValueError("Kaldırma durdu, hiçbir şey değiştirilmedi. Bu state klasörü başka bir kasaya ait: " + bound +
                              " O klasör hala duruyor, bu klasör onun kopyası olabilir: " + str(vault) +
                              " Kopyayı kaldırmak istiyorsan klasörü silmen yeterli.")
+        moved_from = bound if bound is not None and _gone(bound) else None
+        stop_for_yakala(vault, state, moved_from)
         # Read the record, plan and apply under the updater lock: a concurrent install cannot change
         # the record in between, and a stopped uninstall is finished from its own journal.
         with updater.locked(vault, state):
@@ -1434,12 +1548,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 if pending.get("direction") != "uninstall":
                     raise ValueError("Pending installation; run installed beyin.py recover or rollback first")
                 updater._recover_locked(vault, state)
-                return dict(pending.get("result") or {"status": "uninstalled"}, resumed=True)
+                return dict(finish_uninstall(vault, state, pending, pending.get("result") or {"status": "uninstalled"}),
+                            resumed=True)
             if not manifest_path.exists():
                 raise nothing_to_uninstall(vault, state)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
-            restore, kept_user_text, currents = {}, [], {}
+            restore, kept_user_text, currents, already_gone = {}, [], {}, []
             aliases = skill_mirror_links(vault, manifest["files"])
             records = dict(manifest["files"])
             for name, item in (manifest.get("retained_hooks") or {}).items():
@@ -1458,13 +1573,16 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 current = currents[name] = path.read_bytes() if path.exists() else None
                 if name in inactive and not can_retire_hook(name, item, current, previous, user_owned, vault):
                     continue
-                if current is None or digest(current) != item["installed_hash"]:
+                if current is None:
+                    already_gone.append(name)  # deleted by hand: what this uninstall would do is done
+                    continue
+                if digest(current) != item["installed_hash"]:
                     baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
                     # Text added outside the managed part is the user's, as on reinstall; it stays below.
                     outside_only = name in USER_REGION_FILES and semantic_unchanged(
                         name, baseline, current, previous, user_owned, manifest.get("excluded_components", []), vault, False)
                     if not line_endings_only(baseline, current) and not outside_only:
-                        if name in ("AGENTS.md", "CLAUDE.md") and current is not None:
+                        if name in ("AGENTS.md", "CLAUDE.md"):
                             unpaired_block_refusal(name, current.decode("utf-8", errors="replace"))
                         raise ValueError("Uninstall conflict: managed file changed; preserve and reconcile " + name +
                                          " (" + conflict_case(current) + ")")
@@ -1476,6 +1594,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 if restore[name] is not None and restore[name] != (base64.b64decode(original) if original is not None else None):
                     kept_user_text.append(name)
             result = {"status": "uninstalled", "restored": len(restore) + len(aliases)}
+            if already_gone:
+                result["already_gone"] = sorted(already_gone)
             if kept_user_text:
                 result["kept_user_text"] = sorted(kept_user_text)
             # The runner goes with the install. A hook file left to the user that still starts it
@@ -1498,6 +1618,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             operations.append({"scope": "state", "name": "v3-install.json",
                                "old": encode(manifest_path.read_bytes()), "new": None})
             journal = {"schema": 1, "vault": str(vault), "direction": "uninstall", "operations": operations,
+                       "managed_names": sorted(records),
                        "result": result, "skill_mirrors": sorted({link.relative_to(vault).as_posix()
                                                                 for link in aliases.values()}),
                        "hook_ownership": {key: entry["state"] for key, entry in ownership.items() if entry["state"] != "on"}}
@@ -1505,9 +1626,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # stops the uninstall before any vault file is touched. A profile whose PATH block was
             # edited is not refused; it is left as it is.
             user_launcher().uninstall_bound(vault)
+            # Kapı's hooks and skill sit in the clients' own folders and call this vault: they go with it.
+            kapi = remove_kapi(vault, state)
+            if kapi is not None:
+                result["kapi"] = kapi
             atomic(journal_path, jbytes(journal))
             updater._apply(vault, state, journal)
-        return result
+        return finish_uninstall(vault, state, journal, result)
     # Before any write and in plan mode too, so `beyin.py update` in a moved vault stops here
     # instead of reporting success over an index that still names the old folder (#593).
     rebind = vault_rebind(vault, state, manifest, rebind_state)

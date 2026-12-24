@@ -101,18 +101,27 @@ def recorded_vault(state):
     return row[0] if row and isinstance(row[0], str) else None
 
 
-def installed_vault(state):
+def installed_vault(state, vault):
     """The vault folder this state was last installed for: the index binding, or, before the first scan
-    has made an index, the folder the last install or update recorded. None when neither says."""
+    has made an index, the folder the last install or update recorded, unless the hooks were already
+    pointed at `vault` since (hook-reconcile). None when nothing says."""
     bound = recorded_vault(state)
     if bound is not None:
         return bound
     try:
         record = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8"))
         bound = record.get("vault") if isinstance(record, dict) else None
-    except (OSError, ValueError, UnicodeError):
+        if not isinstance(bound, str) or bound == str(vault):
+            return bound if isinstance(bound, str) else None
+        commands = json.loads((Path(state) / "v3-install.json").read_text(encoding="utf-8")).get("commands", [])
+    except (OSError, ValueError, UnicodeError, AttributeError):
         return None
-    return bound if isinstance(bound, str) else None
+    here = str(vault).replace("\\", "/")
+    for command in commands if isinstance(commands, list) else ():
+        words = _command_words(command)
+        if any(flag == "--vault" and value == here for flag, value in zip(words, words[1:])):
+            return str(vault)
+    return bound
 
 
 def same_directory(first, second):

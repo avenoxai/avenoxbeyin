@@ -216,8 +216,9 @@ skill eşitleme, Claude Code ve Codex kanca girdileridir. Dördü de `.beyin-par
 `core/runtime` kasanın `.beyin-exclusions.json`, `.beyin-parts.json`, `.beyin-preferences.json`,
 `.beyin-person-template.json`, `.beyin-daily-layout.json`, `.beyin-note-language.json`,
 `.beyin-projects.json`, `.beyin-workspaces.json` ve `.beyin-remote.json` ayarlarını tanır.
-Kayıt yalnız bu adları kapsar. Kaldırma kullanıcı kararlarını ve başka yazıcıların paylaşabildiği
-`core/note-lock` dizinini (`.beyin-note-write/`) yerinde bırakır. Kayıt bir silme listesi değildir.
+Kayıt yalnız bu adları kapsar. Kaldırma kullanıcı kararlarını yerinde bırakır. `core/note-lock`
+dizinini (`.beyin-note-write/`) yalnız içinde kilitten başka bir şey yoksa siler; not yedeği varsa ya
+da o anda bir yazıcı çalışıyorsa dizin kalır. Kayıt bir silme listesi değildir.
 Kurucunun yönettiği çalışma zamanı işaretçisi için mevcut manifest kuralları geçerlidir.
 
 ## Ayarın yeri
