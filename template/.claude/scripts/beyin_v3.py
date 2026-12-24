@@ -54,8 +54,8 @@ MAX_REVISION = 2 ** 53 - 1
 # accepted it, and the JSON decoder's own limit moves with the Python version. A fixed bound,
 # far above any real frontmatter, keeps every stored record readable by every reader.
 MAX_RECORD_DEPTH = 64
-PRIVACY_ALIAS_KEYS = ("private", "gizli")
-# A `private`/`gizli` flag is honored unless its value is an explicit no (fail closed):
+PRIVACY_ALIAS_KEYS = ("private", "gizli", "özel", "ozel")
+# A `private`/`gizli`/`özel` flag is honored unless its value is an explicit no (fail closed):
 # `private: 1`, `on`, `y` or `doğru` must not leave the note open. An empty property says nothing.
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
@@ -108,7 +108,7 @@ def _privacy_tag_match(entries):
             continue
         for item in items:
             token = _fold_privacy_token(item.lstrip("#"))
-            if token in PRIVACY_ALIAS_KEYS or token.startswith(("private/", "gizli/")):
+            if token.partition("/")[0] in PRIVACY_ALIAS_KEYS:
                 return key, item
     return None
 
@@ -119,6 +119,11 @@ def _privacy_alias_match(entries):
         if _fold_privacy_token(key) in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return key
     return None
+
+
+def _near_visibility(name):
+    """`visibilty`, `visiblity`, `vizibility`: a typing mistake in the one name that hides a note."""
+    return name != "visibility" and 8 <= len(name) <= 12 and _within_edits(name, "visibility", 2)
 
 
 def _unread_privacy_wish(metadata):
@@ -132,8 +137,9 @@ def _unread_privacy_wish(metadata):
         name = _privacy_name(key)
         if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
                 or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
+                or _near_visibility(name) and _fold_privacy_token(value) not in ("public", "internal")
                 or name in PRIVACY_TAG_KEYS and isinstance(value, str)
-                and any(tag in ("gizli", "#gizli", "#private") for tag in _fold_privacy_token(value).split())):
+                and any(tag in ("gizli", "#gizli", "#özel", "#ozel", "#private") for tag in _fold_privacy_token(value).split())):
             return key
     return None
 

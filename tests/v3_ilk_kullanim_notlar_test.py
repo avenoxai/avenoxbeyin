@@ -307,5 +307,96 @@ class PrivateMarkTest(NotesCase):
                 self.assertEqual(self.state_of(header(text)), 'open')
 
 
+class PrivacyWordTest(NotesCase):
+    OPEN = 'does not keep this note private'
+
+    def result_of(self, text):
+        self.write('not.md', text)
+        result = self.engine.sync()
+        self.assertEqual((result['status'], result['indexed']), ('succeeded', 1), result)
+        reasons = [w['reason'] for w in self.warnings(result, 'privacy_frontmatter')]
+        found = bool(self.engine.store.retrieve('zirkon')['records'])
+        self.assertEqual(found, self.records()['not.md']['visibility'] != 'private')
+        return found, reasons
+
+    def test_ozel_hides_like_gizli(self):
+        for word in ('gizli', 'özel', 'Özel', 'ÖZEL', 'ozel', 'o\u0308zel'):
+            for form in ('{}: true', '{}: evet', 'tags: [{}]', 'tags: [ev, "#{}"]', 'tags:\n  - {}/aile', 'tags: {}', 'tags: #ev #{}',
+                         'tag: {}', '{{"{}": true}}', '{{"tags": ["{}"]}}'):
+                text = form.format(word)
+                if '#' in text and '\u0308' in word:
+                    continue
+                with self.subTest(text=text):
+                    found, reasons = self.result_of(header(text))
+                    self.assertFalse(found)
+                    self.assertEqual(len(reasons), 1)
+                    self.assertIn('visibility: private', reasons[0])
+        for text in ('özel: false', 'özel: hayır', 'özel:', 'tags: [özel-gün]', 'özel gün: 2027-05-01', 'title: Özel günler'):
+            with self.subTest(text=text):
+                self.assertEqual(self.result_of(header(text)), (True, []))
+
+    def test_an_index_row_of_an_older_release_is_hidden_at_once(self):
+        self.assertEqual(beyin_v3.effective_visibility({'visibility': 'internal', 'özel': True}), 'private')
+
+    def test_a_mistyped_visibility_is_said(self):
+        for name in ('visibilty', 'visiblity', 'Visibilitiy', 'vizibility', 'visbility', 'visability', 'VİSİBİLTY'):
+            for text in (header(name + ': private'), header(name + ': gizli'), header('{"' + name + '": "private"}'),
+                         'Zirkon.\n\n' + name + ': private\n'):
+                with self.subTest(text=text):
+                    found, reasons = self.result_of(text)
+                    self.assertTrue(found)
+                    self.assertEqual([self.OPEN in reason for reason in reasons], [True])
+        for text in ('visibilty: internal', 'visible: private', 'feasibility: private', 'visibility: internal\nvisibilty: private'):
+            with self.subTest(text=text):
+                self.assertEqual(self.result_of(header(text)), (True, []))
+
+    def test_a_privacy_line_outside_the_header_is_said(self):
+        for text in ('\n' + header('visibility: private'), '\n \n' + header('private: true'), '\ufeff\n' + header('özel: evet'),
+                     '\n' + header('tags:\n  - gizli'), '\n' + header('{"visibility": "private"}'), '\n' + header('remote_allowed: false'),
+                     '\n' + header('gizli: evet\nmeta: {a: 1}'), '\n' + header('visibility: gizli'),
+                     'Zirkon\nvisibility: private\n', header('title: x', '**visibility:** private\nZirkon\n'),
+                     header('title: x', '- Visibility: gizli\nZirkon\n')):
+            with self.subTest(text=text):
+                found, reasons = self.result_of(text)
+                self.assertTrue(found)
+                self.assertEqual([self.OPEN in reason for reason in reasons], [True])
+        for text in ('\n' + header('title: x'), '\n' + header('visibility: internal'), 'Zirkon\n```yaml\nvisibility: private\n```\n',
+                     'Zirkon `visibility: private` yaz.\n', 'Zirkon\nvisibility: internal\n',
+                     header('visibility: internal', 'Zirkon\nvisibility: private\n')):
+            with self.subTest(text=text):
+                self.assertEqual(self.result_of(text), (True, []))
+        self.assertEqual(self.result_of(header('visibility: private', 'Zirkon\nvisibility: private\n')), (False, []))
+
+    def test_the_warning_reaches_doctor_as_a_count_without_the_title(self):
+        self.write('notes/Terapi Seansi.md', header('visibilty: private'))
+        import beyin_v3_hook as hook
+        hook.drain_queue(self.vault, self.state)
+        shown = json.loads(self.cli('doctor').stdout)
+        self.assertEqual(shown['hook-health.json']['sync']['privacy_open_count'], 1)
+        self.assertNotIn('Terapi', json.dumps(shown, ensure_ascii=False))
+        self.assertIn('Terapi Seansi.md', self.cli('sync').stdout)
+
+
+class ClientFolderTest(unittest.TestCase):
+    def test_client_and_health_folders_are_asked_about_and_never_skipped(self):
+        from beyin_v3_index import review_name, sensitive_folders
+        asked = ('Danışanlar', '👥 200-Danışanlarım', 'DANIŞANLAR', 'Hasta Dosyaları', 'Hastalarım', 'Terapi', 'Terapiler', 'Seanslar',
+                 'Seans Notları', 'Klinik', 'Kliniğim', 'Sağlık', 'Sağlığım', 'SAĞLIK', 'Patients', 'Therapy', 'Clinic', 'Clients', 'Client Work',
+                 'Health', '300-health')
+        plain = ('Notlar', 'Hastane Projesi', 'Sağlam Kaynaklar', 'Terazi', 'Healthy Recipes', 'Klinker', 'Danışmanlık', 'Projeler', 'Clientele')
+        self.assertEqual([name for name in asked if not review_name(name)], [])
+        self.assertEqual([name for name in plain if review_name(name)], [])
+        self.assertEqual([name for name in asked if beyin_v3.sensitive_excluded(name)], [])  # the list asks, it hides nothing
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp).resolve() / 'vault'
+            for name in ('Danışanlar', 'Sağlık', 'Notlar'):
+                (vault / name).mkdir(parents=True)
+                (vault / name / 'not.md').write_text('Zirkon.\n', encoding='utf-8')
+            self.assertEqual(sensitive_folders(vault), {'skipped': [], 'review': ['Danışanlar', 'Sağlık']})
+            engine = beyin_v3_sync.SyncEngine(vault, Path(tmp).resolve() / 'state')
+            self.addCleanup(engine.store.close)
+            self.assertEqual(engine.sync()['indexed'], 3)
+
+
 if __name__ == '__main__':
     unittest.main()

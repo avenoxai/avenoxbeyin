@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, effective_visibility, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, _near_visibility, effective_visibility, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -568,8 +568,62 @@ def _normalized_privacy(metadata, pairs=None):
     return normalized, warnings + trust_warnings, conflict
 
 
+_VISIBILITY_LINE = re.compile(r'^[ \t]*(?:[-*+>][ \t]+)?[*_"\']*([vV]\w{7,11})[*_"\']*[ \t]*:[ \t*_"\']*(\w+)', re.M)
+
+
+def _hides(line):
+    """Whether one `name: value` line would hide the note, or asks for it, in a header."""
+    named = _NAMED_LINE.fullmatch(line.rstrip())
+    if not named:
+        return False
+    metadata = {named[1].strip(' "\''): (named[2] or '').strip(' "\'')}
+    return normalize_privacy_metadata(metadata)[0].get('visibility') == 'private' or bool(_unread_privacy_wish(metadata))
+
+
+def _outside_wish(text, body):
+    """What sync says about a privacy line that stands outside the header, where it hides nothing, or None.
+
+    A header counts only from the first line. An empty line above it makes all of it plain text, in
+    Obsidian too, and the note is open although it says `private: true`."""
+    if body is text:
+        lines = text.lstrip('\ufeff').splitlines()
+        start = next((i for i, line in enumerate(lines) if line.strip()), 0)
+        if start and lines[start].strip() == '---':
+            late = lines[start:]
+            end = next((i for i, line in enumerate(late) if i and line.strip() == '---'), 0)
+            try:
+                metadata, _, warnings, _ = _parse_frontmatter('\n'.join(late[:end + 1])) if end else ({}, '', [], False)
+                hides = (effective_visibility(metadata) not in ('public', 'internal') or metadata.get('trust') == 'untrusted'
+                         or metadata.get('remote_allowed', True) is not True
+                         or any('does not keep this note private' in warning for warning in warnings))
+            except ValueError as exc:
+                hides = bool(_PRIVACY_REFUSAL.match(str(exc)))
+            if hides or any(_hides(line) for line in late[1:end]):
+                return ('the header starts below an empty line, so it does not keep this note private - '
+                        'delete the empty lines above the first ---')
+    if any(_wishes(*found) for found in _VISIBILITY_LINE.findall(body)):
+        from beyin_v3_lint import _lines_outside_code
+        plain = '\n'.join(line for _, line in _lines_outside_code(body))  # an example in a code block says nothing
+        if any(_wishes(*found) for found in _VISIBILITY_LINE.findall(plain)):
+            return ("a visibility line outside the header does not keep this note private - write 'visibility: private' "
+                    'between two --- lines at the very top of the note')
+    return None
+
+
+def _wishes(name, value):
+    name = _fold_privacy_token(name)
+    return (name == 'visibility' or _near_visibility(name)) and bool(_PRIVATE_VALUE.fullmatch(_plain(value)))
+
+
 def _parse_frontmatter(text):
     """Parse source text and normalize privacy frontmatter, returning (metadata, body, warnings, conflict)."""
+    metadata, body, warnings, conflict = _parse_header(text)
+    if 'visibility' not in metadata and (outside := _outside_wish(text, body)):
+        warnings = [*warnings, outside]
+    return metadata, body, warnings, conflict
+
+
+def _parse_header(text):
     if _has_conflict_markers(text):
         raise ValueError('unresolved git conflict markers; resolve the merge before sync')
     lines = text.splitlines(keepends=True)
