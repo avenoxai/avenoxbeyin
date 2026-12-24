@@ -147,7 +147,10 @@ INCELEME_DURAN = [
     'D=/tmp/$Y; [ x ] && D=/tmp/a; rm -rf $D', 'D="/tmp/a /home/y"; [ x ] && D=/tmp/b; rm -rf $D',
     '$SUDO rm -rf /opt/x', 'SUDO=; $SUDO rm -rf /opt/x', 'SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo; $SUDO rm -rf /opt/x', '$SUDO git reset --hard',
     'ssh ev "$SUDO rm -rf /srv/x"', 'for d in y1 y2; do cp -r s $d; done; for d in e1 e2; do rm -rf $d; done',
-    'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x']
+    'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x',
+    'env -S rm -rf /srv/x', 'env -S"rm -rf" /srv/x', 'env -vS rm x', 'env --split-string="rm x"', 'env --split-string="A=1 rm" x', 'env -S "bash -c" "rm x"',
+    'env -u A -S rm x', 'cd /tmp/a; find -O3 /srv -delete', 'cd /tmp/a; find -L -D tree /srv -delete', 'cd /tmp/a; find -O /srv -delete',
+    'git clean -n --no-dry-run -f', 'git push -n --no-dry-run --force', 'git push --dry-run --no-dry-run --delete origin a']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -157,7 +160,9 @@ INCELEME_GECEN = [
     "awk '{print $1}' a", 'git restore -S a', 'echo "$((1<<2))"; ls', 'git stash list', 'git clean -n -d -f', 'D=$(mktemp -d); ssh ev "rm -rf $D"',
     'curl -s u | jq . > o.json; python3 a.py o.json; rm o.json', 'node s.js > s.log 2>&1 & P=$!; kill $P; rm -f s.log', '(ls > o.txt); rm o.txt',
     'git stash push -m "git reset --hard oncesi"', 'git stash save "rm x oncesi"', 'if a; then D=$(mktemp -d); rm -rf $D; fi',
-    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'for k in "rm a"; do echo "$k"; done', 'ls && echo a > yok.txt; rm yok.txt']
+    'mkdir -p /tmp/a && cd /tmp/a; rm -rf b', 'D=/tmp/a; ls && D=/tmp/b; rm -rf $D', 'git checkout @{u} -- a', 'for k in "rm a"; do echo "$k"; done', 'ls && echo a > yok.txt; rm yok.txt',
+    'env -S ls -la', 'env -S"rm -rf" /tmp/a', 'env -S rm -rf /tmp/a', 'find -O3 /tmp/a -delete', 'find -D tree /tmp/a -name b -delete', 'cd /tmp/a; find -O2 . -delete',
+    'git clean -nf', 'git push --no-dry-run origin a']
 
 
 def tablo_hatalari(neden, cwd='/home/x/proje'):
