@@ -4,6 +4,7 @@ Hiçbir komut çalıştırılmaz; sentetik dökümler ve geçici klasörlerle ya
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -265,6 +266,45 @@ class SilmeKapisiTest(unittest.TestCase):
                                    ('cp eski.csv arsiv; rm arsiv/eski.csv', True), ('cp -r a yeni; rm -rf yeni', False)):
                 with self.subTest(komut):
                     self.assertEqual(bool(kapi.neden(komut, kok)), takilir)
+
+    def test_git_bash_drive_paths_are_the_same_windows_path(self):
+        # C: diskinde duran klasör ve dosya; Python Windows'ta /c/proje'yi C:/c/proje diye arar ve bulamaz
+        duran = {'C:/proje', 'C:/proje/notlar.txt'}
+        with mock.patch.object(kapi.os, 'name', 'nt'), mock.patch.object(kapi.os.path, 'lexists', duran.__contains__), \
+                mock.patch.object(kapi.os.path, 'isdir', {'C:/proje'}.__contains__):
+            for kok in ('/c/proje', '/C/proje', 'C:/proje', 'c:/proje'):
+                self.hepsi([f'cd {kok} && touch notlar.txt; rm notlar.txt', f'cd "{kok}" && echo ek >> notlar.txt; cat notlar.txt; rm notlar.txt',
+                            f'cd {kok}; [ -f notlar.txt ] || echo A > notlar.txt; rm notlar.txt',
+                            f'cp x.txt {kok}/notlar.txt && rm {kok}/notlar.txt', f'cp x.csv {kok} && rm -rf {kok}',
+                            f'cp x.csv {kok}; find {kok} -delete', f'touch {kok}/yeni; rm {kok}/baska'], True)
+                for silinen in ('/c/proje', '/C/proje', 'C:/proje', 'c:/proje'):
+                    self.hepsi([f'touch {kok}/yeni; rm {silinen}/yeni', f'echo x > {kok}/yeni; rm {silinen}/yeni',
+                                f'cp x.csv {kok}; rm {silinen}/x.csv', f'cp -r a {kok}/yeni; find {silinen}/yeni -delete',
+                                f'cd {kok} && touch yeni; rm {silinen}/yeni'], False)
+            self.hepsi(['rm /c/../tmp/a'], False)
+            self.assertIsNone(kapi.neden('touch yeni; rm /c/proje/yeni', 'C:\\proje'))
+
+    def test_single_letter_folder_is_an_ordinary_path_outside_windows(self):
+        with mock.patch.object(kapi.os, 'name', 'posix'), mock.patch.object(kapi.os.path, 'isdir', {'/c/proje'}.__contains__), \
+                mock.patch.object(kapi.os.path, 'lexists', {'/c/proje', '/c/proje/notlar.txt', 'C:/proje/b'}.__contains__):
+            self.hepsi(['touch /c/proje/notlar.txt; rm /c/proje/notlar.txt', 'cp x.csv /c/proje && rm -rf /c/proje',
+                        'touch /c/proje/a; rm C:/proje/a', 'touch /c/a; rm /C/a'], True)
+            self.hepsi(['touch /c/proje/b; rm /c/proje/b', 'cp x.csv /c/proje; rm /c/proje/x.csv'], False)
+
+    @unittest.skipUnless(os.name == 'nt', "gerçek C:/ ve /c/ yolu yalnız Windows'ta vardır")
+    def test_git_bash_path_of_a_real_file_on_windows(self):
+        klasor = self.root / 'git-bash'
+        klasor.mkdir()
+        (klasor / 'notlar.txt').write_text('x', encoding='utf-8')
+        kok = klasor.resolve().as_posix()
+        bash = f'/{kok[0].lower()}{kok[2:]}'
+        for komut in (f'cd "{bash}" && touch notlar.txt; rm notlar.txt', f'cp x.txt "{bash}/notlar.txt" && rm "{bash}/notlar.txt"',
+                      f'cp x.csv "{bash}" && rm -rf "{bash}"', f'touch "{bash}/notlar.txt"; rm "{kok}/notlar.txt"'):
+            with self.subTest(komut):
+                self.assertIsNotNone(kapi.neden(komut, str(klasor)))
+        for yaratan, silen in ((bash, bash), (bash, kok), (kok, bash)):
+            with self.subTest(yaratan=yaratan, silen=silen):
+                self.assertIsNone(kapi.neden(f'touch "{yaratan}/yeni"; rm "{silen}/yeni"', str(klasor)))
 
     def test_paths_that_leave_tmp_stop(self):
         self.hepsi(['rm -rf /tmp', 'rm -rf /tmp/', 'rm -rf /tmp/*', 'rm /tmp/a ~/b', 'rm -rf /tmp/../home/x',
