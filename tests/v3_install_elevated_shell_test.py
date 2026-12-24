@@ -78,8 +78,12 @@ class ElevatedShellTest(unittest.TestCase):
         def broken():
             raise OSError('refused')
 
+        def unexpected():
+            raise ValueError('Procedure called with not enough arguments')
+
         for name, fake, expected in (('posix', shell(lambda: 1), False), ('nt', shell(lambda: 1), True),
                                      ('nt', shell(lambda: 0), False), ('nt', shell(broken), False),
+                                     ('nt', shell(unexpected), False),
                                      ('nt', types.SimpleNamespace(), False)):
             with self.subTest(name=name, expected=expected), \
                     patch.dict(sys.modules, ctypes=fake), patch.object(self.installer.os, 'name', name):

@@ -124,7 +124,8 @@ class PreviousReleaseTest(unittest.TestCase):
                 for name in old[stage]:
                     self.assertEqual(new[stage][name], old[stage][name], name)
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
-        self.assertEqual(set(new['plan']) - set(old['plan']), NEW_PLAN_FIELDS)
+        # GitHub's Windows runners are elevated, a developer's shell usually is not (#1367).
+        self.assertEqual(set(new['plan']) - set(old['plan']) - {'elevated_shell_warning'}, NEW_PLAN_FIELDS)
         for field, value in old['plan'].items():
             planned = new['plan'][field]
             if field == 'write':

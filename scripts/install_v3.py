@@ -2424,7 +2424,7 @@ def elevated_windows():
     try:
         import ctypes
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except (AttributeError, ImportError, OSError):
+    except Exception:  # asked after the installation is done: nothing here may turn it into a failure
         return False
 
 
