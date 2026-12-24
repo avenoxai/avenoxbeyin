@@ -130,8 +130,10 @@ def _ruya3_read(vault,rel):
 
 
 def _ruya3_text(rel,raw):
-    """One undecodable note must not hold every card, but a rule that cannot be read still does."""
+    """One undecodable note must not hold every card, but a rule or text whose words cannot be seen still does."""
     strict=rel.rsplit('/',1)[-1].casefold() in ('kurallar.md','rules.md')
+    if not strict and raw[:2] in (b'\xff\xfe',b'\xfe\xff'):return raw.decode('utf-16','replace')
+    strict=strict or b'\0' in raw  # UTF-16 without a byte order mark: replacing would hide a refusal in it
     return raw.decode('utf-8-sig','strict' if strict else 'replace')
 
 

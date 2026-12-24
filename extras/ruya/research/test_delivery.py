@@ -534,9 +534,16 @@ class Delivery(unittest.TestCase):
                 self.assertIn('Fener',self.call())
                 self.assertIn('Fener',self.page())
         # What can still be read of it is compared as before.
+        refusal='Fener kontrolü iptal edildi, şimdilik.'
+        for raw in (refusal.encode('cp1254'),refusal.encode('utf-16'),b'\xfe\xff'+refusal.encode('utf-16-be')):
+            with self.subTest(refusal=raw[:2]):
+                self.rest()
+                (self.v/'liste.txt').write_bytes(raw)
+                self.assertNotEqual(self.inspect()['reason'],'fresh')
+                self.assertFalse(self.call())
+        # Without a byte order mark its words cannot be seen, so the card stays closed.
         self.rest()
-        (self.v/'liste.txt').write_bytes('Fener kontrolü iptal edildi, şimdilik.'.encode('cp1254'))
-        self.assertNotEqual(self.inspect()['reason'],'fresh')
+        (self.v/'liste.txt').write_bytes(refusal.encode('utf-16-le'))
         self.assertFalse(self.call())
 
     def test_daily_refresh_passes_an_undecodable_note(self):
