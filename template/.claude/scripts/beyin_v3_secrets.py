@@ -407,19 +407,33 @@ _XML_SECRET = re.compile(
     r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
 )
 
-# curl -u / --user credentials on a single command line (user:password, quoted
-# or unquoted, with optional preceding flags). Non-curl commands, passwordless
-# values (admin, admin:) and placeholders ($PASS, pass, [REDACTED]) stay text.
-_CURL_USER = re.compile(
-    r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
-    r"""(?:[ \t]+(?!(?:-u(?=[ \t])|--user(?=[ \t=])|&&|\|\||[;|&]))"""
-    r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
-    r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
-    r"""[ \t]+(?:-u[ \t]+|--user(?:[ \t]+|=))"""
-    r"""(?P<redact>\\{0,8}"[^"\r\n:]*:[^"\r\n]+"|"""
-    r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
-    r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)"""
-)
+# Blanks between two arguments of a command, also over a backslash at the end of a line.
+_ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
+# curl -u / --user and proxy credentials of one command (user:password, quoted
+# or unquoted, with optional preceding flags). The short option may end a cluster
+# of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
+# Non-curl commands, passwordless values (admin, admin:) and placeholders ($PASS,
+# pass, [REDACTED]) stay text.
+_CURL_USER_VALUE = (r"""(?:\\{0,8}"[^"\r\n:]*:[^"\r\n]+"|"""
+                    r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
+                    r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)""")
+
+
+def _curl_credential(name, letter):
+    """One of curl's two credentials, and a cheap search for its option. A command may hold both."""
+    option = (r"(?:--" + name + "(?:" + _ARG_GAP + r"|=)|(?-i:-[0-46aBfgGiIjJklLMnNOpqRsSvZ#]*" + letter + ")"
+              r"(?:" + _ARG_GAP + r"""|(?=\\{0,8}["']|[^\s"':;,\x60]{0,256}:)))""")
+    return re.compile(
+        r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
+        r"""(?:""" + _ARG_GAP + r"""(?!""" + option + _CURL_USER_VALUE + r"""|&&|\|\||[;|&])"""
+        r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
+        r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
+        + _ARG_GAP + option + "(?P<redact>" + _CURL_USER_VALUE + ")"
+    ), re.compile(r"(?i)(?:\s|\\n)" + option)
+
+
+_CURL_USER, _CURL_USER_HINT = _curl_credential("user", "u")
+_CURL_PROXY, _CURL_PROXY_HINT = _curl_credential("proxy-user", "U")
 # An EVM private key (Ethereum and compatible chains) is 32 bytes: 64 hex digits,
 # with or without 0x. A transaction hash, a block hash and a SHA-256 digest have
 # the same shape, so the value alone stays text; a private-key label right before
@@ -446,7 +460,6 @@ _EVM_PRIVATE_KEY = re.compile(
 # A line may go on after a backslash, in the JSON form too. Every argument is atomic and every count
 # is bounded, so the scan stays linear. Only the value is masked, as for curl -u, and
 # _is_flag_text() tells it from a placeholder, a port mapping and a word of prose.
-_ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
 _ARG = (r"""(?>(?:\\{0,8}"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'"""
         r"""|(?!\\\r?\n|\\{1,8}(?-i:[nr]))[^\s;|&"'\x60]){1,256})""")
 _ARG_WORD = _ARG_GAP + "(?!-)" + _ARG
@@ -736,6 +749,7 @@ BUILTIN_PATTERNS = (
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
+    _CURL_PROXY,
     _SHORT_PASSWORD_FLAG,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
@@ -1217,7 +1231,7 @@ def _match_span(pattern, text, match):
     if pattern is _XML_SECRET:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
-    if pattern is _CURL_USER:
+    if pattern is _CURL_USER or pattern is _CURL_PROXY:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
     if pattern is _SHORT_PASSWORD_FLAG:
@@ -1346,7 +1360,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                 kept = []
                 result, matches = pattern.subn(_keep_prose_token(kept), result)
                 matches -= len(kept)
-            elif pattern in _CUSTOM_PATTERNS:
+            elif pattern in _CUSTOM_PATTERNS or pattern is _CURL_PROXY:
                 spans = []
                 for match in pattern.finditer(result):
                     span = _match_span(pattern, result, match)
@@ -1385,8 +1399,10 @@ def redact(text, state, *, preserve_status=False):
     early_curl = []
     # Find curl credentials before another mask can consume an argument's quote.
     # Both the command and a user option must survive format-character removal.
-    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
-        _redact(text, (_CURL_USER,), collect=early_curl.extend, prepared=prepared)
+    if 'curl' in probe.lower():
+        for pattern, hint in ((_CURL_USER, _CURL_USER_HINT), (_CURL_PROXY, _CURL_PROXY_HINT)):
+            if hint.search(probe):  # one scan each: spans are collected in the original coordinates
+                _redact(text, (pattern,), collect=early_curl.extend, prepared=prepared)
     # Find provider tokens before sequential substitutions can hide part of one.
     provider_spans = _token_spans(text, range(len(text)), provider_patterns=_PROVIDER_TOKEN_PATTERNS)
     if len(probe) != len(text):
