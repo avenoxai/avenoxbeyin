@@ -132,12 +132,16 @@ kullan. Toplu gecis yoktur. Ayrintilar:
 
 ```text
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu> --plan
-<python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
 `.beyin-version` paketteki surumden yeniyse dur ve kullaniciya bildir; eski paketle uzerine
-kurma. Plan hata vermezse ikinci komutu calistir. Sonuc `installed` ise vault paket
-surumune gecmistir; degismeyen dosyalar ayni kalir.
+kurma. Plan hata vermezse:
+
+```text
+<python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
+```
+
+Sonuc `installed` ise vault paket surumune gecmistir; degismeyen dosyalar ayni kalir.
 
 - `State is bound to another vault path` ya da kasanin tasindigini soyleyen baska bir hata:
   klasorun adi degismis ya da tasinmistir. En kolayi klasore eski adini geri vermektir;

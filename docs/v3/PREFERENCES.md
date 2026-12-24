@@ -650,16 +650,9 @@ Hermes Agent entegrasyonunda varsayılan olarak gözetimsiz (unattended / bot) s
 
 Hermes'i Slack gibi bir kanal üzerinden kişisel interaktif asistan olarak kullananlar için bu kanal gözetimli olarak işaretlenebilir:
 
-```bash
-# Slack'i gözetimli/insanlı say:
-python3 beyin.py preferences --hermes-attended-platform slack
-
-# Özel bir bot kanalını gözetimsiz say:
-python3 beyin.py preferences --hermes-unattended-platform custom-bot
-
-# Varsayılanlara dön:
-python3 beyin.py preferences --hermes-reset-platforms
-```
+- Slack'i gözetimli/insanlı say: `python3 beyin.py preferences --hermes-attended-platform slack`
+- Özel bir bot kanalını gözetimsiz say: `python3 beyin.py preferences --hermes-unattended-platform custom-bot`
+- Varsayılanlara dön: `python3 beyin.py preferences --hermes-reset-platforms`
 
 Ayar runtime klasöründeki `hermes-platforms.json` dosyasında tutulur (`{"schema": 1, "attended": ["slack"], "unattended": []}`); `.beyin-preferences.json` şemasına girmez ve rollback güvenlidir.
 
