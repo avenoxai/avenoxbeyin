@@ -971,6 +971,46 @@ class BridgeTest(unittest.TestCase):
         self.assertGreater(json.loads(result.stdout)['removed_count'], 0)
         self.assertEqual(bridge.bridge_owner('claude', self.state, home=self.home)['state'], 'absent')
 
+    def test_direct_bridge_uses_installed_cli_state_for_foreign_pins(self):
+        runtime = install(self.vault, self.state, self.env)
+        self.assertEqual(runtime.returncode, 0, runtime.stderr)
+        pin = self.vault / '.beyin-runtime.json'
+        settings = bridge.global_hook_path('claude', home=self.home)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        user_settings = {'env': {'USER_SETTING': 'keep'}}
+        settings.write_text(json.dumps(user_settings), encoding='utf-8')
+        direct = self.vault / '.claude/scripts/beyin_v3_bridge.py'
+        common = ['--harness', 'claude']
+        project = ['--project-root', str(self.project)]
+
+        def run(script, *args):
+            return subprocess.run([sys.executable, str(script), *args], capture_output=True,
+                                  text=True, encoding='utf-8', env=self.env, cwd=self.project,
+                                  timeout=HANG_GUARD)
+
+        foreign_pins = ['/home/foreign/.local/state/beyin-v3/0123456789abcdef']
+        if os.name != 'nt':
+            foreign_pins.append(r'E:\Beyin-State')
+        for foreign in foreign_pins:
+            pin.write_text(json.dumps({'state': foreign, 'schema': 1}), encoding='utf-8')
+            installed = run(self.vault / 'beyin.py', 'bridge', *common, *project, '--install')
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            self.assertIn('beyin_v3_bridge.py', settings.read_text(encoding='utf-8'))
+            with self.subTest(pin=foreign, action='print-config'):
+                printed = run(direct, '--vault', str(self.vault), *common, *project, '--print-config')
+                self.assertEqual(printed.returncode, 0, printed.stderr)
+                configured = json.loads(settings.read_text(encoding='utf-8'))
+                self.assertEqual(json.loads(printed.stdout)['hooks'], configured['hooks'])
+            with self.subTest(pin=foreign, action='uninstall'):
+                removed = run(direct, '--vault', str(self.vault), *common, '--uninstall')
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                remaining = settings.read_text(encoding='utf-8')
+                bridge_mentions = remaining.count('beyin_v3_bridge.py')
+                self.assertGreater(json.loads(removed.stdout)['removed_count'], 0,
+                                   f'{removed.stdout}Bridge script mentions left: {bridge_mentions}')
+                self.assertEqual(bridge_mentions, 0)
+                self.assertEqual(json.loads(remaining), user_settings)
+
     def test_uninstall_with_a_home_relative_vault_removes_its_own_bridge(self):
         vault = self.home / 'Tilde Brain'; vault.mkdir()
         self.state.mkdir()
