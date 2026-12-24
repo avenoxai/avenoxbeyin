@@ -195,6 +195,35 @@ class KanitDenetcisiTest(unittest.TestCase):
         self.assertEqual(json.loads(sonuc.stdout), {})
         self.assertIn('kanit-denetcisi', sonuc.stderr)
 
+    def kanca_cp1252(self, *args, girdi=b''):
+        """Kancayı Windows'un yerel kod sayfasıyla açılmış borularla çalıştırır."""
+        return subprocess.run([sys.executable, str(KANIT), *args], input=girdi, capture_output=True, timeout=30,
+                              env=inherited_env(PYTHONIOENCODING='cp1252', PYTHONUTF8='0'))
+
+    def test_yerel_kod_sayfasinda_varsayilan_turkce_mesajla_engeller(self):
+        self.yaz_kurallar('engelle')
+        sonuc = self.kanca_cp1252('stop', '--durum', str(self.durum), '--kurallar', str(self.kurallar),
+                                  girdi=json.dumps(self.dokum()).encode('utf-8'))
+        self.assertEqual(sonuc.returncode, 0, sonuc.stderr.decode('utf-8', 'replace'))
+        self.assertEqual(json.loads(sonuc.stdout.decode('utf-8'))['decision'], 'block')
+
+    def test_yerel_kod_sayfasinda_turkce_dokum_yolu_bulunur(self):
+        self.yaz_kurallar('engelle', mesaj='kanit yok')
+        olay = self.dokum()
+        klasor = self.root / 'Işık Günlüğü'
+        klasor.mkdir()
+        yol = Path(olay['transcript_path']).rename(klasor / 'oturum.jsonl')
+        olay['transcript_path'] = str(yol)
+        sonuc = self.kanca_cp1252('stop', '--durum', str(self.durum), '--kurallar', str(self.kurallar),
+                                  girdi=json.dumps(olay, ensure_ascii=False).encode('utf-8'))
+        self.assertEqual(sonuc.returncode, 0, sonuc.stderr.decode('utf-8', 'replace'))
+        self.assertEqual(json.loads(sonuc.stdout.decode('utf-8')), {'decision': 'block', 'reason': 'kanit yok'})
+
+    def test_yerel_kod_sayfasinda_yardim_yazilir(self):
+        sonuc = self.kanca_cp1252('--help')
+        self.assertEqual(sonuc.returncode, 0, sonuc.stderr.decode('utf-8', 'replace'))
+        self.assertIn('Kanıt denetçisi', sonuc.stdout.decode('utf-8'))
+
     def test_bozuk_stdin_ve_eksik_dokum_sessiz(self):
         for girdi in ('', 'bozuk', json.dumps({'transcript_path': str(self.root / 'yok.jsonl')})):
             sonuc = subprocess.run([sys.executable, str(KANIT), 'stop', '--durum', str(self.durum),

@@ -115,6 +115,10 @@ def sunucu_kur(kok, port=4981):
 
 
 def main(argv=None):
+    # Windows borusu yerel kod sayfasıyla açılır (ör. cp1252); Türkçe çıktı orada çöker.
+    for akis in (sys.stdout, sys.stderr):
+        if hasattr(akis, "reconfigure"):
+            akis.reconfigure(encoding="utf-8", errors="replace")
     ayrac = argparse.ArgumentParser(description="Önbelleksiz, sessiz statik sunucu (yalnız 127.0.0.1)")
     ayrac.add_argument("--kok", default=".", help="sunulacak klasör (proje kökü)")
     ayrac.add_argument("--port", type=int, default=4981, help="port; 0 boş bir port seçer")

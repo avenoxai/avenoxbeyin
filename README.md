@@ -109,7 +109,7 @@ Ortak kaynak `.agents/skills` içindedir; Claude ve Kiro kendi proje kopyaların
 
 **İsteğe bağlı paket:** [Video motoru](extras/video-motoru/README.md), boş başlayıp her videoda markanı ve düzeltmelerini not alarak gelişen bir video skill'i. Kurucu onu getirmez; istersen `skill-import` ile alırsın.
 
-Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
+Ajanın ses dinleyemiyor ve video izleyemiyorsa [Kulak ve göz paketi](extras/kulak-goz/README.md) Antigravity CLI'ını (`agy`) ya da Codex CLI'ını (GPT Astra) alt ajan olarak kullanır: taslağını izletir, kaydını dinletir ve her bulguyu kaynak kareyle doğrulatır.
 
 Kapak, sosyal medya görseli ve karakter sayfalarında projeye ait onaylı referansları ve düzeltmeleri yeniden kullanmak için [Görsel tasarım paketini](extras/gorsel-tasarim/README.md) içe aktarabilirsin.
 
