@@ -2549,6 +2549,7 @@ def via_stdlib(url):
 
     class Text(HTMLParser):
         skip = {'script', 'style', 'nav', 'footer', 'header', 'noscript', 'svg', 'form', 'aside'}
+        svg = 0
 
         def __init__(self):
             super().__init__()
@@ -2557,7 +2558,9 @@ def via_stdlib(url):
         def handle_starttag(self, tag, attrs):
             if tag in self.skip:
                 self.depth += 1
-            if tag == 'title' and not self.depth and not self.title:  # an inline SVG icon has its own <title>
+            if tag == 'svg':
+                self.svg += 1
+            if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'tr', 'div', 'section', 'article'):
                 self.parts.append('\n')
@@ -2565,6 +2568,8 @@ def via_stdlib(url):
         def handle_endtag(self, tag):
             if tag in self.skip and self.depth:
                 self.depth -= 1
+            if tag == 'svg' and self.svg:
+                self.svg -= 1
             if tag == 'title':
                 self.in_title = False
 

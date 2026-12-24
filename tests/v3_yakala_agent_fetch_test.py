@@ -170,6 +170,14 @@ class PageTitleTest(unittest.TestCase):
                 self.assertTrue(text.startswith('Govde metni.'), text[:80])
                 self.assertTrue(plain.startswith('# Dolu\n\nGovde metni.'), plain[:80])
 
+    def test_a_title_inside_a_page_header_is_still_the_page_title(self):
+        icon = '<svg><title>Menu ikonu</title></svg>'
+        title, text, plain = self.read_both('<html><body><header>' + icon + '<title>Eski Site</title></header>'
+                                            '<p>' + 'Govde metni. ' * 30 + '</p></body></html>')
+        self.assertEqual(title, 'Eski Site')
+        self.assertTrue(plain.startswith('# Eski Site\n\nGovde metni.'), plain[:80])
+        self.assertNotIn('ikonu', text + plain)
+
     def test_the_item_titles_of_a_feed_stay_in_the_text(self):
         items = ''.join('<item><title>Yazi %d</title><p>%s</p></item>' % (n, 'Govde metni. ' * 20) for n in (1, 2))
         title, text, plain = self.read_both('<rss><channel><title>Blog</title>' + items + '</channel></rss>')
