@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from statistics import median
 import threading
 import time
 
@@ -572,6 +573,8 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             'GROUP_CONCAT(DISTINCT r.model) modeller, ' + _sums('r.') +
             ' FROM ureq r' + rw +
             ' GROUP BY r.session ORDER BY toplam DESC LIMIT 200', rargs))
+        # The list above stops at 200; the total does not.
+        out['oturum_sayisi'] = con.execute('SELECT COUNT(DISTINCT session) FROM ureq' + where, args).fetchone()[0]
         mw, margs = _where(days, project, 'r.', 'r.agent_type IS NULL', day, hour, now=now)
         out['top_tur'] = _rows(con.execute(
             'SELECT r.session, r.project, r.prompt_idx, MIN(r.ts) ts, ' + _sums('r.') +
@@ -616,7 +619,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         out['acilis'] = {
             'oturum': len(starts),
             'ortalama_baglam': round(sum(ctx_values) / n) if starts else None,
-            'medyan_baglam': sorted(ctx_values)[len(ctx_values) // 2] if ctx_values else None,
+            'medyan_baglam': round(median(ctx_values)) if ctx_values else None,
             'en_buyuk': max(ctx_values) if ctx_values else None,
             'parcalar': sorted(({'ad': k, 'ortalama_karakter': round(v / n)} for k, v in parts_total.items()),
                                key=lambda x: -x['ortalama_karakter']),

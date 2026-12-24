@@ -170,6 +170,20 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         (sub_dir / 'agent-sub1.meta.json').write_text(
             json.dumps({'agentType': 'Explore', 'description': self.secret_agent_desc}), encoding='utf-8')
 
+    def test_session_total_is_not_capped_by_the_list(self):
+        for index in range(205):
+            _write_jsonl(self.proj_dir / f'cok-{index:03}.jsonl', [
+                {'type': 'assistant', 'timestamp': '2026-11-30T12:00:00Z', 'requestId': f'req-cok-{index}',
+                 'message': {'id': f'msg-cok-{index}', 'model': 'claude-sonnet-4-5',
+                             'usage': {'input_tokens': 10, 'output_tokens': 1}}}])
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=0, projects_dir=self.projects, now=self.now)
+        self.assertEqual(len(data['oturumlar']), 200)
+        self.assertEqual(data['oturum_sayisi'], 206)  # 205 here and the fixture's own session
+        self.assertIn('Oturum: 206', panel._human_ozet(data, {}))
+        narrow = usage.summary(self.state, days=0, day='2026-11-29', projects_dir=self.projects, now=self.now)
+        self.assertEqual(narrow['oturum_sayisi'], 0)
+
     def test_refresh_and_v1_migration_keep_forked_tool_and_hook_ownership(self):
         fork = self.projects / 'other-project' / 'copied-session.jsonl'
         fork.parent.mkdir()
@@ -192,6 +206,17 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
                 self.assertEqual(db.execute(f'SELECT session FROM u{table}').fetchall(), [('sess-001',)])
         stats = usage.summary(self.state, days=0, project='other-project', projects_dir=self.projects, now=self.now)
         self.assertEqual((stats['araclar'], stats['hooklar']), ([], []))
+
+    def test_opening_median_of_an_even_count_is_between_the_two_middle_sessions(self):
+        for name, tokens in (('a', 10_000), ('b', 90_000)):
+            _write_jsonl(self.projects / 'iki-oturum' / f'iki-{name}.jsonl', [
+                {'type': 'user', 'timestamp': '2026-11-30T12:00:00Z', 'message': {'role': 'user', 'content': 'x'}},
+                {'type': 'assistant', 'timestamp': '2026-11-30T12:00:05Z', 'requestId': 'req-iki-' + name,
+                 'message': {'id': 'msg-iki-' + name, 'model': 'claude-sonnet-4-5',
+                             'usage': {'input_tokens': tokens, 'output_tokens': 1}}}])
+        usage.ingest(self.state, projects_dir=self.projects)
+        opening = usage.summary(self.state, days=0, project='iki-oturum', projects_dir=self.projects, now=self.now)['acilis']
+        self.assertEqual((opening['oturum'], opening['ortalama_baglam'], opening['medyan_baglam']), (2, 50_000, 50_000))
 
     def test_ingest_stores_no_raw_message_text_and_counts_accurately(self):
         # Eski şemadan kalma prompts tablosu varsa bile silindiğini doğrula
