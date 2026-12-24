@@ -540,7 +540,7 @@ class PanelServerAndCliTest(unittest.TestCase):
         done = subprocess.run([*cmd, 'ozet', '--days', '0', '--state', str(self.state), '--projects-dir', str(self.projects)],
                               capture_output=True, env=env, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('Token özeti (son tüm kayıtlar)', done.stdout.decode('utf-8'))
+        self.assertIn('Token özeti (tüm kayıtlar)', done.stdout.decode('utf-8'))
         wrong = subprocess.run([*cmd, 'ac', '--port', '1'], capture_output=True, env=env, timeout=30)
         self.assertEqual(wrong.returncode, 2)
         self.assertIn('arasında olmalı', wrong.stderr.decode('utf-8'))
