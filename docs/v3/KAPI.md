@@ -154,7 +154,7 @@ turlarında, `context_mode` `turn` değilken ve eşitleme kapalıyken de bir şe
 | İçindeki ayrı git deposu ya da alt modül; deponun klonu ya da kopyası | Hayır |
 | Klasörün içinden dışarı giden sembolik bağın hedefi | Hayır |
 | Taşınmış ya da aynı yola yeniden konmuş klasör | Hayır; yeniden bağla ve yeniden aç |
-| Kasada ya da başka klasörde açılıp `cd` ile buraya gelen oturum | Hayır, bağlam sıkıştırılsa da; oturumu burada aç |
+| Kasada ya da başka klasörde açılıp `cd` ile buraya gelen oturum | Hayır, bağlam sıkıştırılsa da; oturumu burada aç ya da burada sürdür (`claude --resume`) |
 
 **Bedeli:** Kapalıyken yeni bir süreç çalışmaz. İlk klasörde açınca Claude Code ayarına tek bir
 `UserPromptSubmit` kancası eklenir; bu ayar genel olduğu için her klasördeki mesajda kısa bir Python süreci
@@ -281,10 +281,11 @@ Kancalar istemci ayarında kalır; Kapı'dan önceki köprü proje kökü olmaya
 geçer, oturumlar etkilenmez. Skill'deki komutlar eski sürümde hata verir. Temiz dönmek için önce
 `beyin.py kapi kaldir`.
 
-Mesajla gelen notları açtıysan 3.31.0 ve öncesine dönünce not gelmez: eski köprü bu kancaya boş yanıt
+Mesajla gelen notları açtıysan 3.33.0 ve öncesine dönünce not gelmez: eski köprü bu kancaya boş yanıt
 verir, ama her mesajda kısa bir süreç çalışmaya devam eder. Önce `beyin.py kapi notlar kapat` çalıştır; dönüş sonrası
 kancayı eski sürümün `kapi kur` ya da `bridge --install` komutu da kaldırır. Eski sürüm bağları
-değiştirirse seçim silinir, yani yeniden güncelleyince kapalı gelir.
+değiştirirse seçim silinir, yani yeniden güncelleyince kapalı gelir. Değiştirmezse yeniden güncelleyince
+notlar açık gelir; istemiyorsan dönmeden önce kapat.
 
 Vault'u kaldırmadan (`install_v3.py --uninstall`, ya da temiz bir kurulumda `uninstalled` diyen
 `rollback`) önce de `beyin.py kapi kaldir` çalıştır: kaldırmadan sonra bu komut kalmaz, skill'ler

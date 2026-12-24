@@ -374,6 +374,81 @@ class KapiNotesTest(unittest.TestCase):
         self.assertTrue(self.ask(session='burada'))
 
     # --- the shared event
+    def test_a_resumed_session_belongs_to_the_folder_it_was_resumed_in(self):
+        other = self.root / 'kod/diger'
+        other.mkdir()
+        self.ready()
+        self.link(other)
+        self.fire('SessionStart', 'came', other, source='startup')
+        self.fire('SessionStart', 'came', source='resume')
+        self.assertTrue(self.ask(session='came'))
+        self.fire('SessionStart', 'left', source='startup')
+        self.fire('SessionStart', 'left', other, source='resume')
+        self.assertEqual(self.ask(session='left'), '')
+        self.fire('SessionStart', 'left', source='compact')  # moved here with cd, then compacted
+        self.assertEqual(self.ask(session='left'), '')
+        self.fire('SessionStart', 'again', source='startup')
+        self.beyin('ayir', cwd=self.app)
+        self.link()
+        self.on()
+        self.fire('SessionStart', 'again', source='resume')
+        self.assertTrue(self.ask(session='again'))
+
+    def test_linking_a_replaced_folder_leaves_no_index_and_no_handler(self):
+        self.ready()
+        self.assertTrue(self.ask())
+        orphan = self.state / 'kapi-notes/left-by-an-older-version'
+        orphan.mkdir()
+        (orphan / 'passages.json').write_text('{}', encoding='utf-8')
+        self.app.rename(self.root / 'eski')
+        self.app.mkdir()
+        self.link()
+        self.assertEqual(self.handlers(), [])
+        self.assertEqual(list((self.state / 'kapi-notes').iterdir()), [])
+
+    def test_a_link_left_behind_does_not_open_the_companion_or_the_tasks(self):
+        self.ready()
+        companion = next(core.parent for core in self.vault.glob('*/Core.md'))
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        path = self.vault / 'knowledge/concepts/pompa.md'
+        held = path.read_bytes()
+        for target in (companion / 'pompa.md', self.vault / 'tasks/pompa.md'):
+            with self.subTest(target=target.parent.name):
+                target.write_bytes(held)
+                path.unlink()
+                try:
+                    path.symlink_to(target)
+                except OSError as error:
+                    self.skipTest(f'no symlinks here: {error}')
+                self.assertEqual(self.ask(), '')
+
+    @unittest.skipIf(os.name == 'nt', 'a control character cannot be in a Windows file name')
+    def test_the_line_for_the_person_masks_secrets_and_control_characters(self):
+        token = 'ghp_' + 'a1B2c3D4e5' * 4
+        path = self.vault / 'knowledge/concepts/pompa.md'
+        path.rename(path.with_name(f'pompa \x1b[31m {token}.md'))
+        self.ready()
+        self.fire('SessionStart', 's', source='startup')
+        shown = self.fire(EVENT, 's', prompt=PROMPT)['systemMessage']
+        self.assertIn('pompa', shown)
+        self.assertNotIn(token, shown)
+        self.assertNotIn('\x1b', shown)
+
+    def test_on_and_off_say_when_the_settings_did_not_change(self):
+        self.ready()
+        saved = self.settings.read_text(encoding='utf-8')
+        config = json.loads(saved)
+        config['hooks'][EVENT] = {}
+        self.settings.write_text(json.dumps(config), encoding='utf-8')
+        with self.assertRaises(kapi.KapiError):
+            self.on()
+        self.settings.write_text(saved, encoding='utf-8')
+        elsewhere = self.root / 'profil'
+        elsewhere.mkdir()
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR=str(elsewhere)):
+            self.assertTrue(notes.turn_off(self.vault, self.state, self.app)['hook_left'])
+        self.assertTrue(self.handlers())
+
     def test_the_deferred_reminder_and_the_notes_share_one_handler(self):
         self.ready()
         # On its own the notes handler leaves the Stop reminder as it was: it blocks, nothing is deferred.

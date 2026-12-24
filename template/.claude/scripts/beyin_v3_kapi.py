@@ -763,6 +763,9 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
         entry = dict(candidate, linked_at=datetime.now(timezone.utc).isoformat(timespec='seconds'))
         return kept + [entry], entry
     entry = _change_links(state, change, vault)
+    if seen:  # the replaced grant may have been the last one with notes
+        from beyin_v3_kapi_notes import settle
+        settle(vault, state)
     return {'status': 'linked', 'root': entry['root'], 'project': entry['project'], 'summary': entry['summary']}
 
 

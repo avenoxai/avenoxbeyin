@@ -54,11 +54,15 @@ def sendable(store, project, records, unchanged=None):
     kept = []
     for record in store._eligible('internal', project, records=records, unchanged=unchanged)[0]:
         source = Path(record['source'])
+        # A note moved away with a link left in its place is what it is where it lies now.
+        real = Path(os.path.relpath(os.path.realpath(store.vault_root / source), store.vault_root))
         if ((record_scope(record, scopes) if scopes else record.get('project')) == project
-                and not _is_task(record) and not record.get('homepage_dependencies')
+                and not _is_task(record) and not _is_task({'source': real.as_posix()})
+                and not record.get('homepage_dependencies')
                 and unicodedata.normalize('NFC', source.stem).casefold() not in RULE_FILES
                 and len(record['source'].splitlines()) == 1  # a file name must not add a line of its own
-                and may_leave(record) and not in_companion((store.vault_root / source).parent)):
+                and may_leave(record)
+                and not any(in_companion((store.vault_root / path).parent) for path in (source, real))):
             kept.append(record)
     return kept
 
@@ -166,6 +170,7 @@ def _for_prompt(prompt, session, vault, state, link):
         lines.append(redact(line, state)[0])
     record_delivered(state, LEDGER, session, fresh, always=True)
     names = ', '.join(Path(record['source']).stem for record in fresh)
+    names = redact(''.join(char for char in names if char.isprintable()), state)[0]
     return '\n'.join(lines), f'Beyin: "{project}" projesinden {len(fresh)} not bu mesaja eklendi: {names}'
 
 
@@ -261,7 +266,10 @@ def turn_on(vault, state, target=None, project=None, confirm=None):
                              'gelmez. Notlarının başındaki `project:` satırında yazan adı ver:\n  '
                              'beyin.py kapi notlar ac --proje "Proje Adı"')
     if chosen.get('notes') == wanted:
-        bridge.set_notes_handler(vault, state, True)
+        try:
+            bridge.set_notes_handler(vault, state, True)
+        except (OSError, ValueError) as exc:
+            raise kapi.KapiError('settings', 'Claude Code ayar dosyası değiştirilemedi: ' + str(exc)[:200]) from None
         return {'status': 'already', 'root': chosen['root'], 'project': wanted, 'count': len(notes)}
     answer = (confirm or kapi.ask_window)(window_text(chosen, wanted, notes), 'Beyin: proje notları', 'Aç')
     if answer == 'unavailable':
@@ -307,11 +315,18 @@ def turn_off(vault, state, target=None):
 
 
 def settle(vault, state):
-    """Drop the message handler once no linked folder needs it. False when the settings could not be changed;
-    the handler then runs without sending anything."""
+    """Drop word indexes without a grant, and the message handler once no linked folder needs it. False when
+    the handler stays, in settings that could not be changed or in another Claude profile; it then runs
+    without sending anything."""
     import beyin_v3_bridge as bridge
+    from beyin_v3_kapi import _read_record, read_links
     try:
+        wanted = {link['id'] for link in read_links(state) if link.get('notes')}
+        for folder in (Path(state) / CACHE).glob('*'):
+            if folder.name not in wanted:
+                shutil.rmtree(folder, ignore_errors=True)
         bridge.set_notes_handler(vault, state, bridge.notes_wanted(vault, state))
-        return True
+        profile = _read_record(state).get('profiles', {}).get('claude')
+        return not profile or profile == str(bridge.global_hook_path('claude'))
     except (OSError, ValueError):
         return False
