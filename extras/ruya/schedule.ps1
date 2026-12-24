@@ -17,7 +17,7 @@ foreach ($job in $jobs) {
 function Get-RuyaTask($job) {
     $task = Get-ScheduledTask -TaskName ('Beyin-Ruya-' + $job.Name) -TaskPath '\' -ErrorAction SilentlyContinue
     if (!$task) { return }
-    if ($task.Actions.Count -ne 1 -or $task.Actions[0].Arguments -ne $job.Arguments -or
+    if ($task.Actions.Count -ne 1 -or $task.Actions[0].Arguments -cne $job.Arguments -or
         $task.Actions[0].WorkingDirectory -ne $root) { throw 'Different installation' }
     return $task
 }

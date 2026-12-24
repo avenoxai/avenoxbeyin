@@ -21,6 +21,7 @@ function Get-ScheduledTask($TaskName) {
     if (!$Existing -or $TaskName -ne 'Beyin-Ruya-Weekly') { return }
     $argsText = '-E -s -B -X utf8 "' + $HOME + '\auto\runner.py" run weekly'
     if ($Existing -eq 'foreign') { $argsText += ' extra' }
+    if ($Existing -eq 'changedcase') { $argsText = $argsText.Replace('-B', '-b') }
     $action = @{Arguments=$argsText; Execute=$Exe; WorkingDirectory=$HOME}
     [pscustomobject]@{TaskName=$TaskName; State='Disabled'; Actions=@($action)}
 }
@@ -98,6 +99,9 @@ class Schedule(unittest.TestCase):
         self.assertNotIn("disable ", self.schedule("foreign", "-Disable", "-Apply", fail=True))
         self.settings.unlink()
         self.assertIn("disable Beyin-Ruya-Weekly", self.schedule("own", "-Disable", "-Apply"))
+
+    def test_python_options_are_case_sensitive(self):
+        self.assertIn("Different installation", self.schedule("changedcase", "-Enable", "-Apply", fail=True))
 
     def test_resume_only_known_action_on_explicit_request(self):
         self.assertNotIn("enable ", self.schedule("own", "-Enable"))
