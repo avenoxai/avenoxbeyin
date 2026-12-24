@@ -76,10 +76,13 @@ def _runtime(vault):
         raw_state = json.loads(config.read_text(encoding='utf-8')).get('state')
         pinned = Path(raw_state).expanduser() if isinstance(raw_state, str) else None
         state = core.resolve_state(root, pinned) if pinned is not None and pinned.is_absolute() else core.default_state(root)
-        if pinned is not None and Path(state).resolve() != pinned.resolve() and not _DEFAULT_STATE.search(
-                raw_state.replace('\\', '/')):
-            raise Refused('kasanın kayıtlı state klasörü bu bilgisayarda kullanılamıyor; gizli anahtar listen '
-                          'okunamadığı için hiçbir şey dışa aktarılmadı: ' + raw_state)
+        # The core falls back to the default state for a custom one it cannot resolve; only another
+        # computer's default may map to this one's.
+        moved = (pinned is not None and Path(state).resolve() != pinned.resolve()
+                 and not _DEFAULT_STATE.search(raw_state.replace('\\', '/')))
+        if moved or not Path(state).is_dir():
+            raise Refused('kasanın state klasörü bu bilgisayarda yok; gizli anahtar listen okunamadığı için '
+                          f'hiçbir şey dışa aktarılmadı: {raw_state or state}')
         excluded, report = index.exclusions(state, root)
         return SimpleNamespace(
             parse=sync.parse, instant=modules['beyin_v3_projections']._receipt_instant,
@@ -88,7 +91,7 @@ def _runtime(vault):
             sensitive_source=core.sensitive_source,
             redact=modules['beyin_v3_secrets'].redact, state=state,
             folder_excluded=index.path_excluded(FOLDER + '/x', excluded, index.root_keys(report)))
-    except (ImportError, AttributeError, TypeError, OSError, ValueError):
+    except (ImportError, AttributeError, TypeError, OSError, ValueError, RuntimeError):
         raise old from None
 
 
@@ -244,12 +247,14 @@ def context(vault, cases_file, situations_file, out, project, runtime):
         found, stale = found + len(records), max(stale, changed)
         kept = [{'source': record['source'], 'text': record['text']} for record in records
                 if _deliverable(root, record, allowed, runtime)]
-        expected = _plain(known[ident]['expected'])
+        expected = known[ident]['expected'].strip()
         name = f'{number}.json'
         files.append((name, {'situation': row['situation'], 'context': kept}))
         reached.append({'id': ident, 'file': name,
                         # The search can deliver the note without the approved words: it cuts long texts.
-                        'reached': any(note['source'].casefold() == ident.casefold() and expected in _plain(note['text'])
+                        # `observation approve` writes them as the heading and as a line of their own.
+                        'reached': any(note['source'].casefold() == ident.casefold()
+                                       and any(line.strip() in (expected, '# ' + expected) for line in note['text'].splitlines())
                                        for note in kept),
                         'withheld': len(records) - len(kept)})
     try:
@@ -384,7 +389,8 @@ def main(argv=None):
             withheld = data.pop('withheld')
             _write_new(_outside(args.vault, args.out), data, runtime.open_private_new)
             print(json.dumps({'vaka': len(data['cases']), 'okunamayan': data['unreadable'],
-                              'disa_aktarilmayan': withheld, 'yol': os.path.abspath(args.out)}, ensure_ascii=False))
+                              'disa_aktarilmayan': withheld, 'klasor_dislanmis': runtime.folder_excluded,
+                              'yol': os.path.abspath(args.out)}, ensure_ascii=False))
         elif args.command == 'check':
             print(check(args.cases, args.situations))
         elif args.command == 'context':

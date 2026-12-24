@@ -2,7 +2,7 @@
 
 Beyin, senin onayladığın gözlemleri (`beyin.py observation approve` ile `notes/gozlemler/` altına
 yazılan notlar) işte gerçekten uyguluyor mu? Bu paket bunu bir sayıyla gösterir: "4 / 9 uygulandı".
-Kalan beşi için de nedenini söyler: not ajana ulaştı ama uyulmadı ya da not ajana hiç ulaşmadı.
+Kalan beşi için de nedenini söyler: gözlem ajana ulaştı ama uyulmadı ya da ajana hiç ulaşmadı.
 
 Neden: bir kuralın ya da gözlemin notta durması, ajanın ona uyduğunu göstermez. Saha ölçümünde tek
 bir kasada düzenli bir kural sınavı, cevap modeli değişince uyumun 100 üzerinden 92'den 80'e
@@ -55,9 +55,11 @@ Sonra ajanına **"tanıma karnesi"** de.
 - Alt ajan desteklemeyen istemcide çalışmaz; ana oturum gözlemleri bildiği için ölçüm anlamsız olur.
 - Alt ajana kasayı açmaması söylenir; bu bir talimattır, teknik bir kilit değildir. Alt ajanın istemcisi
   kendi kural dosyalarını (ör. `CLAUDE.md`) ona ayrıca verebilir.
-- Paket yalnız onay notunun ulaşıp ulaşmadığına bakar. Aynı bilgi başka bir nottan geldiyse gözlem yine
+- Paket yalnız onayladığın sözün onay notuyla ulaşıp ulaşmadığına bakar. Aynı bilgi başka bir nottan geldiyse gözlem yine
   "ulaşmadı" sayılır.
 - Arama `beyin.py context` komutudur. Oturum açılışı ve her mesajdaki otomatik bağlam ayrıca ölçülmez.
 - Maliyet vaka sayısıyla büyür: her vaka bir durum, bir alt ajan ve bir karşılaştırma demektir.
+- Kendi gizli anahtar listen (`secret-patterns.txt`) her bilgisayarın state klasöründedir. Kasa başka bir
+  bilgisayardan geldiyse yalnız bu bilgisayardaki liste uygulanır.
 - Kararı ajan verir; bir kararı yanlış bulursan söyle, düzeltip yeniden say.
 - Paket içe aktarıldıktan sonra senindir. Güncelleme onu ezmez.

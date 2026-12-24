@@ -241,20 +241,19 @@ class TanimaPackTest(unittest.TestCase):
     def test_cases_respect_the_vault_index_exclusion(self):
         (self.state / 'index.json').write_text('{"excluded_dirs": ["GOZLEMLER"]}', encoding='utf-8')
         summary, dump = self.exported()
-        self.assertEqual(summary['vaka'], 0)
+        self.assertEqual((summary['vaka'], summary['klasor_dislanmis']), (0, True))
         self.assertEqual(json.loads(dump)['cases'], [])
 
-    def test_a_custom_state_of_another_system_stops_the_export(self):
-        # The user's own secret list is in that state folder, so nothing can be proven clean.
+    def test_a_state_folder_that_is_not_here_stops_the_export(self):
+        # The user's own secret list is in the state folder, so nothing can be proven clean without it:
+        # another system's path, a drive that is not connected, a path no user has.
         path = self.vault / '.beyin-runtime.json'
         pin = json.loads(path.read_text(encoding='utf-8'))
-        for foreign in ('/srv/beyin-state', 'Q:/beyin-state'):
-            if Path(foreign).is_absolute():
-                continue  # this system can use it
-            path.write_text(json.dumps(dict(pin, state=foreign)), encoding='utf-8')
+        for missing in ('/srv/beyin-state', 'Q:/beyin-state', str(self.base / 'gone-state'), '~no-such-user/state'):
+            path.write_text(json.dumps(dict(pin, state=missing)), encoding='utf-8')
             out = self.work / 'cases.json'
             result = self.run_script('cases', '--vault', str(self.vault), '--out', str(out), ok=False)
-            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertEqual(result.returncode, 2, missing + result.stdout + result.stderr)
             self.assertFalse(out.exists())
 
     def test_a_folder_that_only_the_vault_root_excludes_is_not_read(self):
@@ -479,17 +478,37 @@ class TanimaPackTest(unittest.TestCase):
         self.assertNotIn('CANARY_', json.dumps(seen))
 
     def test_a_note_whose_reading_was_cut_out_did_not_reach_the_agent(self):
-        reading = 'Quillfern plan: ' + 'the numbers come before the story and ' * 6 + 'quillfern last'
-        ident = self.write_approval(0, reading, 'Numbers first')
-        for number in range(3):
-            self.note(f'notes/big{number}.md', {}, f'# Quillfern plan {number}\n\n' + 'Quillfern plan last numbers story\n' * 120)
+        long = 'Quillfern plan: ' + 'the numbers come before the story and ' * 6 + 'quillfern last'
+        # reading: (its quote, the query, the word its three longer rivals share)
+        cut = {long: ('Numbers first', 'Quillfern plan last numbers', 'Quillfern plan'),
+               'Plan': ('Vexmoor planning last numbers and ' * 14 + 'end', 'Vexmoor last numbers', 'Vexmoor planning')}
+        idents = {}
+        for reading, (quote, _, word) in cut.items():
+            idents[reading] = self.write_approval(0, reading, quote)
+            for number in range(3):
+                self.note(f'notes/{word[:4]}{number}.md', {}, f'# {word} {number}\n\n' + f'{word} last numbers story\n' * 120)
         self.engine.sync()
-        _, folder, _ = self.context({reading: 'Quillfern plan last numbers'})
-        row, seen = self.delivered(folder)[f'notes/gozlemler/{ident}.md']
-        texts = [note['text'] for note in seen['context'] if ident in note['source']]
-        self.assertEqual(len(texts), 1)
-        self.assertNotIn(reading, texts[0])  # the search really cut it
-        self.assertFalse(row['reached'])
+        _, folder, _ = self.context({reading: query for reading, (_, query, _) in cut.items()})
+        rows = self.delivered(folder)
+        for reading, ident in idents.items():
+            row, seen = rows[f'notes/gozlemler/{ident}.md']
+            texts = [note['text'] for note in seen['context'] if ident in note['source']]
+            self.assertEqual(len(texts), 1, reading)
+            self.assertNotIn('# ' + reading, texts[0])  # the search really cut it
+            self.assertFalse(row['reached'], reading)
+
+    def test_a_homepage_stays_in_with_the_note_it_copies(self):
+        for name, extra in (('open', {}), ('closed', {'Remote_Allowed': False})):
+            self.note(f'notes/{name}.md', dict(extra, id='rec-' + name, facts={'price': 'CANARY_' + name}), '# Source\n\nBody\n')
+            field = json.dumps({'source': f'notes/{name}.md', 'record_id': 'rec-' + name, 'field': 'facts.price'})
+            self.note(f'notes/home-{name}.md', {'workspace_homepage': True}, f'# Vexmoor {name}\n\nVexmoor price '
+                      f'<!-- beyin-field:{field} -->CANARY_{name}<!-- /beyin-field -->\n')
+        self.engine.sync()
+        _, folder, _ = self.context({APPROVED[0][1]: 'Vexmoor price'})
+        row, seen = self.delivered(folder)[self.sources[APPROVED[0][1]]]
+        self.assertIn('CANARY_open', json.dumps(seen))
+        self.assertNotIn('CANARY_closed', json.dumps(seen))
+        self.assertGreaterEqual(row['withheld'], 1)
 
     def test_context_reads_only_the_named_project(self):
         for name in ('alfa', 'beta'):

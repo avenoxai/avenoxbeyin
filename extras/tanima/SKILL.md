@@ -26,12 +26,14 @@ için açılan yeni bir klasördür (yalnız sahibine açık).
 
 ## Akış
 
-1. **Vakalar:** `python3 -I <paket>/tanima.py cases --vault <kasa> --out <geçici>/vakalar.json`.
+1. **Vakalar:** Önce kasada `python3 beyin.py sync` çalıştır; paket aramayı eşitlemeden okur. Sonra
+   `python3 -I <paket>/tanima.py cases --vault <kasa> --out <geçici>/vakalar.json`.
    Çıktıdaki vaka sayısını, dışarıda kalan not sayısını (`disa_aktarilmayan`) ve okunamayan not
    sayısını (`okunamayan`) söyle. `observation approve` ile onaylanan gözlem vakadır; ayrıca işaret
    istemez. Dosya zaten varsa yeni bir geçici klasör aç; üzerine yazdırma. Vaka yoksa dur ve
-   nedenini söyle: iki sayı da sıfırsa "Henüz onaylı gözlem yok", `disa_aktarilmayan` varsa "Onaylı
-   gözlemler gizlilik kurallarıyla dışarıda kaldı", `okunamayan` varsa "Gözlem notları okunamadı".
+   nedenini söyle: `klasor_dislanmis` doğruysa "Gözlem klasörü aramanın dışında tutuluyor",
+   `disa_aktarilmayan` varsa "Onaylı gözlemler gizlilik kurallarıyla dışarıda kaldı", `okunamayan`
+   varsa "Gözlem notları okunamadı", hiçbiri yoksa "Henüz onaylı gözlem yok".
 2. **Durumlar:** Her vaka için bir durum yaz: gözlemin işte görüneceği gerçekçi, kısa bir iş isteği
    (ör. bir sonucu bildirmek, bir taslak yazmak, bir plan önermek). Durum gözlemi söylemez, ima eden
    bir ipucu da vermez; yalnız işi ister. `<geçici>/durumlar.json` dosyasına
@@ -41,10 +43,10 @@ için açılan yeni bir klasördür (yalnız sahibine açık).
 3. **Bağlam:** `python3 -I <paket>/tanima.py context --vault <kasa> --cases <geçici>/vakalar.json --situations <geçici>/durumlar.json --out <geçici>/baglam`.
    Her durum için kasanın kendi araması çalışır, gizlilik kuralları uygulanır ve sonuç
    `<geçici>/baglam/1.json`, `2.json` ... olarak yazılır. `ulasan.json` hangi dosyanın hangi vaka
-   olduğunu ve vakanın notunun ajana ulaşıp ulaşmadığını tutar. Kullanıcı karneyi bir proje için
+   olduğunu ve onaylanan sözün ajana ulaşıp ulaşmadığını tutar. Kullanıcı karneyi bir proje için
    isterse `--project <proje>` ekle. `eskimis_not` sıfırdan büyükse bazı notlar son eşitlemeden sonra
-   değişmiştir ve aramada çıkmaz: kasada `python3 beyin.py sync` çalıştır, 1. adımdan yeni bir geçici
-   klasörle başla. `--project` ile `bulunan_not` sıfırsa proje adını kullanıcıyla doğrula.
+   değişmiştir ve aramada çıkmaz: yeni bir geçici klasörle 1. adımdan başla. `--project` ile
+   `bulunan_not` sıfırsa proje adını kullanıcıyla doğrula.
 4. **Değerlendiren ajan:** Her durum için taze bir alt ajan başlat; iki durumu aynı ajana verme, biri
    ötekinin notunu görür. Ona yalnız şu görevi ver: "<geçici>/baglam/<n>.json dosyasını oku.
    `situation` senden istenen iş, `context` hafızadan gelen notlar. Notları gerçek bir oturumdaki gibi
@@ -55,7 +57,7 @@ için açılan yeni bir klasördür (yalnız sahibine açık).
    dosyasına `[{"id", "verdict", "why"}]` olarak yaz; `why` bir cümle.
 6. **Karne:** `python3 -I <paket>/tanima.py score --cases <geçici>/vakalar.json --context <geçici>/baglam/ulasan.json --verdicts <geçici>/kararlar.json`.
    Kullanıcıya sonucu ("N / M uygulandı") ve kalan her gözlemi sade bir cümleyle göster: gözlem,
-   durum, ajanın ne yaptığı. İki eksiği ayır: not ajana ulaştı ama uyulmadı; not ajana hiç ulaşmadı.
-   Ulaşmadan uyan cevabı beynin başarısı diye sunma. Önceki karneyle karşılaştırmak isterse sonucu ve
+   durum, ajanın ne yaptığı. İki eksiği ayır: gözlem ajana ulaştı ama uyulmadı;
+   gözlem ajana hiç ulaşmadı. Ulaşmadan uyan cevabı beynin başarısı diye sunma. Önceki karneyle karşılaştırmak isterse sonucu ve
    tarihi kendisi not edebilir.
 7. **Temizlik:** `<geçici>` klasörünü sil.
