@@ -3643,7 +3643,8 @@ SHORT_CONTEXT_TEXT = 500   # a short source is reserved whole when it fits, else
 TOP_CONTEXT_TEXT = 1100    # the best source keeps at least this much: one passage window (#83)
 TOP_CONTEXT_SHARE = 0.4    # ... or this share of the budget, whichever is larger
 BALANCED_MIN_TEXT = 1000   # balanced sharing (#975) only while every clipped source keeps this much
-_SNIPPET_TOKEN = re.compile(r"[^\W_]+(?:[-\u2010][^\W_]+)*", re.UNICODE)
+# Combining marks belong to their word: a decomposed (NFD) "küpe" is one word, not "ku" and "pe".
+_SNIPPET_TOKEN = re.compile(r"(?:[^\W_][\u0300-\u036f]*)+(?:[-\u2010](?:[^\W_][\u0300-\u036f]*)+)*", re.UNICODE)
 
 
 class PackedContext(dict):
