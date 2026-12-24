@@ -64,6 +64,13 @@ class Queued(unittest.TestCase):
             between = dict(type='assistant', timestamp=q['timestamp'], message=dict(content='Yanıt'))
             self.assertEqual(self.read([q, between, u], reader), ['Kule çizimi', 'Yanıt', 'Kule çizimi'])
 
+    def test_a_message_that_is_not_an_object_is_no_text_here_and_a_named_error_there(self):
+        good = dict(type='user', timestamp='2026-12-23T12:00:00Z', message=dict(content='Kule çizimi'))
+        rows = [good, dict(good, message='düz metin')]
+        self.assertEqual(self.read(rows, 'ozet'), ['Kule çizimi'])
+        with self.assertRaisesRegex(ValueError, r'bozuk döküm satırı \(2\)'):
+            self.read(rows, 'weekly')
+
     def test_existing_filters_apply_equally(self):
         for reader in ('ozet', 'weekly'):
             for text in ('[kaydetme] kişisel', 'token=sk-' + 'x' * 35, 'stop hook bildirim', '<system-reminder>kanca</system-reminder>'):
