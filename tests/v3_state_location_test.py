@@ -266,6 +266,58 @@ beyin_v3_hook.main()
         self.assertEqual(json.loads(hook.stdout), {})
         self.assertTrue((Path(location["effective_state"]) / "hook-queue").is_dir())
 
+    @unittest.skipIf(os.name == "nt", "Windows drive pin is absolute on Windows")
+    def test_installed_doctor_treats_foreign_pin_as_information(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        with patch.dict(os.environ, env, clear=True):
+            local = CLI.default_state(self.vault)
+        done = install(self.vault, local, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        pin = r"E:\Beyin-State"
+        self.pin(pin)
+        done = run_python(self.vault / "beyin.py", ["doctor", "--json"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(done.stdout)
+        location = report["state_location"]
+        self.assertEqual(report["status"], "never_seen")
+        self.assertEqual(location["effective_state"], str(local))
+        self.assertTrue(location["installed_at_effective_state"])
+        self.assertEqual(location["pinned_state"], pin)
+        with self.subTest(mode="json"):
+            self.assertEqual(self.codes(location), ["pinned_state_not_absolute"], location)
+            self.assertIsNone(location["pinned_resolves_here_to"])
+            self.assertIsNone(location["installed_at_pinned_state"])
+        with self.subTest(mode="human"):
+            done = run_python(self.vault / "beyin.py", ["doctor", "--human"], self.state, env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            output = done.stdout.decode("utf-8")
+            self.assertIn("State konumu (bilgi)", output)
+            self.assertIn("Her şey yolunda", output)
+
+    def test_installed_doctor_counts_empty_local_pin(self):
+        env = isolated_env(self.state.parent / "home")
+        env["BEYIN_UPDATES_OFF"] = "1"
+        done = install(self.vault, self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.pin(str(self.state / "missing-install"))
+        args = ["--state", str(self.state), "doctor"]
+        done = run_python(self.vault / "beyin.py", [*args, "--json"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("pinned_state_empty", self.codes(json.loads(done.stdout)["state_location"]))
+        done = run_python(self.vault / "beyin.py", [*args, "--human"], self.state, env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Bakmanız gereken 2 şey var.", done.stdout.decode("utf-8"))
+
+    def test_human_doctor_counts_actionable_state_location_warnings(self):
+        spec = importlib.util.spec_from_file_location("state_location_entry", ROOT / "scripts/beyin_entry.py")
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        for warning in ("state_split", "note_folder_refused"):
+            with self.subTest(warning=warning):
+                report = {"status": "never_seen", "state_location": {"warnings": [warning + ": x"]}}
+                self.assertEqual(entry.doctor_attention_count(report), 1)
+
     def test_foreign_paths_in_state_location(self):
         paths = [
             r"C:\Users\User\AppData\Local\beyin-v3\1234567890abcdef",
