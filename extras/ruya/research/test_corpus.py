@@ -253,6 +253,17 @@ class TestCorpus(unittest.TestCase):
         self.assertIn("Vana kapalı kalır.", sent)
         self.assertIn("+90 dakika", sent)
 
+    def test_a_phone_number_pasted_from_a_page_or_dialled_with_zeros_stays_local(self):
+        for i, number in enumerate(("0090 532 123 45 67", "00905321234567", "+90\u00a0532\u00a0123\u00a045\u00a067",
+                                    "0532\u00a0123\u00a045\u00a067")):
+            self.note(f"knowledge/Usta{i}.md", f"Bahçe ustasına {number} üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        self.note("knowledge/Olcum.md", "Depo kodu 0090 olan rafta 12 kutu ve 2026 etiketi var.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertNotIn("532", sent)
+        self.assertIn("Vana kapalı kalır.", sent)
+        self.assertIn("Depo kodu 0090", sent)
+
     def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
         self.note("tasks/Mixed.md", "# Maaşım 45200 lira oldu.\n\nGüvenilir komşu metni.\n\n"
                   "Bu ay maaşım 45200 lira oldu.\n\n## Erişim kodum 594823\n\n"
