@@ -408,7 +408,9 @@ aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `mu
 ve aynı X/Twitter gönderisi tek kartta toplanır; alan adı tam eşleşir (`notyoutube.com` YouTube
 sayılmaz). Diğer sayfalarda şema, `www.`/`m.` öneki, sondaki `/` ve bölüm işareti (`#baslik`)
 fark yaratmaz; varsayılan dışı port (`:8443`) ve yönlendirme işaretleri (`#/sayfa`, `#!sayfa`)
-ayrı sayfa sayılır.
+ayrı sayfa sayılır. Gmail'de açık mail adresin yalnız `#` kısmında durduğu için her mail kendi kartını alır;
+aynı mail gelen kutusundan da aramadan da yakalansa tek kartta kalır. Bir mail kartına sonradan metin
+seçerek yapılan yakalama, kart yeniden işlenince ilk seçimle birlikte okunur.
 
 **Tek aktif popup:** tekrar kısayol yeni pencere açmaz, mevcut metni ve kaynak seçimini
 koruyarak açık popup'a odak isteği gönderir. Dinleyici ile warm pencere, instance/schema/

@@ -274,6 +274,21 @@ class YakalaUnitTest(unittest.TestCase):
         yakala.capture(self.vault, url=url, text='ikinci seçim')
         self.assertEqual(read()[0], '> Toplantı 14:00\n> bütçe 1500 TL\n\n> ikinci seçim')
 
+    def test_two_gmail_threads_never_share_a_card(self):
+        box = 'https://mail.google.com/mail/u/0/'
+        first, second = 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtR', 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtS'
+        for same in ('#inbox/' + first, '#search/fatura+mart/' + first, '#label/%C4%B0%C5%9F/' + first,
+                     '#inbox/' + first + '?projector=1'):
+            self.assertEqual(yakala.canonical(box + same), yakala.canonical(box + '#all/' + first), same)
+        for other in (box + '#inbox/' + second, box + '#inbox', box,
+                      'https://mail.google.com/mail/u/1/#inbox/' + first):
+            self.assertNotEqual(yakala.canonical(other), yakala.canonical(box + '#inbox/' + first), other)
+        self.assertEqual(yakala.canonical(box + '#inbox'), yakala.canonical(box))  # a folder view, as before
+        card_id = yakala.capture(self.vault, url=box + '#inbox/' + first)['id']
+        again = yakala.capture(self.vault, url=box + '#inbox/' + second, text='başka mailin metni')
+        self.assertEqual(again['status'], 'yakalandi')
+        self.assertIsNone(yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})[0])
+
     def test_clipboard_prefers_wl_paste_on_wayland(self):
         class Tk:
             def clipboard_get(self):

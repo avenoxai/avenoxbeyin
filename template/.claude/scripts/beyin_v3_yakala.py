@@ -819,6 +819,12 @@ def canonical(url):
         match = re.search(r'/status/(\d+)', parts.path)
         if match:
             return 'x:' + match.group(1)
+    if default and host == 'mail.google.com':
+        # Gmail names the open thread only in the fragment (#inbox/<id>, #search/words/<id>): without it
+        # every message of the account would share one card, and its text would be filed under another mail.
+        thread = re.search(r'/([A-Za-z0-9]{16,})(?:\?|$)', parts.fragment)
+        if thread:
+            return host + parts.path.rstrip('/') + '#' + thread.group(1)
     shown = '[' + host + ']' if ':' in host else host  # an IPv6 literal keeps its brackets next to a port
     key = shown + (':' + str(port) if not default else '') + parts.path.rstrip('/')
     key += '?' + parts.query if parts.query else ''
