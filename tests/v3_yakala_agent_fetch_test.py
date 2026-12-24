@@ -302,5 +302,22 @@ class SourceCharsetTest(unittest.TestCase):
         self.assertEqual(self.fetch('çay'.encode('utf-8'), 'text/plain; charset=yok-boyle-bir-kod'), 'çay')
 
 
+    def test_a_charset_named_only_in_the_page_is_honored(self):
+        for meta in ('<meta charset="windows-1254">', "<META CHARSET='iso-8859-9'>",
+                     '<meta http-equiv="Content-Type" content="text/html; charset=windows-1254">'):
+            with self.subTest(meta=meta):
+                page = '<html><head>' + meta + '<title>Işık</title></head><p>Çalışma saatleri: öğleden önce</p></html>'
+                self.assertIn('Çalışma saatleri: öğleden önce', self.fetch(page.encode('cp1254'), 'text/html'))
+        page = '<html><meta charset="windows-1254"><p>Çalışma öğleden önce</p></html>'
+        # Valid UTF-8 wins over a stale <meta>, and the response header wins over both.
+        self.assertIn('Çalışma öğleden önce', self.fetch(page.encode('utf-8'), 'text/html'))
+        self.assertIn('Çalışma öğleden önce', self.fetch(page.replace('1254', '1252').encode('cp1254'),
+                                                         'text/html; charset=windows-1254'))
+        # A <meta> cannot pick a codec that is not a web text encoding, nor one it could not be read in.
+        for name in ('punycode', 'utf-7', 'utf-16', 'yok'):
+            with self.subTest(name=name):
+                self.assertIn('\ufffd', self.fetch(b'<html><meta charset="' + name.encode() + b'"><p>\xfd</p></html>', 'text/html'))
+
+
 if __name__ == '__main__':
     unittest.main()

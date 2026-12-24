@@ -2361,7 +2361,7 @@ def _fetch_html(url, complete=False, budget=None):
                 if complete:
                     return None  # never compare headings from a truncated response
                 raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
-            return raw.decode(response.headers.get_content_charset() or 'utf-8', 'replace')
+            return raw.decode(response.headers.get_content_charset() or _meta_charset(raw), 'replace')
 
     def run():
         try:
@@ -13505,6 +13505,19 @@ def _web_charset(name):
     return 'utf-8'
 
 
+def _meta_charset(raw):
+    """The codec of an HTML body whose response header names none: utf-8 when the bytes are valid
+    utf-8, else the one its <meta> declares near the top, as older Turkish sites do (windows-1254).
+    """
+    try:
+        raw.decode('utf-8')
+        return 'utf-8'
+    except UnicodeDecodeError:
+        found = re.search(rb'<meta\b[^>]*?\bcharset\s*=\s*["\']?\s*([A-Za-z0-9._:-]+)', raw[:4096], re.I)
+    codec = _web_charset(found.group(1).decode('ascii')) if found else 'utf-8'
+    return 'utf-8' if codec.startswith(('utf-16', 'utf-32')) else codec  # a readable <meta> rules them out
+
+
 def _agent_fetch_source(url):
     from html.parser import HTMLParser
     from urllib.parse import urljoin
@@ -13513,7 +13526,11 @@ def _agent_fetch_source(url):
     if mime and not (mime.startswith('text/') or mime in ('application/xhtml+xml', 'application/json', 'application/xml')):
         raise ValueError('This source is not text; use download for a media file.')
     charset = re.search(r'charset\s*=\s*[\"\']?([A-Za-z0-9._-]+)', fetched['content_type'], re.I)
-    text = fetched['body'].decode(_web_charset(charset.group(1) if charset else 'utf-8'), 'replace')
+    if charset:
+        codec = _web_charset(charset.group(1))
+    else:
+        codec = _meta_charset(fetched['body']) if mime in ('', 'text/html', 'application/xhtml+xml') else 'utf-8'
+    text = fetched['body'].decode(codec, 'replace')
     if '\0' in text:
         raise ValueError('The source body is not plain text.')
 
