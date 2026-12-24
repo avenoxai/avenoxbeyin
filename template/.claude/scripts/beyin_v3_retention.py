@@ -69,6 +69,7 @@ PRUNE_BATCH = 500
 COMPACT_BATCH = 5000
 CHECK_INTERVAL_SECONDS = 86400
 MARK_INTERVAL_SECONDS = 86400
+CLOCK_JUMP_SECONDS = 180 * 86400
 TEMP_MAX_AGE_SECONDS = 86400
 JEV_CACHE_MAX_AGE_SECONDS = 86400  # the cache_ttl cap in beyin_v3_jev_client._validated
 SESSION_MARKER_MAX_AGE_SECONDS = 24 * 3600  # as beyin_v3_dedupe/parallel/context_fill session files
@@ -617,6 +618,12 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
                 last = None
             if last is not None and 0 <= now - last < CHECK_INTERVAL_SECONDS:
                 return dict(result, status='throttled')
+            if last is not None and now - last > CLOCK_JUMP_SECONDS:
+                # A long break, or a clock a year ahead, which would age the whole window at once.
+                # Note the time; the next check deletes, unless the date has been corrected by then.
+                _record_mark(db, now)
+                db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)', (CHECK_KEY, repr(float(now))))
+                return dict(result, status='waiting')
             result['events_removed'] = prune_events(db, now, batch)
             if result['events_removed'] < batch:
                 # Backlog gone: wait a day. A full batch lets the next drain continue.
