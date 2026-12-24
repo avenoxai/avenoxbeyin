@@ -929,7 +929,7 @@ def tek_cagri(agy, model, istem, cwd, dosya, cikti_kok, ad, zaman_asimi, motor="
             hata_metni = "agy yanıt vermedi"
         kayit["hata"] = kota or (agy_hatasi[:400] or str(sonuc.get("response") or "").strip()[:400]
                                  or hata_metni[-400:] or f"agy çıkış kodu {kod}")
-        if not kota and re.search(r"(unknown|flag|option).*--(mode|sandbox)|--(mode|sandbox).*(unknown|flag|option)",
+        if not kota and re.search(r"(unknown|flag|option).*--(mode|sandbox)\b|--(mode|sandbox)\b.*(unknown|flag|option)",
                                   f"{agy_hatasi}\n{hata_metni}", re.I):
             kayit["hata"] = ("agy `--mode plan` ya da `--sandbox` bayrağını tanımadı; agy'yi güncelle. "
                              "kulak-goz modeli yalnız okuma kipinde çalıştırır. agy: " + kayit["hata"][:200])
