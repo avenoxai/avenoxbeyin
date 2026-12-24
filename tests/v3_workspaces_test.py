@@ -86,6 +86,15 @@ class WorkspacesTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(workspaces.matching_workspace_ids(self.vault, query), expected)
 
+    def test_lowercase_dotless_and_dotted_i_stay_two_letters(self):
+        # "tip" (type) and "sinir" (nerve) are words of their own, not the workspaces "Tıp" and "Sınır".
+        for ident, name in (('tip-fak', 'Tıp'), ('snr', 'Sınır')):
+            workspaces.create_workspace(self.vault, ident, name=name)
+        for query, expected in (('bu tip hatası', []), ('sinir bozucu hata', []), ('tıp sınavı', ['tip-fak']),
+                                ('TIP sınavı', ['tip-fak']), ('SINIR planı', ['snr'])):
+            with self.subTest(query=query):
+                self.assertEqual(workspaces.matching_workspace_ids(self.vault, query), expected)
+
     def test_a_name_written_exactly_is_not_mixed_with_its_dotless_twin(self):
         for name in ('kir', 'kır'):
             workspaces.create_workspace(self.vault, 'w-' + str(len(name.encode())), name=name)

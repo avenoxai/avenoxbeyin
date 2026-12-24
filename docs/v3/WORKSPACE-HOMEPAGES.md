@@ -18,7 +18,8 @@ notun frontmatter'ındaki `workspace_readers: [bakim]`, mevcut sahibine ek olara
 `id`, `source` ve not gövdesindeki sonraki adım döner; ikinci esas not üretilmez.
 Normal `context "Bakım Odası’nda pompa bakımına nereden devam ederim?"` sorgusu
 da kayıtlı tek aktif Workspace adını bulursa aynı kapsamı kullanır. Ad büyük ya da
-küçük harfle, `İ`/`i` ve `I`/`ı` ayrımı olmadan yazılabilir. Birden çok
+küçük harfle yazılabilir (`İZMİR`, `IZMIR`, `izmir`); küçük yazılan `ı` ile `i` ayrı
+harftir, "bu tip hata" sorgusu `Tıp` alanını seçmez. Birden çok
 aktif alan adı geçtiğinde kapsam daraltmadan arar ve sonuçta `project: null`
 ile `named_workspaces` listesini döndürür; `--project` açıkça seçildiğinde o
 seçim önceliklidir. Hiç alan adı geçmeyen genel arama önceki gibi çalışır.
