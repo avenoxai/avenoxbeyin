@@ -2352,7 +2352,9 @@ class SyncEngine:
             )
         _refuse_configuration_source(source)
         if len(parts) >= 2 and folded[0] not in NOTE_CREATE_RESERVED_ROOTS:
-            if parts[0] in ('notes', 'knowledge'):
+            # A vault whose own folder is spelled Notes/ keeps it; note_create resolves notes/ to it.
+            if folded[0] in ('notes', 'knowledge') and (
+                    parts[0] == folded[0] or parts[0] in os.listdir(self.root)):
                 return
             from beyin_v3_projects import candidate_project_folders
             candidates = candidate_project_folders(self.root)
@@ -2407,7 +2409,11 @@ class SyncEngine:
         self._check_note_create_source(source)
         self._check_note_create_path(source)
         metadata = dict(metadata or {})
-        from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs
+        from beyin_v3_notes import check_idempotency_key, evidence_refs as note_evidence_refs, source_path
+        # On macOS and Windows another letter case of an existing folder opens that folder. Write and
+        # read back under its stored spelling, as note-edit does; the index knows no other.
+        refuse_unicode_alias(self.root, source)
+        source = source_path(self, source).relative_to(self.root).as_posix()
         # The key and refs may also arrive in metadata; the key never reaches frontmatter.
         for field, value in (('idempotency_key', idempotency_key), ('evidence_refs', evidence_refs)):
             if value is not None and metadata.get(field, value) != value:
