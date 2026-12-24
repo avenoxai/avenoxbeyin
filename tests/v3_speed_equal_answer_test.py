@@ -6,6 +6,7 @@ import itertools
 import random
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -134,6 +135,43 @@ class RememberedGateTest(unittest.TestCase):
                 self.assertEqual(core.sensitive_source(source), expected, source)
                 self.assertEqual(core.sensitive_source(source), expected, source)
         self.assertFalse(core.sensitive_source(None))
+
+
+class CertifiedSupersedesTest(unittest.TestCase):
+    def test_the_certificate_gives_the_answer_of_decoding_every_note(self):
+        import beyin_v3_learning as learning
+        import beyin_v3_sync as sync
+        with tempfile.TemporaryDirectory() as folder:
+            vault, state = Path(folder).resolve() / 'vault', Path(folder).resolve() / 'state'
+            vault.mkdir()
+            note = lambda name, extra='': (vault / (name + '.md')).write_text(f'---\nid: {name}\n{extra}---\nMetin {name}.\n', encoding='utf-8')
+            engine = sync.SyncEngine(vault, state)
+
+            def answers():
+                with engine.store._connect() as db:
+                    certified = learning._verified_map(db)
+                    short = engine._supersedes_issues(db)
+                    with patch.object(learning, '_verified_map', lambda db: None):
+                        self.assertEqual(short, engine._supersedes_issues(db))
+                return certified, short
+
+            for name in 'abc':
+                note(name)
+            engine.sync()
+            self.assertEqual(answers(), ('independent', ([], True)))
+            note('b', 'supersedes: [a]\n')
+            engine.sync()
+            self.assertEqual(answers()[1], ([], False))
+            note('b', 'supersedes: [yok]\n')
+            engine.sync()
+            self.assertEqual(len(answers()[1][0]), 1)
+            note('b')
+            engine.sync()
+            self.assertEqual(answers(), ('independent', ([], True)))
+            with engine.store._connect() as db:  # another writer, without a sync
+                db.execute("INSERT INTO records VALUES ('d', ?)", ('{"id":"other","supersedes":["yok"]}',))
+            certified, (issues, independent) = answers()
+            self.assertEqual((certified, len(issues), independent), (None, 1, False))
 
 
 if __name__ == '__main__':

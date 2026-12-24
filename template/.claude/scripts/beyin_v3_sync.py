@@ -1020,11 +1020,11 @@ class SyncEngine:
     def _source_identity(path):
         """One file under another spelling (case-insensitive volume) is one source."""
         try:
-            stat = path.stat()
+            info = os.stat(path)
         except (OSError, ValueError):
-            stat = None
-        if stat is not None and stat.st_ino:
-            return stat.st_dev, stat.st_ino
+            info = None
+        if info is not None and info.st_ino:
+            return info.st_dev, info.st_ino
         return unicodedata.normalize('NFC', os.path.normcase(str(path)))
 
     def _canonical_refs(self, metadata):
@@ -1248,7 +1248,7 @@ class SyncEngine:
                     # Same order as the ordinary scan: the alias check first, then the stat
                     # whose signature is looked up, so a replacement during the alias check
                     # shows up as a changed signature.
-                    if view_identities and self._source_identity(Path(entry.path)) in view_identities:
+                    if view_identities and self._source_identity(entry.path) in view_identities:
                         return None
                     st = source_stat(entry.path, follow_symlinks=False)
                     if not stat.S_ISREG(st.st_mode) or getattr(st, 'st_reparse_tag', 0):
@@ -1765,6 +1765,14 @@ class SyncEngine:
     @staticmethod
     def _supersedes_issues(db):
         """Return diagnostics and whether exact ids suffice for topic lookup."""
+        try:
+            # An earlier sync certified aligned ids and no edge, and triggers end the certificate with
+            # any later write to either table: then every payload would be decoded to find that again.
+            from beyin_v3_learning import _verified_map
+            if _verified_map(db) == 'independent':
+                return [], True
+        except (ImportError, sqlite3.Error):
+            pass
         # Preserve full decoding and diagnostic order. An empty string is
         # itself a broken reference in legacy data, unlike an empty list.
         rows, aligned = [], True
