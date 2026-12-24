@@ -60,6 +60,7 @@ class HookBytecodeCacheTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         self.scripts = self.vault / '.claude/scripts'
         shutil.rmtree(self.scripts / '__pycache__', ignore_errors=True)
+        shutil.rmtree(self.cache, ignore_errors=True)  # the commands above keep theirs there too
 
     def hook(self, session, state=None, *flags, **env):
         payload = {'session_id': session, 'hook_event_name': 'UserPromptSubmit', 'cwd': str(self.vault),
@@ -83,6 +84,32 @@ class HookBytecodeCacheTest(unittest.TestCase):
         written = compiled.stat().st_mtime_ns
         self.hook('two')
         self.assertEqual(compiled.stat().st_mtime_ns, written)
+
+    def test_the_hook_program_itself_is_kept_and_follows_its_source(self):
+        self.hook('one')
+        [compiled] = self.cached('beyin_v3_hook_main')
+        written = compiled.stat().st_mtime_ns
+        self.hook('two')
+        self.assertEqual(compiled.stat().st_mtime_ns, written)
+        marker = self.root / 'version.txt'
+        program = self.scripts / 'beyin_v3_hook_main.py'
+        program.write_text(program.read_text(encoding='utf-8').replace(
+            '\ndef main(', f"\nPath({str(marker)!r}).write_text(__name__ + Path(__file__).name)\n\n\ndef main(", 1), encoding='utf-8')
+        self.assertIn('kuantum.md', self.hook('three'))
+        self.assertEqual(marker.read_text(), '__main__beyin_v3_hook.py')
+
+    def test_a_missing_hook_program_is_quiet_only_during_an_update(self):
+        (self.scripts / 'beyin_v3_hook_main.py').unlink()
+        command = [sys.executable, str(self.scripts / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state)]
+        for harness, event, answer in (('claude', 'Stop', {}), ('antigravity', 'Stop', {'decision': 'stop'})):
+            def run():
+                return subprocess.run([*command, '--harness', harness, '--event', event], input='{}', capture_output=True,
+                                      text=True, encoding='utf-8', env=self.env, timeout=60)
+            self.assertNotEqual(run().returncode, 0)
+            (self.state / 'update-journal.json').write_text('{}', encoding='utf-8')
+            done = run()
+            self.assertEqual((done.returncode, json.loads(done.stdout)), (0, answer), done.stderr)
+            (self.state / 'update-journal.json').unlink()
 
     def test_only_beyin_modules_are_kept(self):
         self.hook('one')

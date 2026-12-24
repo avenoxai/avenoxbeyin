@@ -65,40 +65,55 @@ class _OwnModulesOnly:
 
 
 def _use_cache(spec):
-    """Fetch this module's code through the cache folder outside the vault.
-
-    Python's own .pyc is not used: it checks only the source's time and size, and a file cut short
-    by a full disk would fail every later import. Here one hash covers the source and the stored code
-    together, so an old body under a new header fails too; whatever does not match is compiled again
-    and replaced."""
+    """Fetch this module's code through the cache folder outside the vault (_cached_code)."""
     plain = type(spec.loader)
     if plain.__name__ != 'SourceFileLoader':
         return
 
     class Cached(plain):
         def get_code(self, fullname):
-            source = self.get_data(self.path)
-            try:
-                import hashlib
-                import marshal
-                key = hashlib.sha256(repr((sys.version, sys.flags.optimize, self.path)).encode('utf-8', 'replace'))
-                path = os.path.join(_CACHE[0], fullname + '.' + key.hexdigest()[:16] + '.bin')
-                key.update(source)
-                key = hashlib.sha256(key.digest())  # fixed length, so source and body cannot run together
-            except Exception:
-                return self.source_to_code(source, self.path)
-            try:
-                with open(path, 'rb') as stored:
-                    data = stored.read()
-                if data[:32] == _seal(key, data[32:]):
-                    return marshal.loads(data[32:])
-            except Exception:
-                pass  # missing or unreadable: compile and try to replace it
-            code = self.source_to_code(source, self.path)
-            _store(path, key, marshal, code)
-            return code
+            return _cached_code(self.path, self.get_data(self.path), self.source_to_code)
 
     spec.loader = Cached(spec.loader.name, spec.loader.path)
+
+
+def code_of(path):
+    """The code of one Beyin file that is run rather than imported, from the cache when it is on."""
+    with open(path, 'rb') as stream:
+        source = stream.read()
+
+    def compiled(data, filename):
+        return compile(data, filename, 'exec', dont_inherit=True)
+    return _cached_code(path, source, compiled) if _CACHE[0] is not None else compiled(source, path)
+
+
+def _cached_code(source_path, source, source_to_code):
+    """The compiled source, read from the cache folder or compiled and stored there.
+
+    Python's own .pyc is not used: it checks only the source's time and size, and a file cut short
+    by a full disk would fail every later import. Here one hash covers the source and the stored code
+    together, so an old body under a new header fails too; whatever does not match is compiled again
+    and replaced."""
+    try:
+        import hashlib
+        import marshal
+        key = hashlib.sha256(repr((sys.version, sys.flags.optimize, source_path)).encode('utf-8', 'replace'))
+        module = os.path.basename(source_path).removesuffix('.py')
+        path = os.path.join(_CACHE[0], module + '.' + key.hexdigest()[:16] + '.bin')
+        key.update(source)
+        key = hashlib.sha256(key.digest())  # fixed length, so source and body cannot run together
+    except Exception:
+        return source_to_code(source, source_path)
+    try:
+        with open(path, 'rb') as stored:
+            data = stored.read()
+        if data[:32] == _seal(key, data[32:]):
+            return marshal.loads(data[32:])
+    except Exception:
+        pass  # missing or unreadable: compile and try to replace it
+    code = source_to_code(source, source_path)
+    _store(path, key, marshal, code)
+    return code
 
 
 def _seal(key, body):
