@@ -212,7 +212,9 @@ class ShellEditReminderTest(unittest.TestCase):
                 self.shell(name, command, lambda: self.write(source, 'x\n', append=True), tool=tool)
                 self.assertEqual(self.stop(name).get('decision'), 'block')
                 os.utime(self.vault / source, (old, old))
-        # A bracket pattern still matches as a pattern, and a read of a bracket name stays quiet.
+        # A bracket pattern still matches as a pattern, also beside a note of that very name,
+        # and a read of a bracket name stays quiet.
+        os.utime(self.write('notes/[a-t].md', '# x\n'), (old, old))
         self.prompt('pattern', 'düzenle')
         self.shell('pattern', "sed -i 's/x/y/' notes/[a-t].md", lambda: self.write('notes/t.md', 'y\n', append=True))
         self.assertEqual(self.stop('pattern').get('decision'), 'block')

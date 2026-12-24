@@ -452,17 +452,15 @@ class _Probe:
         """A path, or the names its last component matches as a glob in one listed directory.
 
         A note can be named `[Taslak] plan.md`: a path that exists as written is that note."""
-        if not _GLOB.search(str(path)):
+        if not _GLOB.search(path.name):
             return [path]
         if self.stats >= MAX_STATS or self.relative_dir(path.parent) is None:
             return []
         self.stats += 1
-        if os.path.lexists(path):
-            return [path]
+        matches = [path] if os.path.lexists(path) else []
         if _GLOB.search(str(path.parent)):
-            return []
+            return matches
         import fnmatch
-        matches = []
         try:
             with os.scandir(path.parent) as entries:
                 for count, entry in enumerate(entries):
@@ -471,7 +469,7 @@ class _Probe:
                     if fnmatch.fnmatchcase(entry.name, path.name):
                         matches.append(path.parent / entry.name)
         except (OSError, ValueError):
-            return []
+            return matches
         return sorted(matches)
 
     def relative_dir(self, path):
@@ -569,7 +567,7 @@ def shell_edit(payload, vault, state=None, *, harness='claude', observed_paths=N
             limit = len(bases) + MAX_DIRS
             for match in _CHANGE_DIR.finditer(command):
                 folder = match.group(1).strip('\'"')
-                if folder.startswith('~'):
+                if folder == '~' or folder.startswith(('~/', '~\\')):  # ~baska hesap sorgusu ister
                     folder = os.path.expanduser(folder)
                 if not folder or '$' in folder or '`' in folder or folder.startswith('~'):
                     continue
