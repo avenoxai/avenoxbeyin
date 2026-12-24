@@ -257,6 +257,8 @@ class Flow(unittest.TestCase):
                 reader.ask.assert_called_once()
                 self.prompt=reader.ask.call_args.args[0]
             self.assertTrue((self.dest/"REPORT.md").is_file())
+            for name, key in (("REPORT.md", "report_sha256"), ("sources.json", "sources_sha256")):
+                self.assertEqual(counts[key], r.hashlib.sha256((self.dest/name).read_bytes()).hexdigest())
             if not monthly:
                 self.assertNotIn(raw[0]["text"],(self.dest/"packet.json").read_text("utf8"))
                 if counts["proposals"] and not real:

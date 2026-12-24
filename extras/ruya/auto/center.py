@@ -120,6 +120,28 @@ def _report(path, label):
     return "Rapor erişilemiyor"
 
 
+def _review_link(folder, label, counts, shown):
+    """Check old reports against live note permissions without editing the report or its decisions."""
+    report = folder / "REPORT.md"
+    if not _plain_file(report):
+        return "Rapor erişilemiyor"
+    try:
+        refs = _load(folder / "sources.json", digest=counts.get("sources_sha256"))["notes"]
+        count = counts["selected_notes"]
+        if (not isinstance(refs, dict) or type(count) is not int or not 0 <= count <= len(refs)
+                or report.stat().st_size > 8_000_000):
+            raise ValueError("Incomplete report evidence")
+        raw = report.read_bytes()
+        if "report_sha256" in counts or "sources_sha256" in counts:
+            if not counts.get("sources_sha256") or counts.get("report_sha256") != sha256(raw).hexdigest():
+                raise ValueError("Changed report")
+        if shown(list(refs.values()), raw.decode("utf-8-sig")):
+            return _report(report, label)
+    except (KeyError, OSError, ValueError, TypeError, RecursionError):
+        pass
+    return f"{label} · {HIDDEN}"
+
+
 def _section(title, rows, empty="Kayıt yok."):
     return f"## {title}\n\n" + ("\n".join(f"- {line}" for line in rows) or empty)
 
@@ -445,7 +467,7 @@ def _reports(private, project, now, rows, shown):
         counts = status["counts"]
         info = " · ".join(f"{_num(counts.get(key))} {label}" for key, label in fields)
         label = ("Hafta" if mode == "weekly" else "Ay") + " · " + date.fromisoformat(status["period_end"]).isoformat()
-        link = _report(folder / "REPORT.md", label)
+        link = _review_link(folder, label, counts, shown)
         rows["reports"].append(link)
         rows[title].append(f"{link} · {info}")
         coverage = _load(folder / "coverage.json")

@@ -271,6 +271,8 @@ def run_review(mode,end,now,dest,*,probe=False):
     atom(dest/"sources.json",sources)
     atom(dest/"coverage.json",dict(scope=scope,usage=elapsed))
     atom(dest/"REPORT.md",text)
+    for name, key in (("sources.json", "sources_sha256"), ("REPORT.md", "report_sha256")):
+        summary[key] = hashlib.sha256((dest/name).read_bytes()).hexdigest()
     return summary
 
 
