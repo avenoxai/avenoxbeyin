@@ -9,6 +9,7 @@ bloklarını ayrıştırır (`ayristir`) ve kurulum durumunu salt okunur denetle
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -213,10 +214,6 @@ def _load_core_modules(vault: Path) -> tuple[dict[str, ModuleType] | None, str |
             sys.modules[name] = mod
             spec.loader.exec_module(mod)
             mods[name] = mod
-        # An older core has no homepages; a page that still carries their cells is then left out.
-        homepages = scripts_dir / "beyin_v3_homepages.py"
-        if homepages.is_file():
-            mods["beyin_v3_homepages"] = importlib.import_module("beyin_v3_homepages")
         return mods, None
     except Exception as exc:
         return None, f"core_load_error:{exc}"
@@ -432,32 +429,29 @@ def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
 
 def _homepage_sources_allowed(
     vault: Path,
-    page: Path,
-    body: str,
+    raw_bytes: bytes,
     policy: dict[str, list[str]] | None,
     core: dict[str, ModuleType],
     state_dir: Path,
-    seen: frozenset[Path],
 ) -> bool:
-    """A workspace homepage shows values of other notes: each of those must be shareable too."""
-    homepages = core.get("beyin_v3_homepages")
-    if homepages is None or page in seen or len(seen) >= 64:
-        return False
-    cells = list(homepages.CELL.finditer(body))
-    if len(cells) != body.count("<!-- beyin-field:"):
-        return False
+    """A workspace homepage shows values of other notes: each of those must be shareable too.
+
+    The core decides on the index whether the page still stands for its sources (a value removed
+    from its source, another note at the old path, a retired source); then every source passes
+    this pack's own gates. Found by content, so the bytes exported are the bytes the core checked.
+    """
+    digest = hashlib.sha256(raw_bytes).hexdigest()
     try:
-        names = {homepages._binding(cell[1])["source"] for cell in cells}
-    except (KeyError, TypeError, ValueError):
+        store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
+        pages, _ = store._eligible(records=[r for r in store._records() if r.get("source_sha256") == digest])
+    except Exception:  # no index on this machine, a locked or an older one: nothing vouches for the values
         return False
+    names = {item["source"] for page in pages for item in page.get("homepage_dependencies", [])}
     for name in names:
         source = _safe_rel_md_path(vault, name)
-        if source is None:
+        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[0] is None:
             return False
-        text, _ = _read_vault_note(vault, source, policy, core, state_dir, [], [], [0], seen | {page})
-        if text is None:
-            return False
-    return True
+    return bool(pages)
 
 
 def _read_vault_note(
@@ -469,7 +463,6 @@ def _read_vault_note(
     included: list[str],
     skipped: list[dict[str, str]],
     budget: list[int],
-    seen: frozenset[Path] = frozenset(),
 ) -> tuple[str | None, dict[str, object] | None]:
     rel = target.relative_to(vault).as_posix() if target.is_relative_to(vault) else str(target)
     if _has_link_in_chain(vault, target):
@@ -525,8 +518,8 @@ def _read_vault_note(
         skipped.append({"source": rel, "reason": "contains_secret"})
         return None, None
 
-    if "<!-- beyin-field:" in body and not _homepage_sources_allowed(
-            vault, target, body, policy, core, state_dir, seen):
+    if (core["beyin_v3"].MemoryStore._homepage_dependent([dict(record, text=body)])
+            and not _homepage_sources_allowed(vault, raw_bytes, policy, core, state_dir)):
         skipped.append({"source": rel, "reason": "homepage_source_blocked"})
         return None, None
 
