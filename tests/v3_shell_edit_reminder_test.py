@@ -185,6 +185,8 @@ class ShellEditReminderTest(unittest.TestCase):
             'append': ("printf 'Claude'un notu\\n' >> notes/a.md", lambda: self.write('notes/a.md', 'x\n', append=True), 'Bash'),
             'glob': ("sed -i 's/eski/yeni/' notes/*.md", lambda: self.write('notes/b.md', 'glob\n', append=True), 'Bash'),
             'cd': ('cd notes && tee -a a.md < /dev/null', lambda: self.write('notes/a.md', 'tee\n', append=True), 'Bash'),
+            'cd-escaped': ('cd Kasa\\ Adim && echo x >> not.md',
+                           lambda: self.write('Kasa Adim/not.md', 'x\n', append=True), 'Bash'),
             'powershell': ('Add-Content -Path "notes/a.md" -Value x', lambda: self.write('notes/a.md', 'ps\n', append=True),
                            'PowerShell'),
         }
@@ -903,6 +905,51 @@ class ShellEditUnitTest(unittest.TestCase):
                 self.module.markdown_tokens(r'echo x >> notes/Şifre\ Notu.md', powershell=False),
                 ['notes/Şifre Notu.md'],
             )
+
+    def test_unquoted_cd_folder_reads_backslashes_as_its_shell_does(self):
+        # POSIX: a backslash escapes the next character. PowerShell: it separates folders, so its
+        # rows name an existing folder only on Windows.
+        windows = os.name == 'nt'
+        with tempfile.TemporaryDirectory(prefix='v3-shell-cd-escape-') as folder:
+            root = Path(folder).resolve()
+            vault, log = root / 'vault', root / 'log.jsonl'
+            issued = int(time.time()) - 100
+            names = ('Kasa Adim/not.md', 'Kasa Adim/alt/not.md', 'Kasa/not.md', 'Kasa/Alt/not.md',
+                     "R&D; Ali'nin'/not.md")
+            for name in names:
+                (vault / name).parent.mkdir(parents=True, exist_ok=True)
+                (vault / name).write_text('x\n', encoding='utf-8')
+            absolute = (vault / 'Kasa Adim').as_posix().replace(' ', '\\ ')
+            if windows:
+                absolute = '/' + absolute[0].lower() + absolute[2:]  # Git Bash: /c/...
+            for tool, command, target, seen in (
+                    ('Bash', 'cd Kasa\\ Adim && echo x >> not.md', names[0], True),
+                    ('Bash', 'cd Kasa\\ Adim/alt && echo x >> not.md', names[1], True),
+                    ('Bash', 'cd Kasa\\ Adim; cd alt; echo x >> not.md', names[1], True),
+                    ('Bash', 'cd Kasa\\ Adim\\\n  && echo x >> not.md', names[0], True),
+                    ('Bash', 'cd ' + absolute + ' && echo x >> not.md', names[0], True),
+                    ('Bash', "cd R\\&D\\;\\ Ali\\'nin\\' && echo x >> not.md", names[4], True),
+                    ('Bash', 'cd "Kasa Adim" && echo x >> not.md', names[0], True),
+                    ('Bash', 'cd Kasa\\ Adim && echo x >> not.md', names[2], False),
+                    ('Bash', 'cd Kasa\\Alt; echo x >> not.md', names[3], False),
+                    ('Bash', 'cd Kasa/"Alt Klasor" && echo x >> not.md', names[3], False),
+                    ('PowerShell', 'cd Kasa\\ Adim; Add-Content not.md x', names[0], False),
+                    ('PowerShell', 'cd Kasa\\Alt; Add-Content not.md x', names[3], windows),
+                    ('PowerShell', 'cd .\\Kasa; Add-Content not.md x', names[2], windows),
+                    ('PowerShell', 'cd Kasa\\ ; Add-Content not.md x', names[2], windows),
+                    ('PowerShell', 'cd "Kasa Adim"; Add-Content not.md x', names[0], True)):
+                with self.subTest(tool=tool, command=command, target=target):
+                    for name in names:
+                        at = issued + 3 if name == target else issued - 600
+                        os.utime(vault / name, (at, at))
+                    log.write_text(''.join(json.dumps(row) + '\n' for row in (
+                        {'type': 'user', 'timestamp': stamp(issued - 1), 'message': {'content': 'tur'}},
+                        {'type': 'assistant', 'timestamp': stamp(issued), 'cwd': str(vault), 'message': {'content': [
+                            {'type': 'tool_use', 'id': 't', 'name': tool, 'input': {'command': command}}]}},
+                        {'type': 'user', 'timestamp': stamp(issued + 6), 'message': {'content': [
+                            {'type': 'tool_result', 'tool_use_id': 't', 'content': 'ok'}]}})), encoding='utf-8')
+                    found = self.module.shell_edit({'transcript_path': str(log), 'cwd': str(vault)}, vault, root / 'state')
+                    self.assertEqual(found, {'at': float(issued), 'knowledge': False} if seen else None)
 
     def test_network_paths_are_looked_up_only_on_the_vault_share(self):
         # A transcript names any host; only the vault's own share can hold a vault file. A vault on
