@@ -30,7 +30,7 @@ CHECKPOINT_HEADING = (f'## 2026-11-27 01:05 · video · {SHORT} <!-- beyin-check
                       f'- {MARKER}\n<!-- /beyin-checkpoint:{"a" * 64} -->\n')
 
 
-def last_session(own_first=False, filler=120):
+def last_session(own_first=False, filler=240):
     other = ('## 2026-11-27 01:30 · other · A parallel session wrote this card last · aaaaaaaa\n'
              '- What: parallel work. ' + 'Filler sentence for the newest card. ' * filler + '\n')
     own = (f'## 2026-11-27 01:05 · video · Rendered the second episode · {SHORT}\n'
@@ -206,7 +206,7 @@ class CompactHookTest(unittest.TestCase):
         path = self.companion / 'Last-Session.md'
         current = path.read_text(encoding='utf-8')
         newer = ('## 2099-01-01 09:00 · other · A parallel session wrote this card last · aaaaaaaa\n'
-                 '- What: parallel work. ' + 'Filler sentence for the newest card. ' * 120 + '\n\n')
+                 '- What: parallel work. ' + 'Filler sentence for the newest card. ' * 240 + '\n\n')
         self.write(current.replace('# Last session\n\n', '# Last session\n\n' + newer, 1))
         text = self.opening('compact')
         self.assertIn(HEADER, text)
