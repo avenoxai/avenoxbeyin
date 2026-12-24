@@ -146,6 +146,21 @@ class OpenItemCarryTest(unittest.TestCase):
         self.assertNotIn('Nested detail', threads)
         self.assertNotIn('wrapped line', threads)
 
+    def test_code_or_a_line_wrapped_to_the_margin_does_not_cut_the_standalone_list_short(self):
+        for name, detail, first in (
+                ('block', ('- Replace the valve.', '  ```sh', '  - npm test', '  ```', '  Then look again.'), 'Replace the valve.'),
+                ('block on a nested line', ('- Replace the valve.', '  - ```sh', '    npm test', '    ```'), 'Replace the valve.'),
+                ('margin', ('- Replace the valve,', 'but not before noon.'), 'Replace the valve, but not before noon.')):
+            with self.subTest(name):
+                self.write(self.last, '# Son oturum\n\n' + card(24, 18, 'a0000001')
+                           + card(23, 10, 'b0000002', '**Açık:**', *detail, '- Order the fuse.', '', 'Done for today.'))
+                self.write(self.threads, THREADS)
+                self.assertEqual(self.compact()['files']['Last-Session.md']['open_items_carried'], 2)
+                threads = self.threads.read_text(encoding='utf-8')
+                self.assertIn(f'- Açık: {first} (kart:', threads)
+                self.assertIn('- Açık: Order the fuse. (kart:', threads)
+                self.assertNotIn('npm test', threads)
+
     def test_empty_open_label_in_a_list_does_not_carry_its_sibling(self):
         recent = card(24, 18, 'a0000001')
         sibling = '- **Sonuç:** this is a sibling list item.'

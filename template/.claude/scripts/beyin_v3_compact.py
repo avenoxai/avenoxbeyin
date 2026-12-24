@@ -927,22 +927,28 @@ def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
 def _following_open_list(lines, start, moved):
     """Sibling list items below an empty open-work label, blank lines between skipped, each whole.
 
-    A deeper-indented line belongs to the item above it: a wrapped line joins that item's text,
-    a nested item stays with its parent in the archive, and the next sibling is still read, so
-    no item is carried cut short and none after it is silently left behind."""
-    items, indent, nested = [], None, False
+    A deeper-indented line belongs to the item above it, and so does one that _wraps it: a wrapped
+    line joins that item's text, a nested item or code block stays with its parent in the archive, and
+    the next sibling is still read, so no item is carried cut short and none after it is silently left behind."""
+    items, indent, nested, fence, in_item = [], None, False, None, item_line_fence()
     for index in range(start, len(lines)):
         if index not in moved:
             break
         line = lines[index].rstrip('\r\n')
-        if not line.strip():
-            continue
         body = line.lstrip(' ')
+        if fence:
+            if _close_fence(body, fence):
+                fence = None
+            continue
+        if not body.strip():
+            continue
+        if in_item(line):
+            nested = True
+            continue
         column = len(line) - len(body)
-        if indent is not None and column > indent:
-            if _open_fence(body):
-                break
-            if ITEM.match(body):
+        if indent is not None and (column > indent or _wraps(lines[index - 1], line)):
+            fence = _open_fence(body)
+            if fence or ITEM.match(body):
                 nested = True
             elif not nested and not OPEN_ITEM.match(body):  # an open-work line carries itself
                 items[-1] += ' ' + body.strip()
