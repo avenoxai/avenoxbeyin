@@ -2,6 +2,7 @@
 import bisect
 import copy
 from datetime import datetime, timedelta
+import functools
 import hashlib
 import io
 import json
@@ -1984,18 +1985,19 @@ _INVISIBLE = ('\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f'
               '\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb'
               '\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3'
               '\U0001d173-\U0001d17a\U000e0000-\U000e0fff')
-_LEAD = rf'(?:[^\S{_BREAK_CLASS}]|[{_INVISIBLE}])*'
 _HEADER_LINES = ('Latest receipt (', 'Receipt session=', 'V3 source-backed context',
                  "This session's own handoff card", 'Project rules [', 'Referenced writes at submission:')
 
 
-def _phrase_pattern(phrase):
+def _phrase_pattern(phrase, invisible):
     # The phrase as a reader sees it: an invisible character may follow any of its characters,
     # and a space may be any run of blank or invisible characters (a no-break space reads the same).
     # No two neighbouring runs accept the same character: the blank and invisible classes are
     # disjoint, and a letter before a space gets no invisible run of its own (the space run takes
     # them). A long invisible run then has one way to match, so the cost stays linear; overlapping
     # runs would be retried in every split. No possessive forms: the hook still imports on 3.10.
+    if not invisible:
+        return re.escape(phrase).replace(r'\ ', rf'[^\S{_BREAK_CLASS}]+')
     parts = []
     for at, ch in enumerate(phrase):
         if ch == ' ':
@@ -2005,13 +2007,23 @@ def _phrase_pattern(phrase):
     return ''.join(parts)
 
 
-# A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
-# opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
-_LABEL_LINE = re.compile(
-    rf'(?:^|(?<=[{_BREAK_CLASS}]))({_LEAD})'
-    rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{_LEAD}(?:[{_BREAK_CLASS}]|\Z)|'
-    + '|'.join(_phrase_pattern(phrase) for phrase in _HEADER_LINES) + ')'
-    r'.')
+@functools.lru_cache(maxsize=None)
+def _label_line(invisible):
+    """A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
+    opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
+
+    Compiled on first use: with the invisible classes in it the pattern takes some 15 ms, more than
+    any other work of a small prompt. Text without such a character gets the same answer from the
+    pattern without them."""
+    blank = rf'[^\S{_BREAK_CLASS}]'
+    lead = rf'(?:{blank}|[{_INVISIBLE}])*' if invisible else blank + '*'
+    return re.compile(
+        rf'(?:^|(?<=[{_BREAK_CLASS}]))({lead})'
+        rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{lead}(?:[{_BREAK_CLASS}]|\Z)|'
+        + '|'.join(_phrase_pattern(phrase, invisible) for phrase in _HEADER_LINES) + ')'
+        r'.')
+
+
 _ONE_LINE = str.maketrans(dict.fromkeys(_BREAKS, ' '))
 
 
@@ -2020,7 +2032,10 @@ def inert_labels(text):
 
     One ASCII character replaces the line's first visible one, so character, UTF-8 byte and
     UTF-16 budgets stay exact, as for client tags. Ordinary lines are left untouched."""
-    return _LABEL_LINE.sub(lambda match: match[1] + '(', text) if isinstance(text, str) else text
+    if not isinstance(text, str):
+        return text
+    pattern = _label_line(re.search(f'[{_INVISIBLE}]', text) is not None)
+    return pattern.sub(lambda match: match[1] + '(', text)
 
 
 # What retrieval appends where it cut a record (beyin_v3.CONTEXT_MARKER, unchanged since 3.x).
