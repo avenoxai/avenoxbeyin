@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
+import unicodedata
 
 START, END = "<!-- beyin-v3:start -->", "<!-- beyin-v3:end -->"
 # The installer writes each marker on a line of its own, so only a start marker that begins a line
@@ -75,6 +77,70 @@ def within(path, root):
         except (OSError, ValueError):
             continue
     return False
+
+
+def recorded_vault(state):
+    """The vault root this state's index is bound to (#593); None without an index or binding.
+
+    Read-only, like every check before the transaction: plan and update preflights call it too."""
+    database = state / "memory.sqlite3"
+    try:
+        if database.is_symlink() or not database.is_file():
+            return None  # the runtime reports a linked database itself
+        connection = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
+        finally:
+            connection.close()
+    except sqlite3.OperationalError as exc:
+        if "locked" in str(exc) or "busy" in str(exc):
+            raise ValueError("runtime/updater busy; retry after active work finishes") from exc
+        return None  # no metadata table yet: nothing is bound
+    except (OSError, sqlite3.Error):
+        return None
+    return row[0] if row and isinstance(row[0], str) else None
+
+
+def installed_vault(state):
+    """The vault folder this state was last installed for: the index binding, or, before the first scan
+    has made an index, the folder the last install or update recorded. None when neither says."""
+    bound = recorded_vault(state)
+    if bound is not None:
+        return bound
+    try:
+        record = json.loads((Path(state) / "last-update.json").read_text(encoding="utf-8"))
+        bound = record.get("vault") if isinstance(record, dict) else None
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return bound if isinstance(bound, str) else None
+
+
+def same_directory(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except (OSError, ValueError):
+        return False
+
+
+def same_spelling(bound, vault):
+    """The recorded vault is this folder, spelled with another letter case or Unicode form on a
+    volume that does not tell them apart (the runtime's same_vault_spelling rule)."""
+    def key(text):
+        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+    return "\0" not in bound and key(bound) == key(str(vault)) and same_directory(bound, vault)
+
+
+def gone(path):
+    """True only when nothing is at path. An unreadable or unreachable location is not proof."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 # By default Claude Code skips AGENTS.md whenever a CLAUDE.md exists; an import keeps it loaded once (#84).
 AGENTS_IMPORT = re.compile(r"(?m)(?:\A\ufeff|^)@(?:\./)?AGENTS\.md\s*$")
 CLAUDE_IMPORT = b"@AGENTS.md\n"

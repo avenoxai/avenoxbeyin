@@ -56,6 +56,8 @@ is_component_excluded = managed.is_component_excluded
 # _install has a local named `managed`; it reaches these through module names.
 AGENTS_BLOCK, inside_root = managed.AGENTS_BLOCK, managed.within
 unpaired_marker_line = managed.unpaired_marker_line
+recorded_vault, installed_vault = managed.recorded_vault, managed.installed_vault
+_gone, _same_directory, _same_spelling = managed.gone, managed.same_directory, managed.same_spelling
 other_hooks, OTHER_HOOKS_NOTE = managed.other_hooks, managed.OTHER_HOOKS_NOTE
 beyin_registrations, beyin_registrations_in = managed.beyin_registrations, managed.beyin_registrations_in
 # Antigravity PostToolUse tools that write files; mirrors ANTIGRAVITY_EDIT_MATCHER in beyin_v3_hook.py (#903).
@@ -525,13 +527,6 @@ def _names_vault(prefix, vault, resolve=True):
         same = lambda value: os.path.normcase(os.path.normpath(value))
         return (same(candidate) == same(os.path.abspath(vault)) or
                 (resolve and same(os.path.realpath(candidate)) == same(os.path.realpath(vault))))
-    except (OSError, ValueError):
-        return False
-
-
-def _gone(path):
-    try:
-        return not os.path.lexists(path)
     except (OSError, ValueError):
         return False
 
@@ -1141,52 +1136,10 @@ def switched_off_content(name, item, current, previous, kept, vault=None):
         raise ValueError("Hook file changed; preserve and reconcile " + name + " (content differs)") from None
 
 
-def recorded_vault(state):
-    """The vault root this state's index is bound to (#593); None without an index or binding.
-
-    Read-only, like every check before the transaction: plan and update preflights call it too."""
-    database = state / "memory.sqlite3"
-    try:
-        if database.is_symlink() or not database.is_file():
-            return None  # the runtime reports a linked database itself
-        connection = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        try:
-            row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
-        finally:
-            connection.close()
-    except sqlite3.OperationalError as exc:
-        if "locked" in str(exc) or "busy" in str(exc):
-            raise ValueError("runtime/updater busy; retry after active work finishes") from exc
-        return None  # no metadata table yet: nothing is bound
-    except (OSError, sqlite3.Error):
-        return None
-    return row[0] if row and isinstance(row[0], str) else None
-
-
-def _same_directory(first, second):
-    try:
-        return os.path.samefile(first, second)
-    except (OSError, ValueError):
-        return False
-
-
-def _same_spelling(bound, vault):
-    """The recorded vault is this folder, spelled with another letter case or Unicode form on a
-    volume that does not tell them apart (the runtime's same_vault_spelling rule)."""
-    def key(text):
-        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
-    return "\0" not in bound and key(bound) == key(str(vault)) and _same_directory(bound, vault)
-
-
-def _gone(path):
-    """True only when nothing is at path. An unreadable or unreachable location is not proof."""
-    try:
-        os.lstat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except (OSError, ValueError):
-        return False
-    return False
+def nothing_to_uninstall(vault, state):
+    return ValueError("Bu klasörde kaldırılacak bir Beyin kurulumu bulunamadı: " + str(vault) + " Bakılan state klasörü: " +
+                      str(state) + " Hiçbir şey değiştirilmedi. Klasörün yolunu kontrol et; kurulumda --state "
+                      "verdiysen aynı yolu yine --state ile ver.")
 
 
 def _pinned_state(vault):
@@ -1200,6 +1153,61 @@ def _pinned_state(vault):
         return path.resolve() if path.is_absolute() else None
     except (OSError, ValueError, UnicodeError, RuntimeError):
         return None
+
+
+def state_in_use_elsewhere(bound, vault, state):
+    """The recorded folder is there (or cannot be checked) and nothing shows that it reads another
+    state: this vault may be a copy, and the original still needs this state."""
+    old = Path(bound)
+    if _gone(old) or _same_directory(old, vault):
+        return False
+    other = _pinned_state(old) if old.is_dir() else None
+    return (other is None or os.path.normcase(str(other)) == os.path.normcase(str(state))
+            or _same_directory(other, state))
+
+
+def _has_record(state):
+    return any((state / name).is_file() for name in ("v3-install.json", "update-journal.json"))
+
+
+def state_for(vault, default, uninstall=False):
+    """The state folder a command without --state works on.
+
+    The default folder is keyed by the vault's path, so after a rename it is a new, empty one: the
+    install then saw only files nobody recorded, and the uninstall found nothing to remove. The pin in
+    the vault names the folder the install really used. It counts when that folder holds an install
+    record: for an uninstall always (which has its own check for a copied vault), for an install when
+    the state was made for this very folder or for one that is gone (stop_moved_vault names the way out)."""
+    pinned = _pinned_state(vault)
+    if pinned is None or not _has_record(pinned):
+        return default
+    bound = installed_vault(pinned)
+    if uninstall or (bound is not None and (bound == str(vault) or _same_spelling(bound, vault) or
+                                            (Path(bound).is_absolute() and _gone(bound)))):
+        return pinned
+    return default
+
+
+def stop_moved_vault(vault, state):
+    """Say that the folder was moved or renamed, before the conflicts that follow from it are listed."""
+    bound = installed_vault(state)
+    if bound is None or bound == str(vault) or not Path(bound).is_absolute() or not _gone(bound):
+        return
+    old = Path(bound)
+    back = ("Klasöre eski adını geri vermen yeterli (" + old.name + "), başka bir şey yapman gerekmez."
+            if old.parent == vault.parent else "Klasörü eski yerine geri taşıman yeterli, başka bir şey yapman gerekmez.")
+    raise ValueError(
+        "Bu klasör taşınmış ya da adı değişmiş. Beyin'in kurulu olduğu yol: " + bound + " Şimdiki yol: " + str(vault) +
+        " Hiçbir şey değiştirilmedi.\n" + back + "\nYeni yolda kullanmak için bu komutu çalıştır:\n" +
+        installer_command("--vault", vault, "--state", state, "--rebind-state"))
+
+
+def installer_command(*arguments):
+    """This installer's own command line, ready to paste into the system's terminal."""
+    words = [str(Path(__file__).resolve()), *map(str, arguments)]
+    if os.name == "nt":
+        return "py -3 " + subprocess.list2cmdline(words)
+    return shlex.join([sys.executable, *words])
 
 
 def vault_rebind(vault, state, manifest, allowed):
@@ -1224,14 +1232,11 @@ def vault_rebind(vault, state, manifest, allowed):
     if not old.is_absolute():
         raise ValueError("Rebind refused: the recorded vault path " + bound + " is not an absolute path on this "
                          "machine; this state was not created here")
-    if not _gone(old) and not _same_directory(old, vault):
-        other = _pinned_state(old) if old.is_dir() else None
-        if (other is None or os.path.normcase(str(other)) == os.path.normcase(str(state))
-                or _same_directory(other, state)):
-            raise ValueError("Rebind refused: " + bound + " still exists or cannot be checked, and it may be "
-                             "another copy of this vault using the same state. If it is a leftover, move or "
-                             "rename it and rerun; to keep both, install this copy with a copy of the state "
-                             "folder. See https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md")
+    if state_in_use_elsewhere(bound, vault, state):
+        raise ValueError("Rebind refused: " + bound + " still exists or cannot be checked, and it may be "
+                         "another copy of this vault using the same state. If it is a leftover, move or "
+                         "rename it and rerun; to keep both, install this copy with a copy of the state "
+                         "folder. See https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md")
     item = manifest.get("files", {}).get(".beyin-runtime.json")
     baseline = (base64.b64decode(item["installed_content"])
                 if isinstance(item, dict) and item.get("installed_content") else None)
@@ -1414,7 +1419,13 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
         updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
         journal_path = state / "update-journal.json"
         if not manifest_path.exists() and not journal_path.exists():
-            return {"status": "uninstalled", "restored": 0}
+            raise nothing_to_uninstall(vault, state)
+        bound = installed_vault(state)
+        if (bound is not None and bound != str(vault) and not _same_spelling(bound, vault)
+                and state_in_use_elsewhere(bound, vault, state)):
+            raise ValueError("Kaldırma durdu, hiçbir şey değiştirilmedi. Bu state klasörü başka bir kasaya ait: " + bound +
+                             " O klasör hala duruyor, bu klasör onun kopyası olabilir: " + str(vault) +
+                             " Kopyayı kaldırmak istiyorsan klasörü silmen yeterli.")
         # Read the record, plan and apply under the updater lock: a concurrent install cannot change
         # the record in between, and a stopped uninstall is finished from its own journal.
         with updater.locked(vault, state):
@@ -1425,7 +1436,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
                 updater._recover_locked(vault, state)
                 return dict(pending.get("result") or {"status": "uninstalled"}, resumed=True)
             if not manifest_path.exists():
-                return {"status": "uninstalled", "restored": 0}
+                raise nothing_to_uninstall(vault, state)
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             previous, user_owned = manifest.get("commands", []), manifest.get("kept_legacy", [])
             restore, kept_user_text, currents = {}, [], {}
@@ -2536,7 +2547,10 @@ def main():
         kept = tuple(name.replace("\\", "/") for name in args.keep_customized_legacy)
         excluded = tuple(name.replace("\\", "/") for name in args.exclude_component)
         included = tuple(name.replace("\\", "/") for name in args.include_component)
-        selected_state = args.state or defaults.default_state(args.vault.resolve())
+        selected_state = args.state or state_for(args.vault.resolve(), defaults.default_state(args.vault.resolve()),
+                                                 args.uninstall)
+        if not (args.uninstall or args.rebind_state):
+            stop_moved_vault(args.vault.resolve(), Path(selected_state).resolve())
         saved = None
         if (args.index_exclude_dir or args.index_exclude_root_dir) and not args.plan:
             # Written, durably, before install() creates or keeps a single hook: a hook is what

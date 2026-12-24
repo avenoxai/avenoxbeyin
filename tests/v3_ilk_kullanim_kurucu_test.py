@@ -97,6 +97,17 @@ class Case(unittest.TestCase):
         os.rename(self.old, self.new)
         return self.new
 
+    def call_update(self, vault, package, **options):
+        """update() of the installed runtime, as beyin.py calls it, with options its command line may not have yet."""
+        code = ('import json, sys; sys.path.insert(0, sys.argv[1]); import beyin_v3_update as updater\n'
+                'try: print(json.dumps(updater.update(sys.argv[2], sys.argv[3], sys.argv[4], **json.loads(sys.argv[5]))))\n'
+                'except ValueError as exc: sys.exit("ValueError: " + str(exc))\n')
+        done = subprocess.run([sys.executable, '-c', code, str(vault / '.claude/scripts'), str(vault), str(self.state),
+                               str(package), json.dumps(options)], cwd=self.base, env=self.env, capture_output=True, timeout=300)
+        if done.returncode:
+            raise ValueError(done.stderr.decode('utf-8', 'replace'))
+        return json.loads(done.stdout)
+
 
 class HookAfterRenameTest(Case):
     def test_a_missing_hook_script_ends_every_command_quietly(self):
@@ -159,6 +170,130 @@ class HookAfterRenameTest(Case):
         self.assertEqual((paths['status'], paths['checked']), ('ok', 6 + 12 + 4 + 4 if os.name != 'nt' else paths['checked']))
         self.ok(self.old / 'beyin.py', '--json', 'rollback', cwd=self.old)
         self.assertEqual({name: (self.old / name).read_bytes() for name in before}, before)
+
+
+def binding(state):
+    with closing(sqlite3.connect(Path(state) / 'memory.sqlite3')) as db:
+        return db.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()[0]
+
+
+class UpdateAfterRenameTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.install()
+        self.ok(CLI, '--vault', self.old, '--state', self.state, 'sync')
+        self.package = build_package(self.base / 'ayni.zip', '3.33.0', self.env)
+        self.ok(self.old / 'beyin.py', '--json', 'update', '--package', self.package, cwd=self.old)
+
+    def update(self, vault, **options):
+        return self.call_update(vault, self.package, **options)
+
+    def test_the_same_version_does_not_hide_the_move(self):
+        self.assertEqual(self.update(self.old)['status'], 'noop')
+        vault = self.rename()
+        before = snapshot(vault), snapshot(self.state)
+        for options in ({}, {'preview': True}, {'check': True}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'runtime belongs to another vault'):
+                self.update(vault, **options)
+        for args in (['update'], ['update', '--plan'], ['update', '--package', self.package]):
+            with self.subTest(args=args):  # stops before it would need the network
+                self.assertIn('runtime belongs to another vault', self.refused(vault / 'beyin.py', '--json', *args, cwd=vault))
+        self.assertEqual((snapshot(vault), snapshot(self.state)), before)
+
+    def test_a_rename_before_the_first_scan_is_seen_too(self):
+        (self.state / 'memory.sqlite3').unlink()
+        vault = self.rename()
+        with self.assertRaisesRegex(ValueError, 'runtime belongs to another vault'):
+            self.update(vault)
+
+    def test_one_option_repairs_it_at_the_same_version(self):
+        vault = self.rename()
+        plan = self.update(vault, preview=True, rebind_state=True)
+        self.assertEqual((plan['status'], plan['rebind']), ('plan', {'from': str(self.old), 'to': str(vault)}))
+        self.assertEqual(binding(self.state), str(self.old))
+        done = self.update(vault, rebind_state=True)
+        self.assertEqual((done['status'], done['from_version'], done['version']), ('updated', '3.33.0', '3.33.0'))
+        self.assertEqual((done['rebound']['from'], done['rebound']['to']), (str(self.old), str(vault)))
+        self.assertIn(CODEX, done['trust_review_files'])
+        self.assertEqual(binding(self.state), str(vault))
+        self.assertEqual({str(self.old) in command for _, _, command in hook_commands(vault)}, {False})
+        self.assertEqual(self.update(vault)['status'], 'noop')
+        found = self.ok(vault / 'beyin.py', '--json', 'doctor', cwd=vault)
+        self.assertEqual(found['hook_paths']['status'], 'ok')
+
+    def test_a_copy_is_still_refused(self):
+        shutil.copytree(self.old, self.new, symlinks=True)
+        before = snapshot(self.new), snapshot(self.state)
+        with self.assertRaisesRegex(ValueError, 'still exists'):
+            self.update(self.new, rebind_state=True)
+        self.assertEqual((snapshot(self.new), snapshot(self.state)), before)
+        self.assertEqual(self.update(self.old)['status'], 'noop')
+
+
+class InstallerAfterRenameTest(Case):
+    """The normal commands name no state folder: the default one is keyed by the vault's path."""
+
+    def setUp(self):
+        super().setUp()
+        self.install(state=False)
+        self.state = Path(json.loads((self.old / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'])
+
+    def test_the_install_command_names_the_move_and_the_way_out(self):
+        for scanned in (False, True):  # with and without an index that records the folder
+            with self.subTest(scanned=scanned):
+                if scanned:
+                    self.ok(CLI, '--vault', self.old, '--state', self.state, 'sync')
+                vault = self.rename()
+                before = snapshot(vault), snapshot(self.state)
+                for extra in ([], ['--plan'], ['--state', self.state]):
+                    message = self.refused(INSTALLER, '--vault', vault, *extra)
+                    self.assertNotIn('conflict', message)
+                    self.assertIn('adı değişmiş', message)
+                    self.assertIn(self.old.name, message)
+                    for part in ('--vault', '--state', '--rebind-state', str(vault), str(self.state)):
+                        self.assertIn(part, message)
+                self.assertEqual((snapshot(vault), snapshot(self.state)), before)
+                if os.name != 'nt':
+                    done = subprocess.run(message.splitlines()[-1], shell=True, env=self.env, cwd=self.base,
+                                          capture_output=True, timeout=300)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    again = self.install(vault, state=False)  # the plain command works from now on
+                    self.assertEqual(again['status'], 'installed')
+                    self.assertEqual(json.loads((vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'],
+                                     str(self.state))
+                    os.rename(vault, self.old)
+                    self.install(self.old, '--state', self.state, '--rebind-state', state=False)
+                else:
+                    os.rename(vault, self.old)
+
+    def test_the_old_name_alone_repairs_everything(self):
+        vault = self.rename()
+        os.rename(vault, self.old)
+        self.assertEqual(self.install(state=False)['status'], 'installed')
+
+    def test_uninstall_finds_the_state_the_vault_names(self):
+        vault = self.rename()
+        done = self.ok(INSTALLER, '--vault', vault, '--uninstall')
+        self.assertEqual(done['status'], 'uninstalled')
+        self.assertGreater(done['restored'], 20)
+        self.assertFalse((vault / 'beyin.py').exists())
+        self.assertFalse((self.state / 'v3-install.json').exists())
+        self.assertEqual((vault / 'notlar/mercek.md').read_text(encoding='utf-8'), NOTE)
+        self.assertIn('bulunamadı', self.refused(INSTALLER, '--vault', vault, '--uninstall'))
+
+    def test_uninstall_without_an_installation_is_an_error(self):
+        folder = self.base / 'Beyinsiz'
+        folder.mkdir()
+        for extra in ([], ['--state', self.base / 'yok']):
+            message = self.refused(INSTALLER, '--vault', folder, *extra, '--uninstall')
+            self.assertIn('bulunamadı', message)
+            self.assertIn(str(folder), message)
+
+    def test_uninstall_of_a_copy_leaves_the_original_its_record(self):
+        shutil.copytree(self.old, self.new, symlinks=True)
+        before = snapshot(self.old), snapshot(self.new), snapshot(self.state)
+        self.assertIn(str(self.old), self.refused(INSTALLER, '--vault', self.new, '--uninstall'))
+        self.assertEqual((snapshot(self.old), snapshot(self.new), snapshot(self.state)), before)
 
 
 if __name__ == '__main__':

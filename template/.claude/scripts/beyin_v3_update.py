@@ -882,13 +882,38 @@ def _preflight(stage, files):
             raise ValueError('release preflight did not succeed')
 
 
-def _installation_plan(stage, vault, state, manifest):
+def _managed_helpers():
+    """This release's beyin_v3_managed, beside this module; callers also load this module by path."""
+    spec = importlib.util.spec_from_file_location('beyin_update_managed', Path(__file__).resolve().parent / 'beyin_v3_managed.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _require_bound_vault(vault, state):
+    """Stop in a renamed or moved vault, whatever the versions say: its hooks and index still name the
+    old folder, and "already up to date" would hide that. The CLI adds the way out to this message."""
+    try:
+        managed = _managed_helpers()
+    except FileNotFoundError:
+        return  # deleted by hand: the incoming installer names that, and has its own check for a moved vault
+    bound = managed.installed_vault(state)
+    if bound is not None and bound != str(vault) and not managed.same_spelling(bound, vault):
+        raise ValueError('runtime belongs to another vault')
+
+
+def _release_install(stage, vault, state, manifest, **options):
+    """The downloaded package's own installer, asked for a plan or a full install."""
     spec = importlib.util.spec_from_file_location('beyin_release_installer', stage / 'scripts/install_v3.py')
     installer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(installer)
-    plan = installer.install(vault, state, plan_only=True, version=manifest["version"],
+    return installer.install(vault, state, version=manifest["version"],
                              legacy_hashes=manifest.get('legacy_hashes', {}),
-                             legacy_skill_hashes=manifest.get('legacy_skill_hashes', {}))
+                             legacy_skill_hashes=manifest.get('legacy_skill_hashes', {}), **options)
+
+
+def _installation_plan(stage, vault, state, manifest, **options):
+    plan = _release_install(stage, vault, state, manifest, plan_only=True, **options)
     trust_review = []
     for name in HOOK_FILES:
         if name in plan['planned']:
@@ -913,14 +938,42 @@ def _planned_preimage(vault, name, preimage_hashes):
     return previous
 
 
-def update(vault, state, package=None, check=False, *, preview=False):
+def _explicit_update(stage, vault, state, manifest, options):
+    """`update` with a choice the user made for this run (rebind_state), also at the installed version.
+
+    The package's installer does the whole step, with its own refusals, backup and journal."""
+    recover(vault, state)
+    old, new = current_version(vault), manifest['version']
+    if version(new) < version(old): raise ValueError('downgrade requires rollback')
+    _plan, trust_review = _installation_plan(stage, vault, state, manifest, **options)
+    installed = _release_install(stage, vault, state, manifest, **options)
+    result = {'status': 'updated', 'from_version': old, 'version': new, 'trust_review_required': bool(trust_review)}
+    if trust_review:
+        result['trust_review_files'] = trust_review
+    steps = _filter_after_update_steps(manifest.get('after_update_steps') if new != old else None, vault, state,
+                                       result, installed.get('excluded_components') or ())
+    if steps:
+        result['after_update_steps'] = steps
+    for key in ('rebound', 'rebind_repaired', 'launcher', 'removed', 'preserved_excluded', 'excluded_components',
+                'orphaned_legacy_state', 'stale_legacy_locks'):
+        if installed.get(key):
+            result[key] = installed[key]
+    return result
+
+
+def update(vault, state, package=None, check=False, *, preview=False, rebind_state=False):
+    """rebind_state: this vault was moved or renamed; bind its state to the new path (#593), even when
+    the installed version is already the newest."""
     vault, state = roots(vault, state)
+    options = {'rebind_state': True} if rebind_state else {}
     if check and preview:
         raise ValueError('--plan and --check are mutually exclusive')
     if check or preview:
         import beyin_v3_releases as releases
         if releases.pending_transaction(state):
             return releases.recovery_status()
+    if not rebind_state:
+        _require_bound_vault(vault, state)  # before the download: the answer needs no network
     with tempfile.TemporaryDirectory(prefix='beyin-release-') as temporary:
         expected = None
         release_meta = None
@@ -937,9 +990,11 @@ def update(vault, state, package=None, check=False, *, preview=False):
                       'files': {}, 'trust_review_files': [], 'trust_review_required': False,
                       'runtime_schema': manifest.get('runtime_schema', 1),
                       'package_migrations': manifest.get('migrations', [])}
-            if old == new:
+            if old == new and not options:
                 return dict(report, status='noop')
-            plan, trust_review = _installation_plan(stage, vault, state, manifest)
+            plan, trust_review = _installation_plan(stage, vault, state, manifest, **options)
+            if plan.get('rebind'):
+                report['rebind'] = plan['rebind']
             if 'hook_ownership' in plan:
                 report['hook_ownership'] = plan['hook_ownership']
             for name, content in sorted(plan['planned'].items()):
@@ -962,6 +1017,8 @@ def update(vault, state, package=None, check=False, *, preview=False):
                         excluded_components=plan['manifest'].get('excluded_components', []),
                         preserved_excluded=plan.get('preserved_excluded', []))
         if check: return {'status': 'noop' if new == old else 'available', 'current_version': old, 'version': new}
+        if options:
+            return _explicit_update(stage, vault, state, manifest, options)
         with locked(vault, state):
             _recover_locked(vault, state)
             old = current_version(vault)
