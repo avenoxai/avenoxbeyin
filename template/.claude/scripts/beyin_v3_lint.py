@@ -319,7 +319,10 @@ def _read_note_text(path):
         opened = os.fstat(handle.fileno())
         if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
             return None
-        data = handle.read(NOTE_READ_MAX_BYTES + 1)  # a file growing after the check stays bounded
+        # read(n) allocates n bytes first, so ask for the note's size and not for the cap.
+        data = handle.read(min(opened.st_size, NOTE_READ_MAX_BYTES) + 1)
+        if len(data) > opened.st_size:  # a file growing after the check stays bounded
+            data += handle.read(NOTE_READ_MAX_BYTES + 1 - len(data))
     if len(data) > NOTE_READ_MAX_BYTES:
         raise _NoteTooLarge()
     # The same text Path.read_text(encoding='utf-8-sig') returns: universal newlines.

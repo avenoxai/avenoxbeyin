@@ -68,12 +68,12 @@ def _write_audit_log(state_dir, entry):
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if path.is_symlink() or (path.exists() and not path.is_file()):
             return
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
         fd = os.open(path, flags, 0o600)
-        with os.fdopen(fd, 'a', encoding='utf-8') as handle:
+        with os.fdopen(fd, 'a+b') as handle:
             if hasattr(os, 'fchmod'):
                 os.fchmod(handle.fileno(), 0o600)
-            handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
+            client.append_log_line(handle, entry, ensure_ascii=False)
     except OSError:
         pass
 
