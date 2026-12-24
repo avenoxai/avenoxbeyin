@@ -2431,6 +2431,9 @@ class MemoryStore:
                         record["updated_at"] = v
                         break
         for field in ("project", "kind", "status", "updated_at"):
+            # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
+            if field in record and record[field] is None:
+                del record[field]
             if field in record and not isinstance(record[field], str):
                 raise ValueError(field + " must be a string")
         if _rejection_kind(record):
