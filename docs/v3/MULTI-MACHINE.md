@@ -208,7 +208,7 @@ Başka bir işletim sisteminden (Windows, Linux, macOS) ya da kullanıcı hesab�
 varsayılan state yolları yabancı pin sayılır. CLI, lifecycle hook ve Yakala bu makinenin
 yerel varsayılan state dizinini kullanır. POSIX üzerinde bu kural Windows MSIX
 `Packages\...\LocalCache` pinlerini de kapsar. POSIX'te kurucuya veya CLI'ya
-`--state E:\...` ya da `--state C:/...` verilirse komut dizin oluşturmadan hata verir.
+`--state E:\...`, `C:/...`, `\\sunucu\...` ya da `%LOCALAPPDATA%\...` verilirse komut dizin oluşturmadan hata verir.
 Taşınan vault'ta pin ile etkin state'i `doctor` çıktısında karşılaştırabilirsiniz.
 
 `companion-compact` kilit dosyasını companion klasöründe kalıcı bırakır. Dosyanın

@@ -453,21 +453,23 @@ def _resolve_state_path(pinned: Path) -> Path:
     return resolved
 
 
-def _foreign_windows_drive_state(raw: str) -> bool:
-    # Path("C:/") is spelled "C:" on POSIX.
-    return os.name != "nt" and bool(re.match(r"^[A-Za-z]:(?:$|[/\\])", raw))
+def _relative_on_posix(pinned: Path) -> bool:
+    """A saved state is absolute. On POSIX a Windows path (`E:\\...`, `\\\\server\\...`, `%LOCALAPPDATA%\\...`) is not, and
+    would name a folder inside the working directory of whichever command reads it."""
+    try:
+        return os.name != "nt" and not Path(pinned).expanduser().is_absolute()
+    except RuntimeError:  # "~name" of an unknown user
+        return True
 
 
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
     raw = str(pinned)
-    if not raw.strip() or _foreign_windows_drive_state(raw):
+    if not raw.strip() or _relative_on_posix(pinned):
         return expected
     if _in_package_container(raw):
         try:
-            if os.name != "nt" and not Path(pinned).expanduser().is_absolute():
-                return expected
             resolved = _resolve_state_path(pinned)
             if _is_absolute_cross_platform(str(resolved)):
                 return resolved

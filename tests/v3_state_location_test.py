@@ -468,6 +468,30 @@ beyin_v3_hook.main()
                     self.assertIn("Windows drive", call.stderr)
                     self.assertEqual(list(work.iterdir()), [])
 
+    @unittest.skipIf(os.name == "nt", "Windows reads these paths itself")
+    def test_posix_never_makes_a_folder_named_after_any_other_windows_path(self):
+        # A network share, a drive without a separator and an unexpanded variable are relative names on POSIX.
+        env = isolated_env(self.state.parent / "home")
+        installed = install(self.vault, self.state, env)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        work, other = self.state.parent / "work", self.state.parent / "other"
+        work.mkdir()
+        other.mkdir()
+        for raw in (SEP * 2 + SEP.join(("nas", "beyin", "state")), "E:Beyin-State", "%LOCALAPPDATA%" + SEP + "beyin"):
+            with patch.dict(os.environ, env, clear=True):
+                for module in (CLI, CORE):
+                    with self.subTest(raw=raw, resolve=module.__name__):
+                        self.assertEqual(module.resolve_state(self.vault, Path(raw)), CLI.default_state(self.vault).resolve())
+            for command in ([ROOT / "scripts/install_v3.py", "--vault", other, "--state", raw],
+                            [ROOT / "scripts/beyin_v3.py", "--vault", other, "--state", raw, "init"],
+                            [self.vault / "beyin.py", "--state", raw, "recover", "--json"]):
+                with self.subTest(raw=raw, command=command[0].name):
+                    call = subprocess.run([sys.executable, *map(str, command)], capture_output=True, text=True,
+                                          encoding="utf-8", cwd=str(work), env=env, timeout=60)
+                    self.assertEqual(call.returncode, 1, call.stdout + call.stderr)
+                    self.assertIn("--state cannot be a Windows", call.stderr)
+                    self.assertEqual([*work.iterdir(), *other.iterdir()], [])
+
     @unittest.skipIf(os.name == "nt", "POSIX fallback for foreign Windows MSIX container pins")
     def test_posix_resolve_state_falls_back_on_windows_msix_container_paths(self):
         home = self.state.parent / "home"
