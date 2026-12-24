@@ -222,6 +222,7 @@ def unlinked(line):
 # What stands in a line without being read as its text: comments, footnotes, fields, block IDs, tags, task dates.
 MARKS = re.compile(r"<!--.*?-->|</?[A-Za-z][^<>]*>|\[\^[^\]\s]+\]|\[\w+::[^\]]*\]|\s\^[\w-]+\s*$|(?<!\S)#[^\s#]+|"
                    r"[📅⏳🛫➕✅❌🔺⏫🔼🔽⏬]\ufe0f?(?:\s*\d{4}-\d{2}-\d{2})?")
+LIST_ITEM = re.compile(r"[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[^\]]\][ \t]+)?")
 LEAD = re.compile(r"^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?(?:\[[^\]]\]\s+|\[![\w-]+\][+-]?\s*)?(?:\d{1,2}[:.]\d{2}\s+)?")
 
 
@@ -494,24 +495,15 @@ class Exclusions:
             if not restricted_link(line):
                 continue
             blocked.add(i)
-            # A source on its own list item belongs only to that item, including nested paragraphs.
-            item = re.match(r"^([ \t]*)(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?", line)
-            if item and canonical(LINK_RE.sub("", line[item.end():])).strip(" :") in ("", "source", "kaynak"):
-                indent = len(item[1].expandtabs(4))
-                for j in range(i+1, len(lines)):
-                    if not lines[j].strip():
-                        continue
-                    child = lines[j].expandtabs(4)
-                    if len(child) - len(child.lstrip(" ")) <= indent:
-                        # Markdown permits a wrapped paragraph to lose its indentation.
-                        # A blank line or a new list/block at this level ends that paragraph.
-                        if not lines[j-1].strip() or re.match(
-                                r"^\s*(?:(?:[-+*]|\d{1,9}[.)]|#{1,6})(?:\s|$)|>|~{3,}|\x60{3,})", child):
-                            break
-                    blocked.add(j)
-                continue
+            item = LIST_ITEM.match(line)
+            said = canonical(LINK_RE.sub("", line[item.end():] if item else line)).strip(" \t-*[]:")
+            if item and said in ("", "source", "kaynak"):
+                own, listed = self._entry(lines, i)
+                blocked |= own
+                if listed and not said:  # "Kaynak:" speaks for the whole list, a bare link for its own entry.
+                    continue
             # A standalone source link also scopes the immediately preceding paragraph.
-            if canonical(LINK_RE.sub("",line)).strip(" \t-*[]:") in ("", "source", "kaynak"):
+            if said in ("", "source", "kaynak"):
                 j = i-1
                 while j >= 0 and not lines[j].strip():
                     j -= 1
@@ -525,6 +517,40 @@ class Exclusions:
                     blocked.add(j)
                     j += 1
         return blocked
+
+    @staticmethod
+    def _entry(lines, i):
+        """The lines a list entry speaks for, and whether it has a list around it.
+
+        Its own lines, and the entries or the paragraph the list hangs from. Not the entries beside it.
+        """
+        def width(j):
+            line = lines[j].expandtabs(4)
+            return len(line) - len(line.lstrip())
+        depth, own, rest, listed = width(i), set(), set(), False
+        for j in range(i+1, len(lines)):
+            if not lines[j].strip():
+                continue
+            if width(j) <= depth and (LIST_ITEM.match(lines[j]) or HEADING.match(lines[j])):
+                listed = bool(LIST_ITEM.match(lines[j]))
+                break
+            # Without a blank line before it, a line belongs to the entry whatever its indentation.
+            if width(j) < max(depth, 1) and not lines[j-1].strip():
+                break
+            own.add(j)
+        j = i-1
+        while j >= 0 and not lines[j].strip():
+            j -= 1
+        while j >= 0 and lines[j].strip():
+            rest.add(j)
+            if LIST_ITEM.match(lines[j]):
+                listed = True
+                if width(j) < depth:
+                    own |= rest
+                if width(j) <= depth:
+                    rest, depth = set(), width(j)
+            j -= 1
+        return own | rest, listed
 
     def echoes(self, text, restricted):
         historic = restricted is self.center and self.historic

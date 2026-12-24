@@ -302,6 +302,28 @@ class TestCorpus(unittest.TestCase):
                 self.assertEqual([survey.allows([dict(path=rel, start=n, end=n, source_hash=digest)])
                                   for n in (3, 4, 5, 7, 8)], [True, False, False, False, True])
 
+    def test_a_private_list_link_still_covers_what_its_list_hangs_from(self):
+        self.note("knowledge/Ek.md", "# Ek", remote_allowed=False)
+        hidden, open_line = "Gizliorkide satılacak.", "Serbestnane ekildi."
+        shapes = (  # The entry or paragraph above the link, or a line glued below it, may retell the private note.
+            f"- {hidden}\n  - [[Ek]]\n- {open_line}",
+            f"- {hidden}\n\t- [[Ek|not]]\n\n\t  {hidden}\n- {open_line}",
+            f"- {hidden}\n  - {hidden}\n    - [not](Ek.md)\n  - {open_line}",
+            f"{hidden}\n\n- [[Ek]]\n- {open_line}",
+            f"{hidden}\n\n1. Kaynak: [[Ek]]\n   {hidden}\n\n   {hidden}\n\n# Yeni\n\n{open_line}",
+            f"- {hidden}\n- Kaynak: [[Ek]]\n\n# Yeni\n\n{open_line}",
+            f"- [[Ek]]\n> {hidden}\n\n# Yeni\n\n{open_line}",
+            f"- [[Ek]]\n\n{hidden}\n\n{open_line}",
+            f"- Serbestlale ekildi.\n- [/] [[Ek]]\n  {hidden}\n- {open_line}",
+        )
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                self.note("knowledge/Sera.md", "# Sera\n\n" + shape)
+                sent = self.packets()
+                self.assertNotIn("Gizliorkide", sent)
+                for word in ("Serbestnane", "Serbestlale"):
+                    self.assertEqual(word in sent, word in shape)
+
     def test_a_sentence_of_a_private_note_stays_local_in_its_copy(self):
         self.note("knowledge/Kayit.md", "# Beş\n\nLacivert çan çiçeği balkonda açtı.", tags=["sensitive"])
         private = {
