@@ -307,6 +307,31 @@ class CodexConfigTomlTest(InstallerCase):
                 self.installed(vault, state, '--uninstall')
                 self.assertEqual(config.read_bytes(), original)
 
+    def test_added_table_is_found_after_dotted_keys_and_in_an_edited_file(self):
+        spec = importlib.util.spec_from_file_location('beyin_codex_toml_installer', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        bom, added = '\ufeff', '\n[features]\nhooks = true\n'
+        for text in ('features.hooks = false\n', 'model = "x"\nfeatures.web_search_request = true\n',
+                     '[features]\nhooks = false\n', '[features]\nhooks = true\n'):
+            original = (bom + text).encode()
+            for later in ('', '\n# not\n[profiles.kendi]\nmodel = "x"\n'):
+                for newline in ('\n', '\r\n'):
+                    with self.subTest(text=text, later=later, newline=newline):
+                        expected = tomllib.loads(text + later)
+                        damaged = (bom + text + added + later).replace('\n', newline)
+                        item = {'original': base64.b64encode(original).decode()}
+                        after = installer.uninstalled_content('.codex/config.toml', item, damaged.encode(), [], ())
+                        self.assertEqual(tomllib.loads(after.decode('utf-8-sig')), expected)
+                        if not later:
+                            self.assertEqual(after, original)
+                        expected['features']['hooks'] = True
+                        repaired = installer.codex_hooks_enabled(damaged.replace('\r\n', '\n'))  # as install reads it
+                        self.assertEqual(tomllib.loads(repaired.removeprefix(bom)), expected)
+        # The same lines as the file's only table, or under [features.x], are not a second one.
+        for text in ('model = "x"\n' + added, '[features.x]\na = 1\n' + added):
+            self.assertEqual(installer.codex_hooks_enabled(bom + text), bom + text)
+
     def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
         vault, state = self.fresh()
         config = vault / '.codex/config.toml'
