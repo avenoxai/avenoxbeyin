@@ -1824,6 +1824,11 @@ elde olanla devam edilir.
   X gönderisi sayfada yoksa gönderi adresini FxTwitter API'sine sorar.
 - Mail, pano metni ve dosya kartları `visibility: private` ile yazılır. Seçilen ek
   bağlantılardan biri mail adresiyse ana kaynak herkese açık olsa da aynı kural uygulanır.
+  Mail sayılan adresler: Gmail, Outlook (`outlook.live.com`, `outlook.office.com`,
+  `outlook.office365.com`, `outlook.cloud.microsoft`), Yahoo, Yandex, Proton ve iCloud Mail
+  (`icloud.com/mail`). Listede olmayan bir webmail sayfası normal sayfa gibi `internal` yazılır;
+  kartın `visibility` alanını `private` yap ya da mailin metnini seçip yakala. Eski sürümün
+  `internal` yazdığı mail kartı kendiliğinden değişmez, aynı mail yeniden yakalanınca `private` olur.
 - Kaldırmak için `python3 beyin.py yakala kaldir`: kısayol, skill ve bildirim gider, kartların kalır.
 
 ## Komutlar

@@ -210,6 +210,36 @@ class CardCompatibilityTest(unittest.TestCase):
         self.assertEqual((again['status'], again['id']), ('mevcut_karta_eklendi', second['id']))
         self.assertEqual(len(y.cards(self.vault)), 2)
 
+    def test_mail_at_other_providers_is_private_and_never_fetched(self):
+        import beyin_v3_sync as sync
+        addresses = ('https://outlook.office365.com/mail/inbox/id/A', 'https://outlook.cloud.microsoft/mail/inbox/id/A',
+                     'https://mail.yahoo.com/d/folders/1/messages/2', 'https://mail.yandex.com.tr/?uid=1#message/3',
+                     'https://www.icloud.com/mail/')
+        for address in addresses:
+            with self.subTest(address=address):
+                saved = y.capture(self.vault, url=address, title='Sentetik biyopsi konusu')
+                card = y.find_card(self.vault, saved['id'])
+                self.assertEqual((card['meta']['kaynak_turu'], card['meta']['visibility']), ('mail', 'private'))
+                with patch.object(y, '_safe_network_url', side_effect=AssertionError('ag')):
+                    text, method, note = y.extract(self.vault, card, {})
+                self.assertEqual((text, method), (None, None))
+                self.assertIn('Mail', note)
+        state = tempfile.TemporaryDirectory(prefix='popup-mail-state-')
+        self.addCleanup(state.cleanup)
+        engine = sync.SyncEngine(self.vault, Path(state.name))
+        self.addCleanup(engine.store.close)
+        self.assertEqual(engine.sync()['status'], 'succeeded')
+        self.assertEqual(engine.store.retrieve('sentetik biyopsi konusu')['records'], [])
+        self.assertTrue(engine.store.retrieve('sentetik biyopsi konusu', audience='private')['records'])
+
+    def test_a_mail_card_from_an_older_release_turns_private_when_captured_again(self):
+        address = 'https://outlook.office365.com/mail/inbox/id/A'
+        with patch.object(y, 'kind_of', return_value='makale'):  # an older release did not know the host
+            saved = y.capture(self.vault, url=address)
+        self.assertEqual(y.find_card(self.vault, saved['id'])['meta']['visibility'], 'internal')
+        self.assertEqual(y.capture(self.vault, url=address, why='Yine')['id'], saved['id'])
+        self.assertEqual(y.find_card(self.vault, saved['id'])['meta']['visibility'], 'private')
+
     def test_adding_a_mail_url_to_an_existing_card_upgrades_privacy(self):
         import beyin_v3_triage as triage
         saved = y.capture(self.vault, url=PAGE)

@@ -762,6 +762,12 @@ def slug(text, limit=48):
     return (text[:limit].rstrip('-') or 'not')
 
 
+# Hosts that only show a signed-in mailbox. A card for one is private and `isle` never requests its address.
+MAIL_HOSTS = ('mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com',
+              'outlook.cloud.microsoft', 'mail.yahoo.com', 'mail.proton.me')
+YANDEX_MAIL = re.compile(r'mail\.yandex\.(?:com?\.)?[a-z]{2,3}')  # one host per country: .com, .com.tr, .ru
+
+
 def kind_of(url=None, files=(), app=None):
     if files:
         return 'dosya'
@@ -773,7 +779,7 @@ def kind_of(url=None, files=(), app=None):
         return 'youtube'
     if host in ('x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com'):
         return 'x'
-    if host in ('mail.google.com', 'outlook.live.com', 'outlook.office.com', 'mail.proton.me'):
+    if host in MAIL_HOSTS or YANDEX_MAIL.fullmatch(host) or host == 'icloud.com' and (path + '/').startswith('/mail/'):
         return 'mail'
     if host == 'github.com':
         return 'github'
@@ -1346,7 +1352,7 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
                 if copied:
                     addition += '\n\n## Dosyalar\n\n' + '\n'.join('- [[' + item + ']]' for item in copied)
                     card['meta'][ATTACHED_FILES] = _attached_files(card['meta']) + copied
-                if text or copied or merged_local or any(kind_of(value) == 'mail' for value in merged):
+                if text or copied or merged_local or any(kind_of(value) == 'mail' for value in [url] + merged):
                     card['meta']['visibility'] = 'private'
                 if capture_id:
                     identifiers = _capture_ids(card['meta'])
