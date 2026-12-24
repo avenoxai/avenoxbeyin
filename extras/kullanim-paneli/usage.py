@@ -23,6 +23,7 @@ import time
 
 DB_NAME = 'kullanim-paneli.sqlite3'
 CHARS_PER_TOKEN = 4.0  # yalnız "tahmin" etiketli karakter/token dönüşümlerinde kullanılır
+JUMP_TOKENS = 100_000  # tek istekte bu kadar büyüyen bağlam sıçrama sayılır
 SCHEMA_VERSION = 2
 _lock = threading.Lock()
 
@@ -540,6 +541,17 @@ def _where(days, project, a='', extra=None, day=None, hour=None, now=None):
     return (' WHERE ' + ' AND '.join(clauses)) if clauses else '', args
 
 
+def _jumps(con, where, args):
+    """Bağlamı bir önceki istekten JUMP_TOKENS'tan fazla büyüyen istekler, projeye göre, ölçülen usage'dan.
+
+    Her transkriptin ilk isteği sayılmaz: o büyüme değil açılıştır, ayrı gösterilir."""
+    return _rows(con.execute(
+        'SELECT project, COUNT(*) kez, SUM(buyume) token, MAX(buyume) en_buyuk FROM ('
+        'SELECT day, ts, project, baglam - LAG(baglam) OVER (PARTITION BY file ORDER BY ctx_idx) buyume FROM ('
+        'SELECT *, inp + cc5 + cc1h + cr baglam FROM ureq))' + where + (' AND' if where else ' WHERE') +
+        ' buyume > ? GROUP BY project ORDER BY token DESC', [*args, JUMP_TOKENS]))
+
+
 def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None, now=None):
     """day ve hour yalnız alt listeleri ve kartları süzer; günlük ve saatlik grafik süzülmez.
     Araç çıktıları ve hook bağlamı saat taşımadığından yalnız güne göre süzülür."""
@@ -590,6 +602,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             ' GROUP BY tool ORDER BY karakter DESC LIMIT 25', dargs))
         out['hooklar'] = _rows(con.execute(
             'SELECT hook, COUNT(*) adet, SUM(chars) karakter FROM uhooks' + dwhere + ' GROUP BY hook ORDER BY karakter DESC', dargs))
+        out['sicrama'] = _jumps(con, where, args)
         # Açılış: yalnız ilk API cevabı kendine ait olan ana oturumlar.
         startup_clauses = ["session IN (SELECT session FROM ureq WHERE ctx_idx = 1 AND agent_type IS NULL)"]
         startup_args = []
@@ -728,6 +741,13 @@ def _tips(data):
         tips.append({'baslik': 'En büyük araç çıktısı',
                      'metin': f"{top['tool']}: {top['cagri']} çağrı, ~{_fmt(top['karakter'] / CHARS_PER_TOKEN)} token (tahmin). "
                               'Uzun çıktılar bağlamda kalır ve her turda yeniden okunur.'})
+    jumps = data['sicrama']
+    if jumps:
+        tips.append({'baslik': 'Tek adımda sıçrayan bağlam',
+                     'metin': f"{sum(j['kez'] for j in jumps)} istekte bağlam bir öncekine göre {_fmt(JUMP_TOKENS)} token'dan fazla büyümüş, "
+                              f"toplam {_fmt(sum(j['token'] for j in jumps))} (ölçülen). En çoğu {jumps[0]['project']} projesinde: {jumps[0]['kez']} kez. "
+                              'Araç listesinde ToolSearch yoksa bağlı MCP araçlarının tanımları açık yüklenir; büyük bir dosya ya da '
+                              'araç çıktısı da aynı sıçramayı yapar.'})
     models = data['model']
     if len(models) > 1:
         m = models[0]
