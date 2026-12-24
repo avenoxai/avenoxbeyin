@@ -267,9 +267,12 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
                 if neden:
                     return 'git-destructive', neden
             if ad in KABUK and derinlik < 3:
+                ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
                 for i, a in enumerate(argumanlar[:-1]):
-                    if re.fullmatch(r'-[a-z]*c|-command', a, re.IGNORECASE):
-                        ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
+                    if ps and re.fullmatch(r'-f(?:ile)?|.*\.ps1', a, re.IGNORECASE):
+                        break  # kalanı betiğin kendi argümanıdır
+                    # -exec bypass ve -ec <base64> komut metni değildir
+                    if (len(a) > 1 and '-command'.startswith(a.lower())) if ps else re.fullmatch(r'-[a-z]*c', a, re.IGNORECASE):
                         ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
                         neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
                         if neden:

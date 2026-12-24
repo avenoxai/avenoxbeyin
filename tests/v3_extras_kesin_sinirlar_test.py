@@ -66,7 +66,8 @@ class KesinSinirlarTest(unittest.TestCase):
             'bash <<EOF\ngit reset --hard\nEOF'))
         self.hepsi('git-destructive', ('git.exe push --force', "git -C 'C:\\a b' reset --hard",
                                        'pwsh -Command "git push -f"', 'pwsh -c git push -f'), arac='PowerShell')
-        self.hepsi('git-destructive', ('powershell.exe -NoProfile -Command git reset --hard',))
+        self.hepsi('git-destructive', ('powershell.exe -NoProfile -Command git reset --hard',
+                                       'powershell -exec bypass -c git push -f', 'powershell -Comm git push -f'))
 
     def test_ordinary_git_passes(self):
         self.hepsi(None, (
@@ -75,7 +76,8 @@ class KesinSinirlarTest(unittest.TestCase):
             'grep -rn "git push --force" .', 'git log --grep=--force', '# git push --force',
             'git commit -F - <<EOF\ngit reset --hard anlatımı\nEOF', "git commit -m 'a; git push -f'"))
         self.hepsi(None, ("git commit -m @'\ngit push --force\n'@", 'pwsh -c git push'), arac='PowerShell')
-        self.hepsi(None, ("bash -c 'git status' git push -f",))  # bash -c tek sözcük alır, kalanı $0 ve $1'dir
+        self.hepsi(None, ("bash -c 'git status' git push -f",  # bash -c tek sözcük alır, kalanı $0 ve $1'dir
+                          'pwsh -File not.ps1 -Desc x -Metin "yasak; git push -f"'))  # betiğin argümanı komut değildir
 
     def test_wrappers_and_piped_heredocs_do_not_hide_git(self):
         self.hepsi('git-destructive', (
