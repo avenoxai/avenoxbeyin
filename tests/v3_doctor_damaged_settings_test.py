@@ -89,6 +89,30 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         output = json.loads(done.stdout.decode('utf-8'))
         return output.get('hookSpecificOutput', {}).get('additionalContext', '')
 
+    def test_damaged_release_preferences_are_readable_and_reported(self):
+        path = self.state / 'release-preferences.json'
+        path.write_bytes(b'{broken')
+        with self.subTest(command='preferences'):
+            code, out = self.beyin('--json', 'preferences')
+            self.assertEqual(code, 0, out)
+            self.assertIn(path.name, json.loads(out)['update_notifications_notice'])
+            code, out = self.beyin('--human', 'preferences')
+            self.assertEqual(code, 0, out)
+            self.assertIn(path.name, out)
+        with self.subTest(command='doctor'):
+            report = self.doctor()
+            self.damaged(report, path.name)
+            human = self.human_doctor()
+            self.assertIn(path.name, human)
+            # Without the file notifications are on again: the repair names the way to keep them off.
+            self.assertIn('--update-notifications off', human)
+        for flags in (('--update-notifications', 'on'), ('--interval-minutes', '0')):
+            with self.subTest(flags=flags):
+                code, out = self.beyin('--json', 'preferences', *flags)
+                self.assertEqual(code, 1, out)
+                self.assertIn(path.name, out)
+        self.assertEqual(path.read_bytes(), b'{broken')
+
     def test_damaged_preferences_are_named_and_a_profile_replaces_them(self):
         self.assertEqual(self.beyin('--json', 'preferences', '--profile', 'normal')[0], 0)
         self.assertIn(MARKER, self.prompt_hook())

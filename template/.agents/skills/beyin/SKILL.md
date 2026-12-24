@@ -115,7 +115,7 @@ Adımlarını almadığında da geçerli:
 
 Anlamlı çalışma bittiğinde, kullanıcı hafızaya yazılmamasını istemediyse kısa bir kaynak bağlantılı sonuç kaydı gönder. İşin gerçek sonucunu ve varsa açık kalan adımı yaz; planı tamamlanmış sonuç gibi kaydetme. Yalnız kalıcı öğrenimler varsa bunları kullanıcının knowledge düzeninde kaynak bağlantılı Markdown olarak damıt. Her konuşmadan zorla öğrenim çıkarma; reasoning, ham araç logları veya bütün transkriptleri notlara kopyalama.
 
-Receipt örneği (`--harness` istemcine göre; hook `Receipt session=...` verdiyse `--session` ile ekle; `Öğrenilen:` ayrı satırdadır):
+Receipt örneği (`--harness` hook başlığında yazan istemcidir, başlık yoksa kendi istemcin; hook `Receipt session=...` verdiyse `--session` ile ekle; `Öğrenilen:` ayrı satırdadır):
 
 ```sh
 python3 beyin.py receipt --harness claude --event-id bu-sonuca-ozel-id --ref notes/kaynak.md --summary "Yapılan iş, doğrulama ve açık kalan adım.

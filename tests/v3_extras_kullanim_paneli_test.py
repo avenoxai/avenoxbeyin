@@ -263,6 +263,46 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         after = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
         self.assertEqual(after['toplam']['toplam'], t['toplam'])
 
+    def _agent(self, name, steps):
+        """steps: (dakika, yazılan 5 dk cache, yazılan 1 saat cache, okunan cache)."""
+        _write_jsonl(self.proj_dir / 'sess-001' / 'subagents' / f'agent-{name}.jsonl', [
+            {'type': 'assistant', 'timestamp': f'2026-11-30T{12 + minute // 60}:{minute % 60:02d}:00Z', 'requestId': f'{name}-{n}',
+             'message': {'id': f'{name}-m{n}', 'model': 'claude-haiku-4-5',
+                         'usage': {'input_tokens': 1, 'output_tokens': 5, 'cache_creation_input_tokens': short + long,
+                                   'cache_creation': {'ephemeral_5m_input_tokens': short, 'ephemeral_1h_input_tokens': long},
+                                   'cache_read_input_tokens': read}}}
+            for n, (minute, short, long, read) in enumerate(steps)])
+
+    def test_waiting_subagents_that_rewrite_their_context_are_measured(self):
+        self._agent('bekleyen', [(0, 1000, 0, 0), (2, 100, 0, 1000), (12, 3200, 0, 0), (30, 3300, 0, 0)])
+        self._agent('hizli', [(0, 1000, 0, 0), (1, 1100, 0, 0)])        # bekleme yok: başka nedenle yeniden yazım
+        self._agent('okuyan', [(0, 1000, 0, 0), (20, 50, 0, 1000)])     # bekledi ama cache duruyordu
+        self._agent('saatlik', [(0, 0, 1000, 0), (59, 0, 1100, 0)])     # zaten bir saatlik cache
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
+        self.assertEqual(data['ajan_bekleme'], {'yazma': 13050, 'yeniden': 6500, 'kez': 2})
+        tip = next(t['metin'] for t in data['ipuclari'] if t['baslik'].startswith('Bekleyen'))
+        self.assertIn('2 kez', tip)
+        self.assertIn('%50', tip)
+        self.assertIn('subagentPromptCacheTtl', tip)
+
+    def test_waiting_subagent_tip_stays_silent_when_the_hour_cache_would_cost_more(self):
+        self._agent('uzun', [(0, 1000, 0, 0), (90, 5000, 0, 0), (200, 6000, 0, 0)])  # bir saatlik cache de dolardı
+        self._agent('az', [(0, 9000, 0, 0), (10, 5000, 0, 0), (20, 5000, 0, 0)])
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
+        self.assertEqual(data['ajan_bekleme'], {'yazma': 31200, 'yeniden': 10000, 'kez': 2})  # %32
+        self.assertFalse([t for t in data['ipuclari'] if t['baslik'].startswith('Bekleyen')])
+
+    def test_waiting_subagent_tip_stays_silent_without_a_pattern(self):
+        self._agent('tek', [(0, 1000, 0, 0), (10, 1100, 0, 0)])
+        usage.ingest(self.state, projects_dir=self.projects)
+        data = usage.summary(self.state, days=30, projects_dir=self.projects, now=self.now)
+        self.assertEqual(data['ajan_bekleme']['kez'], 1)
+        self.assertFalse([t for t in data['ipuclari'] if t['baslik'].startswith('Bekleyen')])
+        empty = usage.summary(self.state, days=30, project='yok', projects_dir=self.projects, now=self.now)
+        self.assertEqual(empty['ajan_bekleme'], {'yazma': 0, 'yeniden': 0, 'kez': 0})
+
 
 class UsageCliTest(unittest.TestCase):
     def setUp(self):

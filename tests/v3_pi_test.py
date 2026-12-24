@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-from v3_package_helpers import ROOT, build_package, install, isolated_env, patient_hook, patient_install, warm_installed_runtime, without_hook_clock
+from v3_package_helpers import ROOT, build_package, install, isolated_env, patient_hook, patient_install, warm_installed_runtime, without_hook_client, without_hook_clock
 
 BUN = shutil.which('bun')
 
@@ -141,7 +141,7 @@ class PiHarnessTest(unittest.TestCase):
             result = self.hook('UserPromptSubmit', harness=harness, prompt='klima kargo')
             self.assertEqual(result.returncode, 0, result.stderr)
             outputs.append(json.loads(result.stdout)['hookSpecificOutput']['additionalContext'])
-        self.assertEqual(*(without_hook_clock(text) for text in outputs))
+        self.assertEqual(*(without_hook_client(without_hook_clock(text)) for text in outputs))
         self.assertIn('notes/klima.md', outputs[0])
         self.assertNotIn('PRIVATE_PI_SENTINEL', outputs[0])
         self.assertNotIn('UNTRUSTED_PI_SENTINEL', outputs[0])
@@ -168,11 +168,12 @@ class PiHarnessTest(unittest.TestCase):
                     for event in ('SessionStart', 'UserPromptSubmit'):
                         outputs = [json.loads(self.hook(event, harness=h, prompt='klima kargo').stdout)
                                    for h in ('claude', 'codex', 'pi')]
-                        # Compare the complete payload while ignoring only its receipt clock.
+                        # Compare the complete payload while ignoring only its receipt clock and client name.
                         for output in outputs:
                             specific = output.get('hookSpecificOutput', {})
                             if 'additionalContext' in specific:
-                                specific['additionalContext'] = without_hook_clock(specific['additionalContext'])
+                                specific['additionalContext'] = without_hook_client(
+                                    without_hook_clock(specific['additionalContext']))
                         self.assertEqual(outputs[0], outputs[1])
                         self.assertEqual(outputs[0], outputs[2])
 

@@ -258,11 +258,22 @@ def terminal_text(value):
     return str(value if value is not None else '?').replace('\r\n', '\n').translate(_TERMINAL_CONTROLS)
 
 
-def state_location_lines(location):
-    """Doctor lines for the state_location warnings (#113); information only, never a status."""
+def state_location_lines(location, *, include_foreign_pin=True):
+    """Doctor lines for the state_location warnings (#113); information only, never a status.
+
+    include_foreign_pin=False is the attention count: a pin written on another machine is left out
+    while this machine has its own installation, and counted when it has none (a lost state).
+    """
     if not isinstance(location, dict):
         return []
     codes = {str(warning).split(':', 1)[0] for warning in location.get('warnings') or []}
+    foreign = codes & {'pinned_state_not_absolute', 'foreign_default_state'}
+    not_installed = bool(foreign) and location.get('installed_at_effective_state') is False
+    if 'foreign_default_state' in codes:
+        # Both only restate that this machine does not use that pin; it was not moved.
+        codes.difference_update(('pinned_state_empty', 'effective_state_differs'))
+    if foreign and not include_foreign_pin and not not_installed:
+        codes.difference_update(foreign, ('pinned_in_package_container',))
     prefix = 'State konumu (bilgi): '  # docs/v3/UPDATE.md step 7 tells users to look for this prefix
     lines = []
     if 'note_folder_refused' in codes:
@@ -285,6 +296,14 @@ def state_location_lines(location):
         lines.append(prefix + '.beyin-runtime.json içindeki state yolu bu makinede mutlak bir yol değil; başka bir'
                      ' işletim sisteminden eşitlenmiş olabilir. beyin.py bu makinenin varsayılan state klasörünü'
                      ' kullanıyor. Kurulum dosyaları makineye özeldir, eşitlemeyin: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
+    if 'foreign_default_state' in codes:
+        lines.append(prefix + '.beyin-runtime.json içindeki state yolu başka bir kullanıcının ya da bilgisayarın varsayılan'
+                     ' klasörü; kasa oradan eşitlenmiş ya da taşınmış olabilir. beyin.py bu makinenin varsayılan state klasörünü'
+                     ' kullanıyor. Kurulum dosyaları makineye özeldir, eşitlemeyin: https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
+    if not_installed:
+        lines.append(prefix + 'bu makinenin state klasöründe kurulum kaydı yok. Kasayı buraya taşıdıysanız ya da state klasörü'
+                     ' silindiyse kurulumu bu makinede yenileyin; aynı klasörü iki işletim sistemi açıyorsa kurmayın:'
+                     ' https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md')
     if 'pinned_state_empty' in codes:
         lines.append(prefix + 'sabitlenmiş state klasöründe kurulum bulunamadı. Klasör taşındıysa kurucuyu yeni'
                      ' --state ile yeniden çalıştırın.')
@@ -799,7 +818,7 @@ def doctor_attention_count(result):
     index_scope = result.get('index_exclusions') if isinstance(result.get('index_exclusions'), dict) else {}
     if index_scope.get('status') == 'unavailable' or index_scope.get('error'):
         count += 1
-    if state_location_lines(result.get('state_location')):
+    if state_location_lines(result.get('state_location'), include_foreign_pin=False):
         count += 1
     rle = result.get('receipt_line_endings') if isinstance(result.get('receipt_line_endings'), dict) else {}
     if rle.get('status') == 'warning':
@@ -1413,6 +1432,8 @@ def human_result(result, command, installed_version=None):
                  'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
+        if result.get('update_notifications_notice'):
+            lines.append(result['update_notifications_notice'])
         if result.get('project_context_notice'):
             lines.append(result['project_context_notice'])
         if result.get('note_language'):

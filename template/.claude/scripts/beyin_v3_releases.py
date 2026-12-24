@@ -220,8 +220,15 @@ def atomic_json(path, value):
 
 def preferences(state, enabled=None):
     path = Path(state) / 'release-preferences.json'
-    value = read_json(path)
-    if value is None: value = {'schema': 1, 'notifications': True}
+    if os.path.lexists(path):
+        if not path.is_file():
+            raise ReleaseError('invalid_update_preferences')
+        try:
+            value = read_json(path)
+        except RecursionError as exc:
+            raise ReleaseError('invalid_update_preferences') from exc
+    else:
+        value = {'schema': 1, 'notifications': True}
     if (not isinstance(value, dict) or value.get('schema') != 1
             or type(value.get('notifications')) is not bool or set(value) != {'schema', 'notifications'}):
         raise ReleaseError('invalid_update_preferences')

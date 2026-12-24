@@ -29,8 +29,11 @@ python3 beyin.py bridge --harness openbot --project-root "/tam/yol/OpenBot/Agent
 ```
 
 Windows'ta `python3` yerine `py -3` ve gerçek Windows yollarınızı kullanın.
-State, kurulu `.beyin-runtime.json` dosyasından bulunur; özel kullanımda `--state`
-ile verilebilir. `--project-root` tekrarlanabilir ve alt klasörleri kapsar.
+Doğrudan `beyin_v3_bridge.py` çalıştırıldığında state yolu `.beyin-runtime.json`
+dosyasından okunur. `beyin.py` ile aynı kurallar uygulanır. Bu sistemde mutlak
+olmayan pin veya başka bir makinenin varsayılan state pini yerel varsayılana
+çözümlenir. Özel bir state için açıkça `--state` verilebilir.
+`--project-root` tekrarlanabilir ve alt klasörleri kapsar.
 Ev klasörünüz, onun üst klasörleri, disk ya da bağlı birim kökü ve vault'u içeren
 klasörler proje kökü olarak kabul edilmez: `--install` ve `--print-config` hata vererek durur.
 Daha önce böyle bir kökle kurulmuş köprü çalışmaya devam eder; yeniden kurulumda

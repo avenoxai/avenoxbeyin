@@ -741,6 +741,8 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
             'notes/c.md': '---\ntags:\n  - work\n  - private\n---\nZirkon BG_TAG_CANARY\n',
             'notes/d.md': '---\n{"tags": ["#gizli"]}\n---\nZirkon BG_JSON_TAG_CANARY\n',
             'notes/e.md': '---\nprivate: 1\n---\nZirkon BG_ONE_CANARY\n',
+            # Sync refuses this visibility, so the alias beside it is all that says private.
+            'notes/i.md': "---\nvisibility: 'gizli' \nprivate: true\n---\nZirkon BG_UNKNOWN_CANARY\n",
         }
         open_notes = {
             'notes/f.md': '---\nprivate: false\n---\nZirkon BG_OPEN_FALSE\n',
