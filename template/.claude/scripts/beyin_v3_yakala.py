@@ -13174,7 +13174,8 @@ def _agent_index_private(text):
         metadata, _ = parse(text)
     except (TypeError, ValueError, RecursionError):
         return _agent_alias_private(text)
-    return metadata.get('visibility') == 'private'
+    # Sync refuses any other value (`visibility: gizli`) as one meant to hide the note.
+    return metadata.get('visibility', 'internal') not in ('public', 'internal')
 
 
 def _agent_alias_private(text):
