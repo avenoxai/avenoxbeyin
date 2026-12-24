@@ -1440,6 +1440,8 @@ class SyncEngine:
                     actual = _hash(path.read_bytes()) if path.exists() else None
                     desired = _hash(intent['content'])
                     if actual == intent['old_hash'] and intent.get('published') is not True:
+                        if intent['kind'] == 'receipt':
+                            _check_source_size(len(intent['content'].encode('utf-8')))
                         atomic_note(path, intent['content'], expected_exists=actual is not None)
                         # The replay is a publication too: an undo before this sync commits stays.
                         # replaced_hash is diagnostic only; nothing reads it.
@@ -2658,6 +2660,7 @@ class SyncEngine:
                 if _receipt_lf(path.read_bytes()) != _receipt_lf(content.encode('utf-8')):
                     raise ReceiptConflict('receipt source manually changed')
             else:
+                self._receipt_event(source, expected_summary=summary, raw=content.encode('utf-8'))
                 if not row:
                     self._protect_receipt_refs(db, event)
                 self._intent(source, None, content, 'receipt', event)
