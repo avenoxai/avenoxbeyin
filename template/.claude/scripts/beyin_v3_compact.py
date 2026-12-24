@@ -905,10 +905,11 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
 
 
 def decisions(text, moved_lines, pattern=DECISION, checkpoint_cards=False):
-    """(card heading, decision line) pairs among the moved lines, in file order."""
+    """(card heading, decision line) pairs among the moved lines, in file order, each decision whole."""
     lines = LINE.findall(text.removeprefix('\ufeff'))
-    rows = _moved_card_lines(lines, set(moved_lines), checkpoint_cards)
-    return [(heading, line) for index, heading, line in rows if pattern.match(lines[index])]
+    moved = set(moved_lines)
+    rows = _moved_card_lines(lines, moved, checkpoint_cards)
+    return [(heading, _open_text(lines, index, line, moved)) for index, heading, line in rows if pattern.match(lines[index])]
 
 
 def _following_open_list(lines, start, moved):
@@ -945,6 +946,24 @@ def _following_open_list(lines, start, moved):
     return items
 
 
+def _open_text(lines, index, item, moved):
+    """An open-work value or a decision line with the lines it wraps onto, so neither is copied cut short.
+
+    An indented line continues it. A line at the margin does only after a comma: otherwise it may be
+    the card's next sentence, which is not open work. A placeholder such as `yok` takes nothing."""
+    if _placeholder(item):
+        return item
+    for following in range(index + 1, len(lines)):
+        line = lines[following].rstrip('\r\n')
+        body = line.strip()
+        if (following not in moved or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
+                or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
+                or not (line[0] in ' \t' or item.rstrip().endswith(','))):
+            break
+        item = item.rstrip() + ' ' + body
+    return item
+
+
 def open_items(text, moved_lines, now):
     """(card heading, open item) pairs among the moved lines of cards dated within OPEN_CARRY_DAYS.
 
@@ -961,7 +980,7 @@ def open_items(text, moved_lines, now):
         if moment and moment[0] >= first:
             item = match[1]
             if item is not None:
-                found.append((heading, item))
+                found.append((heading, _open_text(lines, index, item, moved)))
             elif re.match(r' {0,3}\*\*', line):
                 found.extend((heading, item) for item in _following_open_list(lines, index + 1, moved))
     found = [(heading, _one_line(item)) for heading, item in found]
@@ -1041,6 +1060,9 @@ def _new_open_items(existing, found):
     parked, known = [known[a:b] for a, b in parked_sections(known)], without_parked(known)
     active, closed = thread_section(known)
     known = '\n'.join([known[active or 0:closed], *parked])
+    # An item that Threads.md holds wrapped, as _open_text reads it, is not a second one.
+    known = '\n'.join(line.rstrip() for line in known.split('\n'))
+    known += '\n' + re.sub(r'(?<=,)\n[ \t]*(?=\S)|\n[ \t]+(?=\S)', ' ', known)
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):

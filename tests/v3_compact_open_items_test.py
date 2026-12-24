@@ -395,6 +395,56 @@ class OpenItemNoiseTest(unittest.TestCase):
         self.assertEqual(report.get('open_items_carried', 0), 0, 'the active copy still counts')
         self.assertEqual(again, threads)
 
+    def test_a_wrapped_value_is_carried_whole(self):
+        for lines, expected in (
+                (('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'), 'Teklifi gönder, ama onay gelmeden gönderme.'),
+                (('- **Açık:** Yedeği al ve', '  sonra eskisini sil.', '  Geri yüklemeyi dene.'),
+                 'Yedeği al ve sonra eskisini sil. Geri yüklemeyi dene.')):
+            with self.subTest(lines=lines):
+                report, threads = self.carry(*lines)
+                self.assertEqual(report['open_items_carried'], 1)
+                self.assertIn('- Açık: ' + expected + ' (kart:', threads)
+
+    def test_a_wrapped_value_stops_at_the_next_part_of_the_card(self):
+        for end in ('', 'Yapılan iş ayrı bir cümledir.', '- Ayrı madde.', '**Dosyalar:** a.py', '```', '> alıntı', '| a |', '---'):
+            with self.subTest(end=end):
+                report, threads = self.carry('**Açık:** Teklifi gönder.', end)
+                self.assertEqual(report['open_items_carried'], 1)
+                self.assertIn('- Açık: Teklifi gönder. (kart:', threads)
+        report, threads = self.carry('- **Açık:** yok', '  bütün işler bitti.')
+        self.assertEqual(report.get('open_items_carried', 0), 0)
+        report, threads = self.carry('**Açık:** Teklifi gönder,', '**Dosyalar:** a.py')
+        self.assertIn('- Açık: Teklifi gönder, (kart:', threads)
+
+    def test_an_item_threads_already_holds_wrapped_is_not_added_again(self):
+        for lines, copy in ((('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,\nama onay gelmeden gönderme.'),
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve\n  geri yüklemeyi dene.'),
+                            # Two spaces at the end of a line are a Markdown line break.
+                            (('**Açık:** Teklifi gönder,  ', 'ama onay gelmeden gönderme.'), 'Teklifi gönder,  \nama onay gelmeden gönderme.'),
+                            (('- **Açık:** Yedeği al ve', '  geri yüklemeyi dene.'), '- Yedeği al ve  \n  geri yüklemeyi dene.\t')):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(copy=copy, newline=newline):
+                    held = THREADS.replace('**Durum:** sürüyor.\n', copy + '\n').replace('\n', newline)
+                    report, _ = self.carry(*lines, threads=held)
+                    self.assertEqual(report.get('open_items_carried', 0), 0)
+                    self.assertEqual(self.threads.read_bytes().decode('utf-8'), held)
+        # Only the first half of it is there: the whole item still goes.
+        report, threads = self.carry('**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.',
+                                     threads=THREADS.replace('**Durum:** sürüyor.\n', '- Teklifi gönder,\n\nBaşka cümle.\n'))
+        self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
+
+    def test_a_wrapped_decision_reaches_the_ledger_whole(self):
+        for lines, expected in (
+                (('**Karar:** Teklifi gönder,', 'ama onay gelmeden gönderme.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder, ama onay gelmeden gönderme.\n'),
+                (('- **Karar (Ayşe):** Yedek alınsın', '  ve eskisi silinmesin.', '- Ayrı madde.'), '- **Karar (Ayşe):** Yedek alınsın ve eskisi silinmesin.\n'),
+                (('**Karar:** Teklifi gönder.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder.\n')):
+            with self.subTest(lines=lines):
+                report, _ = self.carry(*lines)
+                self.assertEqual(report['decisions_added'], 1)
+                ledger = self.directory / 'Kararlar.md'
+                self.assertTrue(ledger.read_text(encoding='utf-8').endswith(expected))
+                ledger.unlink()
+
     def test_only_known_words_extend_the_open_label(self):
         for label in ('**Açık kaynak:** MIT lisansı', '**Open source:** MIT', '**Açık uçlu soru:** ne zaman?'):
             with self.subTest(label=label):
