@@ -316,6 +316,7 @@ WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker fi
 WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down) or whose cache is gone
 WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
 WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
+WARM_CLEAN_SECONDS = 86400  # prompts leave old versions and deleted notes in the cache; a run a day takes them out
 WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
 
 
@@ -325,19 +326,30 @@ def _indexed_notes(state):
     return count if type(count) is int else 0
 
 
+def _cache_bytes(state):
+    from beyin_v3_passage import CACHE_NAME
+    try:
+        return (Path(state) / CACHE_NAME).stat().st_size
+    except OSError:
+        return 0
+
+
 def passage_warm_due(state):
     """Whether prompts lack a usable passage cache: none in this version's format (first install, new
-    computer, update), or a prompt ran out of time since the last warm-up. Reads a few small files."""
+    computer, update), a prompt ran out of time since the last warm-up, or that was a day ago. Reads a
+    few small files."""
     from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
     try:
         last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
         ended, wait, indexed, saved = float(last["at"]), float(last["wait"]), int(last["indexed"]), last["saved"]
+        size = int(last.get("bytes", 0))
         if last["format"] != [CACHE_VERSION, _PARAMS]:
             raise ValueError  # another version's outcome says nothing about this one
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-        ended, wait, indexed, saved = 0.0, 0.0, 0, False
-    now, current = time.time(), cache_current(state)
-    if current and not any(at > ended for at in recent_timeouts(state, now)):
+        ended, wait, indexed, saved, size = 0.0, 0.0, 0, False, 0
+    # A prompt after a lost cache writes a new one with the few notes it had time for: still lost.
+    now, current = time.time(), cache_current(state) and 2 * _cache_bytes(state) >= size
+    if current and 0 <= now - ended < WARM_CLEAN_SECONDS and not any(at > ended for at in recent_timeouts(state, now)):
         return False
     if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
         return True
@@ -364,6 +376,7 @@ def warm_passages(vault, state, delay=0):
 
         def note(wait, saved=False):
             atomic(state / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
+                                      "bytes": _cache_bytes(state) if saved else 0,
                                       "format": [CACHE_VERSION, _PARAMS]})
 
         note(WARM_CUT_SECONDS)  # first, so a state folder that refuses this cannot loop

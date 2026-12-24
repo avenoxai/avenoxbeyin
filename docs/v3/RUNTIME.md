@@ -206,7 +206,9 @@ açılışında ya da istemde başlayan ısıtma, bekleyen kancadan işlemci alm
 `passage-warm.lock` aynı anda tek ısıtma çalıştırır; `passage-warm.json` yalnız zamanı ve önbellek
 biçimini, not sayısını ve sonucu saklar. Biten bir ısıtma bir saat, önbellek 128 MiB sınırını
 aşıyorsa bir gün, yarıda kaldıysa ya da kaydedilen önbellek sonradan silindiyse beş dakika yeniden
-denenmez. İndekse 500'den çok not eklenirse beklenmez. Arada başka bir oturumun
+denenmez. Kayıp önbelleğin yerine bir istem yarım bir dosya yazmışsa o da kayıp sayılır. İndekse 500'den
+çok not eklenirse beklenmez. İstemler küçük değişiklikleri dosyaya yazmaz; silinen, gizlenen ve düzenlenen
+notların eski kelimelerini günde bir çalışan ısıtma dosyadan çıkarır. `beyin.py sync --passages` bunu hemen yapar. Arada başka bir oturumun
 yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
 
 ### Kanca süreleri

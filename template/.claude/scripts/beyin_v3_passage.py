@@ -822,10 +822,12 @@ def _frequencies(blob, fresh, added):
     return block_df, source_df, None
 
 
-def build(state_dir, pool, write=True, seconds=None, rank=True):
+def build(state_dir, pool, write=True, seconds=None, rank=True, current=None):
     """Index for `pool`; raises IndexPending when tokenising new records takes more than `seconds`.
 
     rank=False only brings the cache up to date: the returned index holds no passages.
+    current: the keys of every note a prompt may use today. Saved passages of any other key (an old
+    version, a deleted or hidden note) leave the file.
     """
     path = Path(state_dir) / CACHE_NAME
     before = _signature(path)
@@ -853,7 +855,7 @@ def build(state_dir, pool, write=True, seconds=None, rank=True):
     # Persist a valid index for exactly the built subset.
     in_hook = _context_deadline is not None and _context_deadline.get() is not None
     checkpoint = write and bool(added) and in_hook
-    save = bool(added)
+    save = bool(added) or (current is not None and not cached.keys() <= current)
     if complete or checkpoint:
         block_df, source_df, corrected = _frequencies(blob, fresh, added)
         if corrected is None:
@@ -870,6 +872,8 @@ def build(state_dir, pool, write=True, seconds=None, rank=True):
     if write and save and not (in_hook and _signature(path) != before):
         # Keep other pools' entries (another audience or project) within a bound.
         records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
+        if current is not None:
+            records = {key: entry for key, entry in records.items() if key in current}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
         if complete or checkpoint:
@@ -906,7 +910,7 @@ def warm(store):
     frequencies as they are. Each step saves the passages it tokenised, as a stopped hook build
     does; frequencies are counted once the pool is complete. A step that finds no more of its
     records saved than the one before (an unwritable or oversized cache) ends the run instead
-    of repeating the same work.
+    of repeating the same work. What no longer belongs to a note prompts may use leaves the file.
     """
     started = time.monotonic()
     config = settings(store.state_dir)
@@ -914,10 +918,12 @@ def warm(store):
     eligible, _stale = store._eligible("internal", None, records=records)
     candidates = pool(store, eligible, None, config["exclude"], superseded=store._superseded_ids(records),
                       strict_keep=config.get("strict_keep", ()))
+    current = {_key(record) for record in eligible}  # other projects' notes are among them
     saved, written = None, True
     while True:
         try:
-            index = build(store.state_dir, candidates, seconds=WARM_STEP_SECONDS, rank=False)
+            index = build(store.state_dir, candidates, seconds=WARM_STEP_SECONDS, rank=False,
+                          current=current)
             written = index.saved  # it can be finished in memory and still not saved
             stuck = written in (False, OVERSIZED)
             break
