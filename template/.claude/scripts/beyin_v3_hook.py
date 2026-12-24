@@ -312,7 +312,7 @@ def record_timeout(state):
 
 WARM_LOG = "passage-warm.json"
 WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker finish first
-WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down)
+WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down) or whose cache is gone
 WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
 WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
 WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
@@ -340,8 +340,9 @@ def passage_warm_due(state):
         return False
     if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
         return True
-    # Still waiting. Only a cache that was saved and is gone, or a large import, cannot wait.
-    return (saved is True and not current
+    # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
+    # an interrupted run: something that takes it away after every save must not start one per turn.
+    return (saved is True and not current and now - ended >= WARM_CUT_SECONDS
             or wait <= WARM_RETRY_SECONDS and _indexed_notes(state) - indexed > WARM_GROWTH)
 
 

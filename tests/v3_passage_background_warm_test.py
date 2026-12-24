@@ -68,7 +68,9 @@ class BackgroundWarmTest(unittest.TestCase):
             if old is None:
                 self.assertFalse(self.cache.exists())
             else:
+                # What an update finds: the previous release's cache and its own record of building it.
                 self.cache.write_text(json.dumps(old, separators=(',', ':')), encoding='utf-8')
+                hook.atomic(self.state / hook.WARM_LOG, dict(self.log(), format=[old['version'], old['params']]))
             env = inherited_env(PYTHONDONTWRITEBYTECODE='1')
             env.pop('BEYIN_V3_NO_SPAWN', None)
             done = subprocess.run([sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault),
@@ -126,7 +128,7 @@ class BackgroundWarmTest(unittest.TestCase):
         with self.later(hook.WARM_RETRY_SECONDS + 60):
             self.assertFalse(hook.passage_warm_due(self.state))
 
-    def test_a_large_import_or_a_lost_cache_does_not_wait(self):
+    def test_a_large_import_does_not_wait(self):
         hook.warm_passages(self.vault, self.state)
         health = self.state / 'hook-health.json'
         hook.record_timeout(self.state)
@@ -136,8 +138,26 @@ class BackgroundWarmTest(unittest.TestCase):
         hook.warm_passages(self.vault, self.state)
         hook.record_timeout(self.state)
         self.assertFalse(hook.passage_warm_due(self.state))  # the same import is a reason only once
-        self.cache.unlink()
-        self.assertTrue(hook.passage_warm_due(self.state))
+
+    def test_a_cache_that_keeps_disappearing_is_built_once_in_five_minutes(self):
+        """A cleaner or a synced state folder takes the file away after each save; every turn ends with a Stop."""
+        runs, original = [], passage.warm
+
+        def counted(store):
+            runs.append(1)
+            return original(store)
+
+        def six_turns():
+            for _ in range(6):
+                if self.worker('--maintenance'):
+                    hook.warm_passages(self.vault, self.state)
+                self.cache.unlink(missing_ok=True)
+        with patch.object(passage, 'warm', counted):
+            six_turns()
+            self.assertEqual(len(runs), 1)
+            with self.later(hook.WARM_CUT_SECONDS + 1):
+                six_turns()
+        self.assertEqual(len(runs), 2)
 
     def refusing(self, times):
         """os.replace of the cache refused `times` times, as while a prompt or Defender has it open."""
