@@ -698,8 +698,9 @@ class SyncEngine:
     def projection_helpers(self):
         return _hash, atomic, render
 
-    def __init__(self, vault_root, state_dir):
-        self.store = MemoryStore(state_dir, vault_root)
+    def __init__(self, vault_root, state_dir, *, busy_timeout=None):
+        options = {} if busy_timeout is None else {"busy_timeout": busy_timeout}
+        self.store = MemoryStore(state_dir, vault_root, **options)
         self.root = self.store.vault_root
         self.state = self.store.state_dir
         self.journal = self.state / 'markdown-journal'

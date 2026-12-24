@@ -245,6 +245,15 @@ The frozen semantic contract and an independent test lane own acceptance. The im
 
 Each database is bound to the canonical vault root. Reusing a runtime for a different vault fails rather than mixing contexts. Ingest captures a source SHA256; retrieval excludes missing or changed sources and returns `stale_count` for eligible records. The per-turn prompt search does not read a source whose size, times and file id still match what sync settled in `source_signatures`. It reads every note it is about to deliver, and when one of them changed, is gone or is no longer visible it repeats the search reading every source; notes that change during that search too are not delivered. On a filesystem without a change time (FAT, exFAT) it reads every source. A tool that also puts the change time back is not seen: such a rewrite is never delivered, but it is missing from that `stale_count` and still counts in ranking until its signature changes, so another note can be left out. A source whose path has become a link into a private or skipped folder, or into one listed in `index.json` or `index-root.json`, is treated as changed; companion snapshots and homepage fields follow the same rule. Explicit revision updates refresh the source snapshot; this is not automatic external verification. This foundation's indexed records are authoritative for its state API, not a replacement for canonical Markdown task synchronization. A project-only query lists eligible records in that scope; an unscoped query without meaningful terms abstains.
 
+## İndeks kilidini beklemeden rapor alma
+
+`recap --no-wait`, `history KAYIT_KİMLİĞİ --no-wait` ve `journey --no-wait` yerel SQLite
+indeksinin kilidi için beklemez. Kilit eşitlemeyi engellerse komut 1 koduyla çıkar ve
+yeniden denemeyi önerir. Kilit kalkınca aynı komutu yeniden çalıştırın. Eski indeks,
+sonradan gizli yapılan notları içerebildiğinden bu seçenek kaynak kontrolünü atlamaz.
+Yalnız SQLite kilit beklemesini etkiler, komutun toplam süresini sınırlamaz.
+`journey --write` ile birlikte kullanılmaz. Seçenek verilmezse bekleme süresi değişmez.
+
 ## Transactional history
 
 Record ingestion and revision updates append an immutable snapshot event inside the same SQLite transaction as the record projection. `history(record_id, audience="internal")` returns committed `{sequence,event_type,record_id,revision,record}` entries in global monotonic sequence order; event types are `ingest` and `update`, and Markdown synchronization adds `delete` when a source is removed or no longer validates. Duplicate ingestion, rejected revisions and validation failures create no events. History is empty when the current record is outside the audience or untrusted, or its source hash is stale; a deleted record is judged by the snapshot in its final `delete` event. Individual events outside the audience are omitted. Snapshots past the retention described in "Event retention and state size" are gone; the newest snapshot of a current record always stays. The CLI `history` command synchronizes first. Returned JSON objects are fresh copies. Receipts retain their separate idempotency table.
