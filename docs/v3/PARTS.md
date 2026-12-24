@@ -478,7 +478,7 @@ dışında, arka planda şu komutu çalıştırmalıdır:
 python3 beyin.py sync --passages
 ```
 
-- **Ne zaman.** Kurulumdan sonra bir kez, sonra kasada notlar değiştikçe (örneğin
+- **Ne zaman.** Kurulumdan ve güncellemeden sonra bir kez, sonra kasada notlar değiştikçe (örneğin
   projeksiyon işçiniz her geçişten sonra). Komut önce düz `sync` gibi indeksi günceller,
   sonra önbelleği tamamlar. Bitince sıradaki `hook run prompt-context` çağrısı önbellekten
   cevap verir.
