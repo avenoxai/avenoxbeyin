@@ -61,9 +61,9 @@ _CREDENTIAL_SPELLING = (r"pass[_ -]?phrase|subscription[_ -]?key|pgpassword|mysq
 # A camelCase prefix needs no underscore: an upper-case letter marks the seam
 # (authToken, dbPassword, stripeSecretKey). The check is case-sensitive, so
 # tokenizer, maxTokens and passwordHash stay text, as do glued upper-case names
-# such as MYSECRET. npm writes the name with a leading underscore (_authToken).
+# such as MYSECRET.
 _SECRET_NAME = (r"(?!(?:pad|eos|bos|unk|sep|cls|mask)_?token(?a:(?![a-z0-9_])))"
-                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:_?[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
+                r"(?:(?a:[a-z_][a-z0-9_]*_|_)|(?-i:[a-z][a-zA-Z0-9]*(?=[A-Z])))?"
                 r"(?:api[_ -]?key|access[_ -]?token|token|secret(?:[_ -]?access)?[_ -]?key(?:[_ -]?base)?"
                 r"|private[_ -]?key|(?:client|encryption|signing|master)[_ -]?(?:key|secret)"
                 r"|(?:account|shared[_ -]?access)[_ -]?key"
@@ -309,6 +309,13 @@ _ASSIGNMENT = re.compile(
     r"""(?i)""" + _NAME_START + r"""(?:\\{0,8}["\']?(?=\w)(?P<name>""" + _SECRET_NAME +
     r""")(?:\\{0,8}["\']\]|\\{0,8}["\']?))""" + _SPACE + r"""*(?::=|=>|(?P<sep>[:=]))""" + _VALUE_GAP
     + r"""(?P<value>""" + _SECRET_VALUE + r""")""")
+# npm writes the name with a leading underscore: //registry.npmjs.org/:_authToken=X in .npmrc. A
+# rule of its own that runs last (_redact_secrets): among the names above, its value could be the
+# command or the label of another secret ("_authToken: redis-cli -a SECRET"), and one shared match
+# would leave that secret visible. A variable or a template (${NPM_TOKEN}) in its place stays text.
+_UNDERSCORE_ASSIGNMENT = re.compile(_ASSIGNMENT.pattern.replace(_SECRET_NAME, "_" + _SECRET_NAME))
+_UNDERSCORE_HINT = re.compile(r"_[a-z][A-Za-z0-9]*[A-Z]")
+_ASSIGNMENTS = (_ASSIGNMENT, _UNDERSCORE_ASSIGNMENT)
 
 # A label written with Markdown markup: **şifre:** V, **şifre**: V, __password:__ V,
 # `token`: `V`, ***parola***: V, ==api_key:== V. The marks that close the label stand
@@ -380,7 +387,8 @@ def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word, or a word after a
     colon that reaches eight characters only because its letters are decomposed (`değişti`), or
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
-    if match.group("value").strip("\\" + _VALUE_MARKS) == '[REDACTED]':
+    value = match.group("value").strip("\\" + _VALUE_MARKS)
+    if value == '[REDACTED]' or match.re is _UNDERSCORE_ASSIGNMENT and _is_template(value.rstrip('.,;:!?)')):
         return True
     if match.group("sep") != ":":
         return False
@@ -1298,7 +1306,7 @@ def _sub_normalized(pattern, text, positions, status_source=None):
         span = _match_span(pattern, text, match)
         if span is None:
             continue
-        if pattern is _ASSIGNMENT and _is_prose_token(match):
+        if pattern in _ASSIGNMENTS and _is_prose_token(match):
             continue
         mstart, mstop = span
         start, stop = positions[mstart], positions[mstop - 1] + 1
@@ -1371,7 +1379,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                          if not _is_status_line(result, m.start(), m.end())
                          and not _is_prose_token(m)]
                 result, matches = _restore_original(result, spans)
-            elif pattern is _ASSIGNMENT:
+            elif pattern in _ASSIGNMENTS:
                 kept = []
                 result, matches = pattern.subn(_keep_prose_token(kept), result)
                 matches -= len(kept)
@@ -1520,10 +1528,15 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
         if matches:
             literal_probe = None
         count += matches
-    probe = (prepared[0] if prepared else text).lower()
-    if 'sqlcmd' in probe or 'osql' in probe or 'bcp' in probe:
-        # On what is left, so it cannot hide a match of the rules and the literals above.
-        result, matches = _redact(result, (_SQL_PASSWORD_FLAG,), collect=collect, prepared=literal_probe)
+    probe = prepared[0] if prepared else text
+    lower, last = probe.lower(), []
+    if 'sqlcmd' in lower or 'osql' in lower or 'bcp' in lower:
+        last.append(_SQL_PASSWORD_FLAG)
+    if _UNDERSCORE_HINT.search(probe):
+        last.append(_UNDERSCORE_ASSIGNMENT)
+    if last:
+        # On what is left, so they cannot hide a match of the rules and the literals above.
+        result, matches = _redact(result, last, collect=collect, prepared=literal_probe)
         count += matches
     return result, count
 

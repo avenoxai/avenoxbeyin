@@ -717,6 +717,25 @@ class SecretFilterTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
+    def test_underscored_names_hide_no_other_match(self):
+        # The value of `_authToken` may be the command or the label of a secret that was masked
+        # before the underscored names were known: it stays masked.
+        value = 'Synth3ticValue99xyz'
+        for text in ('_authToken: redis-cli -a %s ping', '_dbPassword=mysqldump -p%s db', '_apiSecret = sshpass -p %s ssh h',
+                     '`_authToken`: **şifre:** %s', '_authToken=\\n`token`: `%s`'):
+            with self.subTest(text=text):
+                self.assertNotIn(value, redact(text % value, self.state)[0])
+        (self.state / 'secret-patterns.txt').write_text('S3ntetik;Deger99\n', encoding='utf-8')
+        self.assertNotIn('Deger99', redact('_authToken=S3ntetik;Deger99', self.state)[0])
+
+    def test_npmrc_line_that_names_a_variable_stays_text(self):
+        for text in ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}', '`//registry.npmjs.org/:_authToken=${NPM_TOKEN}`.',
+                     '//registry.npmjs.org/:_authToken="${NPM_TOKEN}"', '_authToken=<jeton-buraya>', '_authToken=[REDACTED]',
+                     '_padToken: Synth3ticValue99xyz'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+        self.assertNotIn('Synth3tic', redact('_authToken=${NPM_TOKEN}Synth3ticValue99xyz', self.state)[0])
+
     def test_api_key_authorization_preserves_prose(self):
         prose = 'Authorization: API-Key credentials are required.'
         self.assertEqual(redact(prose, self.state), (prose, 0))
