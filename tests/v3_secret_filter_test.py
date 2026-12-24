@@ -704,7 +704,8 @@ class SecretFilterTest(unittest.TestCase):
         value = 'Synth3ticValue99xyz'
         for text in ('"refreshToken": "%s"', 'authToken: %s', 'githubToken=%s', 'botToken=%s',
                      'dbPassword: %s', '"adminPassword": "%s"', 'appSecret = "%s"',
-                     'jwtSecret: %s', 'stripeSecretKey: %s', 'openaiApiKey: %s'):
+                     'jwtSecret: %s', 'stripeSecretKey: %s', 'openaiApiKey: %s',
+                     '//registry.npmjs.org/:_authToken=%s', '_authToken: %s'):
             with self.subTest(text=text):
                 filtered, count = redact(text % value, self.state)
                 self.assertGreaterEqual(count, 1)
@@ -712,7 +713,7 @@ class SecretFilterTest(unittest.TestCase):
         for text in ('maxTokens: 4096', 'padToken = eosToken', 'passwordHash: sha256',
                      'showPassword: false', 'publicKey: Synth3ticValue99xyz',
                      'tokenizer.padToken = tokenizer.eosToken', 'Tokenizer: Synth3ticValue99xyz',
-                     'NOTOKENS: Synth3ticValue99xyz'):
+                     'NOTOKENS: Synth3ticValue99xyz', '_maxTokens: 4096', '_passwordHash: sha256'):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
 
