@@ -1965,17 +1965,25 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
 
 def vtt_text(raw):
     """WebVTT to paragraphs that start with a timestamp roughly every 30 seconds; rolling duplicates removed."""
-    paragraphs, last, mark, stamp = [], None, -999, None
-    for line in raw.splitlines():
+    from html import unescape
+    paragraphs, last, mark, stamp, cue = [], None, -999, None, False
+    lines = raw.splitlines()
+    for line, following in zip(lines, lines[1:] + ['']):
+        cue = cue and line != ''  # only an empty line ends a cue; YouTube puts a line with one space inside
         line = line.strip()
         match = re.match(r'^(?:(\d+):)?(\d+):(\d+)[.,]\d+\s+-->', line)
         if match:
             hours, minutes, seconds = (int(part or 0) for part in match.groups())
-            stamp = hours * 3600 + minutes * 60 + seconds
+            stamp, cue = hours * 3600 + minutes * 60 + seconds, True
             continue
-        if not line or line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit() or '-->' in line:
+        # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
+        if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit()):
             continue
-        line = re.sub(r'<[^>]+>', '', line).strip()
+        # Without a clean empty line between cues the next number and timing look like speech: WebVTT
+        # allows no `-->` in cue text, and a number right above a timing line is that cue's number.
+        if '-->' in line or line.isdigit() and '-->' in following:
+            continue
+        line = unescape(re.sub(r'<[^>]+>', '', line)).replace('\xa0', ' ').strip()
         if not line or line == last:
             continue
         last = line
@@ -13167,14 +13175,14 @@ def _agent_untrusted(metadata, text):
 
 
 def _agent_index_private(text):
-    """True when sync indexes the note as private: `private: true`, `gizli: evet`, a private tag
-    or a case variant of `visibility` keep it out of hook context (#963), so out of this job too."""
-    from beyin_v3_sync import parse
+    """True when sync keeps the note out of hook context for its privacy, so out of this job too: indexed
+    as private (`private: true`, `gizli: evet`, a private tag, a case variant of `visibility`, #963), or
+    refused for a gate it cannot apply (`visibility: gizli`, `{"metadata": {"remote-allowed": false}}`)."""
+    from beyin_v3_sync import _PRIVACY_REFUSAL, parse
     try:
         metadata, _ = parse(text)
-    except (TypeError, ValueError, RecursionError):
-        return _agent_alias_private(text)
-    # Sync refuses any other value (`visibility: gizli`) as one meant to hide the note.
+    except (TypeError, ValueError, RecursionError) as exc:
+        return bool(_PRIVACY_REFUSAL.match(str(exc))) or _agent_alias_private(text)
     return metadata.get('visibility', 'internal') not in ('public', 'internal')
 
 

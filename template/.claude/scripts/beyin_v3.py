@@ -143,14 +143,17 @@ _REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal",
 
 
 def _normalize_remote_flags(metadata, entries):
-    """One lowercase `remote_allowed` / `sensitivity` from any letter case or separator; a restricting value wins.
+    """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
 
-    Only the key folds: a value means what it means under the lowercase key.
+    `remote_allowed` counts with any word separator too (`Remote-Allowed`). `sensitivity` is one word:
+    `sensi-tivity` stays a property of its own. Only the key folds: a value means what it means
+    under the lowercase key.
     """
     warnings = []
     for field, allowed in _REMOTE_OPEN.items():
-        name = field.replace("_", "")
-        found = [(k, v) for k, v in entries if _privacy_name(k) == name]
+        fold = _privacy_name if field == "remote_allowed" else _fold_privacy_token
+        name = fold(field)
+        found = [(k, v) for k, v in entries if fold(k) == name]
         if not found or (len(found) == 1 and found[0][0] == field):
             continue
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
@@ -160,7 +163,7 @@ def _normalize_remote_flags(metadata, entries):
         value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
-            if _privacy_name(key) != name:
+            if fold(key) != name:
                 result[key] = old
             else:
                 result.setdefault(field, value)

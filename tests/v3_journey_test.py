@@ -253,6 +253,17 @@ class JourneyMonthlyCountsTest(unittest.TestCase):
             self.assertEqual(run('journey', '--write')['publication']['status'], 'skipped_user_edit')
             self.assertEqual(snapshot(vault), checkpoint)
             path.write_bytes(original)
+        # A CRLF checkout (core.autocrlf) is still our page: left alone while current, updated when not.
+        for path in (page, moc):
+            path.write_bytes(path.read_bytes().replace(b'\n', b'\r\n'))
+        checkpoint = snapshot(vault)
+        self.assertEqual(set(run('journey', '--write')['publication']['files'].values()), {'unchanged'})
+        self.assertEqual(snapshot(vault), checkpoint)
+        concept.write_text(concept.read_text().replace('visibility: private\n', ''))
+        self.assertEqual(run('journey', '--write')['publication']['files']['knowledge/v3/journey.md'], 'updated')
+        self.assertIn('2026-04', page.read_text(encoding='utf-8'))
+        page.write_bytes(page.read_bytes().replace(b'\n', b'\r\n') + b'Elle not\r\n')
+        self.assertEqual(run('journey', '--write')['publication']['status'], 'skipped_user_edit')
 
     def test_write_refuses_redirected_page(self):
         root, vault, _, env = self._make_vault()
