@@ -101,6 +101,13 @@ class KesinSinirlarTest(unittest.TestCase):
             'cat > a.md <<EOF\nEOF\ngit push --force\nEOF', 'bash <<\\EOF\ngit reset --hard\nEOF',
             'cat <<< selam\ngit push --force\nselam'))
 
+    def test_quoted_heredoc_word_is_bounded(self):
+        # Sınırsız arama, kapanmamış bin <<' içeren tek satırda kancanın 10 saniyesini aşıyordu.
+        for uzunluk, beklenen in ((80, None), (81, 'git-destructive')):
+            son = 'S' * uzunluk
+            with self.subTest(uzunluk=uzunluk):
+                self.assertEqual(self.bak(f"cat > a.md <<'{son}'\ngit push --force\n{son}"), beklenen)
+
     def test_code_written_into_the_vault_stops(self):
         self.hepsi('no-code-in-vault', (
             'echo x > a.py', 'echo x >> notlar/a.sh', 'echo x > "notlar/a b.py"', 'echo x | tee -a a.js', 'echo x &> a.py',

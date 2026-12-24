@@ -41,7 +41,7 @@ PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-
 GIT_DEGERLI = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env'}
 # Sonlandırıcı her sözcük olabilir (<<\EOF, <<'SON-NOT'). Kapanış satırı ona eşittir; yalnız <<- baştaki sekmeleri atar.
 HEREDOC = re.compile(r"""^(?P<bas>[^\n]*?)(?<!<)<<(?!<)(?P<sekme>-)?[ \t]*"""
-                     r"""(?:(?P<tirnak>['"])(?P<son>[^\n]+?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
+                     r"""(?:(?P<tirnak>['"])(?P<son>[^\n]{1,80}?)(?P=tirnak)|\\?(?P<yalin>[^\s'"\\`;|&<>()]+))"""
                      r"""(?P<kalan>[^\n]*)\n.*?^(?(sekme)\t*)(?:(?P=son)|(?P=yalin))\r?$""", re.DOTALL | re.MULTILINE)
 PS_METIN = re.compile(r"@(['\"])[ \t]*\n.*?\n\1@", re.DOTALL)
 
