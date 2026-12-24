@@ -259,6 +259,19 @@ class HookTimesTest(unittest.TestCase):
         # Another client's timeout belongs to no prompt here.
         self.assertFalse(self.measure([2500, 2600])['slow'])
 
+    def test_a_timeout_belongs_to_the_prompt_that_was_still_open(self):
+        # Fast prompts, with and without a record of their own; a silent timeout follows within 20 seconds.
+        self.write([*self.turn(0, 1.2), *self.silent(8, 6),
+                    *self.silent(100, 2), *self.silent(108, 6),
+                    # The closing reply cannot be dated: nothing may be claimed for its prompt.
+                    self.prompt(200), dict(self.record(202, 'assistant', message={}), timestamp=None), *self.silent(208, 6)])
+        found = self.measure([8 + 3.98, 108 + 3.94, 208 + 3.9])
+        self.assertEqual(found['unmeasured'], 2)
+        prompt = found['prompt']
+        self.assertEqual((prompt['count'], prompt['timeouts'], prompt['slow_count']), (4, 3, 3))
+        self.assertAlmostEqual(prompt['median_ms'], 3920, delta=2)
+        self.assertAlmostEqual(prompt['max_ms'], 3980, delta=2)
+
     def test_only_enough_slow_prompts_ask_for_action(self):
         opening = [self.opening(at, 9000) for at in range(25)]
         self.write([*opening, *self.turn(50, 4.5)])

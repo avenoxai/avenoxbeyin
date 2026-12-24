@@ -648,10 +648,16 @@ def _our_command(command):
     return 'beyin_v3_hook.py' in command
 
 
+def _hook_time(record):
+    return datetime.fromisoformat(record['timestamp'].replace('Z', '+00:00')).timestamp()
+
+
 def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
     """Yield (name, milliseconds or None, upper_bound, time, timed_out) for each hook run in one stretch."""
-    def timeout(at):
-        found = next((late for late in timeouts if at < late <= at + HOOK_TIMEOUT_SECONDS), None)
+    def timeout(at, closed):
+        # Not later than the record that closed the prompt: after that it belongs to a following one.
+        end = min(closed, at + HOOK_TIMEOUT_SECONDS)
+        found = next((late for late in timeouts if at < late <= end), None)
         if found is not None:
             timeouts.remove(found)
         return found
@@ -660,7 +666,10 @@ def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
     for line in chunk.split(b'\n'):
         if b'"type":"assistant"' in line:
             if asked is not None:  # answered, and the hook left no record
-                late = timeout(asked)
+                try:
+                    late = timeout(asked, _hook_time(json.loads(line)))
+                except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+                    late = None
                 yield 'prompt', None if late is None else (late - asked) * 1000, False, asked, late is not None
             asked = None
             continue
@@ -669,7 +678,7 @@ def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
             continue
         try:
             record = json.loads(line)
-            at = datetime.fromisoformat(record['timestamp'].replace('Z', '+00:00')).timestamp()
+            at = _hook_time(record)
             where = _key(record['cwd'])
             if (record.get('isSidechain') or record.get('isMeta') or record.get('isCompactSummary')
                     or not since <= at <= now + 60
@@ -691,7 +700,7 @@ def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
                 continue  # another tool's hook, or one the user interrupted
             late = None
             if name == 'prompt' and asked is not None:
-                late, asked = timeout(asked), None
+                late, asked = timeout(asked, at), None
             if type(took) in (int, float) and 0 <= took <= HOOK_MAX_MS and not repeated:
                 yield name, took, bound, at, late is not None
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
