@@ -640,9 +640,29 @@ class Survey:
         self._paths, self._files, self._titles = defaultdict(set), defaultdict(set), defaultdict(set)
         if gate is None:
             return  # Without a readable policy nothing may leave, so there is nothing to compare either.
-        for rel in (*source.scan(Counter()), *records):  # V3 also knows notes below a nested checkout.
-            if rel not in self.notes and not CENTER_NAME.search(rel) and (note := source.note(rel)):
-                self.notes[rel] = note
+        omissions = Counter()
+        paths = dict.fromkeys(source.scan(omissions, privacy=True))
+        # Never walk a link to find out what a copy might contain, even via a stale V3 path.
+        if omissions["linked_directory"] or omissions["directory_error"]:
+            self.gate = None
+            return
+        try:
+            for rel in paths | records:  # V3 also knows notes below a nested checkout.
+                if CENTER_NAME.search(rel):
+                    continue
+                note = source.note(rel, check_parents=rel not in paths)
+                if note:
+                    self.notes[rel] = note
+                elif rel in paths:
+                    self.gate = None
+                    return
+            self._compare()
+        except OSError:
+            # A note can become unreadable between the metadata and the phrase pass.
+            self.gate = None
+
+    def _compare(self):
+        records = self.records
         for rel, note in self.notes.items():
             self._paths[canonical(rel)].add(rel)
             if rel.casefold().endswith(".md"):
@@ -685,7 +705,8 @@ class Survey:
     def _kept(self, rel, note):
         policy, area = self.source.policy, area_for(rel)
         personal = area in PERSONAL_AREAS or area == "companion" and PERSONAL_COMPANION.search(Path(rel).stem)
-        if (not note.readable and not rel.startswith(".") or personal and not self.expanded
+        if (rel.casefold().startswith(".trash/") or not note.readable and not rel.startswith(".")
+                or personal and not self.expanded
                 or any(_sensitive_name(policy, part) for part in (*Path(rel).parts[:-1], Path(rel).stem))):
             return True
         return any(self._withheld(rel, facts) for facts in (note.meta, *self.records.get(rel, ())))
@@ -750,7 +771,7 @@ class Survey:
 
     def shareable(self, rel):
         """May this note, as it is now, still lend its words to a prompt, a notice or a page?"""
-        if not isinstance(rel, str):
+        if self.gate is None or not isinstance(rel, str):
             return False
         if rel not in self._answers:
             self._answers[rel] = False  # Also the answer for notes that name each other as origin.
@@ -880,11 +901,17 @@ class Permissions:
                     or keys.get("sensitivity", "normal") not in ("public", "internal", "normal")
                     or self.tags(facts) & PRIVATE_TAGS)
 
-    def note(self, rel):
+    def note(self, rel, *, check_parents=False):
         path = self.vault / rel
         if self.vault not in path.parents or ".." in path.parts:
             return None
         try:
+            if check_parents:  # A V3-only source can sit under a folder the scan did not enter.
+                parent = self.vault
+                for part in path.relative_to(self.vault).parts[:-1]:
+                    parent /= part
+                    if is_alias(parent.lstat()):
+                        raise PermissionError("linked_directory")
             info = path.lstat()
             if is_alias(info) or not stat.S_ISREG(info.st_mode):
                 return None
@@ -894,7 +921,7 @@ class Permissions:
                 return held
             started = time.time_ns()
             raw = path.read_bytes()
-        except OSError:
+        except FileNotFoundError:
             return None
         try:
             text, readable = raw.decode("utf-8-sig"), True
@@ -914,10 +941,7 @@ class Permissions:
         return found
 
     def file_text(self, rel):
-        try:
-            text = (self.vault / rel).read_bytes().decode("utf-8-sig", "replace")
-        except OSError:
-            return ""
+        text = (self.vault / rel).read_bytes().decode("utf-8-sig", "replace")
         # A canvas keeps the lines of a card in one JSON string.
         return text.replace("\\n", "\n") if rel.casefold().endswith(".canvas") else text
 
@@ -941,7 +965,7 @@ class Permissions:
         return Survey(self, self.policy_context()[0], records, Exclusions(self, core_only=True),
                       expanded=self.expanded if expanded is None else expanded)
 
-    def scan(self, omissions):
+    def scan(self, omissions, *, privacy=False):
         for root, dirs, names in os.walk(self.vault, onerror=lambda err: omissions.update(["directory_error"])):
             path = Path(root)
             rel = path.relative_to(self.vault).as_posix()
@@ -961,6 +985,8 @@ class Permissions:
                         reason = "repository_or_dependency"
                     elif (child / ".git").exists():
                         reason = "nested_checkout"
+                    elif privacy and parts[0].casefold() == ".trash":
+                        pass  # Comparison only, never part of the search index.
                     elif parts[0].startswith(".") and not child_rel.startswith(
                             (".agents/skills", ".local-tools", ".claude/skills")) and child_rel not in (
                             ".agents", ".claude"):
