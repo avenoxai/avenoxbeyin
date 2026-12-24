@@ -1420,6 +1420,21 @@ class SecretFilterTest(unittest.TestCase):
         self.assertNotIn(token, content)
         self.assertIn('atlas', content)
 
+    def test_field_name_that_completes_a_secret_and_note_source_are_redacted(self):
+        save(self.vault, {'secret_filter': True})
+        value = 'Xy7kL9am2pQ4zR8w'
+        self.engine.note_create('notes/baslik.md', 'Gövde.', metadata={
+            'headers': {'Authorization': f'Token {value}'}, 'Authorization': f'ApiKey {value}',
+            'source': f'https://x.example/?access_token={value}', 'description': 'Parola: gerekli'})
+        content = (self.vault / 'notes/baslik.md').read_text(encoding='utf-8')
+        self.assertNotIn(value, content)
+        self.assertIn('https://x.example/', content)
+        self.assertIn('Parola: gerekli', content)
+        words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split()
+        self.engine.note_create('notes/kelimeler.md', 'Gövde.', metadata={
+            f'kelime{number}': word for number, word in enumerate(words, 1)})
+        self.assertNotIn('sausage', (self.vault / 'notes/kelimeler.md').read_text(encoding='utf-8'))
+
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
         save(self.vault, {'secret_filter': True})
         created = self.engine.task_create('tasks/strict.md', 'Body.', {

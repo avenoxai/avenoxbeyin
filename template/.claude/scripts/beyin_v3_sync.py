@@ -743,10 +743,11 @@ class _SignatureCache:
 
 
 # Frontmatter that names a record, links it or sets its policy. The secret filter leaves these as
-# written: a masked id, project or reference would point somewhere else.
+# written: a masked id, project or reference would point somewhere else. A note's own `source` is
+# not one of them: the index stores the file's path there, so the field holds text, often a URL.
 STRUCTURAL_FIELDS = frozenset((
-    'id', 'kind', 'status', 'project', 'priority', 'revision', 'supersedes', 'evidence_refs', 'refs', 'source', 'source_sha256',
-    'completion_contract', 'visibility', 'private', 'trust', 'sensitivity', 'remote_allowed', 'kaynak_guveni',
+    'id', 'kind', 'status', 'project', 'project_id', 'priority', 'revision', 'supersedes', 'evidence_refs', 'refs', 'source_sha256',
+    'workspace_readers', 'completion_contract', 'visibility', 'private', 'trust', 'sensitivity', 'remote_allowed', 'kaynak_guveni',
     'created_at', 'updated_at', 'due_at', 'due', 'generated', 'event_id', 'session', 'harness'))
 
 
@@ -845,11 +846,13 @@ class SyncEngine:
                     redacted, count = redact_secrets(value, self.state, preserve_status=prose)
                     if count > 0:
                         return redacted, count
-                    _, fallback = redact_secrets(f'{key}: {json.dumps(value, ensure_ascii=False)}', self.state,
-                                                 preserve_status=prose)
+                    quoted = json.dumps(value, ensure_ascii=False)
+                    _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose)
                     # `description: "Parola: gerekli"` is a status sentence quoted by this probe, not a value
-                    # under a secret's name: in prose the name itself has to be the label.
-                    if fallback > 0 and (not prose or redact_secrets(f'{key}: "Zq7Xw9Kt2Lm4"', self.state)[1]):
+                    # under a secret's name: in prose the name has to take part in the match, as a label or
+                    # as the header of `Authorization: "Token ..."`, which means nothing under another name.
+                    if fallback > 0 and (not prose or redact_secrets(f'{key}: "Zq7Xw9Kt2Lm4"', self.state)[1]
+                                         or not redact_secrets(f'x: {quoted}', self.state)[1]):
                         return '[REDACTED]', fallback
                     return value, 0
 
@@ -883,11 +886,10 @@ class SyncEngine:
             # A recovery phrase split over the values (a list, a numbered map, one key per
             # word) is in no single string: the masked facts are read together once more, and
             # the part of every string a phrase covers is masked; the rest of a string stays.
-            for field in fields:
-                if not isinstance(protected[field], (dict, list)):
-                    continue
+            # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
+            for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
                 covered = {}
-                for run in _recovery_phrase_spans({field: protected[field]}):  # `seed: [...]` keeps its label
+                for run in _recovery_phrase_spans({field: protected[field] for field in group}):  # `seed: [...]` keeps its label
                     for path, start, end in run:
                         covered.setdefault(path, []).append((start, end))
                     total_redacted += 1

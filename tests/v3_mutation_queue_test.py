@@ -183,6 +183,24 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(result['failed'], 1)
         self.assertEqual(outside.read_text(), 'preserve')
 
+    def test_queued_update_masks_its_own_fields_and_never_rewrites_a_field_the_person_wrote(self):
+        from beyin_v3_preferences import save
+        save(self.vault, {'secret_filter': True})
+        token = 'ghp_' + 'B' * 36
+        path = self.vault / 'notes/ag.md'
+        path.parent.mkdir()
+        for field, outcome in ((f'aciklama: Depo {token}\n', 'failed'), ('aciklama: Depo\n', 'applied')):
+            path.write_text(f'---\n{field}---\nEski.\n', encoding='utf-8')
+            before = path.read_bytes()
+            mutation.enqueue_mutation(self.state, 'note_update', 'notes/ag.md', {
+                'text': 'Yeni.', 'metadata': {'summary': f'Yeni {token}'}, 'expected_hash': _hash(before)})
+            result = mutation.replay_mutations(self.vault, self.state, self.sync)
+            self.assertEqual(result[outcome], 1, result)
+            if outcome == 'failed':
+                self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn(token, path.read_text(encoding='utf-8'))
+        self.assertIn('Yeni [REDACTED]', path.read_text(encoding='utf-8'))
+
     def test_update_and_conflict_redact_secrets_and_keep_distinct_copies(self):
         from beyin_v3_preferences import save
         save(self.vault, {'secret_filter': True})

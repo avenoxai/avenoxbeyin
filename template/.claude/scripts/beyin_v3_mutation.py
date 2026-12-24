@@ -601,9 +601,11 @@ def _updated_note(engine, raw, payload):
     """The content a note_update produces from the current source text `raw`."""
     from beyin_v3_sync import parse, render
     meta, _ = parse(raw)
-    meta.update(payload.get('metadata') or {})
+    # Only what this update brings is masked. A secret the person wrote into the note stays theirs:
+    # note_edit refuses the result, as it does for a direct edit, instead of rewriting their field.
+    fields, _ = engine._protect_metadata(payload.get('metadata') or {})
+    meta.update(fields)
     text, _ = engine._protect(payload.get('text', ''))
-    meta, _ = engine._protect_metadata(meta)
     return render(meta, text.rstrip('\n') + '\n')
 
 
