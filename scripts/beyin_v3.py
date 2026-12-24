@@ -431,6 +431,7 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
     is only warned about on Windows: a POSIX symlink resolves the same for every
     process, so a relocated state behind one is not a split. The note writer's folder is
     named when this process may not list it (a sandboxed client, #1680): note writes fail there.
+    So is the state's markdown-journal, which new notes, tasks and receipts are written through.
     """
     windows = sys.platform == "win32" if windows is None else windows
     report = {"effective_state": str(state),
@@ -444,6 +445,13 @@ def state_location(vault: Path, state: Path, windows=None) -> dict:
             "note_folder_refused: this process may not open " + str(note_folder) + ", so note writes fail here. "
             "Beyin creates it for the owner's account only and a sandboxed client can run without that access. "
             "Do not widen the permissions: run the write outside the sandbox or in a normal terminal.")
+    journal = state / "markdown-journal"
+    if _listing_refusal(journal) is not None:
+        report["warnings"].append(
+            "journal_folder_refused: this process may not open " + str(journal) + ", so note-create, task-create, "
+            "task-update, receipt, observation approve and the receipt step of checkpoint fail here. sync runs, but "
+            "cannot finish a write left pending there. Do not widen the permissions: run the command outside the "
+            "sandbox or in a normal terminal.")
     config = vault / ".beyin-runtime.json"
     pinned = None
     if config.is_file():

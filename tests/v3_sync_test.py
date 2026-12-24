@@ -1331,6 +1331,60 @@ class ReceiptStateResetTest(unittest.TestCase):
         self.assertEqual(reset.sync()['conflicts'], [])
         self.assertEqual(reset.receipt('event-new', 'After reset.', ['notes/task.md'], 'codex')['status'], 'succeeded')
 
+    @unittest.skipUnless(os.name == 'nt', 'only Windows has drive-relative and root-relative paths')
+    def test_new_receipt_refuses_a_ref_bound_to_a_drive(self):
+        """#1497: C:note.md and \\folder\\note.md are not absolute to Path, but mean nothing on another machine."""
+        engine = self.module.SyncEngine(self.vault, self.root / 'state_drive')
+        engine.sync()
+        drive = self.vault.drive
+        for ref in (drive + 'notes/task.md', drive.lower() + 'notes\\task.md',
+                    str(self.vault / 'notes/task.md')[len(drive):]):
+            with self.subTest(ref=ref):
+                with self.assertRaisesRegex(ValueError, 'without a drive letter or a leading slash'):
+                    engine.receipt('event ' + ref, 'Work done.', ['notes/task.md', ref], 'codex')
+                self.assertEqual(list(self.vault.glob('receipts/*')), [])
+                self.assertEqual(list(engine.journal.iterdir()), [])
+        self.assertEqual(engine.receipt('event-drive', 'Work done.', ['notes/task.md'], 'codex')['status'], 'succeeded')
+
+    @unittest.skipIf(os.name == 'nt', 'C:note.md is an ordinary file name only outside Windows')
+    def test_new_receipt_accepts_a_colon_in_a_posix_file_name(self):
+        (self.vault / 'C:note.md').write_text('# Colon\n', encoding='utf-8')
+        engine = self.module.SyncEngine(self.vault, self.root / 'state_colon')
+        source = engine.receipt('event-colon', 'Work done.', ['C:note.md'], 'codex')['source']
+        metadata, _ = self.module.parse((self.vault / source).read_text(encoding='utf-8'))
+        self.assertEqual(metadata['refs'], ['C:note.md'])
+
+    def test_stored_receipt_with_a_drive_relative_ref_still_syncs_recovers_and_replays(self):
+        """#1497: only new receipts are refused; one an older version wrote or left unfinished is never dropped."""
+        ref = (self.vault.drive or 'C:') + 'notes/task.md'
+        if os.name != 'nt':
+            (self.vault / ref).parent.mkdir()
+            (self.vault / ref).write_text('# Colon\n', encoding='utf-8')
+        engine = self.module.SyncEngine(self.vault, self.root / 'state_legacy')
+        engine.sync()
+        events = {name: {'event_id': name, 'summary': f'Legacy {name}.', 'refs': [ref], 'harness': 'codex',
+                         'created_at': '2026-12-01T10:00:00+00:00'} for name in ('stored', 'interrupted')}
+        sources = {name: f'receipts/{self._hash(name)}.md' for name in events}
+        (self.vault / 'receipts').mkdir()
+        stored = self.vault / sources['stored']
+        stored.write_bytes(self.module.render_receipt(events['stored']).encode('utf-8'))
+        intent = {'source': sources['interrupted'], 'old_hash': None, 'kind': 'receipt',
+                  'content': self.module.render_receipt(events['interrupted']), 'event': events['interrupted']}
+        (engine.journal / (self._hash(intent['source']) + '.json')).write_text(json.dumps(intent), encoding='utf-8')
+        before = stored.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'pending source operation'):  # sync first, not "bad ref"
+            engine.receipt('interrupted', 'Legacy interrupted.', [ref], 'codex')
+        for current in (engine, self.module.SyncEngine(self.vault, self.root / 'state_legacy_reset')):
+            report = current.sync()
+            self.assertEqual((report['status'], report['conflicts'], report['warnings']), ('succeeded', [], []))
+            with current.store._connect() as db:
+                rows = {row[0]: json.loads(row[1])['refs'] for row in db.execute('SELECT id, payload FROM receipts')}
+            self.assertEqual(rows, {'stored': [ref], 'interrupted': [ref]})
+            for name in events:
+                self.assertEqual(current.receipt(name, f'Legacy {name}.', [ref], 'codex')['status'], 'succeeded')
+        self.assertEqual(list(engine.journal.glob('*.json')), [])
+        self.assertEqual(stored.read_bytes(), before)
+
     def test_malformed_receipt_metadata_is_reported_not_fatal(self):
         """Disk metadata is untrusted: bad created_at or session is a warning, never a crash or a new path."""
         engine = self.module.SyncEngine(self.vault, self.root / 'state_meta')
