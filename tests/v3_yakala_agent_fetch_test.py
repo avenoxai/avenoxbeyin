@@ -128,6 +128,30 @@ class EmbeddedIPv4GateTest(unittest.TestCase):
         self.assertEqual(dialled, [])
 
 
+class PageTitleTest(unittest.TestCase):
+    PAGE = ('<html><head><title>Asil\n   Baslik</title></head><body><svg><title>Menu ikonu</title><path/></svg>'
+            '<p>' + 'Govde metni. ' * 30 + '</p><svg><title>Ara ikonu</title></svg></body></html>')
+    BODY_ONLY = '<html><body><svg><title>Menu ikonu</title></svg><p>' + 'Govde metni. ' * 30 + '</p></body></html>'
+
+    def test_an_svg_icon_title_is_not_the_page_title(self):
+        def agent(page):
+            fetched = {'url': 'https://kaynak.example/', 'body': page.encode(), 'bytes': len(page),
+                       'sha256': '0' * 64, 'content_type': 'text/html'}
+            with patch.object(yakala, '_agent_public_get', return_value=fetched):
+                return yakala._agent_fetch_source(fetched['url'])
+
+        self.assertEqual(agent(self.PAGE)['title'], 'Asil Baslik')
+        self.assertEqual(agent(self.BODY_ONLY)['title'], '')
+        self.assertNotIn('ikonu', agent(self.PAGE)['text'])
+
+    def test_the_plain_fetch_writes_one_heading_line(self):
+        for page, first in ((self.PAGE, '# Asil Baslik'), (self.BODY_ONLY, 'Govde metni.')):
+            with self.subTest(first=first), patch.object(yakala, '_fetch_html', return_value=page):
+                text = yakala.via_stdlib('https://kaynak.example/')
+                self.assertTrue(text.splitlines()[0].startswith(first), text[:80])
+                self.assertNotIn('ikonu', text)
+
+
 class SlowSource:
     """A loopback stand-in for a public source that answers as slowly as it likes."""
 
