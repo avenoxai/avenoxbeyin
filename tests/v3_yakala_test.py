@@ -404,6 +404,14 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.slug('Kısa tut, İyi düşün: ağ'), 'kisa-tut-iyi-dusun-ag')
         self.assertEqual(yakala.url_slug('https://www.youtube.com/watch?v=AbC'), 'youtube-abc')
         self.assertEqual(yakala.url_slug('https://x.com/karpathy/status/99'), 'x-karpathy-99')
+        # A copied address is percent-encoded; the name must read like the address bar shows it.
+        for address, name in (('https://tr.wikipedia.org/wiki/%C4%B0stanbul', 'tr-istanbul'),
+                              ('https://tr.wikipedia.org/wiki/İstanbul', 'tr-istanbul'),
+                              ('https://site.com/%C3%A7ay-saati.html', 'site-cay-saati'),
+                              ('https://site.com/a%20b%2Fc', 'site-a-b-c'), ('https://site.com/%2E%2E%2Fx', 'site-x'),
+                              ('https://site.com/%FF%00', 'site'), ('https://site.com/yazi.html', 'site-yazi')):
+            with self.subTest(address=address):
+                self.assertEqual(yakala.url_slug(address), name)
 
     def test_capture_writes_one_card_and_dedupes(self):
         first = yakala.capture(self.vault, url='https://www.youtube.com/watch?v=abc', why='limit gözlemi')
