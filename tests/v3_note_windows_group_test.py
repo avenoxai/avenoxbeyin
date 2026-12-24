@@ -101,6 +101,48 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         return subprocess.run(['icacls', str(path), '/setowner', account],
                               capture_output=True, text=True, timeout=60)
 
+    def restore_privilege(self, enabled, undo=True):
+        """Turn SeRestorePrivilege on or off in this process and put it back after the test.
+
+        With it on, Windows lets the staged file take any owner. An elevated console holds it
+        switched off; a session opened over OpenSSH starts with it switched on.
+        Returns whether this session holds the privilege at all.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        class Privileges(ctypes.Structure):
+            _pack_ = 4
+            _fields_ = [('count', wintypes.DWORD), ('luid', ctypes.c_int64), ('attributes', wintypes.DWORD)]
+
+        advapi = ctypes.WinDLL('advapi32', use_last_error=True)
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi.LookupPrivilegeValueW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_void_p]
+        advapi.AdjustTokenPrivileges.argtypes = [wintypes.HANDLE, wintypes.BOOL, ctypes.c_void_p, wintypes.DWORD,
+                                                 ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+        token = wintypes.HANDLE()
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x28, ctypes.byref(token)):  # ADJUST | QUERY
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            wanted, before = Privileges(1, 0, 0x2 if enabled else 0), Privileges()
+            if not advapi.LookupPrivilegeValueW(None, 'SeRestorePrivilege',
+                                                ctypes.byref(wanted, Privileges.luid.offset)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            size = wintypes.DWORD()
+            done = advapi.AdjustTokenPrivileges(token, False, ctypes.byref(wanted), ctypes.sizeof(before),
+                                                ctypes.byref(before), ctypes.byref(size))
+            error = ctypes.get_last_error()
+            if not done:
+                raise ctypes.WinError(error)
+            if before.count and undo:  # Windows lists only a privilege whose state changed
+                self.addCleanup(self.restore_privilege, not enabled, undo=False)
+            return error != 1300  # ERROR_NOT_ALL_ASSIGNED: the token does not hold it
+        finally:
+            kernel.CloseHandle(token)
+
     def current_user(self):
         result = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'],
                                 capture_output=True, text=True, timeout=60)
@@ -163,11 +205,27 @@ class WindowsNoteAccessMetadataTest(unittest.TestCase):
         self.addCleanup(self.set_owner, self.note, '*' + original_owner)
         if self.owner_sid(self.note) != SYSTEM_OWNER_SID:
             self.skipTest('this host does not keep the SYSTEM owner that was set')
+        self.restore_privilege(False)
 
         with self.assertRaisesRegex(OSError, 'different owner') as caught:
             self.engine.note_edit(self.request())
         self.assertIn(str(self.note.resolve()), str(caught.exception))
         self.assertEqual(self.note.read_bytes(), b'alpha\nbeta\n')
+        self.assertEqual(self.owner_sid(self.note), SYSTEM_OWNER_SID)
+
+    def test_a_note_owned_by_system_keeps_its_owner_when_the_session_may_set_it(self):
+        original_owner = self.owner_sid(self.note)
+        result = self.set_owner(self.note, SYSTEM_OWNER)
+        if result.returncode:
+            self.skipTest(f'could not set note owner to {SYSTEM_OWNER}: {(result.stderr or result.stdout).strip()}')
+        self.addCleanup(self.set_owner, self.note, '*' + original_owner)
+        if self.owner_sid(self.note) != SYSTEM_OWNER_SID:
+            self.skipTest('this host does not keep the SYSTEM owner that was set')
+        if not self.restore_privilege(True):
+            self.skipTest('this session does not hold SeRestorePrivilege')
+
+        self.engine.note_edit(self.request())
+        self.assertEqual(self.note.read_bytes(), b'ALPHA\nbeta\n')
         self.assertEqual(self.owner_sid(self.note), SYSTEM_OWNER_SID)
 
     def test_a_note_owned_by_the_user_is_edited_from_an_elevated_session(self):

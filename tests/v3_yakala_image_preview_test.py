@@ -43,6 +43,24 @@ def png_bytes(width, height):
             y._png_chunk(b'IDAT', zlib.compress(rows)) + y._png_chunk(b'IEND', b''))
 
 
+def visible_desktop():
+    """Whether this process's window station is one a user can see (WSF_VISIBLE)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Flags(ctypes.Structure):
+        _fields_ = [('inherit', wintypes.BOOL), ('reserved', wintypes.BOOL), ('flags', wintypes.DWORD)]
+
+    user = ctypes.WinDLL('user32')
+    user.GetProcessWindowStation.restype = wintypes.HANDLE
+    user.GetUserObjectInformationW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                               ctypes.c_void_p]
+    flags = Flags()
+    read = user.GetUserObjectInformationW(user.GetProcessWindowStation(), 1, ctypes.byref(flags),
+                                          ctypes.sizeof(flags), None)
+    return not read or bool(flags.flags & 1)
+
+
 class RecordingTk:
     """A fake tkinter whose PhotoImage records what it was asked to decode."""
 
@@ -181,14 +199,25 @@ class PreviewWindowTest(unittest.TestCase):
     def toplevels(self):
         return [w for w in self.root.winfo_children() if isinstance(w, self.tk.Toplevel)]
 
+    def focus(self, entry):
+        """Focus the draft, or skip where Windows gives no window the focus: a service or SSH
+        session has no visible desktop."""
+        entry.focus_set()
+        self.root.update()
+        if os.name != 'nt':
+            return
+        entry.focus_force()
+        self.root.update()
+        if self.root.focus_get() is not entry and not visible_desktop():
+            self.skipTest('bu oturumun görünür masaüstü yok; Windows odak vermiyor')
+
     def test_esc_closes_the_preview_and_keeps_draft_selection_and_focus(self):
         tk = self.tk
         entry = tk.Entry(self.root)
         entry.pack()
         entry.insert(0, 'taslak not')
         entry.select_range(0, 6)
-        entry.focus_set()
-        self.root.update()
+        self.focus(entry)
         close = y._image_preview(self.root, {'path': str(self.path), 'width': 320, 'height': 180}, entry)
         self.root.update()
         self.assertIsNotNone(close)
@@ -216,8 +245,7 @@ class PreviewWindowTest(unittest.TestCase):
         entry = tk.Entry(self.root)
         entry.pack()
         entry.insert(0, 'taslak not')
-        entry.focus_set()
-        self.root.update()
+        self.focus(entry)
         close = y._image_preview(self.root, {'path': str(self.path), 'width': 320, 'height': 180}, entry)
         self.root.update()
         self.assertIsNotNone(close)
