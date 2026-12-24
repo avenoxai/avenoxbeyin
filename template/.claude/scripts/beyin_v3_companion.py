@@ -198,6 +198,9 @@ def save_limits(state, changes):
 # rollback would otherwise break every hook, doctor and even `preferences` itself.
 CONTEXT_FILE = 'companion-context.json'
 CONTEXT_RANGE = (1000, 24000)
+# The opening where nobody has chosen a size (#1239), for the clients whose own limit is known
+# (CLIENT_TEXT_LIMITS). Nothing records it, so an older release goes back to its own default.
+DEFAULT_OPENING = 8000
 
 
 def check_context(value):
@@ -234,8 +237,16 @@ def save_context(state, context_chars):
     return result
 
 
-def opening_budget(state, context_chars):
+def default_opening(state, vault):
+    """True while neither settings file exists. Saving any preference stores context_chars as well,
+    so a file that holds the default value can still be the user's own choice."""
+    return not any(os.path.lexists(path) for path in (Path(state) / CONTEXT_FILE, Path(vault) / '.beyin-preferences.json'))
+
+
+def opening_budget(state, context_chars, vault, harness):
     """Characters for the companion opening context; context_chars unless set separately."""
+    if harness in CLIENT_TEXT_LIMITS and default_opening(state, vault):
+        return DEFAULT_OPENING
     return read_context(state)[0]['context_chars'] or context_chars
 
 
@@ -3168,7 +3179,7 @@ def diagnose_project_rule_query(store, harness, query, context_chars, receipt=''
         active = None
     match = diagnose_project_query(store.vault_root, query, store=store)
     by_folder = {'status': 'matched', 'project': active, 'matched_via': 'folder'} if active is not None else None
-    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars))
+    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars, store.vault_root, harness))
     turn_limit = client_budget(harness, context_chars)
 
     first_prompt = query if harness in PROMPT_OPENING else ''

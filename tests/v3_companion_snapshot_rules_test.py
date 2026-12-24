@@ -603,18 +603,18 @@ class InstalledOpeningTest(unittest.TestCase):
 
     def test_pinned_rules_remain_visible_when_rules_clipped(self):
         text, count = rules_file(25000)
-        # Pin rule 50 (which would otherwise be in the omitted middle range)
-        text = text.replace('- R0050 ', '- R0050 <!-- beyin:pin --> ')
+        # Pin rule 200 (which would otherwise be in the omitted middle range)
+        text = text.replace('- R0200 ', '- R0200 <!-- beyin:pin --> ')
         self.rules(text)
         context = self.session_start()
-        self.assertLessEqual(len(context), 5000)
+        self.assertLessEqual(len(context), 8000)
         self.assertLessEqual(len(context.encode('utf-16-le')) // 2, 10000)
         shown = section(context, 'Kurallar.md')
-        self.assertIn('R0050', shown)
+        self.assertIn('R0200', shown)
         self.assertIn('<!-- beyin:pin -->', shown)
         # The marker counts only the rules really left out: the pinned one is shown (#890).
         first, last, omitted, total = map(int, MARKER.search(shown).groups())
-        self.assertTrue(first < 50 < last, (first, last))
+        self.assertTrue(first < 200 < last, (first, last))
         numbers = [int(n) for n in re.findall(r'(?m)^- R(\d{4}) ', shown)]
         self.assertEqual(omitted, last - first + 1 - sum(first <= n <= last for n in numbers))
         self.assertEqual(omitted, last - first)
@@ -650,7 +650,7 @@ class InstalledOpeningTest(unittest.TestCase):
         raw, count = rules_file(15600)
         self.rules('<!-- beyin:rules-order=latest -->\n' + raw)
         context = self.session_start()
-        self.assertLessEqual(len(context), 5000)
+        self.assertLessEqual(len(context), 8000)
         shown = section(context, 'Kurallar.md')
         first, last, omitted, total = map(int, MARKER.search(shown).groups())
         self.assertEqual((first, last, omitted, total), (1, omitted, omitted, count))
@@ -666,7 +666,7 @@ class InstalledOpeningTest(unittest.TestCase):
         report = json.loads(self.run_cli(self.vault / 'beyin.py', 'doctor', '--json'))['companion_rules_opening']
         human = self.run_cli(self.vault / 'beyin.py', 'doctor', '--human')
         self.assertEqual(self.tree(), before, 'doctor must not write')
-        self.assertEqual((report['status'], report['budget'], report['harness']), ('clipped', 5000, 'claude'))
+        self.assertEqual((report['status'], report['budget'], report['harness']), ('clipped', 8000, 'claude'))
         first, last, omitted, total = map(int, MARKER.search(section(initial_context, 'Kurallar.md')).groups())
         self.assertEqual(report['omitted_rules'], {'first': first, 'last': last, 'count': omitted, 'total': total})
         self.assertEqual(report['measurement'], 'reference_opening')
@@ -676,7 +676,7 @@ class InstalledOpeningTest(unittest.TestCase):
         self.assertIn('<!-- beyin:pin -->', human)
 
         self.assertIn(f'Kurallar.md açılışta kırpılıyor: kural metni {report["chars"]} karakter; '
-                      f'Claude Code açılışı bu ayarlarla (5000 karakter) en fazla {report["share"]} karakterini tam gösterir',
+                      f'Claude Code açılışı bu ayarlarla (8000 karakter) en fazla {report["share"]} karakterini tam gösterir',
                       human)
         self.assertIn(f'Memory hygiene: Kurallar.md opens clipped (fit ceiling {report["share"]} of {report["chars"]} chars).',
                       initial_context)

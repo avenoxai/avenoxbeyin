@@ -2597,7 +2597,7 @@ def main(*, grant_origin=None, gate=None):
                 # Local import syntax cannot prove client delivery. Keep the normal
                 # companion text, including after resume/compact and continuity questions.
                 # The opening may carry its own machine-local budget (#140); never a vault preference.
-                opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars']))
+                opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars'], vault, args.harness))
                 limit = opening_limit
                 identity_bytes = 0
                 if args.harness == 'codex' and event == 'SessionStart':

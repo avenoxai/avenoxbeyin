@@ -533,7 +533,7 @@ def _collect_over_limit_files(vault: Path, state: Path | None, store, allowed,
             prefs = preferences.read(vault)
             if prefs.get('context_mode') != 'off':
                 budget = companion.client_budget(
-                    'claude', companion.opening_budget(state, prefs.get('context_chars', 8000))
+                    'claude', companion.opening_budget(state, prefs.get('context_chars', 8000), vault, 'claude')
                 )
                 rules = companion.rules_opening(store, budget)
                 if rules and rules.get('clipped') and not rules.get('stale') and directory and allowed((Path(directory) / 'Kurallar.md').as_posix()):

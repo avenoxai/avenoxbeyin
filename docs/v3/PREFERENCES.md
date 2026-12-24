@@ -1,6 +1,6 @@
 # Otomatik kontrol ve bağlam tercihleri
 
-Kullanıcı ayarı `.beyin-preferences.json` içinde; yönetilen release dosyası değildir. Installer, updater ve rollback bu dosyayı değiştirmez. Dosya yoksa mevcut normal davranış korunur. Ortak Python uygulaması Windows, macOS ve Linux'ta aynı ayarları okur; yeni servis veya model bağımlılığı yoktur.
+Kullanıcı ayarı `.beyin-preferences.json` içinde; yönetilen release dosyası değildir. Installer, updater ve rollback bu dosyayı değiştirmez. Dosya yoksa normal profil geçerlidir; yalnız Claude Code ve Codex'te [oturum başı](#oturum-başı-hafıza-bağlamı) daha geniştir. Ortak Python uygulaması Windows, macOS ve Linux'ta aynı ayarları okur; yeni servis veya model bağımlılığı yoktur.
 
 `.beyin-preferences.json`, `.beyin-daily-layout.json`, `.beyin-note-language.json`,
 `.beyin-person-template.json` ve runtime klasöründeki `context-share.json` dosyalarının başında
@@ -136,10 +136,20 @@ Oturum başındaki hafıza bağlamı (ve "nerede kaldık" gibi süreklilik sorul
 sınırları 3.000 + 8.000 karakter olduğundan 12.000 tavanı dar kalabilir.
 `python3 beyin.py preferences --companion-context-chars 24000` bu açılış bağlamına 1.000 ile
 24.000 arasında ayrı bir bütçe verir; `0` yeniden `context_chars` değerini kullanır. Diğer
-turlardaki bağlam `context_chars` ile sınırlı kalır. Ayar vault tercih dosyasında değil,
-runtime klasöründeki `companion-context.json` dosyasında tutulur: eski sürümler tercih
-dosyasındaki bilinmeyen alanı ya da aralık dışı değeri reddettiği için rollback güvenli
-kalır. Bozuk dosya açılışı `context_chars` sınırına döndürür ve kendiliğinden ezilmez.
+turlardaki bağlam `context_chars` ile sınırlı kalır.
+
+Hiç boyut seçilmemişse bu bütçe Claude Code ve Codex'te 8.000 karakterdir (#1239), sınırı
+ölçülmemiş istemcilerde `context_chars` (5.000). Seçilmemiş demek, ne kasada
+`.beyin-preferences.json` ne runtime klasöründe `companion-context.json` var demektir; bu yüzden
+kayıtlı hiçbir ayar değişmez ve 8.000 hiçbir dosyaya yazılmaz. Tercih dosyası bütün alanları
+birlikte tutar: başka bir tercihi (örneğin sır süzgecini) ilk kez kaydedince de oturum başı
+`context_chars` değerine döner. Komut bunu söyler; `--companion-context-chars 8000` geri açar,
+`--companion-context-chars 5000` eski varsayılanı seçer.
+
+Ayar vault tercih dosyasında değil, runtime klasöründeki `companion-context.json` dosyasında
+tutulur: eski sürümler tercih dosyasındaki bilinmeyen alanı ya da aralık dışı değeri
+reddettiği için rollback güvenli kalır. Bozuk dosya açılışı `context_chars` sınırına döndürür
+ve kendiliğinden ezilmez.
 
 İstemcinin kendi sınırı bu bütçeden önce gelir. Claude Code, hook'un `additionalContext`
 metni 10.000 karakteri aşınca metni oturum klasöründe bir dosyaya yazar ve modele yalnız dosya
@@ -179,7 +189,7 @@ güncel not eklenebilir.
 `companion_rules_opening` altında söyler; kurallar kırpılıyorsa `--human` çıktısı bunu tek
 satırla bildirir (#374). Sayı öbür companion dosyalarının boyutuyla ve receipt'le değişir.
 Core 544, Last-Session 1.743, Threads 543 karakter ve bir receipt taşıyan örnek bir kasada
-varsayılan 5.000 karakterlik açılış yaklaşık 1.550-1.750, 8.000 yaklaşık 3.050-3.300
+5.000 karakterlik açılış yaklaşık 1.550-1.750, varsayılan 8.000 yaklaşık 3.050-3.300
 karakter gösterir; satır başına ~50 karakterlik kurallarla bu 30 ile 60 kural arasıdır.
 
 ## Opt-in sır süzgeci

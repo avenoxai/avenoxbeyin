@@ -192,7 +192,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(text.count('Memory hygiene'), 1)
         self.assertIn('companion-compact', text)
         self.assertIn('ENTRY_000', text)
-        self.assertLessEqual(len(text), 5000)
+        self.assertLessEqual(len(text), 8000)
         (self.vault / '.beyin-preferences.json').write_text(json.dumps({'context_chars': 1000, 'context_mode': 'session'}))
         small = self.hook()
         self.assertTrue(small.startswith('Memory hygiene: '))

@@ -106,6 +106,8 @@ class CompanionTest(unittest.TestCase):
 
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()
+        # One chosen size for all three: the default depends on the client (#1239).
+        (self.state / 'companion-context.json').write_text('{"schema": 1, "context_chars": 5000}', encoding='utf-8')
         contexts = []
         for harness in ('codex', 'claude', 'antigravity'):
             text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness)

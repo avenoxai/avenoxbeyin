@@ -1348,7 +1348,10 @@ def human_result(result, command, installed_version=None):
             lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
         opening = (result.get('companion_context') or {}).get('context_chars')
         if opening is not None:
-            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else 'baglam ust siniri kadar'))
+            default = result.get('companion_context_default')
+            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else
+                         f"Claude Code ve Codex'te {default} karakter (varsayilan), digerlerinde baglam ust siniri kadar" if default else
+                         'baglam ust siniri kadar'))
         if result.get('companion_context_notice'):
             lines.append(result['companion_context_notice'])
         for name, value in (result.get('companion_limits') or {}).items():

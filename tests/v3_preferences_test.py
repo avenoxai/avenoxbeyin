@@ -211,6 +211,46 @@ class PreferencesTest(unittest.TestCase):
         self.assertIn('IDENTITY_CANARY', fallback)
         self.assertIn('companion_context_notice', self.cli('preferences'))
 
+    def full_companion(self, text):
+        directory = self.vault / '🔮 850-Companion'
+        directory.mkdir(exist_ok=True)
+        cards = '\n'.join(f'## 2026-12-{day:02d} 10:00 · iş · {day:08x}\n{text * 12}\n' for day in range(20, 10, -1))
+        topics = '\n'.join(f'### Konu {number}\n- {text * 4}\n- Sıradaki adım: {text * 3}\n' for number in range(30))
+        for name, body in (('Core.md', '# Kimlik\n' + f'- {text}\n' * 200), ('Kurallar.md', '# Kurallar\n' + f'- {text}\n' * 90),
+                           ('Last-Session.md', '# Son oturum\n' + cards), ('Threads.md', '# Threads\n## Active Threads\n' + topics)):
+            (directory / name).write_text(body, encoding='utf-8')
+        self.cli('sync')
+
+    def test_where_no_size_was_chosen_known_clients_open_with_more_room(self):
+        # #1239: 8000 characters for the clients whose own limit is known. No file records the
+        # default, and any saved size (0 and a saved default included) keeps what it gave before.
+        opening = lambda harness: self.hook('SessionStart', harness=harness)['hookSpecificOutput']['additionalContext']
+        self.full_companion('kısa ve somut bir madde ')
+        chosen = self.state / 'companion-context.json', self.vault / '.beyin-preferences.json'
+        for harness in ('claude', 'codex'):
+            self.assertTrue(7000 < len(opening(harness)) <= 8000, harness)
+        self.assertLessEqual(len(opening('opencode')), 5000)
+        self.assertEqual(self.cli('doctor')['companion_opening']['budget'], 8000)
+        shown = self.cli('preferences')
+        self.assertEqual((shown['companion_context'], shown['companion_context_default']), ({'context_chars': 0}, 8000))
+        self.assertFalse(any(path.exists() for path in chosen))
+        self.cli('preferences', '--companion-context-chars', '0')
+        self.assertLessEqual(len(opening('claude')), 5000)
+        chosen[0].unlink()
+        saved = self.cli('preferences', '--secret-filter', 'on')  # stores context_chars 5000 as well
+        self.assertIn('--companion-context-chars 8000', saved['companion_context_notice'])
+        self.assertLessEqual(len(opening('claude')), 5000)
+        again = self.cli('preferences', '--secret-filter', 'off')
+        self.assertNotIn('companion_context_notice', again)
+        self.assertNotIn('companion_context_default', again)
+
+    def test_the_wider_opening_stays_below_the_client_cutoff_in_any_script(self):
+        for text, harness, encoding, unit in (('🎯🧪 ', 'claude', 'utf-16-le', 2), ('決定資料', 'codex', 'utf-8', 1)):
+            self.full_companion(text)
+            shown = self.hook('SessionStart', harness=harness)['hookSpecificOutput']['additionalContext']
+            self.assertLessEqual(len(shown.encode(encoding)) // unit, 10000, harness)
+            self.assertIn('Threads.md]', shown)
+
     def test_claude_context_stays_below_its_file_cutoff(self):
         # #175: Claude Code files an additionalContext over 10,000 characters away and shows only
         # a ~2,000 character preview, so a 24000 opening hid Last-Session, Threads and Journal.

@@ -3002,6 +3002,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
             set_aside = settings = None
+            opening_was_default = companion.default_opening(state, vault)
             try:
                 if args.profile and hasattr(preferences, 'replace_invalid'):
                     # A whole profile is an explicit replacement: a damaged file is kept beside it,
@@ -3065,6 +3066,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['companion_context'], context_valid = companion.read_context(state)
                 if not context_valid:
                     result['companion_context_notice'] = companion.CONTEXT_FILE + ' gecersiz; oturum basi baglami context_chars ile sinirli.'
+                if companion.default_opening(state, vault):
+                    result['companion_context_default'] = companion.DEFAULT_OPENING
+                elif opening_was_default and args.context_chars is None and settings['context_mode'] != 'off':  # never shrink it silently
+                    result['companion_context_notice'] = (
+                        f"Tercih dosyasi olustu: Claude Code ve Codex'te oturum basi baglami artik {settings['context_chars']} karakter. "
+                        f'{companion.DEFAULT_OPENING} icin: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
             widest = max(result['companion_context']['context_chars'], settings['context_chars'])
             if companion.client_budget('claude', widest) < widest:  # #175: say so instead of silently using less
                 result['client_context_notice'] = (f"Claude Code ve Codex oturumlarinda otomatik baglam {companion.client_budget('claude', widest)} "
@@ -3460,7 +3467,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['companion_opening'] = {'status': 'context_off'}
                 else:
                     from beyin_v3_hook import receipt_context
-                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars']))
+                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
                     ro_store = engine.MemoryStore(state, vault, read_only=True)
                     opening_receipt = receipt_context(vault, state)
                     rules, opening = companion.opening_report(ro_store, budget, opening_receipt)

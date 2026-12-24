@@ -42,7 +42,8 @@ güncelleme ve rollback/uninstall sonrasında kalır. Bir kez başlatıldıktan 
 sildiği notlar yeniden yaratılmaz. Başlatma işareti yalnız dış yerel runtime state'indedir.
 Öğrenme ve ilişki yazımları aktif ajan tarafından yapılır; worker kullanıcı geçmişi uydurmaz.
 
-Normal 5.000, Ekonomik 2.000 karakter sınırı ve kayıtlı tercihler korunur. Daha az
+Normal 5.000, Ekonomik 2.000 karakter sınırı ve kayıtlı tercihler korunur; boyut seçilmemişse
+Claude Code ve Codex'te [oturum başı 8.000 karakterdir](PREFERENCES.md#oturum-başı-hafıza-bağlamı). Daha az
 bağlamda bütün dosyanın sığacağı iddia edilmez: kırpılan kaynağa okuma işareti eklenir.
 Açılış, `Journal.md` içinde son kaydı ve `Last-Session.md` içinde geçmiş bölümünün
 başlangıcını seçerken kod bloklarındaki örnek başlıkları atlar. Geçmiş bölümündeki
