@@ -58,8 +58,9 @@ CODEX_MODEL_ORTAM = "KULAK_GOZ_CODEX_MODEL"
 CODEX_UYGULAMA = "connector_openai_video_tool"
 CODEX_YUKLE = "codex_apps.video_understanding.get_metadata"
 CODEX_BAK = "codex_apps.video_understanding.video_view"
-# Codex araçları bir JavaScript sarmalının içinden çağırır; 0.180 sarmalı da ayrı olay olarak yazar. Sarmalın
-# kendisi dosyaya ve ağa erişemez, içinden çağrılan araç kendi adıyla ayrıca yazılır.
+# Codex araçları bir JavaScript sarmalının içinden çağırır; 0.180 sarmalı da ayrı olay olarak, argümansız yazar.
+# İçindeki MCP çağrıları ayrıca yazılır ve denetlenir ama her araç için bu garanti değil. Asıl koruma araçların
+# kapalı (CODEX_KAPALI) ve kum havuzunun salt okunur olmasıdır; olay denetimi ikinci kattır.
 CODEX_SARMAL = {"exec", "wait"}
 # Modelin gördüğü tek uygulama video aracı olsun: hesaba bağlı e-posta, takvim, dosya uygulamaları kapalı.
 CODEX_UYGULAMA_AYARI = ["-c", "apps._default.enabled=false", "-c", f"apps.{CODEX_UYGULAMA}.enabled=true"]

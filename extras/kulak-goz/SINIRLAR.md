@@ -95,6 +95,8 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
 - Codex'te kabuk, yerel görsel açma, eklentiler, tarayıcı ve öteki uygulamalar kapatılır; dosya düzenleme aracı
   listede kalabilir. Kum havuzu salt okunurdur ve onay verilmez: 0.177.4 ve 0.180.0 ile denendi, dosya yazma
   reddedildi. 0.180.0'da Codex'in araç sarmalı (`exec`) içindeki düz JavaScript dosya ve ağ açamadı.
+  Sarmal olayı neyin çağrıldığını yazmıyor ve reddedilen dosya yazma ayrıca görünmedi: asıl koruma bu kapatmalar
+  ve salt okunur kum havuzudur, ihlal denetimi ikinci kattır.
 - Ölçümler tek modelde yapıldı. `--model` ile başka model seçersen yukarıdaki tablo geçerli olmayabilir;
   önce `sinav` çalıştır.
 - `agy` motorunda araç ihlali denetimi `stream-json` olaylarına dayanır. Okuma aracının adı değişirse
