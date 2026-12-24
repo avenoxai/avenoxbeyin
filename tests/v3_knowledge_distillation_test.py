@@ -143,6 +143,21 @@ class KnowledgeDistillationTest(unittest.TestCase):
         self.assertEqual(freshness['latest_source'], 'knowledge/concepts/json.md')
         self.assertGreaterEqual(freshness['days_ago'], 106)
 
+    def test_a_map_written_by_moc_is_not_a_distillation(self):
+        import beyin_v3_lint
+        engine = SyncEngine(self.vault, self.state)
+        now = time.time()
+        note = self.vault / 'knowledge/concepts/wal.md'
+        note.parent.mkdir(parents=True)
+        note.write_text('# WAL\n', encoding='utf-8')
+        os.utime(note, (now - 84 * 86400,) * 2)
+        for folder in ('knowledge', 'knowledge/concepts'):
+            beyin_v3_lint.generate_moc(self.vault, folder)
+            self.assertTrue((self.vault / folder / 'MOC.md').is_file())
+        with engine.store._connect() as db:
+            freshness = knowledge_freshness(self.vault, db, now=now)
+        self.assertEqual((freshness['latest_source'], freshness['days_ago']), ('knowledge/concepts/wal.md', 84))
+
     def test_upper_case_md_note_counts_as_distilled_like_sync_reads_it(self):
         from beyin_v3_projections import is_distilled_note
         engine = SyncEngine(self.vault, self.state)
