@@ -862,7 +862,9 @@ class AgyPathTest(Base):
 # --------------------------------------------------------------------------------------------
 class KontrolTest(Base):
     def kontrol(self, path_dirs, *extra, **env):
-        environ = {"PATH": isolated_path(*path_dirs), **env}
+        # Without os.defpath: a real codex or agy in /usr/bin would be reported as found.
+        path = isolated_path(*path_dirs).removesuffix(os.pathsep + os.defpath)
+        environ = {"PATH": path, **env}
         code, out, err = run_main(["kontrol", "--json", *extra], env=environ)
         return code, json.loads(out), out + err
 
