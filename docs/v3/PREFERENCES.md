@@ -14,6 +14,9 @@ Dosya okunamazsa (elle düzenlemede kalan virgül, iki makineden gelen git çak�
 
 Runtime klasöründeki makineye özel ayar dosyalarında da bozuk dosya sessizce ezilmez. `hygiene.json`, `inbox-report.json`, `context-fill.json`, `context-share.json`, `companion-limits.json`, `companion-context.json`, `release-preferences.json`, `index.json` ve `index-root.json` bozukken ilgili bayrak reddedilir; dosyayı düzelt ya da sil. `parallel-sessions.json`, `context-dedupe.json`, `project-context.json` ve `hermes-platforms.json` için ilgili bayrak onarım yoludur: bozuk dosya önce `<dosya adı>.invalid-<zaman>` adıyla yanına saklanır (macOS ve Linux'ta 0600), sonra yeni değer yazılır ve saklanan ad `settings_notices` altında bildirilir. Bozuk `hermes-platforms.json` içindeki eski listeler okunamadığı için yeni dosyaya yalnız komutta verdiğin platformlar girer. Bu dört dosyadan biri sembolik bağ, klasör ya da okunamayan bir dosyaysa komut hiçbir şey kaydetmeden durur.
 
+Bozuk `release-preferences.json` salt okunur `preferences` çağrısını durdurmaz: sürüm bildirimi kapalı
+gösterilir ve dosya adıyla bildirilir. `doctor` dosyayı `damaged_files` altında onarım adımıyla listeler.
+
 Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, context_chars=2000. Manuel: auto_sync=false ve context_mode=off. Mevcut ayarların yalnız bir alanını değiştirmek için örneğin `preferences --interval-minutes 30`; profil seçmek otomatik kontrol ve bağlam alanlarını o profile sıfırlar, bağımsız sır süzgeci tercihini korur. Aralık değiştirmek kapalı kontrolü açmaz.
 
 ## Günlük receipt düzeni
