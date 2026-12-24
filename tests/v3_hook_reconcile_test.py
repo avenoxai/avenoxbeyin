@@ -591,6 +591,99 @@ class HookReconcileTest(unittest.TestCase):
         self.assertEqual(res_uninst.returncode, 0, res_uninst.stderr)
         self.assertEqual(json.loads(res_uninst.stdout)['status'], 'uninstalled')
 
+    def pin(self, state):
+        path = self.vault / '.beyin-runtime.json'
+        path.write_text(json.dumps(dict(json.loads(path.read_text(encoding='utf-8')), state=state), indent=2) + '\n',
+                        encoding='utf-8')
+        return path.read_bytes()
+
+    def reconcile(self, *arguments):
+        result = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *arguments], env=self.env,
+                                capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_custom_pin_of_the_other_system_stays_until_forced(self):
+        # Two systems open one vault folder (#1768); the other one keeps its state outside the default place.
+        self.install()
+        theirs = '/mnt/veri/beyin-state' if os.name == 'nt' else 'E:\\Beyin-State'
+        before = self.pin(theirs)
+        runtime = self.vault / '.beyin-runtime.json'
+        result = json.loads(self.reconcile('hook-reconcile'))
+        self.assertEqual(result['status'], 'reconciled')
+        self.assertEqual(runtime.read_bytes(), before)
+        self.assertFalse(runtime.with_name(runtime.name + '.bak').exists())
+        (here,) = self.hook_states()
+        self.assertNotEqual(here, str(self.state.resolve()))
+        self.assertEqual(result['kept_state_pin'], {'pinned': theirs, 'hooks_state': here})
+        # The hooks are repaired, so the next run changes nothing and still says what it left alone.
+        again = json.loads(self.reconcile('hook-reconcile'))
+        self.assertEqual((again['status'], again['kept_state_pin']), ('ok', result['kept_state_pin']))
+        text = self.reconcile('--state', here, 'hook-reconcile', '--human')
+        self.assertIn(theirs, text)
+        self.assertIn('--force', text)
+        self.assertEqual(runtime.read_bytes(), before)
+        # The vault moved here for good: one explicit flag takes the pin over too.
+        forced = json.loads(self.reconcile('hook-reconcile', '--force'))
+        self.assertNotIn('kept_state_pin', forced)
+        self.assertEqual(json.loads(runtime.read_text(encoding='utf-8'))['state'], here)
+        self.assertEqual(self.hook_states(), {here})
+
+    def test_default_pin_of_the_other_system_is_replaced_as_before(self):
+        self.install()
+        self.pin('/home/ada/.local/state/beyin-v3/0123456789abcdef' if os.name == 'nt'
+                 else 'C:\\Users\\Ada\\AppData\\Local\\beyin-v3\\0123456789abcdef')
+        result = json.loads(self.reconcile('hook-reconcile'))
+        self.assertNotIn('kept_state_pin', result)
+        (here,) = self.hook_states()
+        self.assertEqual(json.loads((self.vault / '.beyin-runtime.json').read_text(encoding='utf-8'))['state'], here)
+
+    @unittest.skipIf(os.name == 'nt', 'commandWindows belongs to this machine on Windows')
+    def test_windows_command_of_a_shared_vault_stays_until_forced(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("v3_hook_installer", INSTALLER)
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        self.install()
+        theirs = installer.commands(['C:\\Python314\\python.exe', 'E:\\Kasa\\.claude\\scripts\\beyin_v3_hook.py',
+                                     '--vault', 'E:\\Kasa', '--state', 'E:\\Beyin-State', '--harness', 'codex'])[1]
+        path = self.vault / '.codex/hooks.json'
+        def handlers():
+            data = json.loads(path.read_text(encoding='utf-8'))
+            return data, [h for groups in data['hooks'].values() for group in groups for h in group['hooks']]
+        data, rows = handlers()
+        for row in rows:
+            row.update(command=theirs, commandWindows=theirs)
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.assertEqual(self.doctor_report()['hook_paths']['status'], 'stale')
+        self.reconcile('hook-reconcile')
+        rows = handlers()[1]
+        self.assertEqual({row['commandWindows'] for row in rows}, {theirs})
+        for row in rows:
+            self.assertIn(str(self.state.resolve()), row['command'])
+        self.assertEqual(self.doctor_report()['hook_paths']['status'], 'ok')
+        # The install record follows, so an update or uninstall does not read the kept command as a user edit.
+        plan = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state), '--plan'],
+                              env=self.env, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.reconcile('hook-reconcile', '--force')
+        self.assertNotIn(theirs, {row['commandWindows'] for row in handlers()[1]})
+        uninstall = self.uninstall_result()
+        self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
+
+    def test_other_os_path_is_read_per_system(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("v3_cli", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        cases = (('E:\\Beyin-State', True, False), ('E:/Beyin-State', True, False), ('\\\\sunucu\\pay\\state', True, False),
+                 ('/mnt/veri/state', False, True), ('//sunucu/pay/state', False, False),
+                 ('goreli/state', False, False), ('E:goreli', False, False), ('', False, False), (None, False, False))
+        for raw, on_posix, on_windows in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(cli._other_os_path(raw, windows=False), on_posix)
+                self.assertEqual(cli._other_os_path(raw, windows=True), on_windows)
+
     def test_semantic_unchanged_runtime_json_default_layout_and_msix(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("v3_installer", INSTALLER)

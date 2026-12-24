@@ -390,6 +390,23 @@ class CrossPlatformPinTest(unittest.TestCase):
         self.assertEqual((self.vault / '.beyin-runtime.json').read_bytes(), before)
         self.assertEqual(list((self.root / 'home').rglob('beyin-v3')), [], 'the default state folder is not touched')
 
+    def test_messages_do_not_send_a_shared_vault_to_the_installer_or_reconcile(self):
+        # #1768: each of these named only the step that takes the vault away from the other system.
+        advice = 'iki işletim sistemi kullanıyorsa'
+        clean = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
+        self.assertNotIn(advice, clean.stdout.decode('utf-8'))
+        pin(self.vault, FOREIGN_PIN)
+        doctor = run_python(self.vault / 'beyin.py', ['doctor', '--human'], self.vault, self.env)
+        (line,) = [row for row in doctor.stdout.decode('utf-8').splitlines() if 'hook-reconcile' in row]
+        self.assertIn(advice, line)
+        self.assertIn('MULTI-MACHINE.md', line)
+        self.assertIn('--state', doctor.stderr.decode('utf-8'))
+        spec = importlib.util.spec_from_file_location('v3_entry_shared_vault', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        self.assertIn(advice, entry.update_conflict_text('Unmanaged file conflict .beyin-runtime.json'))
+        self.assertNotIn(advice, entry.update_conflict_text('Unmanaged file conflict .claude/scripts/notlarim.py'))
+
     @unittest.skipIf(sys.platform == 'win32', 'a colon is not a valid Windows path character')
     def test_absolute_posix_pin_with_colon_and_backslash_is_used_as_is(self):
         vault, state = self.root / 'other-vault', self.root / ('st:a' + chr(92) + 'te')

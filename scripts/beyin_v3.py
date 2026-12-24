@@ -38,7 +38,7 @@ import importlib.util
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import sqlite3
 import subprocess
 import sys
@@ -298,6 +298,22 @@ def _resolve_state_path(pinned: Path) -> Path:
     return resolved
 
 
+# Complete standard layouts, rather than a generic /state/ or /local/ suffix.
+# A copied vault normally changes its absolute path and therefore its hash.
+_CONVENTIONAL_STATE = re.compile(
+    r"(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|"
+    r"/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}", re.IGNORECASE)
+
+
+def _other_os_path(raw, windows=None) -> bool:
+    """True for a path only the other operating system can open: E:\\Beyin-State here, /mnt/state on Windows."""
+    if not isinstance(raw, str):
+        return False
+    if os.name == "nt" if windows is None else windows:
+        return raw.startswith("/") and not PureWindowsPath(raw).is_absolute()
+    return PureWindowsPath(raw).is_absolute() and not PurePosixPath(raw).is_absolute()
+
+
 def resolve_state(vault: Path, pinned: Path) -> Path:
     """Resolve a foreign OS/user's conventional default; preserve custom and local pins."""
     expected = default_state(vault).resolve()
@@ -313,12 +329,7 @@ def resolve_state(vault: Path, pinned: Path) -> Path:
             pass
         return expected
     portable = raw.replace("\\", "/")
-    # Match complete standard layouts, rather than a generic /state/ or /local/ suffix.
-    # A copied vault normally changes its absolute path and therefore its hash.
-    conventional = re.fullmatch(
-        r"(?:[A-Za-z]:/Users/[^/]+/AppData/Local|/home/[^/]+/\.local/state|"
-        r"/root/\.local/state|/Users/[^/]+/Library/Application Support)/beyin-v3/[0-9a-f]{16}",
-        portable, re.IGNORECASE)
+    conventional = _CONVENTIONAL_STATE.fullmatch(portable)
     local_parent = str(expected.parent).replace("\\", "/").casefold()
     if conventional and portable.rsplit("/", 1)[0].casefold() != local_parent:
         return expected
@@ -1146,6 +1157,15 @@ def _load_script_module(filename: str, module_name: str):
     return module
 
 
+def _windows_side_hook(command) -> bool:
+    """True off Windows for a commandWindows whose runner is a Windows path.
+
+    This machine never runs it and cannot tell whether it still works there."""
+    return os.name != "nt" and isinstance(command, str) and any(
+        argument.replace("\\", "/").endswith("/beyin_v3_hook.py") and _other_os_path(argument)
+        for argument in _hook_arguments(command))
+
+
 def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20) -> dict:
     """Read-only (#204): hook commands that still name another install location.
 
@@ -1189,6 +1209,8 @@ def hook_paths(vault: Path, state: Path | None = None, *, limit: int | None = 20
                     for handler in group.get("hooks", [group]) if "hooks" in group else [group]:
                         for field in ("command", "commandWindows"):  # Codex runs commandWindows on Windows
                             if isinstance(handler, dict) and isinstance(handler.get(field), str):
+                                if field == "commandWindows" and _windows_side_hook(handler[field]):
+                                    continue  # a shared vault's Windows side (#1768)
                                 handlers.append((event, handler[field]))
         for event, command in handlers:
             arguments = _hook_arguments(command)
@@ -1377,6 +1399,8 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     Creates a .bak backup of each modified hook file before changing it.
     Replaces stale Python and vault paths with current local interpreter and vault paths.
+    A custom state pin and a commandWindows that only the other OS of a shared vault can use
+    stay as they are unless force is set (#1768).
     Never runs automatically or silently.
     """
     vault = vault.resolve()
@@ -1410,13 +1434,19 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     expected_state = str(state.resolve())
     runtime_stale = False
+    kept_pin = {}
     runtime_path = vault / ".beyin-runtime.json"
     if runtime_path.is_file():
         _local_hook_file(vault, runtime_path)
         try:
             rdata = json.loads(runtime_path.read_text(encoding="utf-8-sig"))
             if isinstance(rdata, dict) and rdata.get("state") != expected_state:
-                runtime_stale = True
+                pinned = rdata.get("state")
+                # Another OS's default layout can go: that machine finds its own default again.
+                if not force and _other_os_path(pinned) and not _CONVENTIONAL_STATE.fullmatch(pinned.replace("\\", "/")):
+                    kept_pin = {"kept_state_pin": {"pinned": pinned, "hooks_state": expected_state}}
+                else:
+                    runtime_stale = True
         except (OSError, ValueError):
             pass
 
@@ -1482,6 +1512,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
             "reconciled_count": 0,
             "files": [],
             "message": "Hook paths are already valid; no reconciliation needed.",
+            **kept_pin,
         }
 
     stale_files = set(paths_report.get("stale_files", ())) if not force else set(HOOK_FILES)
@@ -1490,6 +1521,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     total_reconciled = 0
     all_new_commands = []
     reconciled_originals = {}
+    kept_windows = {}  # event: the commandWindows left for the other OS; the recorded baseline gets it too
 
     def rewrite(name, data):
         """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
@@ -1578,8 +1610,11 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                             script = next((a for a in args if a.replace("\\", "/").endswith("/beyin_v3_hook.py")), None)
                             if script is None:
                                 continue
+                            if harness == "codex" and not force and _windows_side_hook(handler.get("commandWindows")):
+                                kept_windows[event] = handler["commandWindows"]
+                            shell = kept_windows.get(event, windows)
                             needs_update = (old_cmd != target_cmd or force or
-                                            (harness == "codex" and handler.get("commandWindows") != windows))
+                                            (harness == "codex" and handler.get("commandWindows") != shell))
                             if needs_update:
                                 changes.append({
                                     "event": event,
@@ -1591,7 +1626,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                                 handler["command"] = target_cmd
                                 handler["timeout"] = timeout
                                 if harness == "codex":
-                                    handler["commandWindows"] = windows
+                                    handler["commandWindows"] = shell
                                 file_reconciled += 1
         return file_reconciled, changes
 
@@ -1796,6 +1831,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
         "checked": paths_report.get("checked", 0),
         "reconciled_count": total_reconciled,
         "files": reconciled_files,
+        **kept_pin,
     }
     if unreadable_files:
         result["unreadable_files"] = unreadable_files
@@ -2229,7 +2265,8 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     hook.add_argument("--harness", required=True, choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"))
     hook.add_argument("--budget-ms", type=int, default=None, help="Remaining time in milliseconds")
     hook_rec = sub.add_parser("hook-reconcile", help="Reconcile stale hook paths with backup")
-    hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale")
+    hook_rec.add_argument("--force", action="store_true", help="Reconcile hook paths even if not reported stale, and replace "
+                               "a state pin and Windows commands that belong to another operating system")
     recap = sub.add_parser("recap", help="Read recent source-linked outcomes without a model call")
     recap.add_argument("--days", type=int, help="Calendar days including today (1..366): human summary uses local days (default 1), JSON uses UTC (default 7); "
                                                 "not allowed with --since/--until")

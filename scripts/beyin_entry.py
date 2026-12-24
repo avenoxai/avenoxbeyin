@@ -1132,6 +1132,9 @@ def update_conflict_text(message):
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
     if unmanaged:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
+        if any('.beyin-runtime.json' in row for row in rows):
+            lines.append('Aynı kasa klasörünü iki işletim sistemi kullanıyorsa dosyaları taşımayın; güncellemeyi '
+                         'kurulumu yapan işletim sisteminde çalıştırın (docs/v3/MULTI-MACHINE.md).')
     return '\n'.join(lines)
 
 
@@ -1181,8 +1184,16 @@ def human_result(result, command, installed_version=None):
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'hook-reconcile':
         status = result.get('status')
+        kept = result.get('kept_state_pin') or {}
+        kept_lines = [] if not kept else [
+            '.beyin-runtime.json icindeki state yolu baska bir isletim sisteminin ozel klasoru, degistirilmedi: ' +
+            plain_text(kept.get('pinned')),
+            'Bu makinedeki hook komutlari su klasoru kullanir: ' + plain_text(kept.get('hooks_state')),
+            'Kasayi iki isletim sistemi kullaniyorsa bu makinede komutlara --state "' + plain_text(kept.get('hooks_state')) +
+            '" ver. Kasa artik yalniz bu makinedeyse yolu da yenilemek icin: beyin.py --state "' +
+            plain_text(kept.get('hooks_state')) + '" hook-reconcile --force']
         if status in ('ok', 'noop'):
-            return 'Hook yollari zaten guncel; hicbir dosya degistirilmedi.'
+            return '\n'.join(['Hook yollari zaten guncel; hicbir dosya degistirilmedi.'] + kept_lines)
         if status == 'not_installed':
             return 'Bu vault\'ta kurulu hook dosyasi bulunamadi.'
         lines = ['Hook mutabakati tamamlandi: ' + str(len(result.get('files', []))) + ' dosya guncellendi (' +
@@ -1195,7 +1206,7 @@ def human_result(result, command, installed_version=None):
                 lines.append('    Eski: ' + plain_text(change.get('old_summary', change.get('old_command', ''))[:80]))
                 lines.append('    Yeni: ' + plain_text(change.get('new_summary', change.get('new_command', ''))[:80]))
         lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
-        return '\n'.join(lines)
+        return '\n'.join(lines + kept_lines)
     if command == 'triage':
         try:
             from beyin_v3_triage import format_human
@@ -1988,7 +1999,11 @@ def human_result(result, command, installed_version=None):
         paths = result.get('hook_paths') or {}
         if paths.get('status') == 'stale':
             lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(len(paths.get('stale', []))) + ' eski yol). ' +
-                         'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile')
+                         'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile' +
+                         ('. Aynı kasa klasörünü iki işletim sistemi kullanıyorsa önce okuyun: '
+                          'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md'
+                          if any(str(warning).startswith('pinned_state_not_absolute')
+                                 for warning in (result.get('state_location') or {}).get('warnings') or []) else ''))
         tracked = result.get('tracked_machine_files') or {}
         bridges = result.get('global_bridge_paths') or {}
         if bridges.get('status') == 'stale':
@@ -2542,7 +2557,8 @@ def main(argv=None):
                 print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
                       'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
                       'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
-                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
+                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir. Ayni kasa klasorunu '
+                      'iki isletim sistemi kullaniyorsa kurma, komutlara --state ver: docs/v3/MULTI-MACHINE.md', file=sys.stderr)
         if given and rest and rest[0] in _ENTRY_COMMANDS:
             argv = rest
             cli = cli or load_cli(directory)
