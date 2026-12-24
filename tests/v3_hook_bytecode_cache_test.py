@@ -85,6 +85,25 @@ class HookBytecodeCacheTest(unittest.TestCase):
         self.hook('two')
         self.assertEqual(compiled.stat().st_mtime_ns, written)
 
+    def test_commands_share_the_cache_and_a_damaged_file_costs_nothing(self):
+        def run(*command, **env):
+            done = subprocess.run([sys.executable, str(self.vault / 'beyin.py'), *command], capture_output=True, text=True,
+                                  encoding='utf-8', cwd=self.vault, env={**self.env, **env}, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            return done.stdout
+        expected = run('context', 'kuantum', PYTHONDONTWRITEBYTECODE='1')
+        self.assertFalse(self.cache.exists())
+        self.assertEqual(run('context', 'kuantum'), expected)
+        self.assertVaultClean()
+        [cli], [core] = self.cached('beyin_v3_cli'), self.cached()
+        written = core.stat().st_mtime_ns
+        whole = cli.read_bytes()
+        cli.write_bytes(whole[:len(whole) // 2])
+        self.assertEqual(run('context', 'kuantum'), expected)
+        self.assertEqual((cli.read_bytes(), core.stat().st_mtime_ns), (whole, written))
+        self.hook('one')
+        self.assertEqual(core.stat().st_mtime_ns, written)
+
     def test_the_hook_program_itself_is_kept_and_follows_its_source(self):
         self.hook('one')
         [compiled] = self.cached('beyin_v3_hook_main')
