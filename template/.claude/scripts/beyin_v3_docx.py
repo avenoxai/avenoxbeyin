@@ -92,7 +92,8 @@ def extract_docx(raw):
                 raise ValueError('document_body_missing')
             unsupported = {'drawing', 'pict', 'object', 'altChunk', 'txbxContent',
                            'footnoteReference', 'endnoteReference', 'commentReference',
-                           'fldChar', 'instrText', 'ins', 'del', 'moveFrom', 'moveTo', 'sdt', 'sym'}
+                           'fldChar', 'instrText', 'ins', 'del', 'moveFrom', 'moveTo', 'sdt', 'sym',
+                           'oMath'}
             for node in root.iter():
                 if node.tag.rsplit('}', 1)[-1] in unsupported:
                     issues.add('unsupported_content')
