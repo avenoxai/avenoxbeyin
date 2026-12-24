@@ -249,6 +249,20 @@ class ResolverTest(Base):
         shutil.rmtree(entry)
         self.assertIsNone(kapi.match(real, links)[0])
 
+    def test_a_pointer_to_a_network_path_is_never_looked_up(self):
+        links = [self.entry(self.app, 'app')]
+        folder = self.root / 'indirilen'
+        entry = folder / 'x' / '.git' / 'worktrees' / 'y'
+        entry.mkdir(parents=True)
+        (entry / 'commondir').write_text('../..\n', encoding='utf-8')
+        (entry / 'gitdir').write_text('//sunucu.invalid/pay/.git\n', encoding='utf-8')
+        real, seen = kapi._real, []
+        with patch.object(kapi, '_real', lambda path: seen.append(os.fspath(path)) or real(path)):
+            for target in ('//sunucu.invalid/pay/.git/worktrees/y', r'\\sunucu.invalid\pay\.git\worktrees\y', 'x/.git/worktrees/y'):
+                (folder / '.git').write_text('gitdir: ' + target + '\n', encoding='utf-8')
+                self.assertEqual(kapi.match(folder, links), (None, 'none'), target)
+        self.assertEqual([path for path in seen if 'sunucu' in path], [])
+
     def test_a_worktree_of_a_replaced_repository_is_stale(self):
         links = [self.entry(self.app, 'app')]
         folder = self.worktree(self.root / 'ağaç')

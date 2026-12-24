@@ -186,7 +186,10 @@ def _git_line(path):
             lines = os.fsdecode(source.read(8192)).splitlines()
     except (OSError, ValueError):
         return ''
-    return lines[0] if len(lines) == 1 and '\0' not in lines[0] else ''
+    line = lines[0] if len(lines) == 1 else ''
+    # Git writes no doubled separator. On Windows one starts a network path: looking it up would contact
+    # the host a downloaded folder names, and a linked folder never lies on a share (fs_id).
+    return '' if '\0' in line or '\\\\' in line.replace('/', '\\') else line
 
 
 def _worktree_main(checkout):
