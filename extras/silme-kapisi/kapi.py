@@ -704,9 +704,14 @@ def neden(komut, cwd=None):
 
 # İstemcinin mesaja eklediği bloklar: adında tire ya da alt çizgi olan etiketler (system-reminder, ide_selection ...)
 ETIKET = re.compile(r'<(/?)([a-z]+(?:[-_][a-z]+)+|wake|event)\b([^<>]*)>')
-# textNotTyped ve mayNotBeTyped burada yok: telefondan (Remote Control) yazılan gerçek mesajlarda da true gelebiliyor
 YAZILMADI = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped')
 KESINTI = re.compile(r'\[Request interrupted by user[^\]]*\]')
+
+
+def yazilmadi(kayit):
+    """İstemcinin 'kullanıcı yazmadı' dediği kayıt. Telefondan (Remote Control) yazılan mesajda textNotTyped ile
+    mayNotBeTyped birlikte gelir; tek başına textNotTyped, düğmenin ya da ajanın gönderdiği metinde de vardır."""
+    return any(kayit.get(a) for a in YAZILMADI) or bool(kayit.get('textNotTyped') and not kayit.get('mayNotBeTyped'))
 
 
 def temiz(yazi):
@@ -758,11 +763,11 @@ def kullanici_sozleri(yol):
                 kayit = json.loads(satir)
             except ValueError:
                 continue
-            if not isinstance(kayit, dict) or any(kayit.get(a) for a in YAZILMADI):
+            if not isinstance(kayit, dict) or yazilmadi(kayit):
                 continue
             ek, mesaj = kayit.get('attachment'), kayit.get('message')
             if kayit.get('type') == 'attachment' and isinstance(ek, dict):  # ajan çalışırken yazılan mesaj
-                if ek.get('type') == 'queued_command' and koken(ek) == 'human' and not ek.get('isMeta'):
+                if ek.get('type') == 'queued_command' and koken(ek) == 'human' and not yazilmadi(ek):  # işaretler ekin içindedir
                     yield from metinler(ek.get('prompt'))
                 continue
             if not isinstance(mesaj, dict) or mesaj.get('role') != kayit.get('type'):
