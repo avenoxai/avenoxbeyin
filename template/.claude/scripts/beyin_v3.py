@@ -3664,11 +3664,12 @@ class PackedContext(dict):
     scores = None
 
 
-def _locate_matching_passage(text, query, project=None):
+def _locate_matching_passage(text, query, project=None, reach=0):
     """(start, end, hit) of the block matching query terms best, or None.
 
     hit is where the query words sit closest together inside the block: a slice shorter than
-    the block is cut around it, since the block's middle may hold none of them.
+    the block is cut around it, since the block's middle may hold none of them. reach is about how
+    many characters that slice will hold: words farther apart than that cannot arrive together.
     """
     if not query or not isinstance(query, str) or not text:
         return None
@@ -3704,8 +3705,9 @@ def _locate_matching_passage(text, query, project=None):
                      for word in re.finditer(r'\S+', text[start:end])
                      if (matched := _tokens(word.group()) & wanted)]
             hit, best_count = (start + end) // 2, 0
+            reach = max(reach, MIN_CONTEXT_TEXT // 2)
             for position, (low, high, _) in enumerate(found):
-                near = [item for item in found[position:] if item[1] - low <= MIN_CONTEXT_TEXT // 2]
+                near = [item for item in found[position:] if item[1] - low <= reach]
                 count = len(set().union(*(item[2] for item in near))) if near else 0
                 if count > best_count:
                     hit, best_count = (low + near[-1][1]) // 2, count
@@ -3718,7 +3720,10 @@ def _locate_matching_passage(text, query, project=None):
 def _clip_to(record, citation, room, query=None, project=None):
     """Text slice whose serialized record+citation fits in room, centered on match or prefix."""
     text, best = record["text"], None
-    span = _locate_matching_passage(text, query, project) if query else None
+    span = None
+    if query:
+        empty = len(_json(dict(record, text=CONTEXT_MARKER, text_truncated=True))) + len(_json(citation))
+        span = _locate_matching_passage(text, query, project, reach=(room - empty) * 9 // 10)  # escapes take the rest
     center = (span[0] + span[1]) // 2 if span else 0
     low, high = 0, len(text)
     while low <= high:  # JSON escaping only grows with the slice length, so bisection is exact

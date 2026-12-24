@@ -267,6 +267,21 @@ class TestPackContextEscaping(unittest.TestCase):
                 self.assertLess(len(delivered), len(block))
                 self.assertLessEqual(result["used_chars"], 450)
 
+    def test_clip_shorter_than_the_block_reaches_every_word_it_has_room_for(self):
+        """Two words side by side at the edge do not win over a stretch that holds the whole answer."""
+        filler = "Bugün dükkan sakindi, akşam erken kapattık. "
+        text = ("## Karar\n\nZümrüt kolye soruldu. " + filler * 8 + "Kolye fiyatı 900 lira oldu. " + filler * 2 +
+                "Zümrüt taşın teslimi cuma günü. " + filler * 6).strip()
+        rec = {"id": "a", "source": "A.md", "kind": "note",
+               "visibility": "internal", "revision": 1, "facts": {}, "supersedes": [], "text": text}
+        for budget in (500, 600):
+            with self.subTest(budget):
+                result = pack_context([rec], limit=1, budget_chars=budget, query="zümrüt kolye fiyatı teslimi")
+                delivered = result["records"][0]["text"]
+                self.assertIn("900 lira", delivered)
+                self.assertIn("cuma", delivered)
+                self.assertLessEqual(result["used_chars"], budget)
+
     def test_clip_to_centers_matching_passage_in_long_record(self):
         """Issue #847: Long note clipping preserves the matched query passage window instead of note head."""
         body = []
