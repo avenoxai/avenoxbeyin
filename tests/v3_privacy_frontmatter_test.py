@@ -727,6 +727,29 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         self.assertEqual({m['path'] for m in found['matches']}, set(open_notes))
         self.assertNotIn('CANARY', json.dumps(found))
 
+    def test_yakala_background_job_does_not_read_what_sync_refuses_for_privacy(self):
+        import beyin_v3_yakala as yakala
+        refused = {
+            'remote': '{"metadata": {"remote-allowed": false}}', 'visibility': '{"metadata": {"visibility": "private"}}',
+            'list': '{"kaynak": [{"trusted": false}]}', 'value': 'visibility: gizli', 'json-value': '{"visibility": "gizli"}',
+        }
+        # Refused for another reason, or a nested name that says nothing about the note: read as before.
+        kept = {'flow': 'meta: {a: 1}', 'repo': '{"repo": {"Visibility": "private", "private": true}}',
+                'yes': '{"metadata": {"remote-allowed": true}}', 'plain': '{"visibility": "Internal"}'}
+        for name, front in {**refused, **kept}.items():
+            self.write(f'notes/{name}.md', f'---\n{front}\n---\nZirkon {name}\n')
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        self.assertEqual({w['source'] for w in engine.sync()['warnings'] if w.get('kind') == 'privacy_refused'},
+                         {f'notes/{name}.md' for name in refused})
+        for name in refused:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, 'private'):
+                    yakala._agent_read_note(self.vault / f'notes/{name}.md')
+                self.assertIn('Zirkon', yakala._agent_read_note(self.vault / f'notes/{name}.md', own=True))
+        found = yakala._agent_note_search(self.vault, 'Zirkon', state=self.state)
+        self.assertEqual({m['path'] for m in found['matches']}, {f'notes/{name}.md' for name in kept})
+
     def test_yakala_agrees_with_sync_when_sync_cannot_read_the_header(self):
         # Invariant: the background reader refuses a note exactly when sync indexes it private,
         # and keeps that decision when something else in the note (a flow map, merge markers)
