@@ -12,6 +12,8 @@ Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutl
 | Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
 | Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |
 | Kaynak yakalama kısayolunu kur | `python3 beyin.py yakala kur` ([ayrıntı](YAKALA.md)) |
+| Başka bir proje klasörünü Beyin'e bağla | `python3 beyin.py kapi kur` ([ayrıntı](KAPI.md)) |
+| Terminale `beyin` yazınca Claude Code açılsın | `python3 beyin.py launcher install --default claude --add-path` ([ayrıntı](../../SETUP-V3.md#terminalden-beyin-ile-açma)) |
 | Ayarları gör | `python3 beyin.py preferences` ([hepsi](PREFERENCES.md)) |
 | Beyin'i kaldır | [Kaldırma adımları](../../README.md#kaldırma) |
 
@@ -37,4 +39,4 @@ Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i k
 - **Güncelleme yarıda kesildiyse** `python3 beyin.py recover` çalıştır.
 - **Başka bir hata varsa** ajanına "beyin-doktor ile kontrol et" de.
 
-Diğer komutlar: `python3 beyin.py --help` · geliştirici ayrıntıları: [QUICKSTART](QUICKSTART.md).
+Bir komutun seçenekleri: `python3 beyin.py update --help`. Not, görev ve indeks komutlarının İngilizce listesi: `python3 beyin.py --help` · geliştirici ayrıntıları: [QUICKSTART](QUICKSTART.md).
