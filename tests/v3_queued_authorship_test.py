@@ -115,6 +115,22 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz'],) * 2)
                 self.assertEqual(replies, dict.fromkeys(replies, [] if record in unsure else ['Çizdim']))
 
+    def test_a_message_added_while_the_agent_answers_a_marked_one_does_not_end_the_mark(self):
+        added, copy = queued('bir de saat ekle', 5), said('bir de saat ekle', 6)
+        for start in (said('[kaydetme] Kemal ile görüşme', 1), queued('[kaydetme] Kemal ile görüşme', 1),
+                      queued('[kaydetme] Kemal ile görüşme', 1, origin=None)):
+            for between in ([added], [added, copy], [queued('bir de saat ekle', 5, on_attachment=PHONE)], [added, queued('yer de yaz', 6)]):
+                with self.subTest(start=start, between=between):
+                    texts, _, replies = self.read([said('Kule çiz', 0), start, said('Takvime bakıyorum', 3, 'assistant'), *between,
+                                                   said('Kemal ile salı 14.00', 8, 'assistant'), said('Teşekkürler', 20),
+                                                   said('Rica ederim', 21, 'assistant')])
+                    self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz', 'Teşekkürler'],) * 2)
+                    self.assertEqual(replies, dict.fromkeys(replies, ['Rica ederim']))
+        # Without a mark before it, an added message and the rest of the answer stay in.
+        texts, _, replies = self.read([said('Kule çiz', 0), said('Çiziyorum', 3, 'assistant'), added, said('Çizdim', 8, 'assistant')])
+        self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz', 'bir de saat ekle'],) * 2)
+        self.assertEqual(replies, dict.fromkeys(replies, ['Çiziyorum', 'Çizdim']))
+
     def test_two_rows_of_one_message_count_once_and_a_repeated_message_every_time(self):
         def user(second, text=SAID, **extra):
             return said(text, second, **extra)

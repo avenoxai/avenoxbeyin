@@ -152,7 +152,7 @@ def _records(path):
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
             if text:
-                yield stamp, role, text, row.get("uuid") or number
+                yield stamp, role, text, row.get("uuid") or number, bool(row.get("kuyruk"))
         after = path.lstat()
         if not os.path.samestat(before, after) or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
             raise ValueError("Döküm güncelleniyor. Tekrar deneyin.")
@@ -181,7 +181,7 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             continue
         session = _digest(key, file.name)[:20]
         user, marked, part = False, False, []
-        for ts, role, text, uid in _records(file):
+        for ts, role, text, uid, queued in _records(file):
             if ts > now:
                 continue
             if ts <= start and role == "assistant":
@@ -189,12 +189,13 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             text = ozet.HATIRLATMA.sub("", text)  # not the person's words, and never part of the output
             safe = _mask(text)
             if role == "user" and safe != "":
-                marked = safe is None and bool(ozet.KAYDETME.search(text))
+                # A message added while the answer is being written belongs to the same turn and keeps its mark.
+                marked = queued and marked or safe is None and bool(ozet.KAYDETME.search(text))
             if not safe:
                 if safe is None and ts > start:
                     private += 1
                 continue
-            user |= role == "user"
+            user |= role == "user" and not marked
             if ts <= start:
                 continue
             at = ts.isoformat()
