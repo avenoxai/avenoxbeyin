@@ -148,6 +148,32 @@ class KesinSinirlarTest(unittest.TestCase):
         self.assertIsNone(yaz(self.kasa / 'notlar/.araclar/a.py'))
         self.assertTrue(yaz(self.kasa / '.yardimci.py'))  # noktayla başlayan dosya, klasör değil
 
+    def test_codex_apply_patch(self):
+        def yama(*satirlar, cwd=None, acik=HEPSI):
+            metin = '\n'.join(('*** Begin Patch', *satirlar, '*** End Patch'))
+            olay = {'tool_name': 'apply_patch', 'tool_input': {'command': metin}, 'cwd': str(cwd or self.kasa)}
+            sonuc = duvar.karar(olay, acik, str(self.kasa))
+            return sonuc and sonuc[0]
+        for satirlar in (('*** Add File: a.py', '+print(1)'), ('*** Update File: notlar/a.py', '@@', '-x', '+y'),
+                         ('*** Update File: a.md', '*** Move to: a.py', '@@', '-x', '+y'),
+                         ('*** Add File: a.md', '+x', '*** Add File: notlar/b.js', '+x'),
+                         (f'*** Add File: {self.kasa / "a.py"}', '+x'), ('*** Add File: a.py\r', '+x\r')):
+            with self.subTest(satirlar=satirlar):
+                self.assertEqual(yama(*satirlar), 'no-code-in-vault')
+        for satirlar in (('*** Add File: a.md', '+merhaba'), ('*** Add File: a.md', '+*** Add File: a.py'),
+                         ('*** Delete File: a.py',), ('*** Add File: .agents/a.py', '+x'),
+                         (f'*** Add File: {self.proje / "a.py"}', '+x')):
+            with self.subTest(satirlar=satirlar):
+                self.assertIsNone(yama(*satirlar))
+        self.assertIsNone(yama('*** Add File: a.py', '+x', cwd=self.proje))
+        self.assertIsNone(yama('*** Add File: a.py', '+x', acik={'git-destructive'}))
+
+    def test_codex_on_windows_sends_powershell_as_bash(self):
+        # ` PowerShell'de satırı sürdürür, Bash'te komutu böler
+        olay = {'tool_name': 'Bash', 'cwd': str(self.kasa), 'tool_input': {'command': 'git push `\n --force'}}
+        self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa)).returncode, 0)
+        self.assertEqual(self.kanca(olay, '--kasa', str(self.kasa), '--powershell').returncode, 2)
+
     def test_turkish_folder_names_match_in_either_unicode_form(self):
         nfc, nfd = (unicodedata.normalize(b, 'Müşteri Arşivi') for b in ('NFC', 'NFD'))
         for yol, serbest in ((nfc, nfd), (nfd, nfc)):

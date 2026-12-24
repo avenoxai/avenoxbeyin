@@ -119,7 +119,7 @@ Ajanını bir arkadaşının ajanıyla konuşturmak için [Hivemind paketi](extr
 
 Yazılı bir kuralın unutulmasını ölçmek için [Kanıt denetçisi](extras/kanit-denetcisi/README.md): bir istek türünü işi yapan aracın bıraktığı kanıta bağlayan Stop kancası. Önce yalnız sayar, istersen kanıtsız turu bir kez geri çevirir.
 
-Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un PreToolUse kancasında durur.
+Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin sınırlar](extras/kesin-sinirlar/README.md): işaretlediğin satır (zorla push, `reset --hard`, kasaya kod yazma) Claude Code'un ve Codex'in PreToolUse kancasında durur.
 
 Ajan bir şeyi silmeden önce senin cümleni göstersin istersen [Silme kapısı](extras/silme-kapisi/README.md): `rm`, `git reset --hard`, `DROP TABLE` gibi komutları, kullanıcının o işi isteyen sözü aynen alıntılanana kadar durduran PreToolUse kancası.
 

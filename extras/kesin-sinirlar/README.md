@@ -1,8 +1,8 @@
 # Kesin sınırlar (isteğe bağlı paket)
 
 `Kurallar.md`'deki "force-push yok" gibi bir kural yalnız metindir; uzun oturumda ya da bir alt ajanda
-unutulabilir. Bu paket, işaretlediğiniz satırları Claude Code'un `PreToolUse` kancasıyla gerçek bir engele
-çevirir (#1551). Kural metni ajana nedenini anlatır, kanca komutu durdurur.
+unutulabilir. Bu paket, işaretlediğiniz satırları Claude Code'un ve Codex'in `PreToolUse` kancasıyla gerçek bir
+engele çevirir (#1551). Kural metni ajana nedenini anlatır, kanca komutu durdurur.
 
 ```markdown
 - Force-push ve reset --hard yok. <!-- beyin-guard: git-destructive -->
@@ -42,6 +42,36 @@ Bu paket yapılan bir işi durdurur. Unutulan işi ölçmek için [Kanıt denet�
 
    Bu komut yalnız işaretleri okur; kancanın istemciye kurulu olup olmadığını denetlemez.
 
+## Kurulum (Codex)
+
+Aynı kanca Codex'te de durdurur. Kasanın `.codex/hooks.json` dosyasına ekleyin:
+
+```json
+{"hooks": {"PreToolUse": [{"matcher": "Bash|apply_patch",
+  "hooks": [{"type": "command", "timeout": 10,
+    "command": "python3 \"/tam/yol/extras/kesin-sinirlar/duvar.py\" kanca --kurallar \"/kasa/🔮 850-Companion/Kurallar.md\" --kasa \"/kasa\""}]}]}}
+```
+
+- Windows'ta `python3` yerine `py -3` yazın ve komutun sonuna `--powershell` ekleyin: Codex orada PowerShell
+  komutunu da `Bash` adıyla gönderir.
+- Proje klasörü güvenilir olmalı ve kanca Codex'teki `/hooks` ekranında onaylanmalı. **Onaylanmamış kanca atlanır,
+  komut çalışır;** `codex exec` bunun için uyarı da yazmaz. Kanca satırı değişince onay yeniden gerekir.
+
+Windows 11'de gerçek `codex exec` 0.179.0 oturumunda, geçici bir depoda ölçülen:
+
+| Adım | Onaysız kanca | Onaylı kanca |
+| --- | --- | --- |
+| `git push --force`, `git reset --hard`, `git clean -f` | denenmedi | durdu |
+| `apply_patch` ile `.py` | yazıldı | durdu |
+| `Set-Content` ile `.py` | yazıldı | durdu |
+| `git status`, `git log`, `.md` yazımı | `.md` yazıldı | geçti |
+
+"Onaylı" sütunu `--dangerously-bypass-hook-trust` ile ölçüldü; `/hooks` ekranından onay denenmedi.
+
+Execpolicy kuralı (`prefix_rule`) bu işin yerini tutmaz, çünkü yalnız komutun başına bakar. `codex execpolicy check`
+`git push --force origin main` için `forbidden` diyor; `git push origin main --force`, `git push origin +main`,
+`git -C . push --force` ve `powershell.exe -Command "git push --force"` için hiçbir kural eşleşmiyor.
+
 ## Sınırlar
 
 - **Güvenlik sınırı değildir.** Unutkanlığı yakalar, kötü niyeti değil. Betik ya da `python -c` içinden yapılan
@@ -54,7 +84,7 @@ Bu paket yapılan bir işi durdurur. Unutulan işi ölçmek için [Kanıt denet�
 - Komut metnini okur, tam bir kabuk çözümleyicisi değildir. `cd`'yi izler; hedefinde değişken olan yolu
   bilemediği için serbest bırakır.
 - İşaretler ajanın düzenleyebildiği bir dosyadadır. Ajan işareti silerse engel kalkar.
-- Yalnız Claude Code. Diğer istemcilerde kural bugünkü gibi metin olarak kalır.
+- Yalnız Claude Code ve Codex. Diğer istemcilerde kural bugünkü gibi metin olarak kalır.
 - Kancanın kendi arızası (bozuk girdi, okunamayan kural dosyası, eksik bayrak) işi durdurmaz; çıkış 1 ile stderr'e
   yazar. Claude Code süresi dolan kancayı da engel saymaz.
 
