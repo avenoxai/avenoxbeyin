@@ -433,6 +433,25 @@ class OpenItemNoiseTest(unittest.TestCase):
                                      threads=THREADS.replace('**Durum:** sürüyor.\n', '- Teklifi gönder,\n\nBaşka cümle.\n'))
         self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
 
+    def test_an_example_in_a_code_block_of_threads_is_not_the_open_item(self):
+        for example in ('- Teklifi gönder,\n  ama onay gelmeden gönderme.', '- Teklifi gönder, ama onay gelmeden gönderme.'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(example=example, newline=newline):
+                    held = THREADS.replace('**Durum:** sürüyor.\n', '```md\n' + example + '\n```\n').replace('\n', newline)
+                    lines = '**Açık:** Teklifi gönder,', 'ama onay gelmeden gönderme.'
+                    report, threads = self.carry(*lines, threads=held)
+                    self.assertEqual(report['open_items_carried'], 1)
+                    self.assertIn('- Açık: Teklifi gönder, ama onay gelmeden gönderme. (kart:', threads)
+                    report, again = self.carry(*lines, threads=threads)
+                    self.assertEqual((report.get('open_items_carried', 0), again), (0, threads))
+
+    def test_a_line_carried_below_a_block_that_never_closes_is_not_added_again(self):
+        held = THREADS.replace('**Durum:** sürüyor.\n', '```\nTraceback\n')
+        report, threads = self.carry('**Açık:** Teklifi gönder.', threads=held)
+        self.assertEqual(report['open_items_carried'], 1)
+        report, again = self.carry('**Açık:** Teklifi gönder.', threads=threads)
+        self.assertEqual((report.get('open_items_carried', 0), again), (0, threads))
+
     def test_a_wrapped_decision_reaches_the_ledger_whole(self):
         for lines, expected in (
                 (('**Karar:** Teklifi gönder,', 'ama onay gelmeden gönderme.', 'Ayrı cümle.'), '**Karar:** Teklifi gönder, ama onay gelmeden gönderme.\n'),

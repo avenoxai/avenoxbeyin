@@ -100,6 +100,8 @@ OPEN_PLACEHOLDER_LABEL = re.compile(r'(?:açik|acik|open)(?:[ \t]+(?:' + OPEN_WO
 CARD_FIELD = re.compile(r'\*\*[^*\n]{1,48}(?::\*\*|\*\*:)')
 RULE = re.compile(r'[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
 HTML_COMMENT = re.compile(r'[ \t]*<!--.*?-->')
+# A line _carry_open_items wrote itself.
+CARRIED = re.compile(r'(?m)^- Açık: .*; arşiv: `[^`\n]*`\)$')
 # Only cards dated within this many days of the run carry their open work: a first compaction of
 # a long history must not fill the opening's topics with stale items. Older cards stay verbatim
 # in the archive.
@@ -1060,6 +1062,9 @@ def _new_open_items(existing, found):
     parked, known = [known[a:b] for a, b in parked_sections(known)], without_parked(known)
     active, closed = thread_section(known)
     known = '\n'.join([known[active or 0:closed], *parked])
+    # An example in a code block is not open work. A line carried here before counts also below a block that never closes.
+    carried, lines = CARRIED.findall(known), LINE.findall(known)
+    known = '\n'.join([*carried, *(line for _, _, line in _moved_card_lines(lines, range(len(lines)), False))])
     # An item that Threads.md holds wrapped, as _open_text reads it, is not a second one.
     known = '\n'.join(line.rstrip() for line in known.split('\n'))
     known += '\n' + re.sub(r'(?<=,)\n[ \t]*(?=\S)|\n[ \t]+(?=\S)', ' ', known)
