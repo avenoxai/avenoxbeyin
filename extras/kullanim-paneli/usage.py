@@ -572,6 +572,8 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
             'GROUP_CONCAT(DISTINCT r.model) modeller, ' + _sums('r.') +
             ' FROM ureq r' + rw +
             ' GROUP BY r.session ORDER BY toplam DESC LIMIT 200', rargs))
+        # The list above stops at 200; the total does not.
+        out['oturum_sayisi'] = con.execute('SELECT COUNT(DISTINCT session) FROM ureq' + where, args).fetchone()[0]
         mw, margs = _where(days, project, 'r.', 'r.agent_type IS NULL', day, hour, now=now)
         out['top_tur'] = _rows(con.execute(
             'SELECT r.session, r.project, r.prompt_idx, MIN(r.ts) ts, ' + _sums('r.') +

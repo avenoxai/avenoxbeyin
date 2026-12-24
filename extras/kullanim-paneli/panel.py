@@ -826,7 +826,7 @@ def _human_ozet(usage_data, jev_data):
     lines = [
         f"Token özeti (son {usage_data.get('gun') or 'tüm'} kayıtlar):",
         f"  Taze: {t.get('taze', 0)} · Toplam: {t.get('toplam', 0)} · Output: {t.get('out', 0)} · İstek: {t.get('istek', 0)}",
-        f"  Oturum: {len(usage_data.get('oturumlar') or [])}",
+        f"  Oturum: {usage_data.get('oturum_sayisi', 0)}",
     ]
     if jev_data.get('pencere_cagri'):
         lines.append(
