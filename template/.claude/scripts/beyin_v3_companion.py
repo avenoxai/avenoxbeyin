@@ -2,6 +2,7 @@
 import bisect
 import copy
 from datetime import datetime, timedelta
+from functools import cache
 import hashlib
 import io
 import json
@@ -2007,11 +2008,17 @@ def _phrase_pattern(phrase):
 
 # A line that opens with [ or < (a client tag becomes [ at output) and closes with ], or that
 # opens with one of the opening's own header phrases. [[wikilinks]] are not labels.
-_LABEL_LINE = re.compile(
-    rf'(?:^|(?<=[{_BREAK_CLASS}]))({_LEAD})'
-    rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{_LEAD}(?:[{_BREAK_CLASS}]|\Z)|'
-    + '|'.join(_phrase_pattern(phrase) for phrase in _HEADER_LINES) + ')'
-    r'.')
+# Compiled on first use: it takes some 40 ms, longer than importing the rest of this module, and
+# every command and hook imports the module while few of them print a section.
+@cache
+def _label_line():
+    return re.compile(
+        rf'(?:^|(?<=[{_BREAK_CLASS}]))({_LEAD})'
+        rf'(?=[\[<](?!\[)[^{_BREAK_CLASS}]*\]{_LEAD}(?:[{_BREAK_CLASS}]|\Z)|'
+        + '|'.join(_phrase_pattern(phrase) for phrase in _HEADER_LINES) + ')'
+        r'.')
+
+
 _ONE_LINE = str.maketrans(dict.fromkeys(_BREAKS, ' '))
 
 
@@ -2020,7 +2027,7 @@ def inert_labels(text):
 
     One ASCII character replaces the line's first visible one, so character, UTF-8 byte and
     UTF-16 budgets stay exact, as for client tags. Ordinary lines are left untouched."""
-    return _LABEL_LINE.sub(lambda match: match[1] + '(', text) if isinstance(text, str) else text
+    return _label_line().sub(lambda match: match[1] + '(', text) if isinstance(text, str) else text
 
 
 # What retrieval appends where it cut a record (beyin_v3.CONTEXT_MARKER, unchanged since 3.x).
