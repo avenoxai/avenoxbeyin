@@ -214,6 +214,23 @@ class ParkedThreadsTest(unittest.TestCase):
         self.write(threads(parked=tax))
         self.assertIn('Projede fatura kesildi.', ask('vergi beyannamesi ne oldu'))
 
+    def test_a_second_stem_counts_for_a_parked_topic_only_as_in_the_search(self):
+        ask = lambda query: companion.context(engine.MemoryStore(self.state, self.vault, read_only=True),
+                                              8000, '0' * 24, 'claude', query='nerede kalmıştık, ' + query)
+        for wanted, other, question in (
+                # "hangisini" also gives "hangi", which every question has.
+                ('### Perde\nsalon için kumaş seçilecek\n\n', '### Boya\nhangi renk olacağı belirsiz, salon duvarı.\n\n',
+                 'salon için kumaş hangisini aldık'),
+                # "site" and "sitesini" are one word of the topic that says "site".
+                ('### Depo\nkira bütçe sözleşme\n\n', '### Web\nsite bekliyor\n\n', 'site ve sitesini, depo kira'),
+                # "kulübesini" gives the stem of "kulübe", which "kulüp" has too.
+                ('### Köpek\nkulübe boyası, vernik\n\n', '### Spor\nkulüp üyeliği, vernik\n\n', 'kulübesini vernik')):
+            with self.subTest(question):
+                self.write(threads(parked=other + wanted))
+                text = ask(question)
+                self.assertIn(wanted.strip(), text)
+                self.assertNotIn(other.strip(), text)
+
     def test_after_update_tells_existing_users(self):
         steps = json.loads((ROOT / 'after-update.json').read_text(encoding='utf-8'))['steps']
         step = next(step for step in steps if step['id'] == 'threads-parked-section')

@@ -1368,15 +1368,16 @@ def _parked_part(record, full, shown, query):
     its words, whole and under their heading. None when they hold none, or fewer than a topic the
     opening already shows. The retrieved text only says that this file matched, and how much room it won:
     it can be a window that starts inside another topic, or passages under a heading path."""
-    from beyin_v3 import STOPWORDS, _case_roots, _tokens
+    from beyin_v3 import STOPWORDS, _tokens
+    from beyin_v3_passage import second_stems
     topic = recall_topic(query)
+    words = _tokens(topic) - STOPWORDS
     # "sitesini" also asks for a topic that says "sitesi", and counts as one word where both stand.
-    cases = {stem: second for stem, (second, _spelled) in _case_roots(topic).items()}
-    words = [{word, cases.get(word, word)} for word in _tokens(topic) - STOPWORDS]
+    cases = second_stems(topic, words, STOPWORDS)
 
     def counted(topics):
-        return [(sum(not word.isdisjoint(held) for word in words), body)
-                for body, held in ((body, _tokens(body)) for _, body, _ in topics)]
+        return [(sum(word in held or word in cases and cases[word][0] in held and cases[word][1](body) for word in words),
+                 body) for body, held in ((body, _tokens(body)) for _, body, _ in topics)]
     parked, opened = counted(parked_topics(full)), counted(_topics(shown))
     most = max((count for count, _ in parked), default=0)
     if not most or most < max((count for count, _ in opened), default=0):
@@ -1938,14 +1939,19 @@ def _related_in_large_vault(store, harness, query, project, room, deadline):
     It leaves out what covers too little of the question, so its answer is final only when it holds a
     note the question names. Otherwise whole notes are ranked in the time left; when that ends without
     an answer, the first one stands. A question without a topic of its own is about the handoff."""
-    from beyin_v3 import ContextDeadlineExceeded, _case_roots, _name_match_score, _tokens
-    from beyin_v3_passage import topicless
+    from beyin_v3 import STOPWORDS, ContextDeadlineExceeded, _name_candidates, _name_match_score, _tokens
+    from beyin_v3_passage import second_stems, topicless
     topic = recall_topic(query)
     if topicless(topic, project):
         return {'records': []}
     quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)
-    words = _tokens(topic) | {second for second, _spelled in _case_roots(topic).values()}
-    if any(_name_match_score(record, words) for record in quick['records']):
+    words = _tokens(topic)
+    cases = second_stems(topic, words, STOPWORDS | _tokens(project or '')).values()
+
+    def named(record):
+        names = ' '.join(_name_candidates(record))
+        return _name_match_score(record, words | {second for second, test in cases if test(names)})
+    if any(map(named, quick['records'])):
         return quick
     store._passage_index = None  # its memory is not needed twice
     try:

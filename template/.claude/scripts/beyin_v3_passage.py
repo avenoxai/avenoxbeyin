@@ -334,8 +334,9 @@ _MARKS = re.compile("[çğıöşü]")
 _UNMARKED = str.maketrans("ıâîû", "iaiu")
 
 
-def _query_cases(query, terms, ignored):
-    """{term: (second stem, test)} of _case_roots. test(passage): does it write the root as the question does?
+def second_stems(query, terms, ignored):
+    """{term: (second stem, test)} of _case_roots, for the search and the opening's own counts.
+    test(text): does it write the root as the question does?
 
     A stem alone also holds other words: kulüp beside kulübe, yaşa beside yasa. A suffix may follow the
     root. The marks of ç, ğ, ö, ş and ü count where both the question and the passage use such letters.
@@ -348,13 +349,8 @@ def _query_cases(query, terms, ignored):
 
         exact, folded = pattern(root.translate(_UNMARKED)), pattern(_fold(root))
 
-        def test(passage):
-            record, head, start, end, _tokens_ = passage
-            aliases, facts = record.get("aliases"), record.get("facts")
-            text = _dotted_text(" ".join((
-                str(record.get("source", ""))[:META_CHARS], str(record.get("title", ""))[:META_CHARS],
-                _json(aliases)[:META_CHARS] if aliases else "", _json(facts)[:META_CHARS] if facts else "",
-                head, record["text"][start:end])))
+        def test(text):
+            text = _dotted_text(text)
             if marked and _MARKS.search(text):
                 return exact.search(text.translate(_UNMARKED)) is not None
             return folded.search(_fold(text)) is not None
@@ -362,6 +358,20 @@ def _query_cases(query, terms, ignored):
 
     return {stem: (second, spelled(root)) for stem, (second, root) in _case_roots(query).items()
             if stem in terms and second not in terms and second not in ignored}
+
+
+def _query_cases(query, terms, ignored):
+    """second_stems with a test of a passage and the fields its words come from."""
+    def reads(test):
+        def passage_test(passage):
+            record, head, start, end, _tokens_ = passage
+            aliases, facts = record.get("aliases"), record.get("facts")
+            return test(" ".join((
+                str(record.get("source", ""))[:META_CHARS], str(record.get("title", ""))[:META_CHARS],
+                _json(aliases)[:META_CHARS] if aliases else "", _json(facts)[:META_CHARS] if facts else "",
+                head, record["text"][start:end])))
+        return passage_test
+    return {stem: (second, reads(test)) for stem, (second, test) in second_stems(query, terms, ignored).items()}
 
 
 def topicless(query, project=None):

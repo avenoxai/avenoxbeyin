@@ -173,6 +173,18 @@ class RecallDeadlineTest(unittest.TestCase):
             self.assertIn(HANDOFF, text)
             self.assertNotIn('ran out of time', text)
 
+    def test_another_word_with_the_same_stem_is_not_the_note_a_question_names(self):
+        # kulübe and kulüp share a stem: the quick answer "Kulüp" does not end the search.
+        for name, text in (('Kulüp', 'Kulüp vernik astar günü yapıldı.'), ('Köpek evi', 'Kulübesini marangoz ölçtü.')):
+            path = self.vault / f'adli/{name}.md'
+            path.write_text(f'---\ntitle: {name}\n---\n{text}\n', encoding='utf-8')
+            self.addCleanup(path.unlink)
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        sync.SyncEngine(self.vault, self.state).sync()
+        text, _, calls = self.related('nerede kalmıştık, kulübesini vernik astar')
+        self.assertEqual([strict for _, strict in calls], [True, False])
+        self.assertIn('marangoz', text)
+
     def test_a_large_vault_shows_a_cut_note_as_a_small_one_does(self):
         # The cut marker is retrieval's own: without its uncut copy the line before it is taken for a label.
         path = self.vault / 'notes/uzun.md'
