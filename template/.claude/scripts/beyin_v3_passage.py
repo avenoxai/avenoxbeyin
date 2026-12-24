@@ -1053,57 +1053,45 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
 
 
 def _project_request(store, index, query, project, ignored, limit, adjustments, due_ids):
-    """The selected project's own notes that a query names, ranked like search's results (#1549).
-
-    Project words never count as matches, so "<project> kararlar" keeps one common word: alone it
-    misses the floor, or shared notes repeating it take every place. A query that spells out the
-    selected project asks for that project's note, so every other word of it must be in the note's
-    name or in a heading. A body match is not enough. Only already eligible passages are read.
-    """
+    """The selected project's own notes whose name, or one note's heading, holds the query's words (#1549)."""
     if not project or not limit or len(query) > 160:
         return []
     # The case ending after an apostrophe (Bahçe'nin) is no word of its own.
     query = re.sub(r"(?<=\w)['’]\w{1,6}", " ", unicodedata.normalize("NFC", query))
-    written = _tokens(query)
-    parts = _tokens(re.sub("[-\u2010]", " ", project))  # written apart, or as one joined word
-    if not parts or not (parts <= written or (_tokens(project) - parts) & written):
-        return []
+    written, parts = _tokens(query), _tokens(re.sub("[-\u2010]", " ", project))
     terms, compounds = _query_terms(query, ignored)
-    terms -= _REQUEST_STEMS
-    if terms <= ACK_WORDS:
+    topic = terms - _REQUEST_STEMS
+    if (not parts or not (parts <= written or (_tokens(project) - parts) & written)  # apart or joined
+            or topic <= ACK_WORDS):
         return []
-    spellings = [{term, compounds.get(term, term)} for term in terms]
-    matching = zip(index.passages, index.head_only)
-    for term in terms:
-        _check_deadline()
-        probe, joined = " " + term + " ", " " + compounds.get(term, term) + " "
-        matching = [row for row in matching if probe in row[0][4] or joined in row[0][4]]
-    if not matching:
+
+    def holding(rows, words, text):
+        for word in words:
+            _check_deadline()
+            one, other = f" {word} ", f" {compounds.get(word, word)} "
+            rows = [row for row in rows if one in text(row) or other in text(row)]
+        return rows
+
+    # "kontrol" is a request in "kararları kontrol et" but the topic of "kontrol listesi":
+    # request words are dropped only when no passage at all holds every word.
+    found = holding(zip(index.passages, index.head_only), topic, lambda row: row[0][4])
+    whole = holding(found, terms - topic, lambda row: row[0][4])
+    terms, found = (terms, whole) if whole else (topic, found)
+    if not found:
         return []
     from beyin_v3 import read_project_scopes, record_scope
-    scopes = read_project_scopes(store.vault_root)
-    names, heads, named, headed = {}, {}, [], []
-    for row in matching:
-        _check_deadline()
-        record, head = row[0][:2]
-        key = record["id"]
-        if key not in names:
-            own = key not in adjustments and project == (
-                record_scope(record, scopes) if scopes else record.get("project"))
-            names[key] = _passage_tokens(" ".join(_name_candidates(record))) if own else None
-        if names[key] is None:
-            continue
-        if head not in heads:
-            heads[head] = _passage_tokens(head)
-        if all(words & names[key] for words in spellings):
-            named.append(row)
-        elif all(words & (names[key] | heads[head]) for words in spellings):
-            headed.append(row)
-    # A note called "Kararlar" comes before every meeting note with such a section.
-    # Same corpus frequencies as the ordinary search; without a floor they only decide the order.
-    chosen = named or headed
-    chosen = Index([passage for passage, _only in chosen], index.block_df, index.source_df, index.sources,
-                   [only for _passage, only in chosen])
+    scopes, names = read_project_scopes(store.vault_root), {}
+    for record in {row[0][0]["id"]: row[0][0] for row in found}.values():
+        if record["id"] not in adjustments and project == (
+                record_scope(record, scopes) if scopes else record.get("project")):
+            names[record["id"]] = f" {' '.join(_passage_tokens(' '.join(_name_candidates(record))))} "
+    found = [row for row in found if row[0][0]["id"] in names]
+    chosen = holding(found, terms, lambda row: names[row[0][0]["id"]])
+    if not chosen:
+        chosen = holding(found, terms, lambda row: f"{names[row[0][0]['id']]}{' '.join(_passage_tokens(row[0][1]))} ")
+        if len({row[0][0]["id"] for row in chosen}) != 1:
+            return []  # a section title many notes share names none of them
+    chosen = Index([row[0] for row in chosen], index.block_df, index.source_df, index.sources, [row[1] for row in chosen])
     return search(chosen, terms, limit, 0.0, min_shared=1, ignored=ignored, with_runner_up=True,
                   compounds=compounds, due_ids=due_ids)
 

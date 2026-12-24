@@ -70,11 +70,36 @@ class ProjectRequestTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.sources(query, 'ışık-istasyonu'), ['projects/isik/Kararlar.md'])
 
-    def test_a_heading_is_enough_and_its_section_is_delivered(self):
-        for query in ('Lale Bahçe ışık ölçümü', 'LALE BAHÇE IŞIK ÖLÇÜMÜ'):
-            result = self.store.context_for('claude', query, project=PROJECT, strict=True)['records']
-            self.assertEqual([r['source'] for r in result], [DIARY])
-            self.assertIn('Gölge azaldı', result[0]['text'])
+    def test_a_heading_in_one_note_is_enough_and_its_section_is_delivered(self):
+        for i in range(10):  # common enough that the heading alone stays below the floor
+            self.note(f'gunce-{i}.md', f'# Günce {i}\n\nIşık ve hava notu {i}.\n')
+        for query in ('Lale Bahçe ışık', "LALE BAHÇE'NİN IŞIĞI"):
+            with self.subTest(query=query):
+                result = self.store.context_for('claude', query, project=PROJECT, strict=True)['records']
+                self.assertEqual([r['source'] for r in result], [DIARY])
+                self.assertIn('Gölge azaldı', result[0]['text'])
+
+    def test_a_heading_shared_by_several_notes_names_none_of_them(self):
+        for i in range(5):
+            self.note(f'projects/lale-bahce/toplanti-{i}.md', f'# Toplantı {i}\n\n## Test\n\nKonuşma {i}.\n')
+        for i in range(20):
+            self.note(f'deneme-{i}.md', f'# Deneme {i}\n\nTest sonucu {i}.\n')
+        self.assertEqual(self.sources('Lale Bahçe test et'), [])
+
+    def test_a_request_word_that_is_the_topic_is_kept(self):
+        for word in ('Kontrol', 'Konu', 'Dosya'):
+            for siblings in (1, 5):
+                with self.subTest(word=word, siblings=siblings):
+                    for i in range(siblings):
+                        self.note(f'projects/lale-bahce/liste-{i}.md', f'# Alan{i} listesi\n\nMadde {i}.\n')
+                    target = f'projects/lale-bahce/{word} listesi.md'
+                    self.note(target, f'# {word} listesi\n\nBirinci madde.\n')
+                    self.assertEqual(self.sources(f'Lale Bahçe {word.lower()} listesi'), [target])
+
+    def test_a_topic_found_only_in_a_body_is_not_replaced_by_a_partial_name(self):
+        self.note('projects/lale-bahce/Haftalik.md', '# Haftalık\n\nKontrol listesi burada duruyor.\n')
+        self.note('projects/lale-bahce/Teslim listesi.md', '# Teslim listesi\n\nBirinci madde.\n')
+        self.assertEqual(self.sources('Lale Bahçe kontrol listesi'), ['projects/lale-bahce/Haftalik.md'])
 
     def test_a_note_name_comes_before_headings_of_other_notes(self):
         self.decision()
