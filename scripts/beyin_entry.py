@@ -1217,6 +1217,9 @@ def update_conflict_text(message):
              'Bir beceriye kendi metninizi eklediyseniz o metni .agents/skills-local/<beceri-adı>.md '
              'dosyasına taşıyın; hangi satırların ek olduğunu beyin.py doctor --human gösterir. '
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
+    if any(row.endswith(' (silinmiş)') for row in rows):
+        lines.append('Silinmiş dosyaları geri getirmek için resmi paketin kurucusunu (scripts/install_v3.py) aynı '
+                     '--vault ve --state ile çalıştırın; notlarınıza dokunmaz.')
     if unmanaged:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
         if any('.beyin-runtime.json' in row for row in rows):

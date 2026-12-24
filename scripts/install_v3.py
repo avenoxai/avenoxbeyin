@@ -1383,7 +1383,8 @@ def _reject_windows_drive_state(state):
 
 def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", legacy_hashes=None,
              legacy_skill_hashes=None, migration=None, migration_plan=None, accept_customized=(),
-             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False):
+             keep_customized=(), exclude_components=(), include_components=(), rebind_state=False,
+             restore_deleted=False):
     vault, state = vault.resolve(), state.resolve()
     # By file identity too: another letter case or Unicode form of the vault folder is the vault.
     if not vault.is_dir() or inside_root(state, vault):
@@ -1896,7 +1897,7 @@ On an empty local context search, use a configured note-language hint to retry w
             if block not in AGENTS_BLOCK.findall(text):
                 raise ValueError(name + ": the Beyin block could not be placed. Nothing was changed.")
             add(name, text.encode())
-    conflicts = []
+    conflicts, restored = [], []
     preimage_hashes = {}
     seen = {}  # what each planned file held when it was checked; the journal's `old`
     for name in planned:
@@ -1912,7 +1913,9 @@ On an empty local context search, use a configured note-language hint to retry w
         # lose: another machine synced it here (#112, #189), so this install's record differs.
         # Any other byte, BOM or whitespace included, still goes through the conflict check.
         already = planned[name] is not None and line_endings_only(planned[name], current)
-        if item and not already and (current is None or current_hash != item["installed_hash"]):
+        if item and current is None and restore_deleted and planned[name] is not None:
+            restored.append(name)  # a deleted file holds nothing of the user's to lose
+        elif item and not already and (current is None or current_hash != item["installed_hash"]):
             baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
             if not semantic_unchanged(name, baseline, current, manifest.get("commands", []), user_owned, user_excluded, vault):
                 conflicts.append("Reinstall conflict: managed file changed " + name +
@@ -1926,13 +1929,18 @@ On an empty local context search, use a configured note-language hint to retry w
     stale_bytecode, shadows = import_bypasses(vault, set(planned) | set(manifest.get("files", {})))
     conflicts.extend("Unmanaged file conflict " + name for name in shadows)
     if conflicts:
-        message = "; ".join(conflicts)
+        message, steps = "; ".join(conflicts), []
+        # The first update to this release renders through the older CLI, so the next step
+        # has to travel inside the error itself (#995).
+        if any(c.startswith("Reinstall conflict") and c.endswith(" (deleted)") for c in conflicts):
+            steps.append("run scripts/install_v3.py from the release package with this --vault and --state "
+                         "to put deleted files back")
         if any(c.startswith("Reinstall conflict") and c.endswith("/SKILL.md (content differs)") for c in conflicts):
-            # The first update to this release renders through the older CLI, so the next step
-            # has to travel inside the error itself (#995).
-            message += (". Nothing was changed: move text you added to a managed skill into "
-                        ".agents/skills-local/<skill>.md so each listed file is back to its installed "
-                        "content, then run the update again")
+            steps.append("move text you added to a managed skill into "
+                         ".agents/skills-local/<skill>.md so each listed file is back to its installed "
+                         "content, then run the update again")
+        if steps:
+            message += ". Nothing was changed: " + "; ".join(steps)
         raise ValueError(message)
     # A file an excluded component installed earlier is planned as None (delete) when untouched,
     # or back to the user's original when it replaced one: the existing encode(None) path,
@@ -2084,6 +2092,8 @@ On an empty local context search, use a configured note-language hint to retry w
             plan["preserved_rollback_version"] = prior_release["from_version"]
         if rebind is not None:
             plan["rebind"] = {"from": rebind, "to": str(vault)}
+        if restored:
+            plan["restored_deleted"] = sorted(restored)
         return plan
     # Every conflict check above has passed. vault_rebind proved the old binding serves no other
     # vault, so a rerun after a failure below finds it already moved and needs no flag.
@@ -2157,6 +2167,8 @@ On an empty local context search, use a configured note-language hint to retry w
         result['skills']['kept_user_skills'] = kept_user_skills
     if stale_bytecode:
         result['removed_bytecode'] = sorted(path.relative_to(vault).as_posix() for path in stale_bytecode)
+    if restored:
+        result['restored_deleted'] = sorted(restored)
     if rebound:
         result['rebound'] = rebound
     if repaired:
@@ -2375,7 +2387,7 @@ def _finish_resumed_install(vault, state, directory, exclusions, exclude_compone
 
 def install(vault, state, uninstall=False, plan_only=False, version=None, legacy_hashes=None,
             legacy_skill_hashes=None, accept_customized=(), keep_customized=(),
-            exclude_components=(), include_components=(), rebind_state=False):
+            exclude_components=(), include_components=(), rebind_state=False, restore_deleted=False):
     _reject_windows_drive_state(state)
     package = package_defaults()
     if package is not None:
@@ -2396,7 +2408,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
         return _install(vault, state, uninstall, plan_only, version, legacy_hashes, legacy_skill_hashes,
                         accept_customized=accept_customized, keep_customized=keep_customized,
                         exclude_components=exclude_components, include_components=include_components,
-                        rebind_state=rebind_state)
+                        rebind_state=rebind_state, restore_deleted=restore_deleted)
     directory = ROOT / 'template/.claude/scripts'
     if (Path(state).resolve() / 'update-journal.json').exists():
         spec = importlib.util.spec_from_file_location('beyin_install_recovery', directory / 'beyin_v3_update.py')
@@ -2426,7 +2438,7 @@ def install(vault, state, uninstall=False, plan_only=False, version=None, legacy
                             legacy_skill_hashes=legacy_skill_hashes, migration=module, migration_plan=plan,
                             accept_customized=accept_customized, keep_customized=keep_customized,
                             exclude_components=exclude_components, include_components=include_components,
-                            rebind_state=rebind_state)
+                            rebind_state=rebind_state, restore_deleted=restore_deleted)
     finally:
         sys.path.remove(str(directory))
 
@@ -2465,6 +2477,7 @@ def plan_report(plan):
             **({"diger_hooklar_notu": OTHER_HOOKS_NOTE} if plan.get("other_hooks") else {}),
             **({"preserved_rollback_version": plan["preserved_rollback_version"]}
                if "preserved_rollback_version" in plan else {}),
+            **({"restored_deleted": plan["restored_deleted"]} if plan.get("restored_deleted") else {}),
             **({"rebind": plan["rebind"]} if plan.get("rebind") else {})}
 
 
@@ -2550,8 +2563,10 @@ def main():
         result = install(args.vault, selected_state, args.uninstall,
                          version=args.version,
                          plan_only=args.plan, accept_customized=accepted, keep_customized=kept,
-                         exclude_components=excluded,
-                         include_components=included, rebind_state=args.rebind_state)
+                         exclude_components=excluded, include_components=included,
+                         # Whoever runs the installer asks for a whole installation; `beyin.py update`
+                         # still stops at a managed file that somebody removed.
+                         rebind_state=args.rebind_state, restore_deleted=True)
         if saved is not None:
             result['index_exclusions'] = {'excluded_dirs': saved}
             root_names = index_root_exclusions(args.vault, selected_state)
