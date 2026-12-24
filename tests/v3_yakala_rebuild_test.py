@@ -33,6 +33,15 @@ class RebuildRegressionTest(unittest.TestCase):
         self.assertNotEqual(yakala.canonical('https://example.org/x#/one'),
                             yakala.canonical('https://example.org/x#/two'))
 
+    def test_tracking_parameters_do_not_split_one_page(self):
+        page = 'https://example.org/yazi'
+        for tracked in ('?utm_source=chatgpt.com', '?utm_source=a&utm_medium=b', '?fbclid=IwAR0', '?gclid=x'):
+            self.assertEqual(yakala.canonical(page + tracked), yakala.canonical(page), tracked)
+        self.assertEqual(yakala.canonical(page + '?id=5&utm_source=a'), yakala.canonical(page + '?id=5'))
+        for other in ('?id=5', '?utm=5', '?xutm_source=a', '?q=utm_source', '?gclid_page=2'):
+            self.assertNotEqual(yakala.canonical(page + other), yakala.canonical(page), other)
+        self.assertNotEqual(yakala.canonical(page + '?id=5&utm_source=a'), yakala.canonical(page + '?id=6'))
+
     def test_chromium_hidden_scheme_is_not_invented(self):
         # Only a renderer's explicit URL can complete a hidden scheme; this string alone cannot.
         self.assertIsNone(yakala.tab_url('github.com/avenoxai'))

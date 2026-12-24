@@ -257,6 +257,16 @@ class YakalaUnitTest(unittest.TestCase):
         self.vault = Path(self.tmp.name) / 'Örnek Beyin'
         self.vault.mkdir()
 
+    def test_canonical_merges_typed_and_percent_encoded_addresses(self):
+        for typed, copied in (('https://tr.wikipedia.org/wiki/İstanbul', 'https://tr.wikipedia.org/wiki/%C4%B0stanbul'),
+                              ('https://a.com/ara?q=çay#/şeker', 'https://a.com/ara?q=%c3%a7ay#/%c5%9feker')):
+            self.assertEqual(yakala.canonical(typed), yakala.canonical(copied), typed)
+        self.assertNotEqual(yakala.canonical('https://a.com/a%2Fb'), yakala.canonical('https://a.com/a/b'))
+        self.assertNotEqual(yakala.canonical('https://a.com/%C4%B0'), yakala.canonical('https://a.com/I'))
+        yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/İstanbul')
+        again = yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/%C4%B0stanbul')
+        self.assertEqual(again['status'], 'mevcut_karta_eklendi')
+
     def test_canonical_merges_url_forms(self):
         self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
         self.assertEqual(yakala.canonical('https://twitter.com/a/status/42'), yakala.canonical('https://x.com/b/status/42?s=20'))
