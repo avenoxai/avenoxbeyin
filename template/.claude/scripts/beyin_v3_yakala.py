@@ -1967,7 +1967,8 @@ def vtt_text(raw):
     """WebVTT to paragraphs that start with a timestamp roughly every 30 seconds; rolling duplicates removed."""
     from html import unescape
     paragraphs, last, mark, stamp, cue = [], None, -999, None, False
-    for line in raw.splitlines():
+    lines = raw.splitlines()
+    for line, following in zip(lines, lines[1:] + ['']):
         cue = cue and line != ''  # only an empty line ends a cue; YouTube puts a line with one space inside
         line = line.strip()
         match = re.match(r'^(?:(\d+):)?(\d+):(\d+)[.,]\d+\s+-->', line)
@@ -1976,7 +1977,11 @@ def vtt_text(raw):
             stamp, cue = hours * 3600 + minutes * 60 + seconds, True
             continue
         # Cue numbers, comments and headers stand outside a cue; inside one, `1500` and `NOTER` are speech.
-        if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit() or '-->' in line):
+        if not cue and (line.startswith(('WEBVTT', 'Kind:', 'Language:', 'NOTE')) or line.isdigit()):
+            continue
+        # Without a clean empty line between cues the next number and timing look like speech: WebVTT
+        # allows no `-->` in cue text, and a number right above a timing line is that cue's number.
+        if '-->' in line or line.isdigit() and '-->' in following:
             continue
         line = unescape(re.sub(r'<[^>]+>', '', line)).replace('\xa0', ' ').strip()
         if not line or line == last:
