@@ -1195,6 +1195,12 @@ def missing_companion_lines(report):
 
 def update_conflict_text(message):
     """Turkish view of the installer's refusal: every blocked file and the next step (#995)."""
+    outside = 'Managed destination escapes vault: '
+    if isinstance(message, str) and message.startswith(outside) and ' leads outside the vault' in message:
+        return ('Güncelleme durdu, kasada hiçbir dosya değişmedi. Bir bağlantı kasanın dışına çıkıyor: ' +
+                plain_text(message[len(outside):].split(' leads outside the vault', 1)[0]) +
+                '. Beyin yalnız kasanın içindeki dosyaları yönetir; bağlantının gösterdiği dosyayı ya da '
+                'klasörü kasanın içine alıp güncellemeyi yeniden çalıştırın.')
     if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False

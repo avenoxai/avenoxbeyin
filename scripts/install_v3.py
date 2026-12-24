@@ -1563,7 +1563,8 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             return
         path = (vault / name).resolve()
         if path != vault and vault not in path.parents:
-            raise ValueError("Managed destination escapes vault")
+            raise ValueError("Managed destination escapes vault: " + name + " leads outside the vault through a "
+                             "linked file or folder. Nothing was changed: keep it inside the vault, then run this again")
         if (name == ".beyin-version") != (path == stamp_target):
             raise ValueError("Installation conflict: version stamp redirected or shared with " + name)
         target = path.relative_to(vault).as_posix()
