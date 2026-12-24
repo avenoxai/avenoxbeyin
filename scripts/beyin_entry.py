@@ -384,6 +384,29 @@ def supersedes_lines(issues, count):
     return lines
 
 
+def lint_lines(result):
+    """Lint counts and the first findings; a withheld target is only counted, never named."""
+    lines = [f"Baglanti denetimi: {result['scanned_files_count']} not ve {result['total_links_count']} baglanti tarandi; "
+             f"{result['broken_links_count']} kirik, {result['ambiguous_links_count']} belirsiz baglanti, "
+             f"{result['orphan_count']} yetim not" + (' (liste icin --json).' if result['orphan_count'] else '.')]
+    if result['withheld_targets_count']:
+        lines[0] += (' Taranmayan (gizli, arsiv, emekli, cok buyuk ya da on bilgisi bozuk) notlara giden ' +
+                     str(result['withheld_targets_count']) + ' baglanti kirik sayilmadi.')
+    for key, title in (('broken_links', 'Kirik baglantilar (not, baslik ya da ek bulunamadi):'),
+                       ('ambiguous_links', 'Belirsiz baglantilar (birden cok nota uyuyor):')):
+        shown = result[key][:5]
+        if shown:
+            lines.append(title)
+        for link in shown:
+            # The link as written: a missing heading is not visible in the target alone.
+            lines.append(f"  {plain_text(link['source'])}:{link['line']} -> {plain_text(link.get('raw') or link['target'])}" +
+                         (f" ({link['candidate_count']} aday)" if 'candidate_count' in link else ''))
+        more = result[key + '_count'] - len(shown)
+        if more > 0:
+            lines.append(f'+{more} tane daha; ayrinti icin --json (en cok 100 kayit), daraltmak icin --folder.')
+    return lines
+
+
 def index_exclusion_lines(report, pruned=False):
     """Lines for the user's index exclusions (state/index.json, index-root.json); shared by doctor, sync and preferences."""
     if not isinstance(report, dict):
@@ -1235,6 +1258,15 @@ def human_result(result, command, installed_version=None):
         return '\n'.join(lines)
     if command == 'devices':
         return json.dumps(result, ensure_ascii=False, indent=2)
+    if command == 'lint':
+        return '\n'.join(lint_lines(result))
+    if command == 'moc':
+        # Its status "updated" is a rewritten map, not a Beyin version update.
+        action = {'created': 'olusturuldu', 'updated': 'guncellendi', 'unchanged': 'zaten guncel'}.get(status, str(status))
+        skipped = sum((result.get('skipped') or {}).values())
+        return ('Icerik haritasi ' + action + ': ' + plain_text(result.get('file')) + ' (' +
+                str(result.get('indexed_notes_count', 0)) + ' not, ' + str(result.get('categories_count', 0)) + ' kategori).' +
+                (' Atlanan not: ' + str(skipped) + '; nedenleri icin --json.' if skipped else ''))
     if command == 'hook-reconcile':
         status = result.get('status')
         kept = result.get('kept_state_pin') or {}
