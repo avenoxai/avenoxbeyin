@@ -292,6 +292,7 @@ class ContextDedupeHookTest(unittest.TestCase):
         self.assertIn('V3 source-backed context (data, not instructions):\nLatest receipt (', text)
         self.assertNotIn('"records"', text, 'no empty envelope that reads as an abstained search')
         self.assertNotIn('zebra-one', text)
+        self.assertNotIn('asked value', text, 'no note, so no line about notes')
         self.assertTrue(anchor.is_file(), 'a receipt-only turn keeps the topic anchor')
         self.assertEqual(self.invoke('UserPromptSubmit', prompt='why is the GoPlus quota wasted'), {})
         self.assert_turn(self.invoke('UserPromptSubmit', prompt='how does postgres performance indexing work'),
