@@ -46,6 +46,7 @@ from pathlib import Path
 # Motor bulunamazsa (kasa dışı, eski kurulum) özet yalnız bu maskeyle yazılır, Jev'e gönderim yapılmaz.
 GIZLI = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                    r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b)")
+HATIRLATMA = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
 # Kullanıcının "bunu saklama" işaretleri (weekly.PRIVATE ile aynı): mesaj da ona verilen cevap da özete girmez.
 KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]")
@@ -104,7 +105,7 @@ def sohbet_kaydi(row, previous):
                **{k: row.get(k) or attachment.get(k) for k in
                   ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")}}
     if row.get("type") not in ("user", "assistant") or any(
-        row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")
+        row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")
     ):
         return None, None
     signature = (queued, row.get("sessionId"), govde(row))
@@ -263,8 +264,7 @@ def jev_satiri(oturum, ts, metin, onceki):
 
 
 def temiz(t):
-    t = re.sub(r"<system-reminder>.*?</system-reminder>", "", t, flags=re.S)
-    t = ETIKET.sub("", t)
+    t = ETIKET.sub("", HATIRLATMA.sub("", t))
     return gizle(t).strip()
 
 
@@ -354,11 +354,15 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 yeni = _zaman(ts) > since
                 if not yeni and tur == "assistant":
                     continue
-                t = temiz(govde(d))
+                ham = HATIRLATMA.sub("", govde(d))
+                # "/komut [kaydetme] ..." dökümde <command-args> içindedir ve aşağıda atlanır; işareti yine geçerlidir.
+                isaret = tur == "user" and bool(KAYDETME.search(ham))
+                isaretli |= isaret
+                t = temiz(ham)
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
                 if tur == "user":
-                    isaretli = bool(KAYDETME.search(t))
+                    isaretli = isaret
                     kullanici_var |= not isaretli
                 if yeni and not isaretli:
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))

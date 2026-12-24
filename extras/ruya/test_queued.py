@@ -43,7 +43,7 @@ class Queued(unittest.TestCase):
             else:
                 row['attachment']['origin'] = origin
             rows.append(row)
-        for flag in ('isMeta', 'isSidechain', 'isCompactSummary'):
+        for flag in ('isMeta', 'isSidechain', 'isCompactSummary', 'isSynthetic'):
             rows.append(self.queued(**{flag: True}))
             row = self.queued()
             row['attachment'][flag] = True
@@ -75,7 +75,9 @@ class Queued(unittest.TestCase):
         def said(role, text, second):
             return dict(type=role, timestamp=f'2026-12-23T12:00:{second:02}Z', sessionId='session', message=dict(content=text))
         for mark in ('[kaydetme]', '[KAYDETME]', '[NoSave]'):
-            for marked in (said('user', mark + ' Kemal ile konuştum', 2), self.queued(mark + ' Kemal ile konuştum')):
+            command = f'<command-name>/plan</command-name>\n<command-args>{mark} Kemal ile görüşme</command-args>'  # typed as /plan [kaydetme] ...
+            for marked in (said('user', mark + ' Kemal ile konuştum', 2), self.queued(mark + ' Kemal ile konuştum'),
+                           said('user', command, 2), self.queued(command), said('user', f'<b>{mark}</b> Kemal', 2)):
                 rows = [said('user', 'Kule', 0), said('assistant', 'Tamam', 1), marked, said('assistant', 'Kemal notu yok', 3),
                         said('user', [dict(type='tool_result', content='araç')], 4), said('assistant', 'Kemal yine yok', 5),
                         said('user', 'Devam', 6), said('assistant', 'Sürüyor', 7)]
@@ -83,6 +85,13 @@ class Queued(unittest.TestCase):
                     with self.subTest(reader=reader, mark=mark, kind=marked['type']):
                         self.assertEqual(self.read(rows, reader), ['Kule', 'Tamam', 'Devam', 'Sürüyor'])
                         self.assertEqual(self.read(rows[2:4], reader), [])
+
+    def test_a_mark_inside_a_reminder_is_not_the_persons(self):
+        def row(role, text):
+            return dict(type=role, timestamp='2026-12-23T12:00:00Z', message=dict(content=text))
+        reminder = '<system-reminder>Bağlı oturum: "[kaydetme] denemesi"</system-reminder>'
+        rows = [row('user', reminder + '\nKule'), row('assistant', 'Tamam'), row('user', reminder), row('assistant', 'Sürüyor')]
+        self.assertEqual(self.read(rows, 'ozet'), ['Kule', 'Tamam', 'Sürüyor'])
 
     def test_a_mark_before_the_last_run_still_covers_a_later_reply(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(ozet, 'motor', return_value=None):
