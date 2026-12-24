@@ -481,7 +481,7 @@ class TanimaPackTest(unittest.TestCase):
         long = 'Quillfern plan: ' + 'the numbers come before the story and ' * 6 + 'quillfern last'
         # reading: (its quote, the query, the word its three longer rivals share)
         cut = {long: ('Numbers first', 'Quillfern plan last numbers', 'Quillfern plan'),
-               'Plan': ('Vexmoor planning last numbers and ' * 14 + 'end', 'Vexmoor last numbers', 'Vexmoor planning')}
+               'Plan': ('Vexmoor Planning last numbers and ' * 14 + 'end', 'Vexmoor last numbers', 'Vexmoor planning')}
         idents = {}
         for reading, (quote, _, word) in cut.items():
             idents[reading] = self.write_approval(0, reading, quote)
