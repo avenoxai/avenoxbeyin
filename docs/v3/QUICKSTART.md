@@ -248,7 +248,8 @@ shows today's activity, pending work, and items needing attention in Turkish;
 receipt summaries remain agent-authored claims. `recap --human --days 7` covers the
 last seven local calendar days. The human view refreshes only the local index and
 changes no vault file; with `--since`/`--until` it keeps the dated receipt list.
-Stored control characters are shown as `?`.
+Stored control characters are shown as `?`. Captured sources waiting in Yakala are counted without their
+titles, because Yakala keeps its cards private.
 The daily summary flags clipped rule files and warns when its project rule scan is incomplete.
 
 `recap --since DATE` and `--until DATE` replace the `--days` window with an explicit

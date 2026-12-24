@@ -48,6 +48,19 @@ class NotesCase(unittest.TestCase):
         return [warning for warning in result['warnings'] if warning.get('kind') == kind]
 
 
+    def hook(self, event, cwd=None, prompt='zirkon mutfak boyası hangi renk seçildi?'):
+        """The hook's context text for one event, after the queue was drained as its worker would."""
+        import beyin_v3_hook as hook
+        hook.drain_queue(self.vault, self.state)
+        payload = {'hook_event_name': event, 'session_id': 's', 'cwd': str(cwd or self.vault), 'prompt': prompt, 'source': 'startup'}
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state),
+             '--harness', 'claude'], capture_output=True, text=True, encoding='utf-8', timeout=60, input=json.dumps(payload),
+            env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout or '{}').get('hookSpecificOutput', {}).get('additionalContext', '')
+
+
 class CopiedNoteTest(NotesCase):
     TASK = '---\n{"id": "siparis", "kind": "task", "revision": 1, "status": "active", "owner": "Ayla"}\n---\nTezgah siparişi.\n'
 
@@ -77,13 +90,7 @@ class CopiedNoteTest(NotesCase):
         import beyin_v3_hook as hook
         hook.enqueue_event(self.vault, self.state, {'hook_event_name': 'UserPromptSubmit', 'session_id': 's'}, 'claude')
         self.assertEqual(hook.drain_queue(self.vault, self.state)['pending'], 0)
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / 'beyin_v3_hook.py'), '--vault', str(self.vault), '--state', str(self.state),
-             '--harness', 'claude'], capture_output=True, text=True, encoding='utf-8', timeout=60,
-            input=json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': 's', 'cwd': str(self.vault),
-                              'prompt': 'zirkon mutfak boyası hangi renk seçildi?'}),
-            env=inherited_env(BEYIN_V3_NO_SPAWN='1'))
-        self.assertIn('kırık beyaz', json.dumps(json.loads(proc.stdout or '{}'), ensure_ascii=False), proc.stderr)
+        self.assertIn('kırık beyaz', self.hook('UserPromptSubmit'))
 
     def test_a_receipt_citing_a_copy_stays_withheld_and_another_is_written(self):
         self.engine.sync()
@@ -457,6 +464,53 @@ class TurkishDueDateTest(NotesCase):
         shown = self.cli('context', 'fatura').stdout
         self.assertIn('task_date', shown)
         self.assertNotIn('Terapi', shown)
+
+
+class WaitingCardsTest(NotesCase):
+    CARD = '---\ntur: yakala\ndurum: {}\nbaslik: "{}"\nvisibility: "private"\nremote_allowed: false\n---\nZirkon.\n'
+
+    def test_recap_counts_the_cards_without_their_titles(self):
+        inbox = '📥 000-Inbox/Yakala/'
+        for name, status in (('Terapi yazısı', 'bekliyor'), ('Kira ilanı', 'bekliyor'), ('Eski video', 'islendi')):
+            self.write(inbox + name + '.md', self.CARD.format(status, name))
+        self.write('📥 000-Inbox/fikir.md', 'Zirkon fikri.\n')
+        human = self.cli('recap', '--human').stdout
+        self.assertIn('- Yakaladığınız 2 kaynak işlenmeyi bekliyor; ajanınıza "yakalananları işle" deyin.', human)
+        self.assertIn('işlenmeyi bekleyen 1 not var', human)
+        for title in ('Terapi', 'Kira', 'Eski video'):
+            self.assertNotIn(title, human)
+        self.assertNotIn('gelen kutusu notu görünmüyor', human)
+
+    def test_an_open_card_is_counted_once(self):
+        self.write('📥 000-Inbox/Yakala/a.md', self.CARD.format('bekliyor', 'a').replace('visibility: "private"\n', ''))
+        human = self.cli('recap', '--human').stdout
+        self.assertIn('Yakaladığınız 1 kaynak', human)
+        self.assertNotIn('Gelen kutusunda', human)
+        (self.vault / '📥 000-Inbox/Yakala/a.md').write_text(self.CARD.format('islendi', 'a'), encoding='utf-8')
+        self.assertNotIn('Yakaladığınız', self.cli('recap', '--human').stdout)
+
+
+class CopiedVaultTest(NotesCase):
+    def test_the_context_names_the_folder_it_comes_from(self):
+        self.write('.beyin-runtime.json', '{}')
+        self.write('notes/boya.md', 'Zirkon mutfak boyası kırık beyaz seçildi.\n')
+        copy = self.root / 'vault kopyası'
+        (copy / 'notes').mkdir(parents=True)
+        (copy / '.beyin-runtime.json').write_text('{}', encoding='utf-8')
+        plain = self.root / 'proje'
+        plain.mkdir()
+        for event in ('SessionStart', 'UserPromptSubmit'):
+            for cwd in (copy, copy / 'notes'):
+                with self.subTest(event=event, cwd=cwd.name):
+                    text = self.hook(event, cwd)
+                    line = [line for line in text.splitlines() if 'is another vault or a copy of one' in line]
+                    self.assertEqual(len(line), 1, text)
+                    self.assertIn(str(copy), line[0])
+                    self.assertTrue(line[0].endswith(f'come from {self.vault}.'), line[0])
+            self.assertIn('kırık beyaz', self.hook('UserPromptSubmit', copy))
+            for cwd in (self.vault, self.vault / 'notes', plain):
+                with self.subTest(event=event, cwd=cwd.name):
+                    self.assertNotIn('copy of one', self.hook(event, cwd))
 
 
 if __name__ == '__main__':
