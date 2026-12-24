@@ -50,6 +50,18 @@ class Transcript:
     def assistant(self, text, **extra):
         return self.add('assistant', [{'type': 'text', 'text': text}], **extra)
 
+    def queued(self, prompt, origin='human', mode='prompt', **extra):
+        """A message that arrived while the assistant was working."""
+        attachment = {'type': 'queued_command', 'prompt': prompt, 'commandMode': mode}
+        if origin is not None:
+            attachment['origin'] = {'kind': origin}
+        self.add('attachment', None)
+        record = json.loads(self.lines.pop())
+        del record['message']
+        record.update({'attachment': attachment}, **extra)
+        self.lines.append(json.dumps(record, ensure_ascii=False))
+        return self
+
     def raw(self, line):
         self.lines.append(line)
         return self
@@ -371,6 +383,38 @@ class BackfillTest(unittest.TestCase):
                      lambda: self.backfill.skip(self.vault, self.state, session)):
             with self.assertRaisesRegex(ValueError, message):
                 call()
+
+    def test_opt_out_typed_while_the_assistant_works_excludes_the_session(self):
+        cases = (('[KAYDETME] bunu saklama', 'human'), ([{'type': 'text', 'text': 'özel konu [nosave]'}], 'human'),
+                 ('kökeni yazılmamış [kaydetme]', None))
+        self.enable()
+        for number, (prompt, origin) in enumerate(cases, 1):
+            sid = '66666666-aaaa-4aaa-8aaa-%012d' % number
+            Transcript(sid, self.vault, '2026-09-21').user('Sıradan istek').queued(prompt, origin).save(self.folder, self.base)
+            with self.subTest(origin=origin, number=number):
+                self.assertNotIn(h(sid), [row['session'] for row in self.plan()['pending']])
+                with self.assertRaisesRegex(ValueError, 'kaydetme'):
+                    self.backfill.show(self.vault, self.state, h(sid))
+
+    def test_messages_typed_while_the_assistant_works_are_part_of_the_digest(self):
+        sid = '66666666-aaaa-4aaa-8aaa-000000000010'
+        chat = Transcript(sid, self.vault, '2026-09-22').user('İlk istek').assistant('Başladım.')
+        chat.queued('Araya yazdım, anahtar ' + SECRET)
+        chat.queued([{'type': 'text', 'text': 'Resme de bak'}, {'type': 'image', 'source': {'data': 'x'}}])
+        chat.queued(CANARY + ' görev bildirimi [kaydetme]', 'task-notification', 'task-notification')
+        chat.queued(CANARY + ' başka oturum [kaydetme]', 'peer')
+        chat.queued(CANARY + ' kökeni yazılmamış', None)
+        chat.queued(CANARY + ' alt ajan', isSidechain=True)
+        chat.save(self.folder, self.base)
+        self.enable()
+        row = next(row for row in self.plan()['pending'] if row['session'] == h(sid))
+        self.assertEqual(row['human_turns'], 3)
+        shown = self.backfill.show(self.vault, self.state, h(sid))
+        said = [message['text'] for message in shown['messages'] if message['role'] == 'user']
+        self.assertEqual((said[0], said[2], len(said)), ('İlk istek', 'Resme de bak\n[görsel: 1]', 3))
+        self.assertTrue(said[1].startswith('Araya yazdım'))
+        self.assertNotIn(SECRET, json.dumps(shown, ensure_ascii=False))
+        self.assertNotIn(CANARY, json.dumps(shown, ensure_ascii=False))
 
     def test_opt_out_inside_an_unread_long_line_still_excludes_the_session(self):
         # A pasted screenshot makes the message line longer than MAX_LINE; its [kaydetme] still counts.
