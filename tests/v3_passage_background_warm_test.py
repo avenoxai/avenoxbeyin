@@ -80,8 +80,8 @@ class BackgroundWarmTest(unittest.TestCase):
             while not finished and time.monotonic() < deadline:
                 time.sleep(0.1)
                 try:
-                    finished = passage.cache_current(self.state) and self.log()['retry_at'] == 0
-                except (AttributeError, OSError, ValueError):
+                    finished = passage.cache_current(self.state) and self.log()['saved']
+                except (AttributeError, KeyError, OSError, ValueError):
                     pass
             self.assertTrue(finished, 'the worker left prompts without a passage cache')
             self.assertEqual(len(self.complete()), 5)
@@ -102,37 +102,100 @@ class BackgroundWarmTest(unittest.TestCase):
         with patch('beyin_v3_preferences.read', lambda vault: dict(read(vault), context_mode='session')):
             self.assertEqual(self.worker(), [])
 
-    def test_a_timeout_after_the_last_run_starts_one_more(self):
+    def later(self, seconds):
+        return patch.object(hook.time, 'time', return_value=time.time() + seconds)
+
+    def test_timeouts_and_a_note_changed_every_turn_start_one_run_an_hour(self):
         hook.warm_passages(self.vault, self.state)
-        for number in range(NOTES, NOTES + 4):
-            self.note(number)
-        SyncEngine(self.vault, self.state).sync()
-        self.assertFalse(hook.passage_warm_due(self.state))  # a few new notes: the prompt does them itself
-        hook.record_timeout(self.state)
-        self.assertTrue(hook.passage_warm_due(self.state))
-        hook.warm_passages(self.vault, self.state)
+        runs = []
+        with patch.object(passage, 'warm', side_effect=lambda store: runs.append(1)):
+            for turn in range(8):
+                self.note(0, f'---\ntitle: turn {turn}\n---\n')
+                SyncEngine(self.vault, self.state).sync()
+                hook.record_timeout(self.state)
+                self.assertEqual(self.worker('--maintenance'), [])
+                hook.warm_passages(self.vault, self.state)
+        self.assertEqual(runs, [])
+        with self.later(hook.WARM_RETRY_SECONDS + 60):
+            self.assertTrue(hook.passage_warm_due(self.state))
+            hook.warm_passages(self.vault, self.state)
         self.assertTrue(self.complete())
-        self.assertFalse(hook.passage_warm_due(self.state))
-        # Slow for another reason: the run that finds nothing to add is not repeated at every prompt.
+
+    def test_an_hour_later_a_ready_cache_without_timeouts_starts_nothing(self):
+        hook.warm_passages(self.vault, self.state)
+        with self.later(hook.WARM_RETRY_SECONDS + 60):
+            self.assertFalse(hook.passage_warm_due(self.state))
+
+    def test_a_large_import_or_a_lost_cache_does_not_wait(self):
+        hook.warm_passages(self.vault, self.state)
+        health = self.state / 'hook-health.json'
         hook.record_timeout(self.state)
+        for grown, due in ((hook.WARM_GROWTH, False), (hook.WARM_GROWTH + 1, True)):
+            hook.atomic(health, {'sync': {'indexed': grown}})
+            self.assertEqual(hook.passage_warm_due(self.state), due)
         hook.warm_passages(self.vault, self.state)
         hook.record_timeout(self.state)
+        self.assertFalse(hook.passage_warm_due(self.state))  # the same import is a reason only once
+        self.cache.unlink()
+        self.assertTrue(hook.passage_warm_due(self.state))
+
+    def refusing(self, times):
+        """os.replace of the cache refused `times` times, as while a prompt or Defender has it open."""
+        original, left = os.replace, [times]
+
+        def replace(source, target):
+            if Path(target).name == passage.CACHE_NAME and left[0]:
+                left[0] -= 1
+                raise PermissionError('open elsewhere')
+            return original(source, target)
+        return patch.object(passage.os, 'replace', replace)
+
+    def test_a_cache_held_open_for_a_moment_is_still_saved(self):
+        with self.refusing(2):
+            hook.warm_passages(self.vault, self.state)
+        self.assertTrue(self.complete())
+        self.assertTrue(self.log()['saved'])
+
+    def test_a_prompt_does_not_wait_for_a_held_cache(self):
+        store = runtime.MemoryStore(self.state, self.vault, read_only=True)
+        with self.refusing(99), patch.object(passage.time, 'sleep', side_effect=AssertionError('waited')):
+            found = store.context_for('claude', 'quartz observatory calibration', strict=True,
+                                      deadline=time.monotonic() + 60)
+        self.assertTrue(found['records'])
+        self.assertFalse(self.cache.exists())
+
+    def test_a_cache_refused_every_time_waits_an_hour_not_a_day(self):
+        with self.refusing(99), patch.object(passage, 'REPLACE_WAITS', (0, 0)):
+            hook.warm_passages(self.vault, self.state)
         self.assertFalse(hook.passage_warm_due(self.state))
-        with patch.object(hook.time, 'time', return_value=time.time() + hook.WARM_RETRY_SECONDS + 60):
+        with self.later(hook.WARM_RETRY_SECONDS + 60):
+            self.assertTrue(hook.passage_warm_due(self.state))
+        self.assertEqual(list(self.state.glob('.passages-*')), [])
+
+    def test_a_killed_run_is_tried_again_after_five_minutes(self):
+        with patch.object(passage, 'warm', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            hook.warm_passages(self.vault, self.state)
+        self.assertFalse(hook.passage_warm_due(self.state))
+        with self.later(301):
             self.assertTrue(hook.passage_warm_due(self.state))
 
     def test_an_oversized_cache_is_not_rebuilt_forever(self):
+        for step in (passage.WARM_STEP_SECONDS, -1.0):  # finished in memory, or stuck between steps
+            with patch.object(passage, 'CACHE_MAX_BYTES', 200), patch.object(passage, 'WARM_STEP_SECONDS', step):
+                result = passage.warm(runtime.MemoryStore(self.state, self.vault))
+                self.assertEqual((result['status'], result['oversized']), ('pending', True))
         with patch.object(passage, 'CACHE_MAX_BYTES', 200):
-            self.assertEqual(passage.warm(runtime.MemoryStore(self.state, self.vault))['status'], 'pending')
             hook.warm_passages(self.vault, self.state)
             self.assertFalse(self.cache.exists())
             hook.record_timeout(self.state)
+            hook.atomic(self.state / 'hook-health.json', {'sync': {'indexed': 9999}})  # growing cannot help it
             self.assertFalse(hook.passage_warm_due(self.state))
-            self.assertAlmostEqual(self.log()['retry_at'] - self.log()['at'], hook.WARM_FAILED_SECONDS, delta=1)
+            with self.later(hook.WARM_RETRY_SECONDS + 60):
+                self.assertFalse(hook.passage_warm_due(self.state))
         # The next format gets its own attempt at once, and a clock set back cannot block for years.
         with patch.object(passage, 'CACHE_VERSION', passage.CACHE_VERSION + 1):
             self.assertTrue(hook.passage_warm_due(self.state))
-        with patch.object(hook.time, 'time', return_value=time.time() - 30 * 86400):
+        with self.later(-30 * 86400):
             self.assertTrue(hook.passage_warm_due(self.state))
 
     def test_a_state_folder_that_refuses_the_log_is_not_worked_on(self):

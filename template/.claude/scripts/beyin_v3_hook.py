@@ -312,8 +312,16 @@ def record_timeout(state):
 
 WARM_LOG = "passage-warm.json"
 WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker finish first
-WARM_RETRY_SECONDS = 3600  # after a warm-up that was cut off or had nothing to add
-WARM_FAILED_SECONDS = 86400  # after one whose cache cannot be saved (over its size limit, unwritable)
+WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down)
+WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
+WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
+WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
+
+
+def _indexed_notes(state):
+    """How many notes the worker's last sync indexed; 0 when unknown."""
+    count = (_read_hook_health(Path(state) / "hook-health.json")[1] or {}).get("indexed")
+    return count if type(count) is int else 0
 
 
 def passage_warm_due(state):
@@ -322,27 +330,26 @@ def passage_warm_due(state):
     from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
     try:
         last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
-        ended, retry_at = float(last["at"]), float(last["retry_at"])
+        ended, wait, indexed, saved = float(last["at"]), float(last["wait"]), int(last["indexed"]), last["saved"]
         if last["format"] != [CACHE_VERSION, _PARAMS]:
-            ended = retry_at = 0.0  # another version's outcome says nothing about this one
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        ended = retry_at = 0.0
-    now = time.time()
-    if now < retry_at <= now + WARM_FAILED_SECONDS:
+            raise ValueError  # another version's outcome says nothing about this one
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        ended, wait, indexed, saved = 0.0, 0.0, 0, False
+    now, current = time.time(), cache_current(state)
+    if current and not any(at > ended for at in recent_timeouts(state, now)):
         return False
-    return not cache_current(state) or any(at > ended for at in recent_timeouts(state, now))
+    if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
+        return True
+    # Still waiting. Only a cache that was saved and is gone, or a large import, cannot wait.
+    return (saved is True and not current
+            or wait <= WARM_RETRY_SECONDS and _indexed_notes(state) - indexed > WARM_GROWTH)
 
 
 def warm_passages(vault, state, delay=0):
     """One background warm-up of passages.json: never two at a time, never again without a new reason."""
     from beyin_v3 import MemoryStore
     from beyin_v3_learning import _ledger_lock
-    from beyin_v3_passage import CACHE_NAME, CACHE_VERSION, _PARAMS, _signature, warm
-
-    def note(retry):
-        now = time.time()
-        atomic(state / WARM_LOG, {"at": now, "retry_at": now + retry if retry else 0,
-                                  "format": [CACHE_VERSION, _PARAMS]})
+    from beyin_v3_passage import CACHE_VERSION, _PARAMS, warm
 
     with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
         if not passage_warm_due(state):
@@ -351,13 +358,16 @@ def warm_passages(vault, state, delay=0):
         # has to answer within the client's five seconds.
         time.sleep(delay)
         store = MemoryStore(state, vault, read_only=True)
-        note(WARM_RETRY_SECONDS)  # first, so a state folder that refuses this cannot loop
-        before = _signature(state / CACHE_NAME)
+        indexed = _indexed_notes(state)
+
+        def note(wait, saved=False):
+            atomic(state / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
+                                      "format": [CACHE_VERSION, _PARAMS]})
+
+        note(WARM_CUT_SECONDS)  # first, so a state folder that refuses this cannot loop
         result = warm(store)
-        if result["status"] != "complete":
-            note(WARM_FAILED_SECONDS)
-        else:
-            note(0 if _signature(state / CACHE_NAME) != before else WARM_RETRY_SECONDS)
+        note(WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS,
+             saved=result["status"] == "complete")
 
 
 def _background_options():
