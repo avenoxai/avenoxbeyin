@@ -612,5 +612,22 @@ class ShortAnswerTest(NotesCase):
         self.assertEqual((len(copies), {len(w['sources']) for w in copies}, {w['source_count'] for w in copies}), (40, {10}, {40}))
 
 
+class EmojiProjectFolderTest(NotesCase):
+    def test_a_project_folder_after_an_emoji_and_a_number_takes_new_notes(self):
+        from beyin_v3_projects import is_project_parent_folder, resolve_active_project
+        for parent in ('🚀 Projeler', '01 Projects', '📁 300 Projeler', '🏰 300-Projects', 'PROJELER'):
+            with self.subTest(parent=parent):
+                (self.vault / parent / 'Bağ Evi').mkdir(parents=True)
+                answer = self.engine.note_create(f'{parent}/Bağ Evi/karar.md', 'Zirkon karar.')
+                self.assertEqual(answer['status'], 'succeeded')
+                self.assertTrue(is_project_parent_folder(parent, self.vault))
+                self.assertEqual(resolve_active_project(self.vault, self.vault / parent / 'Bağ Evi'), 'Bağ Evi')
+        for parent in ('🚀 Eski Projeler', '.projeler', '🚀 Projeler Arşivi', '🚀'):
+            with self.subTest(parent=parent):
+                (self.vault / parent / 'Bağ Evi').mkdir(parents=True)
+                with self.assertRaises(ValueError):
+                    self.engine.note_create(f'{parent}/Bağ Evi/karar.md', 'Zirkon karar.')
+
+
 if __name__ == '__main__':
     unittest.main()
