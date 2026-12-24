@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 import delivery
-from ruya_settings import VERSION as RELEASE, cleared
+from ruya_settings import VERSION as RELEASE, allowed, cleared
 import ozet
 import review
 import weekly
@@ -235,7 +235,9 @@ def _research(vault, trial, now, rows, encoder=None, shown=None):
         if Path(meta["bind"][0]) != vault:
             raise ValueError("Wrong trial vault")
         start, end = meta["start"], meta["end"]
-        if meta.get("continuous") is True and meta.get("interval_hours")==48 and end-start==604800:
+        # A window can outlive its first week only while the original opt-in is still active.
+        if (meta.get("continuous") is True and meta.get("interval_hours") == 48
+                and end - start == 604800 and allowed("continuous")):
             end = math.inf
         active = meta["mode"] == "live" and not (trial / "DUR").exists() and now.timestamp() < end
         period = meta.get("interval_hours", 12) * 3600
