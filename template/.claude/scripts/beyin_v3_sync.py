@@ -183,7 +183,8 @@ CLOSE_QUOTE = 'close the quotes, as in `name: "value"`, with nothing after them'
 LIST_LINES = 'write one `- value` line for each item below the name'
 MAP_LINES = 'write each `key: value` on its own line below the name, all indented by two spaces'
 SAME_INDENT = 'indent every line below the name by the same number of spaces, without tabs'
-PROPERTY_LINE = 'write it as `name: value`, on one line, with a name that starts with a letter'
+PROPERTY_LINE = ('write it as `name: value` on one line; the name starts with a letter or an emoji and holds only letters, '
+                 'numbers, spaces and - _ / ( ) [ ]')
 ONE_LINE = 'keep the whole value on the line of its name, or start it with `name: |`'
 
 
