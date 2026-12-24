@@ -472,8 +472,8 @@ def _classify_warning_kind(warning: dict) -> str | None:
     if is_informational_sync_warning(warning):
         return None
     kind = warning.get('kind')
-    if kind == 'receipt_view':
-        return 'receipt_view'
+    if kind in ('receipt_view', 'duplicate_id'):
+        return kind
     reason = str(warning.get('reason') or '').lower()
     if 'conflict markers' in reason:
         return 'conflict_markers'
@@ -692,6 +692,9 @@ def _format_unreadable_line(item: dict) -> str:
         return f'- "{source}" notunun üst bilgi bölümü okunamadı; dosyayı açıp başındaki "---" alanını düzeltin.'
     if kind == 'sync_copy':
         return f'- "{source}" dosyası eşitleme kopyası gibi görünüyor; asıl notla karşılaştırıp fazlalık olanı silin.'
+    if kind == 'duplicate_id':
+        return (f'- "{source}" notunun kimliği (id) başka bir notta da var; ikisi de aramaya girmiyor. '
+                'Fazla kopyayı silin ya da kopyanın kimliğini değiştirin.')
     if kind == 'receipt_view':
         return f'- "{source}" özet görünümünde elle yapılmış değişiklikler korundu; dosyayı kontrol edip gerekirse yenileyin.'
     return f'- "{source}" notu okunamadı; dosyayı açıp biçimini ve içeriğini kontrol edin.'

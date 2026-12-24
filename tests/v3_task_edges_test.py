@@ -37,8 +37,11 @@ class TaskEdgesTest(unittest.TestCase):
         t2 = self.vault / 'tasks/t2.md'
         t2.write_text('---\n' + json.dumps(self.metadata) + '\n---\nTest body 2.', encoding='utf-8')
         result = self.engine.sync()
-        self.assertEqual(result['status'], 'conflict')
-        self.assertTrue(any(c['id'] == 'edge-task' and 'duplicate source id' in c['reason'] for c in result['conflicts']))
+        self.assertEqual((result['status'], result['conflicts']), ('degraded', []))
+        self.assertEqual([(w['source'], w['id']) for w in result['warnings'] if w['kind'] == 'duplicate_id'],
+                         [('tasks/edge.md', 'edge-task'), ('tasks/t2.md', 'edge-task')])
+        with self.assertRaises(KeyError):  # no copy is picked, so neither can be updated
+            self.engine.update_task('edge-task', 1, {'status': 'done'})
 
     def test_invalid_date_format_in_due_at(self):
         self.engine.task_create('tasks/edge.md', 'Test body.', self.metadata)

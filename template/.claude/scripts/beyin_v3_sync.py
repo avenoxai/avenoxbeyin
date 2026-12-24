@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, effective_visibility, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -517,6 +517,11 @@ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
 # title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
 _PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
+# Two notes with one id (Obsidian's "Make a copy" keeps the frontmatter): no copy is picked, so all
+# of them leave the index and the rest of the vault stays usable. One warning per copy.
+DUPLICATE_ID = 'duplicate_id'
+DUPLICATE_ID_REASON = ('duplicate source id; every note that has it is out of the index - delete the extra copy '
+                       'or give it an id of its own')
 
 
 def _check_source_size(size):
@@ -948,11 +953,14 @@ class SyncEngine:
     def _write_blockers(result, source=None, record_ids=()):
         # Another receipt's divergence leaves this write's projection intact; it stays in every sync report (#210).
         # Receipt view conflicts preserve edited or untracked generated views without blocking source writes (#323).
+        # A duplicate id is a warning that costs its own copies only; a write that touches one still stops.
         from beyin_v3_projections import is_receipt_view_conflict
         return [item for item in result.get('conflicts', [])
                 if not (item.get('kind') == 'receipt_divergence' and item.get('source') != source)
                 and not (source is not None and item.get('id') is not None and item['id'] not in record_ids)
-                and not is_receipt_view_conflict(item)]
+                and not is_receipt_view_conflict(item)] + [
+                    item for item in result.get('warnings', [])
+                    if item.get('kind') == DUPLICATE_ID and item['id'] in record_ids]
 
     def _path(self, relative, existing=False):
         if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts:
@@ -1278,7 +1286,7 @@ class SyncEngine:
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
         and its value in the returned records is None: sync keeps that record as indexed."""
         records, warnings, conflicts = {}, [], []
-        duplicate = set()
+        duplicate, hidden = set(), set()
         source_ids = {}
         # Stored by project_receipts with this sync's record deletions, like excluded_dir_keys.
         unreadable = self.unreadable_sources = set()
@@ -1312,6 +1320,14 @@ class SyncEngine:
             return fast
         if cache is not None:
             cache.kept.clear()  # discard partial hits before the normal scan
+
+        def repeated(id, *copies):
+            duplicate.add(id)
+            for copy in copies:
+                if copy is None:  # a cache hit stands for the indexed payload
+                    copy = json.loads(cache.payloads[id])
+                if effective_visibility(copy) not in ('public', 'internal'):
+                    hidden.add(id)
 
         def unlisted(error):
             try:
@@ -1378,7 +1394,7 @@ class SyncEngine:
                         if id is not None:
                             # Not decoded: sync leaves an unchanged indexed record as it is.
                             if id in records:
-                                duplicate.add(id)
+                                repeated(id, records[id], None)
                             source_ids[relative] = id
                             records[id] = None
                             continue
@@ -1406,7 +1422,7 @@ class SyncEngine:
                     for reason in privacy_warnings:
                         warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
                     if record['id'] in records:
-                        duplicate.add(record['id'])
+                        repeated(record['id'], records[record['id']], record)
                     source_ids[relative] = record['id']
                     records[record['id']] = record
                     if cache is not None and not privacy_warnings:
@@ -1419,14 +1435,20 @@ class SyncEngine:
                                     if _PRIVACY_REFUSAL.match(reason) else {'source': relative, 'reason': reason})
                     unreadable.add(relative)
         self.source_ids = source_ids
-        for id in sorted(duplicate):
-            records.pop(id, None)
-            conflicts.append({'id': id, 'reason': 'duplicate source id; all copies quarantined'})
+        copies = {}
         if duplicate:
+            for source, id in source_ids.items():
+                if id in duplicate:
+                    copies.setdefault(id, []).append(source)
+        for id, sources in sorted(copies.items()):
+            records.pop(id, None)
             # Every copy leaves the index, so none has a known visibility any more: like an
             # unreadable source, each keeps the receipts that cite it withheld. Otherwise a note
             # that copies a private note's id would open that note's receipts.
-            unreadable.update(source for source, id in source_ids.items() if id in duplicate)
+            unreadable.update(sources)
+            for source in sources:
+                warnings.append({'source': source, 'kind': DUPLICATE_ID, 'id': id, 'sources': sources,
+                                 'reason': DUPLICATE_ID_REASON, **({'hidden': True} if id in hidden else {})})
         return records, warnings, conflicts
 
     def _copy_candidate(self, directory, name, original):
@@ -2609,7 +2631,7 @@ class SyncEngine:
         import beyin_v3_projections as projections
         if not hasattr(projections, 'private_ref_marker'):  # interrupted upgrade
             return
-        from beyin_v3 import _untrusted, effective_visibility
+        from beyin_v3 import _untrusted
         excluded_raw, report = index_exclusions(self.state, self.root)
         excluded = applied_keys(excluded_raw, EXCLUDED_DIRS)
         root_excluded = root_applied_keys(root_keys(report), EXCLUDED_DIRS)
@@ -2720,6 +2742,10 @@ class SyncEngine:
             # An unindexed ref can alias a quarantined source. Keep the old
             # conservative result when this scan cannot establish its ownership.
             referenced_ids.update(item.get('id') for item in result.get('conflicts', []))
+            # Copies of a duplicate id are known by path: only a ref that opens one of them counts.
+            cited = self._ref_identities(refs)
+            referenced_ids.update(item['id'] for item in result.get('warnings', []) if item.get('kind') == DUPLICATE_ID
+                                  and cited & self._ref_identities([item['source']]))
         if self._write_blockers(result, source, referenced_ids):
             raise ReceiptConflict('receipt projection conflict')
         if _receipt_lf(self._path(source, existing=True).read_bytes()) != _receipt_lf(content.encode('utf-8')):

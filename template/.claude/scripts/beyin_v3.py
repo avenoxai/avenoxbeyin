@@ -409,12 +409,17 @@ def agent_sync_warnings(warnings):
     A privacy_refused warning names a note sync refused because its visibility or trust value
     could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
     meant to hide it. It stays in the list, counted and actionable, without its path.
+
+    A duplicate_id warning names every note that has the id. When one of them is private
+    (`hidden`), it keeps only its kind and reason.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
     withheld = len(warnings) - len(kept)
     kept = [{key: value for key, value in w.items() if key != "source"}
-            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else w for w in kept]
+            if isinstance(w, dict) and w.get("kind") == "privacy_refused" else
+            {key: w.get(key) for key in ("kind", "reason")}
+            if isinstance(w, dict) and w.get("kind") == "duplicate_id" and w.get("hidden") else w for w in kept]
     return kept, withheld
 
 
