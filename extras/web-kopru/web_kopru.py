@@ -468,7 +468,13 @@ def _read_vault_note(
         skipped.append({"source": rel, "reason": "total_size_limit"})
         return None, None
 
-    text = raw_bytes.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        decoded = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # ANSI kaydedilmiş notun Türkçe harfleri U+FFFD olarak dışarı gitmesin; çekirdek de bu dosyayı okumaz.
+        skipped.append({"source": rel, "reason": "invalid_utf8"})
+        return None, None
+    text = decoded.replace("\r\n", "\n").replace("\r", "\n")
     try:
         metadata, body, _warnings, conflict = core["beyin_v3_sync"]._parse_frontmatter(text)
     except Exception:
