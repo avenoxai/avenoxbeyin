@@ -2779,8 +2779,8 @@ def main(argv=None):
                 # recover must also run beside the CLI file of an interrupted update.
                 import os
                 import re
-                if os.name != 'nt' and re.match(r'[A-Za-z]:(?:$|[/\\])', given['--state']):
-                    raise ValueError('--state cannot be a Windows drive path on POSIX. Pass a local --state path.')
+                if os.name != 'nt' and re.match(r'(?:[A-Za-z]:|\\|%\w+%(?:$|[\\/]))', given['--state']):
+                    raise ValueError('--state cannot be a Windows drive or network path on POSIX. Pass a local --state path.')
                 cli = load_cli(directory)
                 state = state.expanduser().resolve()
                 if cli.state_inside_vault(state, vault):
