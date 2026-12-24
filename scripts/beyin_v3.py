@@ -1507,11 +1507,13 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
 
     if paths_report.get("status") != "stale" and not force and not runtime_stale and not launchers_stale and not adapters_stale:
         return {
-            "status": "ok",
+            "status": "pin_kept" if kept_pin else "ok",
             "checked": paths_report.get("checked", 0),
             "reconciled_count": 0,
             "files": [],
-            "message": "Hook paths are already valid; no reconciliation needed.",
+            "message": ("Hook paths are valid, but .beyin-runtime.json still names another operating system's state "
+                        "folder. If only this machine uses the vault, run hook-reconcile --force."
+                        if kept_pin else "Hook paths are already valid; no reconciliation needed."),
             **kept_pin,
         }
 
@@ -1521,7 +1523,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
     total_reconciled = 0
     all_new_commands = []
     reconciled_originals = {}
-    kept_windows = {}  # event: the commandWindows left for the other OS; the recorded baseline gets it too
+    kept_windows = {}  # (event, managed handler number): commandWindows left for the other OS, for the recorded baseline too
 
     def rewrite(name, data):
         """Point the managed handlers of one parsed hook file at this vault, state and interpreter."""
@@ -1596,6 +1598,7 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                     if not isinstance(groups, list):
                         continue
                     timeout = 3 if event == "SessionEnd" else (20 if os.name == "nt" else 5)
+                    number = 0
                     for group in groups:
                         if not isinstance(group, dict):
                             continue
@@ -1610,9 +1613,10 @@ def hook_reconcile(vault: Path, state: Path, force: bool = False) -> dict:
                             script = next((a for a in args if a.replace("\\", "/").endswith("/beyin_v3_hook.py")), None)
                             if script is None:
                                 continue
+                            number += 1
                             if harness == "codex" and not force and _windows_side_hook(handler.get("commandWindows")):
-                                kept_windows[event] = handler["commandWindows"]
-                            shell = kept_windows.get(event, windows)
+                                kept_windows[event, number] = handler["commandWindows"]
+                            shell = kept_windows.get((event, number), windows)
                             needs_update = (old_cmd != target_cmd or force or
                                             (harness == "codex" and handler.get("commandWindows") != shell))
                             if needs_update:

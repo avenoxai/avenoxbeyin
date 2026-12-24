@@ -1192,6 +1192,8 @@ def human_result(result, command, installed_version=None):
             'Kasayi iki isletim sistemi kullaniyorsa bu makinede komutlara --state "' + plain_text(kept.get('hooks_state')) +
             '" ver. Kasa artik yalniz bu makinedeyse yolu da yenilemek icin: beyin.py --state "' +
             plain_text(kept.get('hooks_state')) + '" hook-reconcile --force']
+        if status == 'pin_kept':
+            return '\n'.join(['Hook yollari guncel, ama .beyin-runtime.json hala baska bir isletim sistemini gosteriyor.'] + kept_lines)
         if status in ('ok', 'noop'):
             return '\n'.join(['Hook yollari zaten guncel; hicbir dosya degistirilmedi.'] + kept_lines)
         if status == 'not_installed':

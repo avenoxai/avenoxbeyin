@@ -616,10 +616,13 @@ class HookReconcileTest(unittest.TestCase):
         (here,) = self.hook_states()
         self.assertNotEqual(here, str(self.state.resolve()))
         self.assertEqual(result['kept_state_pin'], {'pinned': theirs, 'hooks_state': here})
-        # The hooks are repaired, so the next run changes nothing and still says what it left alone.
+        # The hooks are repaired, so the next run changes nothing; it does not answer a plain ok.
         again = json.loads(self.reconcile('hook-reconcile'))
-        self.assertEqual((again['status'], again['kept_state_pin']), ('ok', result['kept_state_pin']))
+        self.assertEqual((again['status'], again['kept_state_pin']), ('pin_kept', result['kept_state_pin']))
+        self.assertIn('--force', again['message'])
         text = self.reconcile('--state', here, 'hook-reconcile', '--human')
+        self.assertIn('hala baska bir isletim sistemini gosteriyor', text)
+        self.assertNotIn('zaten guncel', text)
         self.assertIn(theirs, text)
         self.assertIn('--force', text)
         self.assertEqual(runtime.read_bytes(), before)
@@ -654,6 +657,18 @@ class HookReconcileTest(unittest.TestCase):
         data, rows = handlers()
         for row in rows:
             row.update(command=theirs, commandWindows=theirs)
+        # A second Beyin handler of one event without a Windows path is repaired, not given the first one's.
+        stale = self.stale_hook_commands()
+        data['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': stale[0], 'commandWindows': stale[1]}]})
+        path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        self.reconcile('hook-reconcile')
+        stop = [h['commandWindows'] for group in handlers()[0]['hooks']['Stop'] for h in group['hooks']]
+        self.assertEqual(stop[0], theirs)
+        self.assertIn(str(self.state.resolve()), decoded_command(stop[1]))
+        data, rows = handlers()
+        data['hooks']['Stop'].pop()
+        for row in rows:
+            row.update(command=theirs)
         path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
         self.assertEqual(self.doctor_report()['hook_paths']['status'], 'stale')
         self.reconcile('hook-reconcile')
