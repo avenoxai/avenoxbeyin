@@ -103,7 +103,7 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
     def test_receipt_refuses_oversized_utf8_before_writing(self):
         self.assert_receipt_refused_before_writing('é' * (8 * 1024 * 1024), 'source too large to index')
 
-    def test_recovery_does_not_publish_an_oversized_legacy_receipt(self):
+    def test_an_oversized_receipt_pending_since_an_earlier_version_does_not_block_later_ones(self):
         engine = SyncEngine(self.vault, self.state)
         self.addCleanup(engine.store.close)
         engine.sync()
@@ -116,17 +116,14 @@ class ReceiptProjectionConflictTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'interrupted before publish'):
                 engine._intent(relative, None, render_receipt(event), 'receipt', event)
         journal, = engine.journal.glob('*.json')
-        before = journal.read_bytes()
         self.assertFalse(source.exists())
 
-        result = engine.sync()
-        with engine.store._connect() as db:
-            indexed = db.execute('SELECT 1 FROM receipts WHERE id=?', (event['event_id'],)).fetchone()
-        self.assertEqual((source.exists(), journal.exists(), indexed), (False, True, None),
-                         result['conflicts'])
-        self.assertEqual(journal.read_bytes(), before)
-        self.assertEqual(len(result['conflicts']), 1)
-        self.assertIn('source too large to index', result['conflicts'][0]['reason'])
+        # The earlier version accepted this summary. Refusing it here would leave a conflict in every
+        # sync, and with it no other receipt could be submitted on this machine.
+        self.assertEqual(engine.sync()['conflicts'], [])
+        self.assertEqual((source.exists(), journal.exists()), (True, False))
+        later = engine.receipt('after-update', 'Ordinary summary', ['notes/canary.md'], 'codex')
+        self.assertEqual(later['status'], 'succeeded')
 
     def test_clean_control(self):
         """Clean control: canary note indexed, seed and second receipts succeed, hook contains canary."""
