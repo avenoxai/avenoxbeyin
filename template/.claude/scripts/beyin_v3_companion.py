@@ -778,6 +778,23 @@ def _project_companion_dirs(vault, state=None):
 FRONT_MATTER_READ = 65536
 
 
+def _front_matter(path):
+    """(metadata, '') of a file's own front matter, read now, or (None, reason) when it cannot be read."""
+    from beyin_v3_sync import parse
+    try:
+        with Path(path).open(encoding='utf-8', newline='') as source:
+            head = source.read(FRONT_MATTER_READ)
+        lines = head.splitlines(keepends=True)
+        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+            return {}, ''
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+        if end is None:
+            return None, 'unterminated frontmatter'
+        return parse(''.join(lines[:end + 1]))[0], ''
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
+        return None, str(exc)
+
+
 def _front_matter_withheld(path):
     """True when the file's own front matter keeps it out of automatic context, read now.
 
@@ -785,20 +802,21 @@ def _front_matter_withheld(path):
     wait for the next one. Missing front matter keeps the internal default. Front matter that
     cannot be read or parsed has unknown visibility and is withheld like a private one."""
     from beyin_v3 import _untrusted, effective_visibility
-    from beyin_v3_sync import parse
-    try:
-        with Path(path).open(encoding='utf-8', newline='') as source:
-            head = source.read(FRONT_MATTER_READ)
-        lines = head.splitlines(keepends=True)
-        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
-            return False
-        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
-        if end is None:
-            return True
-        meta, _ = parse(''.join(lines[:end + 1]))
-    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
-        return True
-    return effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta)
+    meta, _ = _front_matter(path)
+    return meta is None or effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta)
+
+
+def _front_matter_fault(path):
+    """What is wrong with front matter that cannot be read, or '' when it can be.
+
+    Also '' for a visibility or trust value sync refused: the user most likely wanted that file
+    hidden, and the opening then says no more than that it is unavailable (agent_sync_warnings)."""
+    from beyin_v3_sync import _PRIVACY_REFUSAL
+    meta, reason = _front_matter(path)
+    if meta is not None or _PRIVACY_REFUSAL.match(reason):
+        return ''
+    repeated = re.search(r'line \d+ repeats the field of line \d+', reason)
+    return repeated[0] + '; keep the right one' if repeated else 'it cannot be read; `beyin.py doctor --human` says why'
 
 
 def _withheld_sources(vault, state, sources):
@@ -868,6 +886,8 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
         over = {(Path(r['directory']) / name).as_posix(): r['files'][name] for r in reports for name in r['over_limit']}
         for source in _withheld_sources(vault, state, over):
             over[source]['withheld'] = True
+            if _front_matter_fault(vault / source):
+                over[source]['unreadable'] = True
 
     # Main companion directory
     main_report = scan_dir(target, 'main')
@@ -1067,14 +1087,16 @@ def hygiene_notice(report, rules=None, *, parallel=False):
     if report and isinstance(report, dict):
         # A file the opening withholds is counted, never named (#964): its path, like its body,
         # stays out of automatic context. doctor, a local command, names it.
-        withheld = 0
+        withheld = unreadable = 0
         # Main companion directory over-limit files
         over = []
         for name in report.get('over_limit', []):
             # Skip project entries (they have directory/ prefix)
             if '/' not in name:
                 files = report.get('files', {})
-                if name in files and files[name].get('withheld'):
+                if name in files and files[name].get('unreadable'):
+                    unreadable += 1
+                elif name in files and files[name].get('withheld'):
                     withheld += 1
                 elif name in files:
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
@@ -1101,7 +1123,8 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 if name not in files:
                     continue
                 if files[name].get('withheld'):
-                    withheld += 1
+                    unreadable += bool(files[name].get('unreadable'))
+                    withheld += not files[name].get('unreadable')
                     continue
                 # The project folder name is not the user's text: shown quoted on one line.
                 from beyin_v3_hygiene import display_name
@@ -1112,11 +1135,12 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                     lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
                 else:
                     lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
-        if withheld:
-            noun = 'file is over its limit' if withheld == 1 else 'files are over their limits'
-            pronoun = 'it' if withheld == 1 else 'them'
-            lines.append(f'Memory hygiene: {withheld} private or untrusted handoff {noun}; '
-                         f'`beyin.py doctor --human` names {pronoun} locally.\n')
+        for count, kind in ((withheld, 'private or untrusted'), (unreadable, 'unreadable')):
+            if count:
+                noun = 'file is over its limit' if count == 1 else 'files are over their limits'
+                pronoun = 'it' if count == 1 else 'them'
+                lines.append(f'Memory hygiene: {count} {kind} handoff {noun}; '
+                             f'`beyin.py doctor --human` names {pronoun} locally.\n')
     if rules and rules.get('clipped'):
         share = rules.get('share', 0)
         chars = rules.get('chars', 0)
@@ -2405,6 +2429,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         missing = [name for name in missing if name in kept or name not in IDENTITY]
     if missing:
         notice += 'Missing/unavailable companion sources: ' + ', '.join(missing) + '.\n'
+        for name in missing:
+            # The line above already names the file. Its content stays out until the user repairs it.
+            path = target / name if target is not None else None
+            fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
+            if fault:
+                notice += f'{name} exists, but its front matter is broken: {fault}. Tell the user; then run `beyin.py sync`.\n'
     if snapshot['stale_excluded']:
         notice += 'Changed companion sources excluded; read current files.\n'
     sections = [(f'\n[{one_line(r["source"])}]\n', r['text'], Path(r['source']).name)

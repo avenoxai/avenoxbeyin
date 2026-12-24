@@ -1030,6 +1030,10 @@ def unreadable_note_reason(reason):
         return "üst bilgi (frontmatter) '---' kapatılmamış; kapanış '---' satırı ekleyin"
     if 'not valid utf-8' in low or ('utf-8' in low and any(tok in low for tok in ('codec', 'decode', 'invalid', 'surrogate'))):
         return 'UTF-8 değil (başka kodlama, ör. UTF-16/Windows-1254); notu UTF-8 olarak yeniden kaydedin'
+    import re
+    repeated = re.search(r'line (\d+) repeats the field of line (\d+)', low)
+    if repeated:
+        return f'üst bilgide aynı alan iki kez yazılı ({repeated[2]}. ve {repeated[1]}. satır); doğru olanı bırakıp diğerini silin'
     if 'unsupported yaml metadata' in low:
         return 'desteklenmeyen veya bozuk YAML üst bilgisi; üst bilgiyi sade YAML veya JSON olarak düzeltin'
     if 'frontmatter must be an object' in low:
@@ -1096,6 +1100,9 @@ def unreadable_note_reason(reason):
     return fallback[:117] + '...' if len(fallback) > 120 else fallback
 
 
+COMPANION_FILES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
+
+
 def unreadable_notes_lines(result):
     """Doctor lines for unreadable/warning notes from sync health (#964)."""
     sw = result.get('sync_warnings')
@@ -1118,6 +1125,8 @@ def unreadable_notes_lines(result):
     if not count:
         return []
     limit = 5
+    # The files every session opens with come first: one of them missing costs more than any note.
+    items.sort(key=lambda item: str(item.get('source')).rpartition('/')[2] not in COMPANION_FILES)
     lines = ['Okunamayan veya indekslenmeyen notlar (' + str(count) + '):']
     for item in items[:limit]:
         src = plain_text(item.get('source', '?'))

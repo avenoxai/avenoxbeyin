@@ -316,6 +316,15 @@ def _json_nested_gate_key(metadata):
     return None
 
 
+def _repeated_field(lines, header_lines, again, key):
+    """The refusal of a field written twice. Neither value may win silently: one `visibility` could
+    hide the note and the other show it. Line numbers only, so the reason carries nothing of the note."""
+    first = next(i for i, line in enumerate(header_lines) if line.startswith(key + ':'))
+    offset = 1 + next(i for i, line in enumerate(lines) if i and line.strip())  # blank lines were stripped
+    return ValueError(f'unsupported YAML metadata: line {again + offset} repeats the field of line {first + offset}; '
+                      'keep the right one')
+
+
 def _parse_frontmatter(text):
     """Parse source text and normalize privacy frontmatter, returning (metadata, body, warnings, conflict)."""
     if _has_conflict_markers(text):
@@ -354,8 +363,10 @@ def _parse_frontmatter(text):
         # Python's Unicode-aware word class lets localized Obsidian property
         # names start with a letter while still rejecting digits/punctuation.
         match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line)
-        if not match or match[1] in metadata:
+        if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        if match[1] in metadata:
+            raise _repeated_field(lines, header_lines, index - 1, match[1])
         key, value = match.groups()
         if not value.strip():
             # Obsidian writes empty properties as `key:` and lists as indented `- item` blocks.
