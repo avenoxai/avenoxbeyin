@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -339,13 +339,20 @@ def _mapping_value(sub_key, value):
     parsed = _parse_yaml_value(value)
     if isinstance(parsed, dict):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    if _nested_gate(sub_key, parsed):
-        raise ValueError(f'nested {sub_key} is not applied; move it to top-level frontmatter')
+    gate = _nested_gate(sub_key, parsed)
+    if gate:
+        raise ValueError(f'nested {gate} is not applied; move it to top-level frontmatter')
     return parsed
 
 
 def _nested_gate(sub_key, value):
-    return sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(value) == 'untrusted')
+    """The gate a nested key names, or None. Only `remote_allowed` counts in another spelling as well
+    (`Remote-allowed: false`): unlike a repo's `Visibility`, that name can only speak of this note."""
+    if sub_key in GATE_KEYS or (sub_key in ('status', 'kind') and _marker(value) == 'untrusted'):
+        return sub_key
+    if _privacy_name(sub_key) == 'remoteallowed' and _trust_denied(value):
+        return 'remote_allowed'
+    return None
 
 
 def _json_nested_gate_key(metadata):
@@ -355,8 +362,8 @@ def _json_nested_gate_key(metadata):
         item = stack.pop()
         if isinstance(item, dict):
             for sub_key, value in item.items():
-                if _nested_gate(sub_key, value):
-                    return sub_key
+                if gate := _nested_gate(sub_key, value):
+                    return gate
                 if isinstance(value, (dict, list)):
                     stack.append(value)
         else:
@@ -473,6 +480,8 @@ def _parse_frontmatter(text):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = normalize_privacy_metadata(metadata)
     normalized, trust_warnings = normalize_trust_metadata(normalized)
+    if not warnings and (wish := _unread_privacy_wish(metadata)):
+        warnings = [f"'{wish}' does not keep this note private - write 'visibility: private' for that"]
     return normalized, body, warnings + trust_warnings, conflict
 
 

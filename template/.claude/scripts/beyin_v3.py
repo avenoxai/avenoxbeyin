@@ -60,6 +60,10 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
 PRIVACY_TAG_KEYS = ("tags", "tag")
+# What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
+_PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential"))
+_PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
+_PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
 
 def _fold_privacy_token(value):
@@ -71,6 +75,11 @@ def _fold_privacy_token(value):
         return stripped.casefold()
     text = unicodedata.normalize("NFC", stripped).replace("\u0130", "i").replace("\u0131", "i")
     return unicodedata.normalize("NFC", text.casefold().replace("i\u0307", "i"))
+
+
+def _privacy_name(key):
+    """A key without its letter case and word separators: `Remote-Allowed`, `remoteAllowed` -> `remoteallowed`."""
+    return re.sub(r"[\s_-]+", "", _fold_privacy_token(key))
 
 
 def _is_privacy_truthy(value):
@@ -112,27 +121,46 @@ def _privacy_alias_match(entries):
     return None
 
 
+def _unread_privacy_wish(metadata):
+    """The key of a private-looking property that hides nothing (`gizlilik: gizli`), or None.
+
+    Only a hint for sync: reading it as private would also hide `isPrivate: true` of a repository
+    export. A note that states its `visibility` has decided."""
+    if any(_fold_privacy_token(key) == "visibility" for key in metadata):
+        return None
+    for key, value in metadata.items():
+        name = _privacy_name(key)
+        if (name in _PRIVACY_WISH_FLAGS and _is_privacy_truthy(value)
+                or name in _PRIVACY_WISH_NAMES and _fold_privacy_token(value) in _PRIVACY_WISH_VALUES
+                or name in PRIVACY_TAG_KEYS and isinstance(value, str)
+                and any(tag in ("gizli", "#gizli", "#private") for tag in _fold_privacy_token(value).split())):
+            return key
+    return None
+
+
 # The values that leave a note open to remote sending; anything else under the key restricts.
 _REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal", "normal")}
 
 
 def _normalize_remote_flags(metadata, entries):
-    """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
+    """One lowercase `remote_allowed` / `sensitivity` from any letter case or separator; a restricting value wins.
 
     Only the key folds: a value means what it means under the lowercase key.
     """
     warnings = []
     for field, allowed in _REMOTE_OPEN.items():
-        found = [(k, v) for k, v in entries if _fold_privacy_token(k) == field]
+        name = field.replace("_", "")
+        found = [(k, v) for k, v in entries if _privacy_name(k) == name]
         if not found or (len(found) == 1 and found[0][0] == field):
             continue
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
         closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
-        # A plain no first: Yakala reads `remote_allowed: 1` as a yes.
-        value = False if any(v is False for v in closed) else closed[0] if closed else found[0][1]
+        # Two answers that differ are a plain no: Yakala reads `remote_allowed: yes` as a yes.
+        plain_no = field == "remote_allowed" and closed and (len(found) > 1 or any(v is False for v in closed))
+        value = False if plain_no else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
-            if _fold_privacy_token(key) != field:
+            if _privacy_name(key) != name:
                 result[key] = old
             else:
                 result.setdefault(field, value)

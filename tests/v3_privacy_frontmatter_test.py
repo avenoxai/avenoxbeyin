@@ -84,6 +84,54 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             self.assertNotIn('Visibility', private_records[rel])
             self.assertNotIn('VISIBILITY', private_records[rel])
 
+    def test_private_looking_property_that_hides_nothing_is_said(self):
+        hinted = {
+            'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',
+            'privacy.md': 'privacy: private', 'access.md': 'access: private', 'is.md': 'is_private: true',
+            'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet', 'tags.md': 'tags: "#ev #gizli"',
+        }
+        silent = {
+            'level-no.md': 'gizlilik: yok', 'policy.md': 'privacy: high', 'is-no.md': 'is_private: hayır',
+            'equity.md': 'tags: private equity', 'stated.md': 'visibility: internal\nis_private: true', 'plain.md': 'title: Not',
+        }
+        for name, line in {**hinted, **silent}.items():
+            self.write_note('notes/' + name, f'---\n{line}\n---\nZirkon kaydı {name}.\n')
+        result = self.engine.sync()
+        # The meaning of the note stays: a repository export says `isPrivate: true` about the repository.
+        self.assertEqual({r['source'] for r in self.records()}, {'notes/' + name for name in {**hinted, **silent}})
+        said = {w['source'] for w in result['warnings'] if 'does not keep this note private' in w['reason']}
+        self.assertEqual(said, {'notes/' + name for name in hinted})
+
+    def test_remote_allowed_with_another_separator_stays_local(self):
+        from beyin_v3_jev import remote_allowed
+        cases = {
+            'hyphen.md': ('remote-allowed: false', False), 'camel.md': ('remoteAllowed: false', False),
+            'both.md': ('remote_allowed: true\nRemote-Allowed: false', False),
+            'order.md': ('remoteAllowed: yes\nremote_allowed: no', False),
+            'open.md': ('remote-allowed: true', True), 'plain.md': ('title: Not', True),
+        }
+        for name, (line, _) in cases.items():
+            self.write_note('notes/' + name, f'---\n{line}\n---\nZirkon kaydı.\n')
+        self.engine.sync()
+        self.assertEqual({r['source'][6:]: remote_allowed(r) for r in self.records()},
+                         {name: expected for name, (_, expected) in cases.items()})
+        # A rewrite keeps a no that every reader understands, whichever key came first.
+        self.assertIs(beyin_v3_sync.parse('---\nremoteAllowed: yes\nremote_allowed: no\n---\n')[0]['remote_allowed'], False)
+
+    def test_nested_gate_in_another_spelling_is_refused_only_when_it_restricts(self):
+        refused = {
+            'remote.md': '---\nayar:\n  Remote_allowed: false\n---\n', 'hyphen.md': '---\nayar:\n  remote-allowed: no\n---\n',
+            'json.md': '---\n{"ayar": {"Remote_Allowed": false}}\n---\n',
+        }
+        kept = {'repo.md': '---\nrepo:\n  Visibility: private\n---\n', 'yes.md': '---\nayar:\n  Remote_allowed: true\n---\n'}
+        for name, front in {**refused, **kept}.items():
+            self.write_note('notes/' + name, front + 'Zirkon kaydı.\n')
+        result = self.engine.sync()
+        self.assertEqual({r['source'] for r in self.records(audience='private')}, {'notes/' + name for name in kept})
+        reasons = {w['source']: w['reason'] for w in result['warnings']}
+        for name in refused:
+            self.assertRegex(reasons['notes/' + name], r'nested \w+ is not applied')
+
     def test_private_and_gizli_boolean_aliases_fail_safe_with_warning(self):
         cases = [
             ('notes/priv-bool.md', '---\nprivate: true\n---\nZirkon PRIV_BOOL_CANARY.\n'),
@@ -557,8 +605,9 @@ class PrivacyNormalizationInvariantTest(unittest.TestCase):
 
     def test_nested_mappings_parse_exactly_as_released(self):
         # Difference rule for nested mappings: only the exact #179 gate keys refuse a source
-        # (3.18.0's rule, frozen here); every other nested key, alias or case variant included,
-        # is read as plain metadata and never sets or narrows the note's visibility.
+        # (3.18.0's rule, frozen here), and since 3.34.0 a nested `Remote_Allowed` that says no;
+        # every other nested key, alias or case variant included, is read as plain metadata and
+        # never sets or narrows the note's visibility.
         parents = ('github', 'repo', 'meta', 'Hesap')
         sub_keys = ('private', 'Private', 'PRIVATE', 'gizli', 'Gizli', 'GİZLİ', 'gİzlİ', 'visibility',
                     'Visibility', 'VISIBILITY', 'trust', 'Trust', 'trusted', 'Trusted', 'remote_allowed',
@@ -572,10 +621,12 @@ class PrivacyNormalizationInvariantTest(unittest.TestCase):
                     text = f'---\ntitle: Probe\n{parent}:\n  {sub_key}: {value}\n  other: x\n---\nbody\n'
                     expected = beyin_v3_sync._parse_yaml_value(value)
                     refused = (sub_key in ('visibility', 'trust', 'trusted', 'remote_allowed')
-                               or (sub_key in ('status', 'kind') and expected == 'untrusted'))
+                               or (sub_key in ('status', 'kind') and expected == 'untrusted')
+                               or (sub_key == 'Remote_Allowed' and value in ('false', 'hayır')))
                     with self.subTest(parent=parent, sub_key=sub_key, value=value):
                         if refused:
-                            with self.assertRaisesRegex(ValueError, f'nested {sub_key} is not applied'):
+                            named = 'remote_allowed' if sub_key == 'Remote_Allowed' else sub_key
+                            with self.assertRaisesRegex(ValueError, f'nested {named} is not applied'):
                                 beyin_v3_sync.parse(text)
                         else:
                             metadata, body, warnings, conflict = beyin_v3_sync._parse_frontmatter(text)
@@ -621,6 +672,15 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding='utf-8', newline='\n')
         return path
+
+    def test_yakala_background_job_reads_remote_allowed_in_every_separator(self):
+        import beyin_v3_yakala as yakala
+        for name, front in {'yaml': 'remote-allowed: false', 'camel': 'remoteAllowed: false',
+                            'json': '{"remoteAllowed": false}', 'both': '{"remote-allowed": false, "remote_allowed": true}'}.items():
+            with self.subTest(name=name):
+                self.write(f'notes/{name}.md', f'---\n{front}\n---\nZirkon BG_REMOTE_CANARY\n')
+                with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
+                    yakala._agent_read_note(self.vault / f'notes/{name}.md')
 
     def test_yakala_background_job_does_not_read_alias_private_notes(self):
         import beyin_v3_yakala as yakala

@@ -13098,6 +13098,8 @@ def _agent_read_note(path, own=False, trust=None):
                     owner = not value
                 pairs.append((key, value))
             metadata = unique(pairs)
+        from beyin_v3 import _normalize_remote_flags
+        metadata = _normalize_remote_flags(metadata, list(metadata.items()))[0]  # `remote-allowed`, as sync reads it
         for key in ('remote_allowed', 'sensitivity', 'kaynak_guveni', 'visibility'):
             if key in metadata:
                 if isinstance(metadata[key], (dict, list)) or metadata[key] is None:

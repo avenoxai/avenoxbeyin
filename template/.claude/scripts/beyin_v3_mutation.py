@@ -251,7 +251,7 @@ def _privacy_marks(metadata):
             return record.get("trusted") is False or str(record.get("trust", "")).strip().casefold() == "untrusted"
     if _untrusted(metadata):
         marks["trust"] = "untrusted"
-    for key, value in metadata.items():
+    for key, value in {**metadata, **normalized}.items():  # normalized knows `remote-allowed` too
         field = _fold_policy(key) if isinstance(key, str) else None
         if field not in _POLICY_FIELDS:
             continue
