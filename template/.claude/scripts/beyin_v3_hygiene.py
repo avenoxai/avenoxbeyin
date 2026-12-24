@@ -226,7 +226,8 @@ def save_inbox_settings(state, changes):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, state / INBOX_SETTINGS_FILE)
+        from beyin_v3_preferences import replace_file
+        replace_file(temporary, state / INBOX_SETTINGS_FILE)
     finally:
         try:
             os.unlink(temporary)
@@ -264,7 +265,8 @@ def save_settings(state, changes):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        os.replace(temporary, state / SETTINGS_FILE)
+        from beyin_v3_preferences import replace_file
+        replace_file(temporary, state / SETTINGS_FILE)
     finally:
         try:
             os.unlink(temporary)

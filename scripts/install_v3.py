@@ -637,6 +637,18 @@ def encoded_script(command):
         return ""
 
 
+def _replace(source, destination):
+    """os.replace; a target another program holds open for a moment on Windows gets the updater's short retries."""
+    try:
+        os.replace(source, destination)
+    except PermissionError as exc:
+        if getattr(exc, "winerror", None) not in (5, 32, 33):
+            raise
+        spec = importlib.util.spec_from_file_location("beyin_install_replace", ROOT / "template/.claude/scripts/beyin_v3_update.py")
+        updater = importlib.util.module_from_spec(spec); spec.loader.exec_module(updater)
+        updater._safe_replace(source, destination)
+
+
 def atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".beyin-install-")
@@ -645,7 +657,7 @@ def atomic(path, data):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(name, path)
+        _replace(name, path)
     finally:
         if os.path.exists(name):
             os.unlink(name)

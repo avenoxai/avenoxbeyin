@@ -164,7 +164,8 @@ def _save_registry(vault_root, registry):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+        from beyin_v3_preferences import replace_file
+        replace_file(temporary, path)
     finally:
         if os.path.exists(temporary):
             try:

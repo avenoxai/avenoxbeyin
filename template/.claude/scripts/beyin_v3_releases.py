@@ -213,7 +213,8 @@ def atomic_json(path, value):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(value, out, ensure_ascii=True)
             out.flush(); os.fsync(out.fileno())
-        os.replace(name, path)
+        from beyin_v3_preferences import replace_file
+        replace_file(name, path)
     finally:
         if os.path.exists(name): os.unlink(name)
 
