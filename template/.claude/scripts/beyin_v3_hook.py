@@ -172,6 +172,7 @@ HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
     # Claude Desktop linked-session completion/status notifications (#566).
     "<system-reminder>",
     "Another Claude session sent a message:",
+    "<cross-session-message",
     "<agent-message",
     "<local-command-caveat>",
     "<command-name>",
@@ -184,6 +185,98 @@ HARNESS_SYNTHETIC_PROMPT_PREFIXES = (
 # the prefixes above do the work; if one appears, other kinds (channel, bridge, remote, ...) can be a person
 # typing elsewhere, so only these known kinds skip retrieval and anything else falls back to the prefix check.
 SYNTHETIC_ORIGIN_KINDS = frozenset({"task-notification", "peer", "coordinator"})
+_CROSS_SESSION_ENVELOPE = re.compile(
+    r"<cross-session-message\b[^>]*>(.*)</cross-session-message>",
+    re.DOTALL,
+)
+_CLAUDE_ORIGIN_TAIL_LIMIT = 65_536
+
+
+def _claude_transcript_tail(value, limit=_CLAUDE_ORIGIN_TAIL_LIMIT):
+    """Complete lines in the bounded tail of a regular, non-link .jsonl transcript."""
+    if not isinstance(value, str) or not value.strip() or "\0" in value or value.startswith(("\\\\", "//")):
+        return None
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() != ".jsonl" or path.drive.startswith(("\\", "//")):
+        return None
+    try:
+        info = path.lstat()
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0)
+                or (getattr(info, "st_file_attributes", 0) & reparse)):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        try:
+            handle = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+                return None
+            start = max(0, opened.st_size - limit)
+            if start:
+                handle.seek(start)
+            raw = handle.read(limit)
+        lines = raw.split(b"\n")
+        return lines[1:] if start else lines
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _transcript_user_text(record):
+    """Plain text of a Claude Code transcript user record, or None for tool_result/non-text rows."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, list):
+        if any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content):
+            return None
+        content = "\n".join(
+            block["text"] for block in content
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+        )
+    return content if isinstance(content, str) else None
+
+
+def _transcript_synthetic_origin(payload):
+    """True when the latest user entry in transcript_path carries a synthetic origin matching this prompt.
+
+    Only inspects the bounded tail of a verified regular .jsonl file and requires the prompt to
+    match that entry's text or its <cross-session-message> body, so a human turn arriving before
+    the transcript appends can never inherit a prior peer turn's origin (#1795).
+    """
+    prompt = prompt_text(payload).strip()
+    if not prompt:
+        return False
+    lines = _claude_transcript_tail(payload.get("transcript_path"))
+    if not lines:
+        return False
+    for raw in reversed(lines):
+        if not raw.strip() or b'"user"' not in raw:
+            continue
+        try:
+            record = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            continue
+        if not isinstance(record, dict) or record.get("type") != "user":
+            continue
+        if any(record.get(flag) for flag in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")):
+            continue
+        text = _transcript_user_text(record)
+        if text is None:
+            continue
+        origin = record.get("origin")
+        kind = origin.get("kind") if isinstance(origin, dict) else origin
+        if not (isinstance(kind, str) and kind in SYNTHETIC_ORIGIN_KINDS):
+            return False
+        stripped = text.strip()
+        if stripped == prompt:
+            return True
+        envelope = _CROSS_SESSION_ENVELOPE.search(stripped)
+        return bool(envelope and envelope.group(1).strip() == prompt)
+    return False
 
 
 def is_synthetic_prompt(payload):
@@ -203,7 +296,9 @@ def is_synthetic_prompt(payload):
         return False
     if isinstance(kind, str) and kind in SYNTHETIC_ORIGIN_KINDS:
         return True
-    return prompt_text(payload).lstrip().startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES)
+    if prompt_text(payload).lstrip().startswith(HARNESS_SYNTHETIC_PROMPT_PREFIXES):
+        return True
+    return _transcript_synthetic_origin(payload)
 
 
 def _read_only(path):

@@ -234,6 +234,26 @@ class CorrectionCueTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.cues.iterdir()),
                          sorted((marker.name, self.cue_file('session-new2').name)))
 
+    def test_peer_cross_session_messages_raise_no_correction_cue_or_context(self):
+        body = 'Ayar varsayılan oldu, bundan sonra başlayan işlerde geçerli.'
+        envelope = f'<cross-session-message from="uds:/tmp/ornek.sock">\n{body}\n</cross-session-message>'
+        full = 'Another Claude session sent a message:\n' + envelope
+        transcript = Path(self.temp.name) / 'peer-session.jsonl'
+        transcript.write_text(
+            json.dumps({'type': 'user', 'origin': {'kind': 'peer'},
+                        'message': {'role': 'user', 'content': full}}, ensure_ascii=False) + '\n',
+            encoding='utf-8',
+        )
+        # Bare envelope form
+        ctx_env = self.hook('UserPromptSubmit', 'peer-env', envelope)
+        self.assertEqual(ctx_env, '')
+        self.assertFalse(self.cue_file('peer-env').exists())
+        # Bare body form paired with peer transcript record
+        ctx_body = self.hook('UserPromptSubmit', 'peer-body', body, transcript_path=str(transcript))
+        self.assertEqual(ctx_body, '')
+        self.assertFalse(self.cue_file('peer-body').exists())
+        self.assertNotIn('Earlier sessions', self.opening('session-after-peer'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -82,6 +82,68 @@ class SyntheticPromptPrefixTest(unittest.TestCase):
         os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
         self.assertFalse(self.hook.is_synthetic_prompt({'prompt': CODEX_SUGGESTION}))
 
+    def test_cross_session_peer_envelope_and_transcript_origin(self):
+        from beyin_v3_chat_trace import _human_content
+        body = 'Ayar varsayılan oldu, bundan sonra başlayan işlerde geçerli.'
+        envelope = f'<cross-session-message from="uds:/tmp/ornek.sock">\n{body}\n</cross-session-message>'
+        full = 'Another Claude session sent a message:\n' + envelope
+
+        # 1. Full prefixed message and bare envelope are synthetic without any transcript.
+        for text in (full, envelope):
+            for prompt in (text, '\n  ' + text, [{'type': 'text', 'text': text}]):
+                with self.subTest(form=text[:24], prompt_type=type(prompt).__name__):
+                    self.assertTrue(self.hook.is_synthetic_prompt({'prompt': prompt}))
+                    self.assertFalse(_human_content({'prompt': prompt}))
+
+        # 2. Bare body matches only when the latest transcript user entry is a synthetic origin carrying it.
+        with tempfile.TemporaryDirectory(prefix='v3-peer-transcript-') as tmp:
+            transcript = Path(tmp) / 'session.jsonl'
+            peer_row = {'type': 'user', 'origin': {'kind': 'peer'}, 'message': {'role': 'user', 'content': full}}
+            transcript.write_text(json.dumps(peer_row, ensure_ascii=False) + '\n', encoding='utf-8')
+
+            self.assertTrue(self.hook.is_synthetic_prompt({'prompt': body, 'transcript_path': str(transcript)}))
+            self.assertFalse(_human_content({'prompt': body, 'transcript_path': str(transcript)}))
+
+            # Explicit human origin overrides transcript heuristic.
+            self.assertFalse(self.hook.is_synthetic_prompt({
+                'prompt': body, 'origin': {'kind': 'human'}, 'transcript_path': str(transcript),
+            }))
+
+            # A subsequent human prompt before the transcript appends must NOT match the prior peer turn.
+            self.assertFalse(self.hook.is_synthetic_prompt({
+                'prompt': 'Bugün ne yapalım?', 'transcript_path': str(transcript),
+            }))
+            self.assertTrue(_human_content({
+                'prompt': 'Bugün ne yapalım?', 'transcript_path': str(transcript),
+            }))
+
+            # A newer human record in the transcript ends the peer match even if the same text is typed.
+            human_row = {'type': 'user', 'message': {'role': 'user', 'content': body}}
+            with transcript.open('a', encoding='utf-8') as handle:
+                handle.write(json.dumps(human_row, ensure_ascii=False) + '\n')
+            self.assertFalse(self.hook.is_synthetic_prompt({'prompt': body, 'transcript_path': str(transcript)}))
+            self.assertTrue(_human_content({'prompt': body, 'transcript_path': str(transcript)}))
+
+            # List-typed text blocks in transcript content also match; non-.jsonl/missing paths fail open.
+            list_row = {
+                'type': 'user',
+                'origin': {'kind': 'peer'},
+                'message': {'role': 'user', 'content': [{'type': 'text', 'text': full}]},
+            }
+            transcript.write_text(json.dumps(list_row, ensure_ascii=False) + '\n', encoding='utf-8')
+            self.assertTrue(self.hook.is_synthetic_prompt({'prompt': body, 'transcript_path': str(transcript)}))
+            self.assertFalse(self.hook.is_synthetic_prompt({'prompt': body, 'transcript_path': 'relative.jsonl'}))
+            self.assertFalse(self.hook.is_synthetic_prompt({'prompt': body, 'transcript_path': str(Path(tmp) / 'missing.jsonl')}))
+
+        # 3. A human quoting the tag mid-message is not synthetic; opt-out env disables hook filtering only.
+        quoted = 'Neden bu etiket geldi: ' + envelope
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': quoted}))
+        self.assertTrue(_human_content({'prompt': quoted}))
+        os.environ['BEYIN_V3_FILTER_HARNESS_TURNS'] = '0'
+        self.assertFalse(self.hook.is_synthetic_prompt({'prompt': envelope}))
+        self.assertFalse(_human_content({'prompt': envelope}))
+
+
 
 class FakeLaya:
     """Loopback stand-in for laya-serve: counts requests and fails each one."""
