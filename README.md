@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.32.0** Büyük kasada mesajların süre sınırına daha az takılıyor ve 3.31.0'dan sonra yarım kalan arama önbelleği arka planda tamamlanıyor. Oturum açılışı dolu kasada da seni tanıtan dosyadan bir parça gösteriyor; hiç tercih kaydetmediysen Claude Code ve Codex'te 8.000 karaktere çıkıyor. `beyin` skill'i daha az metin yüklüyor, `doctor` kancaların ne kadar sürdüğünü yazıyor. İsteğe bağlı Silme kapısı ve Uzun çıktı eklentileri geldi. [Sürüm notu](docs/v3/releases/3.32.0.md) · [Önceki sürüm](docs/v3/releases/3.31.0.md).
+> **V3.33.0** `Remote_Allowed: false` gibi büyük harfle yazılmış gizlilik işareti artık geçerli, `moc` haritası yerelde kalan notun başlığını yazmıyor. `Threads.md` içinde `## Beklemede` altına aldığın konular açılışta yer kaplamıyor. Checkpoint'in yazdığı sonraki adım eski kayıtla arşive gitmiyor, sır süzgeci daha çok yazımı tanıyor. Mesaj kancası daha hızlı açılıyor, bağlı projenin git worktree'leri aynı bağı kullanabiliyor. İsteğe bağlı Geçiştirme denetçisi eklentisi geldi. [Sürüm notu](docs/v3/releases/3.33.0.md) · [Önceki sürüm](docs/v3/releases/3.32.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
