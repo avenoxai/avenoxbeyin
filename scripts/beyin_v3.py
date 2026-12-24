@@ -2903,6 +2903,8 @@ def main(argv=None, return_result=False, outside_check=True):
                 events = [e for e in events if e in bridge_mod.ANTIGRAVITY.values()]
                 if not events:
                     argument_parser.error("Antigravity offers only SessionStart and Stop")
+            if not return_result:  # an embedded call leaves the caller's streams as they are
+                bridge_mod.utf8_result()
             if args.uninstall:
                 if args.harness == "openbot":
                     if not args.project_root:
@@ -2932,10 +2934,6 @@ def main(argv=None, return_result=False, outside_check=True):
                 argument_parser.error("specify one of --install, --uninstall, or --print-config")
             if return_result:
                 return result, 0
-            # The result names the project roots as typed. A redirected Windows stdout uses the ANSI
-            # code page (cp1252 has no s-cedilla), which failed the report after the hooks were written.
-            if hasattr(sys.stdout, "reconfigure"):
-                sys.stdout.reconfigure(encoding="utf-8")
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         elif args.command == "ingest-server":
