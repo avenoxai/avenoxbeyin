@@ -679,6 +679,26 @@ class WebWriteTest(WebFixture):
         self.assertEqual(seen, [None])
         self.assertFalse((self.state / 'writes.sqlite3').exists())
 
+    def test_a_write_from_the_page_is_not_the_launching_codex_sessions_write(self):
+        # Codex's shell tool exports CODEX_THREAD_ID, which the CLI logs as that session's write.
+        cookie, csrf = self.login()
+        seen = []
+        original_main = self.core.cli.main
+        def observe_env(*args, **kwargs):
+            seen.append(os.environ.get('CODEX_THREAD_ID'))
+            return original_main(*args, **kwargs)
+        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
+                patch.dict(os.environ, {'CODEX_THREAD_ID': 'codex-oturumu-1'}):
+            for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
+                         'OPENCODE_SESSION_ID'):
+                os.environ.pop(name, None)
+            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
+                                          {'baslik': 'Sayfadan Codex görevi', 'sorumlu': 'ben'})
+            self.assertEqual(response.status, 200, body)
+            self.assertEqual(os.environ.get('CODEX_THREAD_ID'), 'codex-oturumu-1')
+        self.assertEqual(seen, [None])
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+
     def request_file(self):
         path = self.state / 'cli-istek.json'
         path.write_text(json.dumps({'source': 'tasks/cli-gorev.md', 'text': 'CLI görevi.',
