@@ -110,6 +110,52 @@ class CenterTests(unittest.TestCase):
         self.source("knowledge/Lale.md", sentence, remote_allowed=False)
         self.assertNotIn(report.as_uri(), center.render(**self.args)[center.MONTH])
 
+    def test_withdraw_only_unchanged_generated_reports_on_confirmed_private_sources(self):
+        folder = self.weekly()
+        report, sources, status = (folder/name for name in ("REPORT.md", "sources.json", "status.json"))
+        rel = "knowledge/Plan.md"
+        self.source(rel, remote_allowed=False)
+        save(sources, dict(notes={"n": dict(path=rel)}))
+        meta = center._load(status)
+        meta["counts"].update(selected_notes=1, report_sha256=sha256(report.read_bytes()).hexdigest(),
+                              sources_sha256=sha256(sources.read_bytes()).hexdigest())
+        save(status, meta)
+        protected = {p: p.read_bytes() for p in folder.iterdir() if p != report}
+        original = report.read_bytes()
+        center.render(**self.args)
+        self.assertEqual(report.read_bytes(), original)  # A preview cannot change anything.
+        def cli(vault, command, arg):
+            if command == "note-read":
+                return dict(source=arg, exists=False, content=None, sha256=None)
+            return dict(status="written", source=arg["source"])
+        with patch.object(center, "_cli", side_effect=cli):
+            center.refresh(**self.args, permitted=lambda: False)
+            self.assertEqual(report.read_bytes(), original)
+            report.write_bytes(original + b"Human edit")
+            center.refresh(**self.args)
+            self.assertEqual(report.read_bytes(), original + b"Human edit")
+            report.write_bytes(original)
+            center.refresh(**self.args)
+            self.assertNotIn(original, report.read_bytes())
+            self.assertEqual(protected, {p: p.read_bytes() for p in folder.iterdir() if p != report})
+
+    def test_manual_withdrawal_needs_the_current_digest_and_a_single_report_file(self):
+        folder = self.weekly()
+        report = folder / "REPORT.md"
+        original = report.read_bytes()
+        digest = sha256(original).hexdigest()
+        with self.assertRaises(ValueError):
+            center.withdraw(folder, "0"*64)
+        alias = folder / "other.md"
+        alias.hardlink_to(report)
+        with self.assertRaises(ValueError):
+            center.withdraw(folder, digest)
+        self.assertEqual(report.read_bytes(), original)
+        alias.unlink()
+        center.withdraw(folder, digest)
+        self.assertNotIn(original, report.read_bytes())
+        self.assertNotIn(report.as_uri(), center.render(**self.args)[center.HOME])
+
     def test_separation_links_rates_and_unknowns(self):
         path = self.weekly()
         pages = center.render(**self.args)

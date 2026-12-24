@@ -64,11 +64,14 @@ def period(mode, now):
 
 def atom(p, obj):
     tmp = p.with_name(uuid.uuid4().hex+".tmp")
-    with tmp.open("x",encoding="utf8") as f:
-        f.write(obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False))
+    text = obj if isinstance(obj,str) else json.dumps(obj,ensure_ascii=False,indent=2,allow_nan=False)
+    raw = text.replace("\n", os.linesep).encode("utf8")
+    with tmp.open("xb") as f:
+        f.write(raw)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp,p)
+    return hashlib.sha256(raw).hexdigest()
 
 
 def load(p):
@@ -268,11 +271,9 @@ def run_review(mode,end,now,dest,*,probe=False):
     if commit_packet is not None:
         atom(dest/"packet.json",commit_packet)
         summary["packet_sha256"]=hashlib.sha256((dest/"packet.json").read_bytes()).hexdigest()
-    atom(dest/"sources.json",sources)
+    summary["sources_sha256"] = atom(dest/"sources.json",sources)
     atom(dest/"coverage.json",dict(scope=scope,usage=elapsed))
-    atom(dest/"REPORT.md",text)
-    for name, key in (("sources.json", "sources_sha256"), ("REPORT.md", "report_sha256")):
-        summary[key] = hashlib.sha256((dest/name).read_bytes()).hexdigest()
+    summary["report_sha256"] = atom(dest/"REPORT.md",text)
     return summary
 
 
@@ -328,14 +329,27 @@ def execute(mode,action,now,*,local_compare=False):
 
 def main():
     parser=argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action",choices=["status","probe","run","view"])
+    parser.add_argument("action",choices=["status","probe","run","view","withdraw"])
     parser.add_argument("mode",nargs="?",choices=["weekly","monthly"])
     parser.add_argument("--local-compare",action="store_true")
+    parser.add_argument("--date", type=date.fromisoformat)
+    parser.add_argument("--sha256")
     args=parser.parse_args()
+    if args.action=="withdraw":
+        if not (args.mode and args.date and args.sha256):
+            parser.error("withdraw requires mode, --date and --sha256")
+    elif args.date or args.sha256:
+        parser.error("--date and --sha256 require withdraw")
     if args.local_compare and args.action!="view":parser.error("comparison requires view")
     try:
         if config.path("auto_dir") != HERE or not config.SETTINGS or (args.action!="view" and not args.mode):
             raise ValueError("configuration and mode required")
+        if args.action=="withdraw":
+            import center
+            weekly._directory(PRIVATE)
+            with lock(PRIVATE):
+                center.withdraw(PRIVATE / f"{args.mode}-{args.date.isoformat()}", args.sha256.lower())
+            return 0
         if args.action=="run" and not (config.allowed("astra") and config.allowed(args.mode)):
             raise PermissionError("review disabled")
         if args.action not in ("status","view") and not ozet.tam_suzgec(): raise RuntimeError("no filter")
