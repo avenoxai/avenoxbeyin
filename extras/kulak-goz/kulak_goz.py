@@ -1544,9 +1544,15 @@ def kare_cikar(video, anlar, hedef, cevre=0.0):
             t = min(max(0.0, t), max(0.0, bilgi["sure"] - 0.05))
             dakika, sn = divmod(t, 60)
             yol = hedef / f"kare-{int(dakika):02d}m{sn:04.1f}s.png"
-            kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{t:.3f}",
-                                   *kaynak_girdisi(video, bilgi.get("bicim")), "-frames:v", "1", str(yol)],
-                                  zaman_asimi=120)
+            yol.unlink(missing_ok=True)  # önceki çalışmanın karesi yeni sonuç sayılmasın
+            # Ses görüntüden uzunsa t son kareden sonraya düşer: ffmpeg 0 döner ama dosya yazmaz.
+            # Oynatıcı orada son kareyi gösterir; biraz geriden okunup son yazılan kare alınır.
+            for geri, secim in ((0, ("-frames:v", "1")), (1, ("-update", "1")), (5, ("-update", "1"))):
+                kod, cikti = calistir([ffmpeg, "-v", "error", "-y", "-ss", f"{max(0.0, t - geri):.3f}",
+                                       *kaynak_girdisi(video, bilgi.get("bicim")), *secim, str(yol)],
+                                      zaman_asimi=120)
+                if kod != 0 or yol.is_file():
+                    break
             if kod != 0 or not yol.is_file():
                 raise Hata(f"{sure_metni(t)} anındaki kare çıkarılamadı: {cikti.strip()[-300:]}")
             cikanlar.append({"an_sn": round(t, 2), "an": sure_metni(t), "dosya": str(yol)})
