@@ -948,22 +948,53 @@ def _following_open_list(lines, start, moved):
     return items
 
 
+def _wraps(above, line):
+    """Whether `line` continues the open-work value, decision or list item that the line `above` it holds.
+
+    An indented line does. A line at the margin does only after a comma: otherwise it may be
+    the card's next sentence, which is not open work."""
+    body = line.strip()
+    return not (not above.strip() or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
+                or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
+                or not (line[0] in ' \t' or above.rstrip().endswith(',')))
+
+
 def _open_text(lines, index, item, moved):
     """An open-work value or a decision line with the lines it wraps onto, so neither is copied cut short.
 
-    An indented line continues it. A line at the margin does only after a comma: otherwise it may be
-    the card's next sentence, which is not open work. A placeholder such as `yok` takes nothing."""
+    A placeholder such as `yok` takes nothing."""
     if _placeholder(item):
         return item
     for following in range(index + 1, len(lines)):
         line = lines[following].rstrip('\r\n')
-        body = line.strip()
-        if (following not in moved or not body or HEADING.match(body) or ITEM.match(body) or CARD_FIELD.match(body)
-                or RULE.match(line) or _open_fence(body) or body.startswith(('|', '>', '<!--'))
-                or not (line[0] in ' \t' or item.rstrip().endswith(','))):
+        if following not in moved or not _wraps(item, line):
             break
-        item = item.rstrip() + ' ' + body
+        item = item.rstrip() + ' ' + line.strip()
     return item
+
+
+def _held_text(section):
+    """The text of a Threads.md section that can hold an open item, read as open_items() reads a card.
+
+    Every line outside code, then each wrapped one whole: as _open_text joins it, and as _following_open_list does."""
+    lines = LINE.findall(section)
+    single, values, items, indent, last = [], [], [], 0, None
+    for index, _, line in _moved_card_lines(lines, range(len(lines)), False):
+        line, body = line.rstrip(), line.strip()
+        column = len(line) - len(line.lstrip(' '))
+        follows = last == index - 1  # no heading or code between them
+        if follows and _wraps(single[-1], line):
+            values[-1].append(body)
+        else:
+            values.append([line])
+        if body and follows and column > indent and not ITEM.match(body):
+            items[-1].append(body)
+        elif body or not follows:
+            items.append([line])
+            indent = column
+        single.append(line)
+        last = index
+    return '\n'.join(single + [' '.join(parts) for parts in values + items])
 
 
 def open_items(text, moved_lines, now):
@@ -1063,11 +1094,7 @@ def _new_open_items(existing, found):
     active, closed = thread_section(known)
     known = '\n'.join([known[active or 0:closed], *parked])
     # An example in a code block is not open work. A line carried here before counts also below a block that never closes.
-    carried, lines = CARRIED.findall(known), LINE.findall(known)
-    known = '\n'.join([*carried, *(line for _, _, line in _moved_card_lines(lines, range(len(lines)), False))])
-    # An item that Threads.md holds wrapped, as _open_text reads it, is not a second one.
-    known = '\n'.join(line.rstrip() for line in known.split('\n'))
-    known += '\n' + re.sub(r'(?<=,)\n[ \t]*(?=\S)|\n[ \t]+(?=\S)', ' ', known)
+    known = '\n'.join([*CARRIED.findall(known), _held_text(known)])
     fresh = []
     for heading, item in found:
         if not _known_open_item(known, item) and all(item != seen for _, seen in fresh):

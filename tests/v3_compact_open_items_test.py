@@ -445,6 +445,16 @@ class OpenItemNoiseTest(unittest.TestCase):
                     report, again = self.carry(*lines, threads=threads)
                     self.assertEqual((report.get('open_items_carried', 0), again), (0, threads))
 
+    def test_a_wrapped_copy_is_found_whatever_follows_it_in_its_list(self):
+        for below in ('', '  - Kardeş madde', '  sarılmış üst satır', '\n    İkinci paragraf.', '- Başka madde'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(below=below, newline=newline):
+                    copy = '- Üst madde\n  - Teklifi gönder,\n    ama onay gelmeden gönderme.\n' + below
+                    held = THREADS.replace('**Durum:** sürüyor.\n', copy + '\n').replace('\n', newline)
+                    report, _ = self.carry('**Açık:** Teklifi gönder,', '  ama onay gelmeden gönderme.', threads=held)
+                    self.assertEqual(report.get('open_items_carried', 0), 0)
+                    self.assertEqual(self.threads.read_bytes().decode('utf-8'), held)
+
     def test_a_line_carried_below_a_block_that_never_closes_is_not_added_again(self):
         held = THREADS.replace('**Durum:** sürüyor.\n', '```\nTraceback\n')
         report, threads = self.carry('**Açık:** Teklifi gönder.', threads=held)
