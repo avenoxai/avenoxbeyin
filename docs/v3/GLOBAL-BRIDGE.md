@@ -172,8 +172,10 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
 ## Kapsam ve ayrı bütçe
 
 - `SessionStart`, `Stop`, `PreCompact`, `SessionEnd` iletilir. `UserPromptSubmit`
-  varsayılan kurulumda yoktur; yalnız Claude Code'da `--event UserPromptSubmit` ile
-  istenirse kurulur ([ertelenmiş hatırlatma](#ertelenmiş-hatırlatma-isteğe-bağlı)).
+  varsayılan kurulumda yoktur; yalnız Claude Code'da iki istekten biriyle kurulur:
+  `--event UserPromptSubmit` ([ertelenmiş hatırlatma](#ertelenmiş-hatırlatma-isteğe-bağlı)) ya da bağlı
+  bir klasörde `kapi notlar ac` ([mesajla gelen proje notları](KAPI.md#mesajla-gelen-proje-notları-isteğe-bağlı)).
+  İkisi tek kancayı paylaşır. `--project-root` ile verilen klasörlere mesajla not gitmez.
 - Claude ve Codex'te `Stop` seçiliyken kurulum ayrıca `PostToolUse` handler'ını
   yalnız dosya düzenleyen araçlara bağlar (`Edit|Write|apply_patch|MultiEdit|NotebookEdit`).
   Bu olay kuyruğa alınmaz, senkronizasyon başlatmaz ve bağlam eklemez; yalnız runtime
@@ -186,7 +188,7 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   oturumun klasörüne (Claude Code'da hook'un `cwd` alanı, Antigravity'de ilk çalışma
   alanı) bakar. Komut vault içinde çalıştıysa yazım, köprünün `SessionStart`'ta bu oturuma
   verdiği anahtara sayılır; Stop ve makbuz kanıtı onu görür (#1738). Bunun için runtime
-  klasöründeki `bridged-sessions/` altında yalnız istemci adı ve iki oturum hash'i tutulur
+  klasöründeki `bridged-sessions/` altında yalnız istemci adı ve oturum hash'leri tutulur
   (30 gün); aynı oturum vault içinde yeniden başlarsa kayıt silinir. Komut vault dışında
   başka bir klasörde, örneğin projenin bir alt klasöründe çalıştıysa köprünün Stop'u bu
   yazımı görmez.
@@ -314,7 +316,8 @@ girmez, checkpoint yazmaz, senkronizasyon veya arama başlatmaz; yalnız aynı o
 bekleyen receipt ya da bağlam doluluğu hatırlatmasını bir kez ekler. Hatırlatma başka
 oturuma taşınmaz: oturum yeni mesaj almadan kapanırsa gösterilmez. Bağlam sıkıştırılınca
 bekleyen doluluk hatırlatması silinir. Olay kurulu değilse Stop eskisi gibi engeller. Olayı
-kaldırmak için kurulumu `--event UserPromptSubmit` olmadan yinele.
+kaldırmak için kurulumu `--event UserPromptSubmit` olmadan yinele. Bir bağlı klasörde proje notları açıksa
+kanca yalnız onlar için kalır, hatırlatma ertelenmez.
 
 Vault'un kendi Antigravity hook'u (`.agents/hooks.json`) da proje etiketini aynı kuralla,
 ilk `workspacePaths` girdisinden alır. 3.9.0 ve öncesinde vault içindeki Antigravity

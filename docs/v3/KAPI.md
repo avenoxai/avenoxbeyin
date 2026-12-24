@@ -69,6 +69,7 @@ Windows'ta bu komutu PowerShell'de çalıştır.
 | Yön | Ne |
 |---|---|
 | Beyin'den oturuma | Beyin komutu (vault'un bu bilgisayardaki yeriyle), kısa kayıt bırakma talimatı, tarihi gelmiş gözden geçirmelerin sayısı. Bağ proje özetini içeriyorsa yalnız bu bağ altında bırakılan son oturum özeti, tek parça; sığmazsa hiç |
+| Mesajınla birlikte | Varsayılan: hiçbir şey. Bu klasör için açtıysan, mesajla açıkça eşleşen en çok üç proje notunun kısa bir bölümü ([aşağıda](#mesajla-gelen-proje-notları-isteğe-bağlı)) |
 | Ajanın isteğiyle | Beyin komutunun kendisi: arama bütün Beyin'i kapsar, yalnız bu projeyi değil (`visibility: private` notlar aramada çıkmaz); yolunu bildiği notu `note-read` ile okuyabilir |
 | Oturumdan Beyin'e | Oturum özetleri (receipt) ve ajanın kaydettiği notlar |
 | Proje klasörüne | Hiçbir şey. Git deposu temiz kalır |
@@ -90,6 +91,70 @@ worktree'leri kapsamaz, çünkü o pencerede yazmıyorlardı; kapsasın istersen
 bağla. Projenin içindeki ayrı bir git deposu (alt modül, içeri klonlanmış başka depo) ayrı sayılır
 ve bir şey almaz. Bağlar iç içe olmaz: bağlı bir klasörün içi ya da içinde bağlı klasör olan bir
 üst klasör ayrıca bağlanamaz.
+
+## Mesajla gelen proje notları (isteğe bağlı)
+
+Kasadaki bir projenin notları, bağlı klasörde yazdığın mesajla ilgiliyse kendiliğinden gelebilir
+([#1516](https://github.com/avenoxai/avenoxbeyin/issues/1516)). Kapalı gelir ve her klasör için ayrı
+açılır. Yalnız Claude Code'da çalışır. Bağlı klasörde:
+
+```sh
+python3 /tam/yol/Beynim/beyin.py kapi notlar ac
+python3 /tam/yol/Beynim/beyin.py kapi notlar kapat
+```
+
+`ac`, bir onay penceresi açar. Pencere klasörü, notların geldiği kasa projesini, şu an kaç notun
+gidebileceğini ve neyin gitmeyeceğini yazar. **Aç** demezsen hiçbir şey değişmez. `kapat` sormaz ve bir
+sonraki mesajdan itibaren geçerlidir. `beyin.py durum` açık mı kapalı mı olduğunu söyler.
+
+Proje, bağdaki adla seçilir. Kasadaki proje adı farklıysa komut bunu söyler ve durur; notlarının
+başındaki `project:` satırında yazan adı ver: `kapi notlar ac --proje "Mağaza"`. Açıkken açılış notu da
+yeni notlar için bu proje adını gösterir.
+
+**Ne gider:** Mesaj başına en çok üç not. Her birinin başlığı, kasadaki yolu ve en çok 450 karakterlik,
+mesajla eşleşen bölümü. Aynı bölüm bir oturumda bir kez gider; not değişirse ya da bağlam sıkıştırılırsa
+yeniden gidebilir. Tanınan şifre ve anahtarlar maskelenir. Not eklendiğinde Claude Code ekranında adı
+yazar: `Beyin: "Mağaza" projesinden 1 not bu mesaja eklendi: kargo-kurali`.
+
+**Nereye gider:** Bu klasörde açtığın Claude Code oturumuna, oradan oturumun kullandığı modele.
+
+**Ne gitmez:**
+
+- Başka projenin notu, başka projenin bu projeyle yalnız paylaştığı not (`workspace_readers`), projesi
+  yazılmamış not (`shared_unscoped` açık olsa da).
+- `visibility: private` ve öteki özel işaretler, güvenilmeyen notlar, `remote_allowed: false`,
+  `sensitivity: sensitive`, `.beyin-remote.json` ile yerelde tutulan dosya ve klasörler. Bu dosya
+  okunamıyorsa hiçbir not gitmez.
+- Aramadan çıkardığın klasörler, eskimiş ya da eşitlemeden sonra değişmiş notlar, günlükler, kayıtlar,
+  görevler, üretilen ana sayfalar.
+- Kimlik ve kural dosyaları: Companion klasörünün tamamı, her klasördeki `Kurallar.md`, `AGENTS.md`,
+  `CLAUDE.md` ve benzerleri ([#1529](https://github.com/avenoxai/avenoxbeyin/issues/1529) ayrı bir konu).
+
+**Ne zaman sessiz kalır:** Eşleşme zayıfsa. Üç koşul birden aranır: not, mesajla rastlantıyla
+açıklanamayacak kadar çok ve seyrek sözcük paylaşmalı; mesajın sözcüklerinin en az sekizde biri notta
+geçmeli; ortak sözcüklerden biri notun adında ya da bölüm başlığında durmalı. Uzun mesaj ve çok notlu
+proje daha güçlü eşleşme ister. Arama sözcüklere bakar: aynı şeyi başka sözcüklerle anlatırsan not
+gelmeyebilir. Onay mesajlarında, çok uzun yapıştırmalarda, `[kaydetme]` yazılan mesajda, ajan ve bildirim
+turlarında, `context_mode` `turn` değilken ve eşitleme kapalıyken de bir şey gelmez.
+
+**Hangi klasör:**
+
+| Klasör | Not gelir mi |
+|---|---|
+| Bağlı klasör ve alt klasörleri; oraya giden sembolik bağ | Evet |
+| İçindeki ayrı git deposu, alt modül ya da worktree (`.claude/worktrees` altındakiler dahil) | Hayır |
+| Klasörün içinden dışarı giden sembolik bağın hedefi | Hayır |
+| Başka yerdeki worktree | Ayrıca bağlayıp açarsan; `--proje` ile aynı kasa projesi seçilebilir |
+| Taşınmış ya da aynı yola yeniden konmuş klasör | Hayır; yeniden bağla ve yeniden aç |
+| Başka klasörde açılıp `cd` ile buraya gelen oturum | Hayır; oturumu burada aç |
+
+**Bedeli:** Kapalıyken yeni bir süreç çalışmaz. İlk klasörde açınca Claude Code ayarına tek bir
+`UserPromptSubmit` kancası eklenir; bu ayar genel olduğu için her klasördeki mesajda kısa bir Python süreci
+çalışır, bağlı olmayan klasörde hemen çıkar. Son klasörü kapatınca kanca kaldırılır.
+[Ertelenmiş hatırlatmayı](GLOBAL-BRIDGE.md#ertelenmiş-hatırlatma-isteğe-bağlı) kurduysan ikisi aynı
+kancayı kullanır; biri ötekini açmaz. Arama iki saniyeyi aşarsa mesaj notsuz gider ve `doctor` bunu sayar.
+Mesajın saklanmaz, eşitleme başlatılmaz. Hız için bu projenin sözcük dizini durum klasöründeki
+`kapi-notes` altında tutulur; `kapat` ve `ayir` onu siler.
 
 ## Birden çok Git deposuyla çalışma
 
@@ -189,6 +254,8 @@ Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin i
 - Pencere yalnız `bagla` içindir. Sahibin eski komutu `bridge --install --project-root` ve istemci
   ayarlarını doğrudan düzenlemek pencere sormaz; kabuğu olan bir ajan bunlarla bir klasörü
   penceresiz paylaşıma açabilir. Bu komut mevcut kurulumlarla uyum için korunur.
+- Mesajla gelen notlardaki kapı, notun kendiliğinden gitmesini önler. Ajan Beyin komutuyla başka notları
+  yine arayabilir; bu, bağın kendisinde de böyledir.
 - Açık bir konuşma, `ayir`dan önce aldığı açılış notunu tutar (OpenCode onu her turda yeniden
   ekler); `ayir` yeni oturumlarda ve sonraki olaylarda geçerlidir.
 - Aynı klasör boşaltılıp başka bir iş için kullanılırsa Kapı bunu fark edemez. Oturum notunun ilk
@@ -204,6 +271,11 @@ Beyin’in kurulu olduğu klasör ile bu yolu karşılaştır. Biri diğerinin i
 Kancalar istemci ayarında kalır; Kapı'dan önceki köprü proje kökü olmayan bu komutu sessizce
 geçer, oturumlar etkilenmez. Skill'deki komutlar eski sürümde hata verir. Temiz dönmek için önce
 `beyin.py kapi kaldir`.
+
+Mesajla gelen notları açtıysan 3.31.0 ve öncesine dönünce not gelmez: eski köprü bu kancaya boş yanıt
+verir, ama her mesajda kısa bir süreç çalışmaya devam eder. Önce `beyin.py kapi notlar kapat` çalıştır; dönüş sonrası
+kancayı eski sürümün `kapi kur` ya da `bridge --install` komutu da kaldırır. Eski sürüm bağları
+değiştirirse seçim silinir, yani yeniden güncelleyince kapalı gelir.
 
 Vault'u kaldırmadan (`install_v3.py --uninstall`, ya da temiz bir kurulumda `uninstalled` diyen
 `rollback`) önce de `beyin.py kapi kaldir` çalıştır: kaldırmadan sonra bu komut kalmaz, skill'ler
