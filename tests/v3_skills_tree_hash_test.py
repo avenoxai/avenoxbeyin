@@ -217,7 +217,14 @@ class SkillTreeHashTest(unittest.TestCase):
                 self.assertIn(name, result['synced'])
 
     def test_skill_contents_are_read_without_holding_the_database_lock(self):
-        self.skill()
+        folder = self.skill()
+        try:
+            (self.state / 'link').symlink_to(folder, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                raise
+            # sync_skills then falls back to a copy, and the first copy reads under the lock.
+            self.skipTest(f'symlink not permitted here: {error}')
         db_path = self.state / 'skills.sqlite3'
         lock_free = []
 
