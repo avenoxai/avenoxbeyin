@@ -36,7 +36,7 @@ PERSONAL = re.compile(
     r"(?im)(?:\b(?:adresim|telefonum|doğum tarihim|kimlik numarası|açık adres|"
     r"ikametg[âa]h|emergency contact|home address|date of birth|passport number|iban)"
     r"\s*[:=]|\bTR[ \t]*\d{2}(?:[ \t]*\d){22}\b|"
-    r"\b(?:\+90|0)(?:[ \t().-]*\d){10}\b|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|"
+    r"(?:\+90|\b0)(?:[ \t().-]*\d){10}\b|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|"
     r"(?<!\w)@[\w][\w.-]{2,}\b|\b(?:https?://|ftp://|www\.)\S+|"
     r"(?<!\w)(?:[A-Za-z]:[/\\](?=\S)|\\\\[\w.-]+\\|"
     r"/(?:Users|home|tmp|etc|var|mnt|opt|srv|private|data|root)/|file:(?://)?))"

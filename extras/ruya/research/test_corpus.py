@@ -243,6 +243,16 @@ class TestCorpus(unittest.TestCase):
         derivative = self.key("privatecanaryderived")
         self.assertEqual(tools.call("read", {"doc_id": derivative.doc_id}), {"error": "unavailable"})
 
+    def test_a_phone_number_with_the_country_code_stays_local(self):
+        for i, number in enumerate(("+90 532 123 45 67", "+905321234567", "+90 (532) 123-45-67", "0532 123 45 67")):
+            self.note(f"knowledge/Usta{i}.md", f"Bahçe ustasına {number} üzerinden ulaşılır.\n\nVana kapalı kalır.")
+        self.note("knowledge/Derece.md", "Sera sıcaklığı +90 dakika sonra 1234 adımda ölçülür.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertNotIn("532", sent)
+        self.assertIn("Vana kapalı kalır.", sent)
+        self.assertIn("+90 dakika", sent)
+
     def test_access_and_finance_not_in_labels_terms_or_remote_body(self):
         self.note("tasks/Mixed.md", "# Maaşım 45200 lira oldu.\n\nGüvenilir komşu metni.\n\n"
                   "Bu ay maaşım 45200 lira oldu.\n\n## Erişim kodum 594823\n\n"
