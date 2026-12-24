@@ -661,6 +661,17 @@ class CheckpointTest(unittest.TestCase):
                     self.assertIn(above + "- Sonraki adımı bitir\n", written)
                     self.assertIn(below, written)
 
+    def test_two_steps_of_one_call_keep_their_order_above_the_newest_update(self):
+        # The first step's own date must not make it look like the newest update.
+        from beyin_v3_checkpoint import _prepare_threads
+        for newline in ("\n", "\r\n"):
+            content = ("# Threads\n\n## Active Threads\n### Fatura\n- 2026-12-24: yeni\n- 2026-12-23: eski\n"
+                       "\n## Closed Threads\n").replace("\n", newline)
+            steps = ["2026-12-25 öncesi hazırla", "Gönder", "Yanıtı bekle"]
+            written = _prepare_threads(content, [{"heading": "Fatura", "next_step": step} for step in steps], "s")[0]
+            at = [written.index("- " + step + newline) for step in steps] + [written.index("- 2026-12-24: yeni")]
+            self.assertEqual(at, sorted(at), written)
+
     def test_next_step_stays_below_a_heading_with_an_open_html_mark(self):
         for heading in ("Fatura <!-- not", "Fatura <details"):
             with self.subTest(heading=heading):

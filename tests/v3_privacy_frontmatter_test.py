@@ -438,6 +438,12 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             self.assertIs(normalized, metadata)
             self.assertEqual((warnings, conflict), ([], False))
 
+    def test_a_plain_no_is_the_value_kept_from_two_restricting_spellings(self):
+        # A rewritten note holds only the kept value, and Yakala reads `remote_allowed: 1` as a yes.
+        for pairs in ((('Remote_allowed', 1), ('remote_allowed', False)), (('remote_allowed', False), ('Remote_allowed', 'x'))):
+            with self.subTest(pairs=pairs):
+                self.assertIs(beyin_v3.normalize_privacy_metadata(dict(pairs))[0]['remote_allowed'], False)
+
     def test_rows_indexed_before_the_remote_spelling_fix_fail_closed(self):
         for flags in ({'Remote_allowed': False}, {'remote_allowed': True, 'Remote_allowed': False},
                       {'Sensitivity': 'sensitive'}):

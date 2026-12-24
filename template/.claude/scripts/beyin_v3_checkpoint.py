@@ -331,6 +331,7 @@ def _prepare_threads(content, threads, session):
                              content, re.MULTILINE))
     markers = []
     replayed = False
+    placed = {}  # topic -> the step this call wrote last, so its steps keep their order
     for item in threads:
         old, new = item.get("old"), item.get("new")
         if old and new:
@@ -386,6 +387,10 @@ def _prepare_threads(content, threads, session):
                 if line in body.splitlines():
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
+                last = content.find(placed[heading], start, end) if heading in placed else -1
+                if step_end < end and last >= 0:
+                    step_end = last + len(placed[heading])
+                placed[heading] = line + newline
                 body = content[start:step_end]
                 trimmed = body.rstrip("\r\n")
                 prefix = content[:start] + trimmed

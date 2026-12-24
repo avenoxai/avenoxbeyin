@@ -206,6 +206,9 @@ class QuotedAuthorizationTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(redact(text.format(HEX, PW), self.state), (expected, 1))
         self.assertEqual(redact('Authorization: Token ' + HEX + ': eski', self.state), ('[REDACTED]: eski', 1))
+        # A custom literal with spaces is seen whole, not cut at its first word.
+        (self.state / 'secret-patterns.txt').write_text('Gizli Söz 2026\n', encoding='utf-8')
+        self.assertEqual(redact('Authorization: Token ' + HEX + ':Gizli Söz 2026', self.state), ('[REDACTED]:[REDACTED]', 2))
 
     def test_masked_json_is_still_json(self):
         for scheme in ('Bearer', 'Token', 'ApiKey', 'Api-Key'):

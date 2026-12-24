@@ -574,6 +574,13 @@ class Delivery(unittest.TestCase):
         (self.v/'Ozel.md').unlink()
         self.assertEqual(self.publish()['published'],1)
 
+    def test_a_stray_byte_beside_private_words_does_not_open_them(self):
+        sentence='Şirketin yıllık bütçesi çok düşük kalacak'
+        self.card.update(target='Yağış ölçümü',reason=sentence)
+        (self.v/'Ozel.md').write_bytes('---\ntags: [gizli]\n---\n\n'.encode()+b'\xff'+sentence.encode()+b'\n')
+        self.assertEqual(self.publish()['published'],0)
+        self.assertNotIn(sentence,self.page())
+
     def test_daily_refresh_passes_an_undecodable_note(self):
         for name,raw in self.unreadable().items():
             with self.subTest(encoding=name):

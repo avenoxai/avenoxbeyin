@@ -485,7 +485,7 @@ class DecomposedTurkishLabelTest(unittest.TestCase):
 
     def test_a_short_decomposed_value_under_an_ascii_label_stays_masked(self):
         # 3.31.0 masked these: the raw text holds eight characters. Only a word is let through.
-        for text, count in (('password: üçşğö12', 1), ('Parola: Ağ12xYz', 1), ('Parola: değişti', 0)):
+        for text, count in (('password: üçşğö12', 1), ('Parola: Ağ12xYz', 1), ('password=GüZeLiM', 1), ('Parola: değişti', 0)):
             with self.subTest(text=text):
                 self.assertEqual(redact(nfd(text), self.state)[1], count)
 

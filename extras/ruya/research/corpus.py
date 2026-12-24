@@ -928,7 +928,18 @@ class Permissions:
         held = _PHRASES.get(key)
         if held and note.settled and held[0] == note.stamp:
             return held[1]
-        found = private_phrases(self.file_text(rel), *((note.title, Path(rel).stem) if whole else ()), whole=whole)
+        names = (note.title, Path(rel).stem) if whole else ()
+        found = private_phrases(self.file_text(rel), *names, whole=whole)
+        if not note.readable:
+            # A stray byte read as a letter hides the private words it touches; read it as no letter too.
+            try:
+                plain = (self.vault / rel).read_bytes().decode("utf-8", "replace")
+            except OSError:
+                plain = ""
+            merged = dict(found)
+            for phrase, how in private_phrases(plain, *names, whole=whole):
+                merged[phrase] = min(how, merged.get(phrase, how))
+            found = tuple(merged.items())
         _PHRASES[key] = note.stamp, found
         return found
 

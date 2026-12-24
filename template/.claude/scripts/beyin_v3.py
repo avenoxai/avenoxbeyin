@@ -127,7 +127,9 @@ def _normalize_remote_flags(metadata, entries):
         if not found or (len(found) == 1 and found[0][0] == field):
             continue
         # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
-        value = next((v for _, v in found if v not in allowed or type(v) is not type(allowed[0])), found[0][1])
+        closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
+        # A plain no first: Yakala reads `remote_allowed: 1` as a yes.
+        value = False if any(v is False for v in closed) else closed[0] if closed else found[0][1]
         result = {}
         for key, old in metadata.items():
             if _fold_privacy_token(key) != field:

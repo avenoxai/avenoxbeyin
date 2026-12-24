@@ -377,12 +377,12 @@ def _reads_as_prose(value):
 
 
 def _is_prose_token(match):
-    """True when an assignment match is a bare token label that names a word, or a word that
-    reaches eight characters only because its letters are decomposed (`değişti`)."""
-    if len(_composed(match.group("value"))) < 8:
-        return _reads_as_prose(match.group("value"))
+    """True when an assignment match is a bare token label that names a word, or a word after a
+    colon that reaches eight characters only because its letters are decomposed (`değişti`)."""
     if match.group("sep") != ":":
         return False
+    if len(_composed(match.group("value"))) < 8:
+        return _reads_as_prose(match.group("value"))
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
         return False
     return _reads_as_prose(match.group("value"))
@@ -484,7 +484,10 @@ _QUOTED_AUTHORIZATION = re.compile(
     r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
     r"""(?:[^\s"'\x60\\]*[^\s"'\x60\\,;)\]}])?"""
     r"""|[a-z._~+/=-]{8,}(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60]))))""")
-_KEY_SECRET = r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>])?"""
+# The secret after `key:` in a token header. Not when more words follow on the line: they can belong
+# to a custom literal with spaces, which has to be seen whole.
+_KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
+               r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
                     _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
 
