@@ -61,7 +61,9 @@ py -3 -I -B -X utf8 auto/runner.py view
 
 İsteğe bağlı `chat` izniyle yeni oturumda güncel kartlar istemcinin bağlamına girebilir. `py -3 -I -B -X utf8 chat_setup.py codex` veya `claude` çıktısını inceleyin. Kullanıcının onayıyla Codex için kasadaki `.codex/hooks.json`, Claude Code için `.claude/settings.local.json` dosyasını yedekleyip yalnız üretilen nesneyi `hooks.SessionStart` dizisine bir kez **ekleyin**. Mevcut kancaları koruyun, istemcinin güven onayını tamamlayın. Kasa kökünde yeni oturum açın. Teklif 48 saatlik hakkı kullanabilir. Kartlar kullanıcı adına uygulanmaz.
 
-Görevleri durdurmak için `.\schedule.ps1 -Disable -Apply` kullanın. Araştırma için trial, dönemler için reviews altına DUR adlı boş dosya koyun. chat iznini kapatın ve yalnız eklediğiniz kancayı kaldırın. Devam eden çağrı tamamlanabilir. [Otomasyon, denetim ve geri dönüş](OTOMASYON.md) · [Değişiklikler](CHANGELOG.md)
+Sürekli araştırmayı açmadan da haftalık veya aylık görev kurabilirsiniz. Kurulum denetimi sırasında kapattığınız izinler plandan düşer. Yeni açtığınız izinler için planı yeniden çalıştırın.
+
+Görevleri durdurmak için `.\schedule.ps1 -Disable -Apply` kullanın. Bu işlem ayarlar veya Python kaldırılmış olsa da çalışır. Yeniden açmak için `.\schedule.ps1 -Enable` ile planı görün, ardından `.\schedule.ps1 -Enable -Apply` çalıştırın. Yalnız izinli, bu kuruluma ve aynı Python yoluna ait devre dışı görevler mevcut saatlerinde yeniden açılır. Araştırma için trial, dönemler için reviews altına DUR adlı boş dosya koyun. chat iznini kapatın ve yalnız eklediğiniz kancayı kaldırın. Devam eden çağrı tamamlanabilir. [Otomasyon, denetim ve geri dönüş](OTOMASYON.md) · [Değişiklikler](CHANGELOG.md)
 
 ## Elle kullanım
 
