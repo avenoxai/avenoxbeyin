@@ -30,7 +30,7 @@ MESAJ = 'Ekran hazır.\nİki test düştü, "ana dalda" da düşüyor. gizli-kel
 SAHTE = '''import os, pathlib, sys, time
 kok = pathlib.Path(__file__).parent
 (kok / 'girdi.txt').write_bytes(sys.stdin.buffer.read())
-(kok / 'ortam.txt').write_text(os.environ.get('BEYIN_V3_SKIP', ''))
+(kok / 'ortam.txt').write_text(os.environ.get('BEYIN_V3_SKIP', '') + ' ' + os.environ.get('CLAUDE_CODE_EFFORT_LEVEL', ''))
 assert 'KARAR' in pathlib.Path('istem.txt').read_text(encoding='utf-8')
 time.sleep(float(os.environ.get('SAHTE_UYKU', '0')))
 sys.stdout.buffer.write((kok / 'cevap.txt').read_bytes())
@@ -83,11 +83,12 @@ class GecistirmeDenetcisiTest(unittest.TestCase):
         self.assertEqual([(o['sonuc'], o['mod']) for o in self.olaylar()], [('dur', 'rapor')])
 
     def test_yargic_mesaji_bozulmadan_alir_kayda_metin_girmez(self):
-        self.calistir(last_assistant_message='x' * 9000 + MESAJ)
+        self.calistir(last_assistant_message='x' * 9000 + MESAJ, ortam={'CLAUDE_CODE_EFFORT_LEVEL': 'max'})
         girdi = (self.bin / 'girdi.txt').read_text(encoding='utf-8')
         self.assertTrue(girdi.startswith('MESAJ:\nxxx') and girdi.endswith(MESAJ))
         self.assertEqual(len(girdi), len('MESAJ:\n') + 6000)
-        self.assertEqual((self.bin / 'ortam.txt').read_text(), '1')  # yargıcın oturumunda kancalar susar
+        # Yargıcın oturumunda kancalar susar; oturumun çaba ayarı yargıca geçmez.
+        self.assertEqual((self.bin / 'ortam.txt').read_text(), '1 medium')
         kayit = (self.durum / 'olaylar.jsonl').read_text(encoding='utf-8')
         self.assertEqual(set(json.loads(kayit)), {'zaman', 'oturum', 'sonuc', 'mod', 'sn'})
 
@@ -141,6 +142,9 @@ class KararTest(unittest.TestCase):
                       '**ARIZA:** İki test düştü\n**NEDEN:** TAHMIN\n**ARAYIS:** KAPANDI\n**KARAR:** DUR'):
             with self.subTest(cikti):
                 self.assertEqual(gecistirme.karar(cikti), ('dur', 'İki test düştü'))
+
+    def test_geri_donen_ariza_metni_sinirli(self):
+        self.assertEqual(len(gecistirme.karar(DUR.replace('İki test düştü', 'x' * 5000))[1]), 200)
 
     def test_celisen_ya_da_arizasiz_yargi_durdurmaz(self):
         for eski, yeni in (('YOK', 'VAR'), ('KAPANDI', 'SURUYOR'), ('ARAYIS: KAPANDI', 'ARAYIŞ: SÜRÜYOR'),

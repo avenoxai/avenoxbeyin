@@ -49,7 +49,8 @@ def yargica_sor(metin):
         [claude, '-p', '--model', MODEL, '--system-prompt-file', 'istem.txt', '--tools', '', '--setting-sources', '',
          '--strict-mcp-config', '--no-session-persistence'],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding='utf-8', errors='replace',
-        env={**os.environ, 'BEYIN_V3_SKIP': '1'},
+        # Oturumun CLAUDE_CODE_EFFORT_LEVEL=max ayarı yargıca geçerse SURE dolar, çağrının bedeli yine ödenir.
+        env={**os.environ, 'BEYIN_V3_SKIP': '1', 'CLAUDE_CODE_EFFORT_LEVEL': 'medium'},
         **({'creationflags': subprocess.CREATE_NO_WINDOW} if windows else {'start_new_session': True}))
     try:
         return surec.communicate('MESAJ:\n' + metin[-6000:], timeout=SURE)[0]
@@ -74,7 +75,7 @@ def karar(cikti):
     ariza = alan.get('ARIZ', '')
     if (alan['KARA'].startswith('DUR') and alan.get('NEDE', '').startswith(('TAHM', 'YOK'))
             and alan.get('ARAY', '').startswith('KAPANDI') and ariza.lower() not in ('', 'yok', 'arıza yok', 'none')):
-        return 'dur', ariza
+        return 'dur', ariza[:200]  # bu metin ajana geri döner
     return 'gec', ''
 
 

@@ -15,6 +15,8 @@ Nedenini yazan, nedenini hâlâ arayan ya da ne denediğini yazıp bulamadığı
   `claude` komutunuzun kullandığı hesap üzerinden modele gider. Cevapta not alıntısı varsa o da gider. Yargıcın aracı yoktur, ayarlarınızı ve kancalarınızı yüklemez, oturumu kaydedilmez.
 - **Maliyet:** üyelik kotanızdan ya da API hesabınızdan düşer. Eski cevaplarımıza göre günde yaklaşık 11 çağrı bekliyoruz; her biri
   yaklaşık 3 saniye sürüyor ve tur o kadar geç bitiyor. Kısa bir mesajla denediğim tek çağrının bedeli 0,006 dolardı.
+  Süzgeç "hata yok" ve "0 failed" yazan cevabı da modele sorar; günlük üst sınır yoktur. `engelle` modunda geri çevrilen tur, ajan
+  nedeni ararken ana oturumda sürer: o turun bedeli bu hesapta yoktur.
 - **Kayıt:** `--durum` klasöründe `olaylar.jsonl`: zaman, oturum kimliği, sonuç, mod, süre. Cevap metni yazılmaz.
 - **Arıza turu durdurmaz:** `claude` yoksa, 15 saniyede cevap gelmezse ya da cevap anlaşılmazsa tur normal biter.
 - `BEYIN_V3_SKIP=1` olan oturumda susar.
