@@ -205,6 +205,16 @@ class PlanAndPromptTest(unittest.TestCase):
             empty.write_text("# yalniz aciklama\n", encoding="utf-8")
             with self.assertRaises(kg.Hata):
                 kg.istek_govdesi(empty)
+            # Windows PowerShell 5.1 writes a BOM; the first comment line is still a comment.
+            own.write_bytes("# aciklama\nCount the dogs.\n".encode("utf-8-sig"))
+            self.assertEqual(kg.istek_govdesi(own), "Count the dogs.")
+            self.assertEqual(kg.istek_aciklamasi(own), "aciklama")
+            report = Path(tmp) / "bulgular.json"
+            report.write_bytes(json.dumps({"bulgular": [{"an_sn": 2.0}]}).encode("utf-8-sig"))
+            args = kg.ayristirici().parse_args(["kare", "v.mp4", "--bulgular", str(report)])
+            with patch.object(kg, "kare_cikar", return_value=[]) as cut:
+                kg.komut_kare(args)
+            self.assertEqual(cut.call_args.args[1], [2.0])
 
 
 class StreamAndFindingsTest(unittest.TestCase):
@@ -459,6 +469,13 @@ class FlowWithoutFfmpegTest(unittest.TestCase):
         again = []
         code, _ = self.run_inspect(answer, again, istek="dinle-tekrar")
         self.assertEqual((code, again), (0, []))
+
+    def test_style_file_with_a_bom_reaches_the_prompt_without_it(self):
+        style = self.root / "tarz.txt"
+        style.write_bytes("Sade kurgu.\n".encode("utf-8-sig"))
+        with patch.object(kg, "istem_kur", wraps=kg.istem_kur) as build:
+            self.run_inspect(json.dumps({"findings": []}), [], tarz=str(style))
+        self.assertEqual(build.call_args.args[5], "Sade kurgu.")
 
     def test_changed_source_does_not_reuse_old_answers(self):
         ok = json.dumps({"findings": [], "summary": "none"})
