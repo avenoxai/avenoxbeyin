@@ -26,7 +26,7 @@ from delivery import _ruya3_loose
 
 
 SCHEMA = 1
-INDEX_POLICY = 11
+INDEX_POLICY = 12
 NOTE_SUFFIXES = {".md", ".markdown", ".txt", ".canvas"}
 LINK_RE = re.compile(r"!?\[\[([^\]\n]+)\]\]|\[[^\]\n]*\]\(([^)\n]+)\)")
 HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
