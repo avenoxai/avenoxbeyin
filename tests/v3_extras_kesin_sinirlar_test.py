@@ -86,6 +86,17 @@ class KesinSinirlarTest(unittest.TestCase):
             'git push --force-if-includes origin main', 'git reset -- --hard', 'timeout 60 git push', 'sudo -u git ls', '-f git push -f', 'ls # sonra; git push -f',
             'bash a.sh; git commit -F - <<E\ngit reset --hard anlatımı\nE', 'cat > a.md <<E; bash a.sh\ngit reset --hard\nE'))
 
+    def test_heredoc_ends_where_the_shell_ends_it(self):
+        self.hepsi(None, (
+            'cat > a.md <<\\EOF\ngit push --force\nEOF', "cat > a.md <<'END-OF-NOTE'\ngit push --force\nEND-OF-NOTE",
+            "cat > a.md <<'SON NOT'\ngit reset --hard\nSON NOT", 'cat > a.md <<"EOF.1"\ngit reset --hard\nEOF.1',
+            'cat > a.md <<EOF\n  EOF\ngit push --force\nEOF', 'cat > a.md <<EOF\nEOF \ngit push --force\nEOF',
+            'cat > a.md <<-EOF\n\tgit push --force\n\tEOF', 'cat > a.md <<EOF\r\ngit push --force\r\nEOF\r\n'))
+        self.hepsi('git-destructive', (
+            'cat > a.md <<\\EOF\nx\nEOF\ngit push --force', "cat > a.md <<'END-OF-NOTE'\nx\nEND-OF-NOTE\ngit push --force",
+            'cat > a.md <<EOF\nEOF\ngit push --force\nEOF', 'bash <<\\EOF\ngit reset --hard\nEOF',
+            'cat <<< selam\ngit push --force\nselam'))
+
     def test_code_written_into_the_vault_stops(self):
         self.hepsi('no-code-in-vault', (
             'echo x > a.py', 'echo x >> notlar/a.sh', 'echo x > "notlar/a b.py"', 'echo x | tee -a a.js', 'echo x &> a.py',
