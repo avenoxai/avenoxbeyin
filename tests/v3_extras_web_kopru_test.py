@@ -196,6 +196,27 @@ class WebKopruPackTest(unittest.TestCase):
         # The Turkish durum field is the task's status when status is missing, as the core reads it.
         self.assertIn("- [bekliyor] Onay Bekleyen (`tasks/bekleyen.md`)", lines)
 
+    def test_ozet_says_when_the_task_limit_left_files_out(self):
+        out = self.base / "out" / "BEYIN-OZET.md"
+        for i in range(1, 23):
+            task = self.vault / "tasks" / f"t-{i:02}.md"
+            task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
+            os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
+        # t-21, t-22 and the two tasks of the sample vault are older than the first 20.
+        left = {f"tasks/{name}.md" for name in ("t-21", "t-22", "t-open", "t-done-json")}
+        info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
+        text = out.read_text(encoding="utf-8")
+        self.assertEqual(text.count("- [open] "), 20)
+        self.assertIn("Daha eski 4 görev dosyasına bakılmadı.", text)
+        self.assertEqual({item["source"] for item in info["skipped"] if item["reason"] == "task_limit"}, left)
+        for name in left:
+            (self.vault / name).unlink()
+        info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
+        text = out.read_text(encoding="utf-8")
+        self.assertEqual(text.count("- [open] "), 20)
+        self.assertNotIn("bakılmadı", text)
+        self.assertEqual(info["skipped"], [])
+
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {
             "satirici": ("```npm ci```\n# Satir Ici\n", "Satir Ici"),
