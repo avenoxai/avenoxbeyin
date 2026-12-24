@@ -719,11 +719,13 @@ def _head_triggers_present(db):
 
 
 def _receipt_key(event):
+    """Newest first. A stamp over a day ahead came from a wrong clock and sorts last, or that
+    receipt would stay the latest one until its date."""
     if (isinstance(event, dict) and isinstance(event.get('event_id'), str)
             and isinstance(event.get('summary'), str)):
         instant = _receipt_instant(event.get('created_at'))
         if instant is not None:
-            return instant, event['event_id']
+            return instant.timestamp() <= time.time() + 86400, instant, event['event_id']
 
 
 def _head_locator(rowid, payload, tail):
@@ -749,7 +751,7 @@ def _remember_receipt_head(db, events, *, rescan):
     newest = max((key for event in events if (key := _receipt_key(event))), default=None)
     if newest:
         row = db.execute('SELECT rowid,payload,(SELECT max(rowid) FROM receipts) '
-                         'FROM receipts WHERE id=?', (newest[1],)).fetchone()
+                         'FROM receipts WHERE id=?', (newest[-1],)).fetchone()
         if row and isinstance(row[1], str):
             db.execute('INSERT INTO metadata VALUES (?,?)', (_HEAD_KEY, _head_locator(*row)))
 
@@ -772,7 +774,7 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
         except (ValueError, TypeError, RecursionError):
             return None
         key = _receipt_key(event)
-        if key and key[1] not in withheld and (sessions is None or event.get('session') in sessions):
+        if key and key[-1] not in withheld and (sessions is None or event.get('session') in sessions):
             return (*key, event)
 
     first = None
@@ -780,6 +782,8 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
         payload = _head_payload(db)
         if payload is not None:
             first = candidate(payload)
+            if first and not first[0]:
+                first = None  # saved while the clock was ahead
             if first:
                 yield first
     # Missing, filtered, or withheld at a later live check. Preserve the same
@@ -789,11 +793,11 @@ def _ordered_receipts(db, sessions, withheld, *, use_head):
     def remainder():
         for payload, in db.execute('SELECT payload FROM receipts'):
             item = candidate(payload)
-            if item and (not first or item[1] != first[1]):
+            if item and (not first or item[2] != first[2]):
                 yield item
 
     limit = LATEST_RECEIPT_CANDIDATES - (1 if first else 0)
-    yield from nlargest(limit, remainder(), key=lambda item: item[:2])
+    yield from nlargest(limit, remainder(), key=lambda item: item[:3])
 
 
 def latest_receipts(db, vault, sessions=None, *, current=None):
@@ -821,7 +825,7 @@ def latest_receipts(db, vault, sessions=None, *, current=None):
         end = min(position + batch_size, len(candidates))
         readable = []
         for index in range(position, end):
-            _, ident, event = candidates[index]
+            *_, ident, event = candidates[index]
             source = 'receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md'
             refs = [ref for ref in event.get('refs') or [] if isinstance(ref, str)] if isinstance(event.get('refs'), list) else []
             if len(refs) + 1 > refs_left:
