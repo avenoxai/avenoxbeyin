@@ -1398,6 +1398,28 @@ class SecretFilterTest(unittest.TestCase):
         for fragment in ('Parola99', 'sasecret1', 'ssword123'):
             self.assertNotIn(fragment, content)
 
+    def test_every_field_a_writer_fills_is_redacted(self):
+        save(self.vault, {'secret_filter': True})
+        token = 'ghp_' + 'B' * 36
+        metadata = {'summary': f'Anahtar {token}', 'tags': ['plan', token], 'aliases': [token], 'owner': token,
+                    'baglanti': {'adres': f'https://x.example/?access_token={token}', 'notlar': [[token], {'k': token}]},
+                    'api_key': 'Synth3ticValue99', 'description': 'Parola: gerekli', 'sira': 3, 'taslak': True}
+        self.engine.note_create('notes/ust-bilgi.md', 'Gövde.', metadata=metadata)
+        content = (self.vault / 'notes/ust-bilgi.md').read_text(encoding='utf-8')
+        self.assertNotIn(token, content)
+        self.assertNotIn('Synth3ticValue99', content)
+        for kept in ('Anahtar', 'plan', 'Parola: gerekli', '"sira": 3', '"taslak": true'):
+            self.assertIn(kept, content)
+        words = 'abandon ability able about above absent absorb abstract absurd abuse access accident'.split()
+        self.engine.note_create('notes/kurtarma.md', 'Gövde.', metadata={'seed phrase': words})
+        self.assertNotIn('abstract', (self.vault / 'notes/kurtarma.md').read_text(encoding='utf-8'))
+
+        self.engine.task_create('tasks/sahip.md', 'Gövde.', metadata={
+            'id': 'sahip-1', 'title': 'Görev', 'status': 'active', 'owner': token, 'project': 'atlas'})
+        content = (self.vault / 'tasks/sahip.md').read_text(encoding='utf-8')
+        self.assertNotIn(token, content)
+        self.assertIn('atlas', content)
+
     def test_completion_criterion_is_redacted_like_other_free_text_metadata(self):
         save(self.vault, {'secret_filter': True})
         created = self.engine.task_create('tasks/strict.md', 'Body.', {
