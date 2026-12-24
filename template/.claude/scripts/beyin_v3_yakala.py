@@ -5325,18 +5325,18 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
         badge = keys_text = None
         if source['key']:
             keys = key_label + '+' + source['key'].upper()
-            badge_w = badge_measure(keys) + 16
+            badge_w = _units(badge_measure(keys)) + 16
             badge = _round_rect(canvas, right - badge_w, middle - 10, right, middle + 10, 6, fill=P['key'], outline=P['key_line'])
             keys_text = canvas.create_text(right - badge_w / 2, middle, text=keys, font=badge_font)
             right -= badge_w + 14
         picture = source.get('image')
-        thumb = _image_thumb(root, picture, (56, height - 16 if compact else 38)) if picture else None
+        thumb = _image_thumb(root, picture, (_px(56), _px(height - 16 if compact else 38))) if picture else None
         extras, thumb_item = [], None
         if thumb:
             picture['thumb'] = thumb
             thumb_item = canvas.create_image(right, middle, image=thumb, anchor='e')
             extras.append(thumb_item)
-            right -= thumb.width() + 12
+            right -= _units(thumb.width()) + 12
         # A link shows the address itself, so what will be saved can be checked before Enter.
         value = source['value'] if source['kind'] == 'url' else (source.get('title') or source['value'])
         if picture:
@@ -5347,7 +5347,7 @@ def _windows_source_cards(canvas, root, sources, y, width, pad, key_label='Alt',
         if compact:
             name = _fit(canvas, source['label'], name_font, (right - text_x) * 0.6)
             name_item = canvas.create_text(text_x, middle, anchor='w', font=name_font, text=name)
-            detail_x = text_x + name_measure(name) + 12
+            detail_x = text_x + _units(name_measure(name)) + 12
             detail = canvas.create_text(detail_x, middle, anchor='w', font=detail_font,
                                         text=_fit(canvas, value, detail_font, right - detail_x))
         else:
@@ -6359,6 +6359,35 @@ def _system_theme():
 
 
 PALETTE = dict(PALETTES[_system_theme()])
+UI_SCALE = 1  # physical pixels per layout pixel; only _win_scale changes it, so it stays 1 off Windows
+
+
+def _px(value):
+    """Layout pixels (96 DPI) as physical pixels of the window's monitor; the very same value at 100%."""
+    return value if UI_SCALE == 1 else round(value * UI_SCALE)
+
+
+def _units(pixels):
+    """The way back: a font measurement or a monitor edge in layout pixels."""
+    return pixels if UI_SCALE == 1 else pixels / UI_SCALE
+
+
+def _scale_canvas(canvas):
+    """Take a canvas drawn in layout pixels to physical pixels, once, after its last item.
+
+    Fonts are in points (`tk scaling`) and images are built at their final size: only their place moves.
+    """
+    if UI_SCALE == 1:
+        return
+    options = {'window': ('width', 'height'), 'image': ()}  # anything else has an outline or wrap width
+    for item in canvas.find_all():
+        for option in options.get(canvas.type(item), ('width',)):
+            canvas.itemconfigure(item, **{option: _px(float(canvas.itemcget(item, option)))})
+        # Whole pixels, so not canvas.scale: Tk draws a smoothed polygon on half pixels with wavy edges.
+        canvas.coords(item, *[_px(value) for value in canvas.coords(item)])
+    canvas.configure(width=_px(float(canvas.cget('width'))), height=_px(float(canvas.cget('height'))))
+
+
 KIND_LABEL = {'youtube': 'VİDEO', 'x': 'TWEET', 'mail': 'MAİL', 'github': 'REPO', 'pdf': 'PDF', 'makale': 'SAYFA'}
 
 
@@ -6632,7 +6661,7 @@ def _image_preview(root, picture, entry=None):
     L, T, R, B = work or (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     MW, MH = R - L, B - T
     width, height = picture.get('width') or 1, picture.get('height') or 1
-    scale = _preview_fit(width, height, int(MW * 0.75), int(MH * 0.75) - 30)
+    scale = _preview_fit(width, height, int(MW * 0.75), int(MH * 0.75) - _px(30))
     img = _preview_photo(root, picture, scale)
     if img is None:
         return None
@@ -6654,7 +6683,7 @@ def _image_preview(root, picture, entry=None):
     canvas.pack()
     canvas.create_image(0, 0, image=img, anchor='nw')
     tk.Label(view, text='Tıkla ya da Esc: kapat   ·   %d×%d   ·   %%%d' % (width, height, round(scale * 100)),
-             bg=P['bg'], fg=P['muted'], font=_font(11), height=1).pack(fill='x', ipady=5)
+             bg=P['bg'], fg=P['muted'], font=_font(11), height=1).pack(fill='x', ipady=_px(5))
     view.image = img  # Tk keeps no reference of its own
     own = vars(root).setdefault('_preview_windows', set())
     handles = []
@@ -6765,7 +6794,7 @@ def _fit(canvas, text, font, width):
     fonts = canvas.__dict__.setdefault('_fit_fonts', {})  # dies with its canvas, never shared between Tk roots
     if font not in fonts:  # building a Font is the expensive part; one per window and description
         fonts[font] = tkfont.Font(root=canvas, font=font)
-    measure = fonts[font].measure
+    measure, width = fonts[font].measure, _px(width)
     if measure(text) <= width:
         return text
     low, high = 0, len(text)  # longest prefix that fits with the ellipsis
@@ -7310,12 +7339,14 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
     if windows:
+        _win_scale(root, context.get('hwnd') or 0)  # the monitor is known only now; before the first font
         try:
             work = _win_monitor(context.get('hwnd') or 0) or work
         except Exception:
             pass
-    P, pad = PALETTE, 28 if work[2] - work[0] >= 560 else 20
-    W, max_height = _popup_bounds(work)
+    # Everything below is laid out in 96-DPI pixels; _scale_canvas takes it to the monitor's at the end.
+    P, pad = PALETTE, 28 if _units(work[2] - work[0]) >= 560 else 20
+    W, max_height = _popup_bounds(tuple(_units(edge) for edge in work))
     _window_chrome(root)
     canvas = tk.Canvas(root, width=W, highlightthickness=0, bd=0, bg=P['bg'])
     canvas.pack(fill='both', expand=True)
@@ -7333,8 +7364,8 @@ def popup(vault, context=None, state=None, root=None, session=None):
     y = 64
     field_on = field_off = None
     if windows:  # Tk does not anti-alias polygons on Windows: the field is a smoothed image instead
-        field_on = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['accent'], 1.5, P['bg'])
-        field_off = _aa_round_rect(canvas, W - 2 * pad, 56, 14, P['field'], P['card_line'], 1.5, P['bg'])
+        field_on = _aa_round_rect(canvas, _px(W - 2 * pad), _px(56), _px(14), P['field'], P['accent'], _px(1.5), P['bg'])
+        field_off = _aa_round_rect(canvas, _px(W - 2 * pad), _px(56), _px(14), P['field'], P['card_line'], _px(1.5), P['bg'])
     if field_on is not None and field_off is not None:
         field = canvas.create_image(pad, y, image=field_on, anchor='nw')
         field_focus = lambda on: canvas.itemconfigure(field, image=field_on if on else field_off)
@@ -7388,7 +7419,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
         scrolling = content_height > room
         rows = tk.Canvas(root, width=W - 2 * pad, height=viewport, highlightthickness=0, bd=0, bg=P['bg'])
         canvas.create_window(pad, y, window=rows, anchor='nw', width=W - 2 * pad, height=viewport)
-        rows.configure(scrollregion=(0, 0, W - 2 * pad, scroll_height))
+        rows.configure(scrollregion=(0, 0, _px(W - 2 * pad), _px(scroll_height)))
 
         def reveal(row):
             if scrolling:
@@ -7397,6 +7428,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
         _windows_source_cards(rows, root, sources, 1, W - 2 * pad, 1,
                               key_label='Option' if sys.platform == 'darwin' and os.name != 'nt' else 'Alt',
                               entry=entry, reveal=reveal, layout=layout)
+        _scale_canvas(rows)
         if scrolling:
             def scroll(event):
                 step = -1 if getattr(event, 'num', 0) == 4 or getattr(event, 'delta', 0) > 0 else 1
@@ -7428,7 +7460,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
         _round_rect(canvas, pad, y, W - pad, y + card_h, 12, fill=P['card'], outline=P['card_line'])
         chip_font = _font(10, 'bold')
         import tkinter.font as tkfont
-        chip_w = tkfont.Font(root=root, font=chip_font).measure(kind) + 18
+        chip_w = _units(tkfont.Font(root=root, font=chip_font).measure(kind)) + 18
         chip_y = y + (20 if card_h > 56 else card_h / 2) + (8 if card_h > 56 else 0)
         _round_rect(canvas, pad + 16, chip_y - 11, pad + 16 + chip_w, chip_y + 11, 8, fill=P['chip'], outline='')
         canvas.create_text(pad + 16 + chip_w / 2, chip_y, text=kind, fill=P['chip_text'], font=chip_font)
@@ -7481,9 +7513,9 @@ def popup(vault, context=None, state=None, root=None, session=None):
 
     def keycap(x_right, key, label):
         import tkinter.font as tkfont
-        label_w = tkfont.Font(root=root, font=_font(12)).measure(label)
+        label_w = _units(tkfont.Font(root=root, font=_font(12)).measure(label))
         canvas.create_text(x_right, footer_y, text=label, anchor='e', fill=P['soft'], font=_font(12))
-        key_w = tkfont.Font(root=root, font=_font(11, 'bold')).measure(key) + 14
+        key_w = _units(tkfont.Font(root=root, font=_font(11, 'bold')).measure(key)) + 14
         x2 = x_right - label_w - 8
         _round_rect(canvas, x2 - key_w, footer_y - 11, x2, footer_y + 11, 6, fill=P['key'], outline=P['key_line'])
         canvas.create_text(x2 - key_w / 2, footer_y, text=key, fill=P['soft'], font=_font(11, 'bold'))
@@ -7724,9 +7756,11 @@ def popup(vault, context=None, state=None, root=None, session=None):
     canvas.bind('<B1-Motion>', drag_move)
     canvas.bind('<ButtonRelease-1>', drag_end)
 
+    _scale_canvas(canvas)
     root.update_idletasks()
-    x, top = _popup_position(work, W, height)
-    root.geometry('%dx%d' % (W, height) if windows else '%dx%d+%d+%d' % (W, height, x, top))
+    size = _px(W), _px(height)
+    x, top = _popup_position(work, *size)
+    root.geometry('%dx%d' % size if windows else '%dx%d+%d+%d' % (*size, x, top))
     try:
         root.attributes('-alpha', 0.0)
         root.attributes('-topmost', True)
@@ -7743,7 +7777,7 @@ def popup(vault, context=None, state=None, root=None, session=None):
     if windows:
         try:
             _win_managed_chrome(root)
-            _win_place(root, x, top, W, height)
+            _win_place(root, x, top, *size)
         except Exception:
             pass  # a regular managed frame is safer than a non-activatable invisible palette
 
@@ -9272,17 +9306,40 @@ def _win_hwnd(root):
 def _win_dpi():
     """Set this GUI thread before Tk creates any HWND. Reader helpers set their own context.
 
-    The windows are laid out in 96-DPI pixels while Tk sizes fonts in points, so the thread stays
-    DPI-unaware: Windows scales the whole window and, with GDI scaling, still draws text and lines
-    at the display's DPI. A per-monitor-aware thread doubled the fonts at 200% inside unscaled cards.
+    A DPI-unaware window is stretched by Windows and its text turns soft (#1672), so the thread works in
+    physical pixels. The layout is written in 96-DPI pixels while Tk sizes fonts in points: awareness alone
+    doubled the fonts at 200% inside unscaled cards, so a window also needs _win_scale before its first font.
     """
     try:
         import ctypes as C
         user = C.WinDLL('user32')
         user.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
         user.SetThreadDpiAwarenessContext.restype = C.c_void_p
-        if not user.SetThreadDpiAwarenessContext(C.c_void_p(-5)):  # UNAWARE_GDISCALED, Windows 10 1809+
-            user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: bitmap-scaled, same layout
+        if not user.SetThreadDpiAwarenessContext(C.c_void_p(-4)):  # PER_MONITOR_AWARE_V2, Windows 10 1703+
+            user.SetThreadDpiAwarenessContext(C.c_void_p(-1))  # UNAWARE: stretched, and _win_scale reads 96
+    except (OSError, AttributeError):
+        pass
+
+
+def _win_scale(root, hwnd):
+    """Set UI_SCALE and Tk's points for the monitor that shows `hwnd` (the primary one without it).
+
+    A warm window is created before its monitor is known and Tk starts with the primary display's DPI, so
+    this runs for each window, not at start-up. An unaware thread reads 96 here: factor 1, today's layout.
+    """
+    global UI_SCALE
+    UI_SCALE = 1
+    try:
+        import ctypes as C
+        user, shcore = C.WinDLL('user32'), C.WinDLL('shcore')
+        user.MonitorFromWindow.argtypes, user.MonitorFromWindow.restype = [C.c_void_p, C.c_uint32], C.c_void_p
+        shcore.GetDpiForMonitor.argtypes = [C.c_void_p, C.c_int, C.POINTER(C.c_uint), C.POINTER(C.c_uint)]
+        across, down = C.c_uint(96), C.c_uint(96)
+        monitor = user.MonitorFromWindow(hwnd or None, 2 if hwnd else 1)  # NEAREST, PRIMARY
+        shcore.GetDpiForMonitor(monitor, 0, C.byref(across), C.byref(down))  # EFFECTIVE; 96 stays on failure
+        dpi = across.value or 96
+        root.tk.call('tk', 'scaling', dpi / 72)
+        UI_SCALE = dpi / 96
     except (OSError, AttributeError):
         pass
 

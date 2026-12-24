@@ -774,14 +774,17 @@ def window(vault, state, ui, graphical=False):
             work = None
     if not work:
         work = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
-    W, _height = ui._popup_bounds(work)
-    pad = 24
+    if windows:
+        ui._win_scale(root, owner_hwnd)  # before the first font; `work` and the side anchor are physical pixels
+    px = ui._px  # layout pixels to the monitor's; the same number at 100% and off Windows
+    W = px(ui._popup_bounds(tuple(ui._units(edge) for edge in work))[0])
+    pad = px(24)
     frame = tk.Frame(root, bg=P['bg'], highlightthickness=1, highlightbackground=P['line'])
     frame.pack(fill='both', expand=True)
     if windows:
         # Match Yakala on Windows: custom title row with drag and close; native frame is stripped below.
         header = tk.Frame(frame, bg=P['bg'], cursor='fleur')
-        header.pack(fill='x', padx=pad, pady=(18, 10))
+        header.pack(fill='x', padx=pad, pady=(px(18), px(10)))
         title = tk.Label(header, text='✻  Hatırla', bg=P['bg'], fg=P['text'], font=ui._serif(17), anchor='w',
                          cursor='fleur')
         title.pack(side='left')
@@ -815,15 +818,15 @@ def window(vault, state, ui, graphical=False):
                      exportselection=False)  # a selected query never reaches X11 PRIMARY
     smooth = windows and hasattr(ui, '_aa_round_rect') and hasattr(tk, 'Canvas')
     if smooth:  # a smoothed rounded field, as in the capture window
-        field_w, field_h = W - 2 * pad, 48
+        field_w, field_h = W - 2 * pad, px(48)
         field = tk.Canvas(frame, width=field_w, height=field_h, bg=P['bg'], highlightthickness=0, bd=0)
-        field_on = ui._aa_round_rect(field, field_w, field_h, 12, P['field'], P['accent'], 1.5, P['bg'])
-        field_off = ui._aa_round_rect(field, field_w, field_h, 12, P['field'], P['card_line'], 1.5, P['bg'])
+        field_on = ui._aa_round_rect(field, field_w, field_h, px(12), P['field'], P['accent'], px(1.5), P['bg'])
+        field_off = ui._aa_round_rect(field, field_w, field_h, px(12), P['field'], P['card_line'], px(1.5), P['bg'])
         smooth = field_on is not None and field_off is not None
     if smooth:
         field_bg = field.create_image(0, 0, image=field_on, anchor='nw')
         entry.configure(bd=0, highlightthickness=0)
-        field.create_window(14, field_h // 2, window=entry, anchor='w', width=field_w - 28)
+        field.create_window(px(14), field_h // 2, window=entry, anchor='w', width=field_w - px(28))
         field.pack(fill='x', padx=pad)
         entry.lift(field)
         entry.bind('<FocusIn>', lambda _e: field.itemconfigure(field_bg, image=field_on), add='+')
@@ -850,43 +853,43 @@ def window(vault, state, ui, graphical=False):
     # A Label, not a Text: the passage cannot be selected, so Kopyala is the only way out (no native
     # copy without the log, no X11 PRIMARY selection).
     preview = tk.Label(frame, bg=P['card'], fg=P['text'], font=ui._font(13), anchor='nw', justify='left',
-                       wraplength=W - 2 * pad - 24, padx=12, pady=10, text='')
+                       wraplength=W - 2 * pad - px(24), padx=px(12), pady=px(10), text='')
     where = tk.Label(frame, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w', justify='left',
                      wraplength=W - 2 * pad)
     preview_box = None
     if smooth:  # the passage sits on a smoothed card
         preview_w = W - 2 * pad
         preview_box = tk.Canvas(frame, width=preview_w, height=40, bg=P['bg'], highlightthickness=0, bd=0)
-        preview.configure(wraplength=preview_w - 16 - 24)
+        preview.configure(wraplength=preview_w - px(16) - px(24))
         preview_card = preview_box.create_image(0, 0, anchor='nw')
-        preview_box.create_window(8, 4, window=preview, anchor='nw', width=preview_w - 16)
+        preview_box.create_window(px(8), px(4), window=preview, anchor='nw', width=preview_w - px(16))
         preview.lift(preview_box)
         drawn = {'height': None}
 
         def redraw_card(_event=None):
-            height = preview.winfo_reqheight() + 8
+            height = preview.winfo_reqheight() + px(8)
             if drawn['height'] != height:
                 drawn['height'] = height
                 preview_box.configure(height=height)
                 preview_box.itemconfigure(preview_card, image=ui._aa_round_rect(
-                    preview_box, preview_w, height, 12, P['card'], P['card_line'], 1, P['bg']))
+                    preview_box, preview_w, height, px(12), P['card'], P['card_line'], px(1), P['bg']))
         preview.bind('<Configure>', redraw_card)
     footer = tk.Frame(frame, bg=P['bg'])
-    footer.pack(fill='x', side='bottom', padx=pad, pady=(10, 14))
+    footer.pack(fill='x', side='bottom', padx=pad, pady=(px(10), px(14)))
     status = tk.Label(footer, bg=P['bg'], fg=P['muted'], font=ui._font(11), anchor='w',
                       text='Yaz, Enter ile ara.')
     status.pack(side='left')
     freshness = tk.Label(footer, bg=P['bg'], fg=P['faint'], font=ui._font(10), anchor='w', text='Dizin güncelleniyor…')
-    freshness.pack(side='left', padx=(12, 0))
-    button = tk.Label(footer, text='Kopyala', bg=P['key'], fg=P['faint'], font=ui._font(12, 'bold'), padx=12, pady=4,
+    freshness.pack(side='left', padx=(px(12), 0))
+    button = tk.Label(footer, text='Kopyala', bg=P['key'], fg=P['faint'], font=ui._font(12, 'bold'), padx=px(12), pady=px(4),
                       cursor='hand2')
     pill_image = ui._aa_round_rect(footer, 1, 1, 0, P['key'], P['key_line'], 1, P['bg']) if smooth else None
     if pill_image is not None:  # a smoothed pill behind the copy button
         import tkinter.font as tkfont
-        pill_w = tkfont.Font(root=root, font=ui._font(12, 'bold')).measure('Kopyala') + 28
-        pill_h = 32
+        pill_w = tkfont.Font(root=root, font=ui._font(12, 'bold')).measure('Kopyala') + px(28)
+        pill_h = px(32)
         pill = tk.Canvas(footer, width=pill_w, height=pill_h, bg=P['bg'], highlightthickness=0, bd=0, cursor='hand2')
-        pill.create_image(0, 0, anchor='nw', image=ui._aa_round_rect(pill, pill_w, pill_h, 8, P['key'], P['key_line'], 1, P['bg']))
+        pill.create_image(0, 0, anchor='nw', image=ui._aa_round_rect(pill, pill_w, pill_h, px(8), P['key'], P['key_line'], px(1), P['bg']))
         button.configure(padx=0, pady=0)
         pill.create_window(pill_w // 2, pill_h // 2, window=button)
         pill.pack(side='right')
@@ -912,9 +915,9 @@ def window(vault, state, ui, graphical=False):
 
     def reveal():
         if not found['shown']:
-            listing.pack(fill='x', padx=pad, pady=(12, 6))
+            listing.pack(fill='x', padx=pad, pady=(px(12), px(6)))
             (preview_box or preview).pack(fill='x', padx=pad)
-            where.pack(fill='x', padx=pad, pady=(6, 0))
+            where.pack(fill='x', padx=pad, pady=(px(6), 0))
             found['shown'] = True  # no fixed height: the window grows to the list and the preview
 
     def clear(message, colour=None):
@@ -1101,9 +1104,9 @@ def window(vault, state, ui, graphical=False):
     # Beside Yakala every way out returns to its note field: Esc, Kopyala, the drawn × and Alt+F4.
     root.protocol('WM_DELETE_WINDOW', close_escape if side_mode else root.destroy)
     root.minsize(W, 1)
-    x, top = ui._popup_position(work, W, 460)
+    x, top = ui._popup_position(work, W, px(460))
     if side_anchor:
-        placed = _side_position(side_anchor, work, W, 460)
+        placed = _side_position(side_anchor, work, W, px(460), px(16))
         if placed is not None:
             x, top = placed
     if windows and (x < 0 or top < 0):

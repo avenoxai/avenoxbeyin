@@ -722,6 +722,7 @@ class PopupWiringTest(ScreenshotFiles, unittest.TestCase):
         platform_patches = contextlib.ExitStack()
         platform_patches.enter_context(patch.object(sys, 'platform', platform or sys.platform))
         platform_patches.enter_context(patch.object(yakala, '_style_mac'))
+        platform_patches.enter_context(patch.object(yakala, '_win_scale'))
         if platform in ('darwin', 'linux') and os.name == 'nt':
             # The commit lock's OS primitive belongs to the real host; Windows has no fcntl.
             platform_patches.enter_context(

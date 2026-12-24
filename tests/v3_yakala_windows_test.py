@@ -456,17 +456,15 @@ class WindowsCaptureModelTest(unittest.TestCase):
             self.assertEqual(yakala._win_monitor(42), (-1920, 0, 0, 1040))
         user.MonitorFromWindow.assert_called_once_with(42, 2)
 
-    def test_window_thread_lets_windows_scale_the_layout(self):
-        # The popup lays out in fixed pixels while Tk sizes fonts in points. On a per-monitor-aware
-        # thread at 200% the pixels stay raw and the fonts double, so text overflowed every card.
-        # GDI scaling keeps the layout at 96 DPI and has Windows draw text and lines at the real DPI.
-        for returned, expected in ((1, [-5]), (None, [-5, -1])):
+    def test_window_thread_works_in_physical_pixels_or_stays_unaware(self):
+        # Windows stretches an unaware window and its text turns soft (#1672). _win_scale brings the layout
+        # to the same pixels; where Windows refuses per-monitor awareness it reads 96 and nothing changes.
+        for returned, expected in ((1, [-4]), (None, [-4, -1])):
             user = Mock()
             user.SetThreadDpiAwarenessContext.return_value = returned
             with self.subTest(returned=returned), patch.object(ctypes, 'WinDLL', return_value=user, create=True):
                 yakala._win_dpi()
                 requested = [call.args[0].value for call in user.SetThreadDpiAwarenessContext.call_args_list]
-                # never -4: before Windows 10 1809 it stays unaware, not raw pixels
                 self.assertEqual(requested, [ctypes.c_void_p(value).value for value in expected])
 
     @unittest.skipUnless(WINDOWS, 'Windows DPI contexts')
@@ -486,7 +484,9 @@ class WindowsCaptureModelTest(unittest.TestCase):
                 return
             try:
                 root.withdraw()
-                seen['scaling'] = float(root.tk.call('tk', 'scaling'))
+                self.addCleanup(setattr, yakala, 'UI_SCALE', 1)
+                yakala._win_scale(root, 0)
+                seen['scaling'] = float(root.tk.call('tk', 'scaling')) / yakala.UI_SCALE
             finally:
                 root.destroy()
         worker = threading.Thread(target=build, daemon=True)  # a stuck Tk must not hold the interpreter open
