@@ -434,7 +434,8 @@ class IngestHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length)
             if len(raw) != length:
                 raise ValueError("Incomplete request body")
-            body = raw.decode("utf-8", errors="strict")
+            # A BOM (a file saved by Notepad or PowerShell 5, sent as is) is not part of the capture.
+            body = raw.decode("utf-8-sig", errors="strict")
         except UnicodeDecodeError:
             self.close_connection = True
             self._send_json(400, {"error": "bad_request", "message": "Invalid UTF-8 payload"})
