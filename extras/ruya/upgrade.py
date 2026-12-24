@@ -49,6 +49,11 @@ RELEASES = (BASE, PREVIOUS, *(dict(PREVIOUS, **changed) for changed in (
         "README.md": "43baa1925fcc23d51278e732a612f9482dbcea414703b40b7c90fb526236f32c",
     },
 )))
+# Every later package, as pack_digest() by Beyin version. tests/v3_ruya_package_test.py asks for the next line.
+PUBLISHED = {
+    "3.31.0": "4d116ed520e8bedbae18c9d8e45fdd19bcb69d41f5b3767097ced0ccd90cc442",
+    "3.32.0": "3472d830c8922de05d0efafc92f783398d6de2208d0c21a3b6db55b3538bc0a8",
+}
 SOURCE = Path(__file__).resolve().parent
 
 
@@ -64,15 +69,24 @@ def files(folder, *, normalize=True):
     for p in folder.iterdir():
         if p.is_dir() and p.resolve(strict=True) == p and not p.is_symlink():
             if folder.name in ("auto","research") or p.name not in ("auto","research"):
-                raise ValueError("unexpected directory")
+                raise ValueError(f"unexpected directory: {p}")
             for name, digest in files(p,normalize=normalize).items():
                 result[p.name+"/"+name] = digest
             continue
         if p.resolve(strict=True) != p or not p.is_file() or p.stat().st_nlink != 1:
-            raise ValueError("unexpected entry")
+            raise ValueError(f"unexpected entry: {p}")
         data = p.read_bytes()
         result[p.name] = sha256(data.replace(b"\r\n", b"\n") if normalize else data).hexdigest()
     return result
+
+
+def pack_digest(pack):
+    return sha256("".join(f"{name}\0{pack[name]}\n" for name in sorted(pack)).encode("utf8")).hexdigest()
+
+
+def known(pack):
+    """Whether these files are a published package that nobody edited."""
+    return pack in RELEASES or pack_digest(pack) in PUBLISHED.values()
 
 
 def swap(target, source, expected, replacement):
@@ -148,14 +162,21 @@ def apply(vault, *, write=False, rollback=False):
     # packages, so running the command again finishes the rest. Any other mix stays manual.
     waiting = [p for p, pack in found.items() if (pack == current) == rollback]
     originals = [pack for pack in found.values() if pack != current]
-    if not (waiting or held) or any(pack not in RELEASES or pack != originals[0] for pack in originals):
+    edited = [p.relative_to(vault).as_posix() for p, pack in found.items() if pack != current and not known(pack)]
+    if edited:
+        raise ValueError(
+            f"unexpected installation: {', '.join(edited)} yayımlanmış bir Rüya paketine uymuyor. Dosyalarınız olduğu gibi duruyor. "
+            "Düzenlemenizi korumak için .agents/skills, .claude/skills ve .kiro/skills altındaki ruya girişlerini kasanın dışına taşıyın. "
+            + ("Sonra .ruya-backup-* klasöründeki özgün kopyayı elle yerine koyun." if rollback else
+               "Sonra kur.py install --apply ile yeni paketi kurun ve düzenlemenizi ona yeniden uygulayın."))
+    if not (waiting or held) or any(pack != originals[0] for pack in originals):
         raise ValueError("unexpected installation, inspect manually")
     old_pack = originals[0] if originals else None
     plan = []
     for target in waiting:
         source = SOURCE
         if rollback:
-            backups = [p for p in target.parents[1].glob(".ruya-backup-*") if files(p) in RELEASES]
+            backups = [p for p in target.parents[1].glob(".ruya-backup-*") if known(files(p))]
             if not backups:
                 raise ValueError("identify the original backup manually")
             source = min(backups)
