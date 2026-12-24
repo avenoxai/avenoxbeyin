@@ -44,7 +44,8 @@ def context(vault, state, event, payload):
     if event == "UserPromptSubmit" and (not prompt or isinstance(prompt, str) and not prompt.strip()):
         payload["prompt"] = os.environ.get("USER_PROMPT", "")
     hook = Path(__file__).with_name("beyin_v3_hook.py")
-    command = [sys.executable, str(hook), "--vault", str(vault), "--state", str(state),
+    no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []  # the hook keeps compiled modules
+    command = [sys.executable, *no_bytecode, str(hook), "--vault", str(vault), "--state", str(state),
                "--harness", "kiro", "--event", event]
     try:
         result = subprocess.run(command, input=json.dumps(payload), text=True,

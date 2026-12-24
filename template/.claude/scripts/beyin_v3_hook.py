@@ -14,6 +14,12 @@ if __name__ == "__main__" and sys.path and not getattr(sys.flags, "safe_path", F
             exec(compile(source.read(), guard.__file__, "exec", dont_inherit=True), guard.__dict__)
         if guard.protect(folder) is not True:
             return False
+        try:  # reuse compiled modules between prompts, from a folder next to the state folder
+            path = __import__("os").path
+            options = {name: sys.argv[sys.argv.index(name) + 1] for name in ("--state", "--vault")}
+            guard.cache_in(options["--state"], options["--vault"], path.dirname(path.dirname(folder)))
+        except Exception:
+            pass  # without the cache every process compiles its modules, as before
         sys.modules["beyin_v3_import_guard"] = guard
         return True
     _folder = sys.path.pop(0)
@@ -2368,7 +2374,9 @@ def main(*, grant_origin=None, gate=None):
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
             sync_note = STATE_WRITE_REFUSED_NOTE
-        command = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault),
+        # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
+        no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
+        command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
             command.append("--maintenance")  # no hook waits for this worker
