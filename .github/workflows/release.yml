@@ -82,7 +82,8 @@ jobs:
     # Allow the complete test suite and downstream checks on slower native runners.
     # The 15-minute Linux budget timed out during the suite in run 43239032499.
     # The 60-minute Windows budget timed out in run 48634911852 (3.25.0): the suite alone took 59 minutes.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 45 }}
+    # The 90-minute Windows budget was nearly used up by the 3.32.0 and 3.33.0 runs; a slow runner must not stop a release.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}
     strategy:
       fail-fast: false
       matrix:
