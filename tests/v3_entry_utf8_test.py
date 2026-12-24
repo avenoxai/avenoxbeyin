@@ -45,6 +45,24 @@ class InstalledHumanUtf8Test(unittest.TestCase):
                     self.assertIn(summary.encode('utf-8'), output)
                     self.assertIn(source.encode('utf-8'), output)
 
+    def test_bridge_management_reports_turkish_project_roots_in_cp1252_redirects(self):
+        with tempfile.TemporaryDirectory(prefix='v3-bridge-utf8-') as tmp:
+            root = Path(tmp)
+            vault, state, project = root / 'vault', root / 'state', root / 'Projelerim İş'
+            vault.mkdir()
+            project.mkdir()
+            env = isolated_env(root / 'home')
+            installed = install(vault, state, env)
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            env = dict(env, PYTHONIOENCODING='cp1252')
+            for harness, action in (('claude', '--install'), ('opencode', '--print-config'),
+                                    ('openbot', '--install'), ('openbot', '--uninstall')):
+                with self.subTest(harness=harness, action=action):
+                    done = run_python(vault / 'beyin.py', ['bridge', '--harness', harness,
+                                      '--project-root', project, action], vault, env)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertIn('Projelerim İş', done.stdout.decode('utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()
