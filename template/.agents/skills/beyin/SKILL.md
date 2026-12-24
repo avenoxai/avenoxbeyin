@@ -133,7 +133,7 @@ Oturum hedefi: Checkpoint çıktısındaki hedefte adı geçmeyen notları kulla
 
 ## Opsiyonel Jev ve kaynaklı karar incelemesi
 
-Jev varsayılan kapalıdır. Kullanıcı istemeden açma, API anahtarı isteme veya her tur yeni danışma işi kurma. Kullanıcı kapatmayı istediğinde `python3 beyin.py jev off` çalıştır ve sonucu doğrula. Otomatik tur danışması ayrıca `jev on --enable auto_context` gerektirir.
+Jev varsayılan kapalıdır. Kullanıcı istemeden açma, API anahtarı isteme veya her tur yeni danışma işi kurma. Kullanıcı kapatmayı istediğinde `python3 beyin.py jev off` çalıştır ve sonucu doğrula. Otomatik tur danışması ayrıca `jev on --enable auto_context` gerektirir. Varsayılan V3 motoru Luna, Sonnet veya başka bir modele otomatik çağrı yapmaz. Kullanıcının ayrıca açıkça etkinleştirdiği Jev auto_context özelliği bunun dışında, sınırlı ve opsiyonel uzak danışmadır.
 
 Laya yalnız gölge modda çalışır: puanları ölçüm için kaydedilir, hiçbir sonucu değiştirmez; `jev on --provider laya` reddedilir (`laya_shadow_only`). Gönderim kuralları Jev ile aynıdır.
 

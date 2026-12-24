@@ -2482,7 +2482,7 @@ def main(argv=None):
         if guide:  # The beyin skill's steps: text beside the runtime, so no state, index or CLI is needed.
             _guard_scripts_folder(vault / '.claude/scripts')
             import beyin_v3_rehber
-            return beyin_v3_rehber.main(argv[1:], vault, force_json)
+            return beyin_v3_rehber.main(argv[1:], vault, force_json, print_error)
         try:  # shown only; a stamp that does not decode is unknown, as in --version
             installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
         except (OSError, UnicodeError):

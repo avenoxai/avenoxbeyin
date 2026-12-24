@@ -152,17 +152,22 @@ def sections(vault):
     return found
 
 
-def main(names, vault, as_json=False):
+def main(names, vault, as_json, print_error):
     found = sections(vault)
     unknown = [name for name in names if name not in found]
+    listing = '\n'.join(['Kullanım: beyin.py rehber <ad> [<ad> ...]', *(f'- {name}: {when}' for name, (when, _) in found.items())])
+    if unknown:  # nothing is handed out for a call that is partly wrong
+        message = 'Bu kasada olmayan bölüm: ' + ', '.join(unknown)
+        if as_json:
+            print_error({'error': 'SystemExit', 'message': message + '. Olanlar: ' + ', '.join(found)})
+        else:
+            print(listing + '\n' + message, file=sys.stderr)
+        return 2
     if as_json:
-        print(json.dumps({name: found[name][1] for name in names if name in found} if names else
-                         {name: when for name, (when, _) in found.items()}, ensure_ascii=True, indent=2))
-    elif not names or unknown:
-        print('\n'.join(['Kullanım: beyin.py rehber <ad> [<ad> ...]', *(f'- {name}: {when}' for name, (when, _) in found.items())]),
-              file=sys.stderr if unknown else sys.stdout)
-    else:
+        print(json.dumps({name: found[name][1] for name in names} or {name: when for name, (when, _) in found.items()},
+                         ensure_ascii=True, indent=2))
+    elif names:
         print('\n'.join(f'# beyin: {name}\n\n{found[name][1]}' for name in names), end='')
-    if unknown:
-        print('Bu kasada olmayan bölüm: ' + ', '.join(unknown), file=sys.stderr)
-    return 2 if unknown else 0
+    else:
+        print(listing)
+    return 0

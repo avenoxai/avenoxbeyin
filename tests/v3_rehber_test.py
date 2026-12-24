@@ -29,6 +29,7 @@ ALSO_GUARDED = (
     'Önce `python3 beyin.py preferences`', 'Seyrek kontrol veya manuel modda', 'İstek olmadan ücretli',
     'Checkpoint çıktısındaki hedefte', 'Hedefi paylaşılan Last-Session', 'Kullanıcı istemeden açma, API',
     'Kullanıcı kapatmayı istediğinde', 'Otomatik tur danışması', 'Gönderim kuralları',
+    'Varsayılan V3 motoru Luna, Sonnet', 'Kullanıcının ayrıca açıkça etkinleştirdiği Jev auto_context',
     'Kullanıcı bu danışmanı etkinleştirmişse', 'Geçici fikirleri tercihe')
 
 
@@ -117,9 +118,13 @@ class RehberTest(unittest.TestCase):
             self.assertEqual(two.stdout.decode('utf-8').replace('\r\n', '\n'),
                              ''.join(f'# beyin: {name}\n\n{given[name][1]}' + end for name, end in (('gorev', '\n'), ('kapanis', ''))))
         self.assertEqual(json.loads(self.run_guide('kural', '--json').stdout), {'kural': given['kural'][1]})
-        wrong = self.run_guide('gorev', 'yok')
-        self.assertEqual((wrong.returncode, wrong.stdout), (2, b''))
-        self.assertIn('Bu kasada olmayan bölüm: yok', wrong.stderr.decode('utf-8'))
+        # One wrong name: nothing is handed out, and --json keeps the CLI's usage error object.
+        for flags in ((), ('--json',)):
+            wrong = self.run_guide('gorev', 'yok', *flags, PYTHONIOENCODING='cp1254')
+            self.assertEqual((wrong.returncode, wrong.stdout), (2, b''))
+            self.assertIn('Bu kasada olmayan bölüm: yok', wrong.stderr.decode('utf-8'))
+        error = json.loads(wrong.stderr)
+        self.assertEqual((set(error), error['error']), ({'error', 'message'}, 'SystemExit'))
         self.assertEqual(snapshot(self.base), before)
 
     def test_switched_off_identity_protocol_is_not_handed_out(self):
