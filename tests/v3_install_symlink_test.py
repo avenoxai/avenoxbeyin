@@ -126,7 +126,8 @@ class LinkedSkillsRootTest(unittest.TestCase):
 
     def link(self, name, target):
         try:
-            (self.vault / name).symlink_to(target, target_is_directory=True)
+            # Path: Windows cannot follow a link whose target is written with '/'.
+            (self.vault / name).symlink_to(Path(target), target_is_directory=True)
         except OSError:
             self.skipTest('symlinks unavailable')
 
