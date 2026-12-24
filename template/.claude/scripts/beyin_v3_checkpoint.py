@@ -464,6 +464,20 @@ def _learning_source(sync, source):
     return relative
 
 
+_REQUEST_FIELDS = ("card", "threads", "learn", "receipt", "chat_trace", "now")
+_CARD_FIELDS = ("label", "title", "body", "include_goal")
+_THREAD_FIELDS = ("heading", "old", "new", "next_step")
+
+
+def _known_fields(value, known, where):
+    # A misspelled field used to be skipped: `card.text` wrote an empty card over this
+    # session's previous one and `receipts` recorded nothing, both reported as succeeded.
+    unknown = sorted(str(key) for key in value if key not in known) if isinstance(value, dict) else []
+    if unknown:
+        raise ValueError(f"checkpoint {where} has unknown field: {', '.join(unknown)} "
+                         f"(known: {', '.join(known)}); nothing was written")
+
+
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
     """Execute a unified session checkpoint handoff.
 
@@ -479,6 +493,10 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
     state = Path(state).resolve()
     if not isinstance(request, dict):
         raise ValueError("checkpoint request must be an object")
+    _known_fields(request, _REQUEST_FIELDS, "request")
+    _known_fields(request.get("card"), _CARD_FIELDS, "card")
+    for item in request.get("threads") if isinstance(request.get("threads"), list) else ():
+        _known_fields(item, _THREAD_FIELDS, "threads item")
 
     now_str = request.get("now")
     if now_str:

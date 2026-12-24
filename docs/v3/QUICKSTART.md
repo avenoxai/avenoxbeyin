@@ -313,7 +313,9 @@ python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURU
 python3 beyin.py checkpoint --file kontrol.json --harness claude --session OTURUM_KIMLIGI --json
 ```
 
-`--file -` JSON'u standart girdiden okur. Her adım isteğe bağlıdır.
+`--file -` JSON'u standart girdiden okur. Her adım isteğe bağlıdır. İstekte,
+`card` içinde ya da bir `threads` maddesinde tanınmayan bir alan adı varsa (ör.
+`body` yerine `text`) komut hiçbir şey yazmadan hata verir.
 Varsa gerçek oturum kimliğini kullan. Oturum kimliği komut satırında verilmezse
 CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olmadan
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
