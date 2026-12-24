@@ -1506,7 +1506,8 @@ def url_slug(url):
         return slug('x-' + parts.path.strip('/').split('/')[0] + '-' + key[2:])
     host = (parts.hostname or 'link').lower().removeprefix('www.').split('.')[0]
     tail = next((seg for seg in reversed(parts.path.split('/')) if seg), '')
-    return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', tail))
+    # Browsers copy non-ASCII paths percent-encoded: %C4%B0stanbul is İstanbul, not c4-b0stanbul.
+    return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', unquote(tail)))
 
 
 def _first_line(text, limit=80):
