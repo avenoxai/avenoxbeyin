@@ -686,15 +686,19 @@ def jbytes(value):
 def commands(argv):
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
+    # The shape beyin_v3_bridge.shell_command writes: once the hook script is gone (a renamed, moved or
+    # deleted vault) the command exits 0 and runs nothing. The interpreter would exit 2 on the missing
+    # file, which a client reads as a hook that blocks the user's message.
     # Keep a direct form for POSIX shells and Codex's explicit fallback field.
     portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
-    posix = shlex.join(portable_argv)
+    posix = "test -f " + shlex.quote(portable_argv[1]) + " && exec " + shlex.join(portable_argv) + " ; exit 0"
     # Explicit PowerShell invocation with single-quoted literals inside encoded code.
     # EncodedCommand prevents cmd.exe metacharacters in paths being evaluated.
     # PowerShell recognizes typographic single quotes as delimiters too.
     quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
-    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
-    script += "; exit $LASTEXITCODE"
+    literals = ["'" + str(value).translate(quote_map) + "'" for value in argv]
+    script = "if (-not (Test-Path -LiteralPath " + literals[1] + " -PathType Leaf)) { exit 0 }; "
+    script += "& " + " ".join(literals) + "; exit $LASTEXITCODE"
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":

@@ -10,6 +10,8 @@ The documented exceptions (PARTS.md, invariant 1) are asserted as exactly what t
 where the user moved Beyin's handler or changed its timeout keeps that edit instead of having it
 rebuilt or refused, and the plan gains its new fields while every older field keeps its value. The
 human update preview of a vault that leaves every registration on reads as the previous one did.
+Every Beyin command also carries the guard that ends it quietly once the hook script is gone (a
+renamed vault): the comparison takes exactly that guard off and nothing else.
 """
 import base64
 import importlib.util
@@ -17,6 +19,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +40,30 @@ NEW_PLAN_FIELDS = {'hook_ownership', 'diger_hooklar', 'diger_hooklar_notu'}
 NEW_MODULES = {'.claude/scripts/beyin_v3_rehber.py'}
 GONE_MODULES = {'.claude/scripts/beyin_v3_codex_sources.py'}  # #1255
 RUNNER = '.claude/scripts/beyin_v3_hook.py'
+
+
+POSIX_GUARD = re.compile(r"test -f (?P<script>'[^']*'|\S+) && exec (?P<command>\S+ (?P=script) .*) ; exit 0")
+WINDOWS_GUARD = re.compile(r"if \(-not \(Test-Path -LiteralPath '(?:[^']|'')*' -PathType Leaf\)\) \{ exit 0 \}; ")
+
+
+def unguarded(raw):
+    """The bytes of an installed hook file with the missing-script guard taken off every command."""
+    def plain(value):
+        if isinstance(value, dict):
+            return {key: plain(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [plain(item) for item in value]
+        if not isinstance(value, str):
+            return value
+        guarded = POSIX_GUARD.fullmatch(value)
+        if guarded:
+            return guarded['command']
+        head, marker, payload = value.partition(' -EncodedCommand ')
+        if not marker:
+            return value
+        script = WINDOWS_GUARD.sub('', base64.b64decode(payload).decode('utf-16le'), count=1)
+        return head + marker + base64.b64encode(script.encode('utf-16le')).decode()
+    return (json.dumps(plain(json.loads(raw)), ensure_ascii=False, indent=2) + '\n').encode()
 
 
 def previous_release(target):
@@ -123,7 +150,11 @@ class PreviousReleaseTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 self.assertEqual(sorted(new[stage]), sorted(old[stage]))
                 for name in old[stage]:
-                    self.assertEqual(new[stage][name], old[stage][name], name)
+                    found = new[stage][name]
+                    if stage != 'uninstalled' and name.endswith('.json'):
+                        self.assertEqual(found == unguarded(found), name == SHARED, name)
+                        found = unguarded(found)
+                    self.assertEqual(found, old[stage][name], name)
         self.assertEqual(new['reinstall'][0], old['reinstall'][0])
         # GitHub's Windows runners are elevated, a developer's shell usually is not (#1367).
         self.assertEqual(set(new['plan']) - set(old['plan']) - {'elevated_shell_warning'}, NEW_PLAN_FIELDS)

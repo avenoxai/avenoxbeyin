@@ -100,6 +100,9 @@ her dilimde elle koşulur.
    - `--plan` JSON çıktısına alan eklenir: her zaman `hook_ownership` ve `diger_hooklar`; duruma göre
      `diger_hooklar_notu`, `preserved_rollback_version` ve `index_scope`. Var olan alanların değeri
      aynıdır. İnsan okunur güncelleme önizlemesi açık (`on`) kanca kayıtları için satır eklemez.
+   - Beyin'in kanca komutları betiği bulamazsa (kasanın adı ya da yeri değiştiyse) hiçbir şey
+     yapmadan 0 ile çıkar. Komut metni bu yüzden değişti; Codex bu güncellemeden sonra bir kez
+     `/hooks` onayı ister.
 2. **Sahipsiz dosya yoktur.** Varsayılan düzendeki bir kasada kurucunun ve bir tam kanca turunun
    (Claude Code'un bütün olayları ve ardından işçi) kasaya yazdığı her dosya tam bir parçanın
    alanındadır. Kasaya yeni bir dosya yazan değişiklik, o dosyayı bir parçaya bağlamadan giremez
