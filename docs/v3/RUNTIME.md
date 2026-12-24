@@ -199,6 +199,30 @@ kalır; doctor son yedi günün sayısını ve en sonuncusunu `context_timeouts`
 yazmadan `timed_out` döndürür. Önbelleği de kurmaz; kancaları devralınmış bir kasada
 onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve-indeksi-güncel-tutmak)).
 
+### Kanca süreleri
+
+Claude Code bu kasada kullanıldıysa `doctor`, istem ve oturum açılışı kancalarının son yedi
+gündeki ortanca, en yavaş yüzde 5 (p95) ve en uzun süresini `claude_hook_times` alanında ve
+`--human` çıktısında bilgi olarak verir (#1534). Kaynak, Claude Code'un bu kasa için zaten
+tuttuğu yerel oturum kayıtlarıdır; Beyin yeni bir kayıt tutmaz ve hiçbir şey yazmaz.
+
+- Oturum açılışında kayıttaki `durationMs` kullanılır. Bağlam ekleyen istem kancası süre
+  bırakmaz; istem ile eklenen bağlam arasındaki fark alınır ve `upper_bound: true` ile üst
+  sınır olarak etiketlenir. Süre sınırında istemcinin durdurduğu kanca kendi süresiyle sayılır.
+- Süre sınırını aşan istem, uyarı oturumda bir kez çıktığı için kayıtta iz bırakmayabilir.
+  `context-timeouts.json` içindeki zaman istemle eşleşirse süre oraya kadar sayılır (`timeouts`);
+  bu değer kancanın bitişinden biraz önce kaydedilir. Eşleşme, istemden
+  sonraki en çok 20 saniyeye ve en geç istemi kapatan kayda (eklenen bağlam ya da yanıt) kadar bakar.
+- Kayıt bırakmayan diğer istemlerin sayısı `unmeasured` alanındadır. Alt klasörde açılan
+  oturumlar ve başka araçların kancaları ölçüme girmez.
+- En yeni 200 dosyadan toplam en çok 32 MiB okunur; büyük dosyanın yalnız ilk 256 KiB ve son
+  2 MiB'ı okunur (`partial: true`). `files` ve `files_read` kaç kaydın okunduğunu gösterir.
+  Çıktıda yalnız sayılar ve zaman vardır; metin, istem ya da yol yoktur.
+- `slow` yalnız istem kancasına bakar: en az 20 ölçümün en az yüzde 5'i 3,8 saniyelik bütçeye
+  ulaştıysa ve son 20 ölçümün içinde böyle bir istem varsa `true` olur. Son yavaş istemin zamanıyla tek cümlelik öneri çıkar.
+- Kayıt yoksa, okunamıyorsa ya da biçimi tanınmıyorsa tek bilgi satırı çıkar. Biçim belgelenmemiştir;
+  2.1.107 ile 2.1.358 arasındaki sürümlerde denendi, 2.1.45'te bu alanlar yoktu.
+
 **Sentetik ölçüm** (macOS, Python 3.11, `e07e2c13`). Her sorgu ayrı süreçte
 salt okunur `MemoryStore.context_for` ile çalıştı. Soğuk sorguda yalnız pasaj
 önbelleği yoktu. Tam inşa maliyetini görmek için bu sütunda adım süresi

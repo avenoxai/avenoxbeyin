@@ -9,7 +9,10 @@ becomes a source, through beyin_v3_chat_trace.write and dated to the session's f
 ledger in state remembers which session hashes were written or skipped; raw session ids, paths
 and transcript text are never stored. Claude Code's transcript format is undocumented: records
 that are not recognised are skipped and counted, never guessed.
+
+`hook_times` is separate: doctor's read-only summary of how long the hooks took, numbers only (#1534).
 """
+import base64
 from collections import Counter
 from datetime import datetime
 import hashlib
@@ -18,9 +21,11 @@ import os
 from pathlib import Path
 import re
 import stat
+import statistics
+import time
 import unicodedata
 
-from beyin_v3_hook import OPT_OUT_TAGS, has_opt_out
+from beyin_v3_hook import HOOK_BUDGET, OPT_OUT_TAGS, has_opt_out, recent_timeouts
 
 LEDGER = 'chat-trace-backfill.json'
 MAX_LEDGER = 20_000
@@ -603,3 +608,144 @@ def skip(vault, state, session, projects_dir=None):
     _locate(vault, state, session, projects_dir, collect=False)
     return {'status': 'recorded', 'session': session, 'backfill': _record(state, session, 'skipped')}
 
+
+# How long the Claude Code hooks took, for doctor (#1534). Seen in 2.1.107 to 2.1.358: `hook_success`
+# and `hook_cancelled` carry `durationMs`. A prompt hook that delivered context leaves only
+# `hook_additional_context`, so the gap since the prompt is used, an upper bound. One that delivered
+# nothing, a repeated timeout included, leaves no record: context-timeouts.json tells those two apart.
+HOOK_DAYS = 7
+HOOK_MAX_FILES = 200           # newest first
+HOOK_MAX_BYTES = 32 << 20      # for one report, over all files
+HOOK_HEAD_BYTES = 256 << 10    # a session's opening is at the start of its file
+HOOK_TAIL_BYTES = 2 << 20      # its latest prompts are at the end; the middle of a larger file is skipped
+HOOK_MAX_MS = 60_000           # longer than any installed hook limit: the computer slept, not the hook
+HOOK_TIMEOUT_SECONDS = 20      # a timeout is logged this soon after its prompt (the longest installed limit)
+HOOK_MIN_COUNT = 20            # fewer prompts are shown but never judged slow
+HOOK_EVENTS = {'UserPromptSubmit': 'prompt', 'SessionStart': 'session_start'}
+# Each hook's context is recorded when that hook ends, without naming it: only lines Beyin itself writes count.
+HOOK_TEXT = re.compile(r'Receipt session=[0-9a-f]{24}; now=|^(?:Beyin: süre sınırı aşıldı|V3 source sync |'
+                       r'V3 automatic check |V3 sync needs attention)', re.M)
+HOOK_ENCODED = re.compile(r'-EncodedCommand\s+([A-Za-z0-9+/=]+)', re.I)
+
+
+def _hook_chunks(path, size, budget):
+    """The whole file, or its two ends without the lines cut in the middle; never more than `budget` bytes."""
+    with path.open('rb') as handle:
+        if size <= min(HOOK_HEAD_BYTES + HOOK_TAIL_BYTES, budget):
+            yield handle.read(size)
+            return
+        head = min(HOOK_HEAD_BYTES, budget // 2)
+        yield handle.read(head).rpartition(b'\n')[0]
+        tail = min(HOOK_TAIL_BYTES, budget - head)
+        handle.seek(size - tail)
+        yield handle.read(tail).partition(b'\n')[2]
+
+
+def _our_command(command):
+    encoded = HOOK_ENCODED.search(command)  # the installed Windows form
+    if encoded:
+        command = base64.b64decode(encoded.group(1)).decode('utf-16le')
+    return 'beyin_v3_hook.py' in command
+
+
+def _hook_time(record):
+    return datetime.fromisoformat(record['timestamp'].replace('Z', '+00:00')).timestamp()
+
+
+def _hook_samples(chunk, vault_keys, since, now, seen, timeouts):
+    """Yield (name, milliseconds or None, upper_bound, time, timed_out) for each hook run in one stretch."""
+    def timeout(at, closed):
+        # Not later than the record that closed the prompt: after that it belongs to a following one.
+        end = min(closed, at + HOOK_TIMEOUT_SECONDS)
+        found = next((late for late in timeouts if at < late <= end), None)
+        if found is not None:
+            timeouts.remove(found)
+        return found
+
+    asked = None  # when the prompt still waiting for its context was recorded
+    for line in chunk.split(b'\n'):
+        if b'"type":"assistant"' in line:
+            if asked is not None:  # answered, and the hook left no record
+                try:
+                    late = timeout(asked, _hook_time(json.loads(line)))
+                except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+                    late = None
+                yield 'prompt', None if late is None else (late - asked) * 1000, False, asked, late is not None
+            asked = None
+            continue
+        hook = b'"hook_' in line and (b'"UserPromptSubmit"' in line or b'"SessionStart"' in line)
+        if not hook and (b'"type":"user"' not in line or b'"tool_use_id"' in line):
+            continue
+        try:
+            record = json.loads(line)
+            at = _hook_time(record)
+            where = _key(record['cwd'])
+            if (record.get('isSidechain') or record.get('isMeta') or record.get('isCompactSummary')
+                    or not since <= at <= now + 60
+                    or not any(where == key or where.startswith(key + '/') for key in vault_keys)):
+                continue
+            repeated = record['uuid'] in seen  # a forked session repeats earlier records
+            seen.add(record['uuid'])
+            if record['type'] == 'user':
+                asked = None if repeated else at
+                continue
+            found = record['attachment']
+            name, kind, took = HOOK_EVENTS[found['hookEvent']], found['type'], found.get('durationMs')
+            bound = kind == 'hook_additional_context'
+            if bound:
+                if name != 'prompt' or asked is None or not HOOK_TEXT.search('\n'.join(found['content'])):
+                    continue
+                took = (at - asked) * 1000
+            elif not _our_command(found['command']) or kind == 'hook_cancelled' and found.get('timedOut') is not True:
+                continue  # another tool's hook, or one the user interrupted
+            late = None
+            if name == 'prompt' and asked is not None:
+                late, asked = timeout(asked, at), None
+            if type(took) in (int, float) and 0 <= took <= HOOK_MAX_MS and not repeated:
+                yield name, took, bound, at, late is not None
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+            continue
+
+
+def _hook_figures(samples):
+    times = sorted(sample[0] for sample in samples)
+    return {'count': len(times), 'median_ms': round(statistics.median(times)),
+            'p95_ms': round(times[-(-len(times) * 95 // 100) - 1]), 'max_ms': round(times[-1]),
+            'upper_bound': any(sample[1] for sample in samples)}
+
+
+def hook_times(vault, state, now=None):
+    now = time.time() if now is None else now
+    since, keys, timeouts = now - HOOK_DAYS * 86400, _vault_keys(vault), recent_timeouts(state, now)
+    recent = [row for row in reversed(_transcripts(project_dirs(vault, claude_projects_root()))) if row[0] >= since]
+    found, seen, budget, read, partial, unmeasured = {}, set(), HOOK_MAX_BYTES, 0, False, 0
+    for _, _, path, size in recent[:HOOK_MAX_FILES]:
+        if budget <= 0:
+            break
+        try:
+            for chunk in _hook_chunks(path, size, budget):
+                for name, took, *rest in _hook_samples(chunk, keys, since, now, seen, timeouts):
+                    if took is None:
+                        unmeasured += 1
+                    else:
+                        found.setdefault(name, []).append((took, *rest))
+        except OSError:
+            continue
+        read += 1
+        partial = partial or size > min(HOOK_HEAD_BYTES + HOOK_TAIL_BYTES, budget)
+        budget -= min(size, HOOK_HEAD_BYTES + HOOK_TAIL_BYTES)
+    if not found:
+        return {'status': 'no_data', 'days': HOOK_DAYS}
+    result = {name: _hook_figures(samples) for name, samples in found.items()}
+    slow = False
+    if 'prompt' in found:  # no command shortens a slow opening, so only prompts are judged
+        times = [at for took, _, at, late in found['prompt'] if late or took >= HOOK_BUDGET * 1000]
+        result['prompt'].update(timeouts=sum(sample[3] for sample in found['prompt']), slow_count=len(times))
+        if times:
+            result['prompt']['last_slow_at'] = max(times)
+        # Slow ones older than the latest prompts are history: a fix that worked clears the verdict.
+        latest = sorted(sample[2] for sample in found['prompt'])[-HOOK_MIN_COUNT:]
+        slow = bool(times and len(latest) == HOOK_MIN_COUNT and max(times) >= latest[0]
+                    and len(times) * 20 >= len(found['prompt']))
+    return {'status': 'ok', 'days': HOOK_DAYS, 'files': len(recent), 'files_read': read, 'partial': partial,
+            'unmeasured': unmeasured, 'slow': slow, **result}

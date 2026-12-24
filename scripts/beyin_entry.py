@@ -661,6 +661,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if isinstance(result.get('claude_hook_times'), dict) and result['claude_hook_times'].get('slow'):
+        count += 1  # its line names a command to run
     if result.get('quarantined_hook_events'):
         count += 1
     if (result.get('pending_events') or 0) > 0:
@@ -912,6 +914,42 @@ def _client_doctor_issues(result):
             'mesaj kanalları etkilenmiyor; kontrol için beyin_v3_hermes_compat.py check')
 
     return issues
+
+
+def hook_times_lines(times, py_cmd):
+    """How long the Claude Code hooks took (#1534): one line of numbers, one of advice when slow."""
+    if not isinstance(times, dict):
+        return []
+    title = 'Kanca süreleri (bilgi, Claude Code, son 7 gün): '
+    parts = []
+    for key, label in (('prompt', 'istem'), ('session_start', 'oturum açılışı')):
+        found = times.get(key)
+        if isinstance(found, dict):
+            median, slowest, longest = (f'{found[name] / 1000:.1f}'.replace('.', ',')
+                                        for name in ('median_ms', 'p95_ms', 'max_ms'))
+            parts.append(label + (' (üst sınır)' if found.get('upper_bound') else '') +
+                         f": ortanca {median} sn, en yavaş yüzde 5 için {slowest} sn ve üstü, en uzun {longest} sn "
+                         f"({found['count']} ölçüm)")
+    if not parts:
+        return [title + 'ölçüm bulunamadı; bir şey yapmanıza gerek yok.']
+    line = title + '; '.join(parts) + '.'
+    prompt = times.get('prompt') or {}
+    if prompt.get('timeouts'):
+        line += f" {prompt['timeouts']} istem süre sınırını aştı."
+    if times.get('unmeasured'):
+        line += f" {times['unmeasured']} istemin süresi ölçülemedi (bağlam eklenmediğinde kayıt kalmaz)."
+    if times.get('files_read', 0) < times.get('files', 0):
+        line += f" {times['files']} oturum kaydından en yeni {times['files_read']} tanesi okundu."
+    if times.get('partial'):
+        line += ' Uzun oturum kayıtlarının yalnız başı ve sonu okundu.'
+    lines = [line]
+    if times.get('slow'):
+        from datetime import datetime
+        lines.append(f"İstem kancası yavaş: son 7 günde {prompt['slow_count']} kez, en son "
+                     f"{datetime.fromtimestamp(prompt['last_slow_at']):%d.%m.%Y %H:%M}; bu tarihten sonra "
+                     f'çalıştırmadıysanız {py_cmd} beyin.py sync --passages çalıştırın, çalıştırdıysanız '
+                     'bir şey yapmanıza gerek yok.')
+    return lines
 
 
 def lifecycle_lines(result):
@@ -1593,6 +1631,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
                          f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
                          'ajanınıza sorarak getirebilirsiniz.')
+        lines += hook_times_lines(result.get('claude_hook_times'), py_cmd)
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')
