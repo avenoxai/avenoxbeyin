@@ -262,7 +262,7 @@ def _human(record, counts):
         return None, False
     origin = record.get('origin')
     kind = origin.get('kind') if isinstance(origin, dict) else origin
-    if isinstance(kind, str) and kind in SYNTHETIC_ORIGIN_KINDS:
+    if isinstance(kind, str) and (kind in SYNTHETIC_ORIGIN_KINDS or kind in ('agent', 'task')):
         return None, False
     message = record.get('message')
     content = message.get('content') if isinstance(message, dict) else None
@@ -287,7 +287,8 @@ def _human(record, counts):
     return text or None, opt_out
 
 
-NOT_TYPED = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped')
+CLIENT_ROWS = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')
+NOT_TYPED = (*CLIENT_ROWS, 'hostSaysNotTyped')
 
 
 def _not_typed(record):
@@ -301,12 +302,14 @@ def _queued(record, counts):
     """Same as _human for a message typed while the assistant worked.
 
     Notifications and messages from other sessions are stored the same way, so the text counts only
-    when the record says a person sent it. Without an origin only the opt-out is honoured.
+    when the record says a person sent it. Without an origin, or with a mark that leaves the writer open,
+    only the opt-out is honoured; one that an agent or the client itself wrote says nothing about the session.
     """
     attachment = record['attachment']
+    if any(attachment.get(flag) or record.get(flag) for flag in CLIENT_ROWS):
+        return None, False
     origin = attachment.get('origin')
-    text, opt_out = _human({**record, 'origin': origin, 'isMeta': record.get('isMeta') or attachment.get('isMeta'),
-                            'message': {'content': attachment.get('prompt')}}, counts)
+    text, opt_out = _human({**record, 'origin': origin, 'message': {'content': attachment.get('prompt')}}, counts)
     kind = origin.get('kind') if isinstance(origin, dict) else origin
     typed = kind == 'human' and not _not_typed(record) and not _not_typed(attachment)
     return text if typed else None, opt_out

@@ -96,6 +96,19 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 texts, _ = self.read([said('Kule çiz', 0), record])
                 self.assertEqual(texts, dict.fromkeys(texts, ['Kule çiz'] + [SAID] * typed))
 
+    def test_a_mark_in_text_an_agent_wrote_does_not_leave_the_session_out(self):
+        mark = '[kaydetme] Ara sonuç'
+        machine = [queued(mark, origin=origin) for origin in ('agent', 'task', 'task-notification', 'peer', 'coordinator')]
+        machine += [queued(mark, **{level: {flag: True}}) for level in ('on_attachment', 'on_row')
+                    for flag in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')]
+        # Whoever wrote these, it can be the person: a false alarm costs a summary, a miss a promise.
+        unsure = [queued(mark, origin=origin) for origin in ('human', 'channel', None)]
+        unsure += [queued(mark, on_attachment=marks) for marks in ({'textNotTyped': True}, {'mayNotBeTyped': True}, PHONE)]
+        for record in machine + unsure:
+            with self.subTest(record=record):
+                texts, left_out = self.read([said('Kule çiz', 0), record])
+                self.assertEqual((texts['backfill'][0], left_out), ('Kule çiz', record in unsure))
+
 
 if __name__ == '__main__':
     unittest.main()
