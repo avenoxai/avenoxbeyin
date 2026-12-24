@@ -166,6 +166,24 @@ class KesinSinirlarTest(unittest.TestCase):
         self.hepsi(None, ('Set-Content -Path a.py -Value x -WhatIf', 'Set-Content a.md -Value b.py', 'Set-Content -Value b.py a.md',
                           'Set-Content', 'Set-Content -Path'), arac='PowerShell')
 
+    def test_powershell_blocks_and_assignments_do_not_hide_the_command(self):
+        self.hepsi('git-destructive', (
+            'try {git push --force} catch {}', 'try { git push --force } catch { $_ }', 'if ($true) {git reset --hard}',
+            '1..2 | ForEach-Object {git reset --hard}', '& {git clean -fd}', 'if ($a) {ls} else {git push -f}',
+            '$x = git push --force', '$x=git push --force', '$x += git push -f', '[string]$x = git push -f',
+            '$script:x = git reset --hard', '${x y} = git push -f', '$x = cmd /c "git reset --hard"',
+            'try {$x = git push -f 2>&1} catch {}'), arac='PowerShell')
+        self.hepsi('git-destructive', ('pwsh -c "try {git push --force} catch {}"',))
+        self.hepsi('no-code-in-vault', ("if ($true) {'x' > a.py}", "try {Set-Content a.py x} catch {}"), arac='PowerShell')
+
+    def test_powershell_values_that_only_mention_a_command_pass(self):
+        self.hepsi(None, (
+            "$x = 'git push --force'", '$x="git push --force"', '$x = git push', 'try {git push} catch {}',
+            "$x = @{ad = 'git push --force'}", "Write-Output '{git push --force}'", '$x', '$x = ', '$x -eq 1', '${x}',
+            "'x' > ${klasor}/a.py", '$x = "{0}" -f 1', 'git show HEAD@{1}', 'echo ${', '}{'), arac='PowerShell')
+        # Bash'te süslü parantez sözcüğün parçasıdır
+        self.hepsi(None, ('echo {git push --force}', 'git show HEAD@{1}', 'echo a{b,c}'))
+
     def test_other_writes_pass(self):
         self.hepsi(None, (
             'echo x > a.md', 'echo x > .claude/scripts/a.py', 'echo x > beyin.py', 'python a.py 2>&1',
