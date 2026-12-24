@@ -4,7 +4,8 @@
 `tanima.py cases` turns each approved observation note (notes/gozlemler/, written by
 `observation approve`) into one case; rejected notes and pending ledger rows never become cases.
 `check` refuses a situation that names the observation, so the evaluator cannot copy the answer.
-`score` counts only a complete, unique verdict set. The script writes nothing into the vault.
+`context` writes what the evaluator may read: the vault's own search result, after its export rules.
+`score` counts only a complete, unique verdict set, and an observation only when its note was delivered. The script writes nothing into the vault.
 Synthetic vaults only; the decision notes are written by the real engine.
 """
 import hashlib
@@ -37,14 +38,6 @@ def observation_id(session, kind, text, quote):
     return 'o-' + hashlib.sha256('\u0000'.join((session, kind, text, quote)).encode('utf-8')).hexdigest()[:12]
 
 
-def exportable(path):
-    """The user's explicit export permission on one approval note (`remote_allowed: true`)."""
-    text = path.read_text(encoding='utf-8')
-    assert '"visibility": "internal"' in text
-    path.write_bytes(text.replace('"visibility": "internal"', '"visibility": "internal", "remote_allowed": true', 1)
-                     .encode('utf-8'))
-
-
 def tree(root):
     return sorted((p.relative_to(root).as_posix(), p.read_bytes() if p.is_file() else b'')
                   for p in Path(root).rglob('*'))
@@ -75,7 +68,7 @@ class TanimaPackTest(unittest.TestCase):
         self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
         import beyin_v3_observations
         import beyin_v3_sync
-        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        engine = self.engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
         self.addCleanup(lambda: getattr(engine.store, 'close', lambda: None)())
         engine.sync()
         self.sources = {}
@@ -88,14 +81,12 @@ class TanimaPackTest(unittest.TestCase):
             ident = beyin_v3_observations.add(self.vault, self.state, SESSION, kind, text, quote)['id']
             if (kind, text, quote) in APPROVED:
                 self.sources[text] = approve(ident)
-                exportable(self.vault / self.sources[text])
             elif (kind, text, quote) == REJECTED:
                 beyin_v3_observations.decide(engine, ident, 'reject', reason='Not true')
         # An approval the user withdrew later (#91 fields by note-edit) is no case either.
         ident = beyin_v3_observations.add(self.vault, self.state, SESSION, *WITHDRAWN)['id']
         source = approve(ident)
         path = self.vault / source
-        exportable(path)
         text = path.read_text(encoding='utf-8').replace('"validity": "current"', '"validity": "rejected", '
                                                          '"rejected_reason": "No longer true", "rejected_at": "2026-12-02"')
         path.write_bytes(text.encode('utf-8'))
@@ -268,19 +259,29 @@ class TanimaPackTest(unittest.TestCase):
         result = self.run_script('cases', '--vault', str(self.vault), '--out', str(out))
         return json.loads(result.stdout), out.read_text(encoding='utf-8')
 
-    def test_an_approval_without_explicit_export_permission_stays_in(self):
-        for name, extra in (('absent', {}), ('false', {'remote_allowed': False})):
-            text, quote = f'NOPERMIT_TEXT_{name}', f'NOPERMIT_QUOTE_{name}'
-            ident = self.write_approval(0, text, quote)
-            path = self.vault / f'notes/gozlemler/{ident}.md'
-            metadata = json.loads(path.read_text(encoding='utf-8').split('---\n')[1])
-            metadata.pop('remote_allowed')
-            metadata.update(extra)
-            path.write_text('---\n' + json.dumps(metadata) + f'\n---\n# {text}\n\n{text}\n\nKanıt: "{quote}"\n',
-                            encoding='utf-8')
+    def test_an_approval_marked_local_only_stays_in(self):
+        self.write_approval(0, 'LOCAL_TEXT reading', 'LOCAL_QUOTE words', remote_allowed=False)
         summary, dump = self.exported()
-        self.assertEqual((summary['vaka'], summary['disa_aktarilmayan']), (2, 2))
-        self.assertNotIn('NOPERMIT_', dump)
+        self.assertEqual((summary['vaka'], summary['disa_aktarilmayan']), (2, 1))
+        self.assertNotIn('LOCAL_', dump)
+
+    def test_approvals_in_a_folder_the_remote_policy_keeps_local_stay_in(self):
+        self.policy({'local_only_folders': ['notes/Gozlemler']})
+        summary, dump = self.exported()
+        self.assertEqual((summary['vaka'], summary['disa_aktarilmayan']), (0, 2))
+        for _, text, _ in APPROVED:
+            self.assertNotIn(text, dump)
+
+    def test_an_unusable_remote_policy_stops_the_export(self):
+        self.policy({'local_only_folder': ['typo']})
+        out = self.work / 'cases.json'
+        result = self.run_script('cases', '--vault', str(self.vault), '--out', str(out), ok=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('.beyin-remote.json', result.stderr)
+        self.assertFalse(out.exists())
+
+    def policy(self, value):
+        (self.vault / '.beyin-remote.json').write_text(json.dumps(value), encoding='utf-8')
 
     def test_the_vault_parser_decides_privacy_and_readability(self):
         # Two visibility keys: the vault reads the note as private; a merge in the body is unreadable.
@@ -370,31 +371,155 @@ class TanimaPackTest(unittest.TestCase):
                 self.assertEqual(self.run_script('check', '--cases', str(cases), '--situations', str(situation),
                                                  ok=False).returncode, 2)
 
+    # --- context ---
+
+    def note(self, source, metadata, body):
+        path = self.vault / source
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('---\n' + json.dumps(metadata) + '\n---\n' + body, encoding='utf-8')
+
+    def context(self, situations, *extra, ok=True):
+        """Run `context` for {observation text: situation}; every other case gets a neutral one."""
+        out, data = self.cases()
+        rows = [{'id': case['id'], 'situation': situations.get(case['expected'], 'Zumrut fihristi')}
+                for case in data['cases']]
+        folder = self.work / 'baglam'
+        result = self.run_script('context', '--vault', str(self.vault), '--cases', str(out), '--situations',
+                                 str(self.write('situations.json', rows)), '--out', str(folder), *extra, ok=ok)
+        return out, folder, result
+
+    def delivered(self, folder):
+        reached = json.loads((folder / 'ulasan.json').read_text(encoding='utf-8'))
+        return {row['id']: (row, json.loads((folder / row['file']).read_text(encoding='utf-8'))) for row in reached}
+
+    def test_the_evaluator_reads_open_notes_and_never_a_withheld_one(self):
+        body = '# Quillfern offer {0}\n\nThe quillfern offer has CANARY_{0} in it.\n'
+        secret = 'ghp_' + 'Z9y8X7w6' * 4
+        self.policy({'local_only_folders': ['Yerel']})
+        self.note('notes/open.md', {}, body.format('open'))
+        self.note('notes/local.md', {'remote_allowed': False}, body.format('local'))
+        self.note('notes/private.md', {'visibility': 'private'}, body.format('private'))
+        self.note('notes/sensitive.md', {'sensitivity': 'sensitive'}, body.format('sensitive'))
+        self.note('Yerel/folder.md', {}, body.format('folder'))
+        self.note('notes/secret.md', {}, body.format('secret') + secret + '\n')
+        self.engine.sync()
+        _, folder, _ = self.context({APPROVED[0][1]: 'Write the quillfern offer'})
+        row, seen = self.delivered(folder)[self.sources[APPROVED[0][1]]]
+        self.assertEqual(seen['situation'], 'Write the quillfern offer')
+        self.assertIn('notes/open.md', [note['source'] for note in seen['context']])
+        self.assertIn('CANARY_open', json.dumps(seen))
+        self.assertEqual(row['withheld'], 4)  # the private note never leaves the vault's own search
+        everything = ''.join(path.read_text(encoding='utf-8') for path in folder.iterdir())
+        for name in ('local', 'private', 'sensitive', 'folder', 'secret'):
+            self.assertNotIn('CANARY_' + name, everything)
+            self.assertNotIn(name + '.md', everything)
+        self.assertNotIn(secret, everything)
+
+    def test_context_says_whether_the_note_of_the_case_was_delivered(self):
+        digest, jargon = APPROVED[0][1], APPROVED[1][1]
+        _, folder, _ = self.context({digest: 'Prepare the weekly digest'})
+        rows = self.delivered(folder)
+        self.assertTrue(rows[self.sources[digest]][0]['reached'])
+        self.assertIn(digest, json.dumps(rows[self.sources[digest]][1]))
+        self.assertFalse(rows[self.sources[jargon]][0]['reached'])
+        # The evaluator's file does not say which case it is.
+        self.assertEqual(sorted(rows[self.sources[jargon]][1]), ['context', 'situation'])
+
+    def test_context_reads_only_the_named_project(self):
+        for name in ('alfa', 'beta'):
+            self.note(f'notes/{name}.md', {'project': name}, f'# Quillfern report {name}\n\nQuillfern PROJECT_{name}\n')
+        self.engine.sync()
+        _, folder, _ = self.context({APPROVED[0][1]: 'Quillfern report'}, '--project', 'alfa')
+        dump = json.dumps(self.delivered(folder)[self.sources[APPROVED[0][1]]][1])
+        self.assertIn('PROJECT_alfa', dump)
+        self.assertNotIn('PROJECT_beta', dump)
+
+    def test_context_writes_nothing_into_the_vault_and_only_owner_files_outside(self):
+        self.note('notes/late.md', {}, '# Digest\n\nThe digest has CANARY_late in it.\n')
+        before = tree(self.vault)
+        _, folder, _ = self.context({APPROVED[0][1]: '--help "x" $HOME digest'})
+        self.assertEqual(tree(self.vault), before)
+        # The index is read as it is: a note that no sync has read yet is not found.
+        seen = self.delivered(folder)[self.sources[APPROVED[0][1]]][1]
+        self.assertIn(APPROVED[0][1], json.dumps(seen))
+        self.assertNotIn('CANARY_late', json.dumps(seen))
+        files = list(folder.iterdir())
+        self.assertEqual(len(files), 3)
+        for path in files:
+            self.assertTrue(owner_only(path), path.name)
+
+    def test_context_refuses_a_leak_an_inside_folder_an_existing_one_and_an_unusable_policy(self):
+        result = self.context({APPROVED[0][1]: APPROVED[0][2]}, ok=False)[2]
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('durum gözlemi söylüyor', result.stderr)
+        (self.work / 'cases.json').unlink()
+        out, data = self.cases()
+        rows = self.write('situations.json', self.situations(data))
+        existing = self.work / 'existing'
+        existing.mkdir()
+        (existing / '1.json').write_text('KEEP', encoding='utf-8')
+
+        def refused(folder, reason):
+            result = self.run_script('context', '--vault', str(self.vault), '--cases', str(out), '--situations',
+                                     str(rows), '--out', str(folder), ok=False)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(reason, result.stderr)
+
+        refused(self.vault / 'notes/baglam', 'kasanın içine')
+        self.assertFalse((self.vault / 'notes/baglam').exists())
+        refused(existing, 'yeni klasör açılamadı')
+        self.assertEqual([(path.name, path.read_text(encoding='utf-8')) for path in existing.iterdir()], [('1.json', 'KEEP')])
+        (self.vault / '.beyin-remote.json').write_text('{', encoding='utf-8')
+        refused(self.work / 'baglam', '.beyin-remote.json')
+        self.assertFalse((self.work / 'baglam').exists())
+
+    def test_a_search_that_fails_leaves_no_context(self):
+        (self.vault / '.beyin-workspaces.json').write_text('{', encoding='utf-8')
+        _, folder, result = self.context({}, ok=False)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('araması çalışmadı', result.stderr)
+        self.assertFalse(folder.exists())
+
     # --- score ---
 
-    def test_score_counts_followed_and_lists_missed(self):
-        out, data = self.cases()
-        ids = sorted(case['id'] for case in data['cases'])
-        path = self.write('verdicts.json', [{'id': ids[0], 'verdict': 'followed', 'why': 'short'},
-                                            {'id': ids[1], 'verdict': 'missed', 'why': 'used jargon'}])
-        result = self.run_script('score', '--cases', str(out), '--verdicts', str(path))
-        self.assertIn('1 / 2', result.stdout)
-        self.assertIn(ids[1], result.stdout)
-        self.assertNotIn(ids[0], result.stdout)
+    def reached(self, *rows):
+        return str(self.write('ulasan.json', [{'id': ident, 'reached': value} for ident, value in rows]))
 
-    def test_score_refuses_duplicate_unknown_missing_ids_and_bad_verdicts(self):
+    def test_score_counts_an_observation_only_when_its_note_was_delivered(self):
+        # Ten cases by hand: 4 delivered and followed, 1 delivered and missed, 5 never delivered,
+        # of which 3 answers fit anyway. The brain applied 4 of 10, not 7.
+        ids = [f'notes/gozlemler/o-{number:012x}.md' for number in range(10)]
+        cases = self.write('cases.json', {'cases': [{'id': ident, 'expected': 'x', 'quotes': []} for ident in ids]})
+        followed = {0, 1, 2, 3, 5, 6, 7}
+        verdicts = self.write('verdicts.json', [{'id': ident, 'why': f'WHY{number}',
+                                                 'verdict': 'followed' if number in followed else 'missed'}
+                                                for number, ident in enumerate(ids)])
+        reached = self.reached(*((ident, number < 5) for number, ident in enumerate(ids)))
+        lines = self.run_script('score', '--cases', str(cases), '--verdicts', str(verdicts),
+                                '--context', reached).stdout.splitlines()
+        self.assertEqual(lines[0], '4 / 10 uygulandı')
+        self.assertEqual([line for line in lines if ids[4] in line], [f'ulaştı, uyulmadı: {ids[4]}: WHY4'])
+        self.assertEqual([line for line in lines if ids[5] in line], [f'ajana ulaşmadı, cevap yine de uyuyor: {ids[5]}'])
+        self.assertEqual([line for line in lines if ids[9] in line], [f'ajana ulaşmadı: {ids[9]}: WHY9'])
+        self.assertFalse(any(ids[0] in line for line in lines))
+
+    def test_score_refuses_duplicate_unknown_missing_ids_and_bad_values(self):
         out, data = self.cases()
         ids = sorted(case['id'] for case in data['cases'])
         row = lambda ident, verdict='followed': {'id': ident, 'verdict': verdict, 'why': ''}
+        good, all_reached = [row(ids[0]), row(ids[1])], [(ids[0], True), (ids[1], True)]
         bad_sets = {
-            'duplicate': [row(ids[0]), row(ids[0]), row(ids[1])],
-            'unknown': [row(ids[0]), row(ids[1]), row('notes/gozlemler/other.md')],
-            'missing': [row(ids[0])],
-            'verdict': [row(ids[0]), row(ids[1], 'maybe')],
+            'duplicate': ([row(ids[0])] + good, all_reached),
+            'unknown': (good + [row('notes/gozlemler/other.md')], all_reached),
+            'missing': (good[:1], all_reached),
+            'verdict': ([row(ids[0]), row(ids[1], 'maybe')], all_reached),
+            'reached missing': (good, all_reached[:1]),
+            'reached value': (good, [(ids[0], True), (ids[1], 'yes')]),
         }
-        for name, rows in bad_sets.items():
+        for name, (rows, reached) in bad_sets.items():
             path = self.write('verdicts.json', rows)
-            result = self.run_script('score', '--cases', str(out), '--verdicts', str(path), ok=False)
+            result = self.run_script('score', '--cases', str(out), '--verdicts', str(path),
+                                     '--context', self.reached(*reached), ok=False)
             self.assertEqual(result.returncode, 2, name)
             self.assertNotIn('/ 2', result.stdout, name)
 
