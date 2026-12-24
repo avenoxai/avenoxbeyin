@@ -890,7 +890,7 @@ def semantic_unchanged(name, baseline, current, previous, kept=(), user_excluded
             return (managed.owned_text_unchanged(name, baseline, current, user_excluded) or
                     released_agents_block(current.decode("utf-8")))
         if name == ".codex/config.toml":
-            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode()))
+            return bool(re.search(r"(?m)^hooks\s*=\s*true\s*$", current.decode()) or DOTTED_HOOKS_ON.search(current.decode("utf-8-sig")))
         if name in (".claude/settings.local.json", ".claude/settings.json", ".codex/hooks.json", ".agents/hooks.json"):
             def owned(raw):
                 data = json.loads(raw)
@@ -988,6 +988,21 @@ DOTTED_HOOKS = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*ho
 DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]*hooks[ \t]*=[ \t]*true[ \t]*(?:\r?\n|$)""")
 
 
+FEATURES_ADDED = "\n[features]\nhooks = true\n"
+
+
+def without_bom(text):
+    """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
+
+    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
+    [features] header behind one appended a second table, and Codex does not start on that file."""
+    if not text.startswith("\ufeff"):
+        return "", text, False
+    text = text[1:]
+    doubled = text.endswith(FEATURES_ADDED) and len(FEATURES_HEADER.findall(text)) > 1
+    return "\ufeff", text[:-len(FEATURES_ADDED)] if doubled else text, doubled
+
+
 def features_table(text):
     """(header match, end of the table) of the root [features] table; None without a header."""
     section = FEATURES_HEADER.search(text)
@@ -1008,6 +1023,7 @@ def codex_hooks_enabled(text):
         import tomllib
     except ImportError:  # no TOML reader before Python 3.11
         tomllib = None
+    bom, text, _ = without_bom(text)
     before = None
     if tomllib is not None:
         try:
@@ -1026,7 +1042,7 @@ def codex_hooks_enabled(text):
         edited = (DOTTED_HOOKS.sub("features.hooks = true\n", text, count=1) if DOTTED_HOOKS.search(text)
                   else "features.hooks = true\n" + text)
     else:
-        edited = text + "\n[features]\nhooks = true\n"
+        edited = text + FEATURES_ADDED
     if before is not None:
         expected = deepcopy(before)
         table = expected.setdefault("features", {})
@@ -1037,7 +1053,7 @@ def codex_hooks_enabled(text):
         if not isinstance(table, dict) or after != dict(expected, features=dict(table, hooks=True)):
             raise ValueError(".codex/config.toml: `hooks = true` cannot be added under [features] in the form this "
                              "file uses; add it there yourself, then run the install or update again. Nothing was changed.")
-    return edited
+    return bom + edited
 
 
 def unmanaged_toml(text, original):
@@ -1093,9 +1109,11 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
             return outside.encode("utf-8")
         if name == ".codex/config.toml":
             prior = original.decode("utf-8") if original is not None else ""
-            reverted = unmanaged_toml(current.decode("utf-8"), prior)
+            bom, text, doubled = without_bom(current.decode("utf-8"))
+            reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))
             if reverted is None:
                 raise ValueError("managed line missing")
+            reverted = bom + reverted
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]
             return original if significant(reverted) == significant(prior) else reverted.encode("utf-8")
         installed = base64.b64decode(item["installed_content"]) if item.get("installed_content") else current
