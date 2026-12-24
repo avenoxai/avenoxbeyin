@@ -366,6 +366,17 @@ class OpenItemNoiseTest(unittest.TestCase):
         self.assertIn('- Açık: Yok edilen yedeği geri yükle. (kart:', threads)
         self.assertNotIn('- Açık: yok (kart:', threads)
 
+    def test_a_checked_box_is_not_open_work(self):
+        report, threads = self.carry('**Açık:**', '- [x] DONE_LOWER taslağı gönder.', '- [X] DONE_UPPER sesi denetle.',
+                                     '- [ ] OPEN_BOX kapağı seç.', '- [x](https://example.com) OPEN_LINK sayfasını oku.',
+                                     '', '- **Açık:** [x] DONE_INLINE yedeği al.', '**Açık iş:** OPEN_INLINE kurguyu bitir.')
+        self.assertEqual(report['open_items_carried'], 3)
+        self.assertNotIn('DONE_', threads)
+        for item in ('[ ] OPEN_BOX', '[x](https://example.com) OPEN_LINK', 'OPEN_INLINE'):
+            self.assertIn('- Açık: ' + item, threads)
+        archived = (self.directory / 'Arşiv' / 'Last-Session-2026-09.md').read_text(encoding='utf-8')
+        self.assertIn('- [x] DONE_LOWER taslağı gönder.', archived)
+
     def test_card_fields_after_a_blank_line_are_not_open_work(self):
         report, threads = self.carry('**Açık:**', '', '- **Dosyalar:** a.py, b.py', '- **Sonuç:** testler geçti.',
                                      '* * *', '- Sonraki kartın maddesi.')
