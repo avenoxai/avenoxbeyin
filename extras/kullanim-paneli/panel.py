@@ -714,8 +714,13 @@ def _say(as_json, data, text):
 
 
 def _replace_unprintable(stream):
-    if hasattr(stream, 'reconfigure'):
+    """Terminal kendi kodlamasında kalır; dosyaya ya da başka programa giden çıktı UTF-8 olur."""
+    if stream is None or not hasattr(stream, 'reconfigure'):
+        return
+    if stream.isatty():
         stream.reconfigure(errors='replace')
+    else:
+        stream.reconfigure(encoding='utf-8', errors='replace')
 
 
 def _manual_launch_help():
@@ -861,7 +866,8 @@ def main(argv=None):
 
 
 def _main(argv=None):
-    _replace_unprintable(sys.stdout)
+    for stream in (sys.stdout, sys.stderr):
+        _replace_unprintable(stream)
     common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
     common.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     common.add_argument('--vault', type=Path, help=argparse.SUPPRESS)

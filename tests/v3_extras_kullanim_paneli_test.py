@@ -478,6 +478,13 @@ class JevStatsTest(unittest.TestCase):
         self.assertTrue(priced['fiyat_var'])
         self.assertAlmostEqual(priced['usd'], 3500 * 2.0 / 1e6 + 300 * 10.0 / 1e6)
 
+    def test_price_file_saved_with_a_bom_is_read(self):
+        price_file = self.state / 'fiyat.json'
+        price_file.write_text('{"usd_per_million_input_tokens": 2.0}', encoding='utf-8-sig')
+        priced = jev.summary(self.state, now=self.now, price_path=price_file)
+        self.assertTrue(priced['fiyat_var'])
+        self.assertAlmostEqual(priced['usd'], 3500 * 2.0 / 1e6)
+
 
 class PanelServerAndCliTest(unittest.TestCase):
     def setUp(self):
@@ -526,6 +533,17 @@ class PanelServerAndCliTest(unittest.TestCase):
             self.assertTrue(usage.db_path(self.state).is_file())
         rejected = subprocess.run([*cmd, '--vault', str(self.vault / 'missing'), 'durum'], capture_output=True, timeout=30)
         self.assertNotEqual(rejected.returncode, 0)
+
+    def test_redirected_text_and_errors_are_utf8_under_a_legacy_code_page(self):
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '0', 'PYTHONIOENCODING': 'cp1252'}
+        cmd = [sys.executable, str(PACK / 'panel.py')]
+        done = subprocess.run([*cmd, 'ozet', '--days', '0', '--state', str(self.state), '--projects-dir', str(self.projects)],
+                              capture_output=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('Token özeti (son tüm kayıtlar)', done.stdout.decode('utf-8'))
+        wrong = subprocess.run([*cmd, 'ac', '--port', '1'], capture_output=True, env=env, timeout=30)
+        self.assertEqual(wrong.returncode, 2)
+        self.assertIn('arasında olmalı', wrong.stderr.decode('utf-8'))
 
     def test_explicit_state_never_loads_an_ambient_vault_cli(self):
         (self.vault / 'beyin.py').touch()
