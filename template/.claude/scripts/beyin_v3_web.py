@@ -82,8 +82,9 @@ MAX_RECORD_CHARS = 20000
 SEARCH_LIMIT = 20
 RECEIPT_DAYS = 14
 RECEIPT_LIMIT = 30
-# Agent shells export these to subprocesses; the CLI marks that session's edit with them (#212).
-SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID')
+# Agent shells export these to subprocesses; the CLI attributes a write to that session with them (#212).
+SESSION_VARIABLES = ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
+                     'OPENCODE_SESSION_ID')
 RUNNING = 'running.json'
 LAUNCH_FILES = 'ac-*.html'
 LINUX = sys.platform.startswith('linux')
@@ -220,9 +221,9 @@ class Core:
     def run(self, *arguments):
         """One CLI command in this process, exactly as `beyin.py <command>` would run it.
 
-        A server started from a Claude Code, Antigravity, or Pi shell tool inherits
-        CLAUDE_CODE_SESSION_ID, ANTIGRAVITY_CONVERSATION_ID, or PI_SESSION_ID, and the CLI would
-        mark a write from this page as that agent session's edit (the Stop receipt reminder, #212).
+        A server started from a Claude Code, Antigravity, Pi, or OpenCode shell tool inherits that
+        client's session ID (SESSION_VARIABLES), and the CLI would take a write from this page as
+        that agent session's (the Stop receipt reminder, #212; the write log).
         The page is a person's, not the session's, so these variables are out of view meanwhile;
         the server runs one request's work at a time (WebServer.work_lock), so no other command
         sees the gap.

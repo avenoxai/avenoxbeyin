@@ -195,6 +195,18 @@ class WriteLogTest(unittest.TestCase):
         links.assert_called_once_with(self.state, self.vault, 'codex')
         self.assertEqual(scoped, json.dumps([str(project.resolve()), 'thread']))
 
+    def test_scoped_session_infers_opencode_when_harness_omitted(self):
+        from unittest.mock import patch
+        from v3_package_helpers import clean_environ
+        import beyin_v3_writelog as write_log
+        project = Path(self.temp.name) / 'opencode-project'
+        project.mkdir()
+        with clean_environ(OPENCODE_SESSION_ID='ses_synthetic'), \
+                patch('beyin_v3_kapi.read_links', return_value=[]) as links:
+            scoped = write_log.scoped_session('ses_synthetic', self.vault, cwd=project, state=self.state)
+        links.assert_called_once_with(self.state, self.vault, 'opencode')
+        self.assertEqual(scoped, json.dumps([str(project.resolve()), 'ses_synthetic']))
+
     def test_a_keyed_replay_into_a_fresh_state_claims_nothing(self):
         create = {'source': 'notes/k1.md', 'text': 'keyed body', 'idempotency_key': 'create-key'}
         self.run_cli('note-create', create, session='session-first')

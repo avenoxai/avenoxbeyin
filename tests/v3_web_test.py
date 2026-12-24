@@ -659,6 +659,26 @@ class WebWriteTest(WebFixture):
         self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.edited'))), 1)
         self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.cli'))), 1)
 
+    def test_a_write_from_the_page_is_not_the_launching_opencode_sessions_write(self):
+        # OpenCode's shell tool exports OPENCODE_SESSION_ID, which the CLI logs as that session's write.
+        cookie, csrf = self.login()
+        seen = []
+        original_main = self.core.cli.main
+        def observe_env(*args, **kwargs):
+            seen.append(os.environ.get('OPENCODE_SESSION_ID'))
+            return original_main(*args, **kwargs)
+        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
+                patch.dict(os.environ, {'OPENCODE_SESSION_ID': 'ses_web'}):
+            for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
+                         'CODEX_THREAD_ID'):
+                os.environ.pop(name, None)
+            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
+                                          {'baslik': 'Sayfadan OpenCode görevi', 'sorumlu': 'ben'})
+            self.assertEqual(response.status, 200, body)
+            self.assertEqual(os.environ.get('OPENCODE_SESSION_ID'), 'ses_web')
+        self.assertEqual(seen, [None])
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+
     def request_file(self):
         path = self.state / 'cli-istek.json'
         path.write_text(json.dumps({'source': 'tasks/cli-gorev.md', 'text': 'CLI görevi.',
