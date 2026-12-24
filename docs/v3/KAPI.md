@@ -111,8 +111,10 @@ Proje, bağdaki adla seçilir. Kasadaki proje adı farklıysa komut bunu söyler
 başındaki `project:` satırında yazan adı ver: `kapi notlar ac --proje "Mağaza"`. Açıkken açılış notu da
 yeni notlar için bu proje adını gösterir.
 
-**Ne kazandırır:** Ajan Beyin komutunu çalıştırabiliyorsa bağdaki proje adıyla ilgili notu çoğu zaman
-kendisi arayıp bulur. Bu seçenek o adımı kaldırır ve komuta izin vermediğin oturumda da çalışır.
+**Kime yarar:** Ajanın Beyin komutunu çalıştıramadığı, örneğin komuta izin vermediğin oturuma. Orada geçmiş
+kararları sorduğunda not kendiliğinden gelir. Ajan komutu çalıştırabiliyorsa ilgili notu zaten kendisi arayıp
+bulur; sentetik sınavda bu seçenek o durumda doğru cevabı belirgin artırmadı, cevabı 1 ile 4 saniye
+geciktirdi. O zaman kapalı bırak.
 
 **Ne gider:** Mesaj başına en çok üç not. Her birinin başlığı, kasadaki yolu ve en çok 450 karakterlik,
 mesajla eşleşen bölümü. Aynı bölüm bir oturumda bir kez gider; not değişirse ya da bağlam sıkıştırılırsa
