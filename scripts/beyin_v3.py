@@ -65,6 +65,7 @@ WRITE_LOG_ENV = {
     "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
     "pi": "PI_SESSION_ID",
     "codex": "CODEX_THREAD_ID",
+    "opencode": "OPENCODE_SESSION_ID",
 }
 NOTE_JSON_COMMANDS = ("note-read", "note-edit", "homepage-create")
 RECEIPT_HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi", "dsh", "openbot")
@@ -204,7 +205,7 @@ def mark_session_edit(state: Path, vault: Path | None = None, source: str | None
 def raw_env_session(harness=None):
     """Session ID of the agent whose shell runs this command, as its hooks key it (#212).
 
-    Claude Code, Antigravity, Pi and Codex can export a session ID to shell subprocesses. A receipt
+    Claude Code, Antigravity, Pi, Codex and OpenCode can export a session ID to shell subprocesses. A receipt
     names its client, so `--harness pi` or `--harness antigravity` reads that client's ID even when
     it runs inside a Claude Code shell and inherits the outer CLAUDE_CODE_SESSION_ID. Nothing is
     guessed in a plain shell.
@@ -212,6 +213,7 @@ def raw_env_session(harness=None):
     names = (("CODEX_THREAD_ID", "BEYIN_V3_SESSION_ID") if harness == "codex"
              else ("PI_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness in ("pi", "omp")  # OMP's shell exports it too
              else ("ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID") if harness == "antigravity"
+             else ("OPENCODE_SESSION_ID", "BEYIN_V3_SESSION_ID") if harness == "opencode"
              else ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "BEYIN_V3_SESSION_ID", "PI_SESSION_ID") if harness is None
              else ("CLAUDE_CODE_SESSION_ID", "BEYIN_V3_SESSION_ID"))
     return next((os.environ[name] for name in names if os.environ.get(name)), None)
@@ -4556,9 +4558,9 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command == "learn":
             _ensure_scripts_path()
             from beyin_v3_learning import stage_candidate, list_candidates, resolve_candidates
-            # A Codex receipt binds CODEX_THREAD_ID, so a candidate staged in a Codex-only shell must
-            # use it too. Any other client identity in the environment still comes first.
-            sess = args.session or env_session() or env_session("codex") or "cli"
+            # Codex and OpenCode receipts bind their own shell ID, so a candidate staged in such a
+            # shell must use it too. Any other client identity in the environment still comes first.
+            sess = args.session or env_session() or env_session("codex") or env_session("opencode") or "cli"
             if getattr(args, "all", False):
                 target_sess = None
             else:

@@ -240,6 +240,40 @@ class InstalledWriteLogTest(unittest.TestCase):
                                env={'PI_SESSION_ID': 'omp-one'}, request={'title': 'OMP', 'summary': 'synthetic'})
         self.assertEqual([note['source'] for note in checkpoint['touched']['notes']], ['notes/omp.md'])
 
+    def test_an_opencode_shell_logs_its_writes_and_verifies_its_receipt(self):
+        # OpenCode's shell tool exports OPENCODE_SESSION_ID, the ID its plugin hands to the hook (#1385, #1487).
+        env = {'OPENCODE_SESSION_ID': 'ses_synthetic'}
+        key = hashlib.sha256(b'ses_synthetic').hexdigest()[:24]
+        source = 'notes/opencode.md'
+        self.create(source, 'first body', env=env)
+        expected = hashlib.sha256((self.vault / source).read_bytes()).hexdigest()
+        self.json('note-edit', '--file', '-', env=env, request={
+            'source': source, 'expected_sha256': expected, 'edits': [{'old': 'first body', 'new': 'second body'}]})
+        rows = self.json('session-writes', '--session-key', key, '--client', 'opencode')['writes']
+        self.assertEqual([(row['source'], row['harness'], row['kind']) for row in rows],
+                         [(source, 'opencode', 'cli')] * 2)
+        self.assertEqual(self.json('session-writes', '--harness', 'opencode', env=env)['writes'], rows)
+
+        def evidence(event_id, *session, raw=env):
+            return self.json('receipt', '--harness', 'opencode', *session, '--event-id', event_id,
+                             '--summary', 'synthetic', '--ref', source, env=raw)['evidence']
+        for name, session, raw in (('from-hook', ('--session', key), env), ('from-env', (), env),
+                                   # A named OpenCode receipt never takes the ID of a Claude Code shell around it.
+                                   ('nested', (), dict(env, CLAUDE_CODE_SESSION_ID='outer'))):
+            with self.subTest(name):
+                found = evidence(name, *session, raw=raw)
+                self.assertEqual((found['status'], found['refs']), ('verified', {source: 'written'}))
+        other = {'OPENCODE_SESSION_ID': 'ses_other'}
+        self.assertEqual(evidence('other-session', raw=other)['status'], 'claim_only')
+
+    def test_nested_opencode_does_not_attribute_writes_to_either_client(self):
+        self.create('notes/seed.md', 'seed', session='seed')  # the log exists before the nested writes
+        for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID', 'CODEX_THREAD_ID'):
+            with self.subTest(name=name):
+                source = 'notes/nested-' + name + '.md'
+                self.create(source, 'synthetic', env={name: 'outer', 'OPENCODE_SESSION_ID': 'inner'})
+                self.assertEqual(self.json('session-writes', '--source', source)['writes'], [])
+
     def bridge_hook(self, event, cwd, session):
         """The installed global bridge command, run through the shell as Claude Code runs it."""
         settings = json.loads((self.root / 'home/.claude/settings.json').read_text(encoding='utf-8'))
