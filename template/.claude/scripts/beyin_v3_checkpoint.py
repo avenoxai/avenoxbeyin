@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
-from beyin_v3_companion import directory as locate_companion, headings, shown_threads, thread_section
+from beyin_v3_companion import directory as locate_companion, excerpt, headings, thread_section
 from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
@@ -333,12 +333,11 @@ def _prepare_threads(content, threads, session):
                     _, body = parse(content)
                 except ValueError:
                     body = content
-                offset = len(content) - len(body)
-                at = matches[0].start() - offset
+                shown = excerpt("Threads.md", body)
                 # A step outside what the opening shows, as under a closed or parked heading,
                 # would be reported written yet never seen. The user closed or parked that
                 # thread, so it is not reopened here either.
-                if not any(start <= at < end for start, end in shown_threads(body)):
+                if not any(pattern.match(shown, start) for start in headings(shown, 3)):
                     raise HiddenThread(f"Threads heading {heading!r} is outside the active section "
                                        "the opening shows (e.g. under Closed Threads or Beklemede); "
                                        "no Threads step of this request was written")

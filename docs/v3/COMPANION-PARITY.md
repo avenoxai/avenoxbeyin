@@ -196,16 +196,19 @@ konu dosyaları için bir kart, taslak üreten bir script ya da `doctor` denetim
 ## Bekleyen konular (#1284)
 
 Bitmeyen ama yakında ele alınmayacak bir konu `Threads.md` içinde `## Beklemede` başlığı altına
-alınabilir. `## Parked` ve `## On hold` da aynı anlama gelir; büyük/küçük harf fark etmez ve
-başlığın devamı olabilir (`## Beklemede olan konular`). Bölüm bir sonraki `#` ya da `##` başlığına
-kadar sürer. `## Bekleyen işler` veya `## Waiting` bu bölüm sayılmaz, çünkü çoğu zaman sıradaki işleri taşır.
+alınabilir. `## Parked` ve `## On hold` da aynı anlama gelir; büyük/küçük harf fark etmez.
+Başlığın devamında yalnız `olan`, `olanlar`, `konular`, `işler`, `threads`, `topics` ve parantez içinde bir sayı
+ya da tarih olabilir (`## Beklemede olan konular`, `## On hold (2027)`). Bölüm bir sonraki `#` ya da `##` başlığına
+kadar sürer. `## Bekleyen işler`, `## Waiting` ve `## Beklemede olmayan işler` bu bölüm sayılmaz.
 
 - Açılış bu konuları göstermez, yerine tek satır yazar: `[Beklemede (parked): 3 topic(s) not shown; read source]`.
-  "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada bulunur.
+  "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada ve açılışla birlikte gelen soruda bulunur.
+- Gövdesinde `Son tarih`, `Son gün`, `Teslim`, `Vade`, `Due` ya da `Deadline` etiketiyle yazılmış tarihi yedi gün içinde
+  olan veya geçmiş konunun adı ve tarihi aynı satırda görünür (en çok üç konu), çünkü o tarihi kullanıcı koymuştur.
 - `companion-compact` bu bölümden hiçbir satırı taşımaz ve bölüm `Threads.md` sınırına sayılmaz,
   yazma uyarısı da bu yüzden gelmez. Dosyanın kalanı sınırı yine aşarsa alınan tam metin yedeği bu bölümü de içerir.
 - `beyin.py checkpoint` yeni konuyu bu bölümün üstüne ekler, bekleyen konuya adım yazmaz.
-- `doctor` konu sayısını `companion_hygiene.files` altında `parked` olarak ve `--human` çıktısında tek satırla verir.
+- `doctor` konu sayısını ve bölümün boyunu `companion_hygiene.files` altında `parked` ve `parked_chars` olarak ve `--human` çıktısında tek satırla verir.
 
 Aynı adlı bir bölümü başka amaçla kullanan kasada dosya değişmez, yalnız o bölüm açılıştan çıkar ve yerine
 yukarıdaki satır gelir. Bölümün eskisi gibi açılışa girmesi için başlığın adını değiştirmek yeter
