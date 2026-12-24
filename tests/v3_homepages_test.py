@@ -85,6 +85,12 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(stats, {p:p.stat().st_mtime_ns for p in before})
 
     def test_a_source_that_became_a_link_is_judged_where_it_ends(self):
+        probe = self.vault.parent / 'link-probe'
+        try:
+            probe.symlink_to(self.vault, target_is_directory=True)
+        except OSError as exc:  # Skip the whole test: a skip inside subTest continues with moved files.
+            self.skipTest(f'symlinks unavailable: {exc.errno}')
+        probe.unlink()
         def page():
             return [r for r in self.engine.store._eligible()[0] if r['source'] == 'notes/Ana Sayfa.md']
         self.cli('sync')

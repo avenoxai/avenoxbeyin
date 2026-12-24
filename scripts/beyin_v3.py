@@ -2262,6 +2262,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     doctor_parser.add_argument("--query", default=None,
                                help="Sample prompt to diagnose project-rule matching and budget fit without saving or calling any model")
     sub.add_parser("parts", help="Read-only list of the parts Beyin writes into this vault and their on/off state")
+    sub.add_parser("rehber", help="Print the beyin skill's steps for a job: beyin.py rehber <name>; no name lists them")
     scheduled = sub.add_parser("scheduled-check", help="Sync then doctor for an OS scheduler you set up; no model call, no service")
     scheduled.add_argument("--notify", action="store_true",
                            help="Opt-in OS notification when the result changes; issue kinds and counts only")
@@ -2589,7 +2590,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     bridge.add_argument("--install", action="store_true", help="Install global bridge hooks")
     bridge.add_argument("--uninstall", action="store_true", help="Uninstall global bridge hooks")
     bridge.add_argument("--print-config", action="store_true", help="Print global hook JSON without installing")
-    bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd"), action="append")
+    bridge.add_argument("--event", choices=("SessionStart", "Stop", "PreCompact", "SessionEnd", "UserPromptSubmit"), action="append")
     bridge.add_argument("--context-chars", type=int, default=1500)
     bridge.add_argument("--replace", action="store_true", help="Overwrite an existing global bridge owned by another vault")
     observation = sub.add_parser("observation", help="Keep what the user showed in a session, or write the user's decision on it as a note")
@@ -2753,6 +2754,8 @@ def main(argv=None, return_result=False, outside_check=True):
         state = (args.state.expanduser() if args.state else default_state(vault)).resolve()
         if state_inside_vault(state, vault):
             raise ValueError("--state must be outside the vault")
+        if args.command == "rehber":  # listed for --help; beyin.py answers it before it loads this CLI
+            raise ValueError("use beyin.py rehber <name>")
         if args.command == "hook":
             sys.dont_write_bytecode = True
             _ensure_scripts_path()
@@ -3042,6 +3045,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (ValueError, OSError) as exc:
                     result_excluded, exclusion_notice = [], 'Haric tutma dosyasi gecersiz: ' + str(exc)
             set_aside = settings = None
+            opening_was_default = companion.default_opening(state, vault)
             try:
                 if args.profile and hasattr(preferences, 'replace_invalid'):
                     # A whole profile is an explicit replacement: a damaged file is kept beside it,
@@ -3105,6 +3109,12 @@ def main(argv=None, return_result=False, outside_check=True):
                 result['companion_context'], context_valid = companion.read_context(state)
                 if not context_valid:
                     result['companion_context_notice'] = companion.CONTEXT_FILE + ' gecersiz; oturum basi baglami context_chars ile sinirli.'
+                if companion.default_opening(state, vault):
+                    result['companion_context_default'] = companion.DEFAULT_OPENING
+                elif opening_was_default and args.context_chars is None and settings['context_mode'] != 'off':  # never shrink it silently
+                    result['companion_context_notice'] = (
+                        f"Tercih dosyasi olustu: Claude Code ve Codex'te oturum basi baglami artik {settings['context_chars']} karakter. "
+                        f'{companion.DEFAULT_OPENING} icin: beyin.py preferences --companion-context-chars {companion.DEFAULT_OPENING}')
             widest = max(result['companion_context']['context_chars'], settings['context_chars'])
             if companion.client_budget('claude', widest) < widest:  # #175: say so instead of silently using less
                 result['client_context_notice'] = (f"Claude Code ve Codex oturumlarinda otomatik baglam {companion.client_budget('claude', widest)} "
@@ -3301,6 +3311,12 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['context_timeouts'] = {'days': TIMEOUT_LOG_DAYS, 'count': len(timeouts), 'last_at': timeouts[-1]}
             except ImportError:
                 pass  # an interrupted update can leave an older hook module beside this CLI
+            if done['lifecycle'].get('claude', {}).get('events'):  # other clients keep no such record (#1534)
+                try:
+                    from beyin_v3_chat_backfill import hook_times
+                    result['claude_hook_times'] = hook_times(vault, state)
+                except Exception:  # information only: never hides the rest of doctor, never names a path
+                    result['claude_hook_times'] = {'status': 'unavailable'}
             for filename in ("hook-health.json", "hook-error.json", "receipt-gaps.json"):
                 if not gate and filename == 'receipt-gaps.json':
                     result[filename] = None
@@ -3494,7 +3510,7 @@ def main(argv=None, return_result=False, outside_check=True):
                     result['companion_opening'] = {'status': 'context_off'}
                 else:
                     from beyin_v3_hook import receipt_context
-                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars']))
+                    budget = companion.client_budget('claude', companion.opening_budget(state, prefs['context_chars'], vault, 'claude'))
                     ro_store = engine.MemoryStore(state, vault, read_only=True)
                     opening_receipt = receipt_context(vault, state)
                     rules, opening = companion.opening_report(ro_store, budget, opening_receipt)

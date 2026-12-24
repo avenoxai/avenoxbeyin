@@ -36,7 +36,7 @@ class TaskCreateTest(unittest.TestCase):
         self.assertEqual((self.vault/'tasks/atlas.md').read_text().count('---'), 2)
 
     def test_the_skill_sample_accepts_the_due_date_field_it_names(self):
-        skill = (ROOT/'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        skill = (ROOT/'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8')
         sample = json.loads(next(line for line in skill.splitlines() if line.startswith('{"source":"tasks/')))
         self.assertIn('`due_at`', skill)
         metadata = {**sample['metadata'], 'id': 'due-task', 'project': 'atlas', 'due_at': '2027-01-15'}

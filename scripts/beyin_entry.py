@@ -529,6 +529,12 @@ def companion_opening_lines(opening):
                          'bütçesini gözden geçirin.')
     identity_name = opening.get('identity') or 'Core.md'
     identity_entry = files.get(identity_name)
+    if opening.get('status') != 'warn' and isinstance(identity_entry, dict) and identity_entry.get('clipped'):
+        shown, whole = identity_entry.get('source_chars'), identity_entry.get('chars')
+        if isinstance(shown, int) and isinstance(whole, int) and 2 * shown < whole:
+            lines.append(f'{plain_text(identity_name)} açılışta yarıdan az görünüyor (bilgi): {whole} karakterin '
+                         f'{shown} karakteri. Dosyayı kısaltın ya da hep görünmesi gereken birkaç maddeyi '
+                         '<!-- beyin:pin --> ile işaretleyin.')
     pinned = identity_entry.get('pinned_omitted') if isinstance(identity_entry, dict) else None
     if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
         # Information, like the rules' pin overflow (#890): the opening still shows the rules first.
@@ -661,6 +667,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if isinstance(result.get('claude_hook_times'), dict) and result['claude_hook_times'].get('slow'):
+        count += 1  # its line names a command to run
     if result.get('quarantined_hook_events'):
         count += 1
     if (result.get('pending_events') or 0) > 0:
@@ -914,6 +922,42 @@ def _client_doctor_issues(result):
     return issues
 
 
+def hook_times_lines(times, py_cmd):
+    """How long the Claude Code hooks took (#1534): one line of numbers, one of advice when slow."""
+    if not isinstance(times, dict):
+        return []
+    title = 'Kanca süreleri (bilgi, Claude Code, son 7 gün): '
+    parts = []
+    for key, label in (('prompt', 'istem'), ('session_start', 'oturum açılışı')):
+        found = times.get(key)
+        if isinstance(found, dict):
+            median, slowest, longest = (f'{found[name] / 1000:.1f}'.replace('.', ',')
+                                        for name in ('median_ms', 'p95_ms', 'max_ms'))
+            parts.append(label + (' (üst sınır)' if found.get('upper_bound') else '') +
+                         f": ortanca {median} sn, en yavaş yüzde 5 için {slowest} sn ve üstü, en uzun {longest} sn "
+                         f"({found['count']} ölçüm)")
+    if not parts:
+        return [title + 'ölçüm bulunamadı; bir şey yapmanıza gerek yok.']
+    line = title + '; '.join(parts) + '.'
+    prompt = times.get('prompt') or {}
+    if prompt.get('timeouts'):
+        line += f" {prompt['timeouts']} istem süre sınırını aştı."
+    if times.get('unmeasured'):
+        line += f" {times['unmeasured']} istemin süresi ölçülemedi (bağlam eklenmediğinde kayıt kalmaz)."
+    if times.get('files_read', 0) < times.get('files', 0):
+        line += f" {times['files']} oturum kaydından en yeni {times['files_read']} tanesi okundu."
+    if times.get('partial'):
+        line += ' Uzun oturum kayıtlarının yalnız başı ve sonu okundu.'
+    lines = [line]
+    if times.get('slow'):
+        from datetime import datetime
+        lines.append(f"İstem kancası yavaş: son 7 günde {prompt['slow_count']} kez, en son "
+                     f"{datetime.fromtimestamp(prompt['last_slow_at']):%d.%m.%Y %H:%M}; bu tarihten sonra "
+                     f'çalıştırmadıysanız {py_cmd} beyin.py sync --passages çalıştırın, çalıştırdıysanız '
+                     'bir şey yapmanıza gerek yok.')
+    return lines
+
+
 def lifecycle_lines(result):
     """Doctor lines for client lifecycle; collapse idle never-seen clients into one summary line (#962)."""
     lifecycle = result.get('lifecycle')
@@ -986,6 +1030,10 @@ def unreadable_note_reason(reason):
         return "üst bilgi (frontmatter) '---' kapatılmamış; kapanış '---' satırı ekleyin"
     if 'not valid utf-8' in low or ('utf-8' in low and any(tok in low for tok in ('codec', 'decode', 'invalid', 'surrogate'))):
         return 'UTF-8 değil (başka kodlama, ör. UTF-16/Windows-1254); notu UTF-8 olarak yeniden kaydedin'
+    import re
+    repeated = re.search(r'line (\d+) repeats the field of line (\d+)', low)
+    if repeated:
+        return f'üst bilgide aynı alan iki kez yazılı ({repeated[2]}. ve {repeated[1]}. satır); doğru olanı bırakıp diğerini silin'
     if 'unsupported yaml metadata' in low:
         return 'desteklenmeyen veya bozuk YAML üst bilgisi; üst bilgiyi sade YAML veya JSON olarak düzeltin'
     if 'frontmatter must be an object' in low:
@@ -1052,6 +1100,9 @@ def unreadable_note_reason(reason):
     return fallback[:117] + '...' if len(fallback) > 120 else fallback
 
 
+COMPANION_FILES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
+
+
 def unreadable_notes_lines(result):
     """Doctor lines for unreadable/warning notes from sync health (#964)."""
     sw = result.get('sync_warnings')
@@ -1074,6 +1125,8 @@ def unreadable_notes_lines(result):
     if not count:
         return []
     limit = 5
+    # The files every session opens with come first: one of them missing costs more than any note.
+    items.sort(key=lambda item: str(item.get('source')).rpartition('/')[2] not in COMPANION_FILES)
     lines = ['Okunamayan veya indekslenmeyen notlar (' + str(count) + '):']
     for item in items[:limit]:
         src = plain_text(item.get('source', '?'))
@@ -1323,7 +1376,10 @@ def human_result(result, command, installed_version=None):
             lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
         opening = (result.get('companion_context') or {}).get('context_chars')
         if opening is not None:
-            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else 'baglam ust siniri kadar'))
+            default = result.get('companion_context_default')
+            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else
+                         f"Claude Code ve Codex'te {default} karakter (varsayilan), digerlerinde baglam ust siniri kadar" if default else
+                         'baglam ust siniri kadar'))
         if result.get('companion_context_notice'):
             lines.append(result['companion_context_notice'])
         for name, value in (result.get('companion_limits') or {}).items():
@@ -1606,6 +1662,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
                          f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
                          'ajanınıza sorarak getirebilirsiniz.')
+        lines += hook_times_lines(result.get('claude_hook_times'), py_cmd)
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')
@@ -2549,7 +2606,8 @@ def main(argv=None):
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.
-    if human:
+    guide = command == 'rehber'
+    if human or guide:
         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
         # write redirected human output as UTF-8 so stored text and paths survive intact.
         # Keep the interactive terminal's encoding and replacement behavior.
@@ -2566,6 +2624,10 @@ def main(argv=None):
     stamp = vault / '.beyin-version'
     installed_version = None
     try:
+        if guide:  # The beyin skill's steps: text beside the runtime, so no state, index or CLI is needed.
+            _guard_scripts_folder(vault / '.claude/scripts')
+            import beyin_v3_rehber
+            return beyin_v3_rehber.main(argv[argv.index(command) + 1:], vault, force_json, print_error)
         try:  # shown only; a stamp that does not decode is unknown, as in --version
             installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
         except (OSError, UnicodeError):

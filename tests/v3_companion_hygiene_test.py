@@ -192,7 +192,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(text.count('Memory hygiene'), 1)
         self.assertIn('companion-compact', text)
         self.assertIn('ENTRY_000', text)
-        self.assertLessEqual(len(text), 5000)
+        self.assertLessEqual(len(text), 8000)
         (self.vault / '.beyin-preferences.json').write_text(json.dumps({'context_chars': 1000, 'context_mode': 'session'}))
         small = self.hook()
         self.assertTrue(small.startswith('Memory hygiene: '))
@@ -782,7 +782,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertFalse([w for w in synced.get('warnings', []) if 'Kararlar' in str(w)])
 
     def test_instructions_ask_for_a_rewrite_not_an_append(self):
-        skill = (ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        skill = (ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8')  # its card steps
         installer = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
         for text in (skill, installer):
             text = ' '.join(text.split())

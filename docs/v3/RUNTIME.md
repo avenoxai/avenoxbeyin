@@ -182,7 +182,7 @@ search the user's comments and trailing request. With neither, they search the s
 The editor's instructions, message IDs and offsets do not become search terms. Unrecognized
 envelopes pass through unchanged. Opt-out checks still inspect the full prompt.
 
-The per-turn hook asks for strict context (`context_for(..., strict=True)`), which ranks Markdown passages instead of whole notes (`beyin_v3_passage.py`, #83). Each record's text is split into heading-aware blocks (oversized blocks become overlapping windows of about 900 characters), a block is admitted with the same relative-idf weight family scaled by query coverage, and the best block per source is delivered with its heading path through the same `pack_context` budget and citation contract. Admission uses block frequency, ranking among admitted sources uses source frequency, and the coverage denominator is capped at four terms so a long conversational prompt is not rejected for its length. Frontmatter is never read (records carry the Markdown body), `daily/` and `receipts/` are excluded by default. Supersession, visibility, trust, project and freshness gates are the same as on the note-level path, and explicit project words do not count as matches. The derived index lives in the runtime directory as JSON (`passages.json`, 0600), re-tokenised only for changed records; the cache is capped at 128 MiB. Cold builds tokenize in one-second steps. The prompt hook checkpoints frequencies for the exact completed subset and reuses the same verified sources for whole-note fallback. `beyin.py sync --passages` builds the same cache without a hook budget, for vaults whose client hooks are replaced (the standalone `hook run prompt-context` job only reads it); it works in five-second steps that each save their progress, and plain `sync` never touches the cache. Only a complete pool is ranked. Hook retrieval shares the absolute 3.8-second deadline measured from hook start. Expiry skips injection and records `ContextDeadlineExceeded` in the existing `hook-error.json` diagnostic when writable. SQLite waits and work loops respect the remaining budget. POSIX main-thread hooks also interrupt blocking calls when the real-time alarm is available. Other callers without a deadline retain the ordinary fallback. The steps are checked between records, so one record's work is bounded on its own: its metadata tokens (source, title, aliases, facts) are capped at 256 tokens and 2,048 characters, each heading title in a heading path at 160 characters, and only its first 1,000,000 characters are split into passages. Above 1,024 blocks, or when the heading path and the heading and metadata tokens copied into every passage would take more than 2,048 bytes plus eight times the text's UTF-8 size in the cache (measured as stored, JSON-escaped), adjacent short blocks are merged by length, a few at a time (a long paragraph stays its own passage). The allowance grows with the note, so many small notes cannot fill the cache with copies of their titles. Ordinary prose, meeting logs and FAQs stay below every limit; a note of many one-line blocks under a long title, aliases and tags may have two or three neighbouring lines in one passage. A read-only store (a hook turn while a sync is pending) still saves that progress, because `passages.json` is derived data written atomically and ignored when stale or unwritable; it never touches the SQLite database, and a failed write only costs speed. An empty passage result is an answer, not a fallback. `retrieval.json` in the runtime directory may set `strict_floor` (default 0.20), extra `strict_exclude` prefixes, and `strict_keep` paths. A strict match under a keep prefix survives strict path exclusion and Jev score elimination. `receipts/` remains excluded. See PREFERENCES.md. The same file can opt the unscoped explicit `context` command (no `--project`) into two-word admission (`unscoped_min_shared: 2`) and dominant-project demotion (`unscoped_dominant_weight`, BM25 part only); both are off by default because they cost recall on the frozen fixtures (#532). `scripts/evaluate_v3_passages.py` measures both paths on a deterministic synthetic corpus or, read-only, on your own vault.
+The per-turn hook asks for strict context (`context_for(..., strict=True)`), which ranks Markdown passages instead of whole notes (`beyin_v3_passage.py`, #83). Each record's text is split into heading-aware blocks (oversized blocks become overlapping windows of about 900 characters), a block is admitted with the same relative-idf weight family scaled by query coverage, and the best block per source is delivered with its heading path through the same `pack_context` budget and citation contract. Admission uses block frequency, ranking among admitted sources uses source frequency, and the coverage denominator is capped at four terms so a long conversational prompt is not rejected for its length. Frontmatter is never read (records carry the Markdown body), `daily/` and `receipts/` are excluded by default. Supersession, visibility, trust, project and freshness gates are the same as on the note-level path, and explicit project words do not count as matches. One lookup is added on top (#1549): when a query of at most 160 characters spells out the selected project and every other word of it is in the name (`title` field, file name or alias) of that project's own notes, those notes are delivered first even below the floor, so `Lale Bahçe kararları` finds the project's `Kararlar.md`. A word that is only in a heading or a body does not qualify, and neither does a request or question word (`kararlarını göster`): such a query gets the ordinary search. If more than five of the project's notes match, as with `Lale Bahçe toplantı` beside many meeting notes, the words name none of them. Shared notes and other projects' notes never qualify, every eligibility gate still applies, and the floor itself is unchanged. The derived index lives in the runtime directory as JSON (`passages.json`, 0600), re-tokenised only for changed records; the cache is capped at 128 MiB. Cold builds tokenize in one-second steps. The prompt hook checkpoints frequencies for the exact completed subset and reuses the same verified sources for whole-note fallback. `beyin.py sync --passages` builds the same cache without a hook budget, for vaults whose client hooks are replaced (the standalone `hook run prompt-context` job only reads it); it works in five-second steps that each save their progress, and plain `sync` never touches the cache. Only a complete pool is ranked. Hook retrieval shares the absolute 3.8-second deadline measured from hook start. Expiry skips injection and records `ContextDeadlineExceeded` in the existing `hook-error.json` diagnostic when writable. SQLite waits and work loops respect the remaining budget. POSIX main-thread hooks also interrupt blocking calls when the real-time alarm is available. Other callers without a deadline retain the ordinary fallback. The steps are checked between records, so one record's work is bounded on its own: its metadata tokens (source, title, aliases, facts) are capped at 256 tokens and 2,048 characters, each heading title in a heading path at 160 characters, and only its first 1,000,000 characters are split into passages. Above 1,024 blocks, or when the heading path and the heading and metadata tokens copied into every passage would take more than 2,048 bytes plus eight times the text's UTF-8 size in the cache (measured as stored, JSON-escaped), adjacent short blocks are merged by length, a few at a time (a long paragraph stays its own passage). The allowance grows with the note, so many small notes cannot fill the cache with copies of their titles. Ordinary prose, meeting logs and FAQs stay below every limit; a note of many one-line blocks under a long title, aliases and tags may have two or three neighbouring lines in one passage. A read-only store (a hook turn while a sync is pending) still saves that progress, because `passages.json` is derived data written atomically and ignored when stale or unwritable; it never touches the SQLite database, and a failed write only costs speed. An empty passage result is an answer, not a fallback. `retrieval.json` in the runtime directory may set `strict_floor` (default 0.20), extra `strict_exclude` prefixes, and `strict_keep` paths. A strict match under a keep prefix survives strict path exclusion and Jev score elimination. `receipts/` remains excluded. See PREFERENCES.md. The same file can opt the unscoped explicit `context` command (no `--project`) into two-word admission (`unscoped_min_shared: 2`) and dominant-project demotion (`unscoped_dominant_weight`, BM25 part only); both are off by default because they cost recall on the frozen fixtures (#532). `scripts/evaluate_v3_passages.py` measures both paths on a deterministic synthetic corpus or, read-only, on your own vault.
 
 Both clients call `shared_context(store, harness, query, **kwargs)` or `store.context_for(harness, query, **kwargs)`. Codex and Claude use exactly the same retrieval implementation and normalized output. `codex_context` and `claude_context` are convenience wrappers.
 
@@ -198,6 +198,40 @@ kalır; doctor son yedi günün sayısını ve en sonuncusunu `context_timeouts`
 `--human` çıktısında bilgi olarak verir (#1534). İstem metni saklanmaz. Bağımsız `hook run prompt-context` durum
 yazmadan `timed_out` döndürür. Önbelleği de kurmaz; kancaları devralınmış bir kasada
 onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve-indeksi-güncel-tutmak)).
+
+Önbellek yoksa ya da başka bir sürümün biçimindeyse (ilk kurulum, yeni bilgisayar, güncelleme),
+yahut son ısıtmadan sonra bir istem süre sınırını aştıysa eşitleme işçisi işini bitirince
+önbelleği arka planda bir kez tamamlar (#1534). Yalnız `context_mode: turn` iken çalışır. Oturum
+açılışında ya da istemde başlayan ısıtma, bekleyen kancadan işlemci almamak için üç saniye bekler.
+`passage-warm.lock` aynı anda tek ısıtma çalıştırır; `passage-warm.json` yalnız zamanı ve önbellek
+biçimini, not sayısını ve sonucu saklar. Biten bir ısıtma bir saat, önbellek 128 MiB sınırını
+aşıyorsa bir gün, yarıda kaldıysa ya da kaydedilen önbellek sonradan silindiyse beş dakika yeniden
+denenmez. İndekse 500'den çok not eklenirse beklenmez. Arada başka bir oturumun
+yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
+
+### Kanca süreleri
+
+Claude Code bu kasada kullanıldıysa `doctor`, istem ve oturum açılışı kancalarının son yedi
+gündeki ortanca, en yavaş yüzde 5 (p95) ve en uzun süresini `claude_hook_times` alanında ve
+`--human` çıktısında bilgi olarak verir (#1534). Kaynak, Claude Code'un bu kasa için zaten
+tuttuğu yerel oturum kayıtlarıdır; Beyin yeni bir kayıt tutmaz ve hiçbir şey yazmaz.
+
+- Oturum açılışında kayıttaki `durationMs` kullanılır. Bağlam ekleyen istem kancası süre
+  bırakmaz; istem ile eklenen bağlam arasındaki fark alınır ve `upper_bound: true` ile üst
+  sınır olarak etiketlenir. Süre sınırında istemcinin durdurduğu kanca kendi süresiyle sayılır.
+- Süre sınırını aşan istem, uyarı oturumda bir kez çıktığı için kayıtta iz bırakmayabilir.
+  `context-timeouts.json` içindeki zaman istemle eşleşirse süre oraya kadar sayılır (`timeouts`);
+  bu değer kancanın bitişinden biraz önce kaydedilir. Eşleşme, istemden
+  sonraki en çok 20 saniyeye ve en geç istemi kapatan kayda (eklenen bağlam ya da yanıt) kadar bakar.
+- Kayıt bırakmayan diğer istemlerin sayısı `unmeasured` alanındadır. Alt klasörde açılan
+  oturumlar ve başka araçların kancaları ölçüme girmez.
+- En yeni 200 dosyadan toplam en çok 32 MiB okunur; büyük dosyanın yalnız ilk 256 KiB ve son
+  2 MiB'ı okunur (`partial: true`). `files` ve `files_read` kaç kaydın okunduğunu gösterir.
+  Çıktıda yalnız sayılar ve zaman vardır; metin, istem ya da yol yoktur.
+- `slow` yalnız istem kancasına bakar: en az 20 ölçümün en az yüzde 5'i 3,8 saniyelik bütçeye
+  ulaştıysa ve son 20 ölçümün içinde böyle bir istem varsa `true` olur. Son yavaş istemin zamanıyla tek cümlelik öneri çıkar.
+- Kayıt yoksa, okunamıyorsa ya da biçimi tanınmıyorsa tek bilgi satırı çıkar. Biçim belgelenmemiştir;
+  2.1.107 ile 2.1.358 arasındaki sürümlerde denendi, 2.1.45'te bu alanlar yoktu.
 
 **Sentetik ölçüm** (macOS, Python 3.11, `e07e2c13`). Her sorgu ayrı süreçte
 salt okunur `MemoryStore.context_for` ile çalıştı. Soğuk sorguda yalnız pasaj
@@ -236,6 +270,19 @@ istisnanın çağrı yığını üzerinden çözülmüş önbelleği bellekte tu
 127 MiB örneğinin ilk 6900 kaydından başlayan iki turda, aramayı istisna
 işleyicisinden sonraya almak tepe RSS değerlerini 1834 ve 1862 MiB'tan
 1441 ve 1400 MiB'a indirdi. Bir saniyelik adımda işlenen kayıt sayısı değişebilir.
+
+### Hatırlama sorusunda ilgili notlar
+
+"Nerede kalmıştık", "son oturumda ne yaptık" gibi soruların yanıtı devir notlarından gelir. İlgili
+notlar bunun ekidir ve onlar için yapılan arama yanıtı geciktiremez (#1534):
+
+- `passages.json` 16 MiB'ı geçmediyse notlar bütün olarak aranır.
+- Daha büyük kasada önce istemlerin kullandığı pasaj araması, sorunun konusuyla çalışır: "son oturumda Bahçe
+  Planı için ne yaptık" sorusunda "Bahçe Planı". Sonuçta adı soruda geçen bir not varsa yanıt odur. Yoksa notlar
+  kalan sürede bütün olarak da aranır; o arama yetişmezse ilk sonuç kalır.
+- Büyük kasada konusu olmayan soru ("nerede kalmıştık") arama yapmaz; yanıtı devir metnidir.
+- Arama kancanın süresine bağlıdır. 3,3 saniyede bitmezse kesilir ve devir metni gelir. Elde hiç not yoksa
+  yerinde `[Related notes: the search ran out of time]` yazar.
 
 ## Validation boundary
 

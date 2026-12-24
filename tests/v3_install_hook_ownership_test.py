@@ -106,6 +106,27 @@ class HookOwnershipTest(unittest.TestCase):
         self.assertFalse(any('log_beyin' in row['path'] or str(self.home) in row['path']
                              for row in result.get('retired_foreign_hooks', [])), result)
 
+    def test_a_hook_whose_state_another_shell_resolves_stays(self):
+        # #1588: a cloud copy of the vault keeps its own registration in the shared, checked-in file.
+        path = self.vault / '.claude/settings.json'
+        for value in ('"$HOME/.local/state/beyin-v3/cloud"', '~/beyin-cloud', '%LOCALAPPDATA%/beyin-cloud'):
+            for flag in ('--state ', '--state='):
+                with self.subTest(state=flag + value):
+                    cloud = ('[ "$CLAUDE_CODE_REMOTE" = "true" ] || exit 0; python3 .claude/scripts/beyin_v3_hook.py '
+                             '--vault "$CLAUDE_PROJECT_DIR" ' + flag + value + ' --harness claude')
+                    for added in ('before install', 'after install'):
+                        path.write_bytes(self.original)
+                        if added == 'after install':
+                            self.cli()
+                        data = json.loads(path.read_text(encoding='utf-8'))
+                        data['hooks']['PreCompact'][0]['hooks'].append({'type': 'command', 'command': cloud})
+                        path.write_text(json.dumps(data), encoding='utf-8')
+                        for step in ((), (), ('--uninstall',)):
+                            self.cli(*step)
+                            self.assertIn(cloud, all_commands(path), (added, step))
+                            if not step:
+                                self.assertNotIn(self.ours['Stop'], all_commands(path), added)
+
     def test_uninstall_restores_every_hook_file_byte_for_byte(self):
         self.cli()
         self.cli('--uninstall')

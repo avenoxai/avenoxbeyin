@@ -2333,9 +2333,12 @@ class MemoryStore:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
 
-    def _source(self, value, *, _resolved=None):
+    def _source(self, value, plain=None, *, _resolved=None):
+        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
+        if plain is not None and plain(value):
+            return None
         # Canonical POSIX names need no extra Path just to parse and return
         # the same spelling. Both paths below use the original fresh resolver,
         # containment, file and checkout checks, even on consecutive reads.
@@ -3064,6 +3067,33 @@ class MemoryStore:
                 raise ValueError("source links into a folder that is never indexed")
         return check
 
+    def _plain_sources(self):
+        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
+
+        They walk every parent folder of every note, and most notes share a few hundred folders.
+        One pass over the index looks at each folder once here, and at each note itself: no link
+        on the way and no nested checkout. Any other shape, a link included, is False and gets
+        the full checks. A folder swapped during the pass goes unseen, so only a caller that
+        checks what it delivers again may use this."""
+        root = str(self.vault_root)
+        if os.name != "posix" or os.path.realpath(root) != root:
+            return lambda source: False
+
+        @functools.lru_cache(maxsize=None)
+        def plain_folder(folder):
+            return folder == root or (not _path_redirected(folder) and not os.path.lexists(folder + "/.git")
+                                      and plain_folder(os.path.dirname(folder)))
+
+        def plain(source):
+            if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
+                return False
+            path = root + "/" + source
+            try:
+                return stat.S_ISREG(os.lstat(path).st_mode) and plain_folder(os.path.dirname(path))
+            except (OSError, ValueError):
+                return False
+        return plain
+
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
@@ -3090,6 +3120,7 @@ class MemoryStore:
         stale_count = 0
         remaining = max_read
         check_link = self._link_check()
+        plain = self._plain_sources() if unchanged is not None else None
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3107,9 +3138,9 @@ class MemoryStore:
                             and not workspace_read_grant(record, project, scopes)):
                         continue
             try:
-                self._source(record["source"])
+                if self._source(record["source"], plain) is not None:
+                    check_link(record["source"])
                 path = self.vault_root / record["source"]
-                check_link(record["source"])
                 if unchanged is not None and unchanged(record, path):
                     eligible.append(record)
                     continue

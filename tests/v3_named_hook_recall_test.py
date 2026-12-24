@@ -1,7 +1,7 @@
 """Synthetic named-note recall and noise through the installed UserPromptSubmit hook (#972).
 
-Run directly to print each labelled delivery. The underspecified prompts and
-the short scoped lookup (#1549) measure recall without freezing current misses.
+Run directly to print each labelled delivery. The underspecified prompts
+measure recall without freezing current misses.
 """
 import json
 from pathlib import Path
@@ -101,9 +101,8 @@ class NamedHookRecallTest(unittest.TestCase):
                 if row['expected'] is None:
                     self.assertEqual(row['delivered'], [])
                 elif row['group'] == 'scoped':
-                    # Report this miss like the underspecified cases above. A future
-                    # hit must be the requested note, not a shared or foreign match.
-                    self.assertIn(row['delivered'], ([], [row['expected']]))
+                    # The requested note alone, not a shared or foreign match.
+                    self.assertEqual(row['delivered'], [row['expected']])
                 else:
                     self.assertIn(row['expected'], row['delivered'])
 
