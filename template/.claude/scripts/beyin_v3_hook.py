@@ -2590,12 +2590,16 @@ def main(*, grant_origin=None, gate=None):
                 if sync.get('skill_conflicts'):
                     warning += 'Shared skills differ between harnesses; both versions are preserved. Run doctor before trusting skill text.\n'
                 # Only recent gaps reach the prompt; the all-time count never clears and stays in doctor (#373).
-                # Checkpoints without observed edits are reported separately (#462).
+                # Gaps without observed edits come second (#462) and never open the warning alone (#1749).
                 recent = sync.get('recent_missing_receipts') if gate else None
                 no_edits = sync.get('recent_no_observed_edit', 0)
-                if isinstance(recent, int) and not isinstance(recent, bool) and recent > 0:
-                    if isinstance(no_edits, int) and not isinstance(no_edits, bool) and no_edits > 0:
-                        detail = f'{recent} in the last 7 days ({no_edits} without observed edits)'
+                if not isinstance(no_edits, int) or isinstance(no_edits, bool):
+                    no_edits = 0
+                if isinstance(recent, int) and not isinstance(recent, bool) and recent > max(no_edits, 0):
+                    if no_edits > 0:
+                        # "possible": a client that cannot report edits (Hermes) counts here too.
+                        detail = (f'{recent - no_edits} with possible edits in the last 7 days, '
+                                  f'{no_edits} more without observed edits')
                     else:
                         detail = f'{recent} in the last 7 days'
                     from beyin_v3_companion import enabled as companion_enabled
