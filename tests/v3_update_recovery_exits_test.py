@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from v3_package_helpers import (ROOT, changed_runtime_release, install, isolated_env, rewrite_zip,
                                 run_python, snapshot)
@@ -102,6 +103,35 @@ class RecoveryExitsTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.module.update(self.vault, self.state, package)
         self.assertTrue(journal.exists())
+
+    def test_a_damaged_journal_is_named_and_the_target_release_installs_over_it(self):
+        self.installed()
+        self.interrupted(self.package, lambda index, name: index == 4)
+        journal = self.state / 'update-journal.json'
+        for damage in (b'', b'{"schema": 1, "vault": ', b'[]', b'{}'):
+            journal.write_bytes(damage)
+            for operation in (self.module.recover, self.module.rollback,
+                              lambda vault, state: self.module.update(vault, state, self.package)):
+                with self.subTest(damage=damage, operation=operation):
+                    with self.assertRaisesRegex(ValueError, r'update-journal\.json .* damaged'):
+                        operation(self.vault, self.state)
+        release = self.base / 'release'
+        with zipfile.ZipFile(self.package) as archive:
+            archive.extractall(release)
+        command = [release / 'scripts/install_v3.py', ['--vault', self.vault, '--state', self.state], self.base, self.env]
+        refused = run_python(*command)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn(b'update-journal.json', refused.stderr)
+        os.replace(journal, self.base / 'journal.old')
+        done = run_python(*command)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
+        self.assertEqual(self.version(), '3.0.1')
+        # A damaged backup says so on rollback and does not stop a reinstall of the same release.
+        (self.state / 'last-update.json').write_bytes(b'{"schema": ')
+        with self.assertRaisesRegex(ValueError, r'last-update\.json .* damaged'):
+            self.module.rollback(self.vault, self.state)
+        done = run_python(*command)
+        self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
 
     # fuzz-update-rollback F2 ------------------------------------------------------------------
 

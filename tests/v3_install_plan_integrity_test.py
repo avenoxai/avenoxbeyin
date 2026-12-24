@@ -16,6 +16,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -480,6 +481,49 @@ def _spellings(base):
             found.append((label, name, other))
         probe.rmdir()
     return found
+
+
+class DeletedManagedFilesTest(InstallerCase):
+    """A vault copied without its hidden files, or a deleted .claude folder: the CLI sends the user to
+    the installer, which used to refuse the same missing files as conflicts."""
+
+    def lose(self, vault, *names):
+        for name in names:
+            path = vault / name
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def test_the_installer_puts_deleted_files_back(self):
+        for case in ('.beyin-runtime.json', '.claude', 'every hidden file'):
+            with self.subTest(case=case):
+                vault, state = self.fresh()
+                self.assertNotIn('restored_deleted', self.installed(vault, state))
+                managed = json.loads((state / 'v3-install.json').read_text(encoding='utf-8'))['files']
+                whole = tree(vault)
+                self.lose(vault, *([case] if case.startswith('.') else
+                                   [path.name for path in vault.iterdir() if path.name.startswith('.')]))
+                left = tree(vault)
+                gone = sorted(set(managed) - set(left))
+                self.assertTrue(gone)
+                self.assertEqual(self.installed(vault, state, '--plan')['restored_deleted'], gone)
+                self.assertEqual(tree(vault), left)
+                self.assertEqual(self.installed(vault, state)['restored_deleted'], gone)
+                back = tree(vault)
+                self.assertEqual({name: back.get(name) for name in managed}, {name: whole[name] for name in managed})
+                self.assertEqual(back['not.md'], whole['not.md'])
+
+    def test_an_edited_file_still_stops_the_installer_beside_a_deleted_one(self):
+        vault, state = self.fresh()
+        self.installed(vault, state)
+        self.lose(vault, '.beyin-runtime.json')
+        script = vault / '.claude/scripts/beyin_v3_lint.py'
+        script.write_bytes(script.read_bytes() + b'# benim satirim\n')
+        before = tree(vault), tree(state)
+        refused = self.run_installer(vault, state)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        message = json.loads(refused.stderr)['message']
+        self.assertIn('beyin_v3_lint.py (content differs)', message)
+        self.assertNotIn('.beyin-runtime.json', message)
+        self.assertEqual((tree(vault), tree(state)), before)
 
 
 class StateOutsideVaultByIdentityTest(InstallerCase):
