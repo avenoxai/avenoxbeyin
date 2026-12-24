@@ -271,8 +271,9 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
             if ad in KABUK and derinlik < 3:
                 for i, a in enumerate(argumanlar[:-1]):
                     if re.fullmatch(r'-[a-z]*c|-command', a, re.IGNORECASE):
-                        neden = kabuk_nedeni(argumanlar[i + 1], cwd, acik, kasa, serbest,
-                                             ad in ('pwsh', 'powershell'), derinlik + 1)
+                        ps = ad in ('pwsh', 'powershell')  # -Command kalan bütün sözcükleri alır
+                        ic = ' '.join(argumanlar[i + 1:]) if ps else argumanlar[i + 1]
+                        neden = kabuk_nedeni(ic, cwd, acik, kasa, serbest, ps, derinlik + 1)
                         if neden:
                             return neden
                         break
