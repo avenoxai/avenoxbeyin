@@ -211,7 +211,8 @@ tuttuğu yerel oturum kayıtlarıdır; Beyin yeni bir kayıt tutmaz ve hiçbir �
   sınır olarak etiketlenir. Süre sınırında istemcinin durdurduğu kanca kendi süresiyle sayılır.
 - Süre sınırını aşan istem, uyarı oturumda bir kez çıktığı için kayıtta iz bırakmayabilir.
   `context-timeouts.json` içindeki zaman istemle eşleşirse süre oraya kadar sayılır (`timeouts`);
-  bu değer kancanın bitişinden biraz önce kaydedilir. Eşleşme, istemden sonraki 20 saniyeye bakar.
+  bu değer kancanın bitişinden biraz önce kaydedilir. Eşleşme, istemden
+  sonraki en çok 20 saniyeye ve en geç istemi kapatan kayda (eklenen bağlam ya da yanıt) kadar bakar.
 - Kayıt bırakmayan diğer istemlerin sayısı `unmeasured` alanındadır. Alt klasörde açılan
   oturumlar ve başka araçların kancaları ölçüme girmez.
 - En yeni 200 dosyadan toplam en çok 32 MiB okunur; büyük dosyanın yalnız ilk 256 KiB ve son
