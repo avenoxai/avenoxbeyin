@@ -132,5 +132,27 @@ class LegacyCharsetTest(WebSourceCase):
         self.assertIn('herkese açık metni', stored)
 
 
+class FileLinkTest(WebSourceCase):
+    def test_a_link_to_a_file_says_to_capture_the_file(self):
+        self.page('/rapor.pdf', b'%PDF-1.4 fixture', 'application/pdf')
+        self.page('/pdf/2401.12345', b'%PDF-1.4 fixture', 'application/pdf')
+        self.page('/tez', b'PK fixture', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+        for path in ('/rapor.pdf', '/pdf/2401.12345', '/tez', '/silinmis.pdf'):  # the last one is a 404
+            with self.subTest(path=path):
+                entry, _ = self.isle(SITE + path)
+                self.assertEqual(entry['durum'], 'hata')
+                self.assertIn('dosya olarak yakala', entry['not'])
+                self.assertNotIn('Web Clipper', entry['not'])
+
+    def test_a_page_keeps_its_own_advice(self):
+        self.page('/kabuk', '<html><div id="root"></div></html>')
+        self.page('/buyuk-harf', '<html>' + BODY + '</html>', 'Text/HTML; charset=utf-8')
+        for path in ('/kabuk', '/yok'):
+            with self.subTest(path=path):
+                entry, _ = self.isle(SITE + path)
+                self.assertIn('Web Clipper ile sayfa acikken yakala', entry['not'])
+        self.assertEqual(self.isle(SITE + '/buyuk-harf')[0].get('yontem'), 'http')
+
+
 if __name__ == '__main__':
     unittest.main()
