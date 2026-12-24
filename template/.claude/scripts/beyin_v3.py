@@ -1270,6 +1270,23 @@ def _short_root(stem):
     return None
 
 
+# After a possessive, _stem stops one case ending early: sitesini -> "sites", beside sitesi -> "site".
+# Folding hides the ş, so siparişini ends the same way and a rule in _stem would cut its root, sipariş.
+# Only a question tries the second stem, by its own spelling; notes and their index stay as they are.
+_CASE_AFTER_POSSESSIVE = re.compile(r"(?<!\w)[^\W\d_]{2,60}[aeıioöuü]s[ıiuü](?=n[ıiuüae](?!\w))")
+
+
+def _case_roots(query):
+    """{stem: stem of the same word without its case ending} for sitesini, kirasına, menüsünü."""
+    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    found = {}
+    for match in _CASE_AFTER_POSSESSIVE.finditer(text):
+        stem, root = _stem(_fold(text[match.start():match.end() + 2])), _stem(_fold(match.group()))
+        if stem != root:
+            found[stem] = root
+    return found
+
+
 # A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
 # claude-mem meets claudemem and e-posta meets eposta. NFKD has turned the other hyphen
 # forms into these two. All-digit compounds stay parts: a date or range is not a name, and
@@ -1783,7 +1800,7 @@ def query_term_coverage(query, records):
 
     # Repeated host/path words on unrelated links must not satisfy a topical question.
     prose, _ = _link_topic(query or '')
-    text = _fold(strip_query_fillers(prose))
+    text, case_roots = _fold(strip_query_fillers(prose)), _case_roots(prose)
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):
@@ -1808,8 +1825,8 @@ def query_term_coverage(query, records):
             root = None if stem in _WHOLE_WORDS else _short_root(stem)
             if root in _PRONOUN_ROOTS or root in STOPWORDS:
                 root = None
-            found = stem in covered or root in covered
-            keys = own = {stem, root} - {None}
+            keys = own = {stem, root, case_roots.get(stem)} - {None}
+            found = not keys.isdisjoint(covered)
         if not own.isdisjoint(seen):
             continue
         seen.update(keys)
@@ -1847,8 +1864,8 @@ def _query_roots(terms, frequency, ignored=frozenset()):
     return alternatives
 
 
-def _query_compounds(query, terms, *, prefer_topic=False):
-    """(terms, {term: joined stem}): a query's hyphenated names as alternatives (#430).
+def _query_compounds(query, terms, *, prefer_topic=False, ignored=frozenset()):
+    """(terms, {term: other stem}): a query's hyphenated names (#430) and _case_roots as alternatives.
 
     A note counts a hyphenated name joined as well (_token_counts). In a query the joined
     stem is no term of its own: it stands in for the name's first part that is still a term,
@@ -1857,12 +1874,16 @@ def _query_compounds(query, terms, *, prefer_topic=False):
     note about an e-posta, not posta and eposta, and one word cannot pass the two-term gate.
     Parts that were all dropped (stopwords, single letters, short numbers) leave nothing.
     """
+    alternatives = {}
+    for term, root in _case_roots(query).items():
+        if term in terms and root not in terms | STOPWORDS | ignored and root not in alternatives.values():
+            alternatives[term] = root
     text = _fold(query)
     compounds = list(_compounds(text))
     if not compounds:
-        return terms, {}
+        return terms, alternatives
     written = {_stem(word) for word in re.findall(r"[a-z0-9]+", text)}
-    terms, alternatives = set(terms), {}
+    terms = set(terms)
     for joined, parts in compounds:
         joined = _stem(joined)
         if joined in written or joined not in terms:
@@ -3279,11 +3300,12 @@ class MemoryStore:
         terms = query_tokens - STOPWORDS - project_tokens
         scoped_listing = project is not None and bool(query_tokens & project_tokens) and not (query_tokens - STOPWORDS - project_tokens)
         if strict:
-            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens))
+            terms, compounds = _query_compounds(query, _strict_terms(_strict_query_tokens(query) - STOPWORDS - project_tokens),
+                                                ignored=project_tokens)
             if not terms and not scoped_listing and not snapshot:
                 return [], terms, count_cache, None
         else:
-            terms, compounds = _query_compounds(query, terms, prefer_topic=explicit)
+            terms, compounds = _query_compounds(query, terms, prefer_topic=explicit, ignored=project_tokens)
         ranked = []
         vocabularies = {}
         term_counts = {}

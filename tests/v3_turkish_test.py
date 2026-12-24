@@ -91,6 +91,9 @@ GUARDS = (
     # #430 active verb rules: loanwords, nouns, copulas and causatives keep their stem.
     ('analist', 'analisti'), ('checklist', 'checklisti'), ('anormal', 'anormali'),
     ('teşekkür', 'teşekkürler'), ('çalıştır', 'çalıştırın'),
+    # Folded, the ş of these roots looks like the possessive of sitesini: no stem rule may cut it.
+    ('sipariş', 'siparişini'), ('giriş', 'girişine'), ('satış', 'satışını'), ('arkadaş', 'arkadaşını'),
+    ('polis', 'polisini'), ('adres', 'adresini'),
 )
 
 # A possessive on a three-letter root stays on the word, because _stem keeps four letters.
@@ -325,6 +328,29 @@ class TurkishStrictContextTest(VaultTestCase):
     def test_one_inflected_word_can_find_a_matching_note(self):
         self.assertEqual(self.ids('kütüphanesi', strict=False), ['yedekleme'])
         self.assertEqual(self.ids('kütüphanesi', strict=True), ['yedekleme'])
+
+    def test_a_case_ending_after_the_possessive_finds_the_newer_note_too(self):
+        # "sitesini" stems to "sites": only the old plan, which repeats that very form, was delivered.
+        self.ingest('plan', 'Kestane kafenin sitesini Ghost üzerine kuruyoruz.', 'projects/kestane/plan.md')
+        self.ingest('karar', 'Karar değişti: Kestane sitesi Eleventy ile statik yayınlanıyor.', 'projects/kestane/karar.md')
+        query = "Kestane'nin sitesini hangi altyapıyla yayınlıyoruz?"
+        self.assertEqual(set(self.ids(query, strict=True)), {'plan', 'karar'})
+        self.store.STRICT_PASSAGES = False
+        self.assertEqual(set(self.ids(query, strict=True)), {'plan', 'karar'})
+
+    def test_a_root_that_ends_in_sh_keeps_its_note(self):
+        self.ingest('siparis', 'Toptancı sipariş takvimi: her salı.', 'knowledge/siparis.md')
+        self.ingest('arka', 'Arka kapı salı boyanacak.', 'knowledge/arka.md')
+        self.assertEqual(self.ids('toptancı siparişini ne zaman veriyoruz', strict=True), ['siparis'])
+        self.assertEqual(self.ids('arkadaşını salı ara', strict=True), [])
+
+    def test_the_second_stem_never_counts_as_a_second_word(self):
+        self.ingest('site', 'Site bakımı bitti.', 'knowledge/bakim.md')
+        self.assertEqual(self.ids('site sitesini', strict=True), [])
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime._query_compounds('sitesini taşı', {'sites', 'tasi'})[1], {'sites': 'site'})
+        self.assertEqual(runtime._query_compounds('sitesini taşı', {'sites', 'tasi'}, ignored={'site'})[1], {})
+        self.assertEqual(runtime.query_term_coverage('sitesini taşı', [{'text': 'Kestane sitesi'}])[1], ['tasi'])
 
     def test_two_inflected_words_still_reach_strict_context(self):
         self.assertEqual(self.ids('kütüphanenin yedeklemeleri', strict=True), ['yedekleme'])

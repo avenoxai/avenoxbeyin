@@ -302,7 +302,7 @@ def _query_terms(query, ignored):
     if empty_question(query):
         return set(), {}
     topic = _particle_stripped_tokens(strip_query_fillers(query) if asks_about_topic(query) else query)
-    terms, compounds = _query_compounds(query, _strict_terms(topic - ignored))
+    terms, compounds = _query_compounds(query, _strict_terms(topic - ignored), ignored=ignored)
     owner = {value: key for key, value in compounds.items()}
     for identifier in sorted(_identifier_tokens(query)):
         if "-" not in identifier:
