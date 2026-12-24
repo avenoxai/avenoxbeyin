@@ -569,8 +569,12 @@ def _collect_open_tasks(
 
     entries.sort(key=lambda item: item[0], reverse=True)
     items: list[str] = []
-    for seen, (_, p) in enumerate(entries, 1):
-        body, rec = _read_vault_note(vault, p, policy, core, state_dir, included, skipped, budget)
+    left_out = 0
+    for _, p in entries:
+        # Past the limit a task passes the same checks before it is counted: the number goes to a
+        # web model and must not tell that there are hidden tasks. Nothing of it is exported.
+        full = len(items) >= limit
+        body, rec = _read_vault_note(vault, p, policy, core, state_dir, included, skipped, [0] if full else budget)
         if body is None or rec is None:
             continue
         status_word = core["beyin_v3"]._status_word(rec)
@@ -606,13 +610,14 @@ def _collect_open_tasks(
             included.pop()
             skipped.append({"source": rel, "reason": "contains_secret"})
             continue
-        items.append(line_out)
-        if len(items) >= limit:
-            rest = [other.relative_to(vault).as_posix() for _, other in entries[seen:]]
-            skipped.extend({"source": other, "reason": "task_limit"} for other in rest)
-            if rest:
-                items += ["", f"_Son değişen {limit} açık görev listelendi. Daha eski {len(rest)} görev dosyasına bakılmadı._"]
-            break
+        if full:
+            included.pop()
+            skipped.append({"source": rel, "reason": "task_limit"})
+            left_out += 1
+        else:
+            items.append(line_out)
+    if left_out:
+        items += ["", f"_Son değişen {limit} açık görev listelendi. Daha eski {left_out} açık görev bu özette yok._"]
     return items
 
 

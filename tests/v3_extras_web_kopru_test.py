@@ -202,20 +202,36 @@ class WebKopruPackTest(unittest.TestCase):
             task = self.vault / "tasks" / f"t-{i:02}.md"
             task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
             os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
-        # t-21, t-22 and the two tasks of the sample vault are older than the first 20.
-        left = {f"tasks/{name}.md" for name in ("t-21", "t-22", "t-open", "t-done-json")}
+        # t-21, t-22 and the open task of the sample vault are older than the first 20.
+        left = {f"tasks/{name}.md" for name in ("t-21", "t-22", "t-open")}
         info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
         text = out.read_text(encoding="utf-8")
         self.assertEqual(text.count("- [open] "), 20)
-        self.assertIn("Daha eski 4 görev dosyasına bakılmadı.", text)
+        self.assertIn("Daha eski 3 açık görev bu özette yok.", text)
         self.assertEqual({item["source"] for item in info["skipped"] if item["reason"] == "task_limit"}, left)
         for name in left:
             (self.vault / name).unlink()
         info = json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
         text = out.read_text(encoding="utf-8")
         self.assertEqual(text.count("- [open] "), 20)
-        self.assertNotIn("bakılmadı", text)
+        self.assertNotIn("Daha eski", text)
         self.assertEqual(info["skipped"], [])
+
+    def test_ozet_never_counts_a_hidden_or_closed_task_past_the_limit(self):
+        out = self.base / "out" / "BEYIN-OZET.md"
+        for i in range(20):
+            task = self.vault / "tasks" / f"t-{i:02}.md"
+            task.write_text(f"---\nstatus: open\n---\n# Gorev {i}\n", encoding="utf-8")
+            os.utime(task, (4_000_000_000 - i, 4_000_000_000 - i))
+        (self.vault / "tasks" / "t-open.md").unlink()
+        ozet = lambda: json.loads(self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json").stdout)
+        before = ozet()
+        for name, extra in (("gizli", "visibility: private\n"), ("yerel", "remote_allowed: false\n")):
+            (self.vault / "tasks" / f"{name}.md").write_text(f"---\nstatus: open\n{extra}---\n# {name}\n", encoding="utf-8")
+        info = ozet()
+        self.assertNotIn("Daha eski", out.read_text(encoding="utf-8"))
+        self.assertEqual({item["reason"] for item in info["skipped"]}, {"privacy_or_trust_blocked"})
+        self.assertEqual((info["chars"], info["included_count"]), (before["chars"], before["included_count"]))
 
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {
