@@ -57,11 +57,10 @@ class InlineCodeLineTest(unittest.TestCase):
         record = {'id': 'not', 'source': 'knowledge/not.md', 'title': 'Not', 'text': text}
         with tempfile.TemporaryDirectory(prefix='v3-fence-inline-') as tmp:
             heads = [row[1] for row in passage.build(tmp, [record]).passages]
-            cache = Path(tmp) / passage.CACHE_NAME
-            blob = json.loads(cache.read_text(encoding='utf-8'))
-            blob['version'] = 2  # 3.30.0: the inline line opened a fence that hid the second heading
-            blob['records'] = {key: [['Not', 0, len(text), 'kod teslimat cuma', '']] for key in blob['records']}
-            cache.write_text(json.dumps(blob), encoding='utf-8')
+            passage.index_store.remove(tmp)
+            blob = {'version': 2, 'params': passage._PARAMS,  # 3.30.0: the inline line opened a fence that hid the second heading
+                    'records': {passage._key(record): [['Not', 0, len(text), 'kod teslimat cuma', '']]}}
+            (Path(tmp) / passage.CACHE_NAME).write_text(json.dumps(blob), encoding='utf-8')
             self.assertEqual([row[1] for row in passage.build(tmp, [record]).passages], heads)
             self.assertEqual(heads, ['Not', 'Not > Teslimat'])
 

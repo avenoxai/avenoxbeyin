@@ -72,7 +72,7 @@ class PromptJobTest(unittest.TestCase):
         queue.mkdir(exist_ok=True)
         (queue / 'pending.json').write_bytes(b'{}')
         # A deferred lifecycle read may still populate this cache. This job must not.
-        (self.state / 'passages.json').unlink(missing_ok=True)
+        (self.state / 'passages.sqlite3').unlink(missing_ok=True)
         before = snapshot(self.vault), snapshot(self.state)
         data, wall = self.job()
         self.assertIn('mora boyanacak', data['context'])

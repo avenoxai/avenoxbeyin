@@ -2282,7 +2282,7 @@ class MemoryStore:
         """Connections are scoped to each operation; provided for callers."""
 
     def context_for(self, harness, query, *, deadline=None, write_passages=True, **kwargs):
-        # write_passages=False: a standalone job (beyin.py hook run) leaves passages.json as it is.
+        # write_passages=False: a standalone job (beyin.py hook run) leaves the passage index as it is.
         if deadline is None:
             return self._context_for(harness, query, write_passages=write_passages, **kwargs)
         with _context_budget(deadline):
@@ -2952,7 +2952,7 @@ class MemoryStore:
                 stored = db.execute("SELECT value FROM metadata WHERE key='source_signature_epoch'").fetchone()
                 if stored is None or stored[0] != epoch:
                     return self._records(), None
-                records, signatures = [], {}
+                records, signatures, payloads = [], {}, {}
                 deadline = _context_deadline.get()
                 if deadline is not None:
                     # SQLite prepares the join before its first row, where no check below runs.
@@ -2968,8 +2968,8 @@ class MemoryStore:
                             signatures.pop(record['id'], None)  # two sources claim this id: read it
                             continue
                         records.append(record)
-                        if (source == record.get('source')
-                                and hashlib.sha256(payload.encode('utf-8')).hexdigest() == digest):
+                        payloads[id(record)] = actual = hashlib.sha256(payload.encode('utf-8')).digest()
+                        if source == record.get('source') and actual.hex() == digest:
                             signatures[record['id']] = tuple(signature)
                 finally:
                     db.set_progress_handler(None, 0)
@@ -2988,6 +2988,8 @@ class MemoryStore:
                 return False
             st = source_stat(path)
             return _has_change_time(st) and known == _stat_signature(st)
+        # The digest of each row as read, by record object: the passage index recognises a record by it.
+        unchanged.payloads = payloads
         return records, unchanged
 
     @staticmethod

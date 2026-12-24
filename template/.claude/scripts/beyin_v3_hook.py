@@ -348,7 +348,7 @@ def passage_warm_due(state):
 
 
 def warm_passages(vault, state, delay=0):
-    """One background warm-up of passages.json: never two at a time, never again without a new reason."""
+    """One background warm-up of the passage index: never two at a time, never again without a new reason."""
     from beyin_v3 import MemoryStore
     from beyin_v3_learning import _ledger_lock
     from beyin_v3_passage import CACHE_VERSION, _PARAMS, warm

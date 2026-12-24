@@ -1753,17 +1753,20 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 CLIP_MARKER = '\n[truncated: read source]\n'
 # Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7
-# seconds of CPU at 105 MB of passages.json (2 to 3 with its own word counts at hand), the passage
-# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one goes first.
-RELATED_WHOLE_NOTES = 16 * 1024 * 1024
+# seconds of CPU at 105 MB of passages.json (3.31.0), the passage search every prompt uses far less;
+# above RELATED_WHOLE_NOTES bytes that one goes first. The index takes about 0.8 of the old file's size.
+RELATED_WHOLE_NOTES = 13 * 1024 * 1024
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
 
 
 def _passage_cache_size(store):
-    try:
-        return (Path(store.state_dir) / 'passages.json').stat().st_size
-    except OSError:
-        return 0
+    size = 0
+    for name in ('passages.sqlite3', 'passages.json'):  # the old file, until the index is complete
+        try:
+            size = max(size, (Path(store.state_dir) / name).stat().st_size)
+        except OSError:
+            pass
+    return size
 
 
 def _related_in_large_vault(store, harness, query, project, room, deadline):
