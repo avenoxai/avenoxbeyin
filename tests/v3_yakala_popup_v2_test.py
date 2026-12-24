@@ -198,6 +198,18 @@ class CardCompatibilityTest(unittest.TestCase):
         private = engine.store.retrieve('secondary mail privacy canary', audience='private')['records']
         self.assertEqual(len(private), 1)
 
+    def test_a_second_gmail_message_gets_its_own_waiting_card(self):
+        inbox = 'https://mail.google.com/mail/u/0/#inbox/'
+        first = y.capture(self.vault, url=inbox + 'FMfcgzA', title='Birinci konu')
+        y.finish(self.vault, first['id'])
+        second = y.capture(self.vault, url=inbox + 'FMfcgzB', title='İkinci konu')
+        self.assertEqual(second['status'], 'yakalandi')
+        meta = y.find_card(self.vault, second['id'])['meta']
+        self.assertEqual((meta['url'], meta['baslik'], meta['durum']), (inbox + 'FMfcgzB', 'İkinci konu', 'bekliyor'))
+        again = y.capture(self.vault, url=inbox + 'FMfcgzB', why='Aynı mail')
+        self.assertEqual((again['status'], again['id']), ('mevcut_karta_eklendi', second['id']))
+        self.assertEqual(len(y.cards(self.vault)), 2)
+
     def test_adding_a_mail_url_to_an_existing_card_upgrades_privacy(self):
         import beyin_v3_triage as triage
         saved = y.capture(self.vault, url=PAGE)

@@ -408,7 +408,8 @@ aynı YouTube videosu (`youtu.be`, `watch?v=`, `shorts/`, `live/`, `embed/`, `mu
 ve aynı X/Twitter gönderisi tek kartta toplanır; alan adı tam eşleşir (`notyoutube.com` YouTube
 sayılmaz). Diğer sayfalarda şema, `www.`/`m.` öneki, sondaki `/` ve bölüm işareti (`#baslik`)
 fark yaratmaz; varsayılan dışı port (`:8443`) ve yönlendirme işaretleri (`#/sayfa`, `#!sayfa`)
-ayrı sayfa sayılır.
+ayrı sayfa sayılır. Mail adreslerinde ve Telegram Web'de `#` sonrası açık iletiyi ya da sohbeti
+gösterir (Gmail'de `#inbox/<ileti>`); her ileti ve sohbet kendi kartını alır.
 
 **Tek aktif popup:** tekrar kısayol yeni pencere açmaz, mevcut metni ve kaynak seçimini
 koruyarak açık popup'a odak isteği gönderir. Dinleyici ile warm pencere, instance/schema/

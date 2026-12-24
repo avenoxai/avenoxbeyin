@@ -788,7 +788,8 @@ def canonical(url):
     One rule on every system, since a synced vault is read from several. YouTube and X keep their
     video/post identity across URL forms, matched on the exact domain (notyoutube.com is not YouTube).
     Other pages ignore scheme, www/m and a trailing slash, as before, but keep a non-default port and a
-    routing fragment (#/..., #!...), which name different pages.
+    routing fragment (#/..., #!...), which name different pages. Webmail and Telegram Web name the open
+    message or chat in any fragment (Gmail's #inbox/<id>), so theirs is always kept.
 
     Never raises: a hand-edited or synced card value ('http://[oops', a YAML list) names only itself,
     so one broken card cannot stop the `isle` queue or a new capture.
@@ -822,7 +823,9 @@ def canonical(url):
     shown = '[' + host + ']' if ':' in host else host  # an IPv6 literal keeps its brackets next to a port
     key = shown + (':' + str(port) if not default else '') + parts.path.rstrip('/')
     key += '?' + parts.query if parts.query else ''
-    return key + ('#' + parts.fragment if parts.fragment[:1] in ('/', '!') else '')
+    routed = parts.fragment and (parts.fragment[0] in '/!' or host == 'web.telegram.org' or
+                                 kind_of(url.strip()) == 'mail')
+    return key + ('#' + parts.fragment if routed else '')
 
 
 def _value(raw):
