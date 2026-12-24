@@ -382,6 +382,8 @@ class HivemindPackTest(unittest.TestCase):
         self.send(self.b, "ses", "ses bir")
         waited = self.hive(self.a, "oku", "--baslik", "kurgu", "--bekle", "0", ok=False)
         self.assertEqual(waited.returncode, 2, waited.stdout + waited.stderr)
+        self.assertIn("'kurgu' başlığında yeni mesaj yok", waited.stdout)
+        self.assertIn("1 okunmamış mesaj var", waited.stdout)
         self.send(self.b, "kurgu", "kurgu bir")
         found = self.hive(self.a, "oku", "--baslik", "kurgu", "--bekle", "0").stdout
         self.assertEqual(self.body_lines(found), ["kurgu bir"])

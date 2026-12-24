@@ -1739,13 +1739,19 @@ def bekle(kovan, ben, konu, sure, aralik, baslik=None):
         oturum_izi(kovan)
         g = Gorunum(kovan, ben, konu)
         gelen = [m for m in g.yeni if m[2] != ben]
+        hepsi = gelen
         if baslik and gelen:
             hat = g.konu(HAT, {(m[1], m[2]) for m in gelen})
             gelen = [m for m in gelen if hat.mesajlar[(m[1], m[2])]["baslik"] == baslik]
         if any(not g.alindi_mi(*m[:3]) for m in gelen):
             return
         if time.monotonic() + aralik > bitis:
-            yaz_satir("Süre doldu, yeni mesaj yok.")
+            baska = sum(not g.alindi_mi(*m[:3]) for m in hepsi)
+            if baska:  # yalnız --baslik verilince olur; başlıksız ya da anahtarsız mesaj sessizce beklemesin
+                yaz_satir("Süre doldu, '%s' başlığında yeni mesaj yok. Bu başlık dışında ya da başlığı okunamayan "
+                          "%d okunmamış mesaj var; görmek için --baslik vermeden oku." % (baslik, baska))
+            else:
+                yaz_satir("Süre doldu, yeni mesaj yok.")
             raise SystemExit(2)
         time.sleep(aralik)
 
