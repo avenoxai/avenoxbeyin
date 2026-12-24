@@ -65,21 +65,24 @@ def queued(text=SAID, second=5, origin='human', on_attachment=(), on_row=()):
 
 class QueuedAuthorshipTest(unittest.TestCase):
     def read(self, rows):
-        """{reader: texts it takes for the person's}, and whether backfill leaves the whole session out."""
+        """{reader: texts it takes for the person's}, whether backfill leaves the whole session out, and
+        {Rüya reader: replies it keeps}."""
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ozet, 'motor', return_value=None):
             root = Path(tmp).resolve()
             project = root / 'project'
             project.mkdir()
             path = project / 'session.jsonl'
             path.write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows), encoding='utf-8')
-            daily = ozet.mesajlar(datetime(2026, 1, 1, tzinfo=timezone.utc), project.name, root)
+            daily = list(ozet.mesajlar(datetime(2026, 1, 1, tzinfo=timezone.utc), project.name, root))
             week = weekly.preview(project, root / 'state', enabled=True, now=datetime(2026, 12, 24, tzinfo=timezone.utc))
             session = backfill._session(path, set(), True, str(root / 'state'), collect=True)
             texts = {'daily': [text for _, part in daily for _, role, text in part if role == 'KULLANICI'],
                      'weekly': [m['text'] for m in week['messages'] if m['role'] == 'user'],
                      'backfill': [m['text'] for m in session['messages'] if m['role'] == 'user']}
             self.assertEqual(session['human_turns'], len(texts['backfill']))
-            return texts, session['suppressed']
+            replies = {'daily': [text for _, part in daily for _, role, text in part if role == 'ASISTAN'],
+                       'weekly': [m['text'] for m in week['messages'] if m['role'] == 'assistant']}
+            return texts, session['suppressed'], replies
 
     def test_text_no_person_typed_never_comes_out_of_the_queue_as_theirs(self):
         rows = [(queued(on_attachment=marks), typed) for marks, typed in MARKS]
@@ -93,10 +96,10 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 path = Path(tmp) / 's.jsonl'
                 path.write_text(json.dumps(record) + '\n', encoding='utf-8')
                 self.assertEqual(list(kapi.kullanici_sozleri(path)), [SAID] * typed)
-                texts, _ = self.read([said('Kule çiz', 0), record])
+                texts, *_ = self.read([said('Kule çiz', 0), record])
                 self.assertEqual(texts, dict.fromkeys(texts, ['Kule çiz'] + [SAID] * typed))
 
-    def test_a_mark_in_text_an_agent_wrote_does_not_leave_the_session_out(self):
+    def test_a_mark_in_text_an_agent_wrote_leaves_nothing_out(self):
         mark = '[kaydetme] Ara sonuç'
         machine = [queued(mark, origin=origin) for origin in ('agent', 'task', 'task-notification', 'peer', 'coordinator')]
         machine += [queued(mark, **{level: {flag: True}}) for level in ('on_attachment', 'on_row')
@@ -106,8 +109,11 @@ class QueuedAuthorshipTest(unittest.TestCase):
         unsure += [queued(mark, on_attachment=marks) for marks in ({'textNotTyped': True}, {'mayNotBeTyped': True}, PHONE)]
         for record in machine + unsure:
             with self.subTest(record=record):
-                texts, left_out = self.read([said('Kule çiz', 0), record])
+                texts, left_out, replies = self.read([said('Kule çiz', 0), record, said('Çizdim', 9, 'assistant')])
                 self.assertEqual((texts['backfill'][0], left_out), ('Kule çiz', record in unsure))
+                # Rüya leaves out the message and its reply, not the session.
+                self.assertEqual((texts['daily'], texts['weekly']), (['Kule çiz'],) * 2)
+                self.assertEqual(replies, dict.fromkeys(replies, [] if record in unsure else ['Çizdim']))
 
     def test_two_rows_of_one_message_count_once_and_a_repeated_message_every_time(self):
         def user(second, text=SAID, **extra):
@@ -123,25 +129,20 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 ('two sessions', [queued(second=5), user(5, sessionId='other')], 2),
                 ('not typed, then typed', [queued(second=5, on_attachment={'textNotTyped': True}), user(5)], 1)):
             with self.subTest(name):
-                texts, _ = self.read(rows)
+                texts, *_ = self.read(rows)
                 self.assertEqual({reader: len(found) for reader, found in texts.items()}, dict.fromkeys(texts, times))
 
     def test_a_mark_inside_a_reminder_is_not_the_persons_mark(self):
         reminder = '<system-reminder>[kaydetme] örnek, IBAN TR00</system-reminder>'
-        answer = said([{'type': 'text', 'text': 'Çizdim'}], 9, 'assistant')
-        for rows, own in (([said('Kule çiz', 0), said(reminder, 1), answer], ['Kule çiz']),
-                          ([said(reminder + '\nKule çiz', 0), answer], ['Kule çiz']),
-                          ([said(reminder + '\n[kaydetme] Kule çiz', 0), answer, said('Devam', 20)], ['Devam'])):
+        answer = said('Çizdim', 9, 'assistant')
+        for rows, own, kept in (([said('Kule çiz', 0), said(reminder, 1), answer], ['Kule çiz'], ['Çizdim']),
+                                ([said(reminder + '\nKule çiz', 0), answer], ['Kule çiz'], ['Çizdim']),
+                                ([said('Kule çiz', 0), queued(reminder, 1, origin=None), answer], ['Kule çiz'], ['Çizdim']),
+                                ([said(reminder + '\n[kaydetme] Kule çiz', 0), answer, said('Devam', 20)], ['Devam'], [])):
             with self.subTest(rows=rows):
-                texts, left_out = self.read(rows)
-                self.assertEqual((texts['daily'], texts['weekly'], left_out), (own, own, own == ['Devam']))
-                with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ozet, 'motor', return_value=None):
-                    project = Path(tmp).resolve() / 'p'
-                    project.mkdir()
-                    (project / 's.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
-                    week = weekly.preview(project, Path(tmp).resolve() / 'state', enabled=True,
-                                          now=datetime(2026, 12, 24, tzinfo=timezone.utc))
-                self.assertEqual('Çizdim' in [m['text'] for m in week['messages']], own != ['Devam'])
+                texts, left_out, replies = self.read(rows)
+                self.assertEqual((texts['daily'], texts['weekly'], left_out), (own, own, not kept))
+                self.assertEqual(replies, dict.fromkeys(replies, kept))
 
 
 if __name__ == '__main__':
