@@ -932,6 +932,11 @@ def unsearched_hint(folders, deeper):
             "karar sizin.")
 
 
+# How a state folder this client may not write to shows in a context answer (source_sync.reason).
+STATE_NOT_WRITABLE_CONTEXT = ("Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). Arama son okunan "
+                              "notlarla yapıldı; o zamandan beri değişen notlar eksik olabilir.")
+
+
 def state_writable(state):
     """False when this client may not write the state folder or its index. Asks the system, writes nothing.
 
@@ -2973,7 +2978,7 @@ def main(argv=None, return_result=False, outside_check=True):
             return result, 64
         print_error(result, sys.stdout)
         return 64
-    state = sync = doctor_index_damage = None
+    state = sync = doctor_index_damage = context_refusal = None
     try:
         vault = args.vault.expanduser().resolve()
         if not vault.is_dir():
@@ -3047,7 +3052,12 @@ def main(argv=None, return_result=False, outside_check=True):
         elif ((args.command in ("sync", "recover-views", "receipt", "task-update", "note-create", "note-edit",
                                 "homepage-create", "task-create", "context", "jev-review", "jev-answer", "jev-memory")
                and not read_only_context) or (args.command == "observation" and args.action in ("approve", "reject"))):
-            sync = load_sync()(vault, state)
+            try:
+                sync = load_sync()(vault, state)
+            except (OSError, sqlite3.Error) as exc:
+                if args.command != "context" or args.jev or not state_write_refused(exc, state):
+                    raise
+                context_refusal = exc  # a sandboxed client may still read the index: answered as --no-sync is
         if args.command == "note-read":
             sync = note_reader(vault, state)
         if sync is not None and policy:
@@ -3071,10 +3081,13 @@ def main(argv=None, return_result=False, outside_check=True):
                                   or (args.command == "learn" and args.list and not args.resolve and not args.candidate))
                 try:
                     store = engine.MemoryStore(state, vault, read_only=(read_only_context or read_only_doctor
-                                                                        or read_only_review or read_only_list))
+                                                                        or read_only_review or read_only_list
+                                                                        or context_refusal is not None))
                     if read_only_list and not synced_index(store):
                         store = engine.MemoryStore(state, vault)
                 except ValueError as exc:
+                    if context_refusal is not None and str(exc) == "read-only runtime is not initialized":
+                        raise context_refusal from None  # no index to fall back to: the refusal is the news
                     if read_only_list:
                         if index_locked(exc.__cause__):
                             raise exc.__cause__ from None  # it has waited for the lock already
@@ -4671,11 +4684,19 @@ def main(argv=None, return_result=False, outside_check=True):
             else:
                 share = None
 
-            if read_only_context:
+            if not read_only_context and context_refusal is None:
+                try:
+                    refreshed = sync.sync()
+                except (OSError, sqlite3.Error) as exc:
+                    if args.jev or not state_write_refused(exc, state):
+                        raise
+                    context_refusal = exc
+                    store = engine.MemoryStore(state, vault, read_only=True)
+            if read_only_context or context_refusal is not None:
                 result = store.context_for(args.harness, explicit=True, share=share, term_dictionary=True, **params)
-                result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync'}
+                result['source_sync'] = {'status': 'skipped', 'reason': 'explicit_no_sync' if read_only_context
+                                         else 'state_not_writable'}
             else:
-                refreshed = sync.sync()
                 from beyin_v3_projections import is_receipt_view_conflict
                 source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
                 if source_conflicts:
@@ -4722,7 +4743,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 return sorted({word for word in re.findall(r'[a-z0-9]+', engine._fold(wording))
                                if engine._stem(word) not in engine.STOPWORDS | covered})
 
-            hints = []
+            hints = [STATE_NOT_WRITABLE_CONTEXT] if context_refusal is not None else []
             if not args.jev and also is None and result.get('abstained'):
                 import beyin_v3_preferences as preferences
                 try:
@@ -5003,7 +5024,7 @@ def main(argv=None, return_result=False, outside_check=True):
             error["hint"] = moved_vault_hint(state, vault)
         elif isinstance(exc, ValueError) and str(exc) in ERROR_HINTS:
             error["hint"] = ERROR_HINTS[str(exc)]
-        elif args.command in ("sync", "receipt", "note-read") and state is not None and state_write_refused(exc, state):
+        elif args.command != "doctor" and state is not None and state_write_refused(exc, state):  # doctor only reads
             error.setdefault("hint", STATE_WRITE_REFUSED_HINT)
         elif isinstance(exc, ImportError) and state is not None and os.path.lexists(state / "update-journal.json"):
             for key, value in RECOVERY_REQUIRED.items():

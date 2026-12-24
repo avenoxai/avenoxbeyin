@@ -548,5 +548,58 @@ class RollbackMessageTest(InstalledCase):
         self.assertFalse(entry.rollback_removes_beyin(self.state))
 
 
+@unittest.skipIf(ROOTED, 'POSIX permissions and a non-root user')
+class SandboxMessageTest(InstalledCase):
+    """The state is readable and not writable, as a sandboxed client sees it."""
+
+    def setUp(self):
+        super().setUp()
+        self.beyin('sync')
+        self.database = self.state / 'memory.sqlite3'
+        self.database.chmod(0o400)
+        self.addCleanup(self.database.chmod, 0o600)
+
+    def test_context_answers_from_the_index_it_has_and_says_so(self):
+        result = self.data('context', 'kahve tarifi')
+        self.assertEqual([row['source'] for row in result['records']], ['Notlar/kahve.md'])
+        self.assertEqual(result['source_sync'], {'status': 'skipped', 'reason': 'state_not_writable'})
+        self.assertIn('son okunan notlarla', result['hint'])
+        human = self.beyin('context', 'kahve tarifi', '--human')
+        self.assertIn('Kahve tarifi', human)
+        self.assertIn(result['hint'], human)
+
+    def test_doctor_reports_the_folder_before_any_verdict(self):
+        self.assertIs(self.data('doctor')['state_writable'], False)
+        lines = self.beyin('doctor', '--human').splitlines()
+        self.assertTrue(lines[0].startswith("Bu ortamda Beyin'in kayıt klasörüne yazılamıyor"), lines[0])
+        self.assertNotIn('Her şey yolunda', '\n'.join(lines))
+        self.database.chmod(0o600)
+        self.assertIs(self.data('doctor')['state_writable'], True)
+
+    def test_every_command_that_may_not_write_the_state_says_why(self):
+        for args in (('recap',), ('journey',), ('history', 'x'), ('sync',)):
+            with self.subTest(args=args):
+                self.assertEqual(self.data(*args, code=1)['hint'], cli.STATE_WRITE_REFUSED_HINT)
+
+    def test_a_refused_folder_is_named_by_preferences_and_by_the_entry_commands(self):
+        locked = self.root / 'kilitli'
+        locked.mkdir()
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        state = locked / 'state'
+        self.assertEqual(self.data('--state', state, 'preferences', '--parallel-sessions', 'on', code=1)['hint'],
+                         cli.STATE_WRITE_REFUSED_HINT)
+        self.assertEqual(self.data('--state', state, 'recover', code=1)['hint'], cli.STATE_WRITE_REFUSED_HINT)
+
+    def test_without_an_index_the_refusal_itself_is_reported(self):
+        self.database.chmod(0o600)
+        locked = self.root / 'bos'
+        locked.mkdir()
+        locked.chmod(0o500)
+        self.addCleanup(locked.chmod, 0o700)
+        error = self.data('--state', locked / 'state', 'context', 'kahve', code=1)
+        self.assertEqual((error['error'], error['hint']), ('PermissionError', cli.STATE_WRITE_REFUSED_HINT))
+
+
 if __name__ == '__main__':
     unittest.main()
