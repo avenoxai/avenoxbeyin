@@ -276,11 +276,12 @@ işleyicisinden sonraya almak tepe RSS değerlerini 1834 ve 1862 MiB'tan
 "Nerede kalmıştık", "son oturumda ne yaptık" gibi soruların yanıtı devir notlarından gelir. İlgili
 notlar bunun ekidir ve onlar için yapılan arama yanıtı geciktiremez (#1534):
 
-- `passages.json` 16 MiB'ı geçmediyse notlar bütün olarak aranır. Daha büyük kasada istemlerin kullandığı
-  pasaj araması çalışır; bütün not araması orada istemcinin 5 saniyelik sınırını aşabiliyordu.
-- Büyük kasada kalan yer 500 karakterin altındaysa arama yapılmaz; notların neredeyse hiçbiri alanları ve en
-  kısa alıntısıyla oraya sığmaz.
-- Arama kancanın süresine bağlıdır. 3,3 saniyede bitmezse kesilir, devir metni gelir ve ilgili notların
+- `passages.json` 16 MiB'ı geçmediyse notlar bütün olarak aranır.
+- Daha büyük kasada önce istemlerin kullandığı pasaj araması, sorunun konusuyla çalışır: "son oturumda Bahçe
+  Planı için ne yaptık" sorusunda "Bahçe Planı". Sonuçta adı soruda geçen bir not varsa yanıt odur. Yoksa notlar
+  kalan sürede bütün olarak da aranır; o arama yetişmezse ilk sonuç kalır.
+- Büyük kasada konusu olmayan soru ("nerede kalmıştık") arama yapmaz; yanıtı devir metnidir.
+- Arama kancanın süresine bağlıdır. 3,3 saniyede bitmezse kesilir ve devir metni gelir. Elde hiç not yoksa
   yerinde `[Related notes: the search ran out of time]` yazar.
 
 ## Validation boundary

@@ -24,6 +24,10 @@ HANDOFF = 'Devir: mercek ölçüldü, sıradaki adım ayna.'
 CLIENTS = ('claude', 'codex', 'antigravity', 'hermes')
 QUESTIONS = ('nerede kalmıştık nebula kalibrasyonunda', 'son oturumda nebula kalibrasyonu için ne yaptık',
              'where did we leave the nebula kalibrasyon work')
+NAMED = ('Tersane Feneri', 'Kuzey Limanı', 'Metero Kampanya', 'Sarnıç')
+ASKING = ('{} konusunda nerede kalmıştık', 'son oturumda {} için ne yaptık', 'geçen sefer {} hakkında ne karar verdik',
+          'where did we leave the {} work', 'last session {}', 'son oturumda {} üzerinde neler konuştuk',
+          '{} işinde kaldığımız yer neresiydi', 'what did we work on in {}', 'what were we doing on {} last time')
 
 
 class RecallDeadlineTest(unittest.TestCase):
@@ -35,6 +39,9 @@ class RecallDeadlineTest(unittest.TestCase):
         cls.vault, cls.state = root / 'vault', root / 'state'
         files = {f'notes/n{number}.md': f'Bahçe sulama notu {number}.\n' for number in range(NOTES)}
         files['notes/nebula.md'] = 'Nebula kalibrasyon planı: önce mercek, sonra ayna ölçülür.\n'
+        for name in NAMED:
+            files[f'adli/{name}.md'] = f'---\ntitle: {name}\n---\nToplantı kısa sürdü, bütçe konuşuldu.\n'
+        files['adli/genel.md'] = '# Genel\n\nTersane ile fener konuşuldu, tersane fener üzerinde durduk.\n'
         files['Companion/Last-Session.md'] = f'# Son oturum\n\n## 2026-12-20 10:00 · nebula · abcdef12\n{HANDOFF}\n'
         files['Companion/Threads.md'] = '# Threads\n\n## Active Threads\n### Nebula\nNext: aynayı ölç.\n'
         files['Companion/Core.md'] = '# Kimlik\nKısa ve açık konuşur.\n'
@@ -101,38 +108,87 @@ class RecallDeadlineTest(unittest.TestCase):
                 self.assertIn('[Related source: notes/nebula.md]', limited)
                 self.assertNotIn('ran out of time', limited)
 
-    def searches(self, budget, **patches):
-        """(text, arguments of every related-note search) of one opening for a recall question."""
+    def related(self, question, budget=8000, large=True, hook_in=None, deadline=None):
+        """(text, the related sources in it, every search made) of one opening; hook_in(strict) runs after a search."""
         store, calls = runtime.MemoryStore(self.state, self.vault, read_only=True), []
         real = store.context_for
 
-        def context_for(*args, **kwargs):
-            calls.append(kwargs)
-            return real(*args, **kwargs)
-        with patch.object(store, 'context_for', context_for), patch.multiple(
-                companion, **(patches or {"RELATED_ROOM": companion.RELATED_ROOM})):
-            return companion.context(store, budget, '0' * 24, 'claude', QUESTIONS[0]), calls
+        def context_for(harness, query, **kwargs):
+            calls.append((query, bool(kwargs.get('strict'))))
+            self.assertEqual(kwargs.get('deadline'), deadline)  # no search may outlast the hook
+            result = real(harness, query, **kwargs)
+            if hook_in:
+                hook_in(calls[-1][1])
+            return result
+        with patch.object(store, 'context_for', context_for), \
+                patch.object(companion, 'RELATED_WHOLE_NOTES', -1 if large else companion.RELATED_WHOLE_NOTES):
+            text = companion.context(store, budget, '0' * 24, 'claude', question, deadline=deadline)
+        return text, companion.re.findall(r'\[Related source: ([^\]]+)\]', text), calls
 
-    def test_a_large_vault_is_not_searched_where_hardly_any_note_fits(self):
-        rooms = {True: [], False: []}
-        for budget in range(400, 2000, 25):
-            with self.subTest(budget):
-                _, [small] = self.searches(budget)  # a small vault is always searched, as before
-                _, calls = self.searches(budget, RELATED_WHOLE_NOTES=-1)
-                rooms[bool(calls)].append(small['budget_chars'])
-        self.assertLess(max(rooms[False]), companion.RELATED_ROOM)
-        self.assertGreaterEqual(min(rooms[True]), companion.RELATED_ROOM)
+    def test_the_topic_of_a_question_is_what_is_left_of_it(self):
+        for question, topic in (
+                ('son oturumda Sunucu Planı için ne yaptık', 'Sunucu Planı için'), ('NEREDE KALMIŞTIK Nebula', 'Nebula'),
+                ('where did we leave the Metero Kampanya work', 'the Metero Kampanya work'), ('nerede kalmıştık', ''),
+                ('Geçen seferki İstanbul gezisi', 'İstanbul gezisi'), ('last sessions on Metero', 'on Metero'),
+                ('ﬁnans raporunda kaldığımız yer', 'ﬁnans raporunda'), ('son oturumda ne yaptık', ''),
+                ('Bahçe nerede kaldıkları', 'Bahçe nerede kaldıkları')):
+            with self.subTest(question):
+                self.assertEqual(companion.recall_topic(question), topic)
+                self.assertEqual(companion.relevant(question), topic != question)
 
-    def test_a_large_vault_uses_the_search_of_every_prompt(self):
-        self.ask('nebula kalibrasyon planı hangi sırayla ölçülür', budget=60)  # an ordinary prompt saves the passages
-        self.assertTrue((self.state / 'passages.json').is_file())
-        text, calls = self.searches(8000)
-        self.assertEqual([call['strict'] for call in calls], [False])
-        self.assertIn('[Related source: notes/nebula.md]', text)
+    def test_a_large_vault_delivers_the_note_a_question_names_as_a_small_one_does(self):
+        delivered = 0
+        for name in NAMED:
+            for asking in ASKING:
+                question = asking.format(name)
+                for budget in (2500, 5000, 8000):
+                    with self.subTest(question=question, budget=budget):
+                        _, small, _ = self.related(question, budget, large=False)
+                        _, large, _ = self.related(question, budget)
+                        if f'adli/{name}.md' in small:
+                            delivered += 1
+                            self.assertIn(f'adli/{name}.md', large)
+                        self.assertGreaterEqual(bool(large), bool(small))
+        self.assertGreater(delivered, len(NAMED) * len(ASKING))
+
+    def test_a_large_vault_ranks_whole_notes_only_when_the_quick_search_is_not_enough(self):
         with patch.object(runtime, '_CountCache', side_effect=AssertionError('whole notes ranked')):
-            text, calls = self.searches(8000, RELATED_WHOLE_NOTES=-1)
-        self.assertEqual([call['strict'] for call in calls], [True])
-        self.assertIn('[Related source: notes/nebula.md]', text)
+            _, related, calls = self.related('son oturumda Tersane Feneri için ne yaptık')
+        self.assertIn('adli/Tersane Feneri.md', related)
+        self.assertEqual(calls, [('Tersane Feneri için', True)])
+        question = 'son oturumda mercek ile hangi bütçeyi konuştuk'
+        _, _, calls = self.related(question, deadline=time.monotonic() + 60)
+        self.assertEqual(calls, [('mercek ile hangi bütçeyi konuştuk', True), (question, False)])
+        for large in (False, True):  # nothing to look up: the handoff is the answer
+            text, related, calls = self.related('nerede kalmıştık', large=large)
+            self.assertEqual(calls, [] if large else [('nerede kalmıştık', False)])
+            self.assertIn(HANDOFF, text)
+            self.assertNotIn('ran out of time', text)
+
+    def test_the_quick_answer_stands_when_the_time_ends_in_the_second_search(self):
+        question = 'nerede kalmıştık nebula kalibrasyon planında'
+        note = self.vault / 'notes/nebula.md'
+        original, real = note.read_bytes(), runtime.MemoryStore._retrieve
+
+        def late(*args, **kwargs):
+            if not kwargs.get('strict'):
+                raise runtime.ContextDeadlineExceeded
+            return real(*args, **kwargs)
+        with patch.object(runtime.MemoryStore, '_retrieve', late), patch.object(runtime, '_name_match_score', return_value=0):
+            text, related, calls = self.related(question)
+            self.assertEqual([strict for _, strict in calls], [True, False])
+            self.assertEqual(related, ['notes/nebula.md'])
+            self.assertNotIn('ran out of time', text)
+            try:  # the note turns private while whole notes are ranked: the quick answer must not deliver it
+                text, related, _ = self.related(question, hook_in=lambda strict: note.write_bytes(
+                    b'---\nvisibility: private\n---\n' + original))
+            finally:
+                note.write_bytes(original)
+            self.assertEqual(related, [])
+            self.assertNotIn('önce mercek', text)
+            text, related, _ = self.related('son oturumda bilinmeyen şey için ne yaptık')
+            self.assertEqual(related, [])
+            self.assertIn('[Related notes: the search ran out of time]', text)
 
     def test_only_the_time_limit_is_forgiven(self):
         store = runtime.MemoryStore(self.state, self.vault, read_only=True)

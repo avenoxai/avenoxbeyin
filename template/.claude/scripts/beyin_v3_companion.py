@@ -1166,11 +1166,32 @@ def fold(text):
     return ''.join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 
+# 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
+# (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
+# ş/s and ğ/g need ASCII spellings.
+_RECALLING = re.compile(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+
+
 def relevant(query):
-    # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
-    # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
-    # ş/s and ğ/g need ASCII spellings.
-    return bool(re.search(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))', query)) or bool(RETURNING.search(fold(query)))
+    return bool(_RECALLING.search(query)) or bool(RETURNING.search(fold(query)))
+
+
+def recall_topic(query):
+    """What a recall question asks about: the question without the words that make relevant() true.
+
+    "son oturumda Bahçe Planı için ne yaptık" is about "Bahçe Planı"; with "oturum" and "yaptık" among
+    its terms the prompt search found half of them missing in that note and left it out."""
+    letters = [(fold(char), index) for index, char in enumerate(query)]
+    folded = ''.join(text for text, _ in letters)
+    at = [index for text, index in letters for _ in text] + [len(query)]
+    spans = [match.span() for match in _RECALLING.finditer(query)]
+    spans += [(at[match.start()], at[match.end()]) for match in RETURNING.finditer(folded)]
+    kept = list(query)
+    for start, end in spans:
+        while end < len(query) and (query[end].isalnum() or unicodedata.combining(query[end])):
+            end += 1  # the pattern may stop inside a word: son oturum|da
+        kept[start:end] = ' ' * (end - start)
+    return ' '.join(''.join(kept).split())
 
 
 def stamp(header):
@@ -1733,10 +1754,8 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 CLIP_MARKER = '\n[truncated: read source]\n'
 # Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7
 # seconds of CPU at 105 MB of passages.json (2 to 3 with its own word counts at hand), the passage
-# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one answers. Below RELATED_ROOM
-# characters the fields and shortest excerpt of 97 percent of the notes in two such vaults do not fit.
+# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one goes first.
 RELATED_WHOLE_NOTES = 16 * 1024 * 1024
-RELATED_ROOM = 500
 RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
 
 
@@ -1745,6 +1764,33 @@ def _passage_cache_size(store):
         return (Path(store.state_dir) / 'passages.json').stat().st_size
     except OSError:
         return 0
+
+
+def _related_in_large_vault(store, harness, query, project, room, deadline):
+    """The notes related to a recall question, from the prompt search when that is enough.
+
+    It leaves out what covers too little of the question, so its answer is final only when it holds a
+    note the question names. Otherwise whole notes are ranked in the time left; when that ends without
+    an answer, the first one stands. A question without a topic of its own is about the handoff."""
+    from beyin_v3 import ContextDeadlineExceeded, _name_match_score, _tokens
+    from beyin_v3_passage import topicless
+    topic = recall_topic(query)
+    if topicless(topic, project):
+        return []
+    quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)['records']
+    words = _tokens(topic)
+    if any(_name_match_score(record, words) for record in quick):
+        return quick
+    store._passage_index = None  # its memory is not needed twice
+    try:
+        whole = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)['records']
+    except ContextDeadlineExceeded:
+        if not quick:
+            raise
+        whole = []
+    # The first answer waited for the second search: a note in it may have changed or turned private.
+    return whole or store._eligible(project=project, records=quick)[0]
+
 
 
 # The opening frames each section with a bare line: [source], [Related source: ...],
@@ -2829,18 +2875,17 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     if query:
         retrieval_budget = min(remaining, retrieval_share) if companion_clipped else remaining
         # The handoff above answers a "where were we" question; related notes are an extra. Past the
-        # client's own limit the hook is killed and the handoff is lost with them. So the search stops
-        # in time, and a large vault gets the prompt search, and none where hardly any note fits.
+        # client's own limit the hook is killed and the handoff is lost with them. So the search stops in time.
+        from beyin_v3 import ContextDeadlineExceeded
         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
-        large = _passage_cache_size(store) > RELATED_WHOLE_NOTES
-        if room >= RELATED_ROOM or not large:
-            from beyin_v3 import ContextDeadlineExceeded
-            try:
-                ranked = store.context_for(harness, query, project=project, budget_chars=room, strict=large,
-                                           deadline=deadline)
-            except ContextDeadlineExceeded:
-                if room > len(RELATED_LATE):
-                    extra += RELATED_LATE
+        try:
+            if _passage_cache_size(store) > RELATED_WHOLE_NOTES:
+                ranked['records'] = _related_in_large_vault(store, harness, query, project, room, deadline)
+            else:
+                ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+        except ContextDeadlineExceeded:
+            if room > len(RELATED_LATE):
+                extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
