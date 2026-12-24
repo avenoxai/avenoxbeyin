@@ -16,6 +16,8 @@ Runtime klasöründeki makineye özel ayar dosyalarında da bozuk dosya sessizce
 
 Bozuk `release-preferences.json` salt okunur `preferences` çağrısını durdurmaz: sürüm bildirimi kapalı
 gösterilir ve dosya adıyla bildirilir. `doctor` dosyayı `damaged_files` altında onarım adımıyla listeler.
+Dosyayı silersen ya da taşırsan bildirim varsayılana, yani açık duruma döner; kapalı kalsın istiyorsan ardından
+`preferences --update-notifications off` çalıştır.
 
 Ekonomik profil: auto_sync=true, interval_minutes=15, context_mode=session, context_chars=2000. Manuel: auto_sync=false ve context_mode=off. Mevcut ayarların yalnız bir alanını değiştirmek için örneğin `preferences --interval-minutes 30`; profil seçmek otomatik kontrol ve bağlam alanlarını o profile sıfırlar, bağımsız sır süzgeci tercihini korur. Aralık değiştirmek kapalı kontrolü açmaz.
 

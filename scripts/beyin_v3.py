@@ -841,7 +841,9 @@ DAMAGED_REPAIRS = {
                          'klasorunden silebilirsiniz.'),
     'hook-error.json': ('Basarili bir sonraki kanca calismasi bu dosyayi kaldirir; hemen temizlemek icin state '
                         'klasorunden silebilirsiniz.'),
-    'release-preferences.json': 'State klasorundeki dosyayi duzeltin veya bir yedege tasiyin.',
+    'release-preferences.json': ('State klasorundeki dosyayi duzeltin veya bir yedege tasiyin. Dosya yokken surum bildirimi '
+                                 'aciktir; kapali kalsin istiyorsaniz tasidiktan sonra beyin.py preferences '
+                                 '--update-notifications off calistirin.'),
     'receipt-gaps.json': 'Bir sonraki beyin.py sync bu dosyayi yeniden yazar; state klasorunden silebilirsiniz.',
     'v3-install.json': ('Kurulum kaydi okunamiyor; dosyayi state klasorunun yedeginden geri yukleyin ya da paketteki '
                         'install_v3.py kurucusunu ayni vault ve state ile yeniden calistirin.'),

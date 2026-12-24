@@ -102,7 +102,10 @@ class DamagedSettingsDiagnosticsTest(unittest.TestCase):
         with self.subTest(command='doctor'):
             report = self.doctor()
             self.damaged(report, path.name)
-            self.assertIn(path.name, self.human_doctor())
+            human = self.human_doctor()
+            self.assertIn(path.name, human)
+            # Without the file notifications are on again: the repair names the way to keep them off.
+            self.assertIn('--update-notifications off', human)
         for flags in (('--update-notifications', 'on'), ('--interval-minutes', '0')):
             with self.subTest(flags=flags):
                 code, out = self.beyin('--json', 'preferences', *flags)
