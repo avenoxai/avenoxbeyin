@@ -2042,7 +2042,10 @@ def ayristirici():
 def main(argv=None):
     for akis in (sys.stdout, sys.stderr):
         try:
-            akis.reconfigure(errors="replace")  # Türkçe karakter eski konsolda çökertmesin
+            if akis.isatty():
+                akis.reconfigure(errors="replace")  # Türkçe karakter eski konsolda çökertmesin
+            else:
+                akis.reconfigure(encoding="utf-8", errors="replace")  # boruyu ajan UTF-8 okur
         except (AttributeError, ValueError):
             pass
     args = ayristirici().parse_args(argv)
