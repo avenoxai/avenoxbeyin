@@ -76,6 +76,8 @@ def nested_entries(root, folder):
         if not safe_entry(root, item, directory=True):
             yield item
             continue
+        if item.name.startswith('.') or item.name == 'node_modules':
+            continue  # a cloned collection's .git, .github and packages are no commands or agents
         try:
             yield from nested_entries(root, item)
         except OSError:
