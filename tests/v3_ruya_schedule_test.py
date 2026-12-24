@@ -37,6 +37,11 @@ function Enable-ScheduledTask($InputObject) { "enable $($InputObject.TaskName)" 
 $opts = @{Python=$Exe; Apply=$Apply; Disable=$Disable}
 if ($Enable) { $opts.Enable = $true }
 if ($Disable) { $opts.Python = "$HOME\missing.exe" }
+if ($env:RUYA_TEST_PY) {
+    # Stands in for the py launcher, so the installer has to read the path from its output.
+    function py { & $env:RUYA_TEST_PY $args[1..($args.Count - 1)] }
+    $opts.Remove('Python')
+}
 & "$HOME\schedule.ps1" @opts
 """
 
@@ -59,11 +64,11 @@ class Schedule(unittest.TestCase):
     def save(self):
         self.settings.write_text(json.dumps(self.cfg), encoding="utf8")
 
-    def schedule(self, *flags, fail=False):
+    def schedule(self, *flags, fail=False, python=sys.executable, launcher=""):
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-File", str(self.root/"harness.ps1"), sys.executable, *flags],
-            env=inherited_env(RUYA_CONFIG=""), cwd=self.root, capture_output=True, timeout=30)
+             "-File", str(self.root/"harness.ps1"), python, *flags],
+            env=inherited_env(RUYA_CONFIG="", RUYA_TEST_PY=launcher), cwd=self.root, capture_output=True, timeout=30)
         output = (result.stdout + result.stderr).decode("utf8", "replace")
         self.assertEqual(result.returncode == 0, not fail, output)
         return output
@@ -105,6 +110,13 @@ class Schedule(unittest.TestCase):
         self.assertIn("disable Beyin-Ruya-Monthly", output)
         self.settings.unlink()
         self.assertIn("disable Beyin-Ruya-Weekly", self.schedule("own", "-Disable", "-Apply"))
+
+    def test_python_under_a_turkish_user_folder_is_found(self):
+        venv = self.root/"Şükrü"/"venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, timeout=60)
+        python = str(venv/"Scripts/python.exe")
+        output = self.schedule("own", "-Enable", "-Apply", python=python, launcher=python)
+        self.assertIn("enable Beyin-Ruya-Weekly", output)
 
     def test_python_options_are_case_sensitive(self):
         self.assertIn("Different installation", self.schedule("changedcase", "-Enable", "-Apply", fail=True))

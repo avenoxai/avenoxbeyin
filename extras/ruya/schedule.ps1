@@ -51,7 +51,8 @@ function Test-RuyaGrant($cfg, $job) {
 
 if ($env:RUYA_CONFIG) { throw 'This installer expects the default user settings file.' }
 $cfg = Read-RuyaSettings
-if (!$Python) { $Python = (& py -3 -I -c 'import sys;print(sys.executable)') }
+# JSON keeps the pipe ASCII: PowerShell decodes it with the console code page, Python writes another one.
+if (!$Python) { $Python = (& py -3 -I -c 'import sys,json;print(json.dumps(sys.executable))') | ConvertFrom-Json }
 $Python = (Get-Item -LiteralPath $Python).FullName
 $plan = @()
 foreach ($job in $jobs) {
