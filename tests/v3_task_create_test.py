@@ -92,6 +92,13 @@ class TaskCreateTest(unittest.TestCase):
                     payload, = db.execute('SELECT payload FROM records WHERE id=?', (task['id'],)).fetchone()
                 self.assertEqual(json.loads(payload)['revision'], revision)
 
+    def test_task_update_closes_a_task_and_clears_its_next_action_with_null(self):
+        self.engine.task_create('tasks/good.md', 'Task body', dict(self.metadata, next_action='Call Ada'))
+        task = self.engine.update_task(self.metadata['id'], 1, {'status': 'done', 'next_action': None})
+        self.assertEqual((task['status'], task['next_action'], task['revision']), ('done', None, 2))
+        with self.assertRaisesRegex(ValueError, 'must be strings: title'):  # the refusal names the field
+            self.engine.update_task(self.metadata['id'], 2, {'title': 2026, 'next_action': None})
+
     def test_task_update_allows_unrelated_changes_to_legacy_invalid_fields(self):
         path = self.vault / 'tasks/legacy.md'
         path.parent.mkdir()

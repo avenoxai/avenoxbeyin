@@ -587,7 +587,7 @@ def _check_task_text_fields(fields, *, require_owner=False):
             raise ValueError('explicit task owner required')
     for field in ('title', 'project', 'next_action', 'updated_at', 'created_at'):
         if field in fields and not isinstance(fields[field], str):
-            raise ValueError('task metadata text fields must be strings')
+            raise ValueError('task metadata text fields must be strings: ' + field)
 
 
 def _check_task_dates(fields):
@@ -2143,7 +2143,9 @@ class SyncEngine:
             if field in changes and changes[field] is None:
                 raise ValueError(field + ' must be a string')
         _check_task_dates(changes)
-        _check_task_text_fields(changes)
+        # A null next_action clears it, as a null due_at does: a finished task has no next step.
+        _check_task_text_fields({key: value for key, value in changes.items()
+                                 if key != 'next_action' or value is not None})
         changes, redacted = self._protect_metadata(changes)
         with self.store._connect() as db:
             db.execute('BEGIN IMMEDIATE')
