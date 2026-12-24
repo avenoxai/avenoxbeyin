@@ -768,17 +768,20 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     current_key: str | None = None
     seen_keys: set[str] = set()
     collapsed_line = False
-    bulleted_fields = False
+    lines = [
+        (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
+    ]
+    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith("-")}
 
-    for raw_line in block.splitlines():
-        m = line_field_re.match(raw_line.strip())
-        bullet = raw_line.lstrip().startswith("-")
-        # In a block whose fields carry no bullet, `- Proje: ...` under a list is an item of that list.
-        list_item = bullet and not bulleted_fields and current_key in ("ozet", "kararlar") and m and m.group(2).strip()
-        if m and not list_item and not raw_line.startswith(("  ", "\t")):
-            key = m.group(1).lower()
-            if not seen_keys:
-                bulleted_fields = bullet
+    for raw_line, m in lines:
+        key = m.group(1).lower() if m else ""
+        # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
+        # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
+        list_item = (
+            m and plain_keys and current_key in ("ozet", "kararlar") and m.group(0).startswith("-")
+            and (key in plain_keys or key in ("tarih", "proje", "tur", "baslik"))
+        )
+        if m and not list_item:
             if key in seen_keys:
                 return None, "duplicate_field"
             seen_keys.add(key)
