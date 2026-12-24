@@ -187,19 +187,25 @@ def _line_headings(content, level):
             if pos == 0 or content[pos - 1] == "\n" or (pos == 1 and content[0] == "\ufeff")]
 
 
-def _closed_fence(body):
-    """body with a code fence it leaves open closed, so it cannot hide the cards written below it.
-
-    Read as headings() reads it, and closed at its own indent: at the margin the line would
-    end the list item around the fence and open a new fence over the rest of the file."""
+def _left_open(text):
+    """The code fence, with its indent, that text opens and never closes, as headings() reads it."""
     opened = None
-    for line in body.splitlines():
+    for line in text.splitlines():
         mark = FENCE.match(line)
         if not opened:
             opened = mark
         elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
             opened = None
-    return f"{body}\n{opened[0]}" if opened else body
+    return opened[0] if opened else ""
+
+
+def _closed_fence(body):
+    """body with a code fence it leaves open closed, so it cannot hide the cards written below it.
+
+    The line keeps the indent of the fence: at the margin it would end the list item around
+    the fence and open a new fence over the rest of the file."""
+    fence = _left_open(body)
+    return f"{body}\n{fence}" if fence else body
 
 
 def _prepare_card(content, card, session, now):
@@ -339,6 +345,14 @@ def _step_end(content, start, end):
     return start + len(lines[0]) + len(above)
 
 
+def _refuse_open_fence(above, heading):
+    """A step below a fence that never closes is code: its topic is not found again and each step adds one."""
+    if fence := _left_open(above):
+        raise HiddenThread(f"Threads has a code block that is never closed ({fence.strip()}), so a step for "
+                           f"{heading!r} would become part of it; close the block and send the step again. "
+                           "No Threads step of this request was written")
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -400,6 +414,7 @@ def _prepare_threads(content, threads, session):
                 if line in body.splitlines():
                     continue
                 step_end = _step_end(content, matches[0].start(), end)
+                _refuse_open_fence(content[:step_end], heading)
                 last = content.find(placed[heading], start, end) if heading in placed else -1
                 if step_end < end and last >= 0:
                     step_end = last + len(placed[heading])
@@ -423,6 +438,7 @@ def _prepare_threads(content, threads, session):
                 # The section the opening shows (thread_section), so the new thread is seen.
                 opening, closed = thread_section(body)
                 active, rest = (body, "") if closed is None else (body[:closed], body[closed:])
+                _refuse_open_fence(active, heading)
                 if opening is not None:
                     # The starter sentence goes only as the section's whole body, never
                     # as a line of the user's own text or of a fenced example.

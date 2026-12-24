@@ -156,6 +156,28 @@ class CheckpointTest(unittest.TestCase):
                 self.assertNotIn("İş sürüyor.", text)
                 self.assertEqual(text.count("· open-session ·"), 1)
 
+    def test_a_step_is_not_written_into_a_code_block_that_threads_never_closes(self):
+        path = self.comp / "Threads.md"
+        path.write_text("# Threads\n\n### Sera\n- eski adım\n\n### Hata\n```\nTraceback\n\n### Fatura\n- KDV\n", encoding="utf-8")
+        before = path.read_bytes()
+
+        def step(heading, *edits, **options):
+            return run_checkpoint(self.sync, self.vault, self.state, {
+                "threads": [*edits, {"heading": heading, "next_step": f"{heading} adımı"}]}, session="s", **options)["steps"]["threads"]
+
+        for heading in ("Fatura", "Hata", "Yeni konu"):
+            for options in ({}, {"dry_run": True}):
+                with self.subTest(heading=heading, **options):
+                    result = step(heading, **options)
+                    self.assertEqual(result["status"], "needs_attention")
+                    self.assertIn("never closed (```)", result["message"])
+                    self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(step("Sera"), "written")  # the block is below this topic
+        self.assertEqual(step("Fatura", {"old": "Traceback\n", "new": "Traceback\n```\n"}), "written")
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text.count("### Fatura"), 1)
+        self.assertIn("### Fatura\n- KDV\n- Fatura adımı\n", text)
+
     def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
         from beyin_v3_parallel import touch
         path = self.comp / "Last-Session.md"
