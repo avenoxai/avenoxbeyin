@@ -991,16 +991,27 @@ DOTTED_HOOKS_ON = re.compile(r"""(?m)^[ \t]*(?:features|"features")[ \t]*\.[ \t]
 FEATURES_ADDED = "\n[features]\nhooks = true\n"
 
 
+def parses_as_toml(text):
+    try:
+        import tomllib
+        tomllib.loads(text)
+    except (ImportError, ValueError):  # ImportError: no TOML reader before Python 3.11
+        return False
+    return True
+
+
 def without_bom(text):
     """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
 
-    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
-    [features] header behind one appended a second table, and Codex does not start on that file."""
+    Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed the
+    features behind one (a header or dotted keys) appended a second table, and Codex does not start
+    on that file. Only a table whose removal makes the file parse is that one."""
     if not text.startswith("\ufeff"):
         return "", text, False
     text = text[1:]
-    doubled = text.endswith(FEATURES_ADDED) and len(FEATURES_HEADER.findall(text)) > 1
-    return "\ufeff", text[:-len(FEATURES_ADDED)] if doubled else text, doubled
+    rest = text.removesuffix(FEATURES_ADDED)
+    doubled = rest != text and not parses_as_toml(text) and parses_as_toml(rest)
+    return "\ufeff", rest if doubled else text, doubled
 
 
 def features_table(text):

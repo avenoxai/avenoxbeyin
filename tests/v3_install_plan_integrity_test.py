@@ -284,28 +284,47 @@ class CodexConfigTomlTest(InstallerCase):
                                  tomllib.loads(text + '\n[profiles.kendi]\nmodel = "x"\n'))
 
     def test_second_features_table_from_an_earlier_install_is_taken_out(self):
-        original = b'\xef\xbb\xbf[features]\nhooks = false\nweb_search_request = true\n'
-        damaged = original + b'\n[features]\nhooks = true\n'
-        for step in ('reinstall', 'uninstall'):
-            with self.subTest(step=step):
-                vault, state = self.fresh()
-                config = vault / '.codex/config.toml'
-                config.parent.mkdir()
-                config.write_bytes(original)
-                self.installed(vault, state)
-                config.write_bytes(damaged)
-                record = state / 'v3-install.json'
-                manifest = json.loads(record.read_text(encoding='utf-8'))
-                manifest['files']['.codex/config.toml'].update(
-                    installed_hash=hashlib.sha256(damaged).hexdigest(),
-                    installed_content=base64.b64encode(damaged).decode())
-                record.write_text(json.dumps(manifest), encoding='utf-8')
-                if step == 'reinstall':
+        originals = {
+            'header': '[features]\nhooks = false\nweb_search_request = true\n',
+            'dotted-hooks': 'features.hooks = false\nfeatures.web_search_request = true\n',
+            'dotted-other': 'model = "x"\nfeatures.web_search_request = true\n',
+        }
+        for label, text in originals.items():
+            original = b'\xef\xbb\xbf' + text.encode()
+            damaged = original + b'\n[features]\nhooks = true\n'
+            expected = tomllib.loads(text)
+            expected['features']['hooks'] = True
+            for step in ('reinstall', 'uninstall'):
+                with self.subTest(label=label, step=step):
+                    vault, state = self.fresh()
+                    config = vault / '.codex/config.toml'
+                    config.parent.mkdir()
+                    config.write_bytes(original)
                     self.installed(vault, state)
-                    self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8-sig')),
-                                     {'features': {'hooks': True, 'web_search_request': True}})
-                self.installed(vault, state, '--uninstall')
-                self.assertEqual(config.read_bytes(), original)
+                    config.write_bytes(damaged)
+                    record = state / 'v3-install.json'
+                    manifest = json.loads(record.read_text(encoding='utf-8'))
+                    manifest['files']['.codex/config.toml'].update(
+                        installed_hash=hashlib.sha256(damaged).hexdigest(),
+                        installed_content=base64.b64encode(damaged).decode())
+                    record.write_text(json.dumps(manifest), encoding='utf-8')
+                    if step == 'reinstall':
+                        self.installed(vault, state)
+                        self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8-sig')), expected)
+                    self.installed(vault, state, '--uninstall')
+                    self.assertEqual(config.read_bytes(), original)
+
+    def test_a_features_table_that_is_not_a_duplicate_stays(self):
+        # `[features.x]` before `[features]` is legal TOML: nothing of the user's is taken out.
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        original = b'\xef\xbb\xbf[features.x]\ny = 1\n\n[other]\nfeatures.z = 1\n\n[features]\nhooks = true\n'
+        config.write_bytes(original)
+        self.installed(vault, state)
+        self.assertEqual(config.read_bytes(), original)
+        self.installed(vault, state, '--uninstall')
+        self.assertEqual(config.read_bytes(), original)
 
     def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
         vault, state = self.fresh()
