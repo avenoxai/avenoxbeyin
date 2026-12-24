@@ -165,6 +165,19 @@ class RecallDeadlineTest(unittest.TestCase):
             self.assertIn(HANDOFF, text)
             self.assertNotIn('ran out of time', text)
 
+    def test_a_large_vault_shows_a_cut_note_as_a_small_one_does(self):
+        # The cut marker is retrieval's own: without its uncut copy the line before it is taken for a label.
+        path = self.vault / 'notes/uzun.md'
+        path.write_text('# Pusula ayarı\n\n[ ] Pusula ayarı ' + 'uzun bir satır ' * 900 + '\n', encoding='utf-8')
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        small, _, _ = self.related('pusula ayarı için nerede kalmıştık', large=False)
+        large, _, calls = self.related('pusula ayarı için nerede kalmıştık')
+        self.assertEqual([strict for _, strict in calls], [True, False])
+        self.assertIn('[ ] Pusula ayarı', small)
+        self.assertIn('[ ] Pusula ayarı', large)
+
     def test_the_quick_answer_stands_when_the_time_ends_in_the_second_search(self):
         question = 'nerede kalmıştık nebula kalibrasyon planında'
         note = self.vault / 'notes/nebula.md'

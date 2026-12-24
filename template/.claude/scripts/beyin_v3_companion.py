@@ -1932,20 +1932,22 @@ def _related_in_large_vault(store, harness, query, project, room, deadline):
     from beyin_v3_passage import topicless
     topic = recall_topic(query)
     if topicless(topic, project):
-        return []
-    quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)['records']
+        return {'records': []}
+    quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)
     words = _tokens(topic)
-    if any(_name_match_score(record, words) for record in quick):
+    if any(_name_match_score(record, words) for record in quick['records']):
         return quick
     store._passage_index = None  # its memory is not needed twice
     try:
-        whole = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)['records']
+        whole = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+        if whole['records']:
+            return whole
     except ContextDeadlineExceeded:
-        if not quick:
+        if not quick['records']:
             raise
-        whole = []
     # The first answer waited for the second search: a note in it may have changed or turned private.
-    return whole or store._eligible(project=project, records=quick)[0]
+    quick['records'] = store._eligible(project=project, records=quick['records'])[0]
+    return quick
 
 
 
@@ -3038,7 +3040,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         ranked, room = {'records': []}, max(0, retrieval_budget - 100)
         try:
             if _passage_cache_size(store) > RELATED_WHOLE_NOTES:
-                ranked['records'] = _related_in_large_vault(store, harness, query, project, room, deadline)
+                ranked = _related_in_large_vault(store, harness, query, project, room, deadline)
             else:
                 ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
         except ContextDeadlineExceeded:
