@@ -1135,7 +1135,10 @@ _VOICELESS = frozenset("cfhkpst")
 # "kutuphanesi" needs one more pass than "kutuphane" to reach the same stem.
 # The n-buffered forms carry a stem floor of 5 because their n only ever follows a
 # possessive vowel, so "cobanin" reads as coban+in while "arabanin" reads as araba+n+in.
+# That vowel is never o: telefonda and simulasyondan are telefon+da and simulasyon+dan.
 _SUFFIXES = (
+    # -ki follows a locative (telefondaki, klinikteki); the locative itself peels in the next pass.
+    ("ki", 4, "locative"),
     # Verb endings (#430) peel only after l or n, which cover passive/reflexive forms:
     # kurulmali, kurulmasin, kurulur, kurulmus and kuruldu all reach "kurul". This is a
     # conservative spelling heuristic, not a voice classifier.
@@ -1155,9 +1158,9 @@ _SUFFIXES = (
     ("mis", 4, "verb"), ("mus", 4, "verb"),
     ("ir", 5, "aorist"), ("ur", 5, "aorist"),
     ("imiz", 4, "consonant"), ("umuz", 4, "consonant"), ("iniz", 4, "consonant"), ("unuz", 4, "consonant"),
-    ("nden", 5, "vowel"), ("ndan", 5, "vowel"),
+    ("nden", 5, "vowel"), ("ndan", 5, "buffer"),
     ("ten", 4, "voiceless"), ("tan", 4, "voiceless"), ("den", 4, "voiced"), ("dan", 4, "voiced"),
-    ("nin", 5, "vowel"), ("nun", 5, "vowel"), ("nde", 5, "vowel"), ("nda", 5, "vowel"),
+    ("nin", 5, "vowel"), ("nun", 5, "vowel"), ("nde", 5, "vowel"), ("nda", 5, "buffer"),
     ("miz", 4, "vowel"), ("muz", 4, "vowel"), ("niz", 4, "vowel"), ("nuz", 4, "vowel"),
     ("yla", 4, "vowel"), ("yle", 4, "vowel"),
     ("ler", 3, "any"), ("lar", 3, "any"),
@@ -1219,6 +1222,10 @@ def _attaches(stem, gate):
         return previous not in _VOICELESS
     if gate == "ln":
         return previous in "ln"
+    if gate == "locative":
+        return stem[-2:] in ("da", "de", "ta", "te")
+    if gate == "buffer":
+        return previous in _VOWELS and previous != "o"
     if gate == "passive":
         return previous in "ln" and stem[-2] in "iu"
     if gate == "verb":
