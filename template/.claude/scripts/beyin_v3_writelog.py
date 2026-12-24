@@ -149,18 +149,33 @@ def _bridged_path(state, raw):
     return Path(state) / 'bridged-sessions' / (hashlib.sha256(raw.encode('utf-8')).hexdigest() + '.json')
 
 
+def _opened(path):
+    try:
+        known = json.loads(path.read_text(encoding='utf-8'))
+        return known.get('opened', known.get('session'))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def opened_as(state, raw, session):
+    """True when this client's raw ID was opened as the namespaced `session`, in that outside project."""
+    return _opened(_bridged_path(state, raw)) == hashlib.sha256(session.encode('utf-8')).hexdigest()
+
+
 def remember_bridged(state, harness, raw, session):
     """The bridge's SessionStart: this client's raw ID is the namespaced `session` of an outside project (#1738).
 
     Hashes only, like the hook queue: no path and no raw ID. `session` None forgets it, because a
-    session that starts inside the vault has the vault's own key."""
+    session that starts inside the vault has the vault's own key. `opened` keeps the first project the
+    ID was seen in: a compaction after `cd` renames the session, not the project it was opened in."""
     try:
         path = _bridged_path(state, raw)
         if session is None:
             path.unlink(missing_ok=True)
         else:
             from beyin_v3_hook import atomic
-            atomic(path, {'harness': harness, 'session': hashlib.sha256(session.encode('utf-8')).hexdigest()})
+            digest = hashlib.sha256(session.encode('utf-8')).hexdigest()
+            atomic(path, {'harness': harness, 'session': digest, 'opened': _opened(path) or digest})
     except (OSError, ValueError):
         pass  # without it a command run in the vault root keeps the vault's own key, as before
 

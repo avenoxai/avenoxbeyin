@@ -188,15 +188,16 @@ def _read_ledger(path, now=None):
         return {}, None, None, False
 
 
-def filter_novel(state, harness, session, records, now=None):
+def filter_novel(state, harness, session, records, now=None, *, always=False):
     """Separate records into (novel, duplicates).
 
     A record is a duplicate only if both its id and its source_sha256 were already recorded
     in this session's delivery ledger. Fail open: on any error, all records are novel.
+    always=True ignores the toggle, for a caller that never repeats a record.
     """
     if not records:
         return [], []
-    if not is_enabled(state):
+    if not always and not is_enabled(state):
         return list(records), []
     path = _session_file(state, harness, session)
     if path is None:
@@ -289,14 +290,16 @@ def learning_delivered(state, harness, session, now=None):
     return _read_ledger(_session_file(state, harness, session), now=now)[3]
 
 
-def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None, *, learning=False):
+def record_delivered(state, harness, session, records, now=None, receipt=None, notice=None, *, learning=False,
+                     always=False):
     """Update the session delivery ledger with newly delivered records and, when the turn
     showed them, the receipt and notice keys.
 
     Records and receipts are recorded only when context-dedupe is enabled; session notices
     are always recorded so they stay once-per-session even when dedupe is off (#960). Fail open.
+    always=True ignores the toggle, as in filter_novel.
     """
-    if not is_enabled(state):
+    if not always and not is_enabled(state):
         records, receipt = [], None
     receipt = receipt_key(receipt) if isinstance(receipt, str) and receipt else None
     notice = receipt_key(notice) if isinstance(notice, str) and notice else None

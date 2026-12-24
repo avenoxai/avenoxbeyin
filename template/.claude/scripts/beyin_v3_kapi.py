@@ -31,6 +31,7 @@ LOCK = 'kapi.lock'
 RECORD = 'kapi-kur.json'
 SCHEMA = 1
 NAME_LIMIT = 80
+NOTES_NAME_LIMIT = 200  # a vault project's own spelling (notes per message, beyin_v3_kapi_notes)
 _ID = re.compile(r'prj_[0-9a-f]{24}')
 # The project block a linked folder may receive: the window previews it with this same cap.
 SUMMARY_CHARS = 700
@@ -227,10 +228,15 @@ def _name(text):
 
 # --- registry ------------------------------------------------------------------------------
 
+def _notes_name(value):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= NOTES_NAME_LIMIT and value.isprintable()
+
+
 def _clean_link(value):
     """One grant: this folder object, under this name and id, with the sharing the person approved.
     `summary` is True only when the window showed the project block, `worktrees` only when it named
-    the repository's git worktrees (3.33.0 on); anything else is False."""
+    the repository's git worktrees (3.33.0 on); anything else is False.
+    `notes` names the vault project whose notes come along with a message, and is absent when off."""
     if not isinstance(value, dict):
         return None
     root, project, identity, minted = value.get('root'), value.get('project'), value.get('fs_id'), value.get('id')
@@ -246,6 +252,8 @@ def _clean_link(value):
         if not isinstance(uuid, str) or not re.fullmatch(r'[0-9a-f]{32}', uuid) or uuid == '0' * 32:
             return None
         link['volume_uuid'] = uuid
+    if _notes_name(value.get('notes')):
+        link['notes'] = value['notes']
     return link
 
 
@@ -559,17 +567,17 @@ def _run(argv, **options):
     return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL, timeout=600, **options)
 
 
-def ask_window(body, title=WINDOW_TITLE):
+def ask_window(body, title=WINDOW_TITLE, yes=YES):
     """'yes', 'no' or 'unavailable'. Never answers for the person: no window means no link."""
     try:
         if sys.platform == 'darwin':
-            result = _run(['/usr/bin/osascript', '-e', _MAC_DIALOG, '--', body, title, NO, YES])
+            result = _run(['/usr/bin/osascript', '-e', _MAC_DIALOG, '--', body, title, NO, yes])
             if result.returncode == 0:
                 return 'yes' if result.stdout.decode('utf-8', 'replace').strip() == 'BAGLA' else 'no'
             return 'no' if b'(-128)' in result.stderr else 'unavailable'
         if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             return 'unavailable'
-        result = _run([sys.executable, '-I', '-c', _TK_DIALOG, body, title, NO, YES])
+        result = _run([sys.executable, '-I', '-c', _TK_DIALOG, body, title, NO, yes])
         if result.returncode == 0:
             return 'yes' if result.stdout.decode('utf-8', 'replace').strip() == 'BAGLA' else 'no'
         if os.name == 'nt' or result.returncode != 3:
@@ -577,8 +585,8 @@ def ask_window(body, title=WINDOW_TITLE):
         shown = body.replace('\\', '\\\\')
         # Only the system copies: a helper found through the caller's PATH could be anyone's.
         for tool, argv in (('zenity', ['--question', '--default-cancel', '--no-markup', '--title', title, '--text', shown,
-                                       '--ok-label', YES, '--cancel-label', NO]),
-                           ('kdialog', ['--title', title, '--default', NO, '--menu', shown, 'no', NO, 'yes', YES])):
+                                       '--ok-label', yes, '--cancel-label', NO]),
+                           ('kdialog', ['--title', title, '--default', NO, '--menu', shown, 'no', NO, 'yes', yes])):
             path = os.path.join('/usr/bin', tool)
             if os.path.isfile(path) and os.access(path, os.X_OK):
                 result = _run([path, *argv])
@@ -758,6 +766,15 @@ def link(vault, state, target=None, name=None, confirm=ask_window):
     return {'status': 'linked', 'root': entry['root'], 'project': entry['project'], 'summary': entry['summary']}
 
 
+def grant_over(target, links):
+    """The grant that covers target: a folder inside a linked project, or the exact recorded path of a
+    linked folder that no longer exists (without the folder its identity cannot be checked)."""
+    raw = os.fspath(target) if target is not None else os.getcwd()
+    folder = _real(raw)
+    chosen, _ = match(folder, links) if os.path.isdir(folder) else (None, 'none')
+    return chosen or next((other for other in links if other['root'] in {folder, os.path.abspath(raw)}), None)
+
+
 def unlink(state, target=None, vault=None):
     """Remove the Kapı grant that covers target (a folder inside a linked project, or the exact
     recorded path of a linked folder that no longer exists). No window: it only ever shares less.
@@ -767,15 +784,15 @@ def unlink(state, target=None, vault=None):
     folder = _real(raw)
 
     def change(current):
-        chosen, _ = match(folder, current) if os.path.isdir(folder) else (None, 'none')
-        if chosen is None:
-            # Without the folder its identity cannot be checked: only the recorded spelling counts.
-            spellings = {folder, os.path.abspath(raw)}
-            chosen = next((other for other in current if other['root'] in spellings), None)
+        chosen = grant_over(raw, current)
         if chosen is None:
             return current, None
         return [other for other in current if other is not chosen], chosen
     removed = _change_links(state, change, vault)
+    if removed and removed.get('notes') and vault is not None:
+        from beyin_v3_kapi_notes import forget_folder, settle
+        forget_folder(state, removed)
+        settle(vault, state)
     still, checked = legacy_roots_covering(state, folder)
     result = {'status': 'unlinked' if removed else 'not_linked', 'folder': folder,
               'still_served_by': still, 'checked': checked}
@@ -869,6 +886,9 @@ def status(vault, state, target=None, everything=False):
         here['state'] = reason
         if chosen:
             here.update(root=chosen['root'], project=chosen['project'], summary=chosen['summary'])
+            if chosen.get('notes'):
+                from beyin_v3_kapi_notes import handler_ready
+                here.update(notes=chosen['notes'], notes_ready=handler_ready(state))
         else:
             here['still_served_by'], here['checked'] = legacy_roots_covering(state, folder)
     clients = {}
@@ -938,6 +958,8 @@ def skill_text(vault):
             'kendi terminalinde çalıştırsın.\n'
             '- Kullanıcı bu projenin son özetini istediğinde: `' + cli + ' kapi baglam`\n'
             '  Özet yoksa bunu söyle; başka projelerde arama yapma.\n'
+            '- Claude Code\'da proje notlarının mesajlarla kendiliğinden gelmesini isterse: `' + cli + ' kapi notlar ac` '
+            '(yine pencerede onaylanır), kapatmak için `' + cli + ' kapi notlar kapat`\n'
             '- Bu klasörün durumu: `' + cli + ' durum`\n'
             '- Bağı kaldır: `' + cli + ' ayir` (Beyin\'in kendiliğinden gönderdiğini durdurur)\n\n'
             'Bu skill kasanın komutunu gösterir, yazma izni vermez. Klasör bağlı değilse ya da sohbetin klasörü '
@@ -1152,6 +1174,11 @@ def uninstall(state, vault=None):
                     pending_profiles[harness] = profiles[harness]
         registry = Path(state) / REGISTRY
         registry.unlink(missing_ok=True)
+        if vault is not None and any(entry.get('notes') for entry in links):
+            from beyin_v3_kapi_notes import forget_folder, settle
+            for entry in links:
+                forget_folder(state, entry)
+            settle(vault, state)  # a bridge with its own project roots stays, without the message handler
         retry_needed = bool(pending_profiles or pending_hooks or pending_skills)
         if retry_needed:
             _write_record(state, {'vault': record.get('vault'), 'hooks': pending_hooks,
@@ -1177,6 +1204,17 @@ def _lines(command, result):
         if status_ == 'already':
             return ['Bu klasör zaten bağlı (proje: ' + result['project'] + ').']
         return ['Vazgeçildi; hiçbir şey değişmedi.']
+    if command == 'notlar':
+        if status_ in ('on', 'already'):
+            return ['Proje notları ' + ('zaten açık' if status_ == 'already' else 'açıldı') + ': ' + result['root'],
+                    'Kasadaki "' + result['project'] + '" projesinden, şu an ' + str(result['count']) + ' not gidebilir. '
+                    'Claude Code\'da bu klasörde yeni bir oturum aç.',
+                    'Kapatmak için bu klasörde: beyin.py kapi notlar kapat']
+        if status_ == 'declined':
+            return ['Vazgeçildi; hiçbir şey değişmedi.']
+        return [('Proje notları kapatıldı: ' if status_ == 'off' else 'Proje notları zaten kapalı: ') + result['root']] + (
+            ['Claude Code ayarındaki kanca kaldırılamadı; çalışsa da not göndermez. Sonra yeniden dene.']
+            if result['hook_left'] else [])
     if command == 'ayir':
         if status_ == 'unlinked':
             lines = ['Kapı bağı kaldırıldı: ' + result['root'] + ' (proje: ' + result['project'] + '). '
@@ -1204,6 +1242,11 @@ def _lines(command, result):
             lines.extend(_coverage_lines(here))
         if here.get('state') == 'linked':
             lines.append('Proje özeti bu bağda ' + ('var.' if here.get('summary') else 'yok.'))
+            lines.append('Mesajla gelen proje notları: kapalı (açmak için: beyin.py kapi notlar ac).' if not here.get('notes') else
+                         'Mesajla gelen proje notları: açık, kasadaki "' + here['notes'] + '" projesinden, yalnız Claude Code\'da '
+                         '(kapatmak için: beyin.py kapi notlar kapat).')
+            if here.get('notes') and not here.get('notes_ready'):
+                lines.append('Dikkat: Claude Code ayarında gereken kanca yok, not gelmez. Yeniden çalıştır: beyin.py kapi notlar ac')
         installed = [LABELS[h] for h, owner in result['clients'].items() if owner == 'mine']
         lines.append('Köprü kurulu istemciler: ' + (', '.join(installed) if installed else 'yok (beyin.py kapi kur)'))
         others = [LABELS[h] for h, owner in result['clients'].items() if owner in ('other', 'unidentified', 'mixed')]
@@ -1297,10 +1340,14 @@ def main(argv, vault, state, as_json=False):
     actions = kapi.add_subparsers(dest='islem', required=True)
     context = actions.add_parser('baglam', help='Seçilen klasörün onaylanmış son proje özetini göster')
     context.add_argument('klasor', nargs='?', help='Proje ya da alt klasörü (varsayılan: bulunduğun klasör)')
+    notes = actions.add_parser('notlar', help='Bağlı klasörde her mesajla ilgili proje notlarını aç ya da kapat (yalnız Claude Code)')
+    notes.add_argument('secim', choices=('ac', 'kapat'))
+    notes.add_argument('klasor', nargs='?', help='Bağlı klasör (varsayılan: bulunduğun klasör)')
+    notes.add_argument('--proje', help='ac: notların geleceği kasa projesi (varsayılan: bağdaki proje adı)')
     setup = actions.add_parser('kur', help='Köprü kancalarını ve beyin-bagla skill\'ini istemcilere yaz')
     setup.add_argument('--istemci', action='append', choices=HARNESSES, help='Yalnız bu istemci (tekrarlanabilir)')
     teardown = actions.add_parser('kaldir', help='kur\'un yazdıklarını ve bütün bağları kaldır')
-    for each in (add, remove, show, context, setup, teardown):
+    for each in (add, remove, show, context, notes, setup, teardown):
         each.add_argument('--json', action='store_true', help=argparse.SUPPRESS)
     try:
         args = parser.parse_args(argv)
@@ -1317,6 +1364,10 @@ def main(argv, vault, state, as_json=False):
             result = status(vault, state, args.klasor, args.hepsi)
         elif command == 'baglam':
             result = folder_context(vault, state, args.klasor)
+        elif command == 'notlar':
+            import beyin_v3_kapi_notes as notes_
+            result = (notes_.turn_on(vault, state, args.klasor, args.proje) if args.secim == 'ac'
+                      else notes_.turn_off(vault, state, args.klasor))
         elif command == 'kur':
             result = install(vault, state, args.istemci)
         else:
