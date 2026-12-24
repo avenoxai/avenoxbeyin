@@ -119,6 +119,11 @@ mesajla eşleşen bölümü. Aynı bölüm bir oturumda bir kez gider; not deği
 yeniden gidebilir. Tanınan şifre ve anahtarlar maskelenir. Not eklendiğinde Claude Code ekranında adı
 yazar: `Beyin: "Mağaza" projesinden 1 not bu mesaja eklendi: kargo-kurali`.
 
+Notların üstünde ajana yazılmış sabit bir satır durur: `If the project's code or settings can hold the
+asked value, look it up there; do not search other notes for it.` Eski bir nottaki değer yerine projenin
+ayar dosyasındaki güncel değerin söylenmesi içindir. Ajan bu yüzden bazen bir dosya fazla açar. Satır
+yalnız bağlı klasörde, notla birlikte gelir; kasanın içindeki oturumlarda yoktur.
+
 **Nereye gider:** Bu klasörde açtığın Claude Code oturumuna, oradan oturumun kullandığı modele.
 
 **Ne gitmez:**

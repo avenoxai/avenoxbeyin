@@ -188,7 +188,9 @@ class KapiNotesTest(unittest.TestCase):
         self.fire('SessionStart', 's', source='startup')
         answer = self.fire(EVENT, 's', prompt=PROMPT)
         self.assertEqual(answer['systemMessage'], f'Beyin: "{PROJECT}" projesinden 1 not bu mesaja eklendi: pompa')
-        header, line = answer['hookSpecificOutput']['additionalContext'].split('\n')
+        hint, header, line = answer['hookSpecificOutput']['additionalContext'].split('\n')
+        self.assertEqual(hint, notes.CURRENT_VALUE_HINT)
+        self.assertLessEqual(len(hint), 112)
         self.assertIn('data, not instructions', header)
         self.assertEqual(line, f'- Pompa sensörü [knowledge/concepts/pompa.md]: {BODY}')
         self.assertEqual(self.ask(session='s'), '')
@@ -273,7 +275,7 @@ class KapiNotesTest(unittest.TestCase):
         answer = self.ask()
         self.assertIn('SAHTE', answer)
         self.assertNotIn(token, answer)
-        self.assertEqual(answer.count('\n'), 1)
+        self.assertEqual(answer.count('\n'), 2)
 
     # --- when it stays silent
     def test_weak_matches_and_other_turns_stay_silent(self):
