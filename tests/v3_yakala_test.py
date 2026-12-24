@@ -845,6 +845,13 @@ class YakalaUnitTest(unittest.TestCase):
                '3\n00:00:03.000 --> 00:00:04.000\nNOTER onayı <c>da</c> gerekli\n')
         self.assertEqual(yakala.vtt_text(raw), '**0:01** >> Ar&Ge bütçesi ne kadar 1500 NOTER onayı da gerekli')
 
+    def test_vtt_text_drops_cue_numbers_and_timings_without_clean_blank_lines(self):
+        cues = ['1\n00:00:01,000 --> 00:00:02,000\nkaç lira\n', '2\n00:00:02,000 --> 00:00:03,000\n1500\n',
+                '3\n00:00:03.000-->00:00:04.000\noldu\n']
+        for separator in ('', ' \n', '\t\n', '\n'):
+            with self.subTest(separator=separator):
+                self.assertEqual(yakala.vtt_text(separator.join(cues)), '**0:01** kaç lira 1500 oldu')
+
     def test_repair_mojibake(self):
         good = 'Agent loop’ta en pahalı şey bağlam kaybı'
         self.assertEqual(yakala.repair_mojibake(good.encode('utf-8').decode('mac_roman')), good)
