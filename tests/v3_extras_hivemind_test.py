@@ -350,6 +350,15 @@ class HivemindPackTest(unittest.TestCase):
         self.assertNotIn("baslik=", forged)  # a heading outside the naming rule is not a heading
         self.assertNotEqual(self.hive(self.a, "oku", "--baslik", "kurgu", "--konu", "eski", ok=False).returncode, 0)
 
+    def test_waiting_for_a_heading_is_not_ended_by_another_heading(self):
+        self.send(self.b, "ses", "ses bir")
+        waited = self.hive(self.a, "oku", "--baslik", "kurgu", "--bekle", "0", ok=False)
+        self.assertEqual(waited.returncode, 2, waited.stdout + waited.stderr)
+        self.send(self.b, "kurgu", "kurgu bir")
+        found = self.hive(self.a, "oku", "--baslik", "kurgu", "--bekle", "0").stdout
+        self.assertEqual(self.body_lines(found), ["kurgu bir"])
+        self.assertEqual(self.body_lines(self.hive(self.a, "oku", "--bekle", "0").stdout), ["ses bir"])  # still unread
+
     def test_old_topics_are_a_read_only_archive(self):
         self.by_hand("konular/kasa-gelistirme/0001-bora.md", "eski konudan birinci")
         self.by_hand("konular/kasa-gelistirme/0002-ayse.md", "eski konudan ikinci")
