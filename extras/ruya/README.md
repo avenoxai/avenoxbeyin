@@ -145,7 +145,8 @@ ve bakım hesaplama ister. Bu paket ilk riske onay adımıyla, ikincisine elle b
 
 - `SKILL.md`: haftalık akış, ajan görevi ve aylık stratejik rüya.
 - `ozet.py`: Claude Code dökümlerinden modelsiz özet. Yalnız kullanıcı mesajı ve asistan metni;
-  araç çıktısı, hook metni ve alt ajan dökümü atlanır. Gizli değerler kasanın çekirdek sır filtresiyle
+  araç çıktısı, hook metni ve alt ajan dökümü atlanır. `[kaydetme]` ya da `[nosave]` yazdığın mesaj ve ona
+  verilen cevap özete de haftalık incelemeye de girmez. Gizli değerler kasanın çekirdek sır filtresiyle
   (çekirdeğin kayıtta ve gönderimde kullandığı filtre), ardından paketin ek maskesiyle gizlenir.
 - `jev_onele.py`: isteğe bağlı Jev ön elemesi. Varsayılan kapalı; yalnız ölçer, rüyayı değiştirmez.
 

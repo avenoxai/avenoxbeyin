@@ -46,8 +46,13 @@ from pathlib import Path
 # Motor bulunamazsa (kasa dışı, eski kurulum) özet yalnız bu maskeyle yazılır, Jev'e gönderim yapılmaz.
 GIZLI = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                    r"|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|\b\d{6,}\b)")
+HATIRLATMA = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 ETIKET = re.compile(r"<(ide_[a-z_]+|command-[a-z-]+|local-command-[a-z]+)>.*?</\1>", re.S)
-HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook")
+# Kullanıcının "bunu saklama" işaretleri (weekly.PRIVATE ile aynı): mesaj da ona verilen cevap da özete girmez.
+KAYDETME = re.compile(r"(?i)\[(?:nosave|kaydetme|private|local.only|gizli|personal)\]")
+HOOK_ONEK = ("stop hook", "pretooluse", "posttooluse", "userpromptsubmit", "sessionstart", "notification hook",
+             # İstemcinin kullanıcı satırı olarak yazdığı, kullanıcının yazmadığı metin (sohbet geri doldurması da saymaz).
+             "another claude session sent a message:", "[request interrupted by user")
 
 OZET, ISARET = "ruya-ozet.md", ".ruya-kosu"
 JEV_ONIZLEME, JEV_SONUC = "jev-onizleme.jsonl", "jev-sonuc.jsonl"
@@ -78,6 +83,35 @@ def metin(icerik):
     if isinstance(icerik, list):
         return "\n".join(b.get("text", "") for b in icerik if isinstance(b, dict) and b.get("type") == "text")
     return ""
+
+
+def govde(row):
+    """Text of a transcript row. A row whose message is not an object has none."""
+    message = row.get("message")
+    return metin(message.get("content")) if isinstance(message, dict) else ""
+
+
+def sohbet_kaydi(row, previous):
+    """Normalize human queued prompts locally; collapse only adjacent queued/user copies."""
+    queued = row.get("type") == "attachment"
+    if queued:
+        attachment = row.get("attachment")
+        if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+            return None, None
+        origin = attachment.get("origin")
+        if not isinstance(origin, dict) or origin.get("kind") != "human":
+            return None, None
+        row = {**row, "type": "user", "message": {"content": attachment.get("prompt")},
+               **{k: row.get(k) or attachment.get(k) for k in
+                  ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")}}
+    if row.get("type") not in ("user", "assistant") or any(
+        row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")
+    ):
+        return None, None
+    signature = (queued, row.get("sessionId"), govde(row))
+    if row["type"] == "user" and previous and previous[0] != queued and previous[1:] == signature[1:]:
+        return None, signature
+    return row, signature if row["type"] == "user" else None
 
 
 def _motor_yeri():
@@ -230,8 +264,7 @@ def jev_satiri(oturum, ts, metin, onceki):
 
 
 def temiz(t):
-    t = re.sub(r"<system-reminder>.*?</system-reminder>", "", t, flags=re.S)
-    t = ETIKET.sub("", t)
+    t = ETIKET.sub("", HATIRLATMA.sub("", t))
     return gizle(t).strip()
 
 
@@ -303,26 +336,35 @@ def mesajlar(since, proje, kok=None, sayac=None):
         if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
             continue
         parca = []
-        kullanici_var = False
+        kullanici_var = isaretli = False
+        previous = None
         with f.open(encoding="utf-8", errors="replace") as akis:
             for line in akis:
                 try:
                     d = json.loads(line)
                 except ValueError:
                     continue
+                d, previous = sohbet_kaydi(d, previous)
+                if d is None:
+                    continue
                 ts = d.get("timestamp")
                 tur = d.get("type")
                 if not ts or tur not in ("user", "assistant") or d.get("isSidechain") or d.get("isMeta") or d.get("isCompactSummary"):
                     continue
                 yeni = _zaman(ts) > since
-                if not yeni and (tur == "assistant" or kullanici_var):
+                if not yeni and tur == "assistant":
                     continue
-                t = temiz(metin((d.get("message") or {}).get("content")))
+                ham = HATIRLATMA.sub("", govde(d))
+                # "/komut [kaydetme] ..." dökümde <command-args> içindedir ve aşağıda atlanır; işareti yine geçerlidir.
+                isaret = tur == "user" and bool(KAYDETME.search(ham))
+                isaretli |= isaret
+                t = temiz(ham)
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
                 if tur == "user":
-                    kullanici_var = True
-                if yeni:
+                    isaretli = isaret
+                    kullanici_var |= not isaretli
+                if yeni and not isaretli:
                     parca.append((ts, "KULLANICI" if tur == "user" else "ASISTAN", t))
         if kullanici_var and parca:
             yield f, parca

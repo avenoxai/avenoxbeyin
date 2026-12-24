@@ -125,6 +125,7 @@ def _records(path):
     with os.fdopen(os.open(path, flags), "rb") as stream:
         if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError("Döküm okuma sırasında değişti.")
+        previous = None
         for number, line in enumerate(stream, 1):
             if not line.strip():
                 continue
@@ -132,6 +133,9 @@ def _records(path):
                 row = json.loads(line.decode("utf-8-sig"))
                 if not isinstance(row, dict):
                     raise ValueError
+                row, previous = ozet.sohbet_kaydi(row, previous)
+                if row is None:
+                    continue
                 role = row.get("type")
                 if role not in ("user", "assistant") or any(
                     row.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain", "isSynthetic")
@@ -176,13 +180,15 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             links += 1
             continue
         session = _digest(key, file.name)[:20]
-        user, part = False, []
+        user, marked, part = False, False, []
         for ts, role, text, uid in _records(file):
             if ts > now:
                 continue
             if ts <= start and role == "assistant":
                 continue
             safe = _mask(text)
+            if role == "user" and safe != "":
+                marked = safe is None and bool(ozet.KAYDETME.search(text))
             if not safe:
                 if safe is None and ts > start:
                     private += 1
@@ -195,6 +201,9 @@ def _scan(project, key, start, now, seen, allow_large, deferred):
             if mid in deferred:
                 retained[mid] = dict(id=mid, session=session, at=at, role=role)
             if mid in seen or mid in fresh:
+                continue
+            if marked:  # The reply to a message the person marked can repeat what it said.
+                private += 1
                 continue
             fresh.add(mid)
             part.append(dict(id=mid, session=session, at=at, role=role, text=safe))
