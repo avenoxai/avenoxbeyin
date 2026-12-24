@@ -129,6 +129,12 @@ def _ruya3_read(vault,rel):
     return raw
 
 
+def _ruya3_text(rel,raw):
+    """One undecodable note must not hold every card, but a rule that cannot be read still does."""
+    strict=rel.rsplit('/',1)[-1].casefold() in ('kurallar.md','rules.md')
+    return raw.decode('utf-8-sig','strict' if strict else 'replace')
+
+
 def _ruya3_policy(vault):
     import hashlib
     return [hashlib.sha256((vault/name).read_bytes()).hexdigest() if (vault/name).exists() else None
@@ -291,8 +297,7 @@ def _ruya3_guard(c,vault,state):
                 if current.get(path)==old.get(path):continue
                 text=''
                 if path in current:
-                    raw=_ruya3_read(vault,path)
-                    text=raw.decode('utf-8-sig')
+                    text=_ruya3_text(path,_ruya3_read(vault,path))
                 deltas.append((path,_ruya3_changed(c,snap,path,text)))
             cache[snap]=deltas
         return cache[snap]
