@@ -762,7 +762,14 @@ def _unescape_docs_block(text: str) -> str:
 
 
 def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
-    line_field_re = re.compile(r"^(?:-[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE)
+    marker_re = re.compile(r"^([-*][ \t]+)?(?:" + "|".join(NOTE_FIELDS) + r")[ \t]*:", re.IGNORECASE | re.MULTILINE)
+    # A Markdown export may write bullets as `*`. They mark fields only in a block that opens with one and has
+    # more of them than `-` fields; elsewhere `* Proje: ...` is a list item.
+    markers = [marker[:1] for marker in marker_re.findall(block)]
+    bullet = "*" if markers[:1] == ["*"] and markers.count("*") > markers.count("-") else "-"
+    line_field_re = re.compile(
+        rf"^(?:{re.escape(bullet)}[ \t]+)?(" + "|".join(NOTE_FIELDS) + r")[ \t]*:[ \t]*(.*)$", re.IGNORECASE
+    )
     inline_field_re = re.compile(r"\s(" + "|".join(NOTE_FIELDS) + r")\s*:", re.IGNORECASE)
     parsed: dict[str, object] = {}
     current_key: str | None = None
@@ -771,15 +778,16 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     lines = [
         (line, None if line.startswith(("  ", "\t")) else line_field_re.match(line.strip())) for line in block.splitlines()
     ]
-    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith("-")}
+    plain_keys = {m.group(1).lower() for _, m in lines if m and not m.group(0).startswith(bullet)}
 
     for raw_line, m in lines:
         key = m.group(1).lower() if m else ""
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
+        # Where every field carries a bullet, only a field before the lists that was already given is an item.
         list_item = (
-            m and plain_keys and current_key in ("ozet", "kararlar") and m.group(0).startswith("-")
-            and (key in plain_keys or key in ("tarih", "proje", "tur", "baslik"))
+            m and current_key in ("ozet", "kararlar") and m.group(0).startswith(bullet)
+            and (key in plain_keys or (key in ("tarih", "proje", "tur", "baslik") and (plain_keys or key in seen_keys)))
         )
         if m and not list_item:
             if key in seen_keys:

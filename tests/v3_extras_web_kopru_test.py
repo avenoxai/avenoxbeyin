@@ -490,6 +490,33 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual((found["ozet"], found["kararlar"]), (["Kararlar:", "Proje: Sera ikinci aşamada"], ["Bir"]))
         self.assertNotIn("proje", found)
 
+    def _notes_in(self, block):
+        source = self.base / "maddeli.md"
+        source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
+        return json.loads(self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json").stdout)["notes"]
+
+    def test_fields_written_as_star_bullets_are_read_as_fields(self):
+        head = "* tarih: 2026-12-24\n* proje: Sera\n* ozet:\n"
+        for items in ("  * Bir\n  * Proje: ikinci aşama\n", "* Bir\n* Proje: ikinci aşama\n", "- Bir\n- Proje: ikinci aşama\n"):
+            with self.subTest(items=items):
+                found = self._notes_in(head + items + "* sonraki_adim: Sipariş ver\n")
+                self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["sonraki_adim"]) for n in found],
+                                 [("2026-12-24", "Sera", ["Bir", "Proje: ikinci aşama"], "Sipariş ver")])
+        # Under fields without a star, a starred line stays a list item whatever it is called.
+        for mark in ("", "- "):
+            with self.subTest(mark=mark):
+                found = self._notes_in(f"{mark}proje: Sera\n{mark}ozet:\n* Kararlar: yarın\n* Tarih: 5 Ocak\n* Tur: iki\n")
+                self.assertEqual((found[0]["proje"], found[0]["ozet"]), ("Sera", ["Kararlar: yarın", "Tarih: 5 Ocak", "Tur: iki"]))
+
+    def test_an_item_named_like_a_given_field_does_not_drop_a_bulleted_note(self):
+        head = "- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- İki teklif alındı\n"
+        found = self._notes_in(head + "- Proje: Sera ikinci aşamaya geçti\n- kararlar:\n- Tarih: teslim 5 Ocak\n- sonraki_adim: Sipariş ver\n")
+        self.assertEqual([(n["tarih"], n["proje"], n["ozet"], n["kararlar"], n["sonraki_adim"]) for n in found],
+                         [("2026-12-24", "Sera", ["İki teklif alındı", "Proje: Sera ikinci aşamaya geçti"],
+                           ["Tarih: teslim 5 Ocak"], "Sipariş ver")])
+        # Two notes in one block are still rejected: the second must not end up under the first one's project.
+        self.assertEqual(self._notes_in(head + "- tarih: 2026-12-25\n- proje: Depo\n- ozet:\n- Raf alındı\n"), [])
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()
