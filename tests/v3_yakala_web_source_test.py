@@ -102,5 +102,35 @@ class ReadableAddressTest(WebSourceCase):
                 self.assertEqual(entry['url'], SITE + address)  # the card keeps the address as it was captured
 
 
+class LegacyCharsetTest(WebSourceCase):
+    """Pages that name iso-8859-9/-1 hold Windows bytes; browsers read those names as windows-1254/-1252."""
+    TEXT = 'Türkiye’nin “büyük” dönüşümü… Bilet 100 € – öğrenciye yarı fiyat.'
+    LATIN = 'L’été “à Paris”… 100 € – déjà vu.'
+
+    def test_quotes_dashes_and_the_euro_sign_survive(self):
+        cases = [(name, codec, text, where) for name, codec, text in (
+                    ('iso-8859-9', 'cp1254', self.TEXT), ('ISO_8859-9', 'cp1254', self.TEXT), ('latin5', 'cp1254', self.TEXT),
+                    ('windows-1254', 'cp1254', self.TEXT), ('iso-8859-1', 'cp1252', self.LATIN), ('us-ascii', 'cp1252', self.LATIN))
+                 for where in ('header', 'meta')]
+        for number, (name, codec, text, where) in enumerate(cases):
+            with self.subTest(name=name, where=where):
+                html = '<html><head>%s</head><p>%s</p>%s</html>' % (
+                    '<meta charset="' + name + '">' if where == 'meta' else '', text, '<p>' + 'Uzun yazi metni. ' * 20 + '</p>')
+                content_type = 'text/html; charset=' + name if where == 'header' else 'text/html'
+                self.page('/%d' % number, html.encode(codec), content_type)
+                entry, stored = self.isle(SITE + '/%d' % number)
+                self.assertEqual(entry.get('yontem'), 'http')
+                self.assertIn(text, stored)
+                with patch.object(yakala, '_agent_public_get', return_value={
+                        'url': SITE, 'body': html.encode(codec), 'bytes': 1, 'sha256': '0' * 64, 'content_type': content_type}):
+                    self.assertIn(text, yakala._agent_fetch_source(SITE)['text'])
+
+    def test_a_header_charset_python_does_not_know_does_not_lose_the_page(self):
+        self.page('/yazi', '<html>' + BODY + '</html>', 'text/html; charset=utf8mb4')
+        entry, stored = self.isle(SITE + '/yazi')
+        self.assertEqual(entry.get('yontem'), 'http')
+        self.assertIn('herkese açık metni', stored)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -2372,7 +2372,8 @@ def _fetch_html(url, complete=False, budget=None):
                 if complete:
                     return None  # never compare headings from a truncated response
                 raw = raw[:5_000_000]  # the fallback keeps the first 5 MB, as before
-            return raw.decode(response.headers.get_content_charset() or _meta_charset(raw), 'replace')
+            named = response.headers.get_content_charset()
+            return raw.decode(_web_charset(named) if named else _meta_charset(raw), 'replace')
 
     def run():
         try:
@@ -13499,6 +13500,9 @@ _WEB_CHARSETS = frozenset((
     'utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'utf-32', 'utf-32-le', 'utf-32-be', 'ascii', 'cp866',
     'cp874', 'koi8-r', 'koi8-u', 'mac-roman', 'mac-cyrillic', 'tis-620', 'gbk', 'gb2312', 'gb18030',
     'big5', 'big5hkscs', 'euc_jp', 'euc_kr', 'cp949', 'shift_jis', 'cp932', 'iso2022_jp'))
+# The same standard reads these names as their Windows superset. Pages pasted from Word rely on it: in
+# Python's iso8859-9 the bytes of ’ “ ” … – and € are control characters; every letter is the same.
+_WEB_SUPERSETS = {'iso8859-9': 'cp1254', 'iso8859-1': 'cp1252', 'ascii': 'cp1252'}
 
 
 def _web_charset(name):
@@ -13512,6 +13516,7 @@ def _web_charset(name):
         codec = codecs.lookup(name).name
     except (LookupError, TypeError, ValueError):
         return 'utf-8'
+    codec = _WEB_SUPERSETS.get(codec, codec)
     if codec in _WEB_CHARSETS or re.fullmatch(r'iso8859-(?:[1-9]|1[0-6])|cp125[0-8]', codec):
         return codec
     return 'utf-8'
