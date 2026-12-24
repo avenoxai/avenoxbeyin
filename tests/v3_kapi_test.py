@@ -184,6 +184,7 @@ class ResolverTest(Base):
         links = [self.entry(self.app, 'app')]
         folder = self.worktree(self.root / 'göreli')
         entry = Path((folder / '.git').read_text(encoding='utf-8')[len('gitdir: '):].strip())
+        (folder / '.git').unlink()  # Git hides this file on Windows, and a hidden file cannot be opened for writing
         (folder / '.git').write_text('gitdir: ' + os.path.relpath(entry, folder) + '\n', encoding='utf-8')
         (entry / 'gitdir').write_text(os.path.relpath(folder / '.git', entry) + '\n', encoding='utf-8')
         self.assertEqual(kapi.match(folder, links)[1], 'linked')
