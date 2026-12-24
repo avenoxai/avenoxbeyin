@@ -1782,6 +1782,16 @@ def _runtime_pin_bytes(vault):
     return data
 
 
+def _resolve_runtime_state(vault, raw_state):
+    """Use the same local state as the installed beyin.py entry point."""
+    from beyin_v3 import default_state, resolve_state
+
+    pinned = Path(raw_state)
+    if not pinned.expanduser().is_absolute():
+        return default_state(vault).resolve()
+    return resolve_state(vault, pinned)
+
+
 def main(argv=None):
     """Return argument-error/help codes to embedders; unrelated runtime exits propagate.
 
@@ -1836,9 +1846,12 @@ def _main(argv=None):
                 if vault_dir.is_dir() and (vault_dir / '.beyin-runtime.json').is_file():
                     try:
                         rt = json.loads(_runtime_pin_bytes(vault_dir).decode('utf-8-sig'))
-                        target_state = Path(rt['state'])
-                    except Exception:
+                        pinned_state = rt['state']
+                    except (OSError, ValueError, RecursionError, KeyError, TypeError):
                         pass
+                    else:
+                        if isinstance(pinned_state, str):
+                            target_state = _resolve_runtime_state(vault_dir, pinned_state)
             if target_state is None:
                 raise ValueError('Uninstall requires --state or a vault with installed runtime settings')
             result = uninstall_bridge(args.harness, state=target_state, vault=vault_dir)
@@ -1885,7 +1898,7 @@ def _main(argv=None):
             except UnicodeDecodeError as exc:
                 raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end,
                                          exc.reason + ' (.beyin-runtime.json is not UTF-8)') from None
-            state = Path(runtime['state'])
+            state = _resolve_runtime_state(vault, runtime['state'])
         if not state.is_absolute():
             raise ValueError('Runtime state must be absolute')
         state = state.resolve()
