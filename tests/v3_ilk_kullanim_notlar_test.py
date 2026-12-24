@@ -570,6 +570,16 @@ class PrivateHandoverTest(NotesCase):
                     self.assertEqual(result['status'], 'partial')
                     self.assertEqual(self.companion(), before)
 
+    def test_a_learning_from_a_private_note_stops_the_card_too(self):
+        from beyin_v3_checkpoint import run_checkpoint
+        before = self.companion()
+        result = run_checkpoint(self.engine, self.vault, self.state, {
+            'card': dict(self.CARD), 'learn': [{'candidate': 'Zirkon ilacı akşam alınır.', 'source': 'notes/saglik.md'}]},
+            harness='claude', session='c' * 24)
+        self.assertEqual((result['status'], result['steps']['card']['refs']), ('failed', ['notes/saglik.md']))
+        self.assertEqual(result['steps']['learn']['status'], 'error')
+        self.assertEqual(self.companion(), before)
+
     def test_an_open_note_and_a_card_on_its_own_are_written(self):
         for ref in ('notes/acik.md', 'notes/bozuk.md', 'AGENTS.md'):
             with self.subTest(ref=ref):

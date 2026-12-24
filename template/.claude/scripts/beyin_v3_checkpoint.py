@@ -466,9 +466,20 @@ def _learning_source(sync, source):
     return relative
 
 
+def _cited_sources(request):
+    """The vault paths the request names: the receipt's refs and the source of each learning."""
+    receipt, learn = request.get("receipt"), request.get("learn")
+    refs = receipt.get("refs") if isinstance(receipt, dict) else None
+    named = [*(refs if isinstance(refs, list) else ()),
+             *(item.get("source") for item in (learn if isinstance(learn, list) else ()) if isinstance(item, dict))]
+    return list(dict.fromkeys(ref for ref in named if isinstance(ref, str) and ref.strip()))
+
+
 def _withheld_refs(vault, state, refs):
-    """The receipt refs whose summary stays withheld for privacy: a note the header keeps private or may
+    """The sources whose receipt stays withheld for privacy: a note the header keeps private or may
     want to, and anything in a sensitive folder or one the user keeps out of the index."""
+    if not refs:
+        return []
     from beyin_v3 import effective_visibility
     from beyin_v3_hygiene import sensitive_source
     from beyin_v3_index import applied_keys, exclusions, path_excluded, root_applied_keys, root_keys
@@ -477,7 +488,7 @@ def _withheld_refs(vault, state, refs):
     names, report = exclusions(state, vault)
     names, root_names = applied_keys(names, EXCLUDED_DIRS), root_applied_keys(root_keys(report), EXCLUDED_DIRS)
     withheld = []
-    for ref in refs if isinstance(refs, list) else ():
+    for ref in refs:
         try:
             path = (vault / ref).resolve()
             source = path.relative_to(vault).as_posix()
@@ -495,9 +506,9 @@ def _withheld_refs(vault, state, refs):
 
 def _private_text(kind, refs):
     return {"status": "needs_attention", "refs": refs, "message": (
-        f"The {kind} was not written: this request's receipt cites a private or excluded note, and the {kind} is "
+        f"The {kind} was not written: this request cites a private or excluded note, and the {kind} is "
         f"plain text that opens in every session. Take what that note says out of the {kind}, then send the {kind} "
-        "again in a request without that ref.")}
+        "again in a request that does not cite it.")}
 
 
 def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_run=False, *, write_session=...):
@@ -537,10 +548,8 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
 
     # Last-Session.md and Threads.md open every session in plain text. The receipt of private work is
     # withheld there; its card must not say the same thing in the open.
-    receipt_refs = request.get("receipt")
-    receipt_refs = receipt_refs.get("refs") if isinstance(receipt_refs, dict) else None
-    private_refs = (_withheld_refs(vault, state, receipt_refs)
-                    if receipt_refs and (request.get("card") or request.get("threads")) else [])
+    private_refs = (_withheld_refs(vault, state, _cited_sources(request))
+                    if request.get("card") or request.get("threads") else [])
 
     companion_dir = locate_companion(vault, strict=False)
     protected_owners = set()

@@ -326,8 +326,8 @@ isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar;
 çağrıları ve yanıtın bitmesi bu süreyi uzatmaz. Eski sürümde ham kimlik önekiyle yazılmış
 bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 
-Kart ve Threads her oturumun açılışında düz metin olarak görünür. Aynı istekteki receipt özel bir
-notu ya da indeks dışında tuttuğun bir klasörü kaynak gösteriyorsa bu iki adım yazılmaz,
+Kart ve Threads her oturumun açılışında düz metin olarak görünür. Aynı istekteki receipt ya da
+`learn` özel bir notu veya indeks dışında tuttuğun bir klasörü kaynak gösteriyorsa bu iki adım yazılmaz,
 `needs_attention` döner. O nottaki bilgiyi metinden çıkar, sonra kartı o kaynağı içermeyen ayrı bir istekle gönder.
 
 `threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
