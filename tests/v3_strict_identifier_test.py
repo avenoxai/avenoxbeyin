@@ -82,6 +82,18 @@ class StrictIdentifierTest(unittest.TestCase):
         self.assertEqual(self.sources("SÜRÜM-10"), ["knowledge/surum.md"])
         self.assertEqual(self.sources("APİ-42"), ["knowledge/api.md"])
 
+    def test_an_identifier_after_the_date_or_project_of_a_file_name_is_found(self):
+        for name in ("2026-12-01-GÖREV-42", "20261201-GÖREV-43", "01-12-2026-ÇÖZÜM-44", "proje-İŞ-45", "2026-12-02-ADR-0046"):
+            self._add_note(f"knowledge/{name}.md", "Cuma günü kapandı.")
+        for query, name in (("GÖREV-42", "2026-12-01-GÖREV-42"), ("GÖREV-43 bitti mi", "20261201-GÖREV-43"), ("cozum-44", "01-12-2026-ÇÖZÜM-44"),
+                            ("İŞ-45'i aç", "proje-İŞ-45"), ("ADR-0046'ya bak", "2026-12-02-ADR-0046")):
+            with self.subTest(query=query):
+                self.assertEqual(self.sources(query), [f"knowledge/{name}.md"])
+        for text, codes in (("2026-12-01-GÖREV-42-not", {"gorev-42", "gorev42"}), ("2026-12-01-ADR-7", set()),
+                            ("2026-12-01-15 claude-mem", set())):
+            with self.subTest(text=text):
+                self.assertEqual(passage._identifier_tokens(text), codes)
+
     def _add_note(self, source, text):
         (self.vault / source).write_text(text, encoding="utf-8")
         self.store.ingest({"id": Path(source).stem, "source": source, "text": text, "facts": {}, "kind": "note",
