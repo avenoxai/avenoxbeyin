@@ -256,6 +256,42 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         with self.engine.store._connect() as db:
             self.assertIsNotNone(db.execute("SELECT 1 FROM receipts WHERE id='mtime-hidden'").fetchone())
 
+    def hide(self, event_id):
+        """A receipt that arrives without moving the directory mtime, as a settled two-way rsync -a leaves it."""
+        directory = self.vault / 'receipts'
+        before = directory.stat()
+        self.incoming(event_id)
+        os.utime(directory, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    def indexed(self, event_id):
+        with self.engine.store._connect() as db:
+            return db.execute('SELECT 1 FROM receipts WHERE id=?', (event_id,)).fetchone() is not None
+
+    def test_recovering_a_view_rescans_the_receipts(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        self.hide('mtime-hidden')
+        self.engine.sync(recover_views=True)
+        self.assertTrue(self.indexed('mtime-hidden'))
+        self.assertIn('Incoming synthetic outcome.', self.view.read_text(encoding='utf-8'))
+
+    def test_a_missing_receipts_directory_does_not_settle_a_new_view_edit(self):
+        self.damage_view()
+        self.settled_receipts()
+        for _ in range(3):
+            self.engine.sync()
+        self.hide('mtime-hidden')
+        self.view.write_bytes(b'Another device merged this view.\n')
+        directory, away = self.vault / 'receipts', self.root / 'receipts-away'
+        directory.rename(away)
+        self.engine.sync()
+        away.rename(directory)
+        self.engine.sync()
+        self.engine.sync()
+        self.assertTrue(self.indexed('mtime-hidden'))
+
     def test_a_kept_view_edit_does_not_hide_a_diverged_receipt(self):
         self.damage_view()
         path = self.vault / 'receipts' / (hashlib.sha256(b'initial').hexdigest() + '.md')

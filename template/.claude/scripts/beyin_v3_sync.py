@@ -1474,7 +1474,7 @@ class SyncEngine:
 
     def _scan_receipts(self, db, *, full=False):
         """Re-index receipt sources missing from local state, e.g. after a state reset or on a new device."""
-        self._receipts_unchanged = False
+        self._receipts_unchanged = self._receipts_scanned = False
         try:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
@@ -1563,6 +1563,7 @@ class SyncEngine:
             db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
         elif time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
+        self._receipts_scanned = True
         return warnings, conflicts
 
     def sync(self, full=False, recover_views=False, *, index_only=False, receipt_gate=None):
@@ -1628,7 +1629,7 @@ class SyncEngine:
         """
         seen = self._view_issue_state(view_issues) if view_issues and not conflicts else None
         if seen is not None:
-            if not self._receipts_unchanged:
+            if self._receipts_scanned:  # a missing or unreadable receipts/ is neither unchanged nor scanned
                 db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_view_issues',?)", (seen,))
                 return
             if db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_view_issues' AND value=?", (seen,)).fetchone():
@@ -1686,7 +1687,8 @@ class SyncEngine:
             if index_only and any(self.journal.glob('*.json')):
                 raise ValueError('pending source operation; run sync first')
             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
-            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full)
+            # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
+            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
             # The layout file is shared through git and can arrive malformed (for
             # example with merge markers). Indexing, receipts and hooks keep working;
             # receipt views stay exactly as they are until the file is valid again.
