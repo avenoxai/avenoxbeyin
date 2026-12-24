@@ -177,6 +177,38 @@ def _has_git(folder):
     return os.path.lexists(os.path.join(folder, '.git'))
 
 
+def _git_line(path):
+    """The one line of a small pointer file git writes, or '' for anything else."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ''
+        with open(path, 'rb') as source:
+            lines = os.fsdecode(source.read(8192)).splitlines()
+    except (OSError, ValueError):
+        return ''
+    return lines[0] if len(lines) == 1 and '\0' not in lines[0] else ''
+
+
+def _worktree_main(checkout):
+    """The main checkout of a linked git worktree, or None. Read from git's own files, git is not run.
+
+    Git writes a pair: the folder's .git file names an entry under the repository's .git/worktrees, and
+    that entry names the folder back. Both must hold. Any folder can carry a .git file that points at
+    someone else's repository, but only a write inside that repository makes the way back."""
+    marker = os.path.join(checkout, '.git')
+    line = _git_line(marker)
+    if not line.startswith('gitdir: '):
+        return None
+    entry = _real(os.path.join(checkout, line[len('gitdir: '):]))
+    common = os.path.dirname(os.path.dirname(entry))
+    back, up = _git_line(os.path.join(entry, 'gitdir')), _git_line(os.path.join(entry, 'commondir'))
+    if (os.path.basename(os.path.dirname(entry)) != 'worktrees' or os.path.basename(common) != '.git' or
+            not back or not up or not _same_place(_real(os.path.join(entry, up)), common)):
+        return None
+    folder, name = os.path.split(os.path.join(entry, back))
+    return os.path.dirname(common) if name == '.git' and _same_place(_real(folder), checkout) else None
+
+
 def _vault_owned(folder, vault):
     """Inside this vault, or inside any installed vault (its own hooks serve it)."""
     folder = Path(folder)
@@ -372,7 +404,8 @@ def _change_links(state, change, vault=None):
 def match(folder, links):
     """(link, reason) for one folder: walk up from it; the deepest link whose root names an
     ancestor decides. The same folder object there links, unless a git checkout of its own lies
-    between (a submodule or a clone inside the project is a different project). Another object
+    between (a submodule or a clone inside the project is a different project). A git worktree of the
+    linked repository is that project, wherever it lies. Another object
     at that path is a replaced or restored folder: 'stale', and the walk stops there, so a linked
     parent's project never reaches a folder that was linked on its own."""
     if not links:
@@ -393,7 +426,11 @@ def match(folder, links):
                 return None, 'nested_git'
             return link, 'linked'
         if _has_git(current):
+            main = _worktree_main(current) if nested is None else None
             nested = current
+            for link in by_key.get(_key(main), ()) if main else ():
+                if _same_place(main, link['root']):
+                    return (link, 'linked') if _same_identity(main, link, fs_id(main)) else (None, 'stale')
     return None, 'none'
 
 
@@ -416,7 +453,9 @@ def linked_root(folders, vault, links, home=None):
             return None
         found = link
     from beyin_v3_bridge import refused_root
-    if refused_root(Path(found['root']), vault, home):
+    # A worktree lies outside the approved root, so its own top has to be narrow enough too.
+    tops = {found['root'], *(_project_root(folder) for folder in folders if not Path(_real(folder)).is_relative_to(found['root']))}
+    if any(refused_root(Path(top), vault, home) for top in tops):
         return None
     return found
 
@@ -613,7 +652,8 @@ def _shared_lines(vault, state, candidate):
 
 def window_text(vault, state, candidate, notes=()):
     return '\n'.join(['Bu klasör Beyin\'e bağlanacak:', candidate['root'], 'Beyin\'deki proje adı: ' + candidate['project'],
-                      'Alt klasörleri de bu projeye sayılır; kendi git deposu olan alt klasörler hariç.', '',
+                      'Alt klasörleri ve bu deponun git worktree\'leri de bu projeye sayılır; '
+                      'kendi git deposu olan alt klasörler hariç.', '',
                       *_shared_lines(vault, state, candidate), '',
                       'Beyin\'e yazılanlar: oturum özetleri ve ajanın kaydettiği notlar.',
                       'Proje klasörüne ve git deposuna hiçbir dosya yazılmaz.',
