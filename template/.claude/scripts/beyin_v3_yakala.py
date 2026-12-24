@@ -13106,10 +13106,12 @@ def _agent_read_note(path, own=False, trust=None):
                     raise ValueError('Privacy metadata must have an unambiguous scalar value.')
                 metadata[key] = str(metadata[key]).strip().casefold().replace('\u0307', '')
         if (('remote_allowed' in metadata and metadata['remote_allowed'] not in ('true', 'yes', '1', 'on', 'evet')) or
-                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'hassas', 'gizli') or
+                metadata.get('sensitivity') in ('sensitive', 'secret', 'restricted', 'confidential', 'private', 'high',
+                                                'hassas', 'gizli', 'özel', 'yüksek') or
                 metadata.get('kaynak_guveni') in ('blocked', 'engellendi', 'yasak')):
             raise ValueError('This note\'s frontmatter forbids remote/background reading.')
-        if not own and (metadata.get('visibility') == 'private' or _agent_index_private(text)):
+        # An unknown value too (`visibility: gizli`): sync refuses that note, so nothing else shows it.
+        if not own and (metadata.get('visibility', 'internal') not in ('public', 'internal') or _agent_index_private(text)):
             raise ValueError('visibility: private notes stay out of background jobs, as they stay out of hook context.')
         if trust is not None:
             trust['untrusted'] = _agent_untrusted(metadata, text)
@@ -13169,11 +13171,11 @@ def _agent_untrusted(metadata, text):
 def _agent_index_private(text):
     """True when sync indexes the note as private: `private: true`, `gizli: evet`, a private tag
     or a case variant of `visibility` keep it out of hook context (#963), so out of this job too."""
-    from beyin_v3_sync import parse
+    from beyin_v3_sync import _PRIVACY_REFUSAL, parse
     try:
         metadata, _ = parse(text)
-    except (TypeError, ValueError, RecursionError):
-        return _agent_alias_private(text)
+    except (TypeError, ValueError, RecursionError) as exc:
+        return bool(_PRIVACY_REFUSAL.match(str(exc))) or _agent_alias_private(text)
     return metadata.get('visibility') == 'private'
 
 
@@ -13192,7 +13194,9 @@ def _agent_alias_private(text):
         entries = list(data.items()) if isinstance(data, dict) else []
     else:
         def scalar(raw):
-            raw = re.split(r'\s+#', raw.strip(), maxsplit=1)[0].strip()
+            raw = raw.strip()
+            listed = re.match(r'\[.*\]', raw)  # `[ev, #gizli]`: that # is a tag here, not a comment
+            raw = listed[0] if listed else re.split(r'\s+#', raw, maxsplit=1)[0].strip()
             if len(raw) > 1 and raw[0] == raw[-1] and raw[0] in '"\'':
                 return raw[1:-1]
             return raw

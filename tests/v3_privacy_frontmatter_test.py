@@ -682,6 +682,24 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
                     yakala._agent_read_note(self.vault / f'notes/{name}.md')
 
+    def test_yakala_background_job_never_reads_what_jev_or_sync_keeps_back(self):
+        import beyin_v3_yakala as yakala
+        from beyin_v3_jev import remote_allowed
+        for value in ('sensitive', 'high', 'YÜKSEK', '"private"', 'Gizli', 'özel'):
+            with self.subTest(sensitivity=value):
+                path = self.write('notes/s.md', f'---\nSensitivity: {value}\n---\nZirkon body\n')
+                self.assertFalse(remote_allowed(beyin_v3_sync.parse(path.read_text(encoding='utf-8'))[0]))
+                with self.assertRaisesRegex(ValueError, 'forbids remote/background reading'):
+                    yakala._agent_read_note(path)
+        # Sync refuses these headers, so no other door shows the note either.
+        for front in ('visibility: gizli', 'visibility: özel', 'tags: [ev, #gizli]', 'tags: [ev, #private] # not',
+                      '{"ayar": {"remote_allowed": false}}', '{"ayar": {"visibility": "private"}}'):
+            with self.subTest(front=front):
+                path = self.write('notes/r.md', f'---\n{front}\n---\nZirkon body\n')
+                with self.assertRaisesRegex(ValueError, 'private'):
+                    yakala._agent_read_note(path)
+        self.assertIn('Zirkon', yakala._agent_read_note(self.write('notes/o.md', '---\ntags: [ev, #bahçe]\n---\nZirkon\n')))
+
     def test_yakala_background_job_does_not_read_alias_private_notes(self):
         import beyin_v3_yakala as yakala
         private = {
