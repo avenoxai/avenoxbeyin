@@ -13,7 +13,8 @@ from pathlib import Path
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import directory as locate_companion, headings, thread_section
-from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
+from beyin_v3_compact import (ARCHIVE_DIRECTORY, ITEM, LINE, _archive_history, _close_fence, _open_fence, blocks,
+                              compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
@@ -288,6 +289,41 @@ def _update_card(sync, source, card, session, now):
     return status, owner if status == "written" else None, status == "written" and previous_card_archived
 
 
+def _step_end(content, start, end):
+    """Where a next step goes in the topic content[start:end]: its end, or above its first dated update.
+
+    Compaction reads an undated line as part of the dated update above it and moves the oldest
+    first, so a step after an older update (newest-first topics) would leave with it."""
+    lines = LINE.findall(content[start:end])
+    parsed = blocks(lines, "Threads.md")
+    keys = [block["key"] for block in parsed if block["kind"] == "entry"]
+    if parsed[-1]["kind"] != "entry" or keys[-1] == max(keys):
+        return end
+    first = next(block["start"] for block in parsed if block["kind"] == "entry")
+    # A step inside the list item, quote or HTML that holds the update would split or hide it.
+    if lines[first][:1] in " \t":
+        parent = first
+        while parent > 1 and lines[parent][:1] in " \t\r\n":
+            parent -= 1
+        if ITEM.match(lines[parent].lstrip(" \t")):  # not the end of a fence, table or paragraph
+            first = parent
+    while first > 1 and lines[first][:1] == lines[first - 1][:1] == ">":
+        first -= 1
+    # An HTML mark inside a code fence opens nothing; a step above it would land in the fence.
+    fence, marks = None, ""
+    for line in lines[1:first]:
+        bare = line.rstrip("\r\n")
+        inside = fence or _open_fence(bare)
+        marks += " " * len(line) if inside else line
+        fence = None if fence and _close_fence(bare, fence) else inside
+    above = "".join(lines[1:first])
+    for opened, closed in (("<!--", "-->"), ("<details", "</details")):
+        if marks.rfind(opened) > marks.rfind(closed):
+            above = above[:above.rfind("\n", 0, marks.rfind(opened)) + 1]
+            marks = marks[:len(above)]
+    return start + len(lines[0]) + len(above)
+
+
 def _prepare_threads(content, threads, session):
     from beyin_v3_sync import parse
     newline = "\r\n" if "\r\n" in content else "\n"
@@ -295,6 +331,7 @@ def _prepare_threads(content, threads, session):
                              content, re.MULTILINE))
     markers = []
     replayed = False
+    placed = {}  # topic -> the step this call wrote last, so its steps keep their order
     for item in threads:
         old, new = item.get("old"), item.get("new")
         if old and new:
@@ -349,10 +386,19 @@ def _prepare_threads(content, threads, session):
                 body = content[start:end]
                 if line in body.splitlines():
                     continue
+                step_end = _step_end(content, matches[0].start(), end)
+                last = content.find(placed[heading], start, end) if heading in placed else -1
+                if step_end < end and last >= 0:
+                    step_end = last + len(placed[heading])
+                placed[heading] = line + newline
+                body = content[start:step_end]
                 trimmed = body.rstrip("\r\n")
                 prefix = content[:start] + trimmed
                 separator = "" if prefix.endswith(newline) else newline
-                content = prefix + separator + line + (body[len(trimmed):] or newline) + content[end:]
+                gap = body[len(trimmed):] or newline
+                if step_end < end and gap == newline and not ITEM.match(content, step_end):
+                    gap += newline  # a dated paragraph right below the step would continue its list item
+                content = prefix + separator + line + gap + content[step_end:]
             else:
                 block = f"### {heading}" + newline + line + newline
                 try:

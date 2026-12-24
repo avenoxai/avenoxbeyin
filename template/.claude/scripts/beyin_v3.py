@@ -112,8 +112,40 @@ def _privacy_alias_match(entries):
     return None
 
 
+# The values that leave a note open to remote sending; anything else under the key restricts.
+_REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal", "normal")}
+
+
+def _normalize_remote_flags(metadata, entries):
+    """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
+
+    Only the key folds: a value means what it means under the lowercase key.
+    """
+    warnings = []
+    for field, allowed in _REMOTE_OPEN.items():
+        found = [(k, v) for k, v in entries if _fold_privacy_token(k) == field]
+        if not found or (len(found) == 1 and found[0][0] == field):
+            continue
+        # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
+        closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
+        # A plain no first: Yakala reads `remote_allowed: 1` as a yes.
+        value = False if any(v is False for v in closed) else closed[0] if closed else found[0][1]
+        result = {}
+        for key, old in metadata.items():
+            if _fold_privacy_token(key) != field:
+                result[key] = old
+            else:
+                result.setdefault(field, value)
+        metadata = result
+        warnings.append(f"non-standard '{field}' spelling ({', '.join(str(k) for k, _ in found)}); a restricting "
+                        f"value wins - keep a single lowercase '{field}' key")
+    return metadata, warnings
+
+
 def normalize_privacy_metadata(metadata, *, pairs=None):
     """Normalize case-variant visibility keys/values and fail-safe privacy aliases (#963).
+
+    Case variants of the remote-sending keys `remote_allowed` and `sensitivity` are read as well.
 
     Returns (normalized_dict, warnings, conflict). Unrelated metadata is left untouched;
     no 'visibility' key is added unless a visibility key or privacy-intent alias is present.
@@ -125,17 +157,17 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
     if not isinstance(metadata, dict):
         return metadata, [], False
     entries = list(pairs) if pairs is not None else list(metadata.items())
+    metadata, warnings = _normalize_remote_flags(metadata, entries)
     vis_entries = [(k, v) for k, v in entries if _fold_privacy_token(k) == "visibility"]
     alias_key = _privacy_alias_match(entries)
     tag_match = _privacy_tag_match(entries)
     if not vis_entries and alias_key is None and tag_match is None:
-        return metadata, [], False
+        return metadata, warnings, False
     if (alias_key is None and tag_match is None and len(vis_entries) == 1
             and vis_entries[0][0] == "visibility" and isinstance(vis_entries[0][1], str)
             and vis_entries[0][1] in VALID_VISIBILITIES):
-        return metadata, [], False
+        return metadata, warnings, False
 
-    warnings = []
     conflict = False
     valid_visibility = None
     has_invalid_visibility = False
@@ -2498,8 +2530,10 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
+        # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
+        local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
-                 "record": dict(record, remote_allowed=False) if boundary.get('remote_allowed') is False else record}
+                 "record": dict(record, remote_allowed=False) if local_only else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
                 row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
