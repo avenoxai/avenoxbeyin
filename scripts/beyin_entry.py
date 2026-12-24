@@ -54,6 +54,15 @@ def python_command():
     return 'py -3' if sys.platform == 'win32' else 'python3'
 
 
+def release_notes_url(result):
+    """The notes page of the release a result names; a version outside the stable form gets the releases page."""
+    import re
+    given, version = result.get('release_url'), str(result.get('version', ''))
+    if isinstance(given, str) and given.startswith('https://github.com/avenoxai/'):
+        return given
+    return REPO_URL + '/releases/' + ('tag/v' + version if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) else 'latest')
+
+
 def jev_mode(mode, provider):
     """Laya is shadow-only: a saved or hand-edited `on` still runs as shadow."""
     if provider == 'laya' and mode in ('shadow', 'on'):
@@ -2395,17 +2404,33 @@ def human_result(result, command, installed_version=None):
             lines.append('Kanca onayı gerekecek: ' + ', '.join(result['trust_review_files']))
         return '\n'.join(lines)
     if status == 'updated':
-        message = 'Beyin guncellendi: ' + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
-        if result.get('after_update_steps'):
-            step_lines = ['Guncelleme sonrasi adimlar:']
-            for step in result['after_update_steps']:
-                text = step.get('text') or step.get('summary', '')
-                cmd = step.get('command')
-                line = '  - ' + text
-                if cmd:
-                    line += f' ({cmd})'
-                step_lines.append(line)
-            message += '\n' + '\n'.join(step_lines)
+        changed = result.get('from_version') != result['version']
+        message = ('Beyin guncellendi: ' + str(result.get('from_version', installed_version or '?')) + ' -> ' + str(result['version'])
+                   if changed else 'Beyin onarildi; surum ayni: ' + str(result['version']))
+        rebound = result.get('rebound')
+        if isinstance(rebound, dict):  # update --rebind-state
+            message += ('\nKayitlar bu klasore baglandi: ' + plain_text(rebound.get('from')) + ' -> ' + plain_text(rebound.get('to')) +
+                        ('\nEski dizinin yedegi: ' + plain_text(rebound['backup']) if rebound.get('backup') else ''))
+        restored = result.get('restored_changed')
+        if isinstance(restored, dict):  # update --restore-changed
+            if restored.get('files'):
+                message += ('\nKurulumdaki haline dondu: ' + ', '.join(plain_text(name) for name in restored['files']) +
+                            '. Sizin degistirdiginiz hali duruyor: ' + plain_text(restored.get('folder', '')))
+            if restored.get('put_back'):
+                message += '\nSilinmisti, geri kondu: ' + ', '.join(plain_text(name) for name in restored['put_back'])
+
+        def step_text(step):
+            return (step.get('text') or step.get('summary', '')) + (f" ({step['command']})" if step.get('command') else '')
+
+        steps = result.get('after_update_steps') or []
+        privacy = [step for step in steps if is_privacy_step(step)]
+        for step in privacy:  # before everything else: it says what may already have left the vault
+            message += '\nGizlilik duzeltmesi: ' + step_text(step)
+        if changed:
+            message += '\nBu surumde neler degisti: ' + release_notes_url(result)
+        others = [step for step in steps if step not in privacy]
+        if others:
+            message += '\n' + '\n'.join(['Guncelleme sonrasi adimlar:'] + ['  - ' + step_text(step) for step in others])
         if result.get('removed'):
             message += '\nHaric tutulan ya da artik kullanilmayan dosyalar kaldirildi: ' + ', '.join(result['removed']) + '.'
         if result.get('preserved_excluded'):
@@ -2418,14 +2443,19 @@ def human_result(result, command, installed_version=None):
             message += ('\nSahipsiz kalmis ' + str(len(result['stale_legacy_locks'])) + ' V2 kilit klasoru var (prompt_count.*.lock,'
                         ' sekiz gunden eski); engel sayilmadi, dokunulmadi.')
     elif status == 'available':
-        message = 'Yeni surum var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) + '\nGuncellemek icin: python beyin.py update'
+        message = ('Yeni surum var: ' + str(result.get('current_version', '?')) + ' -> ' + str(result['version']) +
+                   '\nBu surumde neler degisti: ' + release_notes_url(result) +
+                   '\nGuncellemek icin: ' + python_command() + ' beyin.py update')
     elif status == 'noop':
         message = 'Beyin guncel: ' + str(result.get('version', installed_version or '?'))
     elif status == 'dismissed':
         message = 'Bu surumun oturum bildirimi susturuldu: ' + result['version']
     elif status in ('uninstalled', 'rolled_back'):
-        message = ('Kurulum geri alindi. Kullanici notlari korundu.' if status == 'uninstalled'
-                   else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+        message = ('Kurulum geri alindi: Beyin bu klasorden kaldirildi. Notlariniz duruyor.\nYeniden kurmak icin: ' + INSTALL_URL
+                   if status == 'uninstalled' else 'Onceki surume donuldu: ' + str(result.get('version', '?')))
+        if result.get('kept_user_text'):
+            message += '\nKendi eklediginiz satirlar bu dosyalarda kaldi: ' + ', '.join(
+                plain_text(name) for name in result['kept_user_text'])
         if result.get('kept_conflicts'):
             message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
                         ', '.join(plain_text(name) for name in result['kept_conflicts']) +
@@ -2590,6 +2620,12 @@ def trust_review_line(files):
 
 _RECOVERY_REQUIRED_HINT = ('Tamamlanmamis guncelleme veya geri alma var; Beyin dosyalari iki surum arasinda kalmis olabilir. '
                            'Kurtarmak icin: beyin.py recover')
+
+
+def is_privacy_step(step):
+    """A release's after-update step about a privacy fix: its id starts with `privacy`, or its text with `Gizlilik`."""
+    return (str(step.get('id', '')).startswith('privacy') or
+            turkish_to_ascii(step.get('text') or step.get('summary', '')).lower().startswith('gizlilik'))
 
 
 def with_recovery_hint(error):
@@ -2811,6 +2847,39 @@ def _extract_command(argv):
     return command if command is not None else 'doctor'
 
 
+def rollback_removes_beyin(state):
+    """True when undoing the last operation leaves no Beyin: no release was installed before it."""
+    for name in ('update-journal.json', 'last-update.json'):  # the order updater.rollback reads them in
+        try:
+            record = json.loads((Path(state) / name).read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False  # the rollback itself names the problem
+        if not isinstance(record, dict) or not isinstance(record.get('operations'), list):
+            return False
+        side = 'new' if record.get('direction') == 'rollback' else 'old'
+        stamp = next((item for item in record['operations'] if isinstance(item, dict) and item.get('name') == '.beyin-version'), {})
+        return side in stamp and stamp[side] is None
+    return False
+
+
+def _confirm_removal(human):
+    """Say what this rollback does; in a terminal, ask. False when the user stops it."""
+    print_human("Dikkat: bu kasada önceki bir Beyin sürümü yok. rollback ilk kurulumu geri alır, yani Beyin'i bu klasörden "
+                'kaldırır. Notlarınız silinmez. Yeniden kurmak için: ' + INSTALL_URL, sys.stderr)
+    if not (human and sys.stdin is not None and sys.stdin.isatty()):
+        return True  # an agent or a script asked for exactly this command
+    try:
+        answer = input(safe_stream_text('Beyin kaldırılsın mı? [e/H] '))
+    except EOFError:
+        answer = ''
+    if turkish_to_ascii(answer).strip().lower() in ('e', 'evet', 'y', 'yes'):
+        return True
+    print_human('Vazgeçildi; hiçbir şey değişmedi.', sys.stderr)
+    return False
+
+
 def _print_version(as_json):
     """The installed version from .beyin-version, nothing else: no state, index or network (#1374)."""
     import re
@@ -2996,7 +3065,12 @@ def main(argv=None):
                 elif args.dismiss is not None: result = releases.dismiss(vault, state, args.dismiss)
                 elif args.plan: result = updater.update(vault, state, args.package, preview=True, **repairs)
                 else: result = updater.update(vault, state, args.package, args.check, **repairs)
-            elif args.command == 'rollback': result = updater.rollback(vault, state)
+            elif args.command == 'rollback':
+                if not force_json and rollback_removes_beyin(state) and not _confirm_removal(human):
+                    return 1
+                result = updater.rollback(vault, state)
+                if result.get('status') == 'uninstalled':
+                    result = dict(result, reinstall=INSTALL_URL)
             else: result = updater.recover(vault, state)
             if human:
                 print_human(human_result(result, command, installed_version))
