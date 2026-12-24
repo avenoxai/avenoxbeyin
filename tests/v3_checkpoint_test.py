@@ -606,6 +606,17 @@ class CheckpointTest(unittest.TestCase):
                 self.assertEqual(other["steps"]["threads"], "unchanged")
                 self.assertEqual(threads.read_bytes(), written)
 
+    def test_next_step_stays_live_when_a_newer_update_brings_its_own_next_step_field(self):
+        # The topic's only field below the updates is live; with a second one it belongs to the oldest update.
+        from beyin_v3_compact import plan
+        initial = self._dated_topic((24, 23, 22)).replace("\n\n## Closed", "\n\n**Sonraki adım:** ESKI\n\n## Closed")
+        self.assertIn("ESKI", initial)
+        written = self._checkpoint_thread_section(initial, "Fatura")
+        later = written.replace("- 2026-12-24:", "2026-12-25: yeni\n\n**Sonraki adım:** YENI\n\n- 2026-12-24:", 1)
+        result = plan(later, "Threads.md", 1000, "Arşivlenen metin: `x`")
+        self.assertIn("**Sonraki adım:** ESKI", result["archive"])
+        self.assertIn("- Sonraki adımı bitir\n", result["live"])
+
     def test_next_step_above_a_dated_paragraph_leaves_that_update_its_own_entry(self):
         from beyin_v3_compact import LINE, blocks
         for style, top in [(style, top) for style in self._UPDATE_STYLES for top in ("**Durum:** sürüyor\n", "")]:
