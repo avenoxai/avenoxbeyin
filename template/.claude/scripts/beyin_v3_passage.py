@@ -78,10 +78,6 @@ try:
 except ImportError:  # The same for a core that searches the blank form.
     def blank_person_form(record):
         return False
-try:
-    from beyin_v3_patterns import later as _pattern  # compiled on first use
-except ImportError:  # this file alone, or an update that is not finished
-    _pattern = re.compile
 
 
 # #83 chose 0.15 on one 263-note Turkish vault without a coverage cap. With the cap, on a
@@ -167,7 +163,7 @@ def _particle_stripped_tokens(query):
 # prompt's identifier is one term whose alternative is the catenated form. A Turkish apostrophe suffix
 # (D-68'i) ends the match at the last digit. A one-digit number (utf-8, gpt-4) is an
 # encoding or version designator, not an identifier: the two-term gate stays for it (#430). Plain letter+digit words (d68, s2) and hex ids already tokenize.
-_IDENTIFIER = _pattern(r"(?<![a-z0-9-])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
+_IDENTIFIER = re.compile(r"(?<![a-z0-9-])[a-z]{1,10}-[0-9]{2,10}(?:-[0-9]{1,10})*(?![a-z0-9])")
 
 
 def _identifier_tokens(text):
@@ -187,8 +183,8 @@ def _passage_tokens(text):
 
 
 _SECOND_LEVEL_TLDS = frozenset(("co", "com", "net", "org", "gov", "edu", "ac"))
-_URL_USERINFO = _pattern(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
-_DOTTED_RUN = _pattern(r"[\w.-]+")
+_URL_USERINFO = re.compile(r"([a-z][a-z0-9+.-]{0,15}://)[^\s/@]+@", re.I)
+_DOTTED_RUN = re.compile(r"[\w.-]+")
 
 
 def _dotted_text(text):
@@ -266,7 +262,7 @@ def dotted_record_scores(query, ranked):
 
 
 # watch?v=... and item?id=... name the page: a pasted link must still find the note that holds it.
-_URL_PAGE_ID = _pattern(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
+_URL_PAGE_ID = re.compile(r"[?&](?:v|id)=([\w-]+)", re.IGNORECASE)
 
 
 def _clean_query_urls(query):
@@ -337,7 +333,7 @@ def _query_terms(query, ignored):
     return terms, compounds
 
 
-_MARKS = _pattern("[çğıöşü]")
+_MARKS = re.compile("[çğıöşü]")
 _UNMARKED = str.maketrans("ıâîû", "iaiu")
 
 
@@ -432,10 +428,10 @@ class IndexPending(RuntimeError):
 # Only the opening "#" run is a pattern; the title and its optional closing "#" sequence are
 # trimmed in _heading. One pattern for both let a heading line with a long run of spaces or
 # tabs backtrack quadratically (about 10 s for 40,000 spaces), inside a hook turn.
-_HEADING = _pattern(r" {0,3}(#{1,6})(?=[ \t]|$)")
+_HEADING = re.compile(r" {0,3}(#{1,6})(?=[ \t]|$)")
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
-_FENCE = _pattern(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
-_SENTENCE = _pattern(r"[.!?…][\"')\]]*\s+")
+_FENCE = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
+_SENTENCE = re.compile(r"[.!?…][\"')\]]*\s+")
 
 
 def _heading(bare):
