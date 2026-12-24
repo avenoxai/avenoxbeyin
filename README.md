@@ -123,6 +123,8 @@ Kurallar.md'deki bir kesin sınırı gerçek bir engele çevirmek için [Kesin s
 
 Ajan bir şeyi silmeden önce senin cümleni göstersin istersen [Silme kapısı](extras/silme-kapisi/README.md): `rm`, `git reset --hard`, `DROP TABLE` gibi komutları, kullanıcının o işi isteyen sözü aynen alıntılanana kadar durduran PreToolUse kancası.
 
+Aynı kasada birden çok oturum açıyorsan [Dosya tutma](extras/dosya-tutma/README.md): bir oturum, başka bir oturumun az önce düzenlediği nota yazınca ajana haber veren Claude Code ve Codex kancası. Yalnız uyarır, düzenlemeyi durdurmaz.
+
 Uzun komut çıktıları sohbeti doldurmasın istersen [Uzun çıktı](extras/uzun-cikti/README.md): 12.000 karakteri aşan Bash çıktısını özel bir yerel dosyaya yazan, ajana başını, sonunu ve hata satırlarını veren Claude Code kancası.
 
 Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs-motoru/README.md) proje iskeleti, ajanın kendi karesine bakıp düzeltmesini sağlayan bir araç, sahne kuralları ve görünüm taktikleri verir.
