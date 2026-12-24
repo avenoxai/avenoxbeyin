@@ -127,6 +127,8 @@ Ajanına three.js ile 3B sahne yaptırmak için [three.js motoru](extras/threejs
 
 Yerel kasanı tarayıcıdaki web AI uygulamalarıyla (Gemini Gem, ChatGPT, Claude Web) gizlilik filtreli özet ve `[BEYIN-NOTU]` geri aktarımı üzerinden bağlamak için [Web AI köprüsü paketini](extras/web-kopru/README.md) içe aktarabilirsin.
 
+Notlarını ve oturumlarını arada bir gözden geçirip öneri çıkarmak için [Rüya](extras/ruya/README.md): isteğe bağlı, kapalı gelir; model kullanan bölümleri veri paylaşımı ve ücret için ayrıca izin ister.
+
 </details>
 
 <a id="istemciler"></a>
