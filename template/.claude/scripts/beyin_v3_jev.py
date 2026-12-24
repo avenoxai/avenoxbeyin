@@ -559,12 +559,7 @@ AUTO_MIN_WAIT = 0.15
 # past the gate, off-topic notes stayed <= 0.31 and on-topic ones >= 0.76. A strict local match
 # already has lexical evidence, so it is kept unless clearly off topic. A loose match enters
 # only when Jev is confident. Shadow mode is how a vault checks these on its own notes.
-# The values live in client.THRESHOLDS, keyed by (provider, checkpoint); these names stay for
-# existing importers and are the Jev row.
-_JEV = client.THRESHOLDS[('typesafe', '*')]
-AUTO_GATE = _JEV['gate']
-AUTO_KEEP = _JEV['keep']
-AUTO_RESCUE = _JEV['rescue']
+# The values live in client.THRESHOLDS, keyed by (provider, checkpoint).
 
 
 def limits(mode, advice=None):
@@ -698,7 +693,7 @@ def auto_context(store, harness, query, context, *, budget_chars, timeout_cap=2.
     Multiword strict queries require two shared words (one-word queries require one), so
     a paraphrased question can still find nothing. The
     loose pool passes the same visibility, trust, freshness and supersession gates; only the
-    word-overlap bar is lower, and a loose record enters only above AUTO_RESCUE. Any failure
+    word-overlap bar is lower, and a loose record needs the rescue threshold. Any failure
     or doubt returns the strict result untouched.
 
     timeout_cap bounds the call, local work included: the hook passes what is left of its own
@@ -1127,9 +1122,7 @@ def review_candidate(store, proposal, *, project, transport=None):
 
 
 BATCH = 8            # claims per request; hard items weaken late in a longer list
-CONTEXT_CHARS = 400  # retained public constant; new checks require complete bounded context
 CONTEXT_LIMIT = 4000  # Jev; a provider with a smaller window reports context_limit
-CONFIDENCE_GATE = _JEV['confidence']
 VERDICTS = dict(supports='supported', contradicts='contradicted', says_nothing='insufficient')
 
 
