@@ -2066,6 +2066,41 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
                 timed_out=timed_out, **result)
 
 
+def _load_context_modules():
+    """Import what the context below needs while the worker is still syncing, instead of after it.
+
+    A failure is left for the import that needs the module: it has its own handling."""
+    try:
+        import beyin_v3_companion, beyin_v3_continuity, beyin_v3_passage, beyin_v3_projections  # noqa: E401, F401
+        import beyin_v3_usage  # noqa: F401
+    except Exception:
+        pass
+
+
+def _wait_worker(process, timeout):
+    """process.wait(timeout), but back as soon as the worker ends.
+
+    Popen.wait with a timeout sleeps between looks on POSIX, up to 50 ms at a time: half of that was
+    added to every prompt. A pidfd (Linux) reports the exit itself; elsewhere the steps are 5 ms."""
+    until = time.monotonic() + timeout
+    if os.name == "posix" and timeout > 0 and getattr(process, "pid", None):
+        try:
+            import select
+            exited = os.pidfd_open(process.pid)
+        except (ImportError, AttributeError, OSError):
+            while process.poll() is None and time.monotonic() < until:
+                time.sleep(0.005)
+        else:
+            try:
+                poll = select.poll()
+                poll.register(exited, select.POLLIN)
+                poll.poll(math.ceil(timeout * 1000))
+            finally:
+                os.close(exited)
+        timeout = max(0.0, until - time.monotonic())
+    return process.wait(timeout=timeout)
+
+
 HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi")
 
 
@@ -2528,8 +2563,10 @@ def main(*, grant_origin=None, gate=None):
                 if process is not None:
                     # The wait and the search share one budget. A sync still running after the wait
                     # leaves only the previous index to read, so the wait never takes the search's share.
-                    process.wait(timeout=min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
-                                                             - (time.monotonic() - started))))
+                    until = time.monotonic() + min(SYNC_WAIT, max(0.0, HOOK_BUDGET - SEARCH_RESERVE
+                                                                  - (time.monotonic() - started)))
+                    _load_context_modules()
+                    _wait_worker(process, max(0.0, until - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pending = True
             if process is not None and not pending and process.returncode:

@@ -5,6 +5,7 @@ import io
 import random
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -50,6 +51,26 @@ class HookArgumentsTest(unittest.TestCase):
                 self.assertEqual(vars(plain), vars(hook._parsed_arguments()), argv)
         self.assertTrue(all(hook._plain_arguments(argv) for argv in cases[:3]))
         self.assertGreater(short, 200)
+
+
+class WaitWorkerTest(unittest.TestCase):
+    def test_it_ends_with_the_worker_and_at_the_timeout(self):
+        import beyin_v3_hook as hook
+        for missing in (False, True):  # with a pidfd, and as on a system without one
+            with self.subTest(missing), patch.object(hook.os, 'pidfd_open', side_effect=OSError, create=True) if missing else contextlib.nullcontext():
+                done = subprocess.Popen([sys.executable, '-c', 'raise SystemExit(3)'])
+                self.assertEqual(hook._wait_worker(done, 30), 3)
+                self.assertEqual((hook._wait_worker(done, 0), done.returncode), (3, 3))
+                slow = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+                try:
+                    started = time.monotonic()
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        hook._wait_worker(slow, 0.2)
+                    self.assertGreaterEqual(time.monotonic() - started, 0.2)
+                    self.assertIsNone(slow.returncode)
+                finally:
+                    slow.kill()
+                    slow.wait()
 
 
 class ImportsTest(unittest.TestCase):
