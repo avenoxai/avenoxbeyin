@@ -218,6 +218,10 @@ def print_human(report, summary):
 
 
 def main(argv=None):
+    # A Windows pipe opens with the local code page (cp1252, for example), which has no Turkish letters.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(description="Video motoru ön kontrolü")
     parser.add_argument("--json", action="store_true", help="makine okunur çıktı")
     parser.add_argument("--vault", default="", help="kasa kökü; verilirse kasa köküne yazma denenir")
