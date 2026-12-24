@@ -1270,6 +1270,25 @@ def _short_root(stem):
     return None
 
 
+# After a possessive, _stem stops one case ending early: sitesini -> "sites", beside sitesi -> "site".
+# Folding hides the ş, so siparişini ends the same way and a rule in _stem would cut its root, sipariş.
+# Only a question tries the second stem; notes and their index stay as they are.
+_CASE_AFTER_POSSESSIVE = re.compile(
+    "(?<![\\w\u2010-])((?:[^\\W\\d_]{1,30}[\u2010-])*)([^\\W\\d_]{2,60}[aeıioöuü])(s[ıiuü])n[ıiuüae](?!\\w)")
+
+
+def _case_roots(query):
+    """{stem: (second stem, spelled root)}: sitesini -> {"sites": ("site", "site")}, e-postasını spells "e-posta"."""
+    text = unicodedata.normalize("NFC", str(query)).casefold().replace("i\u0307", "i")
+    found = {}
+    for match in _CASE_AFTER_POSSESSIVE.finditer(text):
+        name, root, possessive = match.groups()
+        stem, second = _stem(_fold(match.group()[len(name):])), _stem(_fold(root + possessive))
+        if stem != second:
+            found[stem] = second, name + root
+    return found
+
+
 # A hyphenated name (#430) keeps its parts and also counts once as the joined word, so
 # claude-mem meets claudemem and e-posta meets eposta. NFKD has turned the other hyphen
 # forms into these two. All-digit compounds stay parts: a date or range is not a name, and
@@ -1784,6 +1803,7 @@ def query_term_coverage(query, records):
     # Repeated host/path words on unrelated links must not satisfy a topical question.
     prose, _ = _link_topic(query or '')
     text = _fold(strip_query_fillers(prose))
+    cases = {stem: second for stem, (second, _spelled) in _case_roots(prose).items()}
     spans = list(_compound_spans(text))
     terms, unmatched, seen, at = [], [], set(), 0
     for match in re.finditer(r'[a-z0-9]+', text):
@@ -1797,7 +1817,7 @@ def query_term_coverage(query, records):
             needed = [part for part in map(_stem, parts) if is_term(part)]
             if not needed:
                 continue  # every part is a wrapper, a single letter or a short number
-            found = stem in covered or all(part in covered for part in needed)
+            found = stem in covered or all(part in covered or cases.get(part) in covered for part in needed)
             keys, own = {stem, *needed}, {stem}
         else:
             word, stem = match.group(), _stem(match.group())
@@ -1808,8 +1828,8 @@ def query_term_coverage(query, records):
             root = None if stem in _WHOLE_WORDS else _short_root(stem)
             if root in _PRONOUN_ROOTS or root in STOPWORDS:
                 root = None
-            found = stem in covered or root in covered
-            keys = own = {stem, root} - {None}
+            keys = own = {stem, root, cases.get(stem)} - {None}
+            found = not keys.isdisjoint(covered)
         if not own.isdisjoint(seen):
             continue
         seen.update(keys)

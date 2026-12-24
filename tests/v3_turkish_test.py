@@ -91,6 +91,9 @@ GUARDS = (
     # #430 active verb rules: loanwords, nouns, copulas and causatives keep their stem.
     ('analist', 'analisti'), ('checklist', 'checklisti'), ('anormal', 'anormali'),
     ('teşekkür', 'teşekkürler'), ('çalıştır', 'çalıştırın'),
+    # Folded, the ş of these roots looks like the possessive of sitesini: no stem rule may cut it.
+    ('sipariş', 'siparişini'), ('giriş', 'girişine'), ('satış', 'satışını'), ('arkadaş', 'arkadaşını'),
+    ('polis', 'polisini'), ('adres', 'adresini'),
 )
 
 # A possessive on a three-letter root stays on the word, because _stem keeps four letters.
@@ -328,6 +331,55 @@ class TurkishStrictContextTest(VaultTestCase):
 
     def test_two_inflected_words_still_reach_strict_context(self):
         self.assertEqual(self.ids('kütüphanenin yedeklemeleri', strict=True), ['yedekleme'])
+
+
+class TurkishCaseAfterPossessiveTest(VaultTestCase):
+    """What a prompt gets for "sitesini": the note that says "sitesi", not one that only shares its stem."""
+
+    def context(self, query):
+        return [record['id'] for record in self.store.context_for('claude', query, strict=True)['records']]
+
+    def test_a_case_ending_after_the_possessive_finds_the_newer_note_too(self):
+        # "sitesini" stems to "sites": only the old plan, which repeats that very form, was delivered.
+        self.ingest('plan', 'Kestane kafenin sitesini Ghost üzerine kuruyoruz.', 'projects/kestane/plan.md')
+        self.ingest('karar', 'Karar değişti: Kestane sitesi Eleventy ile statik yayınlanıyor.', 'projects/kestane/karar.md')
+        self.assertEqual(set(self.context("Kestane'nin sitesini hangi altyapıyla yayınlıyoruz?")), {'plan', 'karar'})
+        self.assertEqual(set(self.context("KESTANE'NİN SİTESİNİ TAŞI")), {'plan', 'karar'})
+
+    def test_a_root_that_ends_in_sh_keeps_its_note(self):
+        self.ingest('siparis', 'Toptancı sipariş takvimi: her salı.', 'knowledge/siparis.md')
+        self.ingest('arka', 'Arka kapı salı boyanacak.', 'knowledge/arka.md')
+        self.assertEqual(self.context('toptancı siparişini ne zaman veriyoruz'), ['siparis'])
+        self.assertEqual(self.context('arkadaşını salı ara'), [])
+
+    def test_a_hyphenated_name_keeps_its_joined_spelling(self):
+        self.ingest('bitisik', 'Müşterinin epostasını karta yazdık.', 'knowledge/kart.md')
+        self.ingest('tireli', 'Kargonun e-postası destek kutusuna düşüyor.', 'knowledge/kargo.md')
+        self.ingest('kutu', 'Posta kutusu müşteri tarafında, kargo zili çalmıyor.', 'knowledge/kapi.md')
+        self.assertEqual(self.context('Müşterinin e-postasını bulur musun?'), ['bitisik'])
+        self.assertEqual(self.context('Kargonun e-postasını nerede arayayım?'), ['tireli'])
+
+    def test_the_second_stem_needs_the_word_itself(self):
+        # One stem holds kulübe and kulüp, yasa and yaşa: the note has to write the question's word.
+        self.ingest('kulube', 'Köpek kulübesi yağmurda su alıyor.', 'knowledge/bahce.md')
+        self.ingest('kulup', 'Satranç kulübü çatıda, köpek giremez.', 'knowledge/satranc.md')
+        self.ingest('yasa', 'Dernekler yasası defteri altı yıl saklatıyor.', 'knowledge/defter.md')
+        self.ingest('yas', 'Yaşa bakmadan herkes dernekler gününe gelebilir.', 'knowledge/gun.md')
+        self.assertEqual(self.context('Köpek kulübesini nereye koyduk?'), ['kulube'])
+        self.assertEqual(self.context('Dernekler yasasını okudun mu?'), ['yasa'])
+        # Letters typed without their marks still meet marked ones.
+        self.assertEqual(self.context('kopek kulubesini nereye koyduk'), ['kulube'])
+        self.ingest('sapka', 'Kaptanin sapkasi depoda.', 'knowledge/depo.md')
+        self.assertEqual(self.context('Kaptanın şapkasını nereye koyduk?'), ['sapka'])
+
+    def test_the_second_stem_never_counts_as_a_second_word(self):
+        self.ingest('site', 'Site bakımı bitti.', 'knowledge/bakim.md')
+        self.assertEqual(self.context('site sitesini'), [])
+        runtime = evaluator.load_runtime()
+        self.assertEqual(runtime._case_roots('sitesini, e-postasına ve siparişini'),
+                         {'sites': ('site', 'site'), 'postas': ('post', 'e-posta')})
+        self.assertEqual(runtime.query_term_coverage('sitesini taşı', [{'text': 'Kestane sitesi'}])[1], ['tasi'])
+        self.assertEqual(runtime.query_term_coverage('e-postasını taşı', [{'text': 'e-postası'}])[1], ['tasi'])
 
 
 class TurkishVerbIssueTest(VaultTestCase):
