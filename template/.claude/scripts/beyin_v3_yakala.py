@@ -1960,7 +1960,10 @@ def via_defuddle(url, found, info=None, lang=None, state=None):
                 ('title', 'author', 'published', 'site', 'language') if data.get(key)}
         info.update({key: value for key, value in page.items() if value})
     text = str(data.get('content') or '').strip()
-    return text if len(text) > 80 else None
+    # A few words are often the error of a page that needs JavaScript. An X post, which Defuddle answers
+    # with its @handle and nothing but the post's own text, can be that short.
+    post = data.get('site') == 'X (Twitter)' and str(data.get('author') or '').startswith('@')
+    return text if len(text) > (0 if post else 80) else None
 
 
 def vtt_text(raw):

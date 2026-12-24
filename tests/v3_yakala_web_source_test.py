@@ -3,7 +3,9 @@
 Only the DNS answer and the address the socket dials are replaced: the request, the decoding, the
 HTML-to-text, the cards and `isle` are the real ones. No external network and no installed helper.
 """
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 from pathlib import Path
 import socket
 import sys
@@ -194,6 +196,33 @@ class PageShapeTest(WebSourceCase):
                 self.assertIn('Köprü bugün trafiğe açıldı.', text or '')
                 self.assertIn('herkese açık metni', text)
                 self.assertNotIn('Site menüsü', text)
+
+
+class ShortPostTest(WebSourceCase):
+    """Defuddle's answer for an X post holds only the post, so a short one is whole and no error text."""
+
+    def defuddle(self, url, **answer):
+        with patch.dict(self.found, npx='synthetic-npx'), patch.object(yakala, '_HelperNetwork', lambda: nullcontext()), \
+                patch.object(yakala, '_defuddle_approval_granted', return_value=True), \
+                patch.object(yakala, '_run', return_value=(0, json.dumps(answer), '')):
+            return self.isle(url)
+
+    def test_a_short_x_post_is_kept(self):
+        post = {'title': 'Post by @ornek on X', 'author': '@ornek', 'site': 'X (Twitter)'}
+        for number, content in enumerate(('Tamam.', 'Ajana önce bitiş ölçütünü yaz, sonra işi anlat.', 'k' * 81)):
+            with self.subTest(content=content):
+                entry, text = self.defuddle('http://x.example/ornek/status/%d' % number, content=content, **post)
+                self.assertEqual((entry['durum'], entry.get('yontem')), ('cikarildi', 'defuddle'))
+                self.assertEqual(text, content)
+
+    def test_a_short_answer_that_is_no_post_is_still_refused(self):
+        for number, answer in enumerate((
+                {'content': 'Something went wrong. Try again.', 'site': 'X (formerly Twitter)', 'author': ''},
+                {'content': 'Something went wrong. Try again.', 'site': 'X (Twitter)'},
+                {'content': 'Please enable JavaScript.', 'site': 'Ornek', 'author': '@ornek'},
+                {'content': '', 'site': 'X (Twitter)', 'author': '@ornek'})):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.defuddle(SITE + '/%d' % number, **answer)[0]['durum'], 'hata')
 
 
 if __name__ == '__main__':
