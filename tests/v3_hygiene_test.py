@@ -708,6 +708,13 @@ class InboxReportTest(unittest.TestCase):
         reset = json.loads(self.cli('preferences', *command).stdout)
         self.assertEqual(reset['inbox_report']['folders'], [])
 
+    def test_preferences_help_names_the_form_powershell_passes_on(self):
+        shown = ''.join(self.cli('preferences', '--help').stdout.split())  # argparse wraps, also at a hyphen
+        for flag in ('--note-language=', '--inbox-folder='):
+            self.assertIn(flag, shown)
+        self.cli('preferences', '--note-language', 'en')
+        self.assertFalse(json.loads(self.cli('preferences', '--note-language=').stdout).get('note_language'))
+
     def test_human_doctor_and_preferences_show_the_opted_in_report(self):
         spec = importlib.util.spec_from_file_location('beyin_entry_inbox', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)

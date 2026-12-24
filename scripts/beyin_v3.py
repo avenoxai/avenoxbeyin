@@ -2342,7 +2342,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
         epilog=_preferences_env_epilog(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty string clears it")
+    settings.add_argument("--note-language", help="Vault note language tag (e.g. en); an empty value (--note-language=) clears it")
     settings.add_argument("--profile", choices=("normal", "economical", "manual"))
     settings.add_argument("--auto-sync", choices=("on", "off"))
     settings.add_argument("--interval-minutes", type=int)
@@ -2386,7 +2386,7 @@ def parser(note_namespace=None, is_json=False, embedded=True, typed=()):
     settings.add_argument("--inbox-max-days", type=int, help="Inbox report threshold in days (1..3650, default 7)")
     settings.add_argument("--inbox-folder", action="append",
                           help="Top-level inbox folder name for the report (repeat for several; replaces the "
-                               "generic name detection; an empty value returns to it)")
+                               "generic name detection; an empty value, --inbox-folder=, returns to it)")
     settings.add_argument("--index-exclude-dir", action="append", default=[], metavar="NAME",
                           help="Keep directories with this bare name out of the index, at any depth (repeatable); applied by the next sync")
     settings.add_argument("--index-include-dir", action="append", default=[], metavar="NAME",
