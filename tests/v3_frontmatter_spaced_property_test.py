@@ -40,6 +40,13 @@ class SpacedPropertyTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, UNSUPPORTED):
                 parse(f'---\n{key}: true\n---\nGövde.\n')
 
+    def test_spaced_property_that_says_private_stays_refused(self):
+        for header in ('Gizlilik düzeyi: yüksek', 'privacy level: 3', 'erişim izni: private', 'Erişim izni: "GİZLİ"',
+                       'note status: untrusted', "kimler görür: 'private'  # aile"):
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, UNSUPPORTED):
+                parse(f'---\n{header}\n---\nGövde.\n')
+        self.assertEqual(parse('---\nkonu adı: private equity\n---\n')[0], {'konu adı': 'private equity'})
+
     def test_note_with_a_spaced_property_is_indexed(self):
         with tempfile.TemporaryDirectory() as root:
             vault = Path(root) / 'vault'

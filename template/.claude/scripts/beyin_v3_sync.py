@@ -287,16 +287,19 @@ COMMA_LIST_KEYS = ('tags', 'aliases')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
 _SPACED_PROPERTY = re.compile(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
-_GATE_WORDS = (*GATE_KEYS, 'private', 'gizli', 'untrusted')
+_GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
+_GATE_VALUES = ('private', 'gizli', 'untrusted')
 
 
 def _spaced_property(line):
     """Match a property whose name holds spaces, or None. A name with a privacy or trust word
-    (`is private`, `remote allowed`) is no gate, so its note stays refused rather than opened."""
+    (`is private`, `remote allowed`) or such a value (`erişim izni: private`) is no gate, so its
+    note stays refused rather than opened."""
     match = _SPACED_PROPERTY.fullmatch(line)
     if match:
         words = '_' + re.sub(r'[ _-]+', '_', _fold_privacy_token(match[1])) + '_'
-        if any('_' + word + '_' in words for word in _GATE_WORDS):
+        value = _fold_privacy_token(re.split(r'[ \t]#', match[2], maxsplit=1)[0].strip(' \t"\''))
+        if value in _GATE_VALUES or any('_' + word + '_' in words for word in _GATE_WORDS):
             return None
     return match
 
