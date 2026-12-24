@@ -1,0 +1,40 @@
+# Günlük komutlar
+
+Bu işlerin çoğunu ajanına söyleyerek de yaptırabilirsin. Terminalde komutları **not klasöründe** çalıştır (`cd ~/Beynim`). Windows'ta `python3` yerine `py -3` yaz.
+
+| Ne istiyorsun? | Komut |
+| --- | --- |
+| Beyin çalışıyor mu? | `python3 beyin.py doctor` |
+| Bugün ne yaptık, ne bekliyor? | `python3 beyin.py recap` |
+| Notlarımda ara | `python3 beyin.py context "örnek projede hangi dil"` |
+| Yeni ya da değişen notları hemen tanıt | `python3 beyin.py sync` |
+| Yeni sürüm var mı, kur | `python3 beyin.py update --check`, sonra `python3 beyin.py update` |
+| Son güncellemeyi geri al (yalnız bir sürüm) | `python3 beyin.py rollback` |
+| Tarayıcıda bak | `python3 beyin.py web ac` ([ayrıntı](WEB.md)) |
+| Kaynak yakalama kısayolunu kur | `python3 beyin.py yakala kur` ([ayrıntı](YAKALA.md)) |
+| Ayarları gör | `python3 beyin.py preferences` ([hepsi](PREFERENCES.md)) |
+| Beyin'i kaldır | [Kaldırma adımları](../../README.md#kaldırma) |
+
+Hiç güncelleme yapmadıysan `rollback` ilk kurulumu geri alır, yani Beyin'i kaldırır. Notların kalır.
+
+## Sık kullanılan ayarlar
+
+| Ayar | Komut |
+| --- | --- |
+| Daha seyrek kontrol, daha az bağlam | `python3 beyin.py preferences --profile economical` |
+| Varsayılana dön | `python3 beyin.py preferences --profile normal` |
+| Bu addaki klasörler aranmasın | `python3 beyin.py preferences --index-exclude-dir Danışanlar`, sonra `python3 beyin.py sync` |
+
+## Bir not bulunamıyorsa
+
+1. `python3 beyin.py sync` çalıştır ve uyarı varsa oku.
+2. Not `Müşteriler`, `Finans`, `Özel` gibi bir klasördeyse ya da `visibility: private` taşıyorsa bilerek aranmaz. [Gizlilik](../../README.md#gizlilik)
+3. Notta geçen bir sözcükle yeniden ara. Arama anlamı değil sözcükleri eşleştirir.
+
+## Bir şey ters giderse
+
+- **Kasanın klasör adını değiştirdiysen** eski adını geri ver. Yeni ad kalacaksa [taşıma adımlarını](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak) izle.
+- **Güncelleme yarıda kesildiyse** `python3 beyin.py recover` çalıştır.
+- **Başka bir hata varsa** ajanına "beyin-doktor ile kontrol et" de.
+
+Diğer komutlar: `python3 beyin.py --help` · geliştirici ayrıntıları: [QUICKSTART](QUICKSTART.md).
