@@ -300,6 +300,8 @@ class CodexCheckTest(unittest.TestCase):
             self.assertEqual((code, rows["model"]["durum"]), (0, "uyari"))
             self.assertIn(text, rows["model"]["ayrinti"])
             self.assertIn("gpt-6.3-astra", rows["model"]["cozum"])
+        old = {**self.ANSWERS, "model/list": {"data": [{"id": "gpt-6-astra", "inputModalities": ["text", "image"]}]}}
+        self.assertIn("Codex CLI'yi güncelle", self.check(old)[2]["model"]["cozum"])  # seen live with 0.153.4
 
 
 FAKE_SERVER = r'''

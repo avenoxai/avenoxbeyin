@@ -1623,7 +1623,8 @@ def codex_kontrolu(model):
         duyan = ", ".join(sorted(ad for ad, girdiler in modeller.items() if ad and "audio" in girdiler))
         rapor.append({"ad": "model", "durum": "uyari", "zorunlu": False,
                       "ayrinti": f"{model} ses duymuyor" if model in modeller else f"{model} listede yok",
-                      "cozum": f"`--model` ya da {CODEX_MODEL_ORTAM} ile ses duyan bir model seç: {duyan or 'yok'}."})
+                      "cozum": (f"`--model` ya da {CODEX_MODEL_ORTAM} ile ses duyan bir model seç: {duyan}." if duyan
+                                else "Bu Codex ses duyan model listelemiyor; Codex CLI'yi güncelle.")})
     return rapor
 
 
