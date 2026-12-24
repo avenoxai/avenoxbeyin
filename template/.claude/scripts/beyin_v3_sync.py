@@ -306,14 +306,15 @@ def _spaced_property(line):
 
 # The same caution for the rest of the line and the lines below it. A folded name that starts a word
 # with one of these speaks of privacy or trust, in any Turkish or English ending.
-_PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitive|hassas'
+_PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
                            r'|guven(?:il|siz|\b)|remote ?allow)')
 # These name many ordinary things (`özel gün: 2027-05-01`); only a yes or no makes them a mark.
 _OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
-_ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|access|shar(?:e|ing)|permission)')
+# Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
+_ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
 _NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
 _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
-_PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|ozel|kisisel|hassas)(?:/.*)?')
+_PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
 
 
 def _says_private(name, value):

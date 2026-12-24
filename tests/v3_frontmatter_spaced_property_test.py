@@ -60,11 +60,16 @@ class SpacedPropertyTest(unittest.TestCase):
                        'ek bilgi:\n  private:', 'ｐrivate note: true', 'gizlidir bu: evet', 'güvenilmez kaynak: evet',
                        'trustworthy source: no', 'remoteallowed bu: false', 'confidential note: 1', 'hassas bilgi: var',
                        'Özel not: evet', 'kişisel not: true', 'not public: true', 'public mi: hayır', 'paylaşım izni: yok',
-                       'access level: none', 'son tarih: x\nerişim izni: [private]'):
+                       'access level: none', 'sensitivity level: high', 'Uzak gönderim: hayır', 'web e gönderme: yok',
+                       'remote upload: false', 'erişim izni: kişiye özel', 'erişim izni: ["Kişiye  Özel"]',
+                       'son tarih: x\nerişim izni: [private]'):
             with self.subTest(header=header), self.assertRaisesRegex(ValueError, 'unsupported YAML metadata'):
                 parse(f'---\n{header}\n---\nGövde.\n')
         for header in ('özel gün: 2027-05-01', 'kişisel gelişim: kitap listesi', 'güvenlik kodu yeri: çekmece',
-                       'erişim izni: herkes', 'public url: https://example.com', 'konu listesi: [private equity, ev]'):
+                       'erişim izni: herkes', 'public url: https://example.com', 'konu listesi: [private equity, ev]',
+                       'konu adı: private equity', 'özel gün: 5 Mayıs', 'proje adı: Özel Okul Sitesi', 'Uzak gönderim: evet',
+                       'web e gönderme: var', 'gönderim tarihi: 2027-01-15', 'remote work: Salı', 'upload date: 2027-01-15',
+                       'hediye türü: kişiye özel kupa'):
             with self.subTest(header=header):
                 self.assertEqual(len(parse(f'---\n{header}\n---\nGövde.\n')[0]), 1)
 
