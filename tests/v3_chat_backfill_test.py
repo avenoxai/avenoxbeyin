@@ -416,6 +416,20 @@ class BackfillTest(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(shown, ensure_ascii=False))
         self.assertNotIn(CANARY, json.dumps(shown, ensure_ascii=False))
 
+    def test_queued_text_the_client_marks_as_not_typed_is_not_a_user_message(self):
+        sid = '66666666-aaaa-4aaa-8aaa-000000000011'
+        chat = Transcript(sid, self.vault, '2026-09-23').user('İlk istek')
+        for marks in ({'textNotTyped': True}, {'hostSaysNotTyped': True, 'textNotTyped': True, 'mayNotBeTyped': True},
+                      {'isSynthetic': True}, {'textNotTyped': True, 'mayNotBeTyped': True}):
+            chat.queued('Telefondan yazdım' if len(marks) == 2 else CANARY)
+            record = json.loads(chat.lines.pop())
+            record['attachment'].update(marks)
+            chat.raw(json.dumps(record, ensure_ascii=False))
+        chat.save(self.folder, self.base)
+        self.enable()
+        shown = self.backfill.show(self.vault, self.state, h(sid))
+        self.assertEqual([message['text'] for message in shown['messages']], ['İlk istek', 'Telefondan yazdım'])
+
     def test_opt_out_inside_an_unread_long_line_still_excludes_the_session(self):
         # A pasted screenshot makes the message line longer than MAX_LINE; its [kaydetme] still counts.
         image = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'QUJD' * 3000}}
