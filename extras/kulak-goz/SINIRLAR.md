@@ -113,4 +113,5 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
   AAC kodlayıcısı bir denemede 24 kHz mono seste takıldı; paket bu yüzden sesi 48 kHz'e çevirir ve
   takılmada bir kez başka bit hızıyla dener.
 - Windows'ta `agy` bir `.cmd` sarmalayıcıysa istek metni tek satıra ve güvenli karakterlere indirilir; Codex'e
-  istek stdin'den verilir. İki motor da Windows'ta canlı denenmedi; Codex motoru Linux'ta da denenmedi.
+  istek stdin'den verilir. `agy` motoru Windows'ta canlı denenmedi.
+  Codex motorunda yalnız `kontrol` ve `sor` Windows 11'de denendi (npm kurulumu, `codex.cmd`); Linux'ta denenmedi.
