@@ -808,7 +808,7 @@ class Survey:
         if near.startswith(("../", "/")) or ":" in near:
             return set()
         paths = {canonical(near), canonical(link).lstrip("/")}
-        if not Path(link).suffix:
+        if Path(link).suffix.casefold() not in NOTE_SUFFIXES:
             paths |= {path + ".md" for path in paths}
         found = set().union(*(self._paths[path] for path in paths if path in self._paths))
         if found or "/" in link or "\\" in link:
@@ -1149,6 +1149,7 @@ class Corpus(Permissions):
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.index_path, timeout=30)
         self.db.row_factory = sqlite3.Row
+        self._add_fold(self.db)
         self.db.execute("PRAGMA foreign_keys=ON")
         try:
             values = dict(self.db.execute("SELECT name,value FROM settings WHERE name IN ('key','schema')"))
@@ -1201,11 +1202,17 @@ class Corpus(Permissions):
         instance = copy(self)
         instance.db = sqlite3.connect(self.index_path.as_uri() + "?mode=ro", uri=True, timeout=10)
         instance.db.row_factory = sqlite3.Row
+        self._add_fold(instance.db)
         try:
             instance.db.execute("BEGIN")
             yield instance
         finally:
             instance.db.close()
+
+    @staticmethod
+    def _add_fold(db):
+        # SQLite lower() and LIKE fold ASCII only; "Ş" in a file name would never meet its link.
+        db.create_function("fold", 1, str.casefold, deterministic=True)
 
     @staticmethod
     def signature(record):
@@ -1779,14 +1786,14 @@ class Corpus(Permissions):
         except ValueError:
             return []
         as_paths = {normalized.casefold(), link.casefold().lstrip("/")}
-        if not Path(link).suffix:
+        if Path(link).suffix.casefold() not in NOTE_SUFFIXES:
             as_paths.update(path + ".md" for path in tuple(as_paths))
-        docs = list(self.db.execute("SELECT * FROM docs WHERE lower(path) IN (%s)" %
+        docs = list(self.db.execute("SELECT * FROM docs WHERE fold(path) IN (%s)" %
                                     ", ".join("?" for _ in as_paths), tuple(as_paths)))
         if docs or "/" in link or "\\" in link:
             return docs
         name = Path(link).name.casefold().removesuffix(".md")
-        rows = list(self.db.execute("SELECT * FROM docs WHERE lower(title)=lower(?) OR lower(path) LIKE ?",
+        rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
                                     (Path(link).stem, "%/" + name + ".md")))
         # The file of that name is meant, not another note with the same title.
         return [row for row in rows if Path(row["path"]).stem.casefold() == name] or rows
