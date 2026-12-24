@@ -202,6 +202,12 @@ class ParkedThreadsTest(unittest.TestCase):
                         self.assertNotIn(not_asked, added)
         self.write(threads(active=also, parked='### Vergi dairesi\nadres değişti\n\n'))
         self.assertNotIn(related, ask('vergi beyannamesi iadesi geldi mi'))  # the opening already shows that topic
+        # "menüsünü" stems to another word than the "menüsü" of the topic, which still counts once.
+        menu = '### Fındık\nBaskı bekleniyor, menüsü onayda.\n\n'
+        self.write(threads(parked=waiting + menu + '### Kafe\nmenüsünü sevdik, menüsü uzun, baskı yok\n\n'))
+        for limit in (companion.RELATED_WHOLE_NOTES, -1):
+            with self.subTest(limit=limit), patch.object(companion, 'RELATED_WHOLE_NOTES', limit):
+                self.assertTrue(ask('menüsünü beğendin mi').partition(related)[2].startswith('## Beklemede\n' + menu.strip()))
         # Another file of that name is not in the opening: its active part must still come.
         project.write_text('# Proje\n\n## Aktif\n### Vergi beyannamesi\nProjede fatura kesildi.\n\n'
                            '## Beklemede\n### Başka\nsonra\n', encoding='utf-8')

@@ -156,6 +156,14 @@ class RecallDeadlineTest(unittest.TestCase):
             _, related, calls = self.related('son oturumda Tersane Feneri için ne yaptık')
         self.assertIn('adli/Tersane Feneri.md', related)
         self.assertEqual(calls, [('Tersane Feneri için', True)])
+        path = self.vault / 'adli/Kestane Sitesi.md'
+        path.write_text('---\ntitle: Kestane Sitesi\n---\nEleventy ile yayınlanıyor.\n', encoding='utf-8')
+        self.addCleanup(sync.SyncEngine(self.vault, self.state).sync)
+        self.addCleanup(path.unlink)
+        sync.SyncEngine(self.vault, self.state).sync()
+        _, related, calls = self.related('son oturumda Kestane sitesini ne yaptık')  # its name, in another case
+        self.assertIn('adli/Kestane Sitesi.md', related)
+        self.assertEqual([strict for _, strict in calls], [True])
         question = 'son oturumda mercek ile hangi bütçeyi konuştuk'
         _, _, calls = self.related(question, deadline=time.monotonic() + 60)
         self.assertEqual(calls, [('mercek ile hangi bütçeyi konuştuk', True), (question, False)])
