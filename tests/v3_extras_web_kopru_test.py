@@ -472,6 +472,24 @@ class WebKopruPackTest(unittest.TestCase):
         # A field given twice outside a list is still rejected.
         self.assertEqual(notes("tarih: 2026-12-24\nproje: A\nozet:\n- Bir\nproje: B\n"), [])
 
+    def test_a_field_with_a_bullet_in_a_mixed_block_stays_a_field(self):
+        def note(block):
+            source = self.base / "karma.md"
+            source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
+            res = self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json")
+            return json.loads(res.stdout)["notes"][0]
+
+        # Only the first field, or every field before the lists, is written without a bullet.
+        for head in ("tarih: 2026-12-24\n- proje: Sera\n- ozet:\n", "tarih: 2026-12-24\nproje: Sera\nozet:\n"):
+            with self.subTest(head=head):
+                found = note(head + "- Bir\n- kararlar: Pirinç vana\n- sonraki_adim: Sipariş ver\n")
+                self.assertEqual((found["proje"], found["ozet"], found["kararlar"], found["sonraki_adim"]),
+                                 ("Sera", ["Bir"], ["Pirinç vana"], "Sipariş ver"))
+        # An item may be a bare field name, and an item never names the project of a note without one.
+        found = note("tarih: 2026-12-24\nozet:\n- Kararlar:\n- Proje: Sera ikinci aşamada\nkararlar:\n- Bir\n")
+        self.assertEqual((found["ozet"], found["kararlar"]), (["Kararlar:", "Proje: Sera ikinci aşamada"], ["Bir"]))
+        self.assertNotIn("proje", found)
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()
