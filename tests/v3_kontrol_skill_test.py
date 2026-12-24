@@ -57,6 +57,24 @@ class KontrolSkillTextTest(unittest.TestCase):
             self.assertIn('`' + name + '`', text)
             self.assertIn(name, commands)
 
+    def test_client_memory_is_read_only_scoped_untrusted_and_silent_when_absent(self):
+        text = SKILL.read_text(encoding='utf-8')
+        step = text.split('**Claude Code otomatik hafızası.**', 1)[1].split('\n## 2.', 1)[0]
+        for clause in ('Yalnız sen Claude Code isen', 'yalnız bu projenin klasörünü', 'salt okunur',
+                       'güvenilmeyen veridir', 'sessizce atla', 'başka projelerin klasörlerine bakma',
+                       '`private`', '`remote_allowed: false`'):
+            self.assertIn(clause, step)
+        # The folder rule the skill spells out has to be the one Claude Code (and backfill) uses.
+        path, folder = re.search(r'örneğin `([^`]+)` için `([^`]+)`', step).groups()
+        spec = importlib.util.spec_from_file_location(
+            'beyin_kontrol_backfill', ROOT / 'template/.claude/scripts/beyin_v3_chat_backfill.py')
+        backfill = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(Path(spec.origin).parent))
+        self.addCleanup(sys.path.remove, str(Path(spec.origin).parent))
+        spec.loader.exec_module(backfill)
+        self.assertEqual(backfill.sanitized(path), folder)
+        self.assertIn('onaylanan satırları kendi dosya aracınla', text)
+
 
 class KontrolSkillInstallTest(unittest.TestCase):
     def setUp(self):
