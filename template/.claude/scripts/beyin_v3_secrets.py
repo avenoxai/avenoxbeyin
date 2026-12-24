@@ -452,8 +452,8 @@ _EVM_PRIVATE_KEY = re.compile(
     r"""(?:\\{0,8}["'])?[ \t]*(?:(?::=|=>|[:=])[ \t]*)?(?:\\{0,8}["'\x60])?"""
     r"""(?P<redact>(?:0x)?[0-9a-f]{64})(?![0-9a-z_])""")
 # A short password flag only names a password for its own tool: sshpass -p, the MySQL and MariaDB
-# clients' attached -pSECRET (a bare -p prompts), docker login -p and redis-cli -a. Elsewhere -p is a
-# port, a path or a profile, and a capital -P is the MySQL port. So only the tool's own arguments may
+# clients' attached -pSECRET (a bare -p prompts), docker login -p, redis-cli -a and the SQL Server
+# tools' -P. Elsewhere -p is a port, a path or a profile, and a capital -P is the MySQL port. So only the tool's own arguments may
 # stand between its name and the flag: options with their values and a database, server or command
 # word. sshpass ends its options at the command it runs, so the -p of "sshpass -e ssh -p 2222" is a
 # port; a prose sentence or another command ("mysql için mkdir -pv") does not reach the flag either.
@@ -481,6 +481,10 @@ _SHORT_PASSWORD_FLAG = re.compile(
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))"
     r"|(?:docker|podman)(?:\.exe)?" + _own_options("-p", 1, 6) + _ARG_GAP + "login(?:" + _ARG_WORD + ")?"
     + _own_options("-p", 2) + _ARG_GAP + "(?-i:-p(?!assword|ort))(?:" + _ARG_GAP + ")?"
+    # sqlcmd, osql and bcp (db.dbo.table out file); their lowercase -p prints statistics.
+    r"|(?:(?:sqlcmd|osql)(?:\.exe)?|bcp(?:\.exe)?" + _ARG_WORD + _ARG_GAP + "(?:in|out|queryout|format)" + _ARG_WORD + ")"
+    + _own_options("-P", 2)
+    + _ARG_GAP + "(?-i:-P)(?:" + _ARG_GAP + ")?"
     r"|(?:redis|valkey)-cli(?:\.exe)?" + _own_options("-a", 1) + _ARG_GAP + "(?-i:-a)" + _ARG_GAP + ")"
     # A quoted value ends where its shell word does; an unquoted one goes on over an escaped
     # separator or space and a quoted piece, so no tail is left visible.
