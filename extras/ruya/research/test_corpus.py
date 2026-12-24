@@ -550,6 +550,26 @@ class TestCorpus(unittest.TestCase):
             self.assertIn(word, sent)
         self.assertNotIn("Eksik", sent)
 
+    def test_a_dot_in_a_link_never_leads_to_a_note_titled_with_its_first_half(self):
+        self.note("knowledge/Yirmi.md", "# 27\nKoliler salı günü gelir.")
+        self.note("knowledge/Gun.md", "# 28.12 toplantısı\nEşik haftalık ölçülür.")
+        self.note("knowledge/Ana.md", "Eksik [[27.12 toplantısı]] notunda.\n\nKarar [[28.12 toplantısı]] notunda.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        self.assertNotIn("Eksik", sent)
+        self.assertIn("Karar", sent)
+
+    def test_a_link_meets_a_file_name_written_with_split_letters(self):
+        from unicodedata import normalize
+        self.note(normalize("NFD", "projects/Gümüş Şehir.md"), "# Gündem\nKoliler salı günü gelir.")
+        self.note("knowledge/Ana.md", "Karar [[Gümüş Şehir]] notunda.\n\n"
+                  "Ayrıntı [[projects/Gümüş Şehir]] notunda.\n\nEksik [[Gümüş Çatı]] notunda.")
+        self.corpus.refresh()
+        sent = " ".join(chunk.text for chunk in self.corpus.chunks(remote=True))
+        for word in ("Karar", "Ayrıntı"):
+            self.assertIn(word, sent)
+        self.assertNotIn("Eksik", sent)
+
     def test_a_stored_title_follows_its_note(self):
         from corpus import Permissions
         self.note("knowledge/Lale.md", "# Lale\n\nSoğan dikildi.")

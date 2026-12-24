@@ -269,6 +269,11 @@ def canonical(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("\u0307", "").split())
 
 
+def fold(name):
+    """One spelling for a path or title: a file from an old Mac disk or archive may hold "ş" as two characters."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def source_name(text):
     name = path_link(text.strip().removeprefix("[[").removesuffix("]]")).replace("\\", "/")
     return canonical(name).removesuffix(".md").lstrip("/")
@@ -1212,7 +1217,7 @@ class Corpus(Permissions):
     @staticmethod
     def _add_fold(db):
         # SQLite lower() and LIKE fold ASCII only; "Ş" in a file name would never meet its link.
-        db.create_function("fold", 1, str.casefold, deterministic=True)
+        db.create_function("fold", 1, fold, deterministic=True)
 
     @staticmethod
     def signature(record):
@@ -1785,18 +1790,20 @@ class Corpus(Permissions):
                 return []
         except ValueError:
             return []
-        as_paths = {normalized.casefold(), link.casefold().lstrip("/")}
+        as_paths = {fold(normalized), fold(link).lstrip("/")}
         if Path(link).suffix.casefold() not in NOTE_SUFFIXES:
             as_paths.update(path + ".md" for path in tuple(as_paths))
         docs = list(self.db.execute("SELECT * FROM docs WHERE fold(path) IN (%s)" %
                                     ", ".join("?" for _ in as_paths), tuple(as_paths)))
         if docs or "/" in link or "\\" in link:
             return docs
-        name = Path(link).name.casefold().removesuffix(".md")
+        name = fold(Path(link).name).removesuffix(".md")
+        # The dot of "26.12 toplantısı" starts no extension: a note titled "26" is not meant.
+        title = Path(link).stem if Path(link).suffix.casefold() in NOTE_SUFFIXES else Path(link).name
         rows = list(self.db.execute("SELECT * FROM docs WHERE fold(title)=fold(?) OR fold(path) LIKE ?",
-                                    (Path(link).stem, "%/" + name + ".md")))
+                                    (title, "%/" + name + ".md")))
         # The file of that name is meant, not another note with the same title.
-        return [row for row in rows if Path(row["path"]).stem.casefold() == name] or rows
+        return [row for row in rows if fold(Path(row["path"]).stem) == name] or rows
 
     def safe_line(self, doc_id, line, session):
         """Preserve plain source text and suppress lines with unverifiable linked provenance."""
