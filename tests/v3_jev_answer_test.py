@@ -249,6 +249,28 @@ class AnswerTest(unittest.TestCase):
         # Still an exact match: a quote with other line endings is not the source text.
         self.assertEqual(check('First line.\nSecond line.')['diagnostics'], ['citation_not_current_or_exact'])
 
+    def test_an_ingested_record_with_lf_text_still_matches_its_crlf_file(self):
+        # `beyin.py ingest` stores the caller's text, which can end its lines with LF over a CRLF file.
+        (self.vault / 'ingested.md').write_bytes(b'First line.\r\nSecond line.\r\n')
+        row = self.store.ingest(dict(id='ingested', text='First line.\nSecond line.', source='ingested.md',
+                                     project='quartz'))
+
+        def check(text):
+            return self.verify([dict(text='Claim.', citations=[
+                dict(record_id='ingested', source_sha256=row['source_sha256'], quote=text)])])['claims'][0]
+        self.assertTrue(check('First line.\nSecond line.')['mechanical_verified'])
+        self.assertFalse(check('First line.\r\nSecond line.')['mechanical_verified'])  # not the record's text
+
+    def test_a_quote_the_file_does_not_hold_is_refused_whatever_its_line_ends(self):
+        # The record's own text is not enough: the words must also stand in the file, in that order.
+        (self.vault / 'other.md').write_bytes(b'First line.\r\nReal line.\r\n')
+        for number, end in enumerate(('\n', '\r\n', '\r', '\u2028')):
+            quote = 'First line.' + end + 'Invented line.'
+            row = self.store.ingest(dict(id='other%d' % number, text=quote, source='other.md', project='quartz'))
+            item = self.verify([dict(text='Claim.', citations=[
+                dict(record_id=row['id'], source_sha256=row['source_sha256'], quote=quote)])])['claims'][0]
+            self.assertEqual(item['diagnostics'], ['citation_not_current_or_exact'], repr(end))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1061,9 +1061,10 @@ def _verified_evidence(store, evidence, project, by_id=None):
         if (record is None or item['source_sha256'] != record['source_sha256']
                 or not isinstance(quote, str) or not quote.strip() or quote not in record['text']):
             raise ValueError('evidence_not_current_or_exact')
-        # Bytes, not read_text: the index keeps CRLF, which universal newlines would drop.
-        raw = (store.vault_root / store._source(record['source'])).read_bytes().decode('utf-8')
-        if quote not in raw:
+        # The exact match is the one above. read_text turns CRLF into LF, so the quote gets the same line
+        # ends here: the index keeps CRLF, and a record stored with `ingest` can hold LF for a CRLF file.
+        raw = (store.vault_root / store._source(record['source'])).read_text(encoding='utf-8')
+        if quote.replace('\r\n', '\n').replace('\r', '\n') not in raw:
             raise ValueError('evidence_not_in_source')
         refs.append(record)
     if not _fresh(store, refs):
