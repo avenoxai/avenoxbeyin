@@ -1336,17 +1336,22 @@ def antigravity_pointer(state: Path, vault: Path | None = None) -> dict | None:
 
 
 def _hook_commands(argv):
-    """Build POSIX and Windows command strings for hook invocations."""
+    """The POSIX and Windows command strings for [python, script, ...], as install_v3.commands writes them.
+
+    Guarded like the global bridge's shell_command: the command exits 0 and runs nothing once the
+    script is gone (the vault folder was moved, renamed or deleted). The interpreter would exit 2 on
+    a missing script, the code clients read as a blocking hook result."""
     import base64
     import shlex
     if any(any(c in str(value) for c in "\n\r\x00") for value in argv):
         raise ValueError("Newlines or NUL in command paths are unsupported")
     portable_argv = [str(value).replace("\\", "/") if os.name == "nt" else str(value) for value in argv]
-    posix = shlex.join(portable_argv)
+    posix = f"test -f {shlex.quote(portable_argv[1])} && exec {shlex.join(portable_argv)} ; exit 0"
     # PowerShell recognizes typographic single quotes as delimiters too.
     quote_map = str.maketrans({quote: quote * 2 for quote in "'‘’‚‛"})
-    script = "& " + " ".join("'" + str(value).translate(quote_map) + "'" for value in argv)
-    script += "; exit $LASTEXITCODE"
+    literals = ["'" + str(value).translate(quote_map) + "'" for value in argv]
+    script = ("if (-not (Test-Path -LiteralPath " + literals[1] + " -PathType Leaf)) { exit 0 }; & "
+              + " ".join(literals) + "; exit $LASTEXITCODE")
     encoded = base64.b64encode(script.encode("utf-16le")).decode()
     launcher = "powershell.exe"
     if os.name == "nt":
