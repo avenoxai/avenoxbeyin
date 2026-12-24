@@ -260,6 +260,53 @@ class CodexConfigTomlTest(InstallerCase):
                 self.installed(vault, state, '--uninstall')
                 self.assertEqual(config.read_text(encoding='utf-8'), text)
 
+    def test_file_saved_with_a_bom_keeps_one_features_table(self):
+        # Codex reads past a UTF-8 BOM but does not start on a [features] table declared twice.
+        for label, text in dict(self.VALID, hooks_first='features.hooks = true\n').items():
+            with self.subTest(label=label):
+                vault, state = self.fresh()
+                config = vault / '.codex/config.toml'
+                config.parent.mkdir()
+                original = b'\xef\xbb\xbf' + text.encode()
+                config.write_bytes(original)
+                expected = tomllib.loads(text)
+                expected['features']['hooks'] = True
+                for _ in range(2):  # a reinstall reads its own result
+                    self.installed(vault, state)
+                    written = config.read_bytes()
+                    self.assertTrue(written.startswith(b'\xef\xbb\xbf'))
+                    self.assertEqual(tomllib.loads(written.decode('utf-8-sig')), expected)
+                config.write_bytes(written + b'\n[profiles.kendi]\nmodel = "x"\n')
+                self.installed(vault, state, '--uninstall')
+                after = config.read_bytes()
+                self.assertTrue(after.startswith(b'\xef\xbb\xbf'))
+                self.assertEqual(tomllib.loads(after.decode('utf-8-sig')),
+                                 tomllib.loads(text + '\n[profiles.kendi]\nmodel = "x"\n'))
+
+    def test_second_features_table_from_an_earlier_install_is_taken_out(self):
+        original = b'\xef\xbb\xbf[features]\nhooks = false\nweb_search_request = true\n'
+        damaged = original + b'\n[features]\nhooks = true\n'
+        for step in ('reinstall', 'uninstall'):
+            with self.subTest(step=step):
+                vault, state = self.fresh()
+                config = vault / '.codex/config.toml'
+                config.parent.mkdir()
+                config.write_bytes(original)
+                self.installed(vault, state)
+                config.write_bytes(damaged)
+                record = state / 'v3-install.json'
+                manifest = json.loads(record.read_text(encoding='utf-8'))
+                manifest['files']['.codex/config.toml'].update(
+                    installed_hash=hashlib.sha256(damaged).hexdigest(),
+                    installed_content=base64.b64encode(damaged).decode())
+                record.write_text(json.dumps(manifest), encoding='utf-8')
+                if step == 'reinstall':
+                    self.installed(vault, state)
+                    self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8-sig')),
+                                     {'features': {'hooks': True, 'web_search_request': True}})
+                self.installed(vault, state, '--uninstall')
+                self.assertEqual(config.read_bytes(), original)
+
     def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
         vault, state = self.fresh()
         config = vault / '.codex/config.toml'
