@@ -326,6 +326,15 @@ def read_workspaces(vault_root):
     return result
 
 
+def _plain_i(key):
+    # casefold() keeps İ as i + U+0307 and ı apart from i: "izmir", "İZMİR" and "İzmir" name one workspace.
+    return key.replace("i\u0307", "i").replace("ı", "i")
+
+
+def _names(key, query):
+    return re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", query)
+
+
 def matching_workspace_ids(vault_root, query):
     """Active Workspace IDs explicitly named in a natural-language query.
 
@@ -335,7 +344,7 @@ def matching_workspace_ids(vault_root, query):
     if not isinstance(query, str) or not query.strip():
         return []
     folded = _scope_key(query)
-    matches = set()
+    matches, exact, similar = set(), set(), []
     for workspace_id, workspace in read_workspaces(vault_root).items():
         if workspace.get("lifecycle") != "active":
             continue
@@ -345,8 +354,14 @@ def matching_workspace_ids(vault_root, query):
             key = _scope_key(name.strip())
             if not key:
                 continue
-            if re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", folded):
+            plain = _plain_i(key)
+            if _names(key, folded):
                 matches.add(workspace_id)
+                exact.add(plain)
+            elif _names(plain, _plain_i(folded)):
+                similar.append((workspace_id, plain))
+    # "kır" written exactly names that workspace, not its twin "kir" as well.
+    matches.update(workspace_id for workspace_id, plain in similar if plain not in exact)
     return sorted(matches)
 
 
