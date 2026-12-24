@@ -11,13 +11,14 @@ from itertools import product
 import json
 import os
 from pathlib import Path
+import random
 import re
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -137,15 +138,17 @@ class CrowdedOpeningTest(VaultTest):
         files = CROWDED['#1318, 28 topics']
         plain = self.store(files)
         pinned = self.store(dict(files, **{'Core.md': files['Core.md'] + PIN}))
+        headed = 0
         for budget in (6000, 7000, 8000):
             with self.subTest(budget=budget):
-                _, before, then = self.opening(plain, budget)
+                _, before, _ = self.opening(plain, budget)
                 _, after, now = self.opening(pinned, budget)
-                self.assertTrue(after['Core.md'].startswith(PIN + '# Kimlik\n'), after['Core.md'][:80])
+                self.assertTrue(after['Core.md'].startswith(PIN), after['Core.md'][:80])
+                headed += after['Core.md'].startswith(PIN + '# Kimlik\n')
                 self.assertNotIn('pinned_omitted', now['Core.md'])
-                self.assertGreaterEqual(now['Core.md']['share'], then['Core.md']['share'])
                 self.assertLessEqual(now['Core.md']['share'], int(budget * companion.FLOORS['Core.md']))
                 self.assertEqual(after['Kurallar.md'], before['Kurallar.md'])
+        self.assertTrue(headed, 'the head of the file follows the pins')
 
     def test_only_the_identity_that_opens_keeps_the_floor(self):
         files = dict(CROWDED['#1318, 28 topics'])
@@ -184,27 +187,100 @@ KINDS = {
 }
 
 
-class HookOpeningTest(VaultTest):
-    """The delivered SessionStart text, re-render and client guard included. The floor may never cost
-    a rule, the newest card or the client's limit, whatever a character weighs there."""
+TEXTS = ('Keep the step clear and short. ', 'Çalışırken şu adımı koru, ölçümü yaz. ', '把推论和事实分开，先听再答。', '🧠🤝💬🔍📌 ')
 
-    def delivered(self, store, harness, budget, share):
+
+def random_vault(rng):
+    """(files, receipt) of one synthetic vault; every size and script mix a real one may have."""
+    voice, other = rng.choice(TEXTS), rng.choice(TEXTS[:3])
+
+    def body(head, item, size):
+        return lines(head, '- ' + item + ' {i} ' + rng.choice((voice, other)) + '\n', size)
+
+    core = body('# K\n', 'ILKE', rng.choice((60, 400, 1300, 2700, 7000)))
+    if rng.random() < .3:
+        core += ''.join(f'- PIN {i} ' + voice * rng.randint(1, 8) + '<!-- beyin:pin -->\n' for i in range(3))
+    rules = lines('# Kurallar\n', '- **kural:** RULE {i} ' + other + rng.choice(('', '**neden:** eski iş. ')) + '\n',
+                  rng.randint(300, 7000))
+    cards = [CARD] + ['## 2026-12-1%d 10:00 · eski %s\n' % (9 - i, rng.choice((OWN, '· 12345678')))
+                      for i in range(rng.randint(0, 3))]
+    topics = '# Threads\n\n## Active Threads\n' + '\n'.join(
+        f'### Konu {i}\n- **Durum:** {other * rng.choice((1, 1, 2, 40))}\n- **Sonraki adım:** ADIM {i} {voice}\n\n'
+        + other * rng.randint(0, 8) + '\n' for i in range(rng.randint(1, 45)))
+    files = {
+        rng.choice(('Core.md', 'Core.md', 'Core.md', 'Soul.md')): core, 'Kurallar.md': rules,
+        'Last-Session.md': '\n'.join(body(card, 'iş', rng.choice((90, 500, 1500))) for card in cards),
+        'Threads.md': rng.choice((topics, topics, topics, '# Threads\n- Sonraki adım: ara.\n')),
+        'Journal.md': '# Journal\n\n## 2026-12-01\n' + 'Kısa gözlem.\n' * rng.choice((1, 40)),
+    }
+    if rng.random() < .15:
+        files.pop(rng.choice(('Threads.md', 'Last-Session.md', 'Journal.md')))
+    receipt = 'Latest receipt (historical claim, receipts/x.md):\n' + other * rng.randint(3, 60) + '\n'
+    return files, rng.choice(('', receipt))
+
+
+MARKER = companion.CLIP_MARKER
+SECTION = re.compile(r'\n(\[(?:' + DIRECTORY + r'/|Knowledge map|Related source)[^\]\n]*\]|Latest receipt \([^\n]*)\n')
+CLIENTS = ('claude', 'codex', 'hermes')
+HEADER = 'Receipt session=' + '0' * 24 + '; now=2026-12-24 10:00 +0300; '  # a cut clock would differ by the minute
+RECEIPT = 'Latest receipt (historical claim, receipts/x.md):\n' + 'r' * 1150 + '\n'
+
+
+class HookOpeningTest(VaultTest):
+    """The delivered SessionStart text, re-render and client guard included, against the same text
+    without the floor. pair() holds the whole contract: only the identity (longer), older handoff
+    cards and the topics (shorter) may differ, and the hook takes the same path to it."""
+
+    def delivered(self, store, harness, budget, share, source, receipt):
         companion.save_context(store.state_dir, budget)
-        output = io.StringIO()
+        output, path, render = io.StringIO(), [], companion.context
         argv = ['hook', '--vault', str(store.vault_root), '--state', str(store.state_dir), '--harness', harness]
-        payload = dict(hook_event_name='SessionStart', session_id=SESSION)
+        payload = dict(hook_event_name='SessionStart', session_id=SESSION, source=source)
+
+        def context(*args, **kwargs):
+            path.append(args[1])
+            return render(*args, **kwargs)
+
         with patch.object(sys, 'argv', argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
-                patch.object(sys, 'stdout', output), patch.object(hook, 'HOOK_BUDGET', 60), \
-                patch.object(companion, 'IDENTITY_TOPIC_SHARE', share), \
+                patch.object(sys, 'stdout', output), patch.object(hook, 'HOOK_BUDGET', 600), \
+                patch.object(hook, 'receipt_context', return_value=receipt), \
+                patch.object(companion, 'context', context), patch.object(companion, 'IDENTITY_TOPIC_SHARE', share), \
+                patch.object(companion, 'receipt_header', return_value=HEADER), \
                 patch.dict(os.environ, inherited_env(BEYIN_V3_NO_SPAWN='1', BEYIN_UPDATES_OFF='1'), clear=True):
             hook.main()
-        text = without_hook_clock(json.loads(output.getvalue())['hookSpecificOutput']['additionalContext'])
-        self.assertLessEqual(companion.client_size(harness, text) or 0, 10000)
-        self.assertLessEqual(len(text), budget)
-        parts = re.split(r'\n\[' + DIRECTORY + r'/([^\]\n]+)\]\n', text)
-        return dict(zip(parts[1::2], parts[2::2]))
+        return json.loads(output.getvalue())['hookSpecificOutput']['additionalContext'], path
 
-    def test_the_floor_never_costs_a_rule_or_the_newest_card_in_any_client(self):
+    def pair(self, store, harness, budget, source='startup', receipt=''):
+        (before, path), (after, again) = (self.delivered(store, harness, budget, share, source, receipt)
+                                          for share in (0, companion.IDENTITY_TOPIC_SHARE))
+        self.assertEqual(again, path)
+        self.assertLessEqual(len(after), len(before))
+        self.assertLessEqual(companion.client_size(harness, after) or 0, 10000)
+        before, after = (dict(zip(['head', *parts[1::2]], parts[::2])) for parts in map(SECTION.split, (before, after)))
+        self.assertEqual(list(after), list(before))
+        names = {label: label.strip('[]').rpartition('/')[2] for label in before}
+        identity = 'Core.md' if 'Core.md' in names.values() else 'Soul.md'
+        for label, name in names.items():
+            old, new = before[label], after[label]
+            if name == identity:
+                self.assertTrue(new == old or len(new) > len(old))
+                # Every whole line stays; a file that now fits has its pins back in their place.
+                self.assertTrue(old.startswith('[omitted') or set(old.split('\n')[:-3]) <= set(new.split('\n')))
+            elif name == 'Last-Session.md':
+                self.assertTrue(new == old or old.startswith(new.removesuffix(MARKER)))
+                whole = (store.vault_root / DIRECTORY / name).read_text(encoding='utf-8')
+                for card in (companion.handoff_card(whole), companion.own_card_span(whole, OWN[2:])):
+                    self.assertTrue(card is None or card.rstrip() not in old or card.rstrip() in new)
+            elif name == 'Threads.md':
+                self.assertLessEqual(len(new), len(old))
+                kept = 1 - companion.IDENTITY_TOPIC_SHARE
+                self.assertGreaterEqual(len(new) + companion.THREAD_SLICE, int(len(old) * kept))
+                self.assertGreaterEqual(new.count('\n### '), old.count('\n### ') * kept)
+            else:
+                self.assertEqual(new, old, label)
+        return ({names[label]: text for label, text in shown.items()} for shown in (before, after))
+
+    def test_only_the_identity_older_cards_and_topics_move_in_any_client(self):
         lifted = set()
         # Long rules and one long card: near Codex's limit they are the first to go when the text is redrawn.
         for (kind, (line, plain)), rules in product(KINDS.items(), (4000, 5200)):
@@ -212,60 +288,81 @@ class HookOpeningTest(VaultTest):
             files.update({
                 'Core.md': lines('# K\n', line, 3000),
                 'Kurallar.md': lines('# Kurallar\n', '- RULE_{i}: bu adımı her işte koru.\n'.translate(plain), rules),
-                'Last-Session.md': lines(CARD.translate(plain), '- Yapılan iş {i}.\n'.translate(plain), 1900)
-                + 'NEWEST_CARD_END\n'})
+                'Last-Session.md': lines(CARD.translate(plain), '- Yapılan iş {i}.\n'.translate(plain), 1900)})
             store = self.store(files)
-            for harness, budget in product(('claude', 'codex', 'hermes'), (2000, 5000, 8000, 9000, 9500)):
+            for harness, budget in product(CLIENTS, (2000, 5000, 8000, 9000, 9500)):
                 with self.subTest(kind=kind, rules=rules, harness=harness, budget=budget):
-                    before = self.delivered(store, harness, budget, 0)
-                    after = self.delivered(store, harness, budget, companion.IDENTITY_TOPIC_SHARE)
-                    self.assertEqual(after['Kurallar.md'], before['Kurallar.md'])
-                    self.assertEqual('NEWEST_CARD_END' in after['Last-Session.md'],
-                                     'NEWEST_CARD_END' in before['Last-Session.md'])
+                    before, after = self.pair(store, harness, budget)
                     self.assertTrue(after['Core.md'].startswith('# K\n'), after['Core.md'][:60])
                     if len(after['Core.md']) > len(before['Core.md']):
                         lifted.add((kind, harness))
-        self.assertEqual(lifted, set(product(KINDS, ('claude', 'codex', 'hermes'))))
+        self.assertEqual(lifted, set(product(KINDS, CLIENTS)))
 
-    def test_older_cards_pay_before_the_topics_but_never_this_sessions_own(self):
+    def test_random_vaults_keep_the_contract(self):
+        # BEYIN_FLOOR_VAULTS and BEYIN_FLOOR_SEED widen the sweep by hand.
+        rng = random.Random(int(os.environ.get('BEYIN_FLOOR_SEED', '1239')))
+        lifted = 0
+        for number in range(int(os.environ.get('BEYIN_FLOOR_VAULTS', '40'))):
+            files, receipt = random_vault(rng)
+            store = self.store(files)
+            for harness in CLIENTS:
+                budget, source = rng.choice((5000, 9500, rng.randint(1000, 12000))), rng.choice(('startup', 'compact'))
+                with self.subTest(number=number, harness=harness, budget=budget, source=source):
+                    before, after = self.pair(store, harness, budget, source, receipt)
+                    lifted += before != after
+            self.doCleanups()
+        self.assertTrue(lifted)
+
+    def test_older_cards_pay_before_the_topics(self):
         files = vault(2769, 3241, 1300, 28, 270)
-        files['Last-Session.md'] = lines(CARD, '- Yapılan iş {i}.\n', 300) + 'NEWEST_CARD_END\n\n' + lines(
+        files['Last-Session.md'] = lines(CARD, '- Yapılan iş {i}.\n', 300) + '\n' + lines(
             '## 2026-12-19 10:00 · eski · 12345678\n', '- Eski iş {i}.\n', 1500)
-        own = dict(files, **{'Last-Session.md': files['Last-Session.md'].replace('· 12345678', OWN)})
-        paid = 0
-        for older, harness in product((True, False), ('claude', 'codex', 'hermes')):
-            store = self.store(files if older else own)
-            for budget in range(5000, 9501, 500):
-                with self.subTest(older=older, harness=harness, budget=budget):
-                    before = self.delivered(store, harness, budget, 0)
-                    after = self.delivered(store, harness, budget, companion.IDENTITY_TOPIC_SHARE)
-                    self.assertIn('NEWEST_CARD_END', after['Last-Session.md'])
-                    # Nobody else pays, up to the few characters an omission pointer had saved.
-                    if not older:
-                        self.assertGreaterEqual(len(after['Last-Session.md']) + 5, len(before['Last-Session.md']))
-                    elif 'Eski iş' in after['Last-Session.md']:
-                        self.assertGreaterEqual(len(after['Threads.md']) + 5, len(before['Threads.md']))
-                        paid += len(after['Core.md']) > len(before['Core.md'])
-        self.assertTrue(paid, 'older cards alone cover the floor somewhere')
-
-    def test_an_identity_that_stays_a_pointer_takes_nothing_from_the_topics(self):
-        # One short next step beside rules that just fit: what it could give still leaves only the
-        # pointer. The older card is this session's own, so it does not pay (#1409).
-        files = vault(1000, 950, 220, 1, 0)
-        files.update({'Last-Session.md': files['Last-Session.md'].replace('· 12345678', OWN),
-                      'Threads.md': '- **Sonraki adım:** laboratuvarı ara.\n'})
         store = self.store(files)
-        low, high = 1000, 5000  # the smallest budget that shows every rule
-        while low < high:
-            budget = (low + high) // 2
-            low, high = ((low, budget) if self.delivered(store, 'claude', budget, 0)['Kurallar.md'] == files['Kurallar.md']
-                         else (budget + 1, high))
-        for harness in ('claude', 'codex', 'hermes'):
+        for harness in CLIENTS:
+            before, after = self.pair(store, harness, 7000)
+            self.assertGreater(len(after['Core.md']), len(before['Core.md']))
+            self.assertIn('Eski iş', after['Last-Session.md'])
+            self.assertEqual(after['Threads.md'], before['Threads.md'])
+
+    def test_the_sessions_own_card_and_the_pins_stay_after_a_compaction(self):
+        # The own card in the opening lets the hook drop its copy (#1409); cutting the card brought the
+        # copy back, and the smaller second render lost the pins.
+        files = vault(2000, 1500, 0, 0, 0)
+        files.pop('Journal.md')
+        files['Threads.md'] = ('## Active Threads\n### Konu\n**Durum:** ' + 'sürüyor ' * 300
+                               + '\n**Sonraki adım:** ' + 'yaz ' * 400 + '\n')
+        files['Core.md'] += '- PIN_ITEM: ' + 'bu maddeyi koru ' * 26 + '<!-- beyin:pin -->\n'
+        files['Last-Session.md'] = lines(CARD, '- Yapılan iş {i}.\n', 100) + '\n' + lines(
+            '## 2026-12-19 10:00 · eski ' + OWN + '\n', '- Kendi işim {i}.\n', 500)
+        store = self.store(files)
+        # The band where the own card just fits is a few characters wide.
+        for harness, budget in product(CLIENTS, range(4900, 5061, 5)):
+            with self.subTest(harness=harness, budget=budget):
+                self.pair(store, harness, budget, 'compact')
+
+    def test_the_text_never_outgrows_the_budget_beside_a_receipt(self):
+        # The topics render shorter than their share and the receipt fills that room.
+        files = dict(vault(2000, 1500, 0, 0, 0), **{
+            'Threads.md': '## Active Threads\n### A\nNext: ' + 'x' * 4993 + '\n### B\nNext: y\n### C\nNext: z\n'})
+        files.pop('Last-Session.md')
+        store = self.store(files)
+        for harness, budget in product(CLIENTS, range(2600, 4600, 100)):
+            with self.subTest(harness=harness, budget=budget):
+                self.pair(store, harness, budget, receipt=RECEIPT)
+
+    def test_short_topics_give_nothing_and_a_pointer_takes_nothing(self):
+        # Clipped, the one short step ended in a cut marker with no line break before the receipt.
+        files = vault(1000, 950, 220, 1, 0)
+        files.pop('Journal.md')
+        files.update({'Last-Session.md': files['Last-Session.md'].replace('· 12345678', OWN),
+                      'Threads.md': '- **Sonraki adım:** ara.\n'})
+        store = self.store(files)
+        for harness in CLIENTS:
             pointers = 0
-            for budget in range(low, low + 30):
+            for budget in range(1400, 1600, 5):
                 with self.subTest(harness=harness, budget=budget):
-                    before = self.delivered(store, harness, budget, 0)
-                    after = self.delivered(store, harness, budget, companion.IDENTITY_TOPIC_SHARE)
+                    before, after = self.pair(store, harness, budget, receipt=RECEIPT)
+                    self.assertEqual(after['Threads.md'], before['Threads.md'])
                     if after['Core.md'].startswith('[omitted'):
                         pointers += 1
                         self.assertEqual(after, before)

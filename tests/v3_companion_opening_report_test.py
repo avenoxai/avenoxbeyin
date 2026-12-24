@@ -94,6 +94,8 @@ class OpeningReportTest(unittest.TestCase):
         report = {}
         return companion.context(self.store, budget, '0' * 24, 'claude', report=report), report
 
+    # The pointer alone, without the identity's floor (#1239) that lifts most of these.
+    @mock.patch.object(companion, 'IDENTITY_TOPIC_SHARE', 0)
     @mock.patch.object(companion, 'datetime')
     def test_pointer_replaces_only_shares_too_small_for_an_excerpt(self, clock):
         # Both openings include the current local minute in their text.
@@ -115,9 +117,6 @@ class OpeningReportTest(unittest.TestCase):
                     self.assertEqual(set(entries), set(files))
                     omitted = {name for name, item in entries.items() if item['omitted']}
                     omitted_seen |= {(shape, name) for name in omitted}
-                    if budget >= 2500:
-                        # The identity that opens keeps its floor (#1239), even one short line.
-                        self.assertFalse(omitted & companion.IDENTITY)
                     if not omitted:
                         self.assertEqual(text, before)
                     now, then = sections(text), sections(before)
@@ -134,9 +133,10 @@ class OpeningReportTest(unittest.TestCase):
                                                 or '[omitted: read source]'.startswith(now[name]), now[name])
                         else:
                             self.assertGreaterEqual(len(now[name]), len(then[name]), name)
-        # The field shapes still starve the journal; the identity only in the smallest opening.
-        self.assertTrue({('field_one', 'Journal.md'), ('field_two', 'Journal.md'), ('field_two', 'Core.md'),
-                         ('soul_only', 'Journal.md')} <= omitted_seen, omitted_seen)
+        # The field shapes starve the identity even when it is one short line: its own size
+        # never earns it room beside the protected core, which is what doctor has to say.
+        self.assertTrue({('field_one', 'Core.md'), ('field_two', 'Core.md'),
+                         ('short_identity', 'Core.md'), ('soul_only', 'Soul.md')} <= omitted_seen, omitted_seen)
         self.assertNotIn(('roomy', 'Core.md'), omitted_seen)
 
     def test_doctor_status_names_what_it_measured(self):

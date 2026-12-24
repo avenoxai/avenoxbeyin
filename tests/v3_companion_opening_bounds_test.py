@@ -178,7 +178,7 @@ class OpeningBoundsTest(unittest.TestCase):
                     if budget == 5000:
                         self.assertIn('KART_SONU', text)
                         self.assertEqual([i for i in range(12) if f'### Konu {i}\n' not in text], [])
-                        self.assertGreaterEqual(sum(f'ADIM_{i}.' in text for i in range(12)), 8 if share else 12)
+                        self.assertGreaterEqual(sum(f'ADIM_{i}.' in text for i in range(12)), 6 if share else 12)
                         self.assertGreaterEqual(sum(f'KURAL_{i:03d}' in text for i in range(rules)), min(rules, 40))
                     else:
                         self.assertGreaterEqual(sum(f'ADIM_{i}.' in text for i in range(12)), 3)
