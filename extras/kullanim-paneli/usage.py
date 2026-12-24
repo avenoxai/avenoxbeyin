@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from statistics import median
 import threading
 import time
 
@@ -616,7 +617,7 @@ def summary(state, days=30, project=None, day=None, hour=None, projects_dir=None
         out['acilis'] = {
             'oturum': len(starts),
             'ortalama_baglam': round(sum(ctx_values) / n) if starts else None,
-            'medyan_baglam': sorted(ctx_values)[len(ctx_values) // 2] if ctx_values else None,
+            'medyan_baglam': round(median(ctx_values)) if ctx_values else None,
             'en_buyuk': max(ctx_values) if ctx_values else None,
             'parcalar': sorted(({'ad': k, 'ortalama_karakter': round(v / n)} for k, v in parts_total.items()),
                                key=lambda x: -x['ortalama_karakter']),
