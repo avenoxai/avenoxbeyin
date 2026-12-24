@@ -207,6 +207,17 @@ class UsagePrivacyAndMetricsTest(unittest.TestCase):
         stats = usage.summary(self.state, days=0, project='other-project', projects_dir=self.projects, now=self.now)
         self.assertEqual((stats['araclar'], stats['hooklar']), ([], []))
 
+    def test_opening_median_of_an_even_count_is_between_the_two_middle_sessions(self):
+        for name, tokens in (('a', 10_000), ('b', 90_000)):
+            _write_jsonl(self.projects / 'iki-oturum' / f'iki-{name}.jsonl', [
+                {'type': 'user', 'timestamp': '2026-11-30T12:00:00Z', 'message': {'role': 'user', 'content': 'x'}},
+                {'type': 'assistant', 'timestamp': '2026-11-30T12:00:05Z', 'requestId': 'req-iki-' + name,
+                 'message': {'id': 'msg-iki-' + name, 'model': 'claude-sonnet-4-5',
+                             'usage': {'input_tokens': tokens, 'output_tokens': 1}}}])
+        usage.ingest(self.state, projects_dir=self.projects)
+        opening = usage.summary(self.state, days=0, project='iki-oturum', projects_dir=self.projects, now=self.now)['acilis']
+        self.assertEqual((opening['oturum'], opening['ortalama_baglam'], opening['medyan_baglam']), (2, 50_000, 50_000))
+
     def test_ingest_stores_no_raw_message_text_and_counts_accurately(self):
         # Eski şemadan kalma prompts tablosu varsa bile silindiğini doğrula
         self.state.mkdir(parents=True, exist_ok=True)
