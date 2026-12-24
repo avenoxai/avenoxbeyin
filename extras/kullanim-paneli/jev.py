@@ -133,7 +133,7 @@ def load_price(price_path=None):
     """jev-fiyat.json: dolar / milyon token. Dosya yoksa ya da değer sayı değilse None."""
     target = Path(price_path) if price_path is not None else (Path(__file__).resolve().parent / PRICE_NAME)
     try:
-        raw = json.loads(target.read_text(encoding='utf-8'))
+        raw = json.loads(target.read_text(encoding='utf-8-sig'))  # PowerShell 5.1 BOM yazar
     except (OSError, ValueError):
         raw = {}
     if not isinstance(raw, dict):

@@ -413,6 +413,13 @@ class JevStatsTest(unittest.TestCase):
         self.assertTrue(priced['fiyat_var'])
         self.assertAlmostEqual(priced['usd'], 3500 * 2.0 / 1e6 + 300 * 10.0 / 1e6)
 
+    def test_price_file_saved_with_a_bom_is_read(self):
+        price_file = self.state / 'fiyat.json'
+        price_file.write_text('{"usd_per_million_input_tokens": 2.0}', encoding='utf-8-sig')
+        priced = jev.summary(self.state, now=self.now, price_path=price_file)
+        self.assertTrue(priced['fiyat_var'])
+        self.assertAlmostEqual(priced['usd'], 3500 * 2.0 / 1e6)
+
 
 class PanelServerAndCliTest(unittest.TestCase):
     def setUp(self):
