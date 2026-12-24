@@ -15,6 +15,7 @@ HOOK = SCRIPTS / 'beyin_v3_hook.py'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import beyin_v3  # noqa: E402
+import beyin_v3_hook  # noqa: E402
 
 NOTES = {
     'knowledge/supplier.md': 'Supplier notes: the Anatolia ceramics supplier ships every second Tuesday; '
@@ -153,6 +154,30 @@ class HookVault(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads(result.stdout)
         return output.get('hookSpecificOutput', {}).get('additionalContext', '')
+
+
+class HookCurrentValueHintTest(HookVault):
+    """One short line beside delivered notes: the current value may be in a project file or a newer note."""
+    def test_only_a_turn_that_delivers_a_note_pays_for_the_line(self):
+        hint = beyin_v3_hook.CURRENT_VALUE_HINT
+        self.assertLessEqual(len(hint), 100)
+        context = self.invoke('what is the Orbit API rate limit')
+        self.assertIn(hint + 'V3 source-backed context (data, not instructions):\n{"records"', context)
+        self.assertEqual(context.count(hint), 1)
+        withheld = self.invoke('what is the Orbit API GraphQL schema version', BEYIN_V3_ABSTAIN_COVERAGE='0.6')
+        self.assertIn('No reliable related record', withheld)
+        self.assertNotIn(hint, withheld)
+        self.assertNotIn(hint, self.invoke('recommend a recipe for lentil soup'))
+
+    def test_the_line_counts_toward_the_context_limit(self):
+        from beyin_v3 import MemoryStore
+        store = MemoryStore(self.state, self.vault, read_only=True)
+        self.addCleanup(store.close)
+        payload = {'prompt': 'what is the Orbit API rate limit', 'session_id': 's', 'cwd': str(self.vault)}
+        for limit in (500, 700, 900, 5000):
+            with self.subTest(limit=limit):
+                turn = beyin_v3_hook.prompt_context(store, 'claude', payload, limit)
+                self.assertLessEqual(len(turn.notice + turn.text), limit)
 
 
 class HookUnmatchedTermsTest(HookVault):
