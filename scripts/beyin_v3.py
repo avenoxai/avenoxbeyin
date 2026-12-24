@@ -2958,6 +2958,25 @@ def main(argv=None, return_result=False, outside_check=True):
                 if not fill_valid:
                     raise ValueError(context_fill.CONTEXT_FILL_FILE + ' in the runtime state is invalid; fix or remove it first')
                 context_fill.check_config(dict(current_fill, **fill_changes))
+            # The flag of these four switches also repairs a damaged file (#1770). A file that cannot be
+            # kept refuses here, before anything is saved; the others are kept before the first state write.
+            damaged = []
+            if args.parallel_sessions is not None:
+                import beyin_v3_parallel as parallel
+                damaged.append(preferences.damaged_switch(state, parallel.SETTINGS_FILE, parallel.read_settings))
+            if args.context_dedupe is not None:
+                import beyin_v3_dedupe as dedupe
+                damaged.append(preferences.damaged_switch(state, dedupe.SETTINGS_FILE, dedupe.read_file))
+            if args.project_context is not None:
+                from beyin_v3_bridge import project_context_settings
+                damaged.append(preferences.damaged_switch(state, 'project-context.json', project_context_settings))
+            if args.hermes_attended_platform or args.hermes_unattended_platform or args.hermes_reset_platforms:
+                try:
+                    import beyin_v3_hermes as hermes_settings
+                    damaged.append(preferences.damaged_switch(state, hermes_settings.SETTINGS_FILE,
+                                                              hermes_settings.read_platforms))
+                except ImportError:
+                    pass  # named below, where the setting is written
             changes = {key: getattr(args, key) for key in ('interval_minutes', 'context_mode', 'context_chars') if getattr(args, key) is not None}
             if args.auto_sync is not None:
                 changes['auto_sync'] = args.auto_sync == 'on'
@@ -3000,6 +3019,9 @@ def main(argv=None, return_result=False, outside_check=True):
             result = {'status': 'saved' if changes or args.profile or (args.exclude_component or args.include_component) else 'current',
                       'preferences': settings, 'excluded_components': result_excluded,
                       'model_calls': False, 'timer_installed': False}
+            for path in filter(None, damaged):
+                settings_notices.append(path.name + ' bozuktu; eski hali ' + preferences._keep_beside(path, link=False).name +
+                                        ' adiyla yaninda saklandi.')
             if fill_changes:
                 cfg = dict(current_fill, **fill_changes)
                 context_fill.save_config(state, cfg)
@@ -3049,11 +3071,14 @@ def main(argv=None, return_result=False, outside_check=True):
             result['update_notifications'] = releases.preferences(state, None if args.update_notifications is None else args.update_notifications == 'on')
             if args.update_notifications is not None:
                 result['status'] = 'saved'
-            from beyin_v3_bridge import read_project_context, save_project_context
+            from beyin_v3_bridge import project_context_settings, save_project_context
             if args.project_context is not None:
                 save_project_context(state, args.project_context == 'on')
                 result['status'] = 'saved'
-            result['project_context'] = 'on' if read_project_context(state) else 'off'
+            project_on, project_valid = project_context_settings(state)
+            result['project_context'] = 'on' if project_on else 'off'
+            if not project_valid:
+                result['project_context_notice'] = 'project-context.json gecersiz; proje oturum basi baglami kapali sayiliyor.'
             # Machine-local and rollback-safe like companion limits: never a .beyin-preferences.json key.
             if hygiene_changes:
                 result['hygiene'] = hygiene.save_settings(state, hygiene_changes)

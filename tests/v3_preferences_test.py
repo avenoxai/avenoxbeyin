@@ -27,10 +27,10 @@ class PreferencesTest(unittest.TestCase):
         self.vault = self.root / 'Örnek Vault'; self.vault.mkdir()
         self.state = self.root / 'state'
 
-    def cli(self, *args):
+    def cli(self, *args, **env):
         result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'),
             '--vault', str(self.vault), '--state', str(self.state), *args],
-            capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
+            capture_output=True, text=True, encoding='utf-8', env=inherited_env(**env), timeout=HANG_GUARD)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -428,6 +428,113 @@ class PreferencesTest(unittest.TestCase):
         self.assertTrue((self.state / 'context-dedupe.json').exists())
         self.cli('preferences', '--context-dedupe', 'off')
         self.assertEqual(self.cli('preferences')['context_dedupe'], 'off')
+
+    # The machine-local switches whose own flag may replace a damaged file (#1770).
+    SWITCHES = {
+        'parallel-sessions.json': (('--parallel-sessions', 'on'), {'schema': 1, 'enabled': True}),
+        'context-dedupe.json': (('--context-dedupe', 'off'), {'schema': 1, 'enabled': False}),
+        'project-context.json': (('--project-context', 'on'), {'schema': 1, 'enabled': True}),
+        'hermes-platforms.json': (('--hermes-attended-platform', 'slack'),
+                                  {'schema': 1, 'attended': ['slack'], 'unattended': []}),
+    }
+
+    def refused(self, *args):
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault),
+                                 '--state', str(self.state), 'preferences', *args],
+                                capture_output=True, text=True, encoding='utf-8', env=inherited_env(), timeout=HANG_GUARD)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_a_damaged_switch_is_kept_beside_and_named_before_its_flag_replaces_it(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        self.state.mkdir()
+        flags = []
+        for name, (flag, _) in self.SWITCHES.items():
+            (self.state / name).write_bytes(b'{broken ' + name.encode())
+            os.chmod(self.state / name, 0o644)
+            flags += flag
+        saved = self.cli('preferences', *flags)
+        human = beyin_entry.human_result(saved, 'preferences')
+        for name, (_, value) in self.SWITCHES.items():
+            with self.subTest(name):
+                self.assertEqual(json.loads((self.state / name).read_text(encoding='utf-8')), value)
+                kept = list(self.state.glob(name + '.invalid-*'))
+                self.assertEqual([path.read_bytes() for path in kept], [b'{broken ' + name.encode()])
+                if os.name != 'nt':
+                    self.assertEqual(kept[0].stat().st_mode & 0o777, 0o600)
+                self.assertEqual(len([line for line in saved['settings_notices'] if kept[0].name in line]), 1)
+                self.assertIn(kept[0].name, human)
+        # A sound file is written as before: no copy, no notice.
+        listing = sorted(os.listdir(self.state))
+        self.assertNotIn('settings_notices', self.cli('preferences', *flags))
+        self.assertEqual(sorted(os.listdir(self.state)), listing)
+
+    def test_a_reset_and_the_dedupe_variable_do_not_lose_a_damaged_switch(self):
+        self.state.mkdir()
+        (self.state / 'hermes-platforms.json').write_bytes(b'{broken')
+        self.cli('preferences', '--hermes-reset-platforms')
+        self.assertFalse((self.state / 'hermes-platforms.json').exists())
+        # The variable answers for the switch without reading its file; the file is still damaged.
+        # The nesting is too deep to parse, which is not a ValueError.
+        deep = b'[' * 200000
+        (self.state / 'context-dedupe.json').write_bytes(deep)
+        self.cli('preferences', '--context-dedupe', 'off', BEYIN_V3_CONTEXT_DEDUPE='1')
+        for name, raw in (('hermes-platforms.json', b'{broken'), ('context-dedupe.json', deep)):
+            self.assertEqual([path.read_bytes() for path in self.state.glob(name + '.invalid-*')], [raw], name)
+
+    def test_a_switch_that_cannot_be_kept_refuses_before_anything_is_saved(self):
+        self.state.mkdir()
+        target = self.root / 'elsewhere.json'
+        target.write_text('{"schema": 1, "enabled": true}', encoding='utf-8')
+        for name, (flag, _) in self.SWITCHES.items():
+            path = self.state / name
+            for kind in ('folder', 'link', 'dangling link', 'unreadable', 'refused value'):
+                with self.subTest(name=name, kind=kind):
+                    extra = ('--auto-sync', 'off')
+                    if kind == 'folder':
+                        path.mkdir()
+                    elif kind.endswith('link'):
+                        try:
+                            path.symlink_to(target if kind == 'link' else self.root / 'missing.json')
+                        except OSError:
+                            continue  # Windows without the symlink privilege
+                    else:
+                        path.write_bytes(b'{broken')
+                        if kind == 'refused value':
+                            extra = ('--context-chars', '50')
+                        elif os.name == 'nt' or os.geteuid() == 0:
+                            path.unlink()
+                            continue
+                        else:
+                            path.chmod(0)
+                    before = os.lstat(path)
+                    output = self.refused(*flag, *extra)
+                    if kind != 'refused value':
+                        self.assertIn(name, output)
+                    self.assertEqual(os.lstat(path)[:4], before[:4], 'mode, inode and links are as they were')
+                    self.assertEqual([entry for entry in os.listdir(self.state) if entry.startswith(name)], [name])
+                    self.assertFalse((self.vault / '.beyin-preferences.json').exists())
+                    if kind == 'folder':
+                        path.rmdir()
+                    else:
+                        path.unlink()
+        self.assertEqual(target.read_text(encoding='utf-8'), '{"schema": 1, "enabled": true}')
+
+    def test_a_damaged_project_context_switch_is_named_like_the_others(self):
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import beyin_entry
+        self.state.mkdir()
+        path = self.state / 'project-context.json'
+        for raw in (b'{broken', b'[true]', b'{"schema": 1, "enabled": "yes"}'):
+            path.write_bytes(raw)
+            current = self.cli('preferences')
+            self.assertEqual(current['project_context'], 'off')
+            self.assertIn('project-context.json', current.get('project_context_notice', ''))
+            self.assertIn('project-context.json', beyin_entry.human_result(current, 'preferences'))
+            self.assertEqual(path.read_bytes(), raw)
+        path.write_bytes(b'{"enabled": true}')
+        self.assertNotIn('project_context_notice', self.cli('preferences'))
 
     def test_hygiene_opt_ins_are_machine_local_and_rollback_safe(self):
         # V3.5.1 and older validate() reject any other .beyin-preferences.json key, so a
