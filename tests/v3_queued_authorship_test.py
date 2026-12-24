@@ -109,6 +109,23 @@ class QueuedAuthorshipTest(unittest.TestCase):
                 texts, left_out = self.read([said('Kule çiz', 0), record])
                 self.assertEqual((texts['backfill'][0], left_out), ('Kule çiz', record in unsure))
 
+    def test_two_rows_of_one_message_count_once_and_a_repeated_message_every_time(self):
+        def user(second, text=SAID, **extra):
+            return said(text, second, **extra)
+        later = queued(second=59)
+        for name, rows, times in (
+                ('queue, then turn', [queued(second=5), user(5)], 1), ('turn, then queue', [user(5), queued(second=6)], 1),
+                ('a pair, then the same text again', [user(1), queued(second=2), user(3)], 2),
+                ('the same text, then a pair', [queued(second=1), queued(second=2), user(2)], 2),
+                ('two pairs', [user(1), queued(second=1), user(2), queued(second=2)], 2),
+                ('typed again while the agent starts', [user(1), later], 2), ('typed twice', [user(1), user(2)], 2),
+                ('queued twice', [queued(second=1), queued(second=2)], 2),
+                ('two sessions', [queued(second=5), user(5, sessionId='other')], 2),
+                ('not typed, then typed', [queued(second=5, on_attachment={'textNotTyped': True}), user(5)], 1)):
+            with self.subTest(name):
+                texts, _ = self.read(rows)
+                self.assertEqual({reader: len(found) for reader, found in texts.items()}, dict.fromkeys(texts, times))
+
 
 if __name__ == '__main__':
     unittest.main()
