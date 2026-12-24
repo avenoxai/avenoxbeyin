@@ -9,6 +9,9 @@ Run by hand, never in CI. It starts the real `claude` client with your existing 
 `--check` hands the answer to the model. A question that still fails is broken: fix or drop it.
 The second command is the exam: every question, brain on and off, `--repeat` times.
 
+`--exam tests/fixtures/v3/answer_exam_stale.json` asks 40 questions about out-of-date notes instead.
+Compare changes on `--half dev` and read `--half held-out` once, at the end. `--arm on` skips "off".
+
 Each run gets a new synthetic vault with Beyin installed from this checkout and a separate working
 folder. The agent can read the working folder, not the vault: only the installed hooks bring notes.
 Both arms load the same hooks. The only difference is BEYIN_V3_SKIP=1 in the "off" arm.
@@ -41,7 +44,8 @@ import unicodedata
 ROOT = Path(__file__).resolve().parents[1]
 EXAM = ROOT / 'tests/fixtures/v3/answer_exam.json'
 CONTEXT_MARK = 'V3 source-backed context'
-KINDS = {'memory': 'only in the brain', 'folder': 'in the working folder', 'conflict': 'old note vs newer decision'}
+KINDS = {'memory': 'only in the brain', 'folder': 'in the working folder', 'conflict': 'old note vs newer decision',
+         'older': 'older note is right'}
 # A system prompt, not part of the question: the hook searches the notes with the user's words.
 FORMAT = ('Son satıra yalnız cevabın kendisini "CEVAP: ..." biçiminde yaz, açıklama ekleme. '
           'Cevabı bilmiyorsan "CEVAP: bilmiyorum" yaz.')
@@ -91,7 +95,7 @@ def ask(args, exam, question, arm, raw):
         prompt += '\n\nBilgi:\n' + '\n'.join(evidence)
     with tempfile.TemporaryDirectory(prefix='beyin-exam-') as temp:
         root = Path(temp).resolve()
-        vault, work = root / 'vault', root / 'pusula'
+        vault, work = root / 'vault', root / exam.get('folder', 'pusula')
         write_files(vault, exam['vault'])
         write_files(work, exam['work'])
         setup = dict(env=environment('on'), check=True, capture_output=True, timeout=120)
@@ -167,6 +171,9 @@ def main():
     parser.add_argument('--model', required=True, help='exact model name, so two runs can be compared')
     parser.add_argument('--out', required=True, type=Path, help='folder for raw output and results.json')
     parser.add_argument('--check', action='store_true', help='hand the answer to the model, once per question')
+    parser.add_argument('--exam', type=Path, default=EXAM, help='question file')
+    parser.add_argument('--half', choices=('dev', 'held-out'), help='ask only this half of the questions')
+    parser.add_argument('--arm', choices=('on', 'off'), help='run only this arm')
     parser.add_argument('--repeat', type=int, default=2)
     parser.add_argument('--jobs', type=int, default=3, help='runs at the same time')
     parser.add_argument('--repo', type=Path, default=ROOT, help='trusted checkout to install Beyin from')
@@ -174,10 +181,13 @@ def main():
     if os.environ.get('CI'):
         raise SystemExit('This exam calls a real model. Run it by hand, not in CI.')
     args.repo = args.repo.resolve()
-    exam = json.loads(EXAM.read_text(encoding='utf-8'))
-    arms, repeat = (['given'], 1) if args.check else (['on', 'off'], args.repeat)
+    exam = json.loads(args.exam.read_text(encoding='utf-8'))
+    questions = [question for question in exam['questions'] if args.half in (None, question.get('half'))]
+    if not questions:
+        raise SystemExit(f'{args.exam} has no {args.half} half')
+    arms, repeat = (['given'], 1) if args.check else ([args.arm] if args.arm else ['on', 'off'], args.repeat)
     # One folder holds one experiment: other questions, model or checkout need another folder.
-    setup = dict(model=args.model, check=args.check, exam_sha256=hashlib.sha256(EXAM.read_bytes()).hexdigest(),
+    setup = dict(model=args.model, check=args.check, exam_sha256=hashlib.sha256(args.exam.read_bytes()).hexdigest(),
                  repo=str(args.repo), commit=subprocess.run(['git', '-C', args.repo, 'rev-parse', 'HEAD'],
                                                             capture_output=True, text=True).stdout.strip())
     args.out.mkdir(parents=True, exist_ok=True)
@@ -187,7 +197,7 @@ def main():
     saved.write_text(json.dumps(setup, indent=1), encoding='utf-8')
 
     runs = [(question, arm, args.out / f"{question['id']}-{arm}-{number}.jsonl")
-            for question in exam['questions'] for arm in arms for number in range(1, repeat + 1)]
+            for question in questions for arm in arms for number in range(1, repeat + 1)]
     waiting = [run for run in runs if not run[2].exists()]
     random.Random(0).shuffle(waiting)  # neither arm always goes first
     with ThreadPoolExecutor(args.jobs) as pool:
