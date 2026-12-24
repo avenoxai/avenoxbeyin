@@ -727,7 +727,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertFalse([w for w in synced.get('warnings', []) if 'Kararlar' in str(w)])
 
     def test_instructions_ask_for_a_rewrite_not_an_append(self):
-        skill = (ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        skill = (ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8')  # its card steps
         installer = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
         for text in (skill, installer):
             text = ' '.join(text.split())

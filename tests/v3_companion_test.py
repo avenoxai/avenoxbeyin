@@ -95,10 +95,11 @@ class CompanionTest(unittest.TestCase):
         notice = next(line for line in self.hook().splitlines() if line.startswith('Memory hygiene:'))
         self.assertIn('coordinate compaction after other sessions finish', notice)
 
-        for relative in ('AGENTS.md', '.agents/skills/beyin/SKILL.md'):
+        for relative, opening in (('AGENTS.md', '`Memory hygiene:`'), ('.agents/skills/beyin/SKILL.md', '- Arşiv:'),
+                                  ('.claude/scripts/beyin_v3_rehber.py', '`Memory hygiene:` uyarısı varsa')):
             with self.subTest(file=relative):
                 text = (self.vault / relative).read_text(encoding='utf-8')
-                guidance = next(line for line in text.splitlines() if '`Memory hygiene:`' in line)
+                guidance = next(line for line in text.splitlines() if opening in line)
                 self.assertIn('arşivlemeyi diğer oturumlar bitene kadar ertele', guidance)
                 self.assertIn('yalnız ana companion', guidance)
                 self.assertIn('uyarı açıkça önerirse', guidance)

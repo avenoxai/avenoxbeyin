@@ -232,7 +232,8 @@ Jev kurulumun parcasi degildir ve varsayilan kapalidir. Kurulumdan sonra
 baska bir sey yapma. Kullanici acikca istemedikce acma, API anahtari isteme veya konuyu
 gundeme getirme.
 
-Kullanici isterse kurulu `.agents/skills/beyin/SKILL.md` icindeki Jev bolumunu ve
+Kullanici isterse kurulu `.agents/skills/beyin/SKILL.md` icindeki Jev bolumunu (dosya
+`beyin.py rehber jev` komutuna yonlendiriyorsa ciktisini da) ve
 `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md` adimlarini uygula
 (kurulu pakette `docs/` klasoru yoktur). Anahtar `TYPESAFE_API_KEY` ortam degiskeninde
 durur (OpenRouter yalniz kullanici acikca `jev on --provider openrouter` derse kullanilir; o zaman
