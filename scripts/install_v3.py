@@ -1995,7 +1995,9 @@ On an empty local context search, use a configured note-language hint to retry w
         baseline = base64.b64decode(item["installed_content"]) if item.get("installed_content") else None
         current_hash = digest(current)
         if current_hash == item["installed_hash"] or line_endings_only(baseline, current):
-            planned[name] = None if item["original"] is None else base64.b64decode(item["original"])
+            original = base64.b64decode(item["original"]) if item["original"] is not None else None
+            # A second machine found the synced module in place and recorded it as the user's own file.
+            planned[name] = None if gone and line_endings_only(original, current) else original
             preimage_hashes[name] = current_hash
             seen[name] = current
             removed.append(name)

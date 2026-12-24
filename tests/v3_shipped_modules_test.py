@@ -157,6 +157,19 @@ class ReplacedModuleTest(unittest.TestCase):
                     path.symlink_to(folder, target_is_directory=True)
                 self.assertTrue(self.update_and_back([GONE], lambda: (path / 'mine.txt').is_file()))
 
+    def test_a_second_machine_of_a_synced_vault_removes_the_module_too(self):
+        # Its install found the synced module in the vault and recorded those bytes as the user's own file.
+        self.vault, self.state = self.root / 'second/Kasa', self.root / 'second/state'
+        path = self.vault / GONE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(SOURCE.replace(b'\n', b'\r\n'))
+        self.run_cli(self.base / 'older/scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        self.assertIsNotNone(json.loads((self.state / 'v3-install.json').read_text(encoding='utf-8'))['files'][GONE]['original'])
+        result = self.run_cli(self.vault / 'beyin.py', 'update', '--package', self.new)
+        self.assertEqual((result['removed'], path.exists()), ([GONE], False))
+        self.run_cli(self.vault / 'beyin.py', 'rollback')
+        self.assertEqual(path.read_bytes(), SOURCE)
+
 
 if __name__ == '__main__':
     unittest.main()
