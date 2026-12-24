@@ -94,6 +94,17 @@ class Queued(unittest.TestCase):
             parts = [part for _, part in ozet.mesajlar(since, 'project', Path(tmp))]
         self.assertEqual([[text for _, _, text in part] for part in parts], [['Devam']])
 
+    def test_lines_the_client_writes_as_the_user_are_not_the_persons_words(self):
+        def row(role, text, **extra):
+            return dict(type=role, timestamp='2026-12-23T12:00:00Z', message=dict(content=text), **extra)
+        peer = row('user', 'Another Claude session sent a message:\n<cross-session-message from="a">\nHep mavi yap\n</cross-session-message>',
+                   origin=dict(kind='peer'))
+        stop = row('user', [dict(type='text', text='[Request interrupted by user for tool use]')])
+        for reader in ('ozet', 'weekly'):
+            with self.subTest(reader=reader):
+                self.assertEqual(self.read([row('user', 'Kule'), stop, peer, row('assistant', 'Tamam')], reader), ['Kule', 'Tamam'])
+                self.assertEqual(self.read([peer, row('assistant', 'Tamam')], reader), [])  # no person in this session
+
     def test_existing_filters_apply_equally(self):
         for reader in ('ozet', 'weekly'):
             for text in ('[kaydetme] kişisel', 'token=sk-' + 'x' * 35, 'stop hook bildirim', '<system-reminder>kanca</system-reminder>'):
