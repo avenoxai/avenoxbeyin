@@ -319,7 +319,7 @@ class WebKopruPackTest(unittest.TestCase):
         out = self.base / "OZET.md"
 
         def summary(front="", rule=None, source=True, note="id: maas\n", fact="facts:\n  tutar: TUTAR_KANARYA\n",
-                    shown=page, sync=True):
+                    shown=page, sync=True, after=None):
             home.write_text(shown, encoding="utf-8")
             policy.unlink(missing_ok=True)
             if rule:
@@ -329,12 +329,25 @@ class WebKopruPackTest(unittest.TestCase):
                 maas.write_text("---\n" + note + front + fact + "---\nNot.\n", encoding="utf-8")
             if sync:
                 SyncEngine(self.vault, state).sync()
+            if after:
+                after(SyncEngine(self.vault, state))
             out.unlink(missing_ok=True)
             result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
                                   "--out", str(out), "--json")
             return out.read_text(encoding="utf-8"), json.loads(result.stdout)
 
+        def restrict_in_the_index(engine):
+            record, = [r for r in engine.store._records() if r["id"] == "maas"]
+            engine.store.update_task("maas", record["revision"], {"remote_allowed": False})
+
+        def new_value(engine, index_only=True):
+            maas.write_text(maas.read_text(encoding="utf-8").replace("TUTAR_KANARYA", "TUTAR_YENI"), encoding="utf-8")
+            engine.sync(index_only=index_only)
+
         self.assertIn("TUTAR_KANARYA", summary()[0])
+        text = summary(after=lambda engine: new_value(engine, index_only=False))[0]
+        self.assertIn("TUTAR_YENI", text)
+        self.assertNotIn("TUTAR_KANARYA", text)
         for case in (dict(front="visibility: private\n"), dict(front="trust: untrusted\n"),
                      dict(front="remote_allowed: false\n"), dict(rule={"local_only_files": ["projects/acme/maas.md"]}),
                      dict(source=False),
@@ -342,7 +355,9 @@ class WebKopruPackTest(unittest.TestCase):
                      dict(fact="facts:\n  baska: 1\n"), dict(note="id: yonlendirme\n"),
                      # Values pasted over their cells: the page is still a homepage.
                      dict(front="visibility: private\n", shown=re.sub(r"<!--.*?-->", "", page)),
-                     dict(front="visibility: private\n", sync=False)):
+                     dict(front="visibility: private\n", sync=False),
+                     # The index restricts the source although its file does not; the page still shows the old value.
+                     dict(after=restrict_in_the_index), dict(after=new_value)):
             with self.subTest(**case):
                 text, report = summary(**case)
                 self.assertNotIn("TUTAR_KANARYA", text)

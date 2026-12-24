@@ -13167,14 +13167,15 @@ def _agent_untrusted(metadata, text):
 
 
 def _agent_index_private(text):
-    """True when sync indexes the note as private: `private: true`, `gizli: evet`, a private tag
-    or a case variant of `visibility` keep it out of hook context (#963), so out of this job too."""
-    from beyin_v3_sync import parse
+    """True when sync keeps the note out of hook context for its privacy, so out of this job too: indexed
+    as private (`private: true`, `gizli: evet`, a private tag, a case variant of `visibility`, #963), or
+    refused for a gate it cannot apply (`visibility: gizli`, `{"metadata": {"remote-allowed": false}}`)."""
+    from beyin_v3_sync import _PRIVACY_REFUSAL, parse
     try:
         metadata, _ = parse(text)
-    except (TypeError, ValueError, RecursionError):
-        return _agent_alias_private(text)
-    return metadata.get('visibility') == 'private'
+    except (TypeError, ValueError, RecursionError) as exc:
+        return bool(_PRIVACY_REFUSAL.match(str(exc))) or _agent_alias_private(text)
+    return metadata.get('visibility', 'internal') not in ('public', 'internal')
 
 
 def _agent_alias_private(text):
