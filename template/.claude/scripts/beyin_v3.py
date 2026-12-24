@@ -57,16 +57,29 @@ PRIVACY_ALIAS_KEYS = ("private", "gizli")
 # Folded spellings: `hayır`/`HAYIR` fold to "hayir", `yanlış`/`YANLIŞ` to "yanliş".
 PRIVACY_FALSY_VALUES = ("", "false", "no", "n", "off", "0", "hayir", "yok", "yanlis", "yanli\u015f")
 PRIVACY_TAG_KEYS = ("tags", "tag")
+_PRIVACY_GATE_KEYS = frozenset(("visibility", *PRIVACY_ALIAS_KEYS, *PRIVACY_TAG_KEYS))
+_TRUST_GATE_KEYS = frozenset(("trust", "status", "durum", "kind", "trusted", "untrusted"))
 # What people write for the same wish. These hide nothing; sync says so (_unread_privacy_wish).
 _PRIVACY_WISH_FLAGS = frozenset(("isprivate", "gizlinot", "confidential"))
 _PRIVACY_WISH_NAMES = frozenset(("gizlilik", "privacy", "görünürlük", "gorunurluk", "erişim", "erisim", "access"))
 _PRIVACY_WISH_VALUES = frozenset(("private", "gizli", "özel", "ozel", "secret", "confidential"))
 
 
+# Every note of a vault goes through the privacy and trust gates on every prompt, and thousands of
+# notes share a few keys, markers and folders. The gates below are pure functions of one string, so
+# they remember short ones; a long value (a title, a text) is folded each time, as before.
+_MEMO_CHARS = 64
+
+
 def _fold_privacy_token(value):
     """Fold ASCII and Turkish dotted/dotless i for case-insensitive privacy keys/values."""
     if not isinstance(value, str):
         return ""
+    return _folded_token(value) if len(value) <= _MEMO_CHARS else _folded_token.__wrapped__(value)
+
+
+@functools.lru_cache(maxsize=4096)
+def _folded_token(value):
     stripped = value.strip()
     if stripped.isascii():
         return stripped.casefold()
@@ -365,6 +378,12 @@ def normalize_trust_metadata(metadata, *, pairs=None):
     return result, warnings
 
 
+@functools.lru_cache(maxsize=1024)
+def _gate_keys(keys, names):
+    """The keys whose folded spelling is one of names, in their order. Most notes share few key sets."""
+    return tuple(key for key in keys if _fold_privacy_token(key) in names)
+
+
 def effective_visibility(record):
     """Visibility gate value for an indexed record; narrows stale pre-fix rows fail-closed.
 
@@ -379,7 +398,8 @@ def effective_visibility(record):
         return vis
     if vis == "private":
         return "private"
-    for key, value in record.items():
+    entries = [(key, record[key]) for key in _gate_keys(tuple(record), _PRIVACY_GATE_KEYS)]
+    for key, value in entries:
         if key == "visibility":
             continue
         folded = _fold_privacy_token(key)
@@ -388,7 +408,7 @@ def effective_visibility(record):
                 return "private"
         elif folded in PRIVACY_ALIAS_KEYS and _is_privacy_truthy(value):
             return "private"
-    if _privacy_tag_match(record) is not None:
+    if _privacy_tag_match(entries) is not None:
         return "private"
     return vis
 
@@ -524,7 +544,21 @@ def sensitive_excluded(name):
 
 def sensitive_source(source):
     """A vault-relative source inside a sensitive folder must not enter the memory index or context."""
-    return isinstance(source, str) and any(sensitive_excluded(part) for part in Path(source).parts[:-1])
+    if not isinstance(source, str):
+        return False
+    folder, _, name = source.rpartition("/")
+    if name in ("", ".") or source.startswith("/") or "\\" in name or ":" in name:
+        return _sensitive_parts(Path(source).parts[:-1])  # pathlib may read another last part
+    return _sensitive_folder(folder)
+
+
+def _sensitive_parts(parts):
+    return any(sensitive_excluded(part) for part in parts)
+
+
+@functools.lru_cache(maxsize=4096)
+def _sensitive_folder(folder):
+    return _sensitive_parts(Path(folder).parts)
 
 
 class RevisionConflict(ValueError):
@@ -619,7 +653,14 @@ def _marker(value):
 
     Unlike a lifecycle status, a marker is never its first word: `untrusted-source-review` is not one.
     """
-    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    return _folded_marker(value) if len(value) <= _MEMO_CHARS else _folded_marker.__wrapped__(value)
+
+
+@functools.lru_cache(maxsize=4096)
+def _folded_marker(value):
+    return unicodedata.normalize("NFC", value.strip()).translate(_STATUS_FOLD).casefold()
 
 
 def _rejection_kind(record):
@@ -654,7 +695,7 @@ def _untrusted(record):
     """Untrusted in any spelling; also fails closed on rows indexed before the trust normalizer."""
     if _untrusted_canonical(record):
         return True
-    if _trust_variant(record.items()) is not None:
+    if _trust_variant([(key, record[key]) for key in _gate_keys(tuple(record), _TRUST_GATE_KEYS)]) is not None:
         return True
     return _web_clipper_card(record)
 
@@ -3191,6 +3232,7 @@ class MemoryStore:
         remaining = max_read
         check_link = self._link_check()
         plain = self._plain_sources() if unchanged is not None else None
+        root = str(self.vault_root)
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3210,12 +3252,14 @@ class MemoryStore:
             try:
                 if self._source(record["source"], plain) is not None:
                     check_link(record["source"])
-                path = self.vault_root / record["source"]
+                    path = self.vault_root / record["source"]
+                else:  # plain: no part that a Path would rewrite
+                    path = os.path.join(root, record["source"])
                 if unchanged is not None and unchanged(record, path):
                     eligible.append(record)
                     continue
                 if remaining is None:
-                    raw = path.read_bytes()
+                    raw = Path(path).read_bytes()
                 else:
                     with open(path, "rb") as handle:
                         raw = handle.read(remaining + 1)

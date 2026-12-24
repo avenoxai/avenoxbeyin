@@ -2,6 +2,7 @@
 from pathlib import Path
 import contextlib
 import io
+import itertools
 import random
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3 as core
 
 
 class LabelLineTest(unittest.TestCase):
@@ -83,6 +85,55 @@ class ImportsTest(unittest.TestCase):
                 'assert issubclass(releases.OfficialRedirect, releases.urllib.request.HTTPRedirectHandler)')
         done = subprocess.run([sys.executable, '-B', '-c', code, str(ROOT / 'template/.claude/scripts')], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class RememberedGateTest(unittest.TestCase):
+    """The privacy and trust gates remember folders, keys and markers; every answer stays the one of
+    the plain rule, also the second time and for spellings that pathlib rewrites."""
+
+    KEYS = ('visibility', 'Visibility', 'VISIBILITY ', 'private', 'Private', 'G\u0130ZL\u0130', 'gizli', 'tags', 'Tag', 'trust',
+            'Trust', 'trusted', 'TRUSTED', 'untrusted', 'status', 'Durum', 'kind', 'title', 'tur', 'arac', 1, True, None)
+    VALUES = ('private', 'Private ', 'internal', 'public', 'untrusted', 'Untrusted', True, False, 0, 1, None, '', 'hay\u0131r',
+              'no', ['private'], ['#gizli/terapi'], 'a, private', ['untrusted'], [], {'x': 1}, 'yakala', 'web-clipper', 'x' * 200)
+
+    @staticmethod
+    def visibility(record):
+        vis = record.get('visibility', 'internal')
+        if vis not in core.VALID_VISIBILITIES or vis == 'private':
+            return vis
+        fold = core._folded_token.__wrapped__
+        for key, value in record.items():
+            folded = fold(key) if isinstance(key, str) else ''
+            if key != 'visibility' and folded == 'visibility' and (not isinstance(value, str) or fold(value) != vis):
+                return 'private'
+            if folded in core.PRIVACY_ALIAS_KEYS and core._is_privacy_truthy(value):
+                return 'private'
+        return vis if core._privacy_tag_match(record) is None else 'private'
+
+    def test_records(self):
+        chance = random.Random(7)
+        for _ in range(6000):
+            record = {key: chance.choice(self.VALUES) for key in chance.sample(self.KEYS, chance.randint(0, 6))}
+            if not isinstance(record.get('visibility'), (str, type(None))):
+                del record['visibility']
+            untrusted = (core._untrusted_canonical(record) or core._trust_variant(record.items()) is not None
+                         or core._web_clipper_card(record))
+            for _again in range(2):
+                self.assertEqual(core.effective_visibility(record), self.visibility(record), record)
+                self.assertEqual(core._untrusted(record), untrusted, record)
+
+    def test_equal_keys_of_another_type(self):
+        self.assertEqual(core.effective_visibility({1: 'private'}), 'internal')
+        self.assertEqual(core.effective_visibility({True: 'private'}), 'internal')
+
+    def test_sources(self):
+        names = ('a.md', 'Kasa', 'kasa.md', '', '.', '..', '\u015eifreler', 'Yazar Kasa', 'M\u00dc\u015eTER\u0130LER', 'c:x', 'Kasa\\not.md', 'notlar')
+        for parts in itertools.product(names, repeat=3):
+            for source in ('/'.join(parts), '/' + '/'.join(parts), '//' + parts[0] + '/' + parts[1]):
+                expected = any(core.sensitive_excluded(part) for part in Path(source).parts[:-1])
+                self.assertEqual(core.sensitive_source(source), expected, source)
+                self.assertEqual(core.sensitive_source(source), expected, source)
+        self.assertFalse(core.sensitive_source(None))
 
 
 if __name__ == '__main__':
