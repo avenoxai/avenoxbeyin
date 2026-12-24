@@ -293,6 +293,15 @@ class DocxContentTest(unittest.TestCase):
         self.assertEqual(result, {'state': 'ready', 'issues': [], 'text':
                                   '2026 satışları\nÜrün | Ocak | Şubat | Mart\nElma | kapalı |  | 30\nArmut | 5 | 6 | 7'})
 
+    def test_a_row_that_starts_further_right_keeps_its_values_under_their_own_column(self):
+        def row(*texts, before=None):
+            skipped = f'<w:trPr><w:gridBefore w:val="{before}"/></w:trPr>' if before else ''
+            return '<w:tr>' + skipped + ''.join(f'<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>' for t in texts) + '</w:tr>'
+        result = extract_docx(document('<w:tbl>' + row('Ürün', 'Ocak', 'Şubat') + row('10', '20', before=1)
+                                       + row('Elma', '30', before='x') + '</w:tbl>'))
+        self.assertEqual(result, {'state': 'ready', 'issues': [],
+                                  'text': 'Ürün | Ocak | Şubat\n | 10 | 20\nElma | 30'})
+
     def test_positional_tab_separates_text_like_a_tab(self):
         # Word writes an absolute-position tab (right-aligned page numbers, Ad<ptab>Tarih) as w:ptab.
         run = ('<w:r><w:t>Giriş</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/>'
