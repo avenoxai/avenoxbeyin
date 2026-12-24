@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 from beyin_v3 import _trusted_record
-from beyin_v3_companion import directory as locate_companion, excerpt, headings, thread_section
+from beyin_v3_companion import FENCE, directory as locate_companion, excerpt, headings, thread_section
 from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
                               compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
@@ -188,14 +188,18 @@ def _line_headings(content, level):
 
 
 def _closed_fence(body):
-    """body with a code fence it leaves open closed, so it cannot hide the cards written below it."""
-    fence = None
-    for line in body.split("\n"):
-        if not fence:
-            fence = _open_fence(line)
-        elif _close_fence(line, fence):
-            fence = None
-    return f"{body}\n{fence}" if fence else body
+    """body with a code fence it leaves open closed, so it cannot hide the cards written below it.
+
+    Read as headings() reads it, and closed at its own indent: at the margin the line would
+    end the list item around the fence and open a new fence over the rest of the file."""
+    opened = None
+    for line in body.splitlines():
+        mark = FENCE.match(line)
+        if not opened:
+            opened = mark
+        elif mark and mark[1].startswith(opened[1]) and not line[mark.end():].strip():
+            opened = None
+    return f"{body}\n{opened[0]}" if opened else body
 
 
 def _prepare_card(content, card, session, now):
