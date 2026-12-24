@@ -1554,7 +1554,7 @@ def _install(vault, state, uninstall=False, plan_only=False, version="3.0.0", le
             # The user command bound to this vault goes first: a changed command is refused and
             # stops the uninstall before any vault file is touched. A profile whose PATH block was
             # edited is not refused; it is left as it is.
-            user_launcher().uninstall_bound(vault)
+            user_launcher().uninstall_bound(vault, moved_from)
             # Kapı's hooks and skill sit in the clients' own folders and call this vault: they go with it.
             kapi = remove_kapi(vault, state)
             if kapi is not None:
@@ -2242,6 +2242,14 @@ On an empty local context search, use a configured note-language hint to retry w
         result['restored_changed'] = restored_changed
     if rebound:
         result['rebound'] = rebound
+    if rebound:
+        # The user's `beyin` command still opens the old path. The vault itself is done either way.
+        try:
+            launcher_result = user_launcher().renew_bound(vault, rebind)
+        except (OSError, ValueError) as exc:
+            launcher_result = {'status': 'needs_attention', 'message': str(exc)}
+        if launcher_result is not None:
+            result['launcher'] = launcher_result
     if repaired:
         result['rebind_repaired'] = repaired
     # V2 flush sentinels whose writer provably died: the cutover went ahead, and the summaries

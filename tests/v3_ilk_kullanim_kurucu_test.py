@@ -23,6 +23,7 @@ from v3_package_helpers import ROOT, build_package, inherited_env, isolated_env,
 INSTALLER = ROOT / 'scripts/install_v3.py'
 SCRIPTS = ROOT / 'template/.claude/scripts'
 CLI = ROOT / 'scripts/beyin_v3.py'
+VERSION = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
 NOTE = '---\nid: deneme-notu\nkind: fact\nstatus: active\n---\nMercek kalibrasyonu sal\u0131 g\u00fcn\u00fc yap\u0131l\u0131r.\n'
 CLAUDE, CODEX, KIRO, ANTIGRAVITY = ('.claude/settings.local.json', '.codex/hooks.json', '.kiro/hooks/beyin-v3.json',
                                     '.agents/hooks.json')
@@ -183,7 +184,7 @@ class UpdateAfterRenameTest(Case):
         super().setUp()
         self.install()
         self.ok(CLI, '--vault', self.old, '--state', self.state, 'sync')
-        self.package = build_package(self.base / 'ayni.zip', '3.33.0', self.env)
+        self.package = build_package(self.base / 'ayni.zip', VERSION, self.env)
         self.ok(self.old / 'beyin.py', '--json', 'update', '--package', self.package, cwd=self.old)
 
     def update(self, vault, **options):
@@ -213,7 +214,7 @@ class UpdateAfterRenameTest(Case):
         self.assertEqual((plan['status'], plan['rebind']), ('plan', {'from': str(self.old), 'to': str(vault)}))
         self.assertEqual(binding(self.state), str(self.old))
         done = self.update(vault, rebind_state=True)
-        self.assertEqual((done['status'], done['from_version'], done['version']), ('updated', '3.33.0', '3.33.0'))
+        self.assertEqual((done['status'], done['from_version'], done['version']), ('updated', VERSION, VERSION))
         self.assertEqual((done['rebound']['from'], done['rebound']['to']), (str(self.old), str(vault)))
         self.assertIn(CODEX, done['trust_review_files'])
         self.assertEqual(binding(self.state), str(vault))
@@ -403,7 +404,7 @@ class ChangedTextTest(Case):
         line = self.edited[0].split('\n').index(next(row for row in self.edited[0].split('\n') if 'hi\u00e7bir kullan' in row)) + 1
         self.assertIn('de\u011fi\u015fen sat\u0131rlar: ' + str(line) + '. ', rows['AGENTS.md']['hint'])
         self.assertIn('beyin-v3:end', rows['AGENTS.md']['hint'])
-        package = build_package(self.base / 'ayni.zip', '3.0.0', self.env)
+        package = build_package(self.base / 'ayni.zip', VERSION, self.env)
         self.assertEqual(self.call_update(self.old, package)['status'], 'noop')
         self.assertEqual(self.call_update(self.old, package, preview=True, restore_changed=True)['restore_changed'],
                          ['.agents/skills/beyin/SKILL.md', 'AGENTS.md'])
@@ -492,6 +493,142 @@ class RollbackTest(Case):
         self.assertIn('rollback conflict: changed managed file AGENTS.md',
                       self.refused(self.old / 'beyin.py', '--json', 'rollback', cwd=self.old))
         self.assertEqual((snapshot(self.old), snapshot(self.state)), before)
+
+
+@unittest.skipIf(os.name == 'nt', 'the Windows command is an .exe stub; its lookup is tested in v3_user_launcher_test')
+class UserCommandAfterRenameTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.command, self.config = self.home / '.local/bin/beyin', self.home / '.local/beyin-launcher.json'
+        clients = self.base / 'istemciler'
+        clients.mkdir()
+        (clients / 'claude').write_text('#!/bin/sh\necho "$PWD"\n', encoding='utf-8')
+        (clients / 'claude').chmod(0o700)
+        self.env['PATH'] = str(clients) + os.pathsep + self.env['PATH']
+        self.env['SHELL'] = '/bin/zsh'
+        self.install(None, '--launcher-default', 'claude', '--launcher-add-path')
+
+    def launcher(self, vault, *args):
+        return self.run_script(vault / 'beyin.py', 'launcher', *args, cwd=vault)
+
+    def opens(self):
+        done = subprocess.run([str(self.command)], env=self.env, cwd=self.base, capture_output=True, timeout=120)
+        return done.returncode, done.stdout.decode('utf-8').strip()
+
+    def test_repair_takes_over_a_vault_that_is_gone(self):
+        self.assertEqual(self.opens(), (0, str(self.old)))
+        profile = (self.home / '.zshrc').read_bytes()
+        vault = self.rename()
+        code, out, _ = self.launcher(vault, 'status')
+        self.assertEqual((code, json.loads(out)['vault_missing']), (0, True))
+        self.assertIn('launcher repair', json.loads(out)['hint'])
+        self.assertNotEqual(self.launcher(vault, 'configure', '--default', 'claude')[0], 0)
+        self.assertEqual(self.launcher(vault, 'repair')[0], 0)
+        self.assertEqual(self.opens(), (0, str(vault)))
+        self.assertEqual((self.home / '.zshrc').read_bytes(), profile)
+        code, out, _ = self.launcher(vault, 'status')
+        self.assertEqual((json.loads(out)['vault'], 'vault_missing' in json.loads(out)), (str(vault), False))
+
+    def test_an_interrupted_takeover_can_be_repeated(self):
+        vault = self.rename()
+        settings = self.config.read_bytes()
+        self.assertEqual(self.launcher(vault, 'repair')[0], 0)
+        self.config.write_bytes(settings)  # stopped after the command, before its settings
+        self.assertEqual(self.launcher(vault, 'repair')[0], 0)
+        self.assertEqual(self.opens(), (0, str(vault)))
+        self.config.write_bytes(settings)
+        self.command.write_bytes(b'#!/bin/sh\n# benim\n')
+        self.assertNotEqual(self.launcher(vault, 'repair')[0], 0)
+        self.assertEqual(self.command.read_bytes(), b'#!/bin/sh\n# benim\n')
+
+    def test_uninstall_and_a_second_vault(self):
+        other = self.base / 'Ba\u015fka Kasa'
+        other.mkdir()
+        self.ok(INSTALLER, '--vault', other, '--state', self.base / 'baska-durum')
+        code, _, err = self.launcher(other, 'install', '--default', 'claude')
+        self.assertNotEqual(code, 0)  # the recorded vault is still there
+        self.assertIn(str(self.old), err)
+        vault = self.rename()
+        self.assertEqual(self.launcher(other, 'install', '--default', 'claude')[0], 0)
+        self.assertEqual(self.opens(), (0, str(other)))
+        self.assertNotEqual(self.launcher(vault, 'uninstall')[0], 0)
+        os.rename(other, self.base / 'gitti')
+        self.assertEqual(self.launcher(vault, 'uninstall')[0], 0)
+        self.assertFalse(self.command.exists() or self.config.exists())
+
+    def test_rebind_and_uninstall_of_a_renamed_vault_take_the_command_along(self):
+        self.ok(CLI, '--vault', self.old, '--state', self.state, 'sync')
+        vault = self.rename()
+        done = self.install(vault, '--rebind-state')
+        self.assertEqual(done['launcher']['command'], str(self.command))
+        self.assertEqual(self.opens(), (0, str(vault)))
+        os.rename(vault, self.old)
+        self.ok(INSTALLER, '--vault', self.old, '--state', self.state, '--uninstall')
+        self.assertFalse(self.command.exists() or self.config.exists())
+
+    def test_a_client_that_is_not_there_is_said_before_the_profile_changes(self):
+        self.assertEqual(self.launcher(self.old, 'uninstall')[0], 0)
+        self.assertFalse((self.home / '.zshrc').exists())
+        (self.home / '.zshrc').mkdir()  # the profile step fails, so what was said came first
+        code, _, err = self.launcher(self.old, 'install', '--default', 'codex', '--add-path')
+        self.assertNotEqual(code, 0)
+        self.assertIn('codex bu terminalin PATH', err.splitlines()[0])
+
+
+class ShortcutTest(Case):
+    def test_the_shortcut_works_after_a_rename(self):
+        launchers = load(SCRIPTS / 'beyin_v3_launchers.py', 'ilk_launchers')
+        entry = "import json, sys\nfrom pathlib import Path\nPath(__file__).with_name('oldu.json').write_text(json.dumps(sys.argv[1:]))\nsys.exit(23)\n"
+        for name, body in launchers.plan_launchers(self.old, self.state).items():
+            (self.old / name).write_bytes(body)
+        (self.old / 'beyin.py').write_text(entry, encoding='utf-8')
+        vault = self.rename()
+        shortcut = next(vault / name for name in os.listdir(vault) if name.endswith(('.cmd', '.command', '.sh')))
+        for cwd, target in ((self.base, shortcut), (vault, shortcut.name)):
+            command = subprocess.list2cmdline([str(target)]) if os.name == 'nt' else ['/bin/sh', str(target)]
+            done = subprocess.run(command, shell=os.name == 'nt', cwd=cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=60)
+            self.assertEqual(done.returncode, 23, done.stderr)
+            self.assertEqual(json.loads((vault / 'oldu.json').read_text(encoding='utf-8')), ['update'])
+            (vault / 'oldu.json').unlink()
+
+    def test_the_windows_file_keeps_its_byte_layout(self):
+        # cmd.exe goes on reading at the old byte offset after the update it started rewrote the file.
+        launchers = load(SCRIPTS / 'beyin_v3_launchers.py', 'ilk_launchers_windows')
+        python, shell = 'C:\\Python314\\python.exe', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+        tail = b'\r\nset "BEYIN_UPDATE_EXIT=%errorlevel%"\r\npause\r\nexit /b %BEYIN_UPDATE_EXIT%\r\n'
+        for vault in ('C:\\Users\\Ay\u015fe\\Documents\\\u0130kinci Beyin', 'C:\\Users\\ali\\Kasa', 'D:\\K'):
+            with self.subTest(vault=vault):
+                entry = vault + '\\beyin.py'
+                script = "& '" + python + "' '" + entry + "' 'update'; exit $LASTEXITCODE"
+                old = ('@echo off\r\nsetlocal DisableDelayedExpansion\r\n"' + shell + '" -NoProfile -NonInteractive -EncodedCommand ' +
+                       base64.b64encode(script.encode('utf-16le')).decode()).encode()
+                body = launchers.windows_shortcut(entry, python, shell)
+                self.assertEqual(body[len(old):], tail)
+                found = base64.b64decode(body[:len(old)].split(b'-EncodedCommand ')[1].strip()).decode('utf-16le')
+                if vault == 'D:\\K':
+                    self.assertEqual(body, old + tail)  # no room: the older form stays
+                else:
+                    self.assertIn(b'set "K=%~dp0"\r\n', body)
+                    self.assertEqual(found, "& '" + python + "' ($env:K+'beyin.py') update; exit $LASTEXITCODE")
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX desktops only')
+    def test_the_linux_desktop_entry_finds_the_script_beside_it(self):
+        launchers = load(SCRIPTS / 'beyin_v3_launchers.py', 'ilk_launchers_linux')
+        with mock.patch.object(launchers.sys, 'platform', 'linux'):
+            plans = launchers.plan_launchers(self.old, self.state)
+        row = next(row for row in plans['Beyni G\u00fcncelle.desktop'].decode('utf-8').splitlines() if row.startswith('Exec='))
+        value = row[5:].replace('\\\\', '\\')  # the string escapes, then the quoted arguments
+        words = [re.sub(r'\\(["`$\\])', r'\1', quoted) if quoted else plain for quoted, plain in
+                 re.findall(r'"((?:[^"\\]|\\.)*)"|(\S+)', value)]
+        self.assertEqual((words[:2], words[-1]), (['/bin/sh', '-c'], '%k'))
+        name = 'Beyni G\u00fcncelle.sh'
+        (self.old / name).write_text('#!/bin/sh\necho "$0"\n', encoding='utf-8')
+        for vault, location in ((self.old, ''), (self.old, str(self.old / 'x.desktop')), (self.new, str(self.new / 'x.desktop'))):
+            if vault == self.new:
+                self.rename()
+            done = subprocess.run([*words[:-1], location], cwd=self.base, env=self.env, capture_output=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout.decode('utf-8').strip()), (0, str(vault / name)), done.stderr)
 
 
 if __name__ == '__main__':
