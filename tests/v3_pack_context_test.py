@@ -6,6 +6,7 @@ import random
 import string
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,6 +250,22 @@ class TestPackContextEscaping(unittest.TestCase):
         self.assertEqual(delivered["records"][0]["id"], records[0]["id"])
         self.assertGreaterEqual(len(delivered["records"][0]["text"]), len(stale["records"][0]["text"]))
         self.assertNotIn("sources", json.loads(text[300:]))
+
+    def test_clip_shorter_than_the_block_keeps_the_query_words(self):
+        """A slice smaller than the matching block is cut around the words, not the block's middle."""
+        filler = "Aylık toplantı tutanağı satırı burada duruyor. " * 8
+        answer = "Zümrüt kolye tercih edildi."
+        for name, block in (("start", answer + " " + filler * 2), ("end", filler * 2 + answer),
+                            ("nfd-end", unicodedata.normalize("NFD", filler * 2 + answer))):
+            with self.subTest(name):
+                text = "# Rapor\n\n## Karar\n\n" + block + "\n\n## Diğer\n\n" + filler
+                rec = {"id": "rapor", "source": "Rapor.md", "kind": "note",
+                       "visibility": "internal", "revision": 1, "facts": {}, "supersedes": [], "text": text}
+                result = pack_context([rec], limit=1, budget_chars=450, query="zümrüt kolye")
+                delivered = unicodedata.normalize("NFC", result["records"][0]["text"])
+                self.assertIn("Zümrüt kolye", delivered)
+                self.assertLess(len(delivered), len(block))
+                self.assertLessEqual(result["used_chars"], 450)
 
     def test_clip_to_centers_matching_passage_in_long_record(self):
         """Issue #847: Long note clipping preserves the matched query passage window instead of note head."""
