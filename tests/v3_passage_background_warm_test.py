@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -87,6 +88,14 @@ class BackgroundWarmTest(unittest.TestCase):
                     pass
             self.assertTrue(finished, 'the worker left prompts without a passage cache')
             self.assertEqual(len(self.complete()), 5)
+
+    def test_the_background_run_inherits_python_b(self):
+        # A hook process too: without -B it would open the module cache the user turned off.
+        flags = {name: getattr(sys.flags, name) for name in dir(sys.flags) if name.islower() and name[0] != '_'}
+        for on in (1, 0):
+            with self.subTest(on=on), patch.object(sys, 'flags', SimpleNamespace(**dict(flags, dont_write_bytecode=on))):
+                command, = self.worker()
+                self.assertEqual(command[1] == '-B', bool(on))
 
     def test_a_ready_cache_starts_nothing(self):
         command, = self.worker()  # a hook may be waiting: the run starts late

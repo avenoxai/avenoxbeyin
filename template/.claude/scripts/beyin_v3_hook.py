@@ -2056,6 +2056,8 @@ def main(*, grant_origin=None, gate=None):
     parser.add_argument("--warm-passages", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-only", action="store_true", help="Queue lifecycle metadata without injecting vault context")
     args = parser.parse_args()
+    # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
+    no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
     vault = args.vault.resolve()
     raw_stdin = None
     early_payload = None
@@ -2138,8 +2140,8 @@ def main(*, grant_origin=None, gate=None):
             # start or prompt hook may be waiting for this worker.
             try:
                 if passage_warm_due(state):
-                    warm = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault), "--state",
-                            str(state), "--harness", args.harness, "--worker", "--warm-passages"]
+                    warm = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
+                            "--state", str(state), "--harness", args.harness, "--worker", "--warm-passages"]
                     subprocess.Popen(warm + ["--maintenance"] * args.maintenance, **_background_options())
             except Exception:
                 pass  # the sync above has already succeeded
@@ -2374,8 +2376,6 @@ def main(*, grant_origin=None, gate=None):
             # The queued checkpoint is metadata; the turn's context is not. The vault stays readable
             # under the same sandbox, so only the write is lost here.
             sync_note = STATE_WRITE_REFUSED_NOTE
-        # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
-        no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
         command = [sys.executable, *no_bytecode, str(Path(__file__).resolve()), "--vault", str(vault),
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
