@@ -668,6 +668,24 @@ class ShellEditUnitTest(unittest.TestCase):
         self.assertEqual(found[0][:2], (datetime(2026, 11, 7, 10, 0, 5, tzinfo=timezone.utc).timestamp(),
                                         datetime(2026, 11, 7, 10, 0, 7, tzinfo=timezone.utc).timestamp()))
 
+    def test_a_compaction_summary_inside_the_turn_does_not_hide_the_commands_before_it(self):
+        def rows(tool_id, command, second):
+            return [{'type': 'assistant', 'timestamp': f'2026-11-07T10:00:{second:02}Z', 'message': {'content': [
+                        {'type': 'tool_use', 'id': tool_id, 'name': 'Bash', 'input': {'command': command}}]}},
+                    {'type': 'user', 'timestamp': f'2026-11-07T10:00:{second + 1:02}Z', 'message': {'content': [
+                        {'type': 'tool_result', 'tool_use_id': tool_id, 'content': 'ok'}]}}]
+
+        def commands(*parts):
+            return [found[2] for found in self.module.turn_commands([json.dumps(row).encode() for part in parts for row in part])]
+
+        old, before, after = rows('t0', 'old', 1), rows('t1', 'echo x >> a.md', 5), rows('t2', 'echo y >> a.md', 20)
+        prompt = [{'type': 'user', 'message': {'content': 'notu güncelle'}}]
+        summary = [{'type': 'system', 'subtype': 'compact_boundary'},
+                   {'type': 'user', 'isCompactSummary': True, 'message': {'content': 'Önceki konuşmanın özeti ...'}}]
+        self.assertEqual(commands(old, prompt, before, summary, after), ['echo x >> a.md', 'echo y >> a.md'])
+        self.assertEqual(commands(old, prompt, before, summary), ['echo x >> a.md'])
+        self.assertEqual(commands(old, before, summary, prompt, after), ['echo y >> a.md'])  # a new request after it
+
     def test_dated_daily_note_counts_unless_the_index_owns_it_as_a_receipt_view(self):
         import sqlite3
         with tempfile.TemporaryDirectory(prefix='v3-shell-daily-') as folder:
