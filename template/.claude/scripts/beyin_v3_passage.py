@@ -669,7 +669,33 @@ def _read_cache(path):
     return blob
 
 
+def cache_current(state_dir):
+    """Whether passages.json exists in this version's format, from its first bytes only.
+
+    _write_cache puts the version and params first, so a cache of 100 MB is not decoded to learn
+    that another version wrote it. Whether it still covers every note is build's question.
+    """
+    path = Path(state_dir) / CACHE_NAME
+    head = json.dumps({"version": CACHE_VERSION, "params": _PARAMS}, separators=(",", ":"))[:-1].encode("utf-8")
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > CACHE_MAX_BYTES:
+            return False
+        with path.open("rb") as handle:
+            return handle.read(len(head)) == head
+    except OSError:
+        return False
+
+
+def _signature(path):
+    try:
+        info = path.stat()
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    except OSError:
+        return None
+
+
 def _write_cache(path, blob):
+    """True when `blob` is now the saved cache."""
     temporary = None
     try:
         # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
@@ -682,7 +708,7 @@ def _write_cache(path, blob):
             del data
             data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(data) > CACHE_MAX_BYTES or path.is_symlink():
-            return
+            return False
         with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
                                          suffix=".tmp", delete=False) as handle:
             temporary = handle.name
@@ -690,8 +716,9 @@ def _write_cache(path, blob):
             handle.write(data)
         os.replace(temporary, path)
         temporary = None
+        return True
     except (OSError, ValueError):
-        pass  # a cache that cannot be written (or is locked on Windows) is a slow path
+        return False  # a cache that cannot be written (or is locked on Windows) is a slow path
     finally:
         if temporary:
             try:
@@ -708,6 +735,7 @@ class Index:
         self.block_df = block_df
         self.source_df = source_df
         self.sources = sources
+        self.saved = True  # False when build could not save what it added
         # Padded head-only tokens per passage, in the same order (see _passages).
         self.head_only = head_only if head_only is not None else [" "] * len(passages)
 
@@ -715,6 +743,7 @@ class Index:
 def build(state_dir, pool, write=True, deadline=None):
     """Index for `pool`; raises IndexPending when `deadline` stops a cold build midway."""
     path = Path(state_dir) / CACHE_NAME
+    before = _signature(path)
     blob = _read_cache(path) or {"records": {}}
     cached = blob["records"]
     keys, fresh, added, complete = [], {}, {}, True
@@ -732,7 +761,8 @@ def build(state_dir, pool, write=True, deadline=None):
     # A hook must not leave all frequency counting for the very last turn.
     # Persist a valid index for exactly the built subset. Only extend it when
     # its ordered keys still match; changed/removed records force a recount.
-    checkpoint = write and bool(added) and _context_deadline is not None and _context_deadline.get() is not None
+    in_hook = _context_deadline is not None and _context_deadline.get() is not None
+    checkpoint = write and bool(added) and in_hook
     changed = bool(added)
     if complete or checkpoint:
         fingerprint = hashlib.sha256("\n".join(fresh).encode()).hexdigest()
@@ -752,28 +782,34 @@ def build(state_dir, pool, write=True, deadline=None):
                     block_df[token] = block_df.get(token, 0) + 1
             for token in seen:
                 source_df[token] = source_df.get(token, 0) + 1
-    if write and changed:
+    saved = True
+    # A prompt must not put its one-second step over what another session or the background
+    # warm-up saved meanwhile: that could turn a complete cache into a partial one.
+    if write and changed and not (in_hook and _signature(path) != before):
         # Keep other pools' entries (another audience or project) within a bound.
         records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
         if complete or checkpoint:
             state.update(pool=fingerprint, block_df=block_df, source_df=source_df)
-        _write_cache(path, state)
+        saved = _write_cache(path, state) is not False
     if not complete:
         raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records",
                            cached=len(fresh) - len(added))
     passages = [(record, head, start, end, " " + tokens + " ")
                 for key, record in zip(keys, pool) for head, start, end, tokens, _head_only in fresh[key]]
     head_only = [" " + only + " " for key in keys for _h, _s, _e, _t, only in fresh[key]]
-    return Index(passages, block_df, source_df, len(pool), head_only)
+    index = Index(passages, block_df, source_df, len(pool), head_only)
+    index.saved = saved
+    return index
 
 
 def warm(store):
     """Bring passages.json up to date for the per-turn pool, without a hook budget.
 
-    For a vault whose client hooks are replaced: nobody runs the lifecycle hook that builds the
-    cache turn by turn, and the standalone prompt job only reads it. The pool is the one a turn
+    For the hook's background worker, whose prompts cannot finish a large pool within their own
+    budget, and for a vault whose client hooks are replaced: nobody runs the lifecycle hook there
+    and the standalone prompt job only reads the cache. The pool is the one a turn
     without a project ranks (internal audience, default statuses), so that job reuses the saved
     frequencies as they are. Each step saves the passages it tokenised, as a stopped hook build
     does; frequencies are counted once the pool is complete. A step that finds no more of its
@@ -789,7 +825,8 @@ def warm(store):
     saved, status = None, "complete"
     while True:
         try:
-            build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS)
+            index = build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS)
+            status = "complete" if index.saved else "pending"  # finished in memory but over the cap
             break
         except IndexPending as pending:
             if saved is not None and pending.cached <= saved:
