@@ -124,9 +124,10 @@ def _headings(text):
         match = HEADING_PATTERN.fullmatch(line)
         if match:
             title = _blank_inline_code(line)[match.start(1):]
-            title = title.strip().rstrip("#").strip()
-            headings.add(_norm_key(title))
-            headings.add(_norm_key(" ".join(HEADING_LINK_STRIPPED_PATTERN.sub(" ", title).split())))
+            headings.add(_norm_key(title.strip().rstrip("#").strip()))
+            # Clean the raw heading, then blank its code, as the link's own code is blanked.
+            linked = " ".join(HEADING_LINK_STRIPPED_PATTERN.sub(" ", match.group(1)).split())
+            headings.add(_norm_key(_blank_inline_code(linked)))
     return headings
 
 
