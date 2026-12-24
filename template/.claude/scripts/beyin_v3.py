@@ -3665,7 +3665,11 @@ class PackedContext(dict):
 
 
 def _locate_matching_passage(text, query, project=None):
-    """Locate the span (start, end) of the block matching query terms best, or None."""
+    """(start, end, hit) of the block matching query terms best, or None.
+
+    hit is where the query words sit closest together inside the block: a slice shorter than
+    the block is cut around it, since the block's middle may hold none of them.
+    """
     if not query or not isinstance(query, str) or not text:
         return None
     try:
@@ -3694,7 +3698,18 @@ def _locate_matching_passage(text, query, project=None):
                 best_score = score
                 best_span = (start, end)
         if best_score > 0:
-            return best_span
+            start, end = best_span
+            wanted = terms | set(roots.values())
+            found = [(start + word.start(), start + word.end(), matched)
+                     for word in re.finditer(r'\S+', text[start:end])
+                     if (matched := _tokens(word.group()) & wanted)]
+            hit, best_count = (start + end) // 2, 0
+            for position, (low, high, _) in enumerate(found):
+                near = [item for item in found[position:] if item[1] - low <= MIN_CONTEXT_TEXT // 2]
+                count = len(set().union(*(item[2] for item in near))) if near else 0
+                if count > best_count:
+                    hit, best_count = (low + near[-1][1]) // 2, count
+            return start, end, hit
     except Exception:
         pass
     return None
@@ -3712,7 +3727,11 @@ def _clip_to(record, citation, room, query=None, project=None):
             candidate_text = text[:middle] + CONTEXT_MARKER
         else:
             half = middle // 2
-            start = max(0, min(center - half, len(text) - middle))
+            low_bound, high_bound, hit = span
+            if middle >= high_bound - low_bound:
+                start = max(0, min(center - half, len(text) - middle))
+            else:
+                start = max(low_bound, min(hit - half, high_bound - middle))
             end = start + middle
             candidate_text = text[start:end] + CONTEXT_MARKER
         candidate = dict(record, text=candidate_text, text_truncated=True)
