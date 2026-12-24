@@ -76,7 +76,7 @@ Bulgu kodları:
 | `name_taken` | Skill köklerinden birinde aynı adlı bir öğe var (skill, dosya ya da kırık sembolik bağ); içe aktarma reddeder |
 | `skill_root` | Kasadaki bir skill kökü ya da onu taşıyan klasör (`.agents` gibi) klasör değil, okunamıyor ya da kasa dışına çıkıyor; içe aktarma reddeder |
 | `frontmatter` | `SKILL.md` başlığı yok ya da `name` ve `description` alanları eksik |
-| `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı ya da incelemenin anahtar olarak okuyamadığı bir üst düzey satır (`? hooks`, `"h\x6foks"` gibi) var; değeri gösterilmez |
+| `frontmatter_capability` | `SKILL.md` başlığında `hooks` ya da `allowed-tools` anahtarı ya da incelemenin anahtar olarak okuyamadığı bir üst düzey satır (`? hooks`, `"h\x6foks"` gibi) var; değeri gösterilmez. Sıradan bir skill'de de çıkabilir: içe aktarmadan önce başlığa bakman yeter |
 | `executable` | Çalıştırılabilir dosya, betik uzantılı dosya ya da `#!` ile başlayan dosya |
 | `hook_definition` | Kanca tanımı taşıyan dosya |
 | `mcp_definition` | MCP sunucusu tanımı taşıyan dosya |

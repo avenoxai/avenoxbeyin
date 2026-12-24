@@ -428,6 +428,26 @@ class HostileTreeTest(Base):
             source = write(self.base / ('kn' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
             self.assertEqual(self.review(source)[1], set(), rows)
 
+    def test_an_indented_or_damaged_header_does_not_hide_a_capability(self):
+        def codes(content):
+            source = write(self.base / ('gk' + str(len(os.listdir(self.base)))), {'SKILL.md': content})
+            return self.review(source)[1]
+        both = b'name: x\ndescription: y\n'
+        # A mapping indented as a whole is read like any other.
+        self.assertEqual(codes(b'---\n  name: x\n  description: y\n---\n'), set())
+        self.assertEqual(codes(b'---\n# c\n  name: x\n  description: y\n  hooks: Bash\n---\n'),
+                         {'frontmatter_capability'})
+        # Bun's YAML parser reads both as a top-level hooks key: one behind a tab, one merged through a quoted <<.
+        for rows in (b'\thooks: Bash', b' \t"hooks": Bash', b'm: &a {hooks: Bash}\n"<<": *a'):
+            self.assertEqual(codes(b'---\n' + both + rows + b'\n---\n'), {'frontmatter_capability'}, rows)
+        self.assertEqual(codes(b'---\t\n' + both + b'hooks: Bash\n---\t\n'), {'frontmatter_capability'})
+        # Damaged bytes, or a header longer than the part that is read, still show the key they carry.
+        for content in (b'---\n' + both + b'# \xff\nhooks: Bash\n---\n',
+                        b'---\n' + both + b'hooks: Bash\npad: ' + b'a' * 70000 + b'\n---\n'):
+            self.assertEqual(codes(content), {'frontmatter', 'frontmatter_capability'}, content[:60])
+        # Without a closing line there is no header at all, only text under a rule.
+        self.assertEqual(codes(b'---\n**hooks**\nhooks: metin\n'), {'frontmatter'})
+
     @unittest.skipUnless(POSIX, 'symlinks and named pipes')
     def test_links_are_not_followed(self):
         source = write(self.base / 'baglar', {'SKILL.md': skill_md()})

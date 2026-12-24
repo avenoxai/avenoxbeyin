@@ -168,31 +168,34 @@ def _continued(body, at, block):
 
 
 def _frontmatter(head):
-    """(name and description are filled, a capability key is present). Values are never kept."""
+    """(name and description are filled, a capability key may be present). Values are never kept."""
     lines = head.removeprefix(b'\xef\xbb\xbf').split(b'\n')
-    if lines[0].rstrip(b'\r ') != b'---':
+    end = next((at for at, line in enumerate(lines[1:], 1) if line.rstrip() == b'---'), None)
+    if lines[0].rstrip() != b'---' or (end is None and len(head) < HEAD_BYTES):
         return False, False
-    for end, line in enumerate(lines[1:], 1):
-        if line.rstrip(b'\r ') == b'---':
-            try:
-                block = b'\n'.join(lines[1:end]).decode('utf-8')
-            except UnicodeDecodeError:
-                return False, False
-            body = block.splitlines()
-            rows = [row.partition(':') for row in body if row[:1].isalpha() or row[:1] in '"\'']
-            filled = {key.strip().strip('"\'') for key, _, value in rows if not _blank(value)}  # "name": is a key too
-            for at, row in enumerate(body):  # `key:` with only an indented continuation is a filled value too
-                key, _, value = row.partition(':')
-                if (row[:1].isalpha() or row[:1] in '"\'') and _blank(value) \
-                        and _continued(body, at, value.strip()[:1] in ('|', '>')):
-                    filled.add(key.strip().strip('"\''))
-            # YAML has more ways to write a key (`? hooks`, `&a hooks`, `<<: *a`, "h\x6foks"). A top-level
-            # row this reader cannot read as one may be a capability key, so it counts as one.
-            unread = any(row[:1] not in ('', ' ', '\t', '#', '-', ']', '}', "'") and not row[:1].isalpha()
-                         and (row[:1] != '"' or '\\' in row.partition(':')[0]) for row in body)
-            return ({'name', 'description'} <= filled,
-                    unread or bool({key.strip().strip('"\'') for key, _, _ in rows} & CAPABILITY_KEYS))
-    return False, False
+    block = b'\n'.join(lines[1:end])
+    text = block.decode('utf-8', 'replace')
+    # A header past HEAD_BYTES or with damaged bytes is not a filled one, but clients still read its keys.
+    whole = end is not None and text.encode() == block
+    body = text.splitlines()
+    # A mapping may be indented as a whole: its first key row says where the top level is.
+    first = next((row for row in body if row.strip() and row.lstrip()[0] != '#'), '')
+    margin = len(first) - len(first.lstrip(' '))
+    body = [row if row[:margin].strip() else row[margin:] for row in body]
+    filled = set()
+    for at, row in enumerate(body):  # `key:` with only an indented continuation is a filled value too
+        key, _, value = row.partition(':')
+        if (row[:1].isalpha() or row[:1] in ('"', "'")) and (  # "name": is a key too
+                not _blank(value) or _continued(body, at, value.strip()[:1] in ('|', '>'))):
+            filled.add(key.strip().strip('"\''))
+    # YAML has more ways to write a key (`? hooks`, `&a hooks`, `<<: *a`, "h\x6foks"). A top-level
+    # row this reader cannot read as one may be a capability key, so it counts as one. A tab is no
+    # indentation in YAML, and some parsers read a key behind it as a top-level one.
+    top = [row.lstrip() if row.lstrip(' ')[:1] == '\t' else row for row in body]
+    unread = any(row[:1] not in ('', ' ', '#', '-', ']', '}', "'") and not row[:1].isalpha()
+                 and (row[:1] != '"' or '\\' in row.partition(':')[0]) for row in top)
+    keys = {row.partition(':')[0].strip().strip('"\'') for row in top if row[:1].isalpha() or row[:1] in ('"', "'")}
+    return whole and {'name', 'description'} <= filled, unread or bool(keys & (CAPABILITY_KEYS | {'<<'}))
 
 
 def _definition(rel, head):
