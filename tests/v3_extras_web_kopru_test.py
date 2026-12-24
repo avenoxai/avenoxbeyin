@@ -449,6 +449,29 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual(ml_notes[0]["baslik"], "Yeni kararlar: taslak")
         self.assertEqual(ml_notes[0]["ozet"], ["Satir bir devam"])
 
+    def test_a_list_item_that_starts_with_a_field_name_stays_in_its_list(self):
+        def notes(block):
+            source = self.base / "madde.md"
+            source.write_text("[BEYIN-NOTU]\n" + block + "[/BEYIN-NOTU]\n", encoding="utf-8")
+            res = self.run_cli("ayristir", "--file", str(source), "--vault", str(self.vault), "--json")
+            return json.loads(res.stdout)["notes"]
+
+        # A seen field name (proje) and one that comes later (sonraki_adim), as Turkish list items.
+        found = notes("tarih: 2026-12-24\nproje: Sera\nbaslik: Vana seçimi\nozet:\n- İki teklif alındı\n"
+                      "- Proje: Sera ikinci aşamaya geçti\n- Sonraki_adim: ölçüm ekibi belirleyecek\nkararlar:\n"
+                      "- Tarih: teslim 5 Ocak\nsonraki_adim: Sipariş ver\n")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["proje"], "Sera")
+        self.assertEqual(found[0]["ozet"], ["İki teklif alındı", "Proje: Sera ikinci aşamaya geçti",
+                                             "Sonraki_adim: ölçüm ekibi belirleyecek"])
+        self.assertEqual(found[0]["kararlar"], ["Tarih: teslim 5 Ocak"])
+        self.assertEqual(found[0]["sonraki_adim"], "Sipariş ver")
+        # A block whose fields are bullets themselves is read as before.
+        found = notes("- tarih: 2026-12-24\n- proje: Sera\n- ozet:\n- Bir\n- sonraki_adim: Sipariş ver\n")
+        self.assertEqual((found[0]["proje"], found[0]["ozet"], found[0]["sonraki_adim"]), ("Sera", ["Bir"], "Sipariş ver"))
+        # A field given twice outside a list is still rejected.
+        self.assertEqual(notes("tarih: 2026-12-24\nproje: A\nozet:\n- Bir\nproje: B\n"), [])
+
     def test_custom_secret_patterns_in_state_dir(self):
         state = self.base / "custom-state"
         state.mkdir()

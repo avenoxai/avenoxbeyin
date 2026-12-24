@@ -768,11 +768,17 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
     current_key: str | None = None
     seen_keys: set[str] = set()
     collapsed_line = False
+    bulleted_fields = False
 
     for raw_line in block.splitlines():
         m = line_field_re.match(raw_line.strip())
-        if m and not raw_line.startswith(("  ", "\t")):
+        bullet = raw_line.lstrip().startswith("-")
+        # In a block whose fields carry no bullet, `- Proje: ...` under a list is an item of that list.
+        list_item = bullet and not bulleted_fields and current_key in ("ozet", "kararlar") and m and m.group(2).strip()
+        if m and not list_item and not raw_line.startswith(("  ", "\t")):
             key = m.group(1).lower()
+            if not seen_keys:
+                bulleted_fields = bullet
             if key in seen_keys:
                 return None, "duplicate_field"
             seen_keys.add(key)
