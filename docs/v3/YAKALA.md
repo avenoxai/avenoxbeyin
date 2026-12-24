@@ -1852,6 +1852,12 @@ beyin.py yakala kisayol ['cmd+"']
 beyin.py yakala kaldir | durum | sablon
 ```
 
+`ekle` birden çok öğe alır. İlk adres kartın kaynağı olur; sonraki adresler aynı kartın `Ek bağlantılar`
+bölümüne yazılır. `isle` yalnız ana adresi işler: her video ya da sayfa işlensin istiyorsan her biri için ayrı
+`ekle` çalıştır. Dosyalar kopyalanır, kalan öğeler metin sayılır. Klasör ve orada olmayan bir dosyanın tam yolu
+reddedilir, kart yazılmaz; böyle görünen bir metni `--metin` ile ver. Windows'ta Gönder > Beyne At,
+reddedilen öğeyi küçük bir pencerede söyler.
+
 ### Kaynak güvenliği
 
 Yakala kartı oluşturmak ağ kullanmaz. HTTP(S) kaynağını işlemeden önce yerel/özel IP adresleri,

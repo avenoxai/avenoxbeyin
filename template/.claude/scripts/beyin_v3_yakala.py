@@ -15814,6 +15814,51 @@ def _json_text(result, stream):
     return json.dumps(result, ensure_ascii=True, indent=2)
 
 
+def _item_file(item):
+    """The file an `ekle` item names; None when the item is text.
+
+    A folder, or a full path to a file that is not there, is refused: stored as text it would be
+    reported as captured while the vault holds only its path.
+    """
+    try:
+        path = Path(item).expanduser()
+    except RuntimeError:  # text that starts with `~`, not a home folder
+        return None
+    if os.path.isfile(path):  # unlike Path.is_file, no error for a paragraph longer than a file name
+        return path.absolute()  # relative to where the command runs
+    if item.strip() and os.path.isdir(path):
+        raise ValueError('Klasor yakalanmaz; icindeki dosyalari sec: ' + item +
+                         ('' if path.is_absolute() else ' (metin olarak kaydetmek icin --metin kullan)'))
+    if path.is_absolute() and '\n' not in item and re.fullmatch(r'\.[0-9]*[A-Za-z][A-Za-z0-9]{0,9}', path.suffix):
+        raise ValueError('Dosya bulunamadi: ' + item + ' (metin olarak kaydetmek icin --metin kullan)')
+    return None
+
+
+def _add_items(vault, args, state):
+    """`ekle`: the first link is the source, further links join its card, files are copied, the rest is text."""
+    url, links, files, texts = None, [], [], []
+    for item in args.items:
+        if re.match(r'^https?://', item) and not url:
+            url = item
+        elif re.fullmatch(r'https?://\S+', item):
+            links.append(item)
+        else:
+            path = _item_file(item)
+            if path:
+                files.append(path)
+            else:
+                texts.append(item)
+    text = args.metin or ('\n'.join(texts) if texts else None)
+    return capture(vault, url=url, text=text, files=files, why=args.neden, title=args.baslik, tool=args.arac,
+                   state=state, extra_urls=links)
+
+
+def _send_to_refused(message):
+    """Gonder > Beyne At runs under pythonw, which has no console: without a dialog a refusal is silent."""
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(None, message, 'Beyne at', 0x10030)  # warning icon, in the foreground
+
+
 def main(argv=None, vault=None, state=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     if len(arguments) == 2 and arguments[0] == '_win-read':
@@ -15838,7 +15883,7 @@ def main(argv=None, vault=None, state=None):
     def command_parser(name, **options):
         return sub.add_parser(name, parents=[common], **options)
     add = command_parser('ekle', help='URL, metin ya da dosya yakala (ag yok)')
-    add.add_argument('items', nargs='*', help='URL, dosya yolu ya da metin')
+    add.add_argument('items', nargs='*', help='URL, dosya yolu ya da metin; ilk URL kaynak, digerleri ek baglanti olur')
     add.add_argument('--neden', default='')
     add.add_argument('--metin')
     add.add_argument('--baslik')
@@ -15985,16 +16030,12 @@ def main(argv=None, vault=None, state=None):
             return listen_windows(vault, Path(__file__).resolve(), args.tus, state)
         raise ValueError('Bu isletim sisteminde kisayol dinleyicisi desteklenmiyor')
     elif command == 'ekle':
-        url, files, texts = None, [], []
-        for item in args.items:
-            if re.match(r'^https?://', item) and not url:
-                url = item
-            elif Path(item).expanduser().is_file():
-                files.append(Path(item).expanduser().absolute())  # relative to where the command runs
-            else:
-                texts.append(item)
-        text = args.metin or ('\n'.join(texts) if texts else None)
-        result = capture(vault, url=url, text=text, files=files, why=args.neden, title=args.baslik, tool=args.arac, state=state)
+        try:
+            result = _add_items(vault, args, state)
+        except ValueError as exc:
+            if os.name == 'nt' and args.arac == 'gonder-menusu':
+                _send_to_refused(str(exc))
+            raise
     elif command == 'isle':
         result = process(vault, args.ids or None, allow_audio=not args.ses_yok, retry=args.tekrar, state=state)
     elif command == 'bitti':
