@@ -17,6 +17,8 @@ Geliştiriciler için: [kaynak ve dağıtım sınırları envanteri](MODULE-BOUN
 
 Üçüncü taraf [topluluk araçları](../COMMUNITY-TOOLS.md): proje tarafından desteklenmez ve denetlenmez.
 
+Cursor henüz desteklenmiyor: [bugünkü durum ve ilk adım](CURSOR.md).
+
 Ajana link veya web sayfası inceletirken: [dış içerik güvenliği](DIS-ICERIK-GUVENLIGI.md) (prompt injection, izinler, Claude Code sandbox'ı).
 
 ## Kullanıcı paketi
