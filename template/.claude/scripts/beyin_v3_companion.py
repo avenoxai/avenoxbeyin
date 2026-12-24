@@ -2624,10 +2624,13 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         lengths = list(lengths)
         if lift:
             who = next(i for i, item in enumerate(parts) if item[2] == identity)
-            want = min(lift, int(available * floors[identity]) - lengths[who], len(parts[who][1]) - lengths[who])
-            for i, (_, _, name) in enumerate(parts):
-                if name == 'Threads.md' and want > 0:
-                    give = min(want, int(lengths[i] * IDENTITY_TOPIC_SHARE))
+            whole = len(parts[who][1])
+            spare = {i: int(lengths[i] * IDENTITY_TOPIC_SHARE) for i, item in enumerate(parts) if item[2] == 'Threads.md'}
+            goal = min(whole, int(available * floors[identity]), lengths[who] + min(lift, sum(spare.values())))
+            # An identity that would open as the omission pointer all the same takes nothing.
+            if goal > MIN_USABLE_EXCERPT or goal == whole:
+                for i, room in spare.items():
+                    give = max(0, min(room, goal - lengths[who]))
                     lengths[i] -= give
                     lengths[who] += give
         for i, (label, body, name) in enumerate(parts):

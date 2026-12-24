@@ -224,6 +224,28 @@ class HookOpeningTest(VaultTest):
                         lifted.add((kind, harness))
         self.assertEqual(lifted, set(product(KINDS, ('claude', 'codex', 'hermes'))))
 
+    def test_an_identity_that_stays_a_pointer_takes_nothing_from_the_topics(self):
+        # One short next step beside rules that just fit: what it could give still leaves only the pointer.
+        files = dict(vault(1000, 950, 0, 1, 0), **{
+            'Last-Session.md': lines(CARD, '- Yapılan iş {i}.\n', 140),
+            'Threads.md': '- **Sonraki adım:** laboratuvarı ara.\n'})
+        store = self.store(files)
+        low, high = 1000, 5000  # the smallest budget that shows every rule
+        while low < high:
+            budget = (low + high) // 2
+            low, high = ((low, budget) if self.delivered(store, 'claude', budget, 0)['Kurallar.md'] == files['Kurallar.md']
+                         else (budget + 1, high))
+        for harness in ('claude', 'codex', 'hermes'):
+            pointers = 0
+            for budget in range(low, low + 30):
+                with self.subTest(harness=harness, budget=budget):
+                    before = self.delivered(store, harness, budget, 0)
+                    after = self.delivered(store, harness, budget, companion.IDENTITY_TOPIC_SHARE)
+                    if after['Core.md'].startswith('[omitted'):
+                        pointers += 1
+                        self.assertEqual(after, before)
+            self.assertTrue(pointers)
+
 
 if __name__ == '__main__':
     unittest.main()
