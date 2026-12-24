@@ -318,6 +318,17 @@ class SourceCharsetTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn('\ufffd', self.fetch(b'<html><meta charset="' + name.encode() + b'"><p>\xfd</p></html>', 'text/html'))
 
+    def test_a_broken_byte_in_a_utf8_page_or_a_commented_meta_does_not_pick_the_codec(self):
+        line = 'Çalışma saatleri: öğleden önce'
+        page = '<html>%s<p>' + line + '</p>'
+        old = '<meta charset="windows-1254">'
+        # One broken byte, or a letter cut in half at the size limit, cost one letter and not the page.
+        for meta in (old, '<!-- ' + old + ' --><meta charset="utf-8">'):
+            for tail in (b'\xff', 'ş'.encode('utf-8')[:1]):
+                with self.subTest(meta=meta, tail=tail):
+                    self.assertIn(line, self.fetch((page % meta).encode('utf-8') + tail, 'text/html'))
+        self.assertIn(line, self.fetch((page % ('<!-- <meta charset="iso-8859-1"> -->' + old)).encode('cp1254'), 'text/html'))
+
 
 if __name__ == '__main__':
     unittest.main()

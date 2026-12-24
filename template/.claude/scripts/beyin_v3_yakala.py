@@ -13508,12 +13508,18 @@ def _web_charset(name):
 def _meta_charset(raw):
     """The codec of an HTML body whose response header names none: utf-8 when the bytes are valid
     utf-8, else the one its <meta> declares near the top, as older Turkish sites do (windows-1254).
+    A broken byte, or a letter cut at the size limit, leaves a utf-8 page mostly readable as utf-8;
+    in a page of another encoding most letters break, so such a page alone asks its <meta>.
     """
     try:
         raw.decode('utf-8')
         return 'utf-8'
     except UnicodeDecodeError:
-        found = re.search(rb'<meta\b[^>]*?\bcharset\s*=\s*["\']?\s*([A-Za-z0-9._:-]+)', raw[:4096], re.I)
+        text = raw.decode('utf-8', 'replace')
+        if len(text) - len(text.encode('ascii', 'ignore')) > 2 * text.count('\ufffd'):
+            return 'utf-8'
+        head = re.sub(rb'<!--.*?-->', b'', raw[:4096], flags=re.S)
+        found = re.search(rb'<meta\b[^>]*?\bcharset\s*=\s*["\']?\s*([A-Za-z0-9._:-]+)', head, re.I)
     codec = _web_charset(found.group(1).decode('ascii')) if found else 'utf-8'
     return 'utf-8' if codec.startswith(('utf-16', 'utf-32')) else codec  # a readable <meta> rules them out
 
