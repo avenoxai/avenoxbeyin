@@ -380,6 +380,15 @@ def _repeated_field(lines, header_lines, again, key):
                       'keep the right one')
 
 
+def _normalized_privacy(metadata, pairs=None):
+    """The privacy and trust reading of a YAML or JSON header, with everything sync says about it."""
+    normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=pairs)
+    normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=pairs)
+    if wish := _unread_privacy_wish(normalized):  # normalized: `private: true` has set `visibility` already
+        warnings = [*warnings, f"'{wish}' does not keep this note private - write 'visibility: private' for that"]
+    return normalized, warnings + trust_warnings, conflict
+
+
 def _parse_frontmatter(text):
     """Parse source text and normalize privacy frontmatter, returning (metadata, body, warnings, conflict)."""
     if _has_conflict_markers(text):
@@ -404,9 +413,8 @@ def _parse_frontmatter(text):
         nested = _json_nested_gate_key(metadata)
         if nested is not None:
             raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
-        normalized, warnings, conflict = normalize_privacy_metadata(metadata, pairs=top_pairs)
-        normalized, trust_warnings = normalize_trust_metadata(normalized, pairs=top_pairs)
-        return normalized, body, warnings + trust_warnings, conflict
+        normalized, warnings, conflict = _normalized_privacy(metadata, top_pairs)
+        return normalized, body, warnings, conflict
     metadata = {}
     header_lines = header.splitlines()
     index = 0
@@ -478,11 +486,8 @@ def _parse_frontmatter(text):
     # A name with a space was refused before it was read at all: what says "private" must not open now.
     if any(' ' in key and _says_private(key, value) for key, value in metadata.items()):
         raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-    normalized, warnings, conflict = normalize_privacy_metadata(metadata)
-    normalized, trust_warnings = normalize_trust_metadata(normalized)
-    if not warnings and (wish := _unread_privacy_wish(metadata)):
-        warnings = [f"'{wish}' does not keep this note private - write 'visibility: private' for that"]
-    return normalized, body, warnings + trust_warnings, conflict
+    normalized, warnings, conflict = _normalized_privacy(metadata)
+    return normalized, body, warnings, conflict
 
 
 def parse(text):

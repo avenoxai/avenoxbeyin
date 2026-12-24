@@ -89,16 +89,25 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',
             'privacy.md': 'privacy: private', 'access.md': 'access: private', 'is.md': 'is_private: true',
             'is-camel.md': 'isPrivate: evet', 'note.md': 'gizli-not: evet', 'tags.md': 'tags: "#ev #gizli"',
+            'json.md': '{"is_private": true}', 'json-level.md': '{"title": "Not", "Gizlilik": "gizli"}',
+            # Another warning about the same header does not replace it.
+            'remote.md': 'remote-allowed: true\nis_private: true', 'trust.md': 'Trusted: no\ngizlilik: gizli',
+            'json-remote.md': '{"Remote_Allowed": false, "is_private": true}',
         }
         silent = {
             'level-no.md': 'gizlilik: yok', 'policy.md': 'privacy: high', 'is-no.md': 'is_private: hayır',
             'equity.md': 'tags: private equity', 'stated.md': 'visibility: internal\nis_private: true', 'plain.md': 'title: Not',
+            'json-no.md': '{"is_private": false, "privacy": {"level": 1}}',
         }
-        for name, line in {**hinted, **silent}.items():
+        # Kept private by an alias: saying that it is not would be wrong.
+        hidden = {'alias.md': 'private: true\nis_private: true', 'json-alias.md': '{"gizli": true, "is_private": true}'}
+        for name, line in {**hinted, **silent, **hidden}.items():
             self.write_note('notes/' + name, f'---\n{line}\n---\nZirkon kaydı {name}.\n')
         result = self.engine.sync()
         # The meaning of the note stays: a repository export says `isPrivate: true` about the repository.
-        self.assertEqual({r['source'] for r in self.records()}, {'notes/' + name for name in {**hinted, **silent}})
+        # `Trusted: no` keeps a note out of context for its own reason.
+        self.assertEqual({r['source'] for r in self.engine.store.retrieve('Zirkon', audience='internal', limit=40)['records']},
+                         {'notes/' + name for name in {**hinted, **silent}} - {'notes/trust.md'})
         said = {w['source'] for w in result['warnings'] if 'does not keep this note private' in w['reason']}
         self.assertEqual(said, {'notes/' + name for name in hinted})
 
@@ -414,6 +423,32 @@ class PrivacyFrontmatterTest(unittest.TestCase):
         self.assertIn('Gizlilik yazımı uyarısı: 2 notun gizlilik alanı standart dışı yazılmış', human)
         for leaked in ('Saglik Raporu', 'Banka Sifresi', 'CANARY'):
             self.assertNotIn(leaked, human)
+
+    def test_doctor_does_not_call_a_property_that_hides_nothing_a_recognized_spelling(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('beyin_entry_privacy_open', ROOT / 'scripts/beyin_entry.py')
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        recognized, ineffective = 'Bu sürüm onları tanıyor', 'gizlilik isteği gibi duran ama notu gizlemeyen'
+        self.write_note('notes/Maas Pazarligi.md', '---\nis_private: true\n---\nZirkon OPEN_CANARY.\n')
+        for extra, spellings in ((None, 0), ('notes/Saglik Raporu.md', 1)):
+            with self.subTest(spellings=spellings):
+                if extra:
+                    self.write_note(extra, '---\nprivate: true\n---\nZirkon ALIAS_CANARY.\n')
+                (self.state / 'hook-health.json').write_text(
+                    json.dumps({'at': 1.0, 'worker_pid': 1, 'sync': self.engine.sync()}), encoding='utf-8', newline='\n')
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / 'scripts/beyin_v3.py'), '--vault', str(self.vault), '--state', str(self.state),
+                     'doctor'], capture_output=True, text=True, encoding='utf-8', timeout=120, env=inherited_env())
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                doctor = json.loads(proc.stdout)
+                human = entry.human_result(doctor, 'doctor', '3.34.0')
+                self.assertEqual((entry.privacy_open_count(doctor), entry.privacy_spelling_count(doctor)), (1, spellings))
+                self.assertIn('Gizlilik uyarısı: 1 notta ' + ineffective, human)
+                self.assertEqual(human.count(recognized), spellings)
+                self.assertEqual(human.count(f'Gizlilik yazımı uyarısı: {spellings} notun'), spellings)
+                for leaked in ('Maas', 'Saglik', 'CANARY'):
+                    self.assertNotIn(leaked, proc.stdout + human)
 
     def test_cli_sync_and_context_repro_from_issue_963(self):
         self.write_note('notes/a.md', '---\nVisibility: private\n---\nZirkon ISSUE963_A_CANARY.\n')

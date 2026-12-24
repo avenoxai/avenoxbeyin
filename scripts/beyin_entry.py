@@ -302,15 +302,24 @@ def receipt_line_endings_lines(report):
     return []
 
 
+def _stored_sync_count(result, key):
+    health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
+    sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
+    count = sync_info.get(key)
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+
+
+def privacy_open_count(result):
+    """How many notes the last stored sync left open although a property reads like a wish to hide them."""
+    return _stored_sync_count(result, 'privacy_open_count')
+
+
 def privacy_spelling_count(result):
     """How many notes the last stored sync kept private or read through a non-standard spelling (#963).
 
     doctor carries only this count, never the paths; `sync` names the notes.
     """
-    health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
-    sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
-    count = sync_info.get('privacy_frontmatter_count')
-    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
+    return max(_stored_sync_count(result, 'privacy_frontmatter_count') - privacy_open_count(result), 0)
 
 
 def sync_copy_lines(result):
@@ -693,6 +702,8 @@ def doctor_attention_count(result):
         count += 1  # missing Core.md and the like (#964): SessionStart cannot load them
     if privacy_spelling_count(result):
         count += 1  # the line names no note; `sync` does
+    if privacy_open_count(result):
+        count += 1
     if result.get('hook-error.json'):
         count += 1
     if isinstance(result.get('claude_hook_times'), dict) and result['claude_hook_times'].get('slow'):
@@ -1679,6 +1690,12 @@ def human_result(result, command, installed_version=None):
                          'yazılmış (ör. private: true, tags: [private], Visibility: Private). Bu sürüm onları tanıyor; '
                          'eski bir sürüme dönülürse not açığa çıkabilir ya da indeksten düşebilir. Not adlarını ve '
                          'doğru yazımı görmek için: ' + py_cmd + ' beyin.py sync')
+        privacy_open = privacy_open_count(result)
+        if privacy_open:
+            lines.append('Gizlilik uyarısı: ' + str(privacy_open) + ' notta gizlilik isteği gibi duran ama notu gizlemeyen '
+                         'bir alan var (ör. gizlilik: gizli, is_private: true). Bu notlar açık; aramada ve ajan bağlamında '
+                         'çıkabilir. Gizlemek için üst bilgiye visibility: private, açık kalacaksa visibility: internal '
+                         'yazın. Not adları için: ' + py_cmd + ' beyin.py sync')
         lines += unreadable_notes_lines(result)
         weekly = result.get('weekly_write_evidence')
         if weekly:
