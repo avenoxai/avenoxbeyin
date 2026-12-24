@@ -258,6 +258,27 @@ class StateRetentionTest(unittest.TestCase):
         self.assertFalse(again.exists())
         self.assertEqual(retention.sweep_session_markers(self.state), 0)
 
+    def test_receipt_reminder_files_go_after_the_window_and_an_opt_out_stays(self):
+        folder = self.state / 'receipt-reminders'
+        age = retention.EVENT_RETENTION_DAYS * DAY + 60
+        old = [self.stale(folder / (HEX64 + suffix), age=age)
+               for suffix in ('.done', '.kdone', '.edited', '.cli', '.prompt', '.pending-receipt', '.pending-knowledge')]
+        for path in old[:3]:
+            path.write_text('{"at": 1}', encoding='utf-8')
+            os.utime(path, (time.time() - age,) * 2)
+        kept = [self.stale(folder / ('c' * 64 + '.edited'), age=age - 120),
+                self.stale(folder / ('d' * 64 + '.optout'), age=age),
+                self.stale(folder / 'receipt-reminder.lock', age=age)]
+        legacy = [folder / ('e' * 64 + suffix) for suffix in ('.done', '.kdone')]
+        for path in legacy:
+            self.stale(path, age=age).write_bytes(b'')
+            os.utime(path, (time.time() - age,) * 2)
+        self.assertEqual(retention.stale_session_markers(self.state), sorted(old))
+        self.assertEqual(retention.maintain(self.store)['session_markers_removed'], len(old))
+        self.assertTrue(all(path.exists() for path in kept + legacy))
+        self.assertTrue(hook.reminder_opt_out(folder, 'd' * 64))
+        self.assertTrue(hook.reminder_opt_out(folder, 'e' * 64))
+
     def test_antigravity_notices_go_after_a_day(self):
         folder = self.state / 'antigravity-notices'
         old = [self.stale(folder / (HEX64 + '.json')),

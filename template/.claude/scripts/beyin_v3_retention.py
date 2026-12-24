@@ -48,6 +48,9 @@ like the dedupe, parallel-session and context-fill files, and go after the same 
 that gets its opening once more, the behaviour before the marker existed.
 The folder's `key.json` (the prompt digest key) is never removed.
 
+The receipt reminder keeps up to seven small files per session (`receipt-reminders/<sha256>.done`,
+`.edited`, ...). They go after EVENT_RETENTION_DAYS without a change; the person's [kaydetme] never does.
+
 Expired Jev score entries (#772) go the same way: `<state>/.cache/jev/<sha256>.json`
 is replaced only when the same request returns, so entries of requests that never
 repeat stayed forever. `cache_ttl` is validated to at most JEV_CACHE_MAX_AGE_SECONDS,
@@ -122,6 +125,8 @@ _SESSION_MARKERS = {
     'antigravity-notices': (re.compile(r'[0-9a-f]{64}\.json'), SESSION_MARKER_MAX_AGE_SECONDS),
     'correction-cues': (re.compile(r'[a-z]+-[0-9a-f]{24}\.(?:json|optout)'), 7 * 86400),
     'bridged-sessions': (re.compile(r'[0-9a-f]{64}\.json'), EVENT_RETENTION_DAYS * 86400),
+    'receipt-reminders': (re.compile(r'[0-9a-f]{64}\.(?:k?done|edited|cli|prompt|pending-(?:receipt|knowledge))'),
+                          EVENT_RETENTION_DAYS * 86400),
 }
 
 _JEV_CACHE_ENTRY = re.compile(r'[0-9a-f]{64}\.json')
@@ -317,6 +322,8 @@ def stale_session_markers(state, now=None):
                 info = os.lstat(entry.path)
             except OSError:
                 continue
+            if entry.name.endswith('done') and not info.st_size:
+                continue  # an empty pair is a [kaydetme] from before .optout (#754)
             if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_reparse_tag', 0) and now - info.st_mtime > max_age:
                 found.append(Path(entry.path))
     return sorted(found)
