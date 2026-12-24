@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 from v3_package_helpers import inherited_env
 
@@ -164,6 +166,12 @@ class ParkedThreadsTest(unittest.TestCase):
                 self.assertEqual(self.due(f'{first}\nMuhasebeci belge istedi.\n**Son tarih:** {day}\n\n'),
                                  f'; due: Vergi beyannamesi ({day})')
 
+    def test_a_heading_line_is_matched_in_linear_time(self):
+        started = time.process_time()
+        for tail in ('x', ':x', ' (3x', ' 3 x'):
+            self.assertIsNone(companion.PARKED_THREADS.match('## Beklemede' + ' ' * 40_000 + tail))
+        self.assertLess(time.process_time() - started, 5)
+
     def test_a_question_adds_only_the_parked_section_of_the_opening_file(self):
         tax = '### Vergi beyannamesi\nMuhasebeci Nurhan belge istedi.\n\n'
         many = ''.join(f'### Etkin {i}\n{FILLER}\n\n' for i in range(18))
@@ -173,13 +181,27 @@ class ParkedThreadsTest(unittest.TestCase):
         related = '[Related source: ' + COMPANION + '/Threads.md]\n'
         ask = lambda query: companion.context(engine.MemoryStore(self.state, self.vault, read_only=True),
                                               8000, '0' * 24, 'claude', query='nerede kalmıştık, ' + query)
-        for active, parked in ((ACTIVE, PARKED + tax), (many, tax), (ACTIVE, waiting + tax), (many, waiting + tax)):
-            with self.subTest(active=len(active), parked=len(parked)):
-                self.write(threads(active=active, parked=parked))
-                added = ask('vergi beyannamesi ne oldu').partition(related)[2]
-                self.assertIn('Muhasebeci Nurhan', added)
-                for shown_above in ('Etkin', 'Site yenileme', '## Aktif', 'Eski iş'):
-                    self.assertNotIn(shown_above, added)
+        real = engine.MemoryStore.context_for
+
+        def only_the_quick_search(store, *args, **kwargs):  # the time ends while whole notes are ranked
+            if not kwargs.get('strict'):
+                raise engine.ContextDeadlineExceeded
+            return real(store, *args, **kwargs)
+        also = ACTIVE + '### Vergi iadesi\nVergi beyannamesi iadesi geldi.\n\n'
+        for active, parked in ((ACTIVE, PARKED + tax), (many, tax), (ACTIVE, waiting + tax), (many, waiting + tax),
+                               (also, waiting + tax)):
+            self.write(threads(active=active, parked=parked))
+            # A large vault searches passages first, whose text starts with a heading path (#1534).
+            for limit, search in ((companion.RELATED_WHOLE_NOTES, real), (-1, real), (-1, only_the_quick_search)):
+                with self.subTest(active=len(active), parked=len(parked), limit=limit, search=search.__name__), \
+                        patch.object(companion, 'RELATED_WHOLE_NOTES', limit), \
+                        patch.object(engine.MemoryStore, 'context_for', search):
+                    added = ask('vergi beyannamesi ne oldu').partition(related)[2]
+                    self.assertTrue(added.startswith('## Beklemede\n' + tax.strip()), added[:200])
+                    for not_asked in ('Etkin', 'Site yenileme', '## Aktif', 'Eski iş', 'iadesi geldi', 'Duran'):
+                        self.assertNotIn(not_asked, added)
+        self.write(threads(active=also, parked='### Vergi dairesi\nadres değişti\n\n'))
+        self.assertNotIn(related, ask('vergi beyannamesi iadesi geldi mi'))  # the opening already shows that topic
         # Another file of that name is not in the opening: its active part must still come.
         project.write_text('# Proje\n\n## Aktif\n### Vergi beyannamesi\nProjede fatura kesildi.\n\n'
                            '## Beklemede\n### Başka\nsonra\n', encoding='utf-8')

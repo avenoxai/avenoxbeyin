@@ -203,7 +203,8 @@ kadar sürer. `## Bekleyen işler`, `## Waiting` ve `## Beklemede olmayan işler
 
 - Açılış bu konuları göstermez, yerine tek satır yazar: `[Beklemede (parked): 3 topic(s) not shown; read source]`.
   "Ne bekliyor" sorusunda ajan bölümü dosyadan okur. Konular olağan aramada bulunur. Açılışla birlikte gelen soruda
-  arama bu dosyadan yalnız Beklemede bölümünü ekler, çünkü kalanı zaten açılıştadır.
+  arama bu dosyayı bulursa sorunun sözcüklerini en çok taşıyan bekleyen konu başlığıyla eklenir. Açılıştaki bir
+  konu soruya daha çok uyuyorsa eklenmez.
 - Gövdesinde `Son tarih`, `Son gün`, `Teslim`, `Vade`, `Due` ya da `Deadline` etiketiyle yazılmış tarihi yedi gün içinde
   olan veya geçmiş konunun adı ve tarihi aynı satırda görünür, çünkü o tarihi kullanıcı koymuştur.
   Önce en yakın gelecek tarih, sonra en yeni geçmiş tarih gelir. En çok üç konu yazılır, kalanı `+N more` ile sayılır.

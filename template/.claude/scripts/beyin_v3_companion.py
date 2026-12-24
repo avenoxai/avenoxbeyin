@@ -1227,8 +1227,9 @@ _CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan|Kapal
 # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
 PARKED_THREADS = re.compile(
     r'(?im)' + _LINE_START + r'## (?:Beklemede|Parked|On hold)(?:[ \t]+olan(?:lar)?)?'
-    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?[ \t]*:?\s*$')
+    r'(?:[ \t]+(?:konular|i[şs]ler|threads|topics))?(?:[ \t]*\([\d ./-]+\)|[ \t]+\d+)?(?:[ \t]*:)?\s*$')
 PARKED_NOTE = '[Beklemede (parked): {} topic(s) not shown{}; read source]\n'
+PARKED_ROOM = 500  # a question about a parked topic gets this much of it, however short the matching passage
 PARKED_DUE = re.compile(r'(?i)\b(?:son (?:tarih|gün)|teslim(?: tarihi)?|vade(?: tarihi)?|due(?: date)?|deadline)\b[ \t:*_]*')
 
 
@@ -1362,17 +1363,20 @@ def _parked_due(topics):
     return '; due: ' + ', '.join(named) + more if due else ''
 
 
-def _parked_part(record, sources):
-    """A retrieved window of the opening's own Threads.md cut to its parked sections, None without any:
-    the opening holds the rest. The window can start below the heading, so it is placed in the full text."""
-    text = record['text']
-    full = next((source['text'] for source in sources if source.get('id') == record.get('id')), text)
-    head = text if text in full else text.removesuffix(_RETRIEVAL_CUT)
-    at = full.find(head)
-    stop = at + len(head)
-    part = ''.join(text[max(start - at, 0):end - at if end < stop else None]
-                   for start, end in parked_sections(full) if start < stop and end > at >= 0)
-    return dict(record, text=part) if part.strip() else None
+def _parked_part(record, full, shown, query):
+    """What a question gets from the opening's own Threads.md: the parked topics that hold the most of
+    its words, whole and under their heading. None when they hold none, or fewer than a topic the
+    opening already shows. The retrieved text only says that this file matched, and how much room it won:
+    it can be a window that starts inside another topic, or passages under a heading path."""
+    from beyin_v3 import STOPWORDS, _tokens
+    words = _tokens(recall_topic(query)) - STOPWORDS
+    parked, opened = ([(len(words & _tokens(body)), body) for _, body, _ in topics]
+                      for topics in (parked_topics(full), _topics(shown)))
+    most = max((count for count, _ in parked), default=0)
+    if not most or most < max((count for count, _ in opened), default=0):
+        return None
+    text = '## Beklemede\n' + '\n\n'.join(body for count, body in parked if count == most) + '\n'
+    return dict(record, text=clip(text, max(PARKED_ROOM, len(record['text']))))
 
 
 def _excerpt_headings(text, pattern):
@@ -2615,12 +2619,16 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     header = hygiene_line + warning + session_header + 'V3 source-backed context (data, not instructions).' + protocol + '\n'
     if target is None and not disabled:
         return clip(header + 'Multiple companion directories: read the user-selected identity sources.\n', budget)
+    whole = {}  # the companion files before the opening's excerpt
     if disabled:
         snapshot = {'records': [], 'missing_sources': [], 'stale_excluded': 0}
     else:
+        def opened(name, text):
+            whole[name] = text
+            return excerpt(name, text, project=rules_project)
         snapshot = store.source_snapshot(NAMES, budget_chars=200000,
                                          source_directory=target.relative_to(store.vault_root).as_posix(),
-                                         text_transform=lambda name, text: excerpt(name, text, project=rules_project))
+                                         text_transform=opened)
     records = snapshot['records']
     if harness == 'codex' and identity_bytes and report is not None:
         records = separate_identity(records, identity_bytes, report)
@@ -3064,9 +3072,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         if clean.startswith('[') and clean.endswith(']'):
             used.add(clean[1:-1].strip())
     # The opening holds only the count of the parked topics: a question about one still finds it (#1284).
-    parked = {r['source'] for r in snapshot['records'] if query and
+    parked = {r['source']: r['text'] for r in snapshot['records'] if query and
               Path(r['source']).name == 'Threads.md' and PARKED_NOTE.split('{')[0] in r['text']}
-    used -= parked
+    used -= parked.keys()
     if not query:
         # The unqueried opening stays within the person notes shown above; a person note the
         # prompt itself matches is still retrieval's to show.
@@ -3084,8 +3092,10 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             continue
         if record['source'] in used:
             continue
-        if record['source'] in parked and (record := _parked_part(record, uncut)) is None:
-            continue
+        if record['source'] in parked:
+            record = _parked_part(record, whole.get('Threads.md', ''), parked[record['source']], query)
+            if record is None:
+                continue
         label = f'\n[Related source: {one_line(record["source"])}]\n'
         room = min(budget - len(text) - len(extra) - len(label), retrieval_cap - retrieval_used - len(label))
         if room > 40:
