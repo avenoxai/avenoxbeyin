@@ -10936,7 +10936,7 @@ def agent_settings(vault, state):
     if path.exists():
         if path.stat().st_size > 16384:
             raise ValueError('Ajan ayar dosyasi gecersiz.')
-        loaded = json.loads(path.read_text(encoding='utf-8'))
+        loaded = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(loaded, dict):
             raise ValueError('Ajan ayari JSON nesnesi olmali.')
         config.update(loaded)
@@ -10986,7 +10986,7 @@ def configure_agent(vault, state, client, config_file=None, view=None, network=N
         path = Path(config_file)
         if path.stat().st_size > 16384:
             raise ValueError('Ajan ayar dosyasi cok buyuk.')
-        updates = json.loads(path.read_text(encoding='utf-8'))
+        updates = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(updates, dict):
             raise ValueError('Ajan ayari bir JSON nesnesi olmali.')
         config.update(updates)

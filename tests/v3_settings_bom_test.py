@@ -13,6 +13,8 @@ import beyin_v3_companion
 import beyin_v3_devices
 import beyin_v3_hermes
 import beyin_v3_hygiene
+import beyin_v3_jev
+import beyin_v3_jev_client
 import beyin_v3_mutation
 import beyin_v3_parallel
 
@@ -29,6 +31,8 @@ class SettingsBomTest(unittest.TestCase):
             'devices.json': (beyin_v3_devices.read_settings, {'schema': 1, 'level': 'computers'}),
             'hermes-platforms.json': (beyin_v3_hermes.read_platforms, {'attended': ['ornek'], 'unattended': []}),
             'chat-trace.json': (beyin_v3_chat_trace.settings, {'schema': 1, 'enabled': True}),
+            'jev.json': (lambda state: beyin_v3_jev_client.inspect_config(state, kill=False)['mode'], {'mode': 'shadow'}),
+            'jev-auto-context-audit.json': (beyin_v3_jev.load_audit_config, {'enabled': True}),
             'mutation-queue-settings.json': (beyin_v3_mutation.read_settings, {'schema': 1, 'enabled': True}),
         }
         temporary = tempfile.TemporaryDirectory()
