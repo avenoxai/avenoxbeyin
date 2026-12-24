@@ -46,6 +46,7 @@ EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
 SEARCH_RESERVE = 2.5  # seconds of HOOK_BUDGET the sync wait leaves for retrieval (#1534)
+RENDER_RESERVE = 0.5  # seconds of HOOK_BUDGET a "where were we" answer keeps after its related-note search
 ANTIGRAVITY_MARKER_REFRESH_SECONDS = 3600  # a message refreshes its conversation marker at most hourly
 UNMATCHED_SHOWN = 8  # prompt words listed as unmatched (#909); each at most 64 characters
 COVERAGE_NOTICE_KEY = 'receipt_coverage_gap'  # once-per-session key (#960), independent of N
@@ -308,6 +309,77 @@ def record_timeout(state):
         atomic(Path(state) / TIMEOUT_LOG, {"at": (recent_timeouts(state, now) + [now])[-TIMEOUT_LOG_LIMIT:]})
     except OSError:
         pass  # a diagnostic, like record_error
+
+
+WARM_LOG = "passage-warm.json"
+WARM_DELAY = 3.0  # seconds the warm-up lets the hook that started its worker finish first
+WARM_CUT_SECONDS = 300  # after a run that never reported its end (killed, computer shut down) or whose cache is gone
+WARM_RETRY_SECONDS = 3600  # after any finished run, so timeouts with another cause do not repeat it
+WARM_OVERSIZED_SECONDS = 86400  # after one whose cache is over its size limit
+WARM_GROWTH = 500  # more new notes than this since the last run are a new reason at once
+
+
+def _indexed_notes(state):
+    """How many notes the worker's last sync indexed; 0 when unknown."""
+    count = (_read_hook_health(Path(state) / "hook-health.json")[1] or {}).get("indexed")
+    return count if type(count) is int else 0
+
+
+def passage_warm_due(state):
+    """Whether prompts lack a usable passage cache: none in this version's format (first install, new
+    computer, update), or a prompt ran out of time since the last warm-up. Reads a few small files."""
+    from beyin_v3_passage import CACHE_VERSION, _PARAMS, cache_current
+    try:
+        last = json.loads((Path(state) / WARM_LOG).read_bytes().decode("utf-8"))
+        ended, wait, indexed, saved = float(last["at"]), float(last["wait"]), int(last["indexed"]), last["saved"]
+        if last["format"] != [CACHE_VERSION, _PARAMS]:
+            raise ValueError  # another version's outcome says nothing about this one
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        ended, wait, indexed, saved = 0.0, 0.0, 0, False
+    now, current = time.time(), cache_current(state)
+    if current and not any(at > ended for at in recent_timeouts(state, now)):
+        return False
+    if not 0 <= now - ended < min(wait, WARM_OVERSIZED_SECONDS):
+        return True
+    # Still waiting. A large import cannot wait. A cache that was saved and is gone waits as long as
+    # an interrupted run: something that takes it away after every save must not start one per turn.
+    return (saved is True and not current and now - ended >= WARM_CUT_SECONDS
+            or wait <= WARM_RETRY_SECONDS and _indexed_notes(state) - indexed > WARM_GROWTH)
+
+
+def warm_passages(vault, state, delay=0):
+    """One background warm-up of passages.json: never two at a time, never again without a new reason."""
+    from beyin_v3 import MemoryStore
+    from beyin_v3_learning import _ledger_lock
+    from beyin_v3_passage import CACHE_VERSION, _PARAMS, warm
+
+    with _ledger_lock(state, timeout=0, lock_name="passage-warm.lock"):
+        if not passage_warm_due(state):
+            return  # another session finished it first
+        # On a busy computer the warm-up would take the processor from a session start that still
+        # has to answer within the client's five seconds.
+        time.sleep(delay)
+        store = MemoryStore(state, vault, read_only=True)
+        indexed = _indexed_notes(state)
+
+        def note(wait, saved=False):
+            atomic(state / WARM_LOG, {"at": time.time(), "wait": wait, "saved": saved, "indexed": indexed,
+                                      "format": [CACHE_VERSION, _PARAMS]})
+
+        note(WARM_CUT_SECONDS)  # first, so a state folder that refuses this cannot loop
+        result = warm(store)
+        note(WARM_OVERSIZED_SECONDS if result.get("oversized") else WARM_RETRY_SECONDS,
+             saved=result["status"] == "complete")
+
+
+def _background_options():
+    options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
+               "stderr": subprocess.DEVNULL, "close_fds": True}
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    else:
+        options["start_new_session"] = True
+    return options
 
 
 def failure_notice(exc):
@@ -811,8 +883,6 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
             except (OSError, UnicodeError):
                 pass
         return None
-    deferred = (harness == "claude" and bridge_cli is None
-                and os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
     try:
         session_id = payload.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -825,6 +895,16 @@ def receipt_reminder(payload, state, harness, event, vault=None, bridge_cli=None
         pending_receipt = folder / (digest + ".pending-receipt")
         pending_knowledge = folder / (digest + ".pending-knowledge")
         next_prompt = event == "UserPromptSubmit"
+        # In the global bridge, installing the event is the choice; the variable is the vault's own switch.
+        context_mode = harness == "claude" and (bridge_cli is not None
+                                                or os.environ.get("BEYIN_V3_RECEIPT_REMINDER") == "context")
+        # The global bridge defers only for a session whose UserPromptSubmit reached it (#1581): an
+        # older install without that hook keeps the blocking Stop instead of a notice nobody delivers.
+        prompt_seen = folder / (digest + ".prompt")
+        if context_mode and next_prompt and bridge_cli is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            prompt_seen.touch()
+        deferred = context_mode and (bridge_cli is None or prompt_seen.is_file())
         if event == "Stop" and harness in ("claude", "antigravity"):
             _queue_cli_edit(folder / (digest + ".cli"), vault, state, payload, harness=harness, grant_origin=grant_origin)
         if next_prompt:
@@ -1967,6 +2047,7 @@ def main(*, grant_origin=None, gate=None):
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--drain-queue", action="store_true")
     parser.add_argument("--maintenance", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--warm-passages", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-only", action="store_true", help="Queue lifecycle metadata without injecting vault context")
     args = parser.parse_args()
     vault = args.vault.resolve()
@@ -2031,13 +2112,31 @@ def main(*, grant_origin=None, gate=None):
     os.umask(0o077)
     from beyin_v3_preferences import read, claim_check, SKIP_REFUSED
     if args.worker or args.drain_queue:
-        if args.worker and not read(vault)['auto_sync']:
+        settings = read(vault) if args.worker else None
+        if args.worker and not settings['auto_sync']:
             print(json.dumps({'processed': 0, 'failed': 0, 'paused': True}))
+            return
+        if args.warm_passages:
+            try:
+                warm_passages(vault, state, 0 if args.maintenance else WARM_DELAY)
+            except Exception:
+                pass  # derived data: prompts still build it step by step
             return
         result = drain_queue(vault, state, maintenance=args.maintenance)
         print(json.dumps(result))
         if result["failed"]:
             raise SystemExit(1)
+        if (args.worker and not args.metadata_only and settings['context_mode'] == 'turn'
+                and os.environ.get("BEYIN_V3_NO_SPAWN") != "1"):
+            # After the sync, so it reads the new index, and in a process of its own: a session
+            # start or prompt hook may be waiting for this worker.
+            try:
+                if passage_warm_due(state):
+                    warm = [sys.executable, str(Path(__file__).resolve()), "--vault", str(vault), "--state",
+                            str(state), "--harness", args.harness, "--worker", "--warm-passages"]
+                    subprocess.Popen(warm + ["--maintenance"] * args.maintenance, **_background_options())
+            except Exception:
+                pass  # the sync above has already succeeded
         return
     warnings = []
 
@@ -2273,12 +2372,9 @@ def main(*, grant_origin=None, gate=None):
                    "--state", str(state), "--harness", args.harness, "--worker"]
         if event not in ("SessionStart", "UserPromptSubmit"):
             command.append("--maintenance")  # no hook waits for this worker
-        options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                   "stderr": subprocess.DEVNULL, "close_fds": True}
-        if os.name == "nt":
-            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        else:
-            options["start_new_session"] = True
+        if args.metadata_only:
+            command.append("--metadata-only")  # the bridge injects nothing: no passage cache needed
+        options = _background_options()
         disabled = os.environ.get("BEYIN_V3_NO_SPAWN") == "1"
         cadence_skip = []
         # A refused queue write also prevents claiming the cadence database.
@@ -2513,7 +2609,7 @@ def main(*, grant_origin=None, gate=None):
                     except Exception:
                         pass
             from beyin_v3_companion import (context as companion_context, relevant, opening_budget, client_budget,
-                                            client_rebudget, fit_client, fit_opening_overflow)
+                                            client_rebudget, client_size, fit_client, fit_opening_overflow)
             # Both budgets stop below a client's own cut-off; past it the client files the text away (#175).
             # A text over the client's own measure is rendered once more with a scaled budget.
             limit = client_budget(args.harness, settings['context_chars'])
@@ -2557,7 +2653,7 @@ def main(*, grant_origin=None, gate=None):
                 except Exception:
                     pass  # Optional counters cannot break context delivery.
 
-            own_notice, own_card = '', ''
+            own_notice, own_card, lifted = '', '', {}
             if (event == 'SessionStart' and payload.get('source') == 'compact') or antigravity_compacted:
                 # The summary can drop the open step; this session's own card holds it (the
                 # opening shows only the top card, often a parallel session's). It is read
@@ -2589,7 +2685,7 @@ def main(*, grant_origin=None, gate=None):
                 # Local import syntax cannot prove client delivery. Keep the normal
                 # companion text, including after resume/compact and continuity questions.
                 # The opening may carry its own machine-local budget (#140); never a vault preference.
-                opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars']))
+                opening_limit = client_budget(args.harness, opening_budget(state, settings['context_chars'], vault, args.harness))
                 limit = opening_limit
                 identity_bytes = 0
                 if args.harness == 'codex' and event == 'SessionStart':
@@ -2601,8 +2697,12 @@ def main(*, grant_origin=None, gate=None):
                     rendered = companion_context(store, max(0, budget - len(notice)), session, args.harness,
                                                  query, receipt, warning, project=project, report=report,
                                                  rules_project=rules_project, ambient_snapshot=not native_start,
-                                                 identity_bytes=identity_bytes)
-                    return rendered, report.get('related_records', []), report.get('identity_block', '')
+                                                 identity_bytes=identity_bytes,
+                                                 client_used=client_size(args.harness, notice) or 0,
+                                                 deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None)
+                    plain = report.get('plain', rendered)
+                    lifted[notice, plain] = rendered
+                    return plain, report.get('related_records', []), report.get('identity_block', '')
 
                 text, usage_records, identity_block = render_opening(limit)
                 if own_notice and own_card in text:
@@ -2696,7 +2796,11 @@ def main(*, grant_origin=None, gate=None):
                     remember_notice(diagnostic)
                     print(json.dumps(response(diagnostic)) if diagnostic else "{}")
                     return
-            if own_notice and own_card in text and own_notice in notice:
+            # Every decision above and here reads the opening without the identity's floor (#1239).
+            plain, text = text, lifted.get((notice, text), text)
+            if own_notice and own_card in plain and own_card not in text:
+                text = plain  # topics cut for the floor quoted this card, and its copy goes away below
+            if own_notice and own_card in plain and own_notice in notice:
                 # A roomy opening already shows the whole card; dropping the copy only shortens it.
                 notice = notice.replace(own_notice, '', 1)
             shown = fit_client(args.harness, (notice + text)[:limit])

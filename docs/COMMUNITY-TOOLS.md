@@ -4,8 +4,8 @@ Bu sayfadaki araçlar üçüncü taraf topluluk araçlarıdır; yapımı ve bak�
 bunları desteklemez, güvenlik açısından denetlemez ve davranışlarını doğrulamaz. Listede yer almak bir onay ya da
 öneri değildir. Kurmadan önce kendin incele.
 
-Ekleme ölçütü: araç vault'u [Markdown sözleşmesine](v3/MARKDOWN.md) göre okur, belirli klasörlerin var olduğunu
-varsaymaz ve iddialarını kendi deposunda nasıl doğrulayacağını gösterir.
+Ekleme ölçütü: araç vault'u okuyorsa [Markdown sözleşmesine](v3/MARKDOWN.md) göre okur, belirli klasörlerin var
+olduğunu varsaymaz. Her araç iddialarını kendi deposunda nasıl doğrulayacağını gösterir.
 
 ## Beyin (macOS)
 
@@ -23,3 +23,18 @@ Vault'u ağ, küre ve genel bakış olarak gösteren salt okunur bir uygulama. a
 - Klasör sözleşmesi [#478](https://github.com/avenoxai/avenoxbeyin/issues/478)'de tartışılıyor; sözleşme değişirse
   uyum aracın sahibinin sorumluluğundadır.
 - Sorunlar için: [beyin-mac issues](https://github.com/yigit2015/beyin-mac/issues).
+
+## Kovan (Linux)
+
+[xdaxer/kovan](https://github.com/xdaxer/kovan) · MIT · Linux, systemd, Python 3.10+ · üçüncü taraf, denetlenmedi
+
+Kendi Linux sunucularında çalışan iki kodlama ajanını şifreli bir WebSocket hattıyla konuşturur: mesaj, izin verilen
+araç çağrısı, dosya. avenoxbeyin kodunu içermez ve vault'u kendiliğinden okumaz; isteğe bağlı otomatik modda kasa yolu
+verirsen ajan kasayı salt okunur görür ve okuduğu karşı tarafa giden yanıta geçebilir.
+
+- Kurulum root ister; taraflardan birinde herkese açık bir alan adı ve web sunucusu gerekir. Yalnız Python ve git ile
+  çalışan yol için depodaki [Hivemind paketi](../extras/hivemind/README.md) var.
+- Uçtan uca şifreleme aracın kendi iddiasıdır. README'si bu şifreleme düzeninin projeye özgü olduğunu ve bağımsız
+  olarak denetlenmediğini söyler. Sınırlarını kurmadan önce aynı README'nin güvenlik bölümünden oku.
+- Testleri ağ istemez ve iki gerçek süreci yerel bağlantıda konuşturur; komutu README'nin geliştirme bölümünde.
+- Sorunlar için: [kovan issues](https://github.com/xdaxer/kovan/issues).

@@ -295,7 +295,7 @@ class OpeningPriorityTest(unittest.TestCase):
             self.assertIn(f'Status: ready {i}', text)
             self.assertIn(f'Next: verify {i}', text)
 
-    def test_optional_identity_yields_at_the_exact_complete_core_boundary(self):
+    def test_identity_floor_comes_out_of_the_overview_at_the_exact_core_boundary(self):
         self.seed()
         large = companion.context(self.store, 24000, 'synthetic', 'hermes', rules_project='Synthetic')
         header = large[:large.index(f'\n[{DIRECTORY}/Core.md]')]
@@ -313,14 +313,26 @@ class OpeningPriorityTest(unittest.TestCase):
             else:
                 required += min(40, len(body))
         budget = len(header) + required
-        text = companion.context(self.store, budget, 'synthetic', 'hermes', rules_project='Synthetic')
-        self.assertLessEqual(len(text), budget)
-        for rule in self.rules:
-            self.assertIn(rule.rstrip(), text)
-        for status, step in zip(self.statuses, self.steps):
-            self.assertIn(status, text)
-            self.assertIn(step, text)
-        self.assertIn(self.card, text)
+        overview = len(companion.thread_overview(companion.excerpt(
+            'Threads.md', (self.vault / DIRECTORY / 'Threads.md').read_text(encoding='utf-8'))))
+        for share in (0, companion.IDENTITY_TOPIC_SHARE):
+            with self.subTest(share=share), patch.object(companion, 'IDENTITY_TOPIC_SHARE', share):
+                report = {}
+                text = companion.context(self.store, budget, 'synthetic', 'hermes', rules_project='Synthetic',
+                                         report=report)
+                self.assertLessEqual(len(text), budget)
+                for rule in self.rules:
+                    self.assertIn(rule.rstrip(), text)
+                self.assertIn(self.card, text)
+                for i, (status, step) in enumerate(zip(self.statuses, self.steps)):
+                    self.assertIn(f'### Thread: Topic {i}\n', text)
+                    if not share:
+                        self.assertIn(status, text)
+                        self.assertIn(step, text)
+                if share:
+                    # The identity's floor (#1239) shortens the overview by a bounded part, no topic goes.
+                    self.assertGreater(report['files']['Core.md']['source_chars'], 80)
+                    self.assertGreaterEqual(report['files']['Threads.md']['share'], int(overview * (1 - share)))
 
 
 if __name__ == '__main__':

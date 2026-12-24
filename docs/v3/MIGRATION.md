@@ -134,7 +134,9 @@ absolute path into it), a V2 Codex runner whose absolute path no longer exists
 (a vault moved from another place), and the V3 hook
 `.claude/scripts/beyin_v3_hook.py` wherever it lives. A handler that only shares
 a file name, such as your own `~/.claude/hooks/session-start.sh` or a script
-whose name merely contains `beyin_v3_hook.py`, stays wired. A Beyin handler that
+whose name merely contains `beyin_v3_hook.py`, stays wired. So does a V3 hook
+whose `--state` starts with `$`, `~` or `%`: install always writes an absolute
+path, so that entry belongs to another environment's shell. A Beyin handler that
 named another location is listed as `retired_foreign_hooks` in the installer
 result. Uninstall puts back the handlers install retired as the install record
 shows them, so a disk mounted or a link removed in between changes nothing.
@@ -360,7 +362,7 @@ count can therefore be smaller than `potential_missing_receipts`, which counts
 every finished checkpoint. Checkpoints recorded before this field existed have
 no prompt marker, so the ratio starts with sessions after the upgrade and stays
 `null` until one is observed. A receipt whose `created_at` cannot be read never
-covers a session. The global bridge installs no UserPromptSubmit, so sessions
+covers a session. By default the global bridge installs no UserPromptSubmit, so sessions
 outside the vault never count. `without_prompt` reports how many finished
 sessions were left out for lacking a prompt marker, wherever they ran: sessions
 outside the vault, and vault sessions recorded before the marker existed or

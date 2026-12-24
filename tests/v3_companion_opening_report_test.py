@@ -94,6 +94,8 @@ class OpeningReportTest(unittest.TestCase):
         report = {}
         return companion.context(self.store, budget, '0' * 24, 'claude', report=report), report
 
+    # The pointer alone, without the identity's floor (#1239) that lifts most of these.
+    @mock.patch.object(companion, 'IDENTITY_TOPIC_SHARE', 0)
     @mock.patch.object(companion, 'datetime')
     def test_pointer_replaces_only_shares_too_small_for_an_excerpt(self, clock):
         # Both openings include the current local minute in their text.
@@ -139,8 +141,9 @@ class OpeningReportTest(unittest.TestCase):
 
     def test_doctor_status_names_what_it_measured(self):
         self.write(SHAPES['field_one'])
-        _, opening = companion.opening_report(self.store, 8000)
-        self.assertEqual((opening['status'], opening['identity']), ('warn', 'Core.md'))
+        for budget, status in ((5000, 'warn'), (8000, 'clipped')):  # the floor passes 400 characters in between
+            _, opening = companion.opening_report(self.store, budget)
+            self.assertEqual((opening['status'], opening['identity']), (status, 'Core.md'))
         self.write(SHAPES['roomy'])
         _, opening = companion.opening_report(self.store, 9500)
         self.assertEqual(opening['status'], 'ok')
@@ -149,6 +152,8 @@ class OpeningReportTest(unittest.TestCase):
         _, opening = companion.opening_report(self.store, 8000)
         self.assertEqual((opening['status'], opening['files']), ('no_sources', {}))
 
+    # The measurement covers an omitted identity too: without its floor (#1239) one is left out here.
+    @mock.patch.object(companion, 'IDENTITY_TOPIC_SHARE', 0)
     def test_reference_reports_rendered_size_and_identity_source_text_separately(self):
         files = dict(SHAPES['field_one'])
         files['Core.md'] = pad('# Kimlik\n\n', 'Kimlik notu 🍋. Sakin ve açık yaz.\n', 2763)
@@ -182,6 +187,30 @@ class OpeningReportTest(unittest.TestCase):
                                     'companion_opening': opening}, 'doctor', '3.21.0')
         self.assertIn(f"yalnız {core['source_chars']} karakteri görünüyor", human)
 
+    def test_less_than_half_an_identity_is_information_not_a_warning(self):
+        def human(opening):
+            result = {'status': 'ok', 'companion_opening': opening}
+            lines = entry.human_result(result, 'doctor', '3.21.0').splitlines()
+            return [line for line in lines if line.startswith('Core.md')], entry.doctor_attention_count(result)
+        self.write(SHAPES['field_one'])
+        _, opening = companion.opening_report(self.store, 8000)
+        core = opening['files']['Core.md']
+        self.assertEqual(opening['status'], 'clipped')
+        [line], warnings = human(opening)
+        self.assertIn(f"açılışta yarıdan az görünüyor (bilgi): {core['chars']} karakterin {core['source_chars']} karakteri", line)
+        self.assertIn('beyin:pin', line)
+        self.assertEqual(warnings, human(None)[1])
+        for shown, lines in ((core['chars'] // 2 - 1, 1), (core['chars'] // 2 + 1, 0)):
+            files = {'Core.md': dict(core, source_chars=shown)}
+            self.assertEqual(len(human(dict(opening, files=files))[0]), lines, shown)
+        # A starved identity already has its own warning, and a whole one nothing to say.
+        _, starved = companion.opening_report(self.store, 5000)
+        self.assertEqual([line.count('(uyarı)') for line in human(starved)[0]], [1])
+        self.write(SHAPES['roomy'])
+        self.assertEqual(human(companion.opening_report(self.store, 9500)[1])[0], [])
+
+    # The line for an identity left out whole: here that takes switching its floor off (#1239).
+    @mock.patch.object(companion, 'IDENTITY_TOPIC_SHARE', 0)
     def test_human_warning_points_at_the_protected_core_not_the_identity(self):
         self.write(SHAPES['short_identity'])
         rules, opening = companion.opening_report(self.store, 8000)

@@ -78,13 +78,13 @@ class PassageWarmTest(unittest.TestCase):
         notes = self.read_only_store()._eligible()[0]
         # Outside a hook deadline a stopped build saves its passages but no frequencies.
         with self.assertRaises(passage.IndexPending) as pending:
-            passage.build(self.state, notes, deadline=0)
+            passage.build(self.state, notes, seconds=-1)
         self.assertEqual(pending.exception.cached, 0)
         saved = passage._read_cache(self.cache)
         self.assertEqual(len(saved["records"]), 1)
         self.assertNotIn("pool", saved)
         with self.assertRaises(passage.IndexPending) as pending:
-            passage.build(self.state, notes, deadline=0)
+            passage.build(self.state, notes, seconds=-1)
         self.assertEqual(pending.exception.cached, 1)
 
 

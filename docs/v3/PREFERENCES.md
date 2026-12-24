@@ -1,6 +1,6 @@
 # Otomatik kontrol ve bağlam tercihleri
 
-Kullanıcı ayarı `.beyin-preferences.json` içinde; yönetilen release dosyası değildir. Installer, updater ve rollback bu dosyayı değiştirmez. Dosya yoksa mevcut normal davranış korunur. Ortak Python uygulaması Windows, macOS ve Linux'ta aynı ayarları okur; yeni servis veya model bağımlılığı yoktur.
+Kullanıcı ayarı `.beyin-preferences.json` içinde; yönetilen release dosyası değildir. Installer, updater ve rollback bu dosyayı değiştirmez. Dosya yoksa normal profil geçerlidir; yalnız Claude Code ve Codex'te [oturum başı](#oturum-başı-hafıza-bağlamı) daha geniştir. Ortak Python uygulaması Windows, macOS ve Linux'ta aynı ayarları okur; yeni servis veya model bağımlılığı yoktur.
 
 `.beyin-preferences.json`, `.beyin-daily-layout.json`, `.beyin-note-language.json`,
 `.beyin-person-template.json` ve runtime klasöründeki `context-share.json` dosyalarının başında
@@ -136,10 +136,20 @@ Oturum başındaki hafıza bağlamı (ve "nerede kaldık" gibi süreklilik sorul
 sınırları 3.000 + 8.000 karakter olduğundan 12.000 tavanı dar kalabilir.
 `python3 beyin.py preferences --companion-context-chars 24000` bu açılış bağlamına 1.000 ile
 24.000 arasında ayrı bir bütçe verir; `0` yeniden `context_chars` değerini kullanır. Diğer
-turlardaki bağlam `context_chars` ile sınırlı kalır. Ayar vault tercih dosyasında değil,
-runtime klasöründeki `companion-context.json` dosyasında tutulur: eski sürümler tercih
-dosyasındaki bilinmeyen alanı ya da aralık dışı değeri reddettiği için rollback güvenli
-kalır. Bozuk dosya açılışı `context_chars` sınırına döndürür ve kendiliğinden ezilmez.
+turlardaki bağlam `context_chars` ile sınırlı kalır.
+
+Hiç boyut seçilmemişse bu bütçe Claude Code ve Codex'te 8.000 karakterdir (#1239), sınırı
+ölçülmemiş istemcilerde `context_chars` (5.000). Seçilmemiş demek, ne kasada
+`.beyin-preferences.json` ne runtime klasöründe `companion-context.json` var demektir; bu yüzden
+kayıtlı hiçbir ayar değişmez ve 8.000 hiçbir dosyaya yazılmaz. Tercih dosyası bütün alanları
+birlikte tutar: başka bir tercihi (örneğin sır süzgecini) ilk kez kaydedince de oturum başı
+`context_chars` değerine döner. Komut bunu söyler; `--companion-context-chars 8000` geri açar,
+`--companion-context-chars 5000` eski varsayılanı seçer.
+
+Ayar vault tercih dosyasında değil, runtime klasöründeki `companion-context.json` dosyasında
+tutulur: eski sürümler tercih dosyasındaki bilinmeyen alanı ya da aralık dışı değeri
+reddettiği için rollback güvenli kalır. Bozuk dosya açılışı `context_chars` sınırına döndürür
+ve kendiliğinden ezilmez.
 
 İstemcinin kendi sınırı bu bütçeden önce gelir. Claude Code, hook'un `additionalContext`
 metni 10.000 karakteri aşınca metni oturum klasöründe bir dosyaya yazar ve modele yalnız dosya
@@ -179,7 +189,7 @@ güncel not eklenebilir.
 `companion_rules_opening` altında söyler; kurallar kırpılıyorsa `--human` çıktısı bunu tek
 satırla bildirir (#374). Sayı öbür companion dosyalarının boyutuyla ve receipt'le değişir.
 Core 544, Last-Session 1.743, Threads 543 karakter ve bir receipt taşıyan örnek bir kasada
-varsayılan 5.000 karakterlik açılış yaklaşık 1.550-1.750, 8.000 yaklaşık 3.050-3.300
+5.000 karakterlik açılış yaklaşık 1.550-1.750, varsayılan 8.000 yaklaşık 3.050-3.300
 karakter gösterir; satır başına ~50 karakterlik kurallarla bu 30 ile 60 kural arasıdır.
 
 ## Opt-in sır süzgeci
@@ -425,7 +435,7 @@ Kurulum, Claude ve Codex için PostToolUse hook'unu yalnız dosya düzenleyen ar
 
 Stop olayı hatırlatmadan önce kuyruğa alınır. Runtime kaydı okunamazsa akış durdurulmaz. `stop_hook_active` taşıyan ikinci Stop, manuel profil (`auto_sync: false`) ve `--metadata-only` hook çağrısı hatırlatma yapmaz; tek seferlik hakkı da harcamaz. Global köprü dış proje oturumu için aynı tek seferlik hatırlatmayı kendi düzenleme gözlemi ve mutlak CLI yoluyla verir ([global köprü](GLOBAL-BRIDGE.md#kaynaklı-kayıt-ve-doğrulama)). Kullanıcı mesajında `[kaydetme]` yazarak bu oturumdaki hatırlatmayı kapatabilir; `BEYIN_V3_NO_RECEIPT_REMINDER=1` özelliği tamamen kapatır.
 
-Kasa içinde Claude Code kullanırken `BEYIN_V3_RECEIPT_REMINDER=context` ile receipt ve öğrenme hatırlatmalarını sonraki kullanıcı mesajına taşıyabilirsin. Stop bu hatırlatma için engellenmez. Sonraki gerçek kullanıcı mesajı aynı oturumdaysa ve hatırlatmanın nedeni sürüyorsa uyarı ek bağlam olarak bir kez görünür. Oturum kapanırsa bekleyen uyarı başka bir oturuma taşınmaz. `[kaydetme]` ve `BEYIN_V3_NO_RECEIPT_REMINDER=1` önceliklidir. Codex, Pi ve global köprü mevcut Stop akışını kullanır.
+Kasa içinde Claude Code kullanırken `BEYIN_V3_RECEIPT_REMINDER=context` ile receipt ve öğrenme hatırlatmalarını sonraki kullanıcı mesajına taşıyabilirsin. Stop bu hatırlatma için engellenmez. Sonraki gerçek kullanıcı mesajı aynı oturumdaysa ve hatırlatmanın nedeni sürüyorsa uyarı ek bağlam olarak bir kez görünür. Oturum kapanırsa bekleyen uyarı başka bir oturuma taşınmaz. `[kaydetme]` ve `BEYIN_V3_NO_RECEIPT_REMINDER=1` önceliklidir. Global köprü bunu yalnız `--event UserPromptSubmit` ile kurulduğunda yapar ([ertelenmiş hatırlatma](GLOBAL-BRIDGE.md#ertelenmiş-hatırlatma-isteğe-bağlı)). Codex ve Pi mevcut Stop akışını kullanır.
 
 Receipt özetinde kalıcı bir öğrenim ayrı bir satırda, satır başında beyan edilir: `Öğrenilen: <tek cümle>` (ya da `Ders:`, `Learned:`, `Kalıcı öğrenim:`). Öğrenim yoksa gerekçe aynı satırda belirtilir: `Öğrenilen: yok (rutin kontrol)`. `yok`, `hiçbiri`, `bulunmadı`, `none` gibi cevaplar ve boş etiket öğrenim beyanı sayılmaz. Dosya düzenlenen bir oturumda gerekçesiz yalın `Öğrenilen: yok` cevabı bir kez sorgulanır; boş etiket liste başlığı olabileceğinden sorgulanmaz. Cevabın sonundaki parantezli açıklama da (`Öğrenilen: yok (rutin kontrol)`) cevabı değiştirmez; parantezden sonra gelen metin ise beyan sayılır. Etiket yalnız kendi satırında okunur; metin içinde geçen `machine learning:` gibi ifadeler beyan değildir. Receipt öğrenim beyan ettiği halde oturumda `knowledge/`, `🧠 500-Knowledge/` veya `500-Knowledge/` altında bir not yazılmadıysa ya da refs içinde böyle bir not yoksa, Stop kancası oturum başına bir kez ajana öğrenimi `knowledge/concepts/` altına damıtmasını hatırlatır. `knowledge/index.md`, `knowledge/log.md` ve `knowledge/v3/` damıtma sayılmaz; bunlar derleyici, git veya eşitleme tarafından da değişebilir. Receipt hatırlatmasına cevap olarak yazılan receipt, `stop_hook_active` taşıyan Stop'ta değil sonraki Stop'ta kontrol edilir. Kalıcı kavram gerekmiyorsa ajanın bunu tek cümleyle belirtmesi yeterlidir; kanca ikinci kez engellemez. Henüz kalıcı nota dönüşmemiş öğrenimler `python3 beyin.py learn --session SESSION --candidate "Öğrenim" --source notes/kaynak.md --scope PROJE` ile runtime içindeki `learning-state.jsonl` defterine kaydedilebilir; `learn --list` aktif adayları listeler. `--scope` verilmezse kapsam globaldir. Session değeri hook'un verdiği değer olmalıdır. Yalın `Öğrenilen: yok` hatırlatması komutu `--source PATH` ile verir: oturumun sonraki bir receipt'i aynı kaynağı `refs` içinde listelerse aday `distilled` olur; kaynaksız kaydedilen aday receipt tarafından kapatılmaz. Bu düzenleme penceresinin başlangıcından sonra kaydedilen bir aday, hem bilgi damıtımı hatırlatmasını hem de yalın `yok` sorgusunu karşılar; eski aday sonraki pencerelerde geçerli değildir. Gerekçeli `yok` cevabında, boş etikette ve hatırlatma gerekmeyen diğer receipt'lerde klasör taranmaz. Defter yerel bir ara kayıttır; otomatik damıtma yapmaz.
 
@@ -463,7 +473,7 @@ Her mesajda hook'un eklediği bağlam (`context_mode: turn`) strict aramadan gel
 - Kapılar aynıdır: görünürlük, güven, proje, tazelik ve supersede kuralları not düzeyindeki yolla aynı `_eligible()` fonksiyonundan geçer; bütçe ve citation sözleşmesi aynı `pack_context`'tir.
 - Boş sonuç bir cevaptır. Not düzeyindeki eski yola yalnız gerçek bir hata olduğunda ya da indeks ilk kez kurulurken dönülür.
 
-İndeks türetilmiş veridir ve vault dışındaki runtime klasöründe `passages.json` olarak durur (JSON, 0600 izin, atomik yazım, 128 MiB sınırı, pickle yoktur). Yalnız değişen kayıtlar yeniden işlenir; kelime ayırıcı değişirse önbellek kendiliğinden yeniden kurulur. İlk kurulumda pasajlar yaklaşık birer saniyelik adımlarla hazırlanır. İstem kancası tamamlanan kısmın sözcük sıklıklarını da saklar. İndeks hazır olana kadar aynı turda doğrulanmış notlarla arama yapılır. Kancanın başlangıcından itibaren 3,8 saniyelik bütçe dolarsa arama durur. Kısmen taranmış kaynaklar gönderilmez. Yazılabilir durumda `hook-error.json` dosyasına `ContextDeadlineExceeded` kaydedilir. Elle başlatılan aramalarda bu süre sınırı yoktur. Tek bir notun işi de kendi içinde sınırlıdır: başlık, takma ad ve facts kelimeleri 256 kelime ve 2.048 karakterle, her ara başlık 160 karakterle, pasajlara bölünen metin ilk 1.000.000 karakterle sınırlıdır. 1.024 bloktan fazlası olduğunda ya da her pasaja kopyalanan başlık yolu, başlık ve üst veri kelimelerinin önbellekte kapladığı yer (JSON ve UTF-8 olarak, bayt cinsinden) toplamda 2.048 bayt artı metnin UTF-8 boyunun sekiz katını aştığında kısa komşu bloklar uzunluklarına bakılarak, azar azar birleştirilir (uzun bir paragraf kendi pasajı olarak kalır). Bu pay notun boyuyla büyür; bu yüzden çok sayıda küçük not başlıklarının kopyalarıyla önbelleği dolduramaz. Sıradan yazılar, toplantı kayıtları ve SSS notları bu sınırların altında kalır; uzun başlık, takma ad ve etiketlerin altında çok sayıda tek satırlık blok taşıyan bir notta iki üç komşu satır aynı pasajda gelebilir.
+İndeks türetilmiş veridir ve vault dışındaki runtime klasöründe `passages.json` olarak durur (JSON, 0600 izin, atomik yazım, 128 MiB sınırı, pickle yoktur). Yalnız değişen kayıtlar yeniden işlenir; kelime ayırıcı değişirse önbellek kendiliğinden yeniden kurulur. İlk kurulumda pasajlar yaklaşık birer saniyelik adımlarla hazırlanır. İstem kancası tamamlanan kısmın sözcük sıklıklarını da saklar. Eşitleme işçisi eksik önbelleği arka planda tamamlar ([RUNTIME.md](RUNTIME.md#pasaj-önbelleği-ve-süre-sınırı)). İndeks hazır olana kadar aynı turda doğrulanmış notlarla arama yapılır. Kancanın başlangıcından itibaren 3,8 saniyelik bütçe dolarsa arama durur. Kısmen taranmış kaynaklar gönderilmez. Yazılabilir durumda `hook-error.json` dosyasına `ContextDeadlineExceeded` kaydedilir. Elle başlatılan aramalarda bu süre sınırı yoktur. Tek bir notun işi de kendi içinde sınırlıdır: başlık, takma ad ve facts kelimeleri 256 kelime ve 2.048 karakterle, her ara başlık 160 karakterle, pasajlara bölünen metin ilk 1.000.000 karakterle sınırlıdır. 1.024 bloktan fazlası olduğunda ya da her pasaja kopyalanan başlık yolu, başlık ve üst veri kelimelerinin önbellekte kapladığı yer (JSON ve UTF-8 olarak, bayt cinsinden) toplamda 2.048 bayt artı metnin UTF-8 boyunun sekiz katını aştığında kısa komşu bloklar uzunluklarına bakılarak, azar azar birleştirilir (uzun bir paragraf kendi pasajı olarak kalır). Bu pay notun boyuyla büyür; bu yüzden çok sayıda küçük not başlıklarının kopyalarıyla önbelleği dolduramaz. Sıradan yazılar, toplantı kayıtları ve SSS notları bu sınırların altında kalır; uzun başlık, takma ad ve etiketlerin altında çok sayıda tek satırlık blok taşıyan bir notta iki üç komşu satır aynı pasajda gelebilir.
 
 Kanca bağlam ekleyecekse ve bir eşitleme işçisi başlattıysa, işçiyi en fazla 1,5 saniye bekler. Bu bekleme 3,8 saniyelik bütçeye dahildir; arama başladığında sayaç sıfırlanmaz. Bekleme bütçenin son 2,5 saniyesine girmez: kanca açılışı uzadıysa işçi daha kısa beklenir, arama payı korunur. Bekleme sınırı dolarsa eşitleme arka planda sürer ve kanca varsa son tamamlanan indeksi kullanır. Otomatik eşitleme açıkken `interval_minutes` değerini artırmak sonraki kontrolleri seyrekleştirebilir ama `SessionStart` kontrolünü ertelemez.
 

@@ -95,16 +95,19 @@ class CompanionTest(unittest.TestCase):
         notice = next(line for line in self.hook().splitlines() if line.startswith('Memory hygiene:'))
         self.assertIn('coordinate compaction after other sessions finish', notice)
 
-        for relative in ('AGENTS.md', '.agents/skills/beyin/SKILL.md'):
+        for relative, opening in (('AGENTS.md', '`Memory hygiene:`'), ('.agents/skills/beyin/SKILL.md', '- Arşiv:'),
+                                  ('.claude/scripts/beyin_v3_rehber.py', '`Memory hygiene:` uyarısı varsa')):
             with self.subTest(file=relative):
                 text = (self.vault / relative).read_text(encoding='utf-8')
-                guidance = next(line for line in text.splitlines() if '`Memory hygiene:`' in line)
+                guidance = next(line for line in text.splitlines() if opening in line)
                 self.assertIn('arşivlemeyi diğer oturumlar bitene kadar ertele', guidance)
                 self.assertIn('yalnız ana companion', guidance)
                 self.assertIn('uyarı açıkça önerirse', guidance)
 
     def test_rich_identity_survives_all_three_client_contexts(self):
         self.seed()
+        # One chosen size for all three: the default depends on the client (#1239).
+        (self.state / 'companion-context.json').write_text('{"schema": 1, "context_chars": 5000}', encoding='utf-8')
         contexts = []
         for harness in ('codex', 'claude', 'antigravity'):
             text = self.hook('PreInvocation' if harness == 'antigravity' else 'SessionStart', harness)

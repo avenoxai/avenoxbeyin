@@ -470,7 +470,7 @@ Standart girdiye tek bir UTF-8 JSON nesnesi yazıp akışı kapatın (en çok 1 
 
 Kancalar ürünün elindeyken istem kancası pasaj önbelleğini (durum klasöründe
 `passages.json`) turdan tura kendisi kurar. Kancalar `replaced` ya da `off` iken bunu
-yapan kimse yoktur ve iş önbelleğe yazmaz. Önbellek eksikken büyük bir kasada iş süreye
+yapan kimse yoktur (arka plandaki ısıtma da kancanın işçisindendir) ve iş önbelleğe yazmaz. Önbellek eksikken büyük bir kasada iş süreye
 sığmaz ve her çağrıda boş döner; kendiliğinden ısınmaz. Dağıtıcınız bu yüzden istem yolunun
 dışında, arka planda şu komutu çalıştırmalıdır:
 
@@ -478,7 +478,7 @@ dışında, arka planda şu komutu çalıştırmalıdır:
 python3 beyin.py sync --passages
 ```
 
-- **Ne zaman.** Kurulumdan sonra bir kez, sonra kasada notlar değiştikçe (örneğin
+- **Ne zaman.** Kurulumdan ve güncellemeden sonra bir kez, sonra kasada notlar değiştikçe (örneğin
   projeksiyon işçiniz her geçişten sonra). Komut önce düz `sync` gibi indeksi günceller,
   sonra önbelleği tamamlar. Bitince sıradaki `hook run prompt-context` çağrısı önbellekten
   cevap verir.
@@ -533,9 +533,9 @@ Köprü ve Kapı'nın tek modelde birleşmesi tartışmasıyla birlikte ele alı
 
 ## Dış parçalar
 
-Dışarıdan gelen bir skill ya da paket de bir parçadır: kimliği, dokunduğu yollar, kökeni ve
-durumu kaydedilir; kapatılabilir ve kaldırılabilir. Dış içerik güvenilmezdir; içe aktarma kod
-çalıştırmaz ve ağ kullanmaz. Ayrıntı: [DIS-PARCALAR.md](DIS-PARCALAR.md).
+Dışarıdan gelen bir skill ya da paket de bir parçadır: kimliği ve dokunduğu yollar bilinir, elle
+kaldırılabilir. Dış içerik güvenilmezdir; içe aktarma kod çalıştırmaz ve ağ kullanmaz. Ayrıntı:
+[DIS-PARCALAR.md](DIS-PARCALAR.md).
 
 ## Yol haritası
 

@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Uzun çıktı: Claude Code PostToolUse kancası (Bash).
+
+12.000 karakteri aşan çıktının tamamını özel bir yerel dosyaya yazar; ajana ilk 4.000 ve son 2.000 karakteri,
+aradaki hata satırlarını ve dosyanın yolunu verir. Bir şey ters giderse çıktı olduğu gibi kalır.
+
+    python3 kisalt.py kur       (kancayı Claude Code kullanıcı ayarlarına ekler)
+    python3 kisalt.py kaldir    (kancayı çıkarır, kaydedilen çıktıları siler)
+    python3 kisalt.py           (kancanın kendisi; olay stdin'den)
+"""
+import contextlib
+import json
+import os
+import re
+import shlex
+import sys
+import time
+
+ESIK, BAS, SON = 12_000, 4_000, 2_000  # karakter
+HATA_PAYI = 4_000  # aradaki hata satırları bundan uzunsa çıktı hiç kısaltılmaz
+GUN, TOPLAM = 3, 50_000_000  # saklama süresi; bayt
+AD = 'beyin-uzun-cikti'
+HATA = re.compile(r'error|\berr!|fail|fatal|traceback|exception|panic|abort|denied|refused|not found|no such|cannot|unable'
+                  r'|killed|segmentation|undefined|unresolved|\bhata|başarısız|bulunamadı|geçersiz', re.IGNORECASE)
+
+
+def klasor_yolu():
+    ev = os.path.expanduser('~')
+    if sys.platform == 'win32':
+        taban = os.environ.get('LOCALAPPDATA') or os.path.join(ev, 'AppData', 'Local')
+    elif sys.platform == 'darwin':
+        taban = os.path.join(ev, 'Library', 'Caches')
+    else:
+        taban = os.environ.get('XDG_CACHE_HOME') or os.path.join(ev, '.cache')
+    return os.path.join(taban, AD)
+
+
+def temizle(klasor, yer=0, hepsi=False):
+    """Süresi dolanı, sonra yeni dosyaya yer açılana kadar en eskiyi siler. Kalan toplamı döndürür."""
+    if os.path.islink(klasor) or not os.path.isdir(klasor):
+        return 0
+    dosyalar = []
+    for ad in os.listdir(klasor):
+        if re.fullmatch(r'cikti-\d+\.txt', ad):
+            with contextlib.suppress(FileNotFoundError):  # paralel çalışan kanca silmiş olabilir
+                bilgi = os.lstat(os.path.join(klasor, ad))
+                dosyalar.append((bilgi.st_mtime, bilgi.st_size, os.path.join(klasor, ad)))
+    toplam = sum(boyut for _, boyut, _ in dosyalar)
+    for zaman, boyut, yol in sorted(dosyalar):
+        if hepsi or zaman < time.time() - GUN * 86400 or toplam + yer > TOPLAM:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(yol)
+            toplam -= boyut
+    return toplam
+
+
+def kaydet(klasor, veri):
+    gercek = os.path.realpath(klasor)
+    while gercek != os.path.dirname(gercek):
+        gercek = os.path.dirname(gercek)
+        if os.path.exists(os.path.join(gercek, '.beyin-runtime.json')):
+            raise OSError('klasör bir kasanın içinde')
+    os.makedirs(klasor, mode=0o700, exist_ok=True)
+    if os.path.islink(klasor):
+        raise OSError('klasör bir bağlantı')
+    os.chmod(klasor, 0o700)
+    if temizle(klasor, len(veri)) + len(veri) > TOPLAM:
+        raise OSError('yer yok')
+    yol = os.path.join(klasor, f'cikti-{time.time_ns()}{os.getpid()}.txt')
+    try:
+        with open(os.open(yol, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600), 'wb') as dosya:
+            dosya.write(veri)
+    except OSError:  # yarım dosya kalmasın
+        with contextlib.suppress(OSError):
+            os.unlink(yol)
+        raise
+    return yol.replace('\\', '/')
+
+
+def hatalar(orta):
+    """Hata satırları, bir önceki ve iki sonraki satırla."""
+    satirlar = orta.splitlines()
+    sira = sorted({n + k for n, s in enumerate(satirlar) if HATA.search(s.replace('İ', 'i').replace('I', 'ı') + ' ' + s)
+                   for k in (-1, 0, 1, 2) if 0 <= n + k < len(satirlar)})
+    return ''.join(satirlar[n] + '\n' for n in sira)
+
+
+def kisalt(metin, klasor):
+    """Ajana gidecek kısa metin; kısaltmak hata satırı gizleyecekse None."""
+    bas, son = metin.rfind('\n', BAS // 2, BAS) + 1 or BAS, len(metin) - SON
+    son = metin.find('\n', son, son + SON // 2) + 1 or son
+    pay = [0 if metin[k - 1] == '\n' else 20 for k in (bas, son)]  # satır ortasından kesilirse sözcük bölünmesin
+    satirlar = hatalar(metin[bas - pay[0]:son + pay[1]])
+    if len(satirlar) > HATA_PAYI:
+        return None
+    yol = kaydet(klasor, metin.encode('utf-8'))
+    ara = f'\n[... {son - bas} karakter çıkarıldı' + (f'; aradaki hata satırları:\n{satirlar}...]\n' if satirlar else ' ...]\n')
+    return (f'[{AD}: çıktı KISALTILDI, aslı {len(metin)} karakter. Tamamı {GUN} gün şurada: {yol} '
+            f'Gerekirse dosyada ara ya da ilgili bölümünü oku.]\n{metin[:bas]}{ara}{metin[son:]}')
+
+
+def kanca():
+    olay = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+    klasor, yanit = klasor_yolu(), olay.get('tool_response')
+    temizle(klasor)
+    if (olay.get('tool_name') != 'Bash' or not isinstance(yanit, dict) or not isinstance(yanit.get('stdout'), str)
+            or len(yanit['stdout']) <= ESIK or yanit.get('interrupted') or yanit.get('isImage')
+            or yanit.get('persistedOutputPath')  # istemci kendisi kaydetti; buradaki stdout yalnız baş tarafı
+            or AD in str((olay.get('tool_input') or {}).get('command'))):  # ajan kayıtlı dosyayı açıyor
+        return
+    kisa = kisalt(yanit['stdout'], klasor)
+    if kisa:
+        print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PostToolUse', 'updatedToolOutput': {**yanit, 'stdout': kisa}}}))
+
+
+def ayarla(kur):
+    """Kancayı kullanıcı ayarlarına ekler ya da çıkarır; başka hiçbir girdiye dokunmaz."""
+    yol = os.path.realpath(os.path.join(os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude'), 'settings.json'))
+    ayar = {}
+    if os.path.exists(yol):
+        with open(yol, encoding='utf-8-sig') as dosya:
+            ayar = json.load(dosya)
+        if not kur and 'uzun-cikti/kisalt.py' not in json.dumps(ayar):
+            return
+    elif not kur:
+        return
+    kancalar = ayar.setdefault('hooks', {})
+    gruplar = []
+    for grup in kancalar.get('PostToolUse', []):
+        kalan = [k for k in grup['hooks'] if 'uzun-cikti/kisalt.py' not in str(k.get('command'))]
+        if kalan or not grup['hooks']:
+            gruplar.append({**grup, 'hooks': kalan})
+    if kur:
+        betik = os.path.abspath(__file__).replace('\\', '/')
+        komut = f'py -3 "{betik}"' if os.name == 'nt' else shlex.join([sys.executable, betik])
+        gruplar.append({'matcher': 'Bash', 'hooks': [{'type': 'command', 'timeout': 5, 'command': komut}]})
+    kancalar['PostToolUse'] = gruplar
+    if not gruplar:
+        del kancalar['PostToolUse']
+    if not kancalar:
+        del ayar['hooks']
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    gecici = f'{yol}.{os.getpid()}.tmp'
+    with open(os.open(gecici, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w', encoding='utf-8') as dosya:
+        dosya.write(json.dumps(ayar, ensure_ascii=False, indent=2) + '\n')
+    os.replace(gecici, yol)
+
+
+def main(argv):
+    for akis in (sys.stdout, sys.stderr):
+        akis.reconfigure(encoding='utf-8', errors='replace')
+    try:
+        if not argv:
+            kanca()
+        elif argv in (['kur'], ['kaldir']):
+            if argv == ['kaldir']:
+                temizle(klasor_yolu(), hepsi=True)
+            ayarla(argv == ['kur'])
+            print('Kuruldu. Yeni oturumlarda çalışır.' if argv == ['kur'] else 'Kaldırıldı, kaydedilen çıktılar silindi.')
+        else:
+            print(__doc__)
+    except Exception as hata:  # çıkış 1: çıktı olduğu gibi kalır, istemci uyarıyı gösterir
+        print(f'uzun-cikti: yapılamadı ({type(hata).__name__}: {hata})', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

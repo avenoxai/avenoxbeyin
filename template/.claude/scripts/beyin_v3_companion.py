@@ -21,6 +21,9 @@ MIN_USABLE_EXCERPT = 50
 IDENTITY_WARN_SHARE = 400
 # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
 IDENTITY_SHARE = .25
+# Beside a core that fills the budget, the identity's floor may take at most this part of the
+# topics (#1239). 0 turns that floor off.
+IDENTITY_TOPIC_SHARE = .25
 # Pinned identity items (#1239) take at most this share of the opening budget.
 IDENTITY_PIN_SHARE = .10
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
@@ -195,6 +198,9 @@ def save_limits(state, changes):
 # rollback would otherwise break every hook, doctor and even `preferences` itself.
 CONTEXT_FILE = 'companion-context.json'
 CONTEXT_RANGE = (1000, 24000)
+# The opening where nobody has chosen a size (#1239), for the clients whose own limit is known
+# (CLIENT_TEXT_LIMITS). Nothing records it, so an older release goes back to its own default.
+DEFAULT_OPENING = 8000
 
 
 def check_context(value):
@@ -231,8 +237,16 @@ def save_context(state, context_chars):
     return result
 
 
-def opening_budget(state, context_chars):
+def default_opening(state, vault):
+    """True while neither settings file exists. Saving any preference stores context_chars as well,
+    so a file that holds the default value can still be the user's own choice."""
+    return not any(os.path.lexists(path) for path in (Path(state) / CONTEXT_FILE, Path(vault) / '.beyin-preferences.json'))
+
+
+def opening_budget(state, context_chars, vault, harness):
     """Characters for the companion opening context; context_chars unless set separately."""
+    if harness in CLIENT_TEXT_LIMITS and default_opening(state, vault):
+        return DEFAULT_OPENING
     return read_context(state)[0]['context_chars'] or context_chars
 
 
@@ -764,6 +778,23 @@ def _project_companion_dirs(vault, state=None):
 FRONT_MATTER_READ = 65536
 
 
+def _front_matter(path):
+    """(metadata, '') of a file's own front matter, read now, or (None, reason) when it cannot be read."""
+    from beyin_v3_sync import parse
+    try:
+        with Path(path).open(encoding='utf-8', newline='') as source:
+            head = source.read(FRONT_MATTER_READ)
+        lines = head.splitlines(keepends=True)
+        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
+            return {}, ''
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
+        if end is None:
+            return None, 'unterminated frontmatter'
+        return parse(''.join(lines[:end + 1]))[0], ''
+    except (OSError, ValueError) as exc:  # UnicodeDecodeError is a ValueError
+        return None, str(exc)
+
+
 def _front_matter_withheld(path):
     """True when the file's own front matter keeps it out of automatic context, read now.
 
@@ -771,20 +802,21 @@ def _front_matter_withheld(path):
     wait for the next one. Missing front matter keeps the internal default. Front matter that
     cannot be read or parsed has unknown visibility and is withheld like a private one."""
     from beyin_v3 import _untrusted, effective_visibility
-    from beyin_v3_sync import parse
-    try:
-        with Path(path).open(encoding='utf-8', newline='') as source:
-            head = source.read(FRONT_MATTER_READ)
-        lines = head.splitlines(keepends=True)
-        if not lines or lines[0].lstrip('\ufeff').strip() != '---':
-            return False
-        end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
-        if end is None:
-            return True
-        meta, _ = parse(''.join(lines[:end + 1]))
-    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
-        return True
-    return effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta)
+    meta, _ = _front_matter(path)
+    return meta is None or effective_visibility(meta) not in ('public', 'internal') or _untrusted(meta)
+
+
+def _front_matter_fault(path):
+    """What is wrong with front matter that cannot be read, or '' when it can be.
+
+    Also '' for a visibility or trust value sync refused: the user most likely wanted that file
+    hidden, and the opening then says no more than that it is unavailable (agent_sync_warnings)."""
+    from beyin_v3_sync import _PRIVACY_REFUSAL
+    meta, reason = _front_matter(path)
+    if meta is not None or _PRIVACY_REFUSAL.match(reason):
+        return ''
+    repeated = re.search(r'line \d+ repeats the field of line \d+', reason)
+    return repeated[0] + '; keep the right one' if repeated else 'it cannot be read; `beyin.py doctor --human` says why'
 
 
 def _withheld_sources(vault, state, sources):
@@ -854,6 +886,8 @@ def hygiene(vault, state=None, names=NAMES, target=None, include_projects=False)
         over = {(Path(r['directory']) / name).as_posix(): r['files'][name] for r in reports for name in r['over_limit']}
         for source in _withheld_sources(vault, state, over):
             over[source]['withheld'] = True
+            if _front_matter_fault(vault / source):
+                over[source]['unreadable'] = True
 
     # Main companion directory
     main_report = scan_dir(target, 'main')
@@ -1053,14 +1087,16 @@ def hygiene_notice(report, rules=None, *, parallel=False):
     if report and isinstance(report, dict):
         # A file the opening withholds is counted, never named (#964): its path, like its body,
         # stays out of automatic context. doctor, a local command, names it.
-        withheld = 0
+        withheld = unreadable = 0
         # Main companion directory over-limit files
         over = []
         for name in report.get('over_limit', []):
             # Skip project entries (they have directory/ prefix)
             if '/' not in name:
                 files = report.get('files', {})
-                if name in files and files[name].get('withheld'):
+                if name in files and files[name].get('unreadable'):
+                    unreadable += 1
+                elif name in files and files[name].get('withheld'):
                     withheld += 1
                 elif name in files:
                     over.append(f'{name} is {files[name]["chars"]} chars (limit {files[name]["limit"]})')
@@ -1087,7 +1123,8 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                 if name not in files:
                     continue
                 if files[name].get('withheld'):
-                    withheld += 1
+                    unreadable += bool(files[name].get('unreadable'))
+                    withheld += not files[name].get('unreadable')
                     continue
                 # The project folder name is not the user's text: shown quoted on one line.
                 from beyin_v3_hygiene import display_name
@@ -1098,11 +1135,12 @@ def hygiene_notice(report, rules=None, *, parallel=False):
                     lines.append(prefix + 'move old entries verbatim to a separate archive note.\n')
                 else:
                     lines.append(prefix + 'Move old entries verbatim to a separate archive note.\n')
-        if withheld:
-            noun = 'file is over its limit' if withheld == 1 else 'files are over their limits'
-            pronoun = 'it' if withheld == 1 else 'them'
-            lines.append(f'Memory hygiene: {withheld} private or untrusted handoff {noun}; '
-                         f'`beyin.py doctor --human` names {pronoun} locally.\n')
+        for count, kind in ((withheld, 'private or untrusted'), (unreadable, 'unreadable')):
+            if count:
+                noun = 'file is over its limit' if count == 1 else 'files are over their limits'
+                pronoun = 'it' if count == 1 else 'them'
+                lines.append(f'Memory hygiene: {count} {kind} handoff {noun}; '
+                             f'`beyin.py doctor --human` names {pronoun} locally.\n')
     if rules and rules.get('clipped'):
         share = rules.get('share', 0)
         chars = rules.get('chars', 0)
@@ -1128,11 +1166,32 @@ def fold(text):
     return ''.join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 
+# 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
+# (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
+# ş/s and ğ/g need ASCII spellings.
+_RECALLING = re.compile(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))')
+
+
 def relevant(query):
-    # 'nerede kal' only as a first-person continuity question (#145): kargo nerede kaldı is not.
-    # (?!l[ae]r) keeps kaldıkları/kaldiklarini (theirs) out; re.I already folds ı/i/I/İ, only
-    # ş/s and ğ/g need ASCII spellings.
-    return bool(re.search(r'(?i)(son (oturum|konuş)|geçen (sefer|oturum|konuş)|ner(?:e)?de kal(?:dık|dıydık|mıştık|dığım|dım|dıydım|mıştım|mışız|mışım|dıysak|dıysam|dik|diydik|mistik|digim|dim|diydim|mistim|misiz|misim|diysak|diysam)(?!l[ae]r)|ne (yaptık|yapmıştık)|beni (tanı|hatırla)|kişili|tercihlerim|sen kimsin|kim olduğunu|last (session|time)|previous session|where (did we|we) leave|remember me|personality|my (preferences|name)|who (am i|are you))', query)) or bool(RETURNING.search(fold(query)))
+    return bool(_RECALLING.search(query)) or bool(RETURNING.search(fold(query)))
+
+
+def recall_topic(query):
+    """What a recall question asks about: the question without the words that make relevant() true.
+
+    "son oturumda Bahçe Planı için ne yaptık" is about "Bahçe Planı"; with "oturum" and "yaptık" among
+    its terms the prompt search found half of them missing in that note and left it out."""
+    letters = [(fold(char), index) for index, char in enumerate(query)]
+    folded = ''.join(text for text, _ in letters)
+    at = [index for text, index in letters for _ in text] + [len(query)]
+    spans = [match.span() for match in _RECALLING.finditer(query)]
+    spans += [(at[match.start()], at[match.end()]) for match in RETURNING.finditer(folded)]
+    kept = list(query)
+    for start, end in spans:
+        while end < len(query) and (query[end].isalnum() or unicodedata.combining(query[end])):
+            end += 1  # the pattern may stop inside a word: son oturum|da
+        kept[start:end] = ' ' * (end - start)
+    return ' '.join(''.join(kept).split())
 
 
 def stamp(header):
@@ -1693,6 +1752,46 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 
 CLIP_MARKER = '\n[truncated: read source]\n'
+# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7
+# seconds of CPU at 105 MB of passages.json (2 to 3 with its own word counts at hand), the passage
+# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one goes first.
+RELATED_WHOLE_NOTES = 16 * 1024 * 1024
+RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
+
+
+def _passage_cache_size(store):
+    try:
+        return (Path(store.state_dir) / 'passages.json').stat().st_size
+    except OSError:
+        return 0
+
+
+def _related_in_large_vault(store, harness, query, project, room, deadline):
+    """The notes related to a recall question, from the prompt search when that is enough.
+
+    It leaves out what covers too little of the question, so its answer is final only when it holds a
+    note the question names. Otherwise whole notes are ranked in the time left; when that ends without
+    an answer, the first one stands. A question without a topic of its own is about the handoff."""
+    from beyin_v3 import ContextDeadlineExceeded, _name_match_score, _tokens
+    from beyin_v3_passage import topicless
+    topic = recall_topic(query)
+    if topicless(topic, project):
+        return []
+    quick = store.context_for(harness, topic, project=project, budget_chars=room, strict=True, deadline=deadline)['records']
+    words = _tokens(topic)
+    if any(_name_match_score(record, words) for record in quick):
+        return quick
+    store._passage_index = None  # its memory is not needed twice
+    try:
+        whole = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)['records']
+    except ContextDeadlineExceeded:
+        if not quick:
+            raise
+        whole = []
+    # The first answer waited for the second search: a note in it may have changed or turned private.
+    return whole or store._eligible(project=project, records=quick)[0]
+
+
 
 # The opening frames each section with a bare line: [source], [Related source: ...],
 # [Knowledge map: ...], Latest receipt (...). A note, a person fact, the map, a receipt
@@ -2331,14 +2430,16 @@ def separate_identity(records, room, report):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget."""
+    do not establish client delivery, so every source keeps its normal gates and budget.
+    client_used is what the caller puts before this text, in the client's own measure.
+    deadline bounds only the search for notes related to query; the rest of the text never waits for it."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2374,6 +2475,12 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
         missing = [name for name in missing if name in kept or name not in IDENTITY]
     if missing:
         notice += 'Missing/unavailable companion sources: ' + ', '.join(missing) + '.\n'
+        for name in missing:
+            # The line above already names the file. Its content stays out until the user repairs it.
+            path = target / name if target is not None else None
+            fault = _front_matter_fault(path) if path and _is_file(path) and not path.is_symlink() else ''
+            if fault:
+                notice += f'{name} exists, but its front matter is broken: {fault}. Tell the user; then run `beyin.py sync`.\n'
     if snapshot['stale_excluded']:
         notice += 'Changed companion sources excluded; read current files.\n'
     sections = [(f'\n[{one_line(r["source"])}]\n', r['text'], Path(r['source']).name)
@@ -2591,6 +2698,30 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             remaining = [i for i in remaining if lengths[i] < len(parts[i][1])]
         return lengths
 
+    def file_entry(i, displayed, share, omitted=False):
+        # share is the allocation; the rendered section can be shorter or include
+        # a synthetic marker. Only identity uses a plain prefix + marker here.
+        _, body, name = sections[i]
+        entry = {
+            'chars': len(body),
+            'share': 0 if omitted else share,
+            'clipped': omitted or share < len(body),
+            'omitted': omitted,
+            'rendered_chars': len(displayed),
+        }
+        if name in IDENTITY:
+            entry['source_chars'] = (0 if omitted else len(body) if len(body) <= share
+                                     else max(0, share - len(CLIP_MARKER)))
+        if name in pinned_items and not len(body) <= share:
+            # Pinned items that did not reach the opening, past the cap or cut (#1239).
+            missing = sum(1 for a, b in pinned_items[name]
+                          if omitted or body[a:b].rstrip('\n') not in displayed)
+            if missing:
+                entry['pinned_omitted'] = missing
+        return entry
+
+    drawings = {}  # rendered text -> (offset, text) of each section in it
+
     def companion(available, header_text=None):
         parts = sections
         lengths = share(available, parts)
@@ -2632,6 +2763,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     spare_saved -= 1
         h = header if header_text is None else header_text
         rendered, rules, project_rules, opening_files = h + notice, None, [], {}
+        shown = []
         for i, (label, body, name) in enumerate(parts):
             rules_report = None
             omitted = i in omitted_stubs
@@ -2657,27 +2789,47 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                   repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
                                   tail=name == 'Kurallar.md' or (name == 'Journal.md' and not body.startswith('## '))))
             if i < len(records):
-                # share is the allocation; the rendered section can be shorter or include
-                # a synthetic marker. Only identity uses a plain prefix + marker here.
-                entry = {
-                    'chars': len(sections[i][1]),
-                    'share': 0 if omitted else lengths[i],
-                    'clipped': omitted or lengths[i] < len(sections[i][1]),
-                    'omitted': omitted,
-                    'rendered_chars': len(displayed),
-                }
-                if name in IDENTITY:
-                    entry['source_chars'] = (0 if omitted else len(body) if len(body) <= lengths[i]
-                                             else max(0, lengths[i] - len(CLIP_MARKER)))
-                if name in pinned_items and not len(body) <= lengths[i]:
-                    # Pinned items that did not reach the opening, past the cap or cut (#1239).
-                    missing = sum(1 for a, b in pinned_items[name]
-                                  if omitted or body[a:b].rstrip('\n') not in displayed)
-                    if missing:
-                        entry['pinned_omitted'] = missing
-                opening_files[name] = entry
+                opening_files[name] = file_entry(i, displayed, lengths[i], omitted)
+            shown.append((len(rendered + label), displayed))
             rendered += label + displayed
+        drawings[rendered] = shown
         return rendered, rules, project_rules, opening_files
+
+    def lift_identity(text, files):
+        """The finished opening with the identity that opens raised to its floor (#1239), out of free
+        room and the topics, or the same text. No other section is drawn again, and a text over the
+        client's own measure stays as it is, for the hook to draw again."""
+        limit = CLIENT_TEXT_LIMITS.get(harness)
+        room = limit[0] - client_used - client_size(harness, text + extra) if limit else 0
+        if not IDENTITY_TOPIC_SHARE or not files.get(identity, {}).get('clipped') or room < 0:
+            return text
+        drawn, names = drawings[text], [name for _, _, name in sections]
+        who, body = names.index(identity), sections[names.index(identity)][1]
+        start, old = drawn[who]
+        want = min(len(body), int(sum(len(shown) for _, shown in drawn) * floors[identity])) - len(old)
+        free, at, topics, view = budget - len(text) - len(extra), len(text), '', ''
+        if want > free and 'Threads.md' in names:
+            i = names.index('Threads.md')
+            at, topics = drawn[i]
+            most = int(len(topics) * IDENTITY_TOPIC_SHARE)
+            view = thread_view(sections[i][1], len(topics) - min(most, want - free), brief)
+            was, now = ([part[title:].split('\n', 1)[0] for title in headings(part, 3)] for part in (topics, view))
+            if (most < THREAD_SLICE or len(topics) - len(view) > most + THREAD_SLICE or
+                    sum(min(was.count(line), now.count(line)) for line in set(was)) < len(was) * (1 - IDENTITY_TOPIC_SHARE)):
+                view = topics  # too short to give a line, or the view would drop more than its share
+        size = len(old) + min(want, free + len(topics) - len(view))
+        while True:
+            lifted = pinned_view(body, pins[identity], size) if identity in pins and size < len(body) else clip(body, size)
+            if len(lifted) <= len(old) or MIN_USABLE_EXCERPT >= size < len(body):
+                return text  # nothing gained, or still no more than the omission pointer
+            over = client_size(harness, lifted + view) - client_size(harness, old + topics) - room if limit else 0
+            if over <= 0:
+                break
+            size -= max(1, over // 4)  # a character is at most four units
+        files[identity] = file_entry(who, lifted, len(lifted))
+        if view != topics:
+            files['Threads.md'] = file_entry(i, view, len(view))
+        return text[:start] + lifted + text[start + len(old):at] + view + text[at + len(topics):]
 
     needed = sum(len(body) for _, body, _ in sections)
     # Reserve the protected core before maps, receipts or retrieval. If even this core
@@ -2722,7 +2874,18 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     retrieval_share = max(0, budget - int(budget * .83) - len(extra))
     if query:
         retrieval_budget = min(remaining, retrieval_share) if companion_clipped else remaining
-        ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100))
+        # The handoff above answers a "where were we" question; related notes are an extra. Past the
+        # client's own limit the hook is killed and the handoff is lost with them. So the search stops in time.
+        from beyin_v3 import ContextDeadlineExceeded
+        ranked, room = {'records': []}, max(0, retrieval_budget - 100)
+        try:
+            if _passage_cache_size(store) > RELATED_WHOLE_NOTES:
+                ranked['records'] = _related_in_large_vault(store, harness, query, project, room, deadline)
+            else:
+                ranked = store.context_for(harness, query, project=project, budget_chars=room, deadline=deadline)
+        except ContextDeadlineExceeded:
+            if room > len(RELATED_LATE):
+                extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))
@@ -2811,6 +2974,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             report['Kurallar.md'] = final_rules
     elif report is not None and rules:
         report['Kurallar.md'] = rules
+    if report is not None:
+        report['plain'] = text + extra  # the hook decides on the opening without the floor
+    text = lift_identity(text, opening_files)
     if report is not None and opening_files:
         report['files'] = opening_files
     if report is not None and project_rules:
@@ -3116,7 +3282,7 @@ def diagnose_project_rule_query(store, harness, query, context_chars, receipt=''
         active = None
     match = diagnose_project_query(store.vault_root, query, store=store)
     by_folder = {'status': 'matched', 'project': active, 'matched_via': 'folder'} if active is not None else None
-    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars))
+    opening_limit = client_budget(harness, opening_budget(store.state_dir, context_chars, store.vault_root, harness))
     turn_limit = client_budget(harness, context_chars)
 
     first_prompt = query if harness in PROMPT_OPENING else ''
