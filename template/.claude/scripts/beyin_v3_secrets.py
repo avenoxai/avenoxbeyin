@@ -327,8 +327,8 @@ _MARKS_END = r"(?=\s|(?-i:\\{1,8}[nrt]))"
 _SEPARATOR_MARKS = (r"(?:(?(tick):" + _LABEL_MARKS + "|:" + _EMPHASIS_MARKS + ")|=(?!=)" + _EMPHASIS_MARKS
                     + ")" + _MARKS_END)
 _MARKED_ASSIGNMENT = re.compile(
-    r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)""" + _SECRET_NAME
-    + r"""(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
+    r"""(?i)""" + _NAME_START + r"""(?P<tick>(?<=\x60))?(?=\w)(?P<name>""" + _SECRET_NAME
+    + r""")(?:(?![*~]=)""" + _LABEL_MARKS + _SPACE + r"""*(?:""" + _SEPARATOR_MARKS + r"""|:=|=>|[:=])|"""
     + _SPACE + "*" + _SEPARATOR_MARKS + ")" + _VALUE_GAP + r"""(?P<redact>""" + _SECRET_VALUE + r""")""")
 # A Markdown table row: a cell that is only a label, then a cell that is only a value
 # (| api_key | V |, | **şifre** | `V` |). The label needs its leading pipe. A table often
@@ -348,6 +348,9 @@ _TABLE_ROW = re.compile(
 # secret name (access_token), the Turkish possessive (token'ı) and a value
 # that looks like a credential keep the current masking.
 _BARE_TOKEN_NAME = re.compile(r"(?i)\Atoken\Z")
+# A count beside that name, grouped in thousands with dots as Turkish writes it ("Toplam token:
+# 12.500.000", "12.500.000'e ulaştı"). A plain run of digits may be a code, so it keeps the masking.
+_DOTTED_COUNT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{3})+(?:['\u2019][a-zçğıöşü]{1,20})?")
 _TURKISH_LETTER = re.compile("[çğıöşüÇĞİÖŞÜ]")
 _PLACEHOLDER_VALUE = re.compile(r"\A\{[^{}]*\}")
 _VALUE_MARKS = "\"'\x60"
@@ -397,9 +400,17 @@ def _is_masked(value):
     return line is not None and '[REDACTED]' in line and line.strip(_MASK_MARKS) == 'REDACTED'
 
 
+def _is_token_count(name, value):
+    """True when a bare token label counts tokens."""
+    if not _BARE_TOKEN_NAME.match(name.strip()):
+        return False
+    line = _own_line(value)
+    return line is not None and _DOTTED_COUNT.fullmatch(line.strip(_MASK_MARKS)) is not None
+
+
 def _is_prose_token(match):
-    """True when an assignment match is a bare token label that names a word, or a word after a
-    colon that reaches eight characters only because its letters are decomposed (`değişti`), or
+    """True when an assignment match is a bare token label that names a word or a count, or a word
+    after a colon that reaches eight characters only because its letters are decomposed (`değişti`), or
     a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
     if _is_masked(match.group("value")):
         return True
@@ -409,7 +420,7 @@ def _is_prose_token(match):
         return _reads_as_prose(match.group("value"))
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
         return False
-    return _reads_as_prose(match.group("value"))
+    return _is_token_count(match.group("name"), match.group("value")) or _reads_as_prose(match.group("value"))
 
 
 # XML secret elements (<password>...</password>, <api_key>...</api_key>,
@@ -1258,7 +1269,8 @@ def _is_table_text(value):
 def _match_span(pattern, text, match):
     if pattern is _MARKED_ASSIGNMENT:
         start, stop = match.span('redact')
-        return None if _is_marked_text(text[start:stop]) else (start, stop)
+        value = text[start:stop]
+        return None if _is_marked_text(value) or _is_token_count(match['name'], value) else (start, stop)
     if pattern is _TABLE_ROW:
         start, stop = match.span('redact')
         while stop - start > 2 and text[start] == text[stop - 1] and text[start] in '*_~\x60"\'':

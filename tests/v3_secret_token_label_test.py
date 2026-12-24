@@ -9,6 +9,7 @@ does not read as a word; an assignment, a prefixed name, another secret name
 and a value that looks like a credential keep the current masking.
 """
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 from beyin_v3_preferences import save
-from beyin_v3_secrets import redact
+from beyin_v3_secrets import redact, secret_field
 from beyin_v3_sync import SyncEngine
 
 
@@ -42,6 +43,19 @@ CREDENTIALS = (
     ('token := Xy7kL9amN2pQ4zR18', 'Xy7kL9amN2pQ4zR18'),
 )
 
+# A token count with Turkish thousands dots is everyday content of a usage note or a receipt.
+COUNTS = (
+    'Kullanım raporu çıktı. Toplam token: 12.500.000, maliyet 4 dolar', 'Toplam token: 125.000',
+    'Token: 1.250.000.', 'Token: ~1.250.000 (giriş)', "Token: 1.250.000'e ulaştı", 'Token: 1.250.000’e ulaştı',
+    '**Toplam token:** 12.500.000', '- `token`: 12.500.000', '{"token": "12.500.000"}',
+)
+# A run of digits may be a code, and another name or another shape is no count.
+NO_COUNTS = (
+    'Token: 12500000', 'input_token: 12.500.000', 'access_token: 12.500.000', 'token=12.500.000',
+    'Şifre: 12.500.000', '**Şifre:** 12.500.000', 'Token: 1.250.abc4', 'Token: 12.500.0001',
+    'Token: 12.500.000-Kx7mQ2v', '**Token:** 12.500.000Kx7mQ2v', "Token: 12.500.000'Kx7mQ2v",
+)
+
 
 class SecretTokenLabelTest(unittest.TestCase):
     def setUp(self):
@@ -56,6 +70,22 @@ class SecretTokenLabelTest(unittest.TestCase):
         for text in PROSE:
             with self.subTest(text=text):
                 self.assertEqual(redact(text, self.state), (text, 0))
+
+    def test_a_dotted_token_count_stays_text(self):
+        for text in COUNTS:
+            for preserve in (False, True):
+                with self.subTest(text=text, preserve=preserve):
+                    self.assertEqual(redact(text, self.state, preserve_status=preserve), (text, 0))
+            # The outside check reads the JSON form too, where the next line is glued to the count.
+            with self.subTest(text=text, form='request'):
+                self.assertIsNone(secret_field({'text': text + '\nSüre: 4 dk\n'}, self.state, ''))
+        for text in NO_COUNTS:
+            with self.subTest(text=text):
+                shown, count = redact(text, self.state)
+                self.assertEqual(count, 1)
+                self.assertFalse(any(map(str.isdigit, shown)), shown)
+        text = json.dumps('Token: 12.500.000\nAPI_KEY=Kx7mQ2vLp9')
+        self.assertNotIn('Kx7mQ2vLp9', redact(text, self.state)[0])
 
     def test_a_credential_shaped_value_and_an_assignment_keep_masking(self):
         for text, secret in CREDENTIALS:
