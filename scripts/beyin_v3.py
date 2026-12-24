@@ -4455,7 +4455,8 @@ def main(argv=None, return_result=False, outside_check=True):
             if args.file == "-":
                 raw = sys.stdin.read(max_chars + 1)
             else:
-                with Path(args.file).open(encoding="utf-8") as handle:
+                # utf-8-sig, as every other --file reader: Windows PowerShell 5.1 writes a BOM.
+                with Path(args.file).open(encoding="utf-8-sig") as handle:
                     raw = handle.read(max_chars + 1)
             if len(raw) > max_chars:
                 raise ValueError("proposal_too_large")
