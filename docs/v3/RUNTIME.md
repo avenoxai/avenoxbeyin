@@ -204,8 +204,9 @@ yahut son ısıtmadan sonra bir istem süre sınırını aştıysa eşitleme iş
 önbelleği arka planda bir kez tamamlar (#1534). Yalnız `context_mode: turn` iken çalışır. Oturum
 açılışında ya da istemde başlayan ısıtma, bekleyen kancadan işlemci almamak için üç saniye bekler.
 `passage-warm.lock` aynı anda tek ısıtma çalıştırır; `passage-warm.json` yalnız zamanı ve önbellek
-biçimini saklar. Önbellek kaydedilemiyorsa (128 MiB sınırı, yazılamayan klasör) bir gün, yarıda
-kaldıysa ya da ekleyecek bir şey bulamadıysa bir saat yeniden denenmez. Arada başka bir oturumun
+biçimini, not sayısını ve sonucu saklar. Biten bir ısıtma bir saat, önbellek 128 MiB sınırını
+aşıyorsa bir gün, yarıda kalan bir ısıtma beş dakika yeniden denenmez. Kaydedilmiş önbellek
+silinirse ya da indekse 500'den çok not eklenirse beklenmez. Arada başka bir oturumun
 yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
 
 ### Kanca süreleri

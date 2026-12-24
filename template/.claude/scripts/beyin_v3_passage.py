@@ -361,8 +361,9 @@ def _long_prompt_terms(index, terms, compounds):
 class IndexPending(RuntimeError):
     """The index is still being built; the caller falls back to the note-level path."""
 
-    def __init__(self, message, cached=0):
+    def __init__(self, message, cached=0, saved=True):
         super().__init__(message)
+        self.saved = saved  # what _write_cache answered for this step
         self.cached = cached  # records whose passages this build found in the cache
 
 
@@ -694,8 +695,24 @@ def _signature(path):
         return None
 
 
+OVERSIZED = "oversized"
+REPLACE_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def _replace(temporary, path):
+    """os.replace, retried outside a prompt: on Windows another prompt or an antivirus scan can hold
+    the cache open for a moment. A prompt has no time to wait; its step is only repeated later."""
+    waits = REPLACE_WAITS if _context_deadline is None or _context_deadline.get() is None else ()
+    for wait in waits:
+        try:
+            return os.replace(temporary, path)
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(temporary, path)
+
+
 def _write_cache(path, blob):
-    """True when `blob` is now the saved cache."""
+    """True when `blob` is now the saved cache, OVERSIZED when it is over the cap, else False."""
     temporary = None
     try:
         # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
@@ -707,14 +724,16 @@ def _write_cache(path, blob):
         if escape and len(data) > CACHE_MAX_BYTES:
             del data
             data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(data) > CACHE_MAX_BYTES or path.is_symlink():
+        if len(data) > CACHE_MAX_BYTES:
+            return OVERSIZED
+        if path.is_symlink():
             return False
         with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
                                          suffix=".tmp", delete=False) as handle:
             temporary = handle.name
             os.chmod(temporary, 0o600)
             handle.write(data)
-        os.replace(temporary, path)
+        _replace(temporary, path)
         temporary = None
         return True
     except (OSError, ValueError):
@@ -735,13 +754,16 @@ class Index:
         self.block_df = block_df
         self.source_df = source_df
         self.sources = sources
-        self.saved = True  # False when build could not save what it added
+        self.saved = True  # what _write_cache answered, when build had something to save
         # Padded head-only tokens per passage, in the same order (see _passages).
         self.head_only = head_only if head_only is not None else [" "] * len(passages)
 
 
-def build(state_dir, pool, write=True, deadline=None):
-    """Index for `pool`; raises IndexPending when `deadline` stops a cold build midway."""
+def build(state_dir, pool, write=True, deadline=None, rank=True):
+    """Index for `pool`; raises IndexPending when `deadline` stops a cold build midway.
+
+    rank=False only brings the cache up to date: the returned index holds no passages.
+    """
     path = Path(state_dir) / CACHE_NAME
     before = _signature(path)
     blob = _read_cache(path) or {"records": {}}
@@ -792,10 +814,12 @@ def build(state_dir, pool, write=True, deadline=None):
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
         if complete or checkpoint:
             state.update(pool=fingerprint, block_df=block_df, source_df=source_df)
-        saved = _write_cache(path, state) is not False
+        saved = _write_cache(path, state)
     if not complete:
         raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records",
-                           cached=len(fresh) - len(added))
+                           cached=len(fresh) - len(added), saved=saved)
+    if not rank:
+        keys = []  # a second padded copy of every passage would only raise a warm-up's peak memory
     passages = [(record, head, start, end, " " + tokens + " ")
                 for key, record in zip(keys, pool) for head, start, end, tokens, _head_only in fresh[key]]
     head_only = [" " + only + " " for key in keys for _h, _s, _e, _t, only in fresh[key]]
@@ -822,18 +846,22 @@ def warm(store):
     eligible, _stale = store._eligible("internal", None, records=records)
     candidates = pool(store, eligible, None, config["exclude"], superseded=store._superseded_ids(records),
                       strict_keep=config.get("strict_keep", ()))
-    saved, status = None, "complete"
+    saved, written = None, True
     while True:
         try:
-            index = build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS)
-            status = "complete" if index.saved else "pending"  # finished in memory but over the cap
+            index = build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS,
+                          rank=False)
+            written = index.saved  # it can be finished in memory and still not saved
+            stuck = written in (False, OVERSIZED)
             break
         except IndexPending as pending:
             if saved is not None and pending.cached <= saved:
-                status = "pending"
+                written, stuck = pending.saved, True
                 break
             saved = pending.cached
-    return {"status": status, "records": len(candidates), "seconds": round(time.monotonic() - started, 2)}
+    result = {"status": "pending" if stuck else "complete", "records": len(candidates),
+              "seconds": round(time.monotonic() - started, 2)}
+    return dict(result, oversized=True) if stuck and written == OVERSIZED else result
 
 
 def _weight(shared, frequency, total, size):
