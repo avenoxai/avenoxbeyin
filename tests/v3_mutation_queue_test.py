@@ -87,6 +87,24 @@ class MutationQueueTest(unittest.TestCase):
         self.assertEqual(result['conflicts'], 1, result)
         self.assertEqual(path.read_text(encoding='utf-8'), 'Newer live note')
 
+    def test_note_update_without_metadata_keeps_the_frontmatter_as_written(self):
+        folder = self.vault / 'notes'
+        folder.mkdir()
+        header = b"---\r\n# hand comment\r\ntitle: 'Plan'\r\ntags:\r\n  - a\r\n---\r\n"
+        cases = {'notes/plain.md': (b'# Title\n\nold\n', b''),
+                 'notes/yaml.md': (header + b'old\r\n', header),
+                 'notes/bare.md': (b'---\ntitle: Bare\n---', b'---\ntitle: Bare\n---\n')}
+        for source, (before, _) in cases.items():
+            (self.vault / source).write_bytes(before)
+        self.sync.sync()
+        for source, (before, _) in cases.items():
+            mutation.enqueue_mutation(self.state, 'note_update', source,
+                {'text': 'new\n', 'expected_hash': _hash(before)})
+        result = mutation.replay_mutations(self.vault, self.state, self.sync)
+        self.assertEqual((result['applied'], result['failed']), (3, 0), result)
+        for source, (_, kept) in cases.items():
+            self.assertEqual((self.vault / source).read_bytes(), kept + b'new\n', source)
+
     def test_empty_edit_anchor_cannot_insert_into_nonempty_source(self):
         path = self.vault / 'notes/live.md'
         path.parent.mkdir()
