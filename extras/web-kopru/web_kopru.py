@@ -777,9 +777,10 @@ def _parse_multiline_block(block: str) -> tuple[dict[str, object] | None, str]:
         key = m.group(1).lower() if m else ""
         # In a block with bullet-free fields, `- Proje: ...` under a list is an item of that list when the
         # field stands bullet-free elsewhere or belongs before the lists; any other `- field:` line is a field.
+        # Where every field carries a bullet, only a field before the lists that was already given is an item.
         list_item = (
-            m and plain_keys and current_key in ("ozet", "kararlar") and m.group(0).startswith("-")
-            and (key in plain_keys or key in ("tarih", "proje", "tur", "baslik"))
+            m and current_key in ("ozet", "kararlar") and m.group(0).startswith("-")
+            and (key in plain_keys or (key in ("tarih", "proje", "tur", "baslik") and (plain_keys or key in seen_keys)))
         )
         if m and not list_item:
             if key in seen_keys:
