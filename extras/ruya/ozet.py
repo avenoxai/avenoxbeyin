@@ -80,6 +80,12 @@ def metin(icerik):
     return ""
 
 
+def govde(row):
+    """Text of a transcript row. A row whose message is not an object has none."""
+    message = row.get("message")
+    return metin(message.get("content")) if isinstance(message, dict) else ""
+
+
 def sohbet_kaydi(row, previous):
     """Normalize human queued prompts locally; collapse only adjacent queued/user copies."""
     queued = row.get("type") == "attachment"
@@ -97,7 +103,7 @@ def sohbet_kaydi(row, previous):
         row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")
     ):
         return None, None
-    signature = (queued, row.get("sessionId"), metin((row.get("message") or {}).get("content")))
+    signature = (queued, row.get("sessionId"), govde(row))
     if row["type"] == "user" and previous and previous[0] != queued and previous[1:] == signature[1:]:
         return None, signature
     return row, signature if row["type"] == "user" else None
@@ -344,7 +350,7 @@ def mesajlar(since, proje, kok=None, sayac=None):
                 yeni = _zaman(ts) > since
                 if not yeni and (tur == "assistant" or kullanici_var):
                     continue
-                t = temiz(metin((d.get("message") or {}).get("content")))
+                t = temiz(govde(d))
                 if not t or t.startswith("<") or t.lower().startswith(HOOK_ONEK):
                     continue
                 if tur == "user":
