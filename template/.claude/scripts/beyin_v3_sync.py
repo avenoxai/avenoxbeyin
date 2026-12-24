@@ -168,11 +168,33 @@ def atomic(path, text, *, prepare_replace=None, before_replace=None):
             os.unlink(name)
 
 
+class UnsupportedYaml(ValueError):
+    """A header value sync does not read, with the form to write instead. The header reader adds the
+    line number. `fix` is fixed text: the note may be private, so nothing of it is ever quoted."""
+
+    def __init__(self, fix):
+        super().__init__('unsupported YAML metadata; ' + fix)
+        self.fix = fix
+
+
+QUOTE_VALUE = 'put the value in double quotes, as in `name: "value"`'
+QUOTE_ITEM = 'put the list item in double quotes, as in `- "value"`'
+CLOSE_QUOTE = 'close the quotes, as in `name: "value"`, with nothing after them'
+LIST_LINES = 'write one `- value` line for each item below the name'
+MAP_LINES = 'write each `key: value` on its own line below the name, all indented by two spaces'
+SAME_INDENT = 'indent every line below the name by the same number of spaces, without tabs'
+PROPERTY_LINE = 'write it as `name: value`, on one line, with a name that starts with a letter'
+ONE_LINE = 'keep the whole value on the line of its name, or start it with `name: |`'
+
+
 def _yaml_scalar(value):
     """Decode a bounded YAML string; plain list items are never coerced."""
     value = value.strip()
     if value.startswith('"'):
-        result = json.loads(value)
+        try:
+            result = json.loads(value)
+        except json.JSONDecodeError:
+            raise UnsupportedYaml(CLOSE_QUOTE) from None
         if isinstance(result, str):
             return result
     elif re.fullmatch(r"'(?:[^']|'')*'", value):
@@ -181,14 +203,14 @@ def _yaml_scalar(value):
           and not re.match(r'[-?:](?:\s|$)', value)
           and not re.search(r':(?:\s|$)|\s#', value)):
         return value
-    raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+    raise UnsupportedYaml(QUOTE_ITEM)
 
 
 def _quoted_scalar(value):
     """A quoted scalar ends at its closing quote; only a comment may follow it."""
     match = re.match(r'"(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'', value)
     if not match or not re.fullmatch(r'\s+#.*', value[match.end():]):
-        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        raise UnsupportedYaml(CLOSE_QUOTE)
     return _yaml_scalar(match[0])
 
 
@@ -196,7 +218,7 @@ def _plain_scalar(value):
     """A plain scalar ends at an unquoted `#` that follows whitespace or opens the value."""
     scalar = re.split(r'(?:^|\s)#', value, maxsplit=1)[0].rstrip()
     if not scalar:
-        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        raise UnsupportedYaml(QUOTE_VALUE)
     if scalar != value.rstrip():
         # A trailing comment must not change the type: `priority: 2 # high` stays a number.
         try:
@@ -206,31 +228,39 @@ def _plain_scalar(value):
     return scalar
 
 
-_FLOW_ITEM = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,]+''')
+_LINK = r'\[\[[^\[\]\n]+\]\]'
+_FLOW_ITEM = re.compile(r'''"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|''' + _LINK + '|[^,]+')
 _SPACES = re.compile(r'\s*')
+# What an Obsidian user writes without quotes: a link, and a tag with its #. YAML reads the first as a
+# list in a list and the second as a comment.
+_BARE_ITEM = re.compile(_LINK + r'|#[^\s#,\[\]{}"\']+')
 
 
-def _yaml_sequence(value):
-    """An inline `[a, "b", 'c']` list, walked by index so a long list costs linear time."""
+def _yaml_sequence(value, bare=False):
+    """An inline `[a, "b", 'c']` list, walked by index so a long list costs linear time. `bare` also
+    takes the items of _BARE_ITEM."""
     if not value.endswith(']'):
-        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        raise UnsupportedYaml(LIST_LINES)
     text, items = value[1:-1].strip(), []
     pos, end = 0, len(text)
     while pos < end:
         match = _FLOW_ITEM.match(text, pos)
         if not match:
-            raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+            raise UnsupportedYaml(LIST_LINES)
         item = match[0].strip()
-        if item[0] not in '"\'' and any(char in item for char in '[]{}'):
-            raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-        items.append(_yaml_scalar(item))
+        if bare and _BARE_ITEM.fullmatch(item):
+            items.append(item)
+        elif item and item[0] not in '"\'' and any(char in item for char in '[]{}'):
+            raise UnsupportedYaml(LIST_LINES)
+        else:
+            items.append(_yaml_scalar(item))
         pos = _SPACES.match(text, match.end()).end()
         if pos < end:
             if text[pos] != ',':
-                raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+                raise UnsupportedYaml(LIST_LINES)
             pos = _SPACES.match(text, pos + 1).end()
             if pos == end:
-                raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+                raise UnsupportedYaml(LIST_LINES)
     return items
 
 
@@ -257,7 +287,7 @@ def _parse_yaml_value(value):
     if not value.strip():
         return None
     if value[0] in '|>&*!':
-        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        raise UnsupportedYaml(QUOTE_VALUE)
     try:
         return _json_value(value)
     except json.JSONDecodeError:
@@ -269,11 +299,71 @@ def _parse_yaml_value(value):
             # A Templater placeholder is literal text until Obsidian expands it.
             return value.rstrip()
         elif value[0] == '{':
-            raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+            raise UnsupportedYaml(MAP_LINES)
         elif value[0] in '"\'':
             return _quoted_scalar(value)
         else:
             return _plain_scalar(value)
+
+
+_LINKS = re.compile(_LINK + r'(?:[ \t]*,[ \t]*' + _LINK + ')*')
+_TITLE_KEYS = frozenset(('title', 'baslik', 'name', 'isim', 'ad'))
+_BLOCK_START = re.compile(r'[|>][-+]?')
+
+
+def _tag_words(value):
+    """The tags of an unquoted `tags: #ev #iş` line, or None when no word on it opens with `#`.
+    `# yorum` (a # with a space after it) is still a comment."""
+    if not re.search(r'(?:^|[\s,])#[^\s#]', value):
+        return None
+    return [word for word in re.split(r'[\s,]+', re.split(r'(?:^|\s)#(?=\s|$)', value, maxsplit=1)[0]) if word]
+
+
+def _header_value(key, value):
+    """(value, True when YAML itself refuses this form) of a one-line property.
+
+    `up: [[Not]]`, `tags: #proje`, `tags: [#a]` and `title: !Dikkat` have one clear reading for the
+    person who wrote them. Everything else keeps YAML's reading or its refusal."""
+    text = value.strip()
+    if re.fullmatch(r'\[\[[^\[\],"\']+\]\]', text):
+        # Also `[[2024]]`, which JSON would read as a number in two lists.
+        return text, not text[2:-2].strip().isdigit()
+    if _fold_privacy_token(key) in ('tags', 'tag') and text[0] not in '"\'[':
+        words = _tag_words(text)
+        if words is not None:
+            return words if len(words) > 1 else words[0], text[0] == '#'
+    try:
+        return _parse_yaml_value(value), False
+    except UnsupportedYaml:
+        if _LINKS.fullmatch(text):
+            links = re.findall(_LINK, text)
+            return links if len(links) > 1 else links[0], True
+        if text.startswith('['):
+            return _yaml_sequence(text, bare=True), True
+        if text[0] in '!&*' and _marker(key) in (*_TITLE_KEYS, 'description', 'aciklama', 'summary', 'ozet'):
+            return text, True
+        raise
+
+
+def _block_text(header_lines, index, folded):
+    """(text, its lines, next index) of a `name: |` or `name: >-` block. A line break at the end says
+    nothing in a property, so it is dropped whatever the chomping sign says."""
+    lines, indent = [], None
+    while index < len(header_lines):
+        line = header_lines[index]
+        if line.strip():
+            own = len(line) - len(line.lstrip(' '))
+            if not own or indent and own < indent:
+                break
+            indent = indent or own
+        lines.append(line[indent:] if line.strip() else '')
+        index += 1
+    while lines and not lines[-1]:
+        lines.pop()
+    text = '\n'.join(lines)
+    if folded:  # one line break is a space, a blank line is a line break
+        text = re.sub(r'(?<!\n)(\n+)(?![\n ])', lambda run: run[1][1:] or ' ', text)
+    return text or None, lines, index
 
 
 # Keys that narrow what context may show. Nested under another key they would be
@@ -287,21 +377,30 @@ COMMA_LIST_KEYS = ('tags', 'aliases')
 # An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
 # line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
 _SPACED_PROPERTY = re.compile(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
-_GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
-_GATE_VALUES = ('private', 'gizli', 'untrusted')
+# The same with an emoji, brackets or a slash in the name (`📅 tarih`, `Fiyat (TL)`, `km/saat`).
+_ODD_PROPERTY = re.compile(r'([^\s:](?:[^:\t]*[^\s:])?):(?=[ \t]|$)[ \t]*(.*)')
+_ODD_MARKS = ('So', 'Sk', 'Mn', 'Me')  # emoji, its skin tone and its joined marks; also a decomposed letter
 
 
 def _spaced_property(line):
     """Match a property whose name holds spaces, or None. A name with a privacy or trust word
-    (`is private`, `remote allowed`) or such a value (`erişim izni: private`) is no gate, so its
-    note stays refused rather than opened."""
-    match = _SPACED_PROPERTY.fullmatch(line)
+    (`is private`, `remote allowed`) or such a value (`erişim izni: private`) is no gate:
+    _unclear_lines keeps its note refused rather than opened."""
+    return _SPACED_PROPERTY.fullmatch(line)
+
+
+def _odd_property(line):
+    """Match a property whose name also holds an emoji, brackets or a slash, or None. What the name or
+    the value says about privacy is judged with the rest of the header (_unclear_mark)."""
+    match = _ODD_PROPERTY.fullmatch(line)
     if match:
-        words = '_' + re.sub(r'[ _-]+', '_', _fold_privacy_token(match[1])) + '_'
-        value = _fold_privacy_token(re.split(r'[ \t]#', match[2], maxsplit=1)[0].strip(' \t"\''))
-        if value in _GATE_VALUES or any('_' + word + '_' in words for word in _GATE_WORDS):
-            return None
-    return match
+        name = match[1]
+        kinds = [unicodedata.category(char) for char in name]
+        if ((name[0].isalpha() or kinds[0] == 'So') and any(char.isalpha() for char in name)
+                and all(char.isalnum() or char in ' _-()[]/\u200d' or kind in _ODD_MARKS
+                        for char, kind in zip(name, kinds))):
+            return match
+    return None
 
 
 # The same caution for the rest of the line and the lines below it. A folded name that starts a word
@@ -317,28 +416,78 @@ _YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var
 _PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
 
 
+def _plain(text):
+    """Folded letters without invisible characters and compatibility forms: `ｐriv\u200bate` is `private`."""
+    text = unicodedata.normalize('NFKC', str(text))
+    return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
+
+
 def _says_private(name, value):
     """Whether a property, read whole, marks its note as private or untrusted without being a gate."""
-    def plain(text):
-        text = unicodedata.normalize('NFKC', str(text))
-        return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
-    name = re.sub(r'[ _-]+', ' ', plain(name))
+    name = re.sub(r'[ _-]+', ' ', _plain(name))
     if _PRIVATE_NAME.search(name):
         return True
     if isinstance(value, dict):
         return any(_says_private(key, item) for key, item in value.items())
     # Each part without the quotes, braces or # around it; one greedy step keeps a long value linear.
     words = [found[0] for item in (value if isinstance(value, list) else [value])
-             for part in re.split(r'[,;|]', plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
+             for part in re.split(r'[,;|]', _plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
     return any(_PRIVATE_VALUE.fullmatch(word) or _OPENNESS_NAME.search(name) and word in _YES_NO
                or _ACCESS_NAME.search(name) and word in _NO for word in words)
+
+
+# Names the header reader applies itself: only a value that says private is left to judge.
+_READ_NAMES = frozenset(('visibility', 'private', 'gizli', 'özel', 'ozel', 'trust', 'trusted', 'untrusted',
+                         'remoteallowed', 'sensitivity'))
+_CATEGORY = frozenset(('personal', 'kisisel'))  # as a tag or a kind these sort a note, they do not hide it
+_PRIVATE_SIGN = re.compile('[🔒🔐🔏🗝🙈🤫🤐㊙🚫⛔]')
+_TRUST_WORD = re.compile(r'trust|guven')
+_NAMED_LINE = re.compile(r'\s*(?:[-*+>]\s+)?([^:]{1,60}):(?:\s+(.*))?')
+
+
+def _unclear_mark(key, value, fresh, block=()):
+    """Whether a property of a header sync could not read before may be the user's way to hide the note.
+
+    That note was out of the index, so an update must not open it over such a line. `fresh` is a
+    property whose own form is new: it is judged like a spaced name (_says_private), and each line of
+    its text block on its own too. The other lines could always be read; there a category
+    (`tür: kişisel`), a title and `public: true` say nothing about privacy."""
+    name = _privacy_name(key)
+    folded = _plain(key)
+    items = value if isinstance(value, dict) or _ACCESS_NAME.search(folded) else [
+        item for item in (value if isinstance(value, list) else [value]) if _plain(item).strip(' #') not in _CATEGORY]
+    if any(_says_private('', line) or (named := _NAMED_LINE.fullmatch(line)) and _says_private(named[1], named[2] or '')
+           for line in block):
+        return True
+    if name in ('tags', 'tag'):
+        return _says_private('', items)
+    if fresh:
+        return bool(_PRIVATE_SIGN.search(key)) or _says_private(key, value)
+    if name in _READ_NAMES:
+        return _says_private('', items)
+    if (name == 'aliases' or _marker(key) in _TITLE_KEYS or name == 'public' and _plain(value) in ('true', 'yes', 'evet')
+            or _PRIVATE_NAME.search(folded) and not _TRUST_WORD.search(folded) and _plain(value) in _NO):  # `gizlilik: yok`
+        return False
+    return _says_private(key, items)
+
+
+def _unclear_lines(metadata, properties):
+    """(line number, whether only `visibility: private` settles it) of each property that may hide the
+    note without being a gate. Asked of spaced names, and of a whole header with a newly read form."""
+    changed = any(fresh for _, _, fresh, _, _ in properties)
+    for key, spaced, fresh, block, number in properties:
+        value = metadata[key]
+        if spaced and _says_private(key, value):
+            yield number, True
+        elif (fresh or changed) and _unclear_mark(key, value, fresh, block):
+            yield number, bool(_TRUST_WORD.search(_plain(f'{key} {value}')))
 
 
 def _mapping_value(sub_key, value):
     """One `key: value` line of a single-level nested mapping."""
     parsed = _parse_yaml_value(value)
     if isinstance(parsed, dict):
-        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        raise UnsupportedYaml(MAP_LINES)
     gate = _nested_gate(sub_key, parsed)
     if gate:
         raise ValueError(f'nested {gate} is not applied; move it to top-level frontmatter')
@@ -371,13 +520,43 @@ def _json_nested_gate_key(metadata):
     return None
 
 
-def _repeated_field(lines, header_lines, again, key):
-    """The refusal of a field written twice. Neither value may win silently: one `visibility` could
-    hide the note and the other show it. Line numbers only, so the reason carries nothing of the note."""
-    first = next(i for i, line in enumerate(header_lines) if line.startswith(key + ':'))
-    offset = 1 + next(i for i, line in enumerate(lines) if i and line.strip())  # blank lines were stripped
-    return ValueError(f'unsupported YAML metadata: line {again + offset} repeats the field of line {first + offset}; '
-                      'keep the right one')
+# Text fields Obsidian may hold as a list property: `status: [aktif]` says `aktif`, `project: []` nothing.
+_ONE_VALUE_FIELDS = ('project', 'kind', 'status', 'updated_at')
+
+
+def _typed_fields(metadata):
+    """(metadata, keys read anew): ids as text, and a one-item list in a text field as its item.
+
+    `id: 202300005` is a number to YAML and JSON and a name to the person who numbers notes. It is read
+    as its digits, in `supersedes` too, so the number and its quoted form name one note."""
+    changes = {}
+    if type(metadata.get('id')) is int:
+        changes['id'] = str(metadata['id'])
+    old = metadata.get('supersedes')
+    if type(old) is int:
+        changes['supersedes'] = str(old)
+    elif isinstance(old, list) and any(type(item) is int for item in old):
+        changes['supersedes'] = [str(item) if type(item) is int else item for item in old]
+    for field in _ONE_VALUE_FIELDS:
+        value = metadata.get(field)
+        if value == [] or isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+            changes[field] = value[0] if value else None
+    return (dict(metadata, **changes) if changes else metadata), changes.keys()
+
+
+# What the refusal of an unclear line says. Fixed text and a line number: nothing of the note.
+MAY_HIDE = ("may mean that this note is private; write 'visibility: private' to hide it or "
+            "'visibility: internal' to keep it in memory")
+MAY_HIDE_NAME = "may mean that this note is private or untrusted; write 'visibility: private' to hide it or rename the property"
+
+
+def _refuse_unclear(normalized, metadata, properties):
+    """`visibility` states the choice; a word about trust and a spaced name need more than `internal`."""
+    stated = normalized.get('visibility')
+    for number, final in _unclear_lines(metadata, properties):
+        if stated != 'private' and (final or stated not in VALID_VISIBILITIES):
+            raise ValueError(f'unsupported YAML metadata: {f"line {number}" if number else "a field"} '
+                             + (MAY_HIDE_NAME if final else MAY_HIDE))
 
 
 def _normalized_privacy(metadata, pairs=None):
@@ -413,81 +592,103 @@ def _parse_frontmatter(text):
         nested = _json_nested_gate_key(metadata)
         if nested is not None:
             raise ValueError(f'nested {nested} is not applied; move it to top-level frontmatter')
+        metadata, changed = _typed_fields(metadata)
         normalized, warnings, conflict = _normalized_privacy(metadata, top_pairs)
+        if changed:
+            _refuse_unclear(normalized, metadata, [(key, False, key in changed, (), None) for key in metadata])
         return normalized, body, warnings, conflict
-    metadata = {}
     header_lines = header.splitlines()
-    index = 0
-    while index < len(header_lines):
-        line = header_lines[index]
-        index += 1
-        if not line.strip() or line.lstrip().startswith('#'):
-            continue
-        # Python's Unicode-aware word class lets localized Obsidian property
-        # names start with a letter while still rejecting digits/punctuation.
-        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line) or _spaced_property(line)
-        if not match:
-            raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-        if match[1] in metadata:
-            raise _repeated_field(lines, header_lines, index - 1, match[1])
-        key, value = match.groups()
-        if not value.strip():
-            # Obsidian writes empty properties as `key:` and lists as indented `- item` blocks.
-            # Single-level nested mapping (e.g. Claude Code auto-memory `metadata:`) writes indented `key: val` lines.
-            items, mapping = [], {}
-            indent, mode = None, None
-            while index < len(header_lines) and header_lines[index].startswith((' ', '\t')):
-                cur = header_lines[index]
-                if cur.startswith('\t'):
-                    raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                if mode is None:
-                    list_match = re.fullmatch(r'( +)-[ ]+(.+)', cur)
-                    map_match = re.fullmatch(r'( +)([^\W\d][\w-]*):[ \t]*(.*)', cur)
-                    if list_match:
-                        mode = 'list'
-                        indent = list_match[1]
-                        items.append(_yaml_scalar(list_match[2]))
-                    elif map_match:
-                        mode = 'mapping'
-                        indent = map_match[1]
-                        mapping[map_match[2]] = _mapping_value(map_match[2], map_match[3])
-                    else:
-                        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                elif mode == 'list':
-                    list_match = re.fullmatch(r'( +)-[ ]+(.+)', cur)
-                    if not list_match or list_match[1] != indent:
-                        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                    items.append(_yaml_scalar(list_match[2]))
-                elif mode == 'mapping':
-                    if not cur.startswith(indent) or cur.startswith(indent + ' ') or cur.startswith(indent + '\t'):
-                        # Mismatched, deeper or tabbed indentation is rejected.
-                        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                    map_match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', cur[len(indent):])
-                    if not map_match or map_match[1] in mapping:
-                        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
-                    mapping[map_match[1]] = _mapping_value(*map_match.groups())
-                index += 1
-            if mode == 'list':
-                metadata[key] = items
-            elif mode == 'mapping':
-                metadata[key] = mapping
-            else:
-                metadata[key] = None
-            continue
-        parsed = _parse_yaml_value(value)
-        # Obsidian reads an unquoted `tags: a, b` or `aliases: a, b` as a list. Other keys keep
-        # their text: `title: Merhaba, dunya` or `project: Acme, Inc` stay one string, and a
-        # task update renders the parsed metadata back into the note.
-        if key in COMMA_LIST_KEYS and isinstance(parsed, str) and value[:1] not in '"\'' and ',' in parsed:
-            items = [part.strip() for part in parsed.split(',') if part.strip()]
-            if len(items) > 1:
-                parsed = items
-        metadata[key] = parsed
-    # A name with a space was refused before it was read at all: what says "private" must not open now.
-    if any(' ' in key and _says_private(key, value) for key, value in metadata.items()):
-        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+    offset = 1 + next((i for i in range(1, end) if lines[i].strip()), 1)  # blank lines were stripped
+    metadata, properties = _yaml_header(header_lines, offset)
+    metadata, changed = _typed_fields(metadata)
+    if changed:
+        properties = [(key, spaced, fresh or key in changed, block, number)
+                      for key, spaced, fresh, block, number in properties]
     normalized, warnings, conflict = _normalized_privacy(metadata)
+    _refuse_unclear(normalized, metadata, properties)
     return normalized, body, warnings, conflict
+
+
+def _yaml_header(header_lines, offset):
+    """(metadata, [(key, spaced name, newly read form, lines of its text block, line number)]) of a flat
+    YAML header. A line that cannot be read is refused with its number and the form to write."""
+    metadata, properties = {}, []
+    index = at = 0  # the next line, and the one being read
+    try:
+        while index < len(header_lines):
+            at = index
+            line = header_lines[index]
+            index += 1
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            # Python's Unicode-aware word class lets localized Obsidian property
+            # names start with a letter while still rejecting digits/punctuation.
+            match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line)
+            spaced = None if match else _spaced_property(line)
+            fresh = not match and not spaced
+            match = match or spaced or _odd_property(line)
+            if not match:
+                raise UnsupportedYaml(ONE_LINE if line[0] in ' \t' else PROPERTY_LINE)
+            key, value = match.groups()
+            number = at + offset
+            if key in metadata:
+                # Neither value may win silently: one `visibility` could hide the note and the other show it.
+                first = next(i for i, other in enumerate(header_lines) if other.startswith(key + ':'))
+                raise ValueError(f'unsupported YAML metadata: line {number} repeats the field of line '
+                                 f'{first + offset}; keep the right one')
+            block = ()
+            if not value.strip():
+                # Obsidian writes empty properties as `key:` and lists as indented `- item` blocks; other
+                # editors leave the list unindented, which YAML allows. A single-level nested mapping
+                # (e.g. Claude Code auto-memory `metadata:`) holds indented `key: val` lines.
+                items, mapping = [], {}
+                indent, mode = None, None
+                while index < len(header_lines) and (
+                        header_lines[index].startswith((' ', '\t'))
+                        or mode != 'mapping' and not indent and re.match(r'-(?:\s|$)', header_lines[index])):
+                    at = index
+                    cur = header_lines[index]
+                    if cur.startswith('\t'):
+                        raise UnsupportedYaml(SAME_INDENT)
+                    listed = re.fullmatch(r'( *)-[ ]+(.+)', cur)
+                    mapped = re.fullmatch(r'( +)([^\W\d][\w-]*):[ \t]*(.*)', cur)
+                    if mode is None:
+                        if not listed and not mapped:
+                            raise UnsupportedYaml(LIST_LINES if cur.lstrip().startswith('-') else ONE_LINE)
+                        mode, indent = ('list', listed[1]) if listed else ('mapping', mapped[1])
+                        fresh = fresh or not indent
+                    found = listed if mode == 'list' else mapped
+                    if not found or found[1] != indent:  # mismatched, deeper or tabbed indentation too
+                        raise UnsupportedYaml(SAME_INDENT if found else LIST_LINES if mode == 'list' else MAP_LINES)
+                    if mode == 'mapping':
+                        if found[2] in mapping:
+                            raise UnsupportedYaml(MAP_LINES)
+                        mapping[found[2]] = _mapping_value(found[2], found[3])
+                    elif _BARE_ITEM.fullmatch(found[2].strip()):
+                        items.append(found[2].strip())
+                        fresh = True
+                    else:
+                        items.append(_yaml_scalar(found[2]))
+                    index += 1
+                metadata[key] = {'list': items, 'mapping': mapping, None: None}[mode]
+            elif _BLOCK_START.fullmatch(value.strip()):
+                metadata[key], block, index = _block_text(header_lines, index, value[0] == '>')
+                fresh = True
+            else:
+                parsed, bare = _header_value(key, value)
+                fresh = fresh or bare
+                # Obsidian reads an unquoted `tags: a, b` or `aliases: a, b` as a list. Other keys keep
+                # their text: `title: Merhaba, dunya` or `project: Acme, Inc` stay one string, and a
+                # task update renders the parsed metadata back into the note.
+                if key in COMMA_LIST_KEYS and isinstance(parsed, str) and value[:1] not in '"\'[' and ',' in parsed:
+                    items = [part.strip() for part in parsed.split(',') if part.strip()]
+                    if len(items) > 1:
+                        parsed = items
+                metadata[key] = parsed
+            properties.append((key, bool(spaced), fresh, block, number))
+    except UnsupportedYaml as exc:
+        raise ValueError(f'unsupported YAML metadata: line {at + offset}; {exc.fix}') from None
+    return metadata, properties
 
 
 def parse(text):
@@ -516,7 +717,8 @@ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it
 # Scan refusals of a value meant to gate visibility or trust (`visibility: gizli`, a nested
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
 # title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
-_PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
+_PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b'
+                              r'|unsupported YAML metadata: (?:line \d+|a field) may mean that this note is ')
 # Two notes with one id (Obsidian's "Make a copy" keeps the frontmatter): no copy is picked, so all
 # of them leave the index and the rest of the vault stays usable. One warning per copy.
 DUPLICATE_ID = 'duplicate_id'
@@ -1165,6 +1367,19 @@ class SyncEngine:
         return {'dead_count': len(dead), 'dead': dead[:20], 'truncated': len(dead) > 20}
 
     @staticmethod
+    def _check_text_fields(text, metadata):
+        """A list or a number where one text belongs, and an empty `id:`, are refused with their line."""
+        for field in ('id', *_ONE_VALUE_FIELDS):
+            value = metadata.get(field)
+            if isinstance(value, str) or value is None and (field != 'id' or field not in metadata):
+                continue
+            for number, line in enumerate(text.splitlines()[1:], 2):
+                if line.strip() == '---' or line.lstrip().startswith('{'):
+                    break  # JSON: the record check names the field
+                if line.startswith(field + ':'):
+                    raise ValueError(f'unsupported YAML metadata: line {number}; write one value as text, as in `{field}: "value"`')
+
+    @staticmethod
     def _read_source(path, st):
         """Bytes and frontmatter of one source, with the checks every source gets before indexing."""
         _check_source_size(st.st_size)
@@ -1175,6 +1390,7 @@ class SyncEngine:
             raise ValueError('unresolved git conflict markers; resolve the merge before sync')
         metadata, body, privacy_warnings, _ = _parse_frontmatter(text)
         _check_record_depth(metadata, 'frontmatter')  # what is stored, every reader decodes
+        SyncEngine._check_text_fields(text, metadata)
         if metadata.get('kind') == 'task' and body.lstrip().startswith('---'):
             raise ValueError('task has embedded frontmatter; reconcile metadata and body explicitly')
         return raw, metadata, body, privacy_warnings

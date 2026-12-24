@@ -793,16 +793,16 @@ class PrivacyAliasBackgroundAndReplayTest(unittest.TestCase):
         conflict = '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> other\n'
         values = ('true', 'false', 'yes', 'no', 'evet', 'hayır', 'HAYIR', '1', '0', 'on', 'off', 'doğru',
                   '"true"', "'no'", '', 'x', 'hayır # kapalı')
-        # (header, the spelling sync reads): sync refuses a quoted key and a zero-indent list item
-        # outright; the strict reader accepts both, so they are judged by their plain spelling.
+        # (header, the spelling sync reads): sync refuses a quoted key outright; the strict reader
+        # accepts it, so it is judged by its plain spelling.
         headers = [(f'{key}: {value}'.rstrip(),) * 2
                    for key in ('private', 'Private', 'PRIVATE', 'gizli', 'Gizli', 'GİZLİ', 'gızlı') for value in values]
         headers += [(f'"private": {value}'.rstrip(), f'private: {value}'.rstrip()) for value in values]
         headers += [(header,) * 2 for header in (
             'tags: [private]', 'tags: [work, Private]', 'Tags: work, gizli', 'tags: private', 'tags: ["#private"]',
             'tags:\n  - work\n  - private', 'tags: [private-notes, privacy]', 'tags:\n  - privacy\n  - notes/private',
-            'title: Toplanti', 'tag: gizli', 'private: false\ntags: [work]')]
-        headers += [('tags:\n- Gizli/saglik', 'tags:\n  - Gizli/saglik'), ('tags:\n- privacy', 'tags:\n  - privacy')]
+            'title: Toplanti', 'tag: gizli', 'private: false\ntags: [work]',
+            'tags:\n- Gizli/saglik', 'tags:\n- privacy')]
         count = 0
         for index, (header, readable) in enumerate(headers):
             variants = {'clean': f'---\n{header}\n---\nZirkon body\n',
