@@ -121,6 +121,26 @@ class KanitDenetcisiTest(unittest.TestCase):
         olay = dict(self.dokum(), stop_hook_active=True)
         self.assertEqual(self.calistir(olay), {})
 
+    def test_istemcinin_ondeki_blogu_istegi_gizlemez(self):
+        self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
+        ek = '<ide_opened_file>Kullanıcı a.md dosyasını açtı.</ide_opened_file>'
+        secim = '<ide_selection>seçili\nsatır</ide_selection>'
+        ses = ('<system-reminder>The first line of text after this note that is not a system reminder came from '
+               'a voice call that the user started from this session.</system-reminder>\n')
+        durum = '<system-reminder>Linked sessions now: deneme idle</system-reminder>\n'
+        for istek in ([{'type': 'text', 'text': ek}, {'type': 'text', 'text': 'fatura geldi mi'}],
+                      ek + secim + '\nfatura geldi mi', ses + durum + 'fatura geldi mi'):
+            with self.subTest(istek=istek):
+                self.assertEqual(self.calistir(self.dokum(istek=istek)).get('decision'), 'block')
+
+    def test_istemci_blogunun_metni_istek_sayilmaz(self):
+        self.yaz_kurallar('engelle', niyet=['fatura geldi mi'])
+        for istek in ('<ide_selection>fatura geldi mi</ide_selection>',
+                      '<ide_selection>fatura geldi mi</ide_selection> bunu çevir',
+                      '<system-reminder>not</system-reminder> fatura geldi mi'):
+            with self.subTest(istek=istek):
+                self.assertEqual(self.calistir(self.dokum(istek=istek)), {})
+
     def test_istekten_sonraki_kanit_gecer(self):
         self.yaz_kurallar('engelle')
         self.kanit_yaz(self.istek_zamani + timedelta(seconds=7))
