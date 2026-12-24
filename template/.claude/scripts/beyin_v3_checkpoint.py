@@ -13,7 +13,7 @@ from pathlib import Path
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import directory as locate_companion, excerpt, headings, thread_section
-from beyin_v3_compact import ARCHIVE_DIRECTORY, _archive_history, compact as companion_compact
+from beyin_v3_compact import _archive_history, archive_directory, compact as companion_compact
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
@@ -276,7 +276,7 @@ def _update_card(sync, source, card, session, now):
     if mode == "prepend":
         # Automatic compaction can move a completed card before its retry.
         note = sync.root / previous["source"]
-        if content and (note.parent / ARCHIVE_DIRECTORY).is_dir():
+        if content and (note.parent / archive_directory(note.parent)).is_dir():
             moves, _ = _archive_history(note.parent, note.name, sync.root, now=now)
             if any(marker in moved and end in moved for moved, _ in moves.values()):
                 return _confirm_replayed_note(sync, source, previous), None, False
@@ -486,7 +486,7 @@ def run_checkpoint(sync, vault, state, request, harness=None, session=None, dry_
                     card_path = companion_dir / "Last-Session.md"
                     content = _read_plain_note(card_path, vault)
                     updated, owner, marker, end, mode = _prepare_card(content, card_data, session, now_dt)
-                    if mode == "prepend" and content and (companion_dir / ARCHIVE_DIRECTORY).is_dir():
+                    if mode == "prepend" and content and (companion_dir / archive_directory(companion_dir)).is_dir():
                         moves, _ = _archive_history(companion_dir, card_path.name, vault, now=now_dt)
                         if any(marker in moved and end in moved for moved, _ in moves.values()):
                             updated = None

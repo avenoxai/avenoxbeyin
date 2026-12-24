@@ -61,6 +61,55 @@ class ArchiveReuseTest(unittest.TestCase):
                 self.assertEqual(self.live.read_bytes(), raw)
                 self.assertFalse(self.november.exists())
 
+    def test_renamed_archive_folder_is_used_instead_of_a_second_one(self):
+        # #1269: a vault with ASCII folder names keeps its archive in Arsiv/ or Archive/.
+        for name in ('Arsiv', 'Archive'):
+            with self.subTest(name=name):
+                self.live.write_bytes(BODY.encode('utf-8'))
+                self.assertEqual(self.compact()['backup'], 'written')
+                renamed = self.target / name
+                self.archives.rename(renamed)
+                stored = (renamed / self.october.name).read_bytes()
+                expected = f'850-Companion/{name}/Threads-2026-10.md'
+                self.assertEqual(self.compact(NOVEMBER, dry_run=True)['archive'],
+                                 f'850-Companion/{name}/Threads-2026-11.md')
+                repeated = self.compact(NOVEMBER)  # The backup already there is found, not copied again.
+                self.assertEqual((repeated['backup'], repeated['archive']), ('exists', expected))
+                self.assertEqual((renamed / self.october.name).read_bytes(), stored)
+                self.live.write_bytes((BODY + 'One more line.\n').encode('utf-8'))
+                changed = self.compact(NOVEMBER)
+                self.assertEqual(changed['backup_archive'], f'850-Companion/{name}/Threads-2026-11.md')
+                self.assertIn('"visibility": "private"', (renamed / self.november.name).read_text(encoding='utf-8'))
+                self.assertIn(BODY + 'One more line.\n',
+                              compact_module._archive_history(self.target, 'Threads.md', self.vault)[1].values())
+                self.assertFalse(self.archives.exists())
+                for path in renamed.iterdir():
+                    path.unlink()
+                renamed.rmdir()
+
+    def test_archive_folder_choice_never_guesses(self):
+        choose = compact_module.archive_directory
+        self.assertEqual(choose(self.target), 'Arşiv')
+        (self.target / 'Arsiv').write_text('a file, not a folder', encoding='utf-8')
+        self.assertEqual(choose(self.target), 'Arşiv')
+        (self.target / 'Arsiv').unlink()
+        (self.target / 'Arsiv').mkdir()
+        self.assertEqual(choose(self.target), 'Arsiv')
+        (self.target / 'Archive').mkdir()
+        self.assertEqual(choose(self.target), 'Arşiv')  # two candidates: the stock name
+        (self.target / 'Archive').rmdir()
+        self.archives.mkdir()
+        self.assertEqual(choose(self.target), 'Arşiv')  # an existing Arşiv/ stays in use
+
+    def test_a_linked_archive_folder_is_not_followed(self):
+        outside = self.vault.parent / 'outside'
+        outside.mkdir()
+        try:
+            (self.target / 'Arsiv').symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest('symlinks unavailable: ' + str(exc))
+        self.assertEqual(compact_module.archive_directory(self.target), 'Arşiv')
+
     def test_changed_text_of_equal_length_gets_a_new_snapshot(self):
         self.compact()
         original = self.october.read_bytes()

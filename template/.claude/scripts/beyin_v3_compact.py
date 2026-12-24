@@ -70,6 +70,7 @@ CONTAINER = {'Last-Session.md': 1, 'Threads.md': 3}
 ACTIVE = re.compile(r'(?i)#{1,2}[ \t]+(?:Active|Aktif|Açık|Acik|Open)|#[ \t]')
 ADDED_HISTORY = {'Last-Session.md': '## Önceki oturumlar', 'Threads.md': '## Kapanan konular'}
 ARCHIVE_DIRECTORY = 'Arşiv'
+ARCHIVE_ALTERNATIVES = ('Arsiv', 'Archive')  # a vault with ASCII folder names (#1269)
 POINTER = 'Arşivlenen metin: `{}`'
 BACKUP = '{} karakter tam metin yedeği (needs_rewrite)'
 BACKUP_LOOKBACK_MONTHS = 12
@@ -122,6 +123,18 @@ _UNREAD = object()
 
 def _hash(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def archive_directory(target):
+    """Name of the archive folder beside the companion files: an existing one, else `Arşiv` (#1269).
+
+    `Arşiv` wins when it exists, and two alternatives are not guessed between.
+    """
+    if os.path.lexists(target / ARCHIVE_DIRECTORY):
+        return ARCHIVE_DIRECTORY
+    found = [name for name in ARCHIVE_ALTERNATIVES
+             if (target / name).is_dir() and not (target / name).is_symlink()]
+    return found[0] if len(found) == 1 else ARCHIVE_DIRECTORY
 
 
 def _source(target, name, vault):
@@ -299,7 +312,7 @@ def _archive_files(target, name, vault, now=None, current=_UNREAD):
     copy and never loses text. now=None reads every month; only the offline,
     read-only recovery tool uses that.
     """
-    archives = target / ARCHIVE_DIRECTORY
+    archives = target / archive_directory(target)
     stem = Path(name).stem
     if now is None:
         paths = sorted(archives.glob(stem + '-????-??.md'), reverse=True)
@@ -1291,6 +1304,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
     now = now or datetime.now(timezone.utc)
     month = now.strftime('%Y-%m')
     relative = target.relative_to(vault).as_posix()
+    archive_folder = archive_directory(target)
     files = {}
     active_keys, sessions_unknown = None, False
     if state is not None:
@@ -1328,7 +1342,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
                                reason='running sessions could not be read; nothing moved')
             continue
         archive_name = f'{Path(name).stem}-{month}.md'
-        archive_relative = f'{relative}/{ARCHIVE_DIRECTORY}/{archive_name}'
+        archive_relative = f'{relative}/{archive_folder}/{archive_name}'
         # Leave headroom only after crossing the configured limit.
         # Whole cards and protected sessions take precedence over the soft target.
         goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
@@ -1385,7 +1399,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             else:
                 files[name] = dict(report, status='planned')
             continue
-        archive = target / ARCHIVE_DIRECTORY / archive_name
+        archive = target / archive_folder / archive_name
         _inside(archive, vault)
         previous = archive.read_bytes() if archive.exists() else None
         try:
