@@ -308,7 +308,9 @@ Düzeltme dört parçadır:
   (Threads) bölümünün gövdesini, sonra dosya sınıra inene kadar en eski tarihli kayıtları
   taşır. Tarihli kayıt, ilk karakterlerinde ISO (`2026-10-12`) ya da yazıyla
   (`12 Ekim 2026`, `12 October 2026`; aralıkta son gün: `4→5 Ekim 2026`) tarih bulunan bir
-  başlık, paragraf veya liste maddesidir ve bir sonraki kayda ya da tarihsiz başlığa kadar sürer. Tarihli bir
+  başlık, paragraf veya liste maddesidir ve bir sonraki kayda ya da tarihsiz başlığa kadar sürer.
+  `Threads.md` konusunda tek bir `**Sonraki adım:**` ya da `**Durum:**` alanı boş satırdan sonra kendi
+  paragrafında duruyorsa üstündeki kaydın parçası sayılmaz ve yerinde kalır. Tarihli bir
   başlık bir kart açar: aynı ya da daha üst seviyedeki bir sonraki başlığa kadar içindeki
   tarihli satırlar ve alt başlıklar o kartındır; kart bölünmeden ya kalır ya da bütün
   halde taşınır (#118). Devir kartının
