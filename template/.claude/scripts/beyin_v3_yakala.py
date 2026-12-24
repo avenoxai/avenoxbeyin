@@ -2852,9 +2852,9 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
                     keep(path, content, cut)
             elif path.suffix.lower() == '.pdf' and found['pdftotext']:
                 cut = False
-                try:
-                    code, out, _ = _run([found['pdftotext'], '-layout', str(path), '-'], timeout=max(1, min(120, left)),
-                                        limit=budget)
+                try:  # `-enc`: Xpdf's build (Git for Windows ships it) writes Latin1 by default, Poppler UTF-8
+                    code, out, _ = _run([found['pdftotext'], '-layout', '-enc', 'UTF-8', str(path), '-'],
+                                        timeout=max(1, min(120, left)), limit=budget)
                 except _HelperOutputLimit as stopped:  # a small PDF can inflate to gigabytes of text: keep the start
                     code, out, cut = 0, stopped.output, True
                 except (OSError, subprocess.TimeoutExpired):
