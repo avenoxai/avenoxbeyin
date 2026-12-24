@@ -58,12 +58,16 @@ CODEX_MODEL_ORTAM = "KULAK_GOZ_CODEX_MODEL"
 CODEX_UYGULAMA = "connector_openai_video_tool"
 CODEX_YUKLE = "codex_apps.video_understanding.get_metadata"
 CODEX_BAK = "codex_apps.video_understanding.video_view"
+# Codex araçları bir JavaScript sarmalının içinden çağırır; 0.180 sarmalı da ayrı olay olarak yazar. Sarmalın
+# kendisi dosyaya ve ağa erişemez, içinden çağrılan araç kendi adıyla ayrıca yazılır.
+CODEX_SARMAL = {"exec", "wait"}
 # Modelin gördüğü tek uygulama video aracı olsun: hesaba bağlı e-posta, takvim, dosya uygulamaları kapalı.
 CODEX_UYGULAMA_AYARI = ["-c", "apps._default.enabled=false", "-c", f"apps.{CODEX_UYGULAMA}.enabled=true"]
 # Bu işte gerekmeyen Codex araçları; video aracı eklentiler kapalıyken de gelir. Kurulu Codex'te olmayan
-# ad verilmez: bilinmeyen ad hatadır.
-CODEX_KAPALI = ("shell_tool", "plugins", "remote_plugin", "browser_use", "browser_use_external", "in_app_browser",
-                "computer_use", "image_generation", "multi_agent", "multi_agent_v2", "goals", "hooks", "memories")
+# ad verilmez: bilinmeyen ad hatadır. view_image: 0.177 yerel görsel açmayı olaylara yazmıyor, ihlal görünmezdi.
+CODEX_KAPALI = ("shell_tool", "view_image", "plugins", "remote_plugin", "browser_use", "browser_use_external",
+                "in_app_browser", "computer_use", "image_generation", "multi_agent", "multi_agent_v2", "goals",
+                "hooks", "memories")
 # Codex dilimi parça parça okur ve her adım öncekileri bağlamda taşır; dilimler bu yüzden daha kısa.
 CODEX_DILIM = {"ses": 300, "video": 120}
 EN_AZ_KAPSAM = 0.95
@@ -982,6 +986,9 @@ def codex_akis_oku(log):
                                 "veri": {k: veri[k] for k in ("source_ref", "duration_seconds", "video_duration_seconds",
                                                               "window_seconds", "audio_status", "next_cursor", "error")
                                          if k in veri}})
+            elif cesit == "tool_call":
+                if oge.get("tool") not in CODEX_SARMAL:
+                    araclar.append({"ad": str(oge.get("tool")), "parametre": oge.get("arguments"), "tamam": True})
             elif cesit not in ("reasoning", "todo_list"):
                 araclar.append({"ad": cesit, "parametre": oge.get("command") or oge.get("query"), "tamam": True})
         elif tur == "turn.completed":

@@ -66,7 +66,7 @@ Bunlar tek denemedir; oranı değil, yöntemin bu makinede çalıştığını g�
 
 ## 24 Aralık 2026: Codex motoru (GPT Astra)
 
-`--motor codex`, `codex-cli` 0.177.4, `gpt-6.3-astra` (orta akıl yürütme), macOS. Malzeme sentetik, her satır tek
+`--motor codex`, `codex-cli` 0.177.4 (0.180.0 ile `sor` ayrıca denendi), `gpt-6.3-astra` (orta akıl yürütme), macOS. Malzeme sentetik, her satır tek
 deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
 
 | Test | Sonuç | Zaman | Yanlış alarm |
@@ -92,8 +92,9 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
   seyrek örneklenir (ölçümde saniyede 1): kısa olaylar burada da kaçar.
 - Codex'in video aracı OpenAI'ın barındırdığı bir uygulamadır ve hesaba bağlıdır; `kontrol --motor codex` görünmüyorsa
   söyler. Aracın adı ya da cevap biçimi değişirse dilimler `okunmadi` ya da ihlal görünür; paketi güncelle.
-- Codex'te kabuk, eklentiler, tarayıcı ve öteki uygulamalar kapatılır; dosya düzenleme ve yerel görsel açma aracı
-  listede kalabilir. Kum havuzu salt okunurdur ve onay verilmez; bu araçlar kullanılırsa ihlal sayılır.
+- Codex'te kabuk, yerel görsel açma, eklentiler, tarayıcı ve öteki uygulamalar kapatılır; dosya düzenleme aracı
+  listede kalabilir. Kum havuzu salt okunurdur ve onay verilmez: 0.177.4 ve 0.180.0 ile denendi, dosya yazma
+  reddedildi. 0.180.0'da Codex'in araç sarmalı (`exec`) içindeki düz JavaScript dosya ve ağ açamadı.
 - Ölçümler tek modelde yapıldı. `--model` ile başka model seçersen yukarıdaki tablo geçerli olmayabilir;
   önce `sinav` çalıştır.
 - `agy` motorunda araç ihlali denetimi `stream-json` olaylarına dayanır. Okuma aracının adı değişirse

@@ -116,6 +116,9 @@ class CodexCommandTest(CodexCase):
         self.assertEqual(flags, ["--disable", "shell_tool", "--disable", "goals"])
         self.assertEqual(len(seen), 2)  # listed again with the flags on
 
+    def test_tools_that_can_open_local_files_are_on_the_list(self):
+        self.assertLessEqual({"shell_tool", "view_image"}, set(kg.CODEX_KAPALI))
+
     def test_model_is_not_called_when_tools_stay_open_or_unknown(self):
         for output in ((0, "shell_tool stable true"), (0, ""), (0, "goals stable true"), (1, "shell_tool stable false"),
                        (None, "")):
@@ -192,6 +195,17 @@ class CodexRecordTest(CodexCase):
         stolen = self.run_call([load(self.file), view(), load(other, "sediment://b"), view(ref="sediment://b"),
                                 message(ANSWER), DONE])
         self.assertEqual(len(stolen["ihlal"]), 2)
+
+    def test_tool_wrapper_is_not_a_violation_but_what_it_hides_is(self):
+        """codex-cli 0.180 also reports the JavaScript wrapper that carries every tool call."""
+        def wrapped(name):
+            return {"type": "item.completed", "item": {"id": "t", "type": "tool_call", "tool": name}}
+        clean = [wrapped("exec"), load(self.file), wrapped("exec"), view(), wrapped("wait"), message(ANSWER), DONE]
+        record = self.run_call(clean, ses=True)
+        self.assertEqual((record["durum"], record["ihlal"]), ("tamam", []))
+        for name in ("view_image", "apply_patch", None):
+            record = self.run_call([*clean[:4], wrapped(name), *clean[4:]])
+            self.assertEqual([v["ad"] for v in record["ihlal"]], [str(name)])
 
     def test_quota_failure_and_plain_failure(self):
         failed = {"type": "turn.failed", "error": {"message": "You've hit your usage limit. Try again later."}}
