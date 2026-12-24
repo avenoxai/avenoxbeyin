@@ -2188,9 +2188,12 @@ def _main(argv=None):
                 if len(prefix + scoped + suffix) <= args.context_chars:
                     note = scoped
             # An unlinked project gets its recall line above; a linked one only when it displaces nothing.
-            recall = f'\nFor recall within this project: context "topic" --project {shlex.quote(link["project"])} --json.'
-            if len(prefix + note + suffix + recall) <= args.context_chars:
-                suffix = suffix.removesuffix(block) + recall + block
+            # Search matches words only: the agent's own synonyms, as the second query, reach a note worded otherwise.
+            for also in (' --also "same topic in synonyms and English"', ''):
+                recall = f'\nFor recall within this project: context "topic"{also} --project {shlex.quote(link["project"])} --json.'
+                if len(prefix + note + suffix + recall) <= args.context_chars:
+                    suffix = suffix.removesuffix(block) + recall + block
+                    break
         text = prefix + note + suffix
         if not link and read_project_context(state):
             try:
