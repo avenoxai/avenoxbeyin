@@ -470,7 +470,7 @@ Standart girdiye tek bir UTF-8 JSON nesnesi yazıp akışı kapatın (en çok 1 
 
 Kancalar ürünün elindeyken istem kancası pasaj önbelleğini (durum klasöründe
 `passages.json`) turdan tura kendisi kurar. Kancalar `replaced` ya da `off` iken bunu
-yapan kimse yoktur ve iş önbelleğe yazmaz. Önbellek eksikken büyük bir kasada iş süreye
+yapan kimse yoktur (arka plandaki ısıtma da kancanın işçisindendir) ve iş önbelleğe yazmaz. Önbellek eksikken büyük bir kasada iş süreye
 sığmaz ve her çağrıda boş döner; kendiliğinden ısınmaz. Dağıtıcınız bu yüzden istem yolunun
 dışında, arka planda şu komutu çalıştırmalıdır:
 

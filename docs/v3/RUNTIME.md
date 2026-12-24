@@ -199,6 +199,15 @@ kalır; doctor son yedi günün sayısını ve en sonuncusunu `context_timeouts`
 yazmadan `timed_out` döndürür. Önbelleği de kurmaz; kancaları devralınmış bir kasada
 onu `beyin.py sync --passages` kurar ([PARTS.md](PARTS.md#pasaj-önbelleğini-ve-indeksi-güncel-tutmak)).
 
+Önbellek yoksa ya da başka bir sürümün biçimindeyse (ilk kurulum, yeni bilgisayar, güncelleme),
+yahut son ısıtmadan sonra bir istem süre sınırını aştıysa eşitleme işçisi işini bitirince
+önbelleği arka planda bir kez tamamlar (#1534). Yalnız `context_mode: turn` iken çalışır. Oturum
+açılışında ya da istemde başlayan ısıtma, bekleyen kancadan işlemci almamak için üç saniye bekler.
+`passage-warm.lock` aynı anda tek ısıtma çalıştırır; `passage-warm.json` yalnız zamanı ve önbellek
+biçimini saklar. Önbellek kaydedilemiyorsa (128 MiB sınırı, yazılamayan klasör) bir gün, yarıda
+kaldıysa ya da ekleyecek bir şey bulamadıysa bir saat yeniden denenmez. Arada başka bir oturumun
+yazdığı önbelleğin üzerine istem kancası kendi kısmi adımını yazmaz.
+
 **Sentetik ölçüm** (macOS, Python 3.11, `e07e2c13`). Her sorgu ayrı süreçte
 salt okunur `MemoryStore.context_for` ile çalıştı. Soğuk sorguda yalnız pasaj
 önbelleği yoktu. Tam inşa maliyetini görmek için bu sütunda adım süresi
