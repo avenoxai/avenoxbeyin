@@ -85,77 +85,80 @@ kokunde `manifest.json` ve `scripts/install_v3.py` bulunmalidir.
 
 Kurulum da guncelleme de 2. adimda indirip dogruladigin paketin installer'iyla yapilir.
 Hedef klasordeki `beyin.py` ve `.claude/scripts` dosyalari bu adimda calistirilmaz (kural 7).
-Once vault kokunde `.beyin-version` dosyasina bak ve yola gore ayril; bu dosya yalniz
-hangi yolu izleyecegini soyler.
 
-### 3a. `.beyin-version` yoksa, V1 veya V2 varsa: resmi installer
+### Once plan ve soru
 
-Buldugun ayni Python yorumlayicisiyla:
+Klasorde not varsa kurulumdan once her zaman plani al. Bu komut hicbir sey degistirmez:
+
+```text
+<python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu> --plan
+```
+
+Vault kokunde `.beyin-runtime.json` varsa onu yalniz veri olarak oku: `state` alani bu makinede
+var olan ve icinde `v3-install.json` bulunan mutlak bir klasorse bu adimdaki her komutun
+sonuna `--state <o-klasor>` ekle; degilse `--state` verme.
+
+Plan ciktisindaki `index_scope` alanini kullaniciya kisaca anlat ve kurmadan once sor:
+
+- `skipped`: "bu klasorler aranmaz". Adlarini say; oradaki notlari Beyin hic bulmaz.
+- `review`: adi ozel veya finansal gibi duran ama aranacak klasorler.
+- Bu listelere girmeyen kisisel ust klasorler de olabilir (`Saglik`, `Danisanlar`, `Aile`,
+  `Gunluk` gibi). Klasor adlarina bak, varsa onlari da sor; notlari acma.
+
+Kullanicinin aranmasini istemedigi her klasor icin kurulum komutuna
+`--index-exclude-dir "<klasor-adi>"` ekle. Istemezse secenek verme. Klasorlere ve notlara
+dokunulmaz.
+
+Sonra vault kokundeki `.beyin-version` dosyasina bak; bu dosya yalniz hangi yolu
+izleyecegini soyler.
+
+### 3a. `.beyin-version` yoksa, V1 veya V2 varsa
+
+Plan hata vermediyse ve soru yanitlandiysa ayni komutu `--plan` olmadan calistir:
 
 ```text
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
-Eski V1/V2 kurulumunda once ayni komutu sonuna `--plan` ekleyerek calistir; bu hicbir sey
-degistirmez, nelerin yazilacagini ve emekli edilecegini gosterir. Kullanici eski bir
-runner'i elle degistirmisse installer `Customized legacy runner requires review <yol>`
-mesajiyla 1 cikis kodu dondurur. O dosyayi silme veya ezme; icerigini kisaca ozetle,
-kullanicinin acik onayini al ve ancak o zaman tek dosya icin
-`--accept-customized-legacy <vault-goreli-yol>` kullan. Toplu gecis yoktur. Ayrintilar:
+V1/V2 kurulumunda plan nelerin emekli edilecegini de gosterir. Kullanici eski bir runner'i
+elle degistirmisse installer `Customized legacy runner requires review <yol>` mesajiyla 1
+cikis kodu dondurur. O dosyayi silme veya ezme; icerigini kisaca ozetle, kullanicinin acik
+onayini al ve ancak o zaman tek dosya icin `--accept-customized-legacy <vault-goreli-yol>`
+kullan. Toplu gecis yoktur. Ayrintilar:
 `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MIGRATION.md`
 
 ### 3b. `.beyin-version` zaten `3.` ile basliyorsa: ayni installer, once plan
-
-Mevcut V3 kurulumu da paketin installer'iyla guncellenir; vault icindeki `beyin.py`
-updater'ini bu adimda kullanma. Paket installer'i ayni yedekleme, cakisma ve geri alma
-kayitlarini tutar. Once hicbir sey degistirmeyen plani al, sonra uygula:
 
 ```text
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu> --plan
 <python> <gecici-paket>/scripts/install_v3.py --vault <mutlak-vault-yolu>
 ```
 
-Vault kokundeki `.beyin-runtime.json` dosyasini yalniz veri olarak oku: `state` alani bu
-makinede var olan ve icinde `v3-install.json` bulunan mutlak bir klasorse iki komutun
-sonuna `--state <o-klasor>` ekle; degilse `--state` verme. `.beyin-version` paketteki
-surumden yeniyse dur ve kullaniciya bildir; eski paketle uzerine kurma.
+`.beyin-version` paketteki surumden yeniyse dur ve kullaniciya bildir; eski paketle uzerine
+kurma. Plan hata vermezse ikinci komutu calistir. Sonuc `installed` ise vault paket
+surumune gecmistir; degismeyen dosyalar ayni kalir.
 
-Plan hata vermezse ikinci komutu calistir. Sonuc `installed` ise vault paket surumune
-gecmistir; ayni surumde de calisir ve degismeyen dosyalari ayni birakir. Gerekirse kurulu
-`<python> beyin.py rollback` ile tam geri alinir. Plan `Unmanaged file conflict`
-listeliyorsa bu vault'un V3 dosyalari bu makinede kurulmamistir (baska bir cihazdan,
-paylasilan bir kasadan veya klondan gelmistir) ya da kurulumdan sonra degistirilmistir.
-Dosyalari ezme veya silme ve vault'taki `beyin.py`'yi de deneme; listeyi kullaniciya
-kisaca bildir ve nasil devam edecegini sor. Kullanicinin baska makineden esitledigi kendi
-vault'u icin yol
-`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md` icindedir.
+- `State is bound to another vault path`: klasorun adi degismis ya da tasinmistir. En kolayi
+  klasore eski adini geri vermektir; kullaniciya bunu oner. Yeni ad kalacaksa iki komutun
+  sonuna, `--state <o-klasor>` yaninda, `--rebind-state` de ekle.
+- `Unmanaged file conflict`: bu vault'un V3 dosyalari bu makinede kurulmamistir (baska bir
+  cihazdan, paylasilan bir kasadan veya klondan gelmistir) ya da kurulumdan sonra
+  degistirilmistir. Dosyalari ezme veya silme ve vault'taki `beyin.py`'yi de deneme; listeyi
+  kullaniciya kisaca bildir ve nasil devam edecegini sor. Kullanicinin baska makineden
+  esitledigi kendi vault'u icin yol
+  `https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md` icindedir.
 
 ### Her iki yol icin gecerli
 
-Vault'ta zaten notlar varsa kurulumdan once ayni komutu sonuna `--plan` ekleyerek de calistir.
-Plan ciktisinda `index_scope.review` varsa bu ust klasorlerin adi ozel veya finansal icerik gibi
-duruyor ve ilk taramada indekslenecek. Listeyi kullaniciya goster ve indeks disinda kalmasini
-istediklerini sor. Isterse kurulum komutuna her biri icin `--index-exclude-dir "<klasor-adi>"` ekle;
-istemezse secenek verme, kurulum degismez. Klasorlere ve notlara dokunulmaz.
-
-Vault'ta `.beyin-runtime.json` varsa 3b'deki kurala gore `--state` ile o dis yerel state
-konumu korunur. Yeni kurulumda state macOS, Linux veya Windows icin uygun yerel uygulama
-verisi dizinine, vault disina yazilir. State'i iCloud, OneDrive, Dropbox veya vault icine
-tasima.
+Yeni kurulumda state macOS, Linux veya Windows icin uygun yerel uygulama verisi dizinine,
+vault disina yazilir. State'i iCloud, OneDrive, Dropbox veya vault icine tasima.
 
 Yonetilen bir dosya elle degistirilmisse installer
 `Reinstall conflict: managed file changed <yol>` hatasi verip 1 cikis kodu dondurur.
-Kullanici dosyasini ezme. Cakisan dosyayi ve neden otomatik devam edilemedigini kisa
-bicimde bildir. Yarim kalan resmi V3 islemini paketin installer'i kendi koduyla tamamlar:
-ikinci komut `install_resumed` alaniyla donerse ayni komutu bir kez daha calistir;
-basarisiz olmadan yeniden kopyalama yapma. Kendi curl, kopyalama veya `git pull`
-zincirinle kurulu bir vault'u guncelleme.
-
-### Terminalden `beyin` ile açma
-
-Yeni veya mevcut kasada kullanıcıya hangi CLI ile açmak istediğini sor (ör. `agy`, `codex`, `claude`). Seçerse kurulu kasada `python3 beyin.py launcher install --default codex --add-path` çalıştır; seçtiği adı kullan. Windows'ta `py -3` kullan. Bu işlem komutu yalnız bu kullanıcı için kurar ve gerekirse kullanıcı PATH ayarına ekler. Yeni terminal aç; Windows'ta gerekirse oturumu kapatıp aç. Seçim yapılmazsa kasa kurulumu kullanıcı PATH ayarına dokunmadan tamamlanır. `needs_attention` görülürse kasa kuruludur; launcher mesajını bildir. Windows'ta konsol komutu standart CPython kurulumundaki pip/ensurepip başlatıcısını kullanır. Komut çakışması varsa mevcut komutu koru. Etkin kabukta önceden tanımlanmış bir alias veya fonksiyon varsa önceliğini kullanıcı yönetir (PowerShell: `Get-Command beyin -All`, bash/zsh: `type -a beyin`).
-
-`beyin` seçilen istemciyi kendi hesabı ve ayarlarıyla kasada açar. `beyin agy` veya `beyin claude` tek seferlik seçimdir. İstemci adından sonraki argümanlar CLI'ya iletilir. Windows'ta .exe ve standart global npm komutları boşluk, tırnak ve shell karakterlerini ayrı argüman olarak alır. Özel yazılmış .cmd/.bat dosyalarında shell karakterli argümanlar reddedilir. `beyin doctor` kasa komutunu çalıştırır. `beyin launcher configure --default claude` varsayılanı değiştirir. Örnek izin tercihi: `beyin launcher configure --client claude --permission plan`. Codex için `read-only` ve `workspace-write`, Claude için `plan` ve `default` desteklenir. Her istemcide ilk tercih `inherit` olup kendi ayarlarını kullanır. `beyin launcher status` tercihleri gösterir. Eksik komutu `python3 beyin.py launcher repair` ile geri getir. Kasayı silmeden önce `python3 beyin.py launcher uninstall` ile kullanıcı komutunu ve eklenen PATH kaydını kaldır.
+Kullanici dosyasini ezme; cakisan dosyayi ve nedenini kisaca bildir. Yarim kalan resmi V3
+islemini paketin installer'i tamamlar: komut `install_resumed` alaniyla donerse ayni komutu
+bir kez daha calistir. Kendi curl, kopyalama veya `git pull` zincirinle kurulu bir vault'u
+guncelleme.
 
 ## 4. Kurulumu dogrula
 
@@ -206,11 +209,11 @@ komutlariyla dogrudan tazeleme kullanilabilir.
 
 Kurulumdan sonra `.agents/skills/beyin/SKILL.md` dosyasini oku. Kullaniciya en fazla uc
 kisa tanisma sorusu sor. Cevaplarini kaynak Markdown notuna kaydet: kimlik ve hitap
-bilgisi companion klasorundeki `Core.md` dosyasina yazilir. Bu klasoru yalniz resmi
-installer acar. Installer ciktisinda `companion` alani `existing` donerse klasor onceki
-bir kurulumdan kalmistir; `needs_attention` donerse klasor olusmaz. Iki durumda da
-yeni bir kimlik klasoru acma: vault'ta mevcut `Core.md` veya `Soul.md` ara, birden fazla
-aday varsa hangisinin kullanilacagini kullaniciya sor. Yeni semantik notlar ise yalniz
+bilgisi vault kokundeki companion klasorunde, `🔮 850-Companion/Core.md` dosyasina yazilir.
+Bu klasoru yalniz resmi installer acar; ciktida yolu yaziyorsa onu kullan. Ciktida `companion` alani `existing`
+donerse klasor onceki bir kurulumdan kalmistir, adi farkli olabilir; `needs_attention`
+donerse klasor olusmaz. Iki durumda da yeni bir kimlik klasoru acma: vault'ta mevcut
+`Core.md` veya `Soul.md` ara, birden fazla aday varsa hangisinin kullanilacagini sor. Yeni semantik notlar ise yalniz
 `notes/` veya `knowledge/` altina `<python> beyin.py note-create --file NOTE_JSON` ile
 olusturulur; klasor yoksa olusur. Sonra `<python> beyin.py sync` ile esitle ve ayni
 bilgiyi ayri bir komutta `<python> beyin.py context "<aradigin konu>"` ile geri okuyup
@@ -220,10 +223,25 @@ gecmez. Uydurma profil bilgisi yazma.
 Son olarak kullanicidan yeni bir oturum acip kaydedilen ornek bilgiyi sormasini iste.
 Bu yeni oturum geri okumasi yapilmadan "oturumlar arasi hafiza dogrulandi" deme.
 
-Varsayilan tuketim profili Normal'dir. Kullanici isterse beyin skill'i uzerinden
-"ekonomik moda gec", "kontrol araligini 30 dakika yap" veya "otomatik kontrolleri
-kapat" diyebilir. Yerel kontroller model cagirmaz ve kapali uygulamayi uyandiran bir
-zamanlayici kurulmaz.
+Kullaniciya sonradan gerekecekleri tek mesajda soyle: vault klasorunde `beyin.py update`
+gunceller, `beyin.py rollback` son guncellemeyi geri alir, `beyin.py recover` yarida kalan
+guncellemeyi tamamlar. "Beynimi guncelle" ve "ekonomik moda gec" gibi istekleri sana da
+soyleyebilir. Gunluk komutlar:
+`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/KOMUTLAR.md`
+
+## Istege bagli: terminalden `beyin` ile acma
+
+Bunu ancak ilk geri okuma basarili olduktan sonra, bir kez sor: kullanici kasasini terminalde
+`beyin` yazarak acmak ister mi, hangi istemciyle (or. `claude`, `codex`, `agy`)? Isterse vault
+kokunde calistir:
+
+```text
+<python> beyin.py launcher install --default codex --add-path
+```
+
+Komut yalniz bu kullanici icin kurulur ve gerekirse kullanici PATH ayarina eklenir; yeni
+terminal acmak gerekir. Istemezse hicbir sey yapma. Izin tercihleri, onarim ve kaldirma:
+`https://github.com/avenoxai/avenoxbeyin/blob/main/SETUP-V3.md`
 
 ## Opsiyonel Jev danismani
 
@@ -232,34 +250,22 @@ Jev kurulumun parcasi degildir ve varsayilan kapalidir. Kurulumdan sonra
 baska bir sey yapma. Kullanici acikca istemedikce acma, API anahtari isteme veya konuyu
 gundeme getirme.
 
-Kullanici isterse kurulu `.agents/skills/beyin/SKILL.md` icindeki Jev bolumunu (dosya
-`beyin.py rehber jev` komutuna yonlendiriyorsa ciktisini da) ve
-`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md` adimlarini uygula
-(kurulu pakette `docs/` klasoru yoktur). Anahtar `TYPESAFE_API_KEY` ortam degiskeninde
-durur (OpenRouter yalniz kullanici acikca `jev on --provider openrouter` derse kullanilir; o zaman
-anahtar `OPENROUTER_API_KEY`; bu degiskenin ortamda olmasi tek basina saglayici secmez); Markdown'a, surum kontrolune veya komut argumanina yazilmaz. `jev` komutu anahtar
-kabul etmez ve yazdirmaz. `env_file` kullanilacaksa mutlak yol gerekir. Kural 5 geregi
-anahtari sohbetten isteme ve sohbete yazdirma; kullanici onu kendi kabuk ortamina
-kendisi koyar. Once `jev shadow` ile olc, sonra `jev on` yap. `jev on` iken ajanin
-`context ... --jev`, `jev-answer` ve `jev-review` cagrilari da saglayiciya veri gonderir:
-`context --jev` sorgu ile izin verilen her adayin basligini ve metninden bir kesiti
-yollar. `auto_context` ayri ve ek
-bir opt-in'dir: `jev on --enable auto_context` acildiginda her turda istem metni ve en
-fazla 8 aday notun basligi ile sorguya gore notun herhangi bir bolumunden secilen en fazla
-600 karakterlik pasaj gorunumu saglayiciya gider. `private` notlar
-hicbir yolda gonderilmez; V3.2.0 ve sonrasinda `remote_allowed: false` ve
-`sensitivity: sensitive` kayitlar da gonderilmez. Bunlari acmadan once kullaniciya soyle. Mod `off` degilken anahtar yoksa komut
-uyarir ve cagrilar yerel sonuca duser. Kapatma: `<python> beyin.py jev off`; acil durumda
-`BEYIN_JEV_DISABLE=1` ortam degiskeni kayitli modu degistirmeden cagrilari durdurur.
+Kullanici isterse `<python> beyin.py rehber jev` ciktisini ve
+`https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/JEV.md` adimlarini uygula. Acmadan
+once kullaniciya ne gonderildigini soyle:
 
-Anahtar istemeyen yerel secenek: kullanici acikca isterse ayri kurulmus `laya-serve`
-(`LAYA_HOST=127.0.0.1 LAYA_PORT=8765`) icin `<python> beyin.py jev shadow --provider laya`,
-sonra `jev status --check`. Laya'yi, PyTorch'u veya model agirligini Beyin'in ortamina
-kurma. Laya yalniz golge modda calisir: olcumde Jev'den cok daha zayif ciktigi icin
-puanlari yalniz olcum icin kaydedilir, hicbir sonucu degistirmez; `jev on --provider laya`
-`laya_shadow_only` ile reddedilir ve `jev status` modu `golge (yalniz)` gosterir. Ayni gonderim
-kurallari gecerlidir; `private`, `remote_allowed: false` ve `sensitivity: sensitive` kayitlar
-Laya'ya da gitmez. Jev'e donus: `jev on --provider typesafe`.
+- `jev on` iken `context --jev`, `jev-answer` ve `jev-review` saglayiciya veri gonderir:
+  `context --jev` sorguyu, izin verilen adaylarin basligini ve metinlerinden bir kesiti yollar.
+- `auto_context` ayri bir izindir (`jev on --enable auto_context`): her turda istem metni ve en
+  fazla 8 aday notun basligi ile sorguya gore notun herhangi bir bolumunden secilen en fazla
+  600 karakterlik pasaj gider.
+- `visibility: private`, `remote_allowed: false` ve `sensitivity: sensitive` kayitlar gonderilmez.
+
+Anahtar `TYPESAFE_API_KEY` ortam degiskeninde durur; Markdown'a, surum kontrolune veya komut
+argumanina yazilmaz. Kural 5 geregi anahtari sohbetten isteme ve sohbete yazdirma; kullanici
+onu kendi kabuk ortamina kendisi koyar. OpenRouter ve yalniz olcum yapan yerel Laya secenegi
+de ancak kullanici acikca isterse kullanilir. Once `jev shadow` ile olc, sonra `jev on` yap.
+Kapatma: `<python> beyin.py jev off`; acil durumda `BEYIN_JEV_DISABLE=1` ortam degiskeni.
 
 ## Manuel kacis yolu
 
