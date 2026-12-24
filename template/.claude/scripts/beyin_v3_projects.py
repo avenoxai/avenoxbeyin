@@ -338,8 +338,9 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
         if not isinstance(folders, dict):
             folders = {}
         # An explicit add reassigns this folder's existing normalized spelling.
+        # Normalize the stored entry too: "a/" and "a" are one folder to the reader.
         for existing in list(folders):
-            if _scope_key(existing) == _scope_key(folder_norm):
+            if _scope_key(_scope_path(existing)) == _scope_key(folder_norm):
                 del folders[existing]
         folders[folder_norm] = project.strip()
         data["folders"] = folders
@@ -366,10 +367,12 @@ def _manage(vault_root, action, folder=None, project=None, shared_unscoped=None)
             raise ValueError(f"{PROJECT_SCOPES_FILE} folders must be an object")
 
         target_key = _scope_key(folder_norm)
-        matched_folder = next((f for f in folders if _scope_key(f) == target_key), None)
-        if not matched_folder:
+        matched = [f for f in folders if _scope_key(_scope_path(f)) == target_key]
+        if not matched:
             raise ValueError(f"folder not found in project scopes: {folder_norm}")
-        del folders[matched_folder]
+        matched_folder = matched[0]
+        for stored in matched:
+            del folders[stored]
         data["folders"] = folders
         _save_project_scopes(vault_root, data)
         return {"status": "saved", "action": "remove", "folder": matched_folder,
