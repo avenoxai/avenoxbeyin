@@ -85,6 +85,20 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
 - Dilim başına süre 30-115 sn, önbellek dışı 10-18 bin token.
 - Gemini'nin güçlü ve zayıf yanlarını gösteren ilk tablo Astra ile ölçülmedi.
 
+## 25 Aralık 2026: Windows'ta Gemini Helium (High)
+
+`kulak_goz.py sinav --hizli --model gemini-helium-high`, `agy` 1.6.4, Windows 11, tek deneme. Bu hesapta
+`gemini-4-neon-high` yoktu; `agy` onu "invalid model selection" ile reddetti.
+
+| Test | Sonuç | Ortalama zaman hatası | Yanlış alarm |
+| --- | --- | --- | --- |
+| Göz: 60 sn, 5 kod kartı | 5/5 kod doğru | 0,2 sn | 0 |
+| Kulak: 150 sn, 6 bip, saatli videoya sarılı | Ölçülmedi: `--zaman-asimi 130` ile çağrı yarıda kesildi (varsayılan 900) | - | - |
+
+- Helium dosyayı tek seferde değil, aralık aralık birkaç kez okudu. İki çağrı yaklaşık 105 bin token tuttu;
+  uzun işten önce `kontrol` ile kotaya bak.
+- Hydrogen hiç ölçülmedi.
+
 ## Bu paketin kendi sınırları
 
 - Codex motorunda model dosyanın hangi penceresine bakacağını kendisi seçer. Betik sonuna kadar alınan pencereleri
@@ -118,5 +132,5 @@ deneme. Hepsinde araç ihlali yok ve dilimin tamamına bakıldı.
   AAC kodlayıcısı bir denemede 24 kHz mono seste takıldı; paket bu yüzden sesi 48 kHz'e çevirir ve
   takılmada bir kez başka bit hızıyla dener.
 - Windows'ta `agy` bir `.cmd` sarmalayıcıysa istek metni tek satıra ve güvenli karakterlere indirilir; Codex'e
-  istek stdin'den verilir. `agy` motoru Windows'ta canlı denenmedi.
-  Codex motorunda yalnız `kontrol` ve `sor` Windows 11'de denendi (npm kurulumu, `codex.cmd`); Linux'ta denenmedi.
+  istek stdin'den verilir. `agy` motorunda Windows'ta yalnız kısa göz sınavı canlı
+  denendi. Codex motorunda yalnız `kontrol` ve `sor` Windows 11'de denendi (npm kurulumu, `codex.cmd`); Linux'ta denenmedi.

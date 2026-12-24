@@ -87,6 +87,8 @@ Execpolicy kuralı (`prefix_rule`) bu işin yerini tutmaz, çünkü yalnız komu
   ve kasaya kod yazmayı da tanır, kuralı `Kurallar.md`'de tek yerde tutar.
 - Komut metnini okur, tam bir kabuk çözümleyicisi değildir. `cd`'yi izler; hedefinde değişken olan yolu
   bilemediği için serbest bırakır.
+- PowerShell'de `{…}` bloğunu çalışmış sayar: çağrılmayan bir bloktaki komutu da durdurur, `function` ya da `Start-Job`
+  bloğundaki `cd`'yi bloktan sonrası için de geçerli sanır. `return git push -f` ve `$x = $y = git push -f` yazımlarını görmez.
 - İşaretler ajanın düzenleyebildiği bir dosyadadır. Ajan işareti silerse engel kalkar.
 - Yalnız Claude Code ve Codex. Diğer istemcilerde kural bugünkü gibi metin olarak kalır.
 - Codex'te açık duran kabuğa sonradan yazılan komut (`write_stdin`) kancaya gelmez.

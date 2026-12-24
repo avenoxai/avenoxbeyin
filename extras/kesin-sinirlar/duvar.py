@@ -35,7 +35,8 @@ SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
                            'until', '!', '{'), '')}
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
-CD = {'cd', 'pushd', 'chdir', 'set-location', 'sl'}
+ITEN, GERI = {'pushd', 'push-location'}, {'popd', 'pop-location'}
+CD = {'cd', 'chdir', 'set-location', 'sl'} | ITEN
 YAZAN = {'out-file', 'set-content', 'add-content'}
 PS_YOL = {'-filepath', '-path', '-literalpath'}
 PS_ANAHTAR = {'-append', '-asbytestream', '-confirm', '-force', '-noclobber', '-nonewline', '-passthru'}  # değer almaz
@@ -69,6 +70,7 @@ def parcala(komut, powershell=False):
 
     Tırnak içi tek sözcüktür, işleç sayılmaz. Tam bir kabuk çözümleyicisi değildir."""
     kacis = '`' if powershell else '\\'
+    blok = powershell and powershell != 'cmd'  # cmd'de süslü parantez sözcüğün parçasıdır: HEAD@{1}
     olaylar, sozcukler, sozcuk, tirnak, yaz = [], [], None, None, False
     i, n = 0, len(komut)
 
@@ -130,7 +132,11 @@ def parcala(komut, powershell=False):
                 sozcuk = None
             bitir_komut()
             olaylar.append((h,))
-        elif h in ';|&\n' or (h == '`' and not powershell):
+        elif blok and h == '{' and (sozcuk or '').endswith('$') and '}' in komut[i:]:  # ${ad} değişkendir
+            son = komut.index('}', i)
+            sozcuk += komut[i:son + 1]
+            i = son
+        elif h in ';|&\n' or (h == '`' and not powershell) or (blok and h in '{}'):  # try {git push -f}
             bitir_komut()
         else:
             sozcuk = (sozcuk or '') + h
@@ -143,8 +149,13 @@ def program(sozcuk):
     return re.split(r'[\\/]', sozcuk)[-1].lower().removesuffix('.exe')
 
 
-def soy(sozcukler):
+def soy(sozcukler, powershell=False):
     """Baştaki değişken atamalarını ve sudo, env, then gibi sarmalayıcıları atar."""
+    if powershell and sozcukler[0][:1] in ('$', '['):  # $x = git push, [string[]]$x+=git push, $a, $b = git push
+        k = next((k for k, s in enumerate(sozcukler) if '=' in s), None)
+        if k is not None:
+            deger = sozcukler[k].split('=', 1)[1]
+            sozcukler = ([deger] if deger else []) + sozcukler[k + 1:]
     i, sarmal = 0, None
     while i < len(sozcukler):
         sozcuk = sozcukler[i]
@@ -237,7 +248,7 @@ def yazma_hedefleri(ad, argumanlar):
 
 
 def ic_komut(ad, argumanlar):
-    """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell gibi mi), yoksa None."""
+    """Başka bir komutu çalıştıran git submodule foreach ve cmd /c için (iç komut, powershell değeri), yoksa None."""
     if ad == 'git':
         i = 0
         while i < len(argumanlar) and argumanlar[i].startswith('-'):
@@ -259,7 +270,7 @@ def ic_komut(ad, argumanlar):
                     kalan = [f'"{s}"' if not s or re.search(r'\s', s) else s for s in kalan]
                 # cmd'de komutu & ve | böler; echo'daki parantez ve noktalı virgül metindir
                 ic = re.sub(r'((?:^|[&|(])\s*)@?(?:echo|rem)\b(?:"[^"]*"|[^"&|>])*', r'\1', ' '.join(kalan), flags=re.IGNORECASE)
-                return ic, True  # ters bölü kaçış değil, yol ayırıcıdır
+                return ic, 'cmd'  # ters bölü kaçış değil, yol ayırıcıdır
     return None
 
 
@@ -276,24 +287,31 @@ def kabuk_nedeni(komut, cwd, acik, kasa, serbest=(), powershell=False, derinlik=
     elif '\n' in komut:  # tek satırda heredoc olmaz; uzun satırda aramak iç komutla birlikte kancanın süresini aşar
         # Kabuğa verilmeyen heredoc gövdesi komut değil metindir.
         komut = HEREDOC.sub(lambda m: m.group(0) if kabuga_gider(m) else m.group('bas') + m.group('kalan'), komut)
-    yigin, onceki = [], None
+    yigin, onceki, itilen = [], None, None  # itilen: pushd yığını, (klasör, altındaki yığın)
     for olay in parcala(komut, powershell):
         if olay[0] == '(':
-            yigin.append((cwd, onceki))
+            yigin.append((cwd, onceki, itilen))
             continue
         if olay[0] == ')':
-            cwd, onceki = yigin.pop() if yigin else (cwd, onceki)
+            cwd, onceki, itilen = yigin.pop() if yigin else (cwd, onceki, itilen)
             continue
         if olay[0] == 'yaz':
             hedefler = [olay[1]]
         else:
-            sozcukler = soy(olay[1])
+            sozcukler = soy(olay[1], powershell)
             if not sozcukler:
                 continue
             ad, argumanlar = program(sozcukler[0]), sozcukler[1:]
-            if ad in CD or ad == 'popd':
-                yer = [a for a in argumanlar if a == '-' or not a.startswith('-')] or ['~']
-                cwd, onceki = onceki if ad == 'popd' or yer[0] == '-' else coz(yer[0], cwd), cwd
+            if ad in GERI:
+                if itilen:  # boşsa popd hata verir, klasör değişmez
+                    (cwd, itilen), onceki = itilen, cwd
+                continue
+            if ad in CD:
+                # Klasörsüz Push-Location yalnız bulunulan yeri iter, cd ise eve gider
+                yer = [a for a in argumanlar if a == '-' or not a.startswith('-')] or ['.' if ad in ITEN else '~']
+                if ad in ITEN:
+                    itilen = (cwd, itilen)
+                cwd, onceki = onceki if yer[0] == '-' else coz(yer[0], cwd), cwd
                 continue
             if ad == 'git' and 'git-destructive' in acik:
                 neden = git_nedeni(argumanlar)

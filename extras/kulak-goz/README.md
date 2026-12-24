@@ -89,6 +89,8 @@ kasanın dışında durur; işin bitince silebilirsin.
 - Antigravity koşulları başka bir ajandan `agy`'yi araç ya da alt ajan olarak çağırmaya izin veriyor;
   oturum jetonunu başka yazılımda kullanmak ve CLI'ı ham model vekili yapmak yasak. Ayrıntı `SKILL.md`.
 - Model adları eskir. Varsayılan `gemini-4-neon-high`; `--model` ya da `KULAK_GOZ_MODEL` ile değişir,
-  `kontrol` seçili model listede yoksa uyarır.
-- Windows'ta ve Linux'ta canlı denenmedi; yalnız birim testleri çalıştı.
+  `kontrol` seçili model listede yoksa uyarır. Varsayılan model her hesapta yok: 25 Aralık 2026'da bir hesapta
+  `agy models` yalnız Helium ve Hydrogen gösterdi. O durumda listeden bir model seç ve önce `sinav` çalıştır.
+- Windows'ta `agy` motoruyla yalnız kısa göz sınavı canlı denendi; Linux'ta canlı denenmedi, yalnız birim testleri
+  çalıştı.
 - Paket içe aktarıldıktan sonra senindir. `istekler/` klasörüne kendi isteğini ekleyebilirsin.

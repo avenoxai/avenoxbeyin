@@ -505,6 +505,16 @@ class FlowWithoutFfmpegTest(unittest.TestCase):
         code, output = self.run_inspect(failure, calls, paralel=1, soru="List the dogs.")
         self.assertEqual(len(calls), 2)
         self.assertIn("is not recognized", output)
+        self.assertIn("hata: model tanınmadı, `kontrol` çalıştır", output)
+
+    def test_model_flag_in_the_error_is_not_an_unsupported_mode_flag(self):
+        failure = {"status": "ERROR", "response": "", "usage": {"input_tokens": 0, "output_tokens": 0}}
+        for error, expected in (
+                ('invalid model selection (--model "gemini-flagship" --effort "high"): not recognized', "model tanınmadı"),
+                ("unknown flag: --mode", "bayrağını tanımadı"), ("flag provided but not defined: --sandbox=true", "bayrağını tanımadı")):
+            with self.subTest(error=error):
+                _, output = self.run_inspect(dict(failure, error=error), [], paralel=1, soru="List the dogs.")
+                self.assertIn(expected, output)
 
     def test_success_without_reading_the_file_is_not_a_clean_slice(self):
         answer = {"status": "SUCCESS", "response": json.dumps({"findings": [], "summary": "nothing"}),
