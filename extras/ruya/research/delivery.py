@@ -129,6 +129,27 @@ def _ruya3_read(vault,rel):
     return raw
 
 
+def _ruya3_1254(error):
+    return error.object[error.start:error.end].decode('cp1254','replace'),error.end
+
+
+def _ruya3_loose(raw):
+    """The words of a note a Windows editor saved as UTF-16 or Windows-1254. A replacement character
+    would hide the refusal in "vazgeçildi", the topic in "yağış" and a sentence copied from a private note."""
+    import codecs
+    if raw[:2] in (b'\xff\xfe',b'\xfe\xff'):return raw.decode('utf-16','replace')
+    codecs.register_error('ruya-1254',_ruya3_1254)  # only the bytes that are not UTF-8
+    return raw.decode('utf-8-sig','ruya-1254')
+
+
+def _ruya3_text(rel,raw):
+    """One undecodable note must not hold every card, but a rule or text whose words cannot be seen still does."""
+    rule=rel.rsplit('/',1)[-1].casefold() in ('kurallar.md','rules.md')
+    # UTF-16 without a byte order mark: replacing would hide a refusal in it.
+    if rule or b'\0' in raw and raw[:2] not in (b'\xff\xfe',b'\xfe\xff'):return raw.decode('utf-8-sig')
+    return _ruya3_loose(raw)
+
+
 def _ruya3_policy(vault):
     import hashlib
     return [hashlib.sha256((vault/name).read_bytes()).hexdigest() if (vault/name).exists() else None
@@ -291,8 +312,7 @@ def _ruya3_guard(c,vault,state):
                 if current.get(path)==old.get(path):continue
                 text=''
                 if path in current:
-                    raw=_ruya3_read(vault,path)
-                    text=raw.decode('utf-8-sig')
+                    text=_ruya3_text(path,_ruya3_read(vault,path))
                 deltas.append((path,_ruya3_changed(c,snap,path,text)))
             cache[snap]=deltas
         return cache[snap]

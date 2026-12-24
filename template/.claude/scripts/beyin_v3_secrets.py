@@ -356,7 +356,7 @@ _PROSE_WORD_LIMIT = 16
 
 def _reads_as_prose(value):
     """True when a value reads as a word or as a placeholder, not as a secret."""
-    text = value.strip()
+    text = _composed(value).strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in _VALUE_MARKS:
         text = text[1:-1].strip()
     text = text.rstrip(" \t.,;:!?")
@@ -377,9 +377,12 @@ def _reads_as_prose(value):
 
 
 def _is_prose_token(match):
-    """True when an assignment match is a bare token label that names a word."""
+    """True when an assignment match is a bare token label that names a word, or a word after a
+    colon that reaches eight characters only because its letters are decomposed (`değişti`)."""
     if match.group("sep") != ":":
         return False
+    if len(_composed(match.group("value"))) < 8:
+        return _reads_as_prose(match.group("value"))
     if not _BARE_TOKEN_NAME.match(match.group("name").strip()):
         return False
     return _reads_as_prose(match.group("value"))
@@ -404,19 +407,33 @@ _XML_SECRET = re.compile(
     r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
 )
 
-# curl -u / --user credentials on a single command line (user:password, quoted
-# or unquoted, with optional preceding flags). Non-curl commands, passwordless
-# values (admin, admin:) and placeholders ($PASS, pass, [REDACTED]) stay text.
-_CURL_USER = re.compile(
-    r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
-    r"""(?:[ \t]+(?!(?:-u(?=[ \t])|--user(?=[ \t=])|&&|\|\||[;|&]))"""
-    r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
-    r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
-    r"""[ \t]+(?:-u[ \t]+|--user(?:[ \t]+|=))"""
-    r"""(?P<redact>\\{0,8}"[^"\r\n:]*:[^"\r\n]+"|"""
-    r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
-    r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)"""
-)
+# Blanks between two arguments of a command, also over a backslash at the end of a line.
+_ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
+# curl -u / --user and proxy credentials of one command (user:password, quoted
+# or unquoted, with optional preceding flags). The short option may end a cluster
+# of flags that take no value (-sSu) and may hold its value (-uNAME:PASS).
+# Non-curl commands, passwordless values (admin, admin:) and placeholders ($PASS,
+# pass, [REDACTED]) stay text.
+_CURL_USER_VALUE = (r"""(?:\\{0,8}"[^"\r\n:]*:[^"\r\n]+"|"""
+                    r"""\\{0,8}'[^'\r\n:]*:[^'\r\n]+'|"""
+                    r"""(?!-)[^ \t\r\n"':;,\x60]*:(?:(?!\\[nrt])[^ \t\r\n"';,\x60])+)""")
+
+
+def _curl_credential(name, letter):
+    """One of curl's two credentials, and a cheap search for its option. A command may hold both."""
+    option = (r"(?:--" + name + "(?:" + _ARG_GAP + r"|=)|(?-i:-[0-46aBfgGiIjJklLMnNOpqRsSvZ#]*" + letter + ")"
+              r"(?:" + _ARG_GAP + r"""|(?=\\{0,8}["']|[^\s"':;,\x60]{0,256}:)))""")
+    return re.compile(
+        r"""(?i)(?a:(?<![a-z0-9_-]))curl(?:\.exe)?"""
+        r"""(?:""" + _ARG_GAP + r"""(?!""" + option + _CURL_USER_VALUE + r"""|&&|\|\||[;|&])"""
+        r"""(?:"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'|"""
+        r"""(?:(?!\\[rn])[^ \t\r\n;|&"'])(?:(?!\\[rn])[^ \t\r\n;|&]){0,255})){0,24}"""
+        + _ARG_GAP + option + "(?P<redact>" + _CURL_USER_VALUE + ")"
+    ), re.compile(r"(?i)(?:\s|\\n)" + option)
+
+
+_CURL_USER, _CURL_USER_HINT = _curl_credential("user", "u")
+_CURL_PROXY, _CURL_PROXY_HINT = _curl_credential("proxy-user", "U")
 # An EVM private key (Ethereum and compatible chains) is 32 bytes: 64 hex digits,
 # with or without 0x. A transaction hash, a block hash and a SHA-256 digest have
 # the same shape, so the value alone stays text; a private-key label right before
@@ -443,7 +460,6 @@ _EVM_PRIVATE_KEY = re.compile(
 # A line may go on after a backslash, in the JSON form too. Every argument is atomic and every count
 # is bounded, so the scan stays linear. Only the value is masked, as for curl -u, and
 # _is_flag_text() tells it from a placeholder, a port mapping and a word of prose.
-_ARG_GAP = r"(?>(?:[ \t]|\\\r?\n|(?-i:\\{3,6}(?:r\\{1,2})?n))+)"
 _ARG = (r"""(?>(?:\\{0,8}"[^"\r\n]{0,512}"|'[^'\r\n]{0,512}'"""
         r"""|(?!\\\r?\n|\\{1,8}(?-i:[nr]))[^\s;|&"'\x60]){1,256})""")
 _ARG_WORD = _ARG_GAP + "(?!-)" + _ARG
@@ -471,8 +487,22 @@ _SHORT_PASSWORD_FLAG = re.compile(
     r"""(?P<redact>(?:\\{0,8}"[^"\r\n]{1,512}"|'[^'\r\n]{1,512}')(?=[\s;|&<>)\]},.:"'\x60\\]|\Z)"""
     r"""|(?![-<>()$]|/-)(?:\\[;|& ]|[^\s"'\x60;|&]"""
     r"""|(?P<quote>["'])(?![\s,;:)\]}+.])[^\s"']{1,256}(?P=quote))+)""")
+# An Authorization header in a JSON object, a Python dict or YAML: a quote closes the name, opens
+# the value or both, escaped in a JSON string. Only the scheme and its credential are masked, as
+# the Bearer rule does, so the quotes stay balanced. A credential holds a digit or ends the value:
+# "Token authentication is required." stays text. After a digit it goes on to its end (user:key),
+# since a masked start would hide the visible rest from every later pattern.
+_QUOTED_AUTHORIZATION = re.compile(
+    r"""(?i)\bauthorization(?:\\{0,8}["'][ \t]*:[ \t]*(?:\\{0,8}["'])?|[ \t]*:[ \t]*\\{0,8}["'])"""
+    r"""(?P<redact>(?:token|api-?key)[ \t]+(?:(?=[a-z._~+/=-]*[0-9])[a-z0-9._~+/=-]{8,}"""
+    r"""(?:[^\s"'\x60\\]*[^\s"'\x60\\,;)\]}])?"""
+    r"""|[a-z._~+/=-]{8,}(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60]))))""")
+# The secret after `key:` in a token header. Not when more words follow on the line: they can belong
+# to a custom literal with spaces, which has to be seen whole.
+_KEY_SECRET = (r"""(?::[^\s"'\x60\\]*[^\s"'\x60\\.,;:!?)\]}*_|<>]"""
+               r"""(?=[.,;:!?)\]}*_|<>]|[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))?""")
 _CUSTOM_PATTERNS = (_XML_SECRET, _CURL_USER, _EVM_PRIVATE_KEY, _SHORT_PASSWORD_FLAG,
-                    _MARKED_ASSIGNMENT, _TABLE_ROW)
+                    _QUOTED_AUTHORIZATION, _MARKED_ASSIGNMENT, _TABLE_ROW)
 
 
 def _prefixed(prefix, rest):
@@ -719,6 +749,10 @@ BUILTIN_PATTERNS = (
     _ASSIGNMENT,
     _XML_SECRET,
     _CURL_USER,
+    _CURL_PROXY,
+    # Again: one match per command, so a masked value lets the same option be found a second time.
+    _CURL_USER,
+    _CURL_PROXY,
     _SHORT_PASSWORD_FLAG,
     # Commands that separate the name from the value without = or a colon:
     # Windows setx and [Environment]::SetEnvironmentVariable, fish set -x. A
@@ -784,10 +818,12 @@ BUILTIN_PATTERNS = (
     # Private-Lines: N; the public lines and the MAC line stay.
     _prefixed(r"Private-Lines:", r"[ \t]*[0-9]{1,4}"
               r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/]{4,}={0,2}(?=[ \t]*(?:\r?\n|\Z)))+"),
-    # A copied API-key header ends at the line or its shell/Markdown quote.
-    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}"
-               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}"
-               r"""(?=[ \t]*(?:\r?\n|\Z|["'\x60])))"""),
+    # A copied API-key header ends at the line or its shell/Markdown quote. The secret after a
+    # colon (Frappe's token key:secret) goes with the key.
+    re.compile(r"(?i)\bauthorization[ \t]*:[ \t]*(?:token[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"|api-?key[ \t]+[A-Za-z0-9._~+/=-]{8,}" + _KEY_SECRET +
+               r"""(?=[ \t]*(?:\r?\n|\Z|\\{0,8}["'\x60])))"""),
+    _QUOTED_AUTHORIZATION,
     re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{20,}"),
     # Provider formats with a fixed, distinctive prefix. Stripe keys use underscores,
@@ -950,6 +986,16 @@ _ESCAPE_OR_ENTITY = re.compile(
     r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
 
 
+# A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
+# some copied texts hold it. Each of these pairs composes to one letter, so the probe reads the
+# label rules' spelling (şifre, özel) and a custom literal in either form.
+_DECOMPOSED = re.compile('[cCsS]\u0327|[gG]\u0306|[oOuU]\u0308|[aAiIuU]\u0302|I\u0307')
+
+
+def _composed(text):
+    return _DECOMPOSED.sub(lambda match: unicodedata.normalize('NFC', match[0]), text)
+
+
 def _is_hidden(c):
     return unicodedata.category(c) == 'Cf' or _INVISIBLE.match(c) is not None
 
@@ -978,9 +1024,9 @@ def _without_format(text, positions=None):
     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
     escape of token punctuation is dropped and a numeric character reference for a
     printable character or a blank is read as that character (a line break reference as
-    a space). positions receives the original index
-    of every probe character (a decoded reference maps to its '&') only when the
-    probe differs from text. Linear in the text length.
+    a space), and a decomposed Turkish letter is composed. positions receives the original
+    index of every probe character (a decoded reference maps to its '&', a composed letter to
+    its base letter) only when the probe differs from text. Linear in the text length.
     """
     if text.isascii():
         if '\\' not in text and '&#' not in text:
@@ -1008,6 +1054,14 @@ def _without_format(text, positions=None):
             parts.append(visible[end:])
             mapped.extend(index[end:])
             visible, index = ''.join(parts), mapped
+    marks = [match.end() - 1 for match in _DECOMPOSED.finditer(visible)]
+    if marks:
+        mapped, end = [], 0
+        for mark in marks:
+            mapped.extend(index[end:mark])
+            end = mark + 1
+        mapped.extend(index[end:])
+        visible, index = _composed(visible), mapped
     if len(visible) == len(text):
         return text
     if positions is not None:
@@ -1180,12 +1234,15 @@ def _match_span(pattern, text, match):
     if pattern is _XML_SECRET:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
-    if pattern is _CURL_USER:
+    if pattern is _CURL_USER or pattern is _CURL_PROXY:
         start, stop = match.start('redact'), match.end('redact')
         return None if _is_curl_user_placeholder(text[start:stop]) else (start, stop)
     if pattern is _SHORT_PASSWORD_FLAG:
         start, stop = match.span('redact')
         return None if _is_flag_text(text[start:stop], text[start - 1] == 'p') else (start, stop)
+    if pattern is _QUOTED_AUTHORIZATION:
+        value = match['redact'].split(None, 1)[1]
+        return None if _is_placeholder(value) or _reads_as_prose(value) else match.span('redact')
     if pattern is _EVM_PRIVATE_KEY:
         return match.span('redact')
     return match.start(), match.end()
@@ -1208,7 +1265,7 @@ def _is_status_line(text, start, end):
         return False
     if end < len(text) and not text.startswith(('\n', '\r\n'), end):
         return False
-    label, _, word = text[start:end - 1].partition(': ')
+    label, _, word = _composed(text[start:end - 1]).partition(': ')
     return _STATUS_WORD.fullmatch(word) is not None and _STATUS_LABEL.fullmatch(label) is not None
 
 
@@ -1253,6 +1310,8 @@ def _sub_normalized(pattern, text, positions, status_source=None):
 def _restore_original(text, spans, collect=None):
     merged = []
     for start, stop, value in sorted(spans):
+        if _DECOMPOSED.match(text, stop - 1):
+            stop += 1  # The mark of a masked last letter goes with it.
         if merged and start < merged[-1][1]:
             previous = merged[-1]
             merged[-1] = (previous[0], max(stop, previous[1]), previous[2])
@@ -1304,7 +1363,7 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
                 kept = []
                 result, matches = pattern.subn(_keep_prose_token(kept), result)
                 matches -= len(kept)
-            elif pattern in _CUSTOM_PATTERNS:
+            elif pattern in _CUSTOM_PATTERNS or pattern is _CURL_PROXY:
                 spans = []
                 for match in pattern.finditer(result):
                     span = _match_span(pattern, result, match)
@@ -1343,8 +1402,10 @@ def redact(text, state, *, preserve_status=False):
     early_curl = []
     # Find curl credentials before another mask can consume an argument's quote.
     # Both the command and a user option must survive format-character removal.
-    if 'curl' in probe.lower() and re.search(r'(?i)[ \t]-(?:u[ \t]|-user[ \t=])', probe):
-        _redact(text, (_CURL_USER,), collect=early_curl.extend, prepared=prepared)
+    if 'curl' in probe.lower():
+        for pattern, hint in ((_CURL_USER, _CURL_USER_HINT), (_CURL_PROXY, _CURL_PROXY_HINT)):
+            if hint.search(probe):  # one scan each: spans are collected in the original coordinates
+                _redact(text, (pattern,), collect=early_curl.extend, prepared=prepared)
     # Find provider tokens before sequential substitutions can hide part of one.
     provider_spans = _token_spans(text, range(len(text)), provider_patterns=_PROVIDER_TOKEN_PATTERNS)
     if len(probe) != len(text):
@@ -1433,8 +1494,9 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
             if literal_probe is None:
                 positions = []
                 literal_probe = _without_format(result, positions), positions
-            result, matches = _redact(result, (re.compile(re.escape(normalized)),), collect=collect,
-                                      prepared=literal_probe)
+            # The literal as written too: its last letter may stand before a mark in the text.
+            pattern = re.compile(re.escape(normalized) + '|' + re.escape(literal))
+            result, matches = _redact(result, (pattern,), collect=collect, prepared=literal_probe)
         else:
             # Unsafe normalized values must retain only their original exact match.
             matches = result.count(literal)

@@ -1374,7 +1374,10 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # summarize. Its full remaining text goes to the archive first, verbatim, so the
         # rewrite can never be the only copy of anything.
         allowed = result is not None and _decision_source_allowed(text)
-        found = decisions(text, result['moved_lines']) if allowed else []
+        # shortcut: a move an older version left between its ledger and live writes is recorded once more on
+        # retry; its record named only the body heading, so skipping it could drop another card's decision.
+        found = (decisions(text, result['moved_lines'], checkpoint_cards=name == 'Last-Session.md')
+                 if allowed else [])
         if found:
             try:
                 ledger_text = _decision_ledger_check(target, vault)

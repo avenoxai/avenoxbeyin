@@ -169,6 +169,16 @@ class CorrectionCueTest(unittest.TestCase):
         self.assertTrue(old.exists())
         self.assertNotIn('Earlier sessions', self.hook('UserPromptSubmit', 'session-y', 'next task'))
 
+    def test_a_message_from_another_session_is_no_correction(self):
+        # The prompt as Claude Code hands it to the hook: the envelope alone, no origin field (#1795).
+        peer = f'<cross-session-message from="uds:/tmp/cc-socks/1.sock">\n{CORRECTION}\n</cross-session-message>'
+        self.hook('UserPromptSubmit', 'session-r', peer)
+        self.assertFalse(self.cue_file('session-r').exists())
+        self.assertNotIn('Earlier sessions', self.opening())
+        # A person who quotes it and corrects something typed that turn.
+        self.hook('UserPromptSubmit', 'session-r', peer + '\nHayır, bundan sonra iki satır yaz')
+        self.assertTrue(self.cue_file('session-r').exists())
+
     def test_ordinary_requests_and_pasted_text_are_not_corrections(self):
         # On one real user's 702 sessions the broad words and pasted documents raised 142 sessions,
         # most of them no correction; a correction is a short typed line.

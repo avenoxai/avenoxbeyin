@@ -124,7 +124,10 @@ def tam_yol(yol, taban):
         if taban.startswith(BILINMEYEN_KLASOR) and '..' in yol:
             return None
         yol = posixpath.join(taban, yol)
-    return posixpath.normpath(yol)
+    yol = posixpath.normpath(yol)
+    if os.name == 'nt':  # Git Bash'te /c/x, C:/x demektir; Python /c/x'i C:/c/x diye arar
+        yol = re.sub(r'^(?:/([A-Za-z])(?=/|$)|([A-Za-z]):)', lambda m: (m[1] or m[2]).upper() + ':', yol)
+    return yol
 
 
 def gecici_mi(yol):

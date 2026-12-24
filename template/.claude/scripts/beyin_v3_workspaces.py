@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import unicodedata
 import uuid
 
 try:
@@ -326,6 +327,22 @@ def read_workspaces(vault_root):
     return result
 
 
+def _plain_i(key):
+    return key.replace("i\u0307", "i").replace("ı", "i")
+
+
+def _spellings(text):
+    """The key as casefold() reads it (I is i) and as Turkish does (I is ı, İ is i).
+
+    Typed lowercase, ı and i stay two letters: "bu tip hata" does not name the workspace "Tıp"."""
+    turkish = unicodedata.normalize("NFC", text).replace("I", "ı").replace("İ", "i")
+    return _scope_key(text), _scope_key(turkish)
+
+
+def _names(key, query):
+    return re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", query)
+
+
 def matching_workspace_ids(vault_root, query):
     """Active Workspace IDs explicitly named in a natural-language query.
 
@@ -334,8 +351,9 @@ def matching_workspace_ids(vault_root, query):
     """
     if not isinstance(query, str) or not query.strip():
         return []
-    folded = _scope_key(query)
-    matches = set()
+    queries = _spellings(query)
+    folded = queries[0]
+    matches, exact, similar = set(), set(), []
     for workspace_id, workspace in read_workspaces(vault_root).items():
         if workspace.get("lifecycle") != "active":
             continue
@@ -345,8 +363,14 @@ def matching_workspace_ids(vault_root, query):
             key = _scope_key(name.strip())
             if not key:
                 continue
-            if re.search(r"(?<![\w-])" + re.escape(key) + r"(?![\w-])", folded):
+            plain = _plain_i(key)
+            if _names(key, folded):
                 matches.add(workspace_id)
+                exact.add(plain)
+            elif any(_names(spelling, text) for spelling in _spellings(name.strip()) for text in queries):
+                similar.append((workspace_id, plain))
+    # "kır" written exactly names that workspace, not its twin "kir" as well.
+    matches.update(workspace_id for workspace_id, plain in similar if plain not in exact)
     return sorted(matches)
 
 

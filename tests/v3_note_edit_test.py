@@ -461,6 +461,53 @@ class NoteEditTest(unittest.TestCase):
             self.engine.note_edit(request)
         self.assertFalse((self.state / 'receipt-reminders').exists())
 
+    def test_a_new_note_may_not_take_a_record_id_in_use(self):
+        # Two sources with one id are both quarantined: the write would take the old note, or an
+        # overdue task, out of the index.
+        self.engine.note_create('notes/old.md', 'Zirkon old note', {'id': 'karar-1'})
+        self.engine.task_create('tasks/pay.md', 'Zirkon pay', {
+            'id': 'is-1', 'owner': 'Reviewer', 'status': 'active', 'due_at': '2026-01-01'})
+        before = {p.relative_to(self.vault).as_posix() for p in self.vault.rglob('*.md')}
+
+        def create(ident, **key):
+            return self.engine.note_create(f'notes/create-{ident}.md', 'Zirkon new', {'id': ident}, **key)
+
+        def edit(ident, **key):
+            return self.engine.note_edit(dict(key, source=f'notes/edit-{ident}.md', expected_sha256=None,
+                                              content=f'---\nid: {ident}\n---\nZirkon new\n'))
+        for write in (create, edit):
+            for ident in ('karar-1', 'is-1'):
+                with self.subTest(write=write.__name__, ident=ident):
+                    with self.assertRaisesRegex(ValueError, 'record id already in use'):
+                        write(ident, idempotency_key=f'{write.__name__}-{ident}')
+                    self.assertEqual({p.relative_to(self.vault).as_posix() for p in self.vault.rglob('*.md')}, before)
+                    self.assertEqual(self.engine.sync()['conflicts'], [])
+                    self.assertEqual({r['source'] for r in self.engine.store.retrieve('zirkon')['records']},
+                                     {'notes/old.md', 'tasks/pay.md'})
+        self.assertEqual(self.engine.update_task('is-1', 1, {'status': 'done'})['status'], 'done')
+        # The refused keys were not used up: the same request succeeds once the id is free.
+        (self.vault / 'notes/old.md').unlink()
+        self.assertEqual(create('karar-1', idempotency_key='create-karar-1')['status'], 'succeeded')
+
+    def test_a_retried_create_and_an_id_whose_source_is_gone_still_succeed(self):
+        def create(source, key):
+            return self.engine.note_create(source, 'Zirkon note', {'id': 'karar-1'}, idempotency_key=key)
+
+        def edit(source, key):
+            return self.engine.note_edit({'source': source, 'expected_sha256': None, 'idempotency_key': key,
+                                          'content': '---\nid: karar-1\n---\nZirkon note\n'})
+        for write in (create, edit):
+            with self.subTest(write=write.__name__):
+                name = write.__name__
+                write(f'notes/{name}.md', name + '-1')
+                self.assertTrue(write(f'notes/{name}.md', name + '-1')['idempotent'])
+                # Deleted outside, not synced yet: the index row alone does not hold the id.
+                (self.vault / f'notes/{name}.md').unlink()
+                write(f'notes/{name}-moved.md', name + '-2')
+                self.assertEqual([r['source'] for r in self.engine.store.retrieve('zirkon')['records']],
+                                 [f'notes/{name}-moved.md'])
+                (self.vault / f'notes/{name}-moved.md').unlink()
+
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX note metadata')
     def test_note_edit_preserves_sharing_and_keeps_new_notes_private(self):
         path = self.write()

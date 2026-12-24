@@ -1145,6 +1145,12 @@ def _apply(engine, request, committed, finalize=None):
         # reject a secret-bearing result instead of silently rewriting its anchors.
         if engine._protect(text)[1]:
             raise ValueError('secret_filter rejected note-edit content; remove secrets before retrying')
+        # hasattr: during a mixed-version update an older engine has no id check.
+        if raw is None and hasattr(engine, '_refuse_id_in_use') and not _index_excluded(engine, source):
+            record_id = beyin_v3_sync.parse(text)[0].get('id')
+            if isinstance(record_id, str):
+                with engine.store._connect() as db:
+                    engine._refuse_id_in_use(db, source, record_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path = source_path(engine, source)
         with staged_note(path, updated, expected_exists=raw is not None) as publish:

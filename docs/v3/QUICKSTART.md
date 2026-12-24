@@ -327,6 +327,8 @@ bir kartın oturum anahtarı yalnız önekten geri bulunamaz.
 `threads` tam başlık eşleşmesiyle bir `next_step` ekler. Başlık açılışın gösterdiği
 aktif bölümün dışındaysa (ör. `## Closed Threads` ya da `## Beklemede` altında) isteğin Threads adımlarının
 hiçbiri yazılmaz ve kapalı konu yeniden açılmaz; `steps.threads` `needs_attention` döner.
+Adım konunun sonuna eklenir; konu daha eski tarihli bir güncellemeyle bitiyorsa (en yeni
+güncelleme üstteyse) ilk tarihli güncellemenin üstüne yazılır, böylece o eski kayıtla arşive gitmez.
 Bir metni değiştirmek için
 `{"old": "eski metin", "new": "yeni metin"}` kullan. `learn` içindeki `source`
 verildiyse mevcut bir vault dosyasını göstermelidir. `chat_trace` seçeneği bir

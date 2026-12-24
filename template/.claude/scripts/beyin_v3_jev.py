@@ -14,7 +14,7 @@ import time
 import beyin_v3_jev_client as client
 from beyin_v3_secrets import redact
 from beyin_v3 import (MemoryStore, PackedContext, _scope_folder_exists, _scope_key, _scope_path, _status_allowed,
-                      effective_visibility, pack_context, pack_widened)
+                      effective_visibility, normalize_privacy_metadata, pack_context, pack_widened)
 
 
 AUTO_CONTEXT_AUDIT_FILE = 'jev-auto-context-audit.json'
@@ -156,8 +156,9 @@ def _clear(advice, code):
 
 def remote_allowed(record):
     """Local-only is a data policy, not a lower ranking or permission to send a title."""
-    return (effective_visibility(record) in ('public', 'internal') and record.get('remote_allowed', True) is True
-            and record.get('sensitivity', 'internal') in ('public', 'internal', 'normal'))
+    flags = normalize_privacy_metadata(record)[0]  # a row indexed by an older release can hold `Remote_allowed`
+    return (effective_visibility(record) in ('public', 'internal') and flags.get('remote_allowed', True) is True
+            and flags.get('sensitivity', 'internal') in ('public', 'internal', 'normal'))
 
 
 REMOTE_POLICY_FILE = '.beyin-remote.json'
