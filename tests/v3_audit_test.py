@@ -55,6 +55,25 @@ class MemoryAuditorTest(unittest.TestCase):
         paths = sorted(entry['path'] for entry in audit_module.scan_audit_candidates(self.vault, self.state))
         self.assertEqual(paths, ['knowledge/Kurulum-Eski.MD', 'knowledge/kurulum.md'])
 
+    def test_a_workspace_homepage_never_shows_the_values_of_a_note_turned_private(self):
+        import beyin_v3_sync
+        from beyin_v3_homepages import create
+        engine = beyin_v3_sync.SyncEngine(self.vault, self.state)
+        self.addCleanup(engine.store.close)
+        note = self.knowledge / 'gorusme.md'
+        note.write_text('---\n{"id": "gorusme", "title": "Mavipusula", "facts": {"tarih": "Altinisan"}}\n---\nZirkon.\n',
+                        encoding='utf-8')
+        for name in ('Bir', 'Iki'):
+            page = create(engine, {'source': f'notes/{name}.md', 'expected_sha256': None, 'title': 'Sayfam',
+                                   'project': None, 'selections': [{'source': 'knowledge/gorusme.md', 'fields': [
+                                       {'field': 'facts.tarih', 'label': 'Tarih', 'editable': False}]}]})
+            self.assertEqual(page['status'], 'written')
+        note.write_text('---\n{"id": "gorusme", "title": "Mavipusula", "visibility": "private", '
+                        '"facts": {"tarih": "Altinisan"}}\n---\nZirkon.\n', encoding='utf-8')
+        report = json.dumps(audit_module.audit_memory(self.vault, state=self.state, threshold=0.1, min_shared=1))
+        self.assertNotIn('mavipusula', report.casefold())
+        self.assertNotIn('altinisan', report.casefold())
+
     def test_near_duplicate_detection(self):
         """Two notes on the same topic sharing > 85% vocabulary are flagged as near-duplicate."""
         note1 = self.knowledge / 'docker-setup.md'
