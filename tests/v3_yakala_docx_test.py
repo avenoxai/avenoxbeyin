@@ -288,6 +288,15 @@ class DocxContentTest(unittest.TestCase):
         result = extract_docx(document(f'<w:p>{run}</w:p><w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>'))
         self.assertEqual(result, {'state': 'ready', 'text': 'Giriş\t3\n\nGiriş 3', 'issues': []})
 
+    def test_an_equation_left_out_of_the_text_is_reported(self):
+        # Word keeps an equation in m:oMath with m:t runs; the reader has no text form for fractions or powers.
+        math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        raw = document(f'<w:p><w:r><w:t xml:space="preserve">Sınır değer </w:t></w:r><m:oMath {math}><m:r><m:t>x&gt;5</m:t></m:r>'
+                       '</m:oMath><w:r><w:t xml:space="preserve"> olmalıdır.</w:t></w:r></w:p>')
+        result = extract_docx(raw)
+        self.assertEqual((result['state'], result['issues']), ('partial', ['unsupported_content']))
+        self.assertEqual(result['text'], 'Sınır değer  olmalıdır.')
+
     def test_whitespace_and_page_break_only_docx_reports_no_extractable_text(self):
         blank = document(
             '<w:p><w:r><w:t xml:space="preserve">   \u00a0  </w:t></w:r></w:p>'
