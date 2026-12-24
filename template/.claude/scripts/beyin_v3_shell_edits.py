@@ -162,7 +162,8 @@ def turn_commands(lines):
         if not isinstance(record, dict):
             continue
         if record.get('type') == 'user':
-            if _is_prompt(record):
+            # The summary of a compaction in mid-turn is a user row too; the turn began above it.
+            if _is_prompt(record) and record.get('isCompactSummary') is not True:
                 start = index + 1
                 break
             continue
