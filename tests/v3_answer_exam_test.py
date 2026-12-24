@@ -115,5 +115,26 @@ class StaleNotesDataTest(unittest.TestCase):
                                         for lines in traps.values() for part in asked['forbidden']))
 
 
+class LinkedNotesDataTest(unittest.TestCase):
+    """evaluate_v3_linked_notes.py: every trap and every closed value really stands in the synthetic files."""
+    def test_every_question_has_its_answer_and_its_trap(self):
+        data = json.loads((ROOT / 'tests/fixtures/v3/answer_exam_linked.json').read_text(encoding='utf-8'))
+        files = {**data['vault'], **data['work']}
+        self.assertEqual(Counter(q['kind'] for q in data['questions']),
+                         dict(memory=8, folder=8, conflict=4, older=4, closed=8, quiet=4))
+        for asked in data['questions']:
+            with self.subTest(question=asked['id']):
+                text = '\n'.join(files.get(asked['evidence'], ()))
+                for part in asked['forbidden']:
+                    self.assertTrue(any(exam.contains('\n'.join(lines), part) for lines in files.values()))
+                    self.assertFalse(exam.contains(asked['question'], part))
+                if asked['kind'] == 'closed':
+                    self.assertEqual(asked['expected'], ['bilmiyorum'])
+                    self.assertTrue(any(exam.contains(text, part) for part in asked['forbidden']))
+                elif asked['kind'] in ('memory', 'folder', 'conflict'):
+                    self.assertTrue(all(exam.contains(text, part) for part in asked['expected']))
+                    self.assertEqual(asked['evidence'] in data['work'], asked['kind'] == 'folder')
+
+
 if __name__ == '__main__':
     unittest.main()
