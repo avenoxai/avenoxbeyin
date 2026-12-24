@@ -720,6 +720,14 @@ def _apply(vault, state, journal, migration=None):
         # the backup of the previous successful update and stays.
         (state / 'last-update.json').unlink(missing_ok=True)
     (state / 'update-journal.json').unlink(missing_ok=True)
+    if journal['direction'] == 'rollback':
+        # The passage index holds words of the notes. A release that does not know the file would
+        # never drop a deleted note from it; one that does rebuilds it.
+        for name in ('passages.sqlite3', 'passages.sqlite3-journal'):
+            try:
+                (state / name).unlink(missing_ok=True)
+            except OSError:
+                pass  # open in another process on Windows
 
 
 def _own_cutover_receipt(receipt, plan):

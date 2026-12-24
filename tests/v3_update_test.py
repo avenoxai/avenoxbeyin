@@ -282,6 +282,17 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(core.read_bytes(), original)
         self.assertEqual(self.note.read_text(), 'User edit after system update.\n')
 
+    def test_rollback_takes_the_passage_index_along(self):
+        # An older release never drops a deleted or private note's words from a file it does not know.
+        index = [self.state / name for name in ('passages.sqlite3', 'passages.sqlite3-journal')]
+        self.module.update(self.vault, self.state, self.package)
+        for path in index:
+            path.write_bytes(b'words of notes')
+        self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'noop')
+        self.assertEqual([path.exists() for path in index], [True, True])
+        self.assertEqual(self.module.rollback(self.vault, self.state)['status'], 'rolled_back')
+        self.assertEqual([path.exists() for path in index], [False, False])
+
     def orphaned_flush(self, name, age=7200):
         """The record a stock V2 flush leaves when it dies mid-summary, beside its free lock."""
         legacy = self.vault / '.claude/scripts/.state'
