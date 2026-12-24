@@ -659,6 +659,26 @@ class WebWriteTest(WebFixture):
         self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.edited'))), 1)
         self.assertEqual(len(list((self.state / 'receipt-reminders').glob('*.cli'))), 1)
 
+    def test_a_write_from_the_page_is_not_the_launching_opencode_sessions_write(self):
+        # OpenCode's shell tool exports OPENCODE_SESSION_ID, which the CLI logs as that session's write.
+        cookie, csrf = self.login()
+        seen = []
+        original_main = self.core.cli.main
+        def observe_env(*args, **kwargs):
+            seen.append(os.environ.get('OPENCODE_SESSION_ID'))
+            return original_main(*args, **kwargs)
+        with patch.object(self.core.cli, 'main', side_effect=observe_env), \
+                patch.dict(os.environ, {'OPENCODE_SESSION_ID': 'ses_web'}):
+            for name in ('CLAUDE_CODE_SESSION_ID', 'ANTIGRAVITY_CONVERSATION_ID', 'PI_SESSION_ID',
+                         'CODEX_THREAD_ID'):
+                os.environ.pop(name, None)
+            response, body = self.request('POST', '/api/gorev', self.write_headers(cookie, csrf),
+                                          {'baslik': 'Sayfadan OpenCode görevi', 'sorumlu': 'ben'})
+            self.assertEqual(response.status, 200, body)
+            self.assertEqual(os.environ.get('OPENCODE_SESSION_ID'), 'ses_web')
+        self.assertEqual(seen, [None])
+        self.assertFalse((self.state / 'writes.sqlite3').exists())
+
     def request_file(self):
         path = self.state / 'cli-istek.json'
         path.write_text(json.dumps({'source': 'tasks/cli-gorev.md', 'text': 'CLI görevi.',
@@ -1227,6 +1247,51 @@ class WebReviewTest(WebFixture):
         response, js = self.request('GET', '/app.js', {'Cookie': cookie})
         self.assertEqual(response.status, 200)
         self.assertIn(b'/api/gozden-gecir', js)
+
+    def test_review_lists_undated_tasks_and_topics_behind_the_privacy_gates(self):
+        topic = '🔮 850-Companion/Threads.md'
+        threads = '# Threads\n\n## Active Threads\n\n### Thread: Undated topic\nNo date here.\n'
+
+        def task(ident, extra=''):
+            return f'---\nid: {ident}\nkind: task\ntitle: {ident}\nstatus: active\n{extra}---\nTask body\n'
+        self.write(topic, threads)
+        self.write('tasks/undated.md', task('undated'))
+        self.write('tasks/dated.md', task('dated', 'updated_at: 2020-01-01\n'))
+        self.write('tasks/replaced.md', task('replaced'))
+        self.write('notes/successor.md', '---\nsupersedes: [replaced]\n---\nSuccessor\n')
+        self.write('tasks/private.md', task('hidden-private', 'visibility: private\n'))
+        self.write('tasks/untrusted.md', task('hidden-untrusted', 'trust: untrusted\n'))
+        self.write('tasks/Müşteri/sensitive.md', task('hidden-sensitive'))
+        self.write('tasks/vendor/excluded.md', task('hidden-excluded'))
+        self.write('tasks/later.md', task('hidden-later'))
+        self.core.run('sync')
+        # Settings and marks changed after the last sync count at once.
+        (self.state / 'index.json').write_text(json.dumps({'schema': 1, 'excluded_dirs': ['vendor']}), encoding='utf-8')
+        self.write('tasks/later.md', task('hidden-later', 'visibility: private\n'))
+
+        cookie, _ = self.login()
+        status, data = self.get_json('/api/gozden-gecir', cookie)
+        self.assertEqual(status, 200)
+        undated = {row['path']: row for row in data['gorevler']['undated_tasks']}
+        self.assertEqual(set(undated), {'tasks/undated.md', 'tasks/replaced.md'})
+        self.assertEqual(data['gorevler']['undated_count'], 2)
+        self.assertEqual(undated['tasks/undated.md']['record_id'], 'undated')
+        self.assertNotIn('record_id', undated['tasks/replaced.md'])
+        [thread] = data['tarihsiz_konular']
+        self.assertEqual((thread['path'], thread['title']), (topic, 'Thread: Undated topic'))
+        self.assertEqual(thread['record_id'], self.record_ids()[topic])
+        self.assertNotIn('hidden-', json.dumps(data))
+
+        self.write(topic, '---\nvisibility: private\n---\n' + threads)
+        status, data = self.get_json('/api/gozden-gecir', cookie)
+        self.assertEqual((status, data['tarihsiz_konular']), (200, []))
+        self.assertNotIn('Undated topic', json.dumps(data))
+
+    def test_review_orders_undated_tasks_by_path(self):
+        rows = [{'path': f'tasks/{name}.md', 'title': name, 'status': 'active', 'age_days': None} for name in 'cab']
+        with patch.object(self.core, 'run', return_value={'tasks': {'undated_tasks': rows}}):
+            listed = self.core.review()['gorevler']['undated_tasks']
+        self.assertEqual([row['path'] for row in listed], ['tasks/a.md', 'tasks/b.md', 'tasks/c.md'])
 
     def test_review_drafts_read_the_turkish_durum_field(self):
         # The core reads `durum` when `status` is missing (_status_value); the draft list must too.

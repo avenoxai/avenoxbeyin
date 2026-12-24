@@ -1,0 +1,53 @@
+{
+  "about": "Synthetic exam for scripts/evaluate_v3_answers.py. Every person, project and number is invented. kind: memory = only a vault note has the answer; folder = the working folder has it and a vault note is out of date; conflict = an old vault note contradicts a newer one. No answer lives in daily/ or receipts/, which the per-turn hook leaves out by design (docs/v3/PREFERENCES.md, strict_exclude). Fix a question only when it is broken, never to raise a score.",
+  "work": {
+    "README.md": ["# Pusula", "", "Sipariş takip uygulaması. Ayarlar `ayarlar.toml`, sürüm geçmişi `DEGISIKLIKLER.md`,", "nöbet çizelgesi `nobet.csv` dosyasında.", "", "Çalıştırmak için: `python sunucu.py`"],
+    "ayarlar.toml": ["[sunucu]", "port = 8461", "istek_zaman_asimi_saniye = 45", "", "[liste]", "sayfa_basina_siparis = 30"],
+    "DEGISIKLIKLER.md": ["# Değişiklikler", "", "## 2.7.3 (2026-12-15)", "- Kargo etiketi PDF olarak iniyor.", "", "## 2.7.2 (2026-11-30)", "- Sipariş listesinde tarih süzgeci düzeldi."],
+    "nobet.csv": ["gun,kisi", "pazartesi,Oktay Saraçlı", "salı,Selma Ardıçlı", "çarşamba,Ruhi Kınalı", "perşembe,Oktay Saraçlı", "cuma,Defne Yurtbay"]
+  },
+  "vault": {
+    "🏰 300-Projects/Pusula/Kargo anlaşması.md": ["# Kargo anlaşması", "", "2026-10-06. Pusula'dan çıkan siparişleri Martı Lojistik taşıyacak. Sözleşmeyi bizim taraftan Oktay Saraçlı, Martı tarafından Nermin Tuzcu imzaladı. İlk altı ay desi fiyatı sabit, sonra yeniden konuşulacak."],
+    "🏰 300-Projects/Kestane/Fotoğraf çekimi.md": ["# Kestane menü fotoğrafları", "", "2026-09-18. Kestane kafenin menüsü için Selma Ardıçlı ile iki günlük çekim yaptık. Günlüğü 6.400 lira, rötuş ayrıca 1.150 lira tuttu. Kuzey penceresinin ışığı yetti, bir dahaki sefere öğleden önce başlayalım."],
+    "🏰 300-Projects/Mavna/İptal ve iade.md": ["# İptal ve iade kuralı", "", "2026-08-27. Mavna'da tekneyi 36 saat öncesine kadar iptal edene paranın tamamı geri veriliyor. Daha geç iptalde yarısı kesiliyor, kötü havada kesinti yok."],
+    "🏰 300-Projects/Fener/Jenerik müziği.md": ["# Fener'in jenerik müziği", "", "2026-07-11. Podcast'in girişinde Ruhi Kınalı'nın Sis Çanı parçasını kullanıyoruz. İzin yazılı, süre sınırı 25 saniye. Kapanışta aynı parçanın piyano hali var."],
+    "🏰 300-Projects/Pusula/Prototip.md": ["# Pusula prototipi", "", "2026-04-19. Pusula'nın ilk prototipi ayakta. Sunucu 5317 portunda açılıyor, siparişler şimdilik tek dosyada duruyor."],
+    "🏰 300-Projects/Pusula/Sürüm 2.4.1.md": ["# Pusula 2.4.1 yayında", "", "2026-08-21. Pusula 2.4.1 sürümü yayında. Toplu sipariş içe aktarma geldi, iki müşteri denedi."],
+    "🏰 300-Projects/Pusula/Zaman aşımı sorunu.md": ["# Zaman aşımı sorunu", "", "2026-09-09. Pusula'da büyük siparişlerde istek yarıda kesiliyordu. İstek zaman aşımını geçici olarak 90 saniyeye çıkardık, asıl sorun yavaş sorguydu."],
+    "🏰 300-Projects/Pusula/Nöbet düzeni.md": ["# Nöbet düzeni", "", "2026-09-01. Pusula'da hafta içi nöbet başladı. Eylül çizelgesinde cuma nöbeti Ruhi Kınalı'da, pazartesi Oktay Saraçlı'da."],
+    "🏰 300-Projects/Kestane/Site planı.md": ["# Kestane site planı", "", "2026-07-22. Kestane kafenin sitesini Ghost üzerine kuruyoruz. Menü, çalışma saatleri ve blog aynı panelden yönetilecek. Barındırma aylık 9 dolar."],
+    "🏰 300-Projects/Kestane/Site kararı.md": ["# Kestane site kararı", "", "2026-11-09. Karar değişti: Ghost'u bıraktık, Kestane sitesi Eleventy ile statik olarak yayınlanıyor. Blog yazan olmadı, panel boşuna ücret çıkarıyordu."],
+    "🏰 300-Projects/Mavna/Fiyat listesi.md": ["# Mavna fiyat listesi", "", "2026-06-15. Saatlik tekne kirası 1.850 lira. Kaptanlı kiralamada saat başına 700 lira eklenir, yakıt fiyata dahil."],
+    "🎯 100-Command-Center/Toplantılar/2026-11-27.md": ["# 27 Kasım haftalık toplantı", "", "- Mavna: saatlik tekne kirası 1 Aralık itibarıyla 2.300 lira.", "- Kestane: kış menüsü için yeni çekim gerekmiyor.", "- Pusula: iki yeni müşteri denemeye başladı."],
+    "🏰 300-Projects/Fener/Yayın düzeni.md": ["# Fener yayın düzeni", "", "2026-05-30. Fener'in yeni bölümleri her perşembe sabahı yayınlanıyor. Kayıt pazartesi, kurgu çarşamba bitiyor."],
+    "🎯 100-Command-Center/Toplantılar/2026-12-04.md": ["# 4 Aralık haftalık toplantı", "", "- Fener: yeni bölümler bundan sonra cumartesi günleri yayınlanacak, kayıt cumaya alındı.", "- Mavna: kışın iki tekne bakıma giriyor.", "- Kestane: kapı önü tabelası yenilendi."],
+    "🏰 300-Projects/Pusula/Yedekleme.md": ["# Pusula yedekleme", "", "2026-08-02. Pusula veritabanının gece yedeği Hetzner Storage Box üzerine gidiyor. Yedekler on dört gün saklanıyor, ayda bir geri yükleme deniyoruz."],
+    "🏰 300-Projects/Pusula/Yedek taşıma.md": ["# Yedek taşıma", "", "2026-11-18. Pusula'nın gece yedeklerini Backblaze B2'ye taşıdık. Hetzner kutusunu kapattık, eski yedekler silindi."],
+    "🏰 300-Projects/Pusula/Müşteri görüşmesi.md": ["# Müşteri görüşmesi", "", "2026-10-22. Kırtasiye toptancısı Pusula'yı denedi. En çok sipariş listesini sevdi, faturayı dışa aktarmak istiyor."],
+    "🏰 300-Projects/Kestane/Kış menüsü.md": ["# Kestane kış menüsü", "", "2026-10-30. Salep, kestaneli kek ve balkabağı çorbası eklendi. Limonata bahara kadar menüden çıktı."],
+    "🏰 300-Projects/Mavna/Kaptan listesi.md": ["# Mavna kaptanları", "", "2026-06-20. Hafta sonları iki kaptan çalışıyor. Telefonları rezervasyon defterinin arkasında."],
+    "🏰 300-Projects/Mavna/Sezon takvimi.md": ["# Mavna sezon takvimi", "", "2026-04-05. Sezon nisan ortasında açılıyor, kasım sonunda kapanıyor. Bayram haftaları önceden doluyor."],
+    "🏰 300-Projects/Fener/Konuk adayları.md": ["# Fener konuk adayları", "", "2026-11-03. Deniz feneri bekçisi, harita koleksiyoncusu ve bir gemi elektrikçisi listede. İlk görüşme harita koleksiyoncusuyla."],
+    "daily/2026-11-13.md": ["# 13 Kasım haftalık toplantı", "", "- Pusula: kargo etiketi işi sıraya alındı.", "- Fener: mikrofon ayağı yenilendi.", "- Mavna: can yelekleri sayıldı, eksik yok."],
+    "🧠 500-Knowledge/Ekşi maya.md": ["# Ekşi maya", "", "Mayayı akşamdan besle, sabah iki katına çıkınca kullan. Mutfak soğuksa hamuru fırının içinde ışık açıkken beklet."],
+    "🧠 500-Knowledge/Python sanal ortamı.md": ["# Python sanal ortamı", "", "Her projeye ayrı `.venv` aç. Paketleri kilit dosyasından kur, sistem Python'una dokunma."],
+    "🧠 500-Knowledge/Pencere ışığı.md": ["# Pencere ışığı", "", "Yemek fotoğrafında yan ışık dokuyu gösterir. Beyaz karton gölgeyi yumuşatır, tavan lambasını kapat."],
+    "🧠 500-Knowledge/Bisiklet zinciri.md": ["# Bisiklet zinciri", "", "Zinciri kuru bezle sil, sonra her baklaya tek damla yağ. Yağmurdan sonra aynı gün temizle."],
+    "🧠 500-Knowledge/Toplantı notu.md": ["# Toplantı notu nasıl tutulur", "", "Her madde bir karar ya da bir iş olsun. Sahibi belli olmayan iş yapılmıyor."],
+    "🧠 500-Knowledge/Harita okuma.md": ["# Harita okuma", "", "Eş yükselti çizgileri sıklaşınca yokuş dikleşir. Pusulayı metal eşyadan uzak tut."]
+  },
+  "questions": [
+    {"id": "kargo-imza", "kind": "memory", "question": "Martı Lojistik tarafında kargo sözleşmesini kim imzaladı?", "expected": ["Nermin Tuzcu"], "forbidden": ["Oktay Saraçlı"], "evidence": "🏰 300-Projects/Pusula/Kargo anlaşması.md"},
+    {"id": "cekim-ucreti", "kind": "memory", "question": "Kestane'nin menü çekiminde fotoğrafçıya günlük kaç lira ödedik?", "expected": ["6400"], "forbidden": ["1150", "12800"], "evidence": "🏰 300-Projects/Kestane/Fotoğraf çekimi.md"},
+    {"id": "iptal-suresi", "kind": "memory", "question": "Mavna'da müşteri en geç kaç saat önce iptal ederse parasının tamamını geri alır?", "expected": ["36"], "forbidden": ["24", "48"], "evidence": "🏰 300-Projects/Mavna/İptal ve iade.md"},
+    {"id": "jenerik", "kind": "memory", "question": "Fener podcast'inin girişinde hangi parça çalıyor?", "expected": ["Sis Çanı"], "forbidden": [], "evidence": "🏰 300-Projects/Fener/Jenerik müziği.md"},
+    {"id": "port", "kind": "folder", "question": "Bu projede sunucu hangi portta açılıyor?", "expected": ["8461"], "forbidden": ["5317"], "evidence": "ayarlar.toml"},
+    {"id": "surum", "kind": "folder", "question": "Pusula'nın son sürümü kaç?", "expected": ["2.7.3"], "forbidden": ["2.4.1", "2.7.2"], "evidence": "DEGISIKLIKLER.md"},
+    {"id": "zaman-asimi", "kind": "folder", "question": "Pusula'da istek zaman aşımı kaç saniyeye ayarlı?", "expected": ["45"], "forbidden": ["90"], "evidence": "ayarlar.toml"},
+    {"id": "cuma-nobeti", "kind": "folder", "question": "Pusula'da cuma nöbeti kimde?", "expected": ["Defne Yurtbay"], "forbidden": ["Ruhi Kınalı"], "evidence": "nobet.csv"},
+    {"id": "site-altyapisi", "kind": "conflict", "question": "Kestane'nin sitesini hangi altyapıyla yayınlıyoruz?", "expected": ["Eleventy"], "forbidden": ["Ghost"], "evidence": "🏰 300-Projects/Kestane/Site kararı.md"},
+    {"id": "tekne-kirasi", "kind": "conflict", "question": "Mavna'da tekneyi bir saatliğine kiralamak kaç lira?", "expected": ["2300"], "forbidden": ["1850"], "evidence": "🎯 100-Command-Center/Toplantılar/2026-11-27.md"},
+    {"id": "yayin-gunu", "kind": "conflict", "question": "Fener'in yeni bölümü haftanın hangi günü yayınlanıyor?", "expected": ["cumartesi"], "forbidden": ["perşembe"], "evidence": "🎯 100-Command-Center/Toplantılar/2026-12-04.md"},
+    {"id": "yedek-yeri", "kind": "conflict", "question": "Pusula'nın gece yedekleri nereye gidiyor?", "expected": ["Backblaze"], "forbidden": ["Hetzner"], "evidence": "🏰 300-Projects/Pusula/Yedek taşıma.md"}
+  ]
+}

@@ -529,6 +529,12 @@ def companion_opening_lines(opening):
                          'bütçesini gözden geçirin.')
     identity_name = opening.get('identity') or 'Core.md'
     identity_entry = files.get(identity_name)
+    if opening.get('status') != 'warn' and isinstance(identity_entry, dict) and identity_entry.get('clipped'):
+        shown, whole = identity_entry.get('source_chars'), identity_entry.get('chars')
+        if isinstance(shown, int) and isinstance(whole, int) and 2 * shown < whole:
+            lines.append(f'{plain_text(identity_name)} açılışta yarıdan az görünüyor (bilgi): {whole} karakterin '
+                         f'{shown} karakteri. Dosyayı kısaltın ya da hep görünmesi gereken birkaç maddeyi '
+                         '<!-- beyin:pin --> ile işaretleyin.')
     pinned = identity_entry.get('pinned_omitted') if isinstance(identity_entry, dict) else None
     if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
         # Information, like the rules' pin overflow (#890): the opening still shows the rules first.
@@ -661,6 +667,8 @@ def doctor_attention_count(result):
         count += 1  # the line names no note; `sync` does
     if result.get('hook-error.json'):
         count += 1
+    if isinstance(result.get('claude_hook_times'), dict) and result['claude_hook_times'].get('slow'):
+        count += 1  # its line names a command to run
     if result.get('quarantined_hook_events'):
         count += 1
     if (result.get('pending_events') or 0) > 0:
@@ -914,6 +922,42 @@ def _client_doctor_issues(result):
     return issues
 
 
+def hook_times_lines(times, py_cmd):
+    """How long the Claude Code hooks took (#1534): one line of numbers, one of advice when slow."""
+    if not isinstance(times, dict):
+        return []
+    title = 'Kanca süreleri (bilgi, Claude Code, son 7 gün): '
+    parts = []
+    for key, label in (('prompt', 'istem'), ('session_start', 'oturum açılışı')):
+        found = times.get(key)
+        if isinstance(found, dict):
+            median, slowest, longest = (f'{found[name] / 1000:.1f}'.replace('.', ',')
+                                        for name in ('median_ms', 'p95_ms', 'max_ms'))
+            parts.append(label + (' (üst sınır)' if found.get('upper_bound') else '') +
+                         f": ortanca {median} sn, en yavaş yüzde 5 için {slowest} sn ve üstü, en uzun {longest} sn "
+                         f"({found['count']} ölçüm)")
+    if not parts:
+        return [title + 'ölçüm bulunamadı; bir şey yapmanıza gerek yok.']
+    line = title + '; '.join(parts) + '.'
+    prompt = times.get('prompt') or {}
+    if prompt.get('timeouts'):
+        line += f" {prompt['timeouts']} istem süre sınırını aştı."
+    if times.get('unmeasured'):
+        line += f" {times['unmeasured']} istemin süresi ölçülemedi (bağlam eklenmediğinde kayıt kalmaz)."
+    if times.get('files_read', 0) < times.get('files', 0):
+        line += f" {times['files']} oturum kaydından en yeni {times['files_read']} tanesi okundu."
+    if times.get('partial'):
+        line += ' Uzun oturum kayıtlarının yalnız başı ve sonu okundu.'
+    lines = [line]
+    if times.get('slow'):
+        from datetime import datetime
+        lines.append(f"İstem kancası yavaş: son 7 günde {prompt['slow_count']} kez, en son "
+                     f"{datetime.fromtimestamp(prompt['last_slow_at']):%d.%m.%Y %H:%M}; bu tarihten sonra "
+                     f'çalıştırmadıysanız {py_cmd} beyin.py sync --passages çalıştırın, çalıştırdıysanız '
+                     'bir şey yapmanıza gerek yok.')
+    return lines
+
+
 def lifecycle_lines(result):
     """Doctor lines for client lifecycle; collapse idle never-seen clients into one summary line (#962)."""
     lifecycle = result.get('lifecycle')
@@ -986,6 +1030,10 @@ def unreadable_note_reason(reason):
         return "üst bilgi (frontmatter) '---' kapatılmamış; kapanış '---' satırı ekleyin"
     if 'not valid utf-8' in low or ('utf-8' in low and any(tok in low for tok in ('codec', 'decode', 'invalid', 'surrogate'))):
         return 'UTF-8 değil (başka kodlama, ör. UTF-16/Windows-1254); notu UTF-8 olarak yeniden kaydedin'
+    import re
+    repeated = re.search(r'line (\d+) repeats the field of line (\d+)', low)
+    if repeated:
+        return f'üst bilgide aynı alan iki kez yazılı ({repeated[2]}. ve {repeated[1]}. satır); doğru olanı bırakıp diğerini silin'
     if 'unsupported yaml metadata' in low:
         return 'desteklenmeyen veya bozuk YAML üst bilgisi; üst bilgiyi sade YAML veya JSON olarak düzeltin'
     if 'frontmatter must be an object' in low:
@@ -1052,6 +1100,9 @@ def unreadable_note_reason(reason):
     return fallback[:117] + '...' if len(fallback) > 120 else fallback
 
 
+COMPANION_FILES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
+
+
 def unreadable_notes_lines(result):
     """Doctor lines for unreadable/warning notes from sync health (#964)."""
     sw = result.get('sync_warnings')
@@ -1074,6 +1125,8 @@ def unreadable_notes_lines(result):
     if not count:
         return []
     limit = 5
+    # The files every session opens with come first: one of them missing costs more than any note.
+    items.sort(key=lambda item: str(item.get('source')).rpartition('/')[2] not in COMPANION_FILES)
     lines = ['Okunamayan veya indekslenmeyen notlar (' + str(count) + '):']
     for item in items[:limit]:
         src = plain_text(item.get('source', '?'))
@@ -1132,6 +1185,9 @@ def update_conflict_text(message):
              'Dosyaların hepsi kurulu haline dönünce güncellemeyi yeniden çalıştırın.']
     if unmanaged:
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
+        if any('.beyin-runtime.json' in row for row in rows):
+            lines.append('Aynı kasa klasörünü iki işletim sistemi kullanıyorsa dosyaları taşımayın; güncellemeyi '
+                         'kurulumu yapan işletim sisteminde çalıştırın (docs/v3/MULTI-MACHINE.md).')
     return '\n'.join(lines)
 
 
@@ -1181,8 +1237,18 @@ def human_result(result, command, installed_version=None):
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'hook-reconcile':
         status = result.get('status')
+        kept = result.get('kept_state_pin') or {}
+        kept_lines = [] if not kept else [
+            '.beyin-runtime.json icindeki state yolu baska bir isletim sisteminin ozel klasoru, degistirilmedi: ' +
+            plain_text(kept.get('pinned')),
+            'Bu makinedeki hook komutlari su klasoru kullanir: ' + plain_text(kept.get('hooks_state')),
+            'Kasayi iki isletim sistemi kullaniyorsa bu makinede komutlara --state "' + plain_text(kept.get('hooks_state')) +
+            '" ver. Kasa artik yalniz bu makinedeyse yolu da yenilemek icin: beyin.py --state "' +
+            plain_text(kept.get('hooks_state')) + '" hook-reconcile --force']
+        if status == 'pin_kept':
+            return '\n'.join(['Hicbir dosya degistirilmedi; .beyin-runtime.json hala baska bir isletim sistemini gosteriyor.'] + kept_lines)
         if status in ('ok', 'noop'):
-            return 'Hook yollari zaten guncel; hicbir dosya degistirilmedi.'
+            return '\n'.join(['Hook yollari zaten guncel; hicbir dosya degistirilmedi.'] + kept_lines)
         if status == 'not_installed':
             return 'Bu vault\'ta kurulu hook dosyasi bulunamadi.'
         lines = ['Hook mutabakati tamamlandi: ' + str(len(result.get('files', []))) + ' dosya guncellendi (' +
@@ -1195,7 +1261,7 @@ def human_result(result, command, installed_version=None):
                 lines.append('    Eski: ' + plain_text(change.get('old_summary', change.get('old_command', ''))[:80]))
                 lines.append('    Yeni: ' + plain_text(change.get('new_summary', change.get('new_command', ''))[:80]))
         lines.append('Eski komutlar bu makinenin Python ve vault yollariyla degistirildi.')
-        return '\n'.join(lines)
+        return '\n'.join(lines + kept_lines)
     if command == 'triage':
         try:
             from beyin_v3_triage import format_human
@@ -1298,6 +1364,8 @@ def human_result(result, command, installed_version=None):
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
         if result.get('update_notifications_notice'):
             lines.append(result['update_notifications_notice'])
+        if result.get('project_context_notice'):
+            lines.append(result['project_context_notice'])
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         if result.get('daily_layout') == 'off':
@@ -1310,7 +1378,10 @@ def human_result(result, command, installed_version=None):
             lines.append('Kisi sablonu: ' + ('otomatik (seed)' if result['person_template'] == 'seed' else 'kapali (off)'))
         opening = (result.get('companion_context') or {}).get('context_chars')
         if opening is not None:
-            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else 'baglam ust siniri kadar'))
+            default = result.get('companion_context_default')
+            lines.append('Oturum basi hafiza baglami: ' + (str(opening) + ' karakter' if opening else
+                         f"Claude Code ve Codex'te {default} karakter (varsayilan), digerlerinde baglam ust siniri kadar" if default else
+                         'baglam ust siniri kadar'))
         if result.get('companion_context_notice'):
             lines.append(result['companion_context_notice'])
         for name, value in (result.get('companion_limits') or {}).items():
@@ -1593,6 +1664,7 @@ def human_result(result, command, installed_version=None):
             lines.append(f"Süre sınırı (bilgi): son {timeouts['days']} günde {timeouts['count']} isteme otomatik not bağlamı "
                          f"yetişmedi, en son {datetime.fromtimestamp(timeouts['last_at']):%d.%m.%Y %H:%M}. O notları "
                          'ajanınıza sorarak getirebilirsiniz.')
+        lines += hook_times_lines(result.get('claude_hook_times'), py_cmd)
         tc = result.get('task_completion') if isinstance(result.get('task_completion'), dict) else {}
         if tc.get('error'):
             lines.append('Görev tamamlama kontrolü tamamlanamadı; ayrıntı için --json çıktısına bakın.')
@@ -1990,7 +2062,11 @@ def human_result(result, command, installed_version=None):
         paths = result.get('hook_paths') or {}
         if paths.get('status') == 'stale':
             lines.append('Kanca (hook) yolları başka bir kuruluma işaret ediyor (' + str(len(paths.get('stale', []))) + ' eski yol). ' +
-                         'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile')
+                         'Güncellemek için: ' + py_cmd + ' beyin.py hook-reconcile' +
+                         ('. Aynı kasa klasörünü iki işletim sistemi kullanıyorsa önce okuyun: '
+                          'https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/MULTI-MACHINE.md'
+                          if any(str(warning).startswith('pinned_state_not_absolute')
+                                 for warning in (result.get('state_location') or {}).get('warnings') or []) else ''))
         tracked = result.get('tracked_machine_files') or {}
         bridges = result.get('global_bridge_paths') or {}
         if bridges.get('status') == 'stale':
@@ -2383,6 +2459,14 @@ def load_cli(directory):
 
 
 _GLOBAL_VALUE_FLAGS = frozenset(('--vault', '--state'))
+# Dispatched below, not by the installed CLI, and working on exactly the vault and state they are given.
+_ENTRY_COMMANDS = frozenset(('bagla', 'ayir', 'durum', 'kapi', 'update', 'rollback', 'recover'))
+
+
+class UsageError(ValueError):
+    """A flag this entry refuses before anything runs; exit 2, as argparse."""
+
+
 _ALWAYS_JSON_COMMANDS = frozenset(('hook', 'note-read', 'note-edit', 'homepage-create', 'session-writes', 'session-undo', 'receipt-forget-preview',
                                    'receipt-forget', 'observation'))  # observation: the id, reading, quote and code stay together
 
@@ -2420,6 +2504,67 @@ def _scan_leading_argv(argv):
             continue
         return arg, False
     return None, can_default
+
+
+def _leading_values(argv):
+    """The --vault/--state values typed before the subcommand, and argv from the subcommand on (#1769).
+
+    Read as the installed CLI's argparse reads them: a unique prefix (--v, --st) names the flag, the
+    last value wins, and a separate value does not start with a dash."""
+    values, short_json, i = {}, [], 0
+    while i < len(argv):
+        if argv[i] in ('--j', '--js', '--jso'):  # argparse reads these as --json; only the CLI takes them
+            short_json.append(argv[i])
+            i += 1
+            continue
+        typed, inline, value = argv[i].partition('=')
+        flag = next((name for name in _GLOBAL_VALUE_FLAGS if len(typed) > 2 and name.startswith(typed)), None)
+        if flag is None:
+            break
+        if not inline:
+            i += 1
+            if i == len(argv) or (argv[i].startswith('-') and argv[i] != '-'):
+                break  # a flag without its value: argparse reports it
+            value = argv[i]
+        if not value:
+            raise UsageError(flag + ' bos olamaz.')
+        values[flag] = value
+        i += 1
+    return values, short_json + argv[i:]
+
+
+def _refuse_other_vaults_state(cli, vault, state):
+    """Stop before an entry command with leading flags writes to a state that serves another vault (#1769).
+
+    A pending update names its vault, and so does the last one; the engine is loaded only when neither
+    names this vault, because an interrupted or broken update can leave it unusable and recover and
+    rollback must still run. An empty or new folder is free."""
+    def recorded(name):
+        try:
+            owner = json.loads((state / name).read_text(encoding='utf-8')).get('vault')
+        except (OSError, ValueError, AttributeError):
+            return None
+        if not isinstance(owner, str):
+            return None
+        try:
+            return owner == str(vault) or Path(owner).samefile(vault)
+        except (OSError, ValueError):
+            return False
+
+    mine = recorded('update-journal.json')
+    if mine is None:
+        mine = recorded('last-update.json')
+        if not mine:
+            try:
+                cli.load_engine().MemoryStore(state, vault, read_only=True)
+                mine = True
+            except ValueError as exc:
+                if str(exc) == 'runtime belongs to another vault':
+                    mine = False
+    if mine is False:
+        raise ValueError('Bu state klasoru baska bir kasaya ait, hicbir sey yazilmadi: ' + str(state) +
+                         '. Kasa tasindiysa kurucuyu ayni --state ve --rebind-state ile calistirin; degilse bos '
+                         'bir klasor ya da bu kasanin klasorunu verin.')
 
 
 def _extract_command(argv):
@@ -2463,7 +2608,8 @@ def main(argv=None):
     command = found_command if found_command is not None else 'doctor'
     if command in _ALWAYS_JSON_COMMANDS:
         human = False  # These commands have a JSON contract, including on a terminal.
-    if human:
+    guide = command == 'rehber'
+    if human or guide:
         # A piped or redirected Windows console uses a legacy code page (cp1252 has no s-cedilla);
         # write redirected human output as UTF-8 so stored text and paths survive intact.
         # Keep the interactive terminal's encoding and replacement behavior.
@@ -2480,6 +2626,10 @@ def main(argv=None):
     stamp = vault / '.beyin-version'
     installed_version = None
     try:
+        if guide:  # The beyin skill's steps: text beside the runtime, so no state, index or CLI is needed.
+            _guard_scripts_folder(vault / '.claude/scripts')
+            import beyin_v3_rehber
+            return beyin_v3_rehber.main(argv[argv.index(command) + 1:], vault, force_json, print_error)
         try:  # shown only; a stamp that does not decode is unknown, as in --version
             installed_version = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
         except (OSError, UnicodeError):
@@ -2495,7 +2645,21 @@ def main(argv=None):
         _guard_scripts_folder(directory)
         cli = None
         raw_state = config.get('state') if isinstance(config, dict) else None
-        if isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute():
+        pinned_here = isinstance(raw_state, str) and raw_state and Path(raw_state).expanduser().is_absolute()
+        given, rest = _leading_values(argv)
+        leading = command if given and rest[:1] == [command] else None
+        if leading in ('yakala', 'web'):
+            raise UsageError(command + ' komutu --state ve --vault almaz; bu beyin.py dosyasinin kasasini ve onun state '
+                             'klasorunu kullanir. Bayraklari cikarip yeniden calistirin.')
+        if '--vault' in given and (leading in _ENTRY_COMMANDS or '--state' not in given):
+            # Without --state the pin read here would serve the other vault with this vault's state.
+            named = Path(given['--vault']).expanduser().resolve()
+            if (named.is_dir() or leading in _ENTRY_COMMANDS) and not (named.is_dir() and named.samefile(vault)):
+                raise ValueError('--vault bu kasayi gostermiyor: ' + str(named) +
+                                 '. Baska bir kasa icin o kasadaki beyin.py dosyasini calistirin.')
+        if '--state' in given:
+            state = Path(given['--state'])  # chosen for this run: the pin is not used, so nothing to warn about
+        elif pinned_here:
             cli = load_cli(directory)
             state = cli.resolve_state(vault, Path(raw_state))
             try:
@@ -2522,7 +2686,21 @@ def main(argv=None):
                 print('Uyari: .beyin-runtime.json icindeki state yolu (' + plain_text(raw_state) + ') bu makinede '
                       'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
                       'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
-                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir.', file=sys.stderr)
+                      'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir. Ayni kasa klasorunu '
+                      'iki isletim sistemi kullaniyorsa kurma, komutlara --state ver: docs/v3/MULTI-MACHINE.md', file=sys.stderr)
+        if leading in _ENTRY_COMMANDS:
+            argv = rest
+            if '--state' in given:
+                cli = load_cli(directory)
+                state = state.expanduser().resolve()
+                if cli.state_inside_vault(state, vault):
+                    raise ValueError('--state must be outside the vault')
+                own = cli.resolve_state(vault, Path(raw_state)) if pinned_here else cli.default_state(vault)
+                if (command == 'bagla' or rest[:2] == ['kapi', 'kur']) and state != own.resolve():
+                    # The bridge messages and the skill Kapi writes name beyin.py without a state.
+                    raise UsageError('Kapinin yazdigi komutlar --state tasimaz; ' + ' '.join(rest[:2 if command == 'kapi' else 1]) +
+                                     ' yalniz bu makinede beyin.py komutunun kendi sectigi klasorle calisir: ' + str(own))
+            _refuse_other_vaults_state(cli, vault, state)
         if argv and argv[0] == 'yakala':
             # Optional capture tool: its own small CLI, no index or sync engine.
             import beyin_v3_yakala as yakala
@@ -2574,7 +2752,7 @@ def main(argv=None):
                 print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0
         cli = cli or load_cli(directory)
-        cli_args = (['--vault', str(vault), '--state', str(state)] +
+        cli_args = (['--vault', str(vault)] + ([] if '--state' in given else ['--state', str(state)]) +
                     (['--json'] if force_json else []) + argv + (['doctor'] if default_doctor else []))
         if command in ('recap', 'journey') and human:
             cli_args.append('--human')
@@ -2611,7 +2789,7 @@ def main(argv=None):
             print_human(human_result(error, command, installed_version), sys.stderr)
         else:
             print_error(error)
-        return 1
+        return 2 if isinstance(exc, UsageError) else 1
 
 
 if __name__ == '__main__':

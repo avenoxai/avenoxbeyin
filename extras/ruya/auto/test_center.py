@@ -16,6 +16,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.extend(map(str, (HERE, HERE.parents[1] / "ruya", HERE.parent / "research")))
 import center
+import ruya_settings
 
 
 def save(file, value):
@@ -330,11 +331,23 @@ class CenterTests(unittest.TestCase):
 
     def test_only_a_continuous_window_shows_a_next_run_after_the_first_week(self):
         start = self.now.timestamp() - 8 * 86400 - 3600
-        for chosen, expected in ((True, "2029-01-02 16.00"), (False, "Plan yok"), (None, "Plan yok")):
-            with self.subTest(chosen=chosen):
+        for chosen, granted, expected in ((True, True, "2029-01-02 16.00"), (True, False, "Plan yok"),
+                                          (False, True, "Plan yok"), (None, True, "Plan yok")):
+            with self.subTest(chosen=chosen, granted=granted):
                 (self.trial / "trial.db").unlink(missing_ok=True)
                 self.trial_db([], start=start, end=start + 604800, interval_hours=48, continuous=chosen)
-                self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
+                with patch.object(ruya_settings, "SETTINGS", {"continuous": True}), \
+                     patch.object(ruya_settings, "read", return_value={"continuous": granted}):
+                    self.assertIn(f"| Araştırma | Kayıt yok | {expected} |", center.render(**self.args)[center.HOME])
+
+    def test_revoking_continuous_keeps_first_week_but_hides_the_next_week(self):
+        start = self.now.timestamp() - 3600
+        self.trial_db([], start=start, end=start + 604800, interval_hours=48, continuous=True)
+        with patch.object(ruya_settings, "SETTINGS", {"continuous": True}), \
+             patch.object(ruya_settings, "read", return_value={"continuous": False}):
+            self.assertIn("| Araştırma | Kayıt yok | 2029-01-02 16.00 |", center.render(**self.args)[center.HOME])
+            self.args["now"] = datetime(2029, 1, 6, 17, tzinfo=timezone.utc)
+            self.assertIn("| Araştırma | Kayıt yok | Plan yok |", center.render(**self.args)[center.HOME])
 
     def test_research_read_only_outcomes_and_freshness(self):
         db = self.trial / "trial.db"

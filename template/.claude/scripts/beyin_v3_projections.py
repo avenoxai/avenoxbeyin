@@ -1087,6 +1087,7 @@ def backfill_edit_at(db, state):
 
 def record_checkpoints(engine, events):
     with engine.store._connect() as db:
+        db.execute('BEGIN IMMEDIATE')  # two workers must not add the same column
         _checkpoint_schema(db)
         for event in sorted(events, key=lambda item: item.get('at', 0)):
             if not event.get('session') or event.get('no_memory') or event.get('receipt_gate_off'):

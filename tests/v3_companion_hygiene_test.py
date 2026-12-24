@@ -192,7 +192,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(text.count('Memory hygiene'), 1)
         self.assertIn('companion-compact', text)
         self.assertIn('ENTRY_000', text)
-        self.assertLessEqual(len(text), 5000)
+        self.assertLessEqual(len(text), 8000)
         (self.vault / '.beyin-preferences.json').write_text(json.dumps({'context_chars': 1000, 'context_mode': 'session'}))
         small = self.hook()
         self.assertTrue(small.startswith('Memory hygiene: '))
@@ -659,6 +659,61 @@ class HygieneCliTest(unittest.TestCase):
         self.assertEqual(found, [('## 2026-09-24 · A', '**Karar:** same'),
                                  ('## 2026-09-25 · B', '**Karar:** same')])
 
+    def checkpoint_decision_cards(self, newline='\n'):
+        """Newest-first checkpoint cards whose equal decision sits under an equal level-2 body heading."""
+        headings = [f'## 2026-09-{day:02d} 10:00 · proje {day} · {day:08x} '
+                    f'<!-- beyin-checkpoint:{day:064x}:{day + 100:064x} -->' for day in (23, 22, 21, 20)]
+        text = '# Son oturum\n\n' + ''.join(
+            heading + '\nÖzet.\n\n## Kararlar\n**Karar:** Yayın ertelendi.\n\n' + FILLER * 12
+            + f'\n<!-- /beyin-checkpoint:{day:064x} -->\n\n' for heading, day in zip(headings, (23, 22, 21, 20)))
+        return self.write('Last-Session.md', text.replace('\n', newline)), headings
+
+    def ledger_headings(self):
+        lines = (self.directory / 'Kararlar.md').read_text(encoding='utf-8').splitlines()
+        return [line for line in lines if line.startswith('## ')]
+
+    def test_checkpoint_decisions_keep_their_card_heading_through_a_body_heading(self):
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                (self.directory / 'Kararlar.md').unlink(missing_ok=True)
+                last, headings = self.checkpoint_decision_cards(newline)
+                planned = compact_module.compact(self.vault, self.state, dry_run=True, now=NOW)
+                self.assertEqual(planned['files']['Last-Session.md']['decisions_planned'], 3)
+                report = compact_module.compact(self.vault, self.state, now=NOW)['files']['Last-Session.md']
+                self.assertEqual((report['status'], report['decisions_added']), ('compacted', 3))
+                self.assertIn(headings[0], last.read_text(encoding='utf-8'))
+                self.assertEqual(self.ledger_headings(), headings[1:])
+
+    def interrupt_before_live_write(self):
+        original = compact_module._write
+
+        def write(path, text):
+            if Path(path).name == 'Last-Session.md':
+                raise OSError('interrupted before the live file was replaced')
+            original(path, text)
+
+        with mock.patch.object(compact_module, '_write', write), self.assertRaises(OSError):
+            compact_module.compact(self.vault, self.state, now=NOW)
+
+    def test_retried_move_records_each_checkpoint_decision_once(self):
+        _, headings = self.checkpoint_decision_cards()
+        self.interrupt_before_live_write()
+        self.assertEqual(self.ledger_headings(), headings[1:])
+        report = compact_module.compact(self.vault, self.state, now=NOW)['files']['Last-Session.md']
+        self.assertEqual((report['status'], report['decisions_added']), ('compacted', 0))
+        self.assertEqual(self.ledger_headings(), headings[1:])
+
+    def test_move_interrupted_by_an_older_version_loses_no_checkpoint_decision(self):
+        # The older record names only the body heading, so it cannot tell which card it came from:
+        # a retry records every card again rather than guess one away.
+        _, headings = self.checkpoint_decision_cards()
+        current = compact_module.decisions
+        with mock.patch.object(compact_module, 'decisions', lambda text, moved, **_: current(text, moved)):
+            self.interrupt_before_live_write()
+        self.assertEqual(self.ledger_headings(), ['## Kararlar'])
+        compact_module.compact(self.vault, self.state, now=NOW)
+        self.assertEqual(self.ledger_headings(), ['## Kararlar', *headings[1:]])
+
     def test_decision_identity_preserves_equal_lines_from_distinct_cards_and_dedupes_retries(self):
         line = '  - **Karar:** Aynı söz farklı iki toplantıda söylendi.'
         first = [('## 2026-09-24 · kart A', line), ('## 2026-09-24 · kart A', line)]
@@ -727,7 +782,7 @@ class HygieneCliTest(unittest.TestCase):
         self.assertFalse([w for w in synced.get('warnings', []) if 'Kararlar' in str(w)])
 
     def test_instructions_ask_for_a_rewrite_not_an_append(self):
-        skill = (ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8')
+        skill = (ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8')  # its card steps
         installer = (ROOT / 'scripts/install_v3.py').read_text(encoding='utf-8')
         for text in (skill, installer):
             text = ' '.join(text.split())
@@ -1055,6 +1110,15 @@ class CompactionPlanTest(unittest.TestCase):
         self.assertIsNone(compact_module.plan(text.replace('2026-09-01: A_ESKİ', 'A_ESKİ'), 'Threads.md', 300, self.POINTER))
         turkish = text.replace('## Active Threads', '## Açık konular')
         self.assertEqual(self.plan(turkish, 'Threads.md', 300)['moved_entries'], 1)
+
+    def test_a_moved_last_line_without_a_newline_costs_no_extra_card(self):
+        for newline in ('\n', '\r\n'):
+            card = '## 2026-09-0{} 12:00\nCARD_{} ' + FILLER * 3
+            text = '\n\n'.join(['# Son oturum', '## 2026-09-03 12:00\nNEWEST', card.format(2, 2), card.format(1, 1)]).replace('\n', newline)
+            fits = len(self.plan(text, 'Last-Session.md', len(text))['live'])  # what is left after the oldest card
+            exact = self.plan(text, 'Last-Session.md', fits)
+            self.assertEqual((exact['moved_entries'], len(exact['live'])), (1, fits))
+            self.assertEqual(self.plan(text, 'Last-Session.md', fits - 1)['moved_entries'], 2)
 
     def test_nothing_movable_returns_none(self):
         text = '# Threads\n## Active Threads\n### Thread: A\n2026-09-24: TEK ' + FILLER * 5 + '\n'

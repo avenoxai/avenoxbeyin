@@ -170,7 +170,7 @@ class InstructionBlockTest(unittest.TestCase):
         if scripts not in sys.path:
             sys.path.insert(0, scripts)
         import beyin_v3_companion as companion
-        skill = ' '.join((ROOT / 'template/.agents/skills/beyin/SKILL.md').read_text(encoding='utf-8').split())
+        skill = ' '.join((ROOT / 'template/.claude/scripts/beyin_v3_rehber.py').read_text(encoding='utf-8').split())
         self.assertIn('ama önce hedefini seç', skill)
         self.assertIn('`mevcut-proje-klasörü/Kurallar.md` (resmî şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski kasalarda `projects/<proje>/Kurallar.md`; aynı proje için ikinci klasör açma) dosyasına yaz', skill)
         # Document actual folder discovery and local project resolution (#456/#475).

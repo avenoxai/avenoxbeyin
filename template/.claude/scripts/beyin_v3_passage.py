@@ -32,7 +32,7 @@ import unicodedata
 
 from beyin_v3 import (
     HARNESSES, MIN_CONTEXT_TEXT, STOPWORDS, _allowed_statuses, _fold, _json,
-    _name_match_score, _query_compounds, _query_roots, _status_allowed,
+    _name_candidates, _name_match_score, _query_compounds, _query_roots, _status_allowed,
     _strict_terms, _tokens, pack_context, pack_widened,
 )
 
@@ -93,9 +93,14 @@ CACHE_VERSION = 3  # 2: each passage also stores its head-only tokens; 3: a ```c
 # write leaves every future turn rebuilding the same tail.
 CACHE_MAX_BYTES = 128 * 1024 * 1024
 MAX_EXCLUDES = 64
-# Tokenising budget per call for records the cache does not know yet. At least one record
-# is always processed, so progress is guaranteed on any machine.
+# Tokenising budget per call for records the cache does not know yet, counted from when the cache is
+# read and those records are known: reading 100 MB can take longer than all of it. At least one
+# record is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
+# A prompt leaves a correction of the saved index this small to the next one instead of writing the
+# whole cache (100 MB in a vault of 8,000 notes) after every edit.
+UNSAVED_NOTES = 32
+UNSAVED_CHARS = 65_536
 # Tokenising per saved step of warm() (beyin.py sync --passages), which has no hook budget: a
 # stopped warm-up keeps all but its last step, and a large cache is not rewritten every second.
 WARM_STEP_SECONDS = 5.0
@@ -361,8 +366,9 @@ def _long_prompt_terms(index, terms, compounds):
 class IndexPending(RuntimeError):
     """The index is still being built; the caller falls back to the note-level path."""
 
-    def __init__(self, message, cached=0):
+    def __init__(self, message, cached=0, saved=True):
         super().__init__(message)
+        self.saved = saved  # what _write_cache answered for this step
         self.cached = cached  # records whose passages this build found in the cache
 
 
@@ -669,7 +675,49 @@ def _read_cache(path):
     return blob
 
 
+def cache_current(state_dir):
+    """Whether passages.json exists in this version's format, from its first bytes only.
+
+    _write_cache puts the version and params first, so a cache of 100 MB is not decoded to learn
+    that another version wrote it. Whether it still covers every note is build's question.
+    """
+    path = Path(state_dir) / CACHE_NAME
+    head = json.dumps({"version": CACHE_VERSION, "params": _PARAMS}, separators=(",", ":"))[:-1].encode("utf-8")
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > CACHE_MAX_BYTES:
+            return False
+        with path.open("rb") as handle:
+            return handle.read(len(head)) == head
+    except OSError:
+        return False
+
+
+def _signature(path):
+    try:
+        info = path.stat()
+        return info.st_ino, info.st_size, info.st_mtime_ns
+    except OSError:
+        return None
+
+
+OVERSIZED = "oversized"
+REPLACE_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def _replace(temporary, path):
+    """os.replace, retried outside a prompt: on Windows another prompt or an antivirus scan can hold
+    the cache open for a moment. A prompt has no time to wait; its step is only repeated later."""
+    waits = REPLACE_WAITS if _context_deadline is None or _context_deadline.get() is None else ()
+    for wait in waits:
+        try:
+            return os.replace(temporary, path)
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(temporary, path)
+
+
 def _write_cache(path, blob):
+    """True when `blob` is now the saved cache, OVERSIZED when it is over the cap, else False."""
     temporary = None
     try:
         # Measured in bytes, like _read_cache: a cache over the cap would be rejected on every read.
@@ -681,17 +729,20 @@ def _write_cache(path, blob):
         if escape and len(data) > CACHE_MAX_BYTES:
             del data
             data = json.dumps(blob, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        if len(data) > CACHE_MAX_BYTES or path.is_symlink():
-            return
+        if len(data) > CACHE_MAX_BYTES:
+            return OVERSIZED
+        if path.is_symlink():
+            return False
         with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=".passages-",
                                          suffix=".tmp", delete=False) as handle:
             temporary = handle.name
             os.chmod(temporary, 0o600)
             handle.write(data)
-        os.replace(temporary, path)
+        _replace(temporary, path)
         temporary = None
+        return True
     except (OSError, ValueError):
-        pass  # a cache that cannot be written (or is locked on Windows) is a slow path
+        return False  # a cache that cannot be written (or is locked on Windows) is a slow path
     finally:
         if temporary:
             try:
@@ -708,72 +759,149 @@ class Index:
         self.block_df = block_df
         self.source_df = source_df
         self.sources = sources
+        self.saved = True  # what _write_cache answered, when build had something to save
         # Padded head-only tokens per passage, in the same order (see _passages).
         self.head_only = head_only if head_only is not None else [" "] * len(passages)
 
 
-def build(state_dir, pool, write=True, deadline=None):
-    """Index for `pool`; raises IndexPending when `deadline` stops a cold build midway."""
+def _fingerprint(keys):
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()
+
+
+def _count(entry, block_df, source_df, step):
+    """Add (step 1) or take away (step -1) one note's passages; a count never stays at or below zero."""
+    seen = set()
+    for _head, _start, _end, tokens, _head_only in entry:
+        split = tokens.split()
+        seen.update(split)
+        for token in split:
+            block_df[token] = block_df.get(token, 0) + step
+    for token in seen:
+        source_df[token] = source_df.get(token, 0) + step
+        if step < 0:
+            if source_df[token] < 0 or block_df[token] < source_df[token]:
+                raise ValueError("saved frequencies do not hold this note")
+            if not source_df[token]:
+                if block_df[token]:
+                    raise ValueError("saved frequencies do not hold this note")
+                del source_df[token], block_df[token]
+
+
+def _frequencies(blob, fresh, added):
+    """(block_df, source_df, corrected) of exactly the notes in `fresh`.
+
+    One edited, moved or deleted note used to count the whole vault again. The saved counts are
+    corrected instead: the notes that left are taken away and the new ones added. corrected is how
+    many notes that was, None when everything was counted, because the saved counts are missing,
+    damaged or of a mostly different pool. Either way the counts equal a full count.
+    """
+    cached, counted, held = blob["records"], blob.get("counted"), None
+    if isinstance(counted, str) and len(counted) == len(cached):
+        held = {key for key, mark in zip(cached, counted) if mark == "1"}
+    elif blob.get("pool") == _fingerprint(key for key in fresh if key not in added):
+        held = fresh.keys() - added.keys()  # written by a release that kept only this
+    if held is not None:
+        gone, new = [key for key in held if key not in fresh], [key for key in fresh if key not in held]
+        block_df, source_df = blob.get("block_df"), blob.get("source_df")
+        if (len(gone) + len(new) < len(fresh) and held.isdisjoint(added)
+                and isinstance(block_df, dict) and isinstance(source_df, dict)):
+            try:
+                for key in gone:
+                    _check_deadline()
+                    _count(cached[key], block_df, source_df, -1)
+                for key in new:
+                    _check_deadline()
+                    _count(fresh[key], block_df, source_df, 1)
+                return block_df, source_df, len(gone) + len(new)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                pass  # a damaged cache: count everything
+    block_df, source_df = {}, {}
+    for entry in fresh.values():
+        _check_deadline()
+        _count(entry, block_df, source_df, 1)
+    return block_df, source_df, None
+
+
+def build(state_dir, pool, write=True, seconds=None, rank=True):
+    """Index for `pool`; raises IndexPending when tokenising new records takes more than `seconds`.
+
+    rank=False only brings the cache up to date: the returned index holds no passages.
+    """
     path = Path(state_dir) / CACHE_NAME
+    before = _signature(path)
     blob = _read_cache(path) or {"records": {}}
     cached = blob["records"]
-    keys, fresh, added, complete = [], {}, {}, True
+    keys, entries, fresh, added, complete = [], [], {}, {}, True
     for record in pool:
         _check_deadline()
         key = _key(record)
         keys.append(key)
         entry = cached.get(key)
-        if not _valid(entry, record["text"]):
+        entries.append(entry if _valid(entry, record["text"]) else None)
+    # Edits a prompt left unsaved are all new again here. Were their time gone before this point,
+    # each prompt would stop after one of them and rank whole notes instead.
+    deadline = None if seconds is None else time.monotonic() + seconds
+    for key, record, entry in zip(keys, pool, entries):
+        if entry is None:
+            _check_deadline()
             if added and deadline is not None and time.monotonic() > deadline:
                 complete = False
                 continue
             entry = added[key] = _passages(record)
         fresh[key] = entry
     # A hook must not leave all frequency counting for the very last turn.
-    # Persist a valid index for exactly the built subset. Only extend it when
-    # its ordered keys still match; changed/removed records force a recount.
-    checkpoint = write and bool(added) and _context_deadline is not None and _context_deadline.get() is not None
-    changed = bool(added)
+    # Persist a valid index for exactly the built subset.
+    in_hook = _context_deadline is not None and _context_deadline.get() is not None
+    checkpoint = write and bool(added) and in_hook
+    save = bool(added)
     if complete or checkpoint:
-        fingerprint = hashlib.sha256("\n".join(fresh).encode()).hexdigest()
-        previous = (hashlib.sha256("\n".join(k for k in fresh if k not in added).encode()).hexdigest()
-                    if added else fingerprint)
-        reuse = (blob.get("pool") == previous and isinstance(blob.get("block_df"), dict)
-                 and isinstance(blob.get("source_df"), dict))
-        block_df, source_df = (blob["block_df"], blob["source_df"]) if reuse else ({}, {})
-        changed = changed or not reuse
-        for entry in (added if reuse else fresh).values():
-            _check_deadline()
-            seen = set()
-            for _head, _start, _end, tokens, _head_only in entry:
-                split = tokens.split()
-                seen.update(split)
-                for token in split:
-                    block_df[token] = block_df.get(token, 0) + 1
-            for token in seen:
-                source_df[token] = source_df.get(token, 0) + 1
-    if write and changed:
+        block_df, source_df, corrected = _frequencies(blob, fresh, added)
+        if corrected is None:
+            save = True
+        elif in_hook and complete:
+            # Rewriting a large cache costs a prompt far more than doing a few notes again next time.
+            save = corrected > UNSAVED_NOTES or sum(
+                len(record["text"]) for key, record in zip(keys, pool) if key in added) > UNSAVED_CHARS
+        else:
+            save = save or corrected > 0
+    saved = True
+    # A prompt must not put its one-second step over what another session or the background
+    # warm-up saved meanwhile: that could turn a complete cache into a partial one.
+    if write and save and not (in_hook and _signature(path) != before):
         # Keep other pools' entries (another audience or project) within a bound.
         records = dict(cached) if len(cached) <= 2 * len(fresh) + 256 else {}
         records.update(fresh)
         state = {"version": CACHE_VERSION, "params": _PARAMS, "records": records}
         if complete or checkpoint:
-            state.update(pool=fingerprint, block_df=block_df, source_df=source_df)
-        _write_cache(path, state)
+            state.update(pool=_fingerprint(fresh),  # what releases before `counted` compare
+                         counted="".join("1" if key in fresh else "0" for key in records),
+                         block_df=block_df, source_df=source_df)
+        saved = _write_cache(path, state)
+        if saved == OVERSIZED and len(records) > len(fresh):
+            # Old versions of edited notes add up until nothing can be saved. Today's notes may still fit.
+            state["records"] = fresh
+            if "counted" in state:
+                state["counted"] = "1" * len(fresh)
+            saved = _write_cache(path, state)
     if not complete:
         raise IndexPending(f"passage index pending: {len(fresh)}/{len(keys)} records",
-                           cached=len(fresh) - len(added))
+                           cached=len(fresh) - len(added), saved=saved)
+    if not rank:
+        keys = []  # a second padded copy of every passage would only raise a warm-up's peak memory
     passages = [(record, head, start, end, " " + tokens + " ")
                 for key, record in zip(keys, pool) for head, start, end, tokens, _head_only in fresh[key]]
     head_only = [" " + only + " " for key in keys for _h, _s, _e, _t, only in fresh[key]]
-    return Index(passages, block_df, source_df, len(pool), head_only)
+    index = Index(passages, block_df, source_df, len(pool), head_only)
+    index.saved = saved
+    return index
 
 
 def warm(store):
     """Bring passages.json up to date for the per-turn pool, without a hook budget.
 
-    For a vault whose client hooks are replaced: nobody runs the lifecycle hook that builds the
-    cache turn by turn, and the standalone prompt job only reads it. The pool is the one a turn
+    For the hook's background worker, whose prompts cannot finish a large pool within their own
+    budget, and for a vault whose client hooks are replaced: nobody runs the lifecycle hook there
+    and the standalone prompt job only reads the cache. The pool is the one a turn
     without a project ranks (internal audience, default statuses), so that job reuses the saved
     frequencies as they are. Each step saves the passages it tokenised, as a stopped hook build
     does; frequencies are counted once the pool is complete. A step that finds no more of its
@@ -786,17 +914,21 @@ def warm(store):
     eligible, _stale = store._eligible("internal", None, records=records)
     candidates = pool(store, eligible, None, config["exclude"], superseded=store._superseded_ids(records),
                       strict_keep=config.get("strict_keep", ()))
-    saved, status = None, "complete"
+    saved, written = None, True
     while True:
         try:
-            build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS)
+            index = build(store.state_dir, candidates, seconds=WARM_STEP_SECONDS, rank=False)
+            written = index.saved  # it can be finished in memory and still not saved
+            stuck = written in (False, OVERSIZED)
             break
         except IndexPending as pending:
             if saved is not None and pending.cached <= saved:
-                status = "pending"
+                written, stuck = pending.saved, True
                 break
             saved = pending.cached
-    return {"status": status, "records": len(candidates), "seconds": round(time.monotonic() - started, 2)}
+    result = {"status": "pending" if stuck else "complete", "records": len(candidates),
+              "seconds": round(time.monotonic() - started, 2)}
+    return dict(result, oversized=True) if stuck and written == OVERSIZED else result
 
 
 def _weight(shared, frequency, total, size):
@@ -1051,6 +1183,30 @@ def _named_request(index, candidates, query, terms, ignored, floor, adjustments)
     return []
 
 
+def _project_request(store, index, query, project, ignored, limit, adjustments, due_ids):
+    """The selected project's own notes whose name holds every other word of a short query (#1549)."""
+    if not project or not limit or len(query) > 160:
+        return []
+    # The case ending after an apostrophe (Bahçe'nin) is no word of its own.
+    query = re.sub(r"(?<=\w)['’]\w{1,6}\b", " ", unicodedata.normalize("NFC", query))
+    written, parts = _tokens(query), _tokens(re.sub("[-\u2010]", " ", project))
+    terms, _ = _query_terms(query, ignored)
+    if terms <= ACK_WORDS or not parts or not (parts <= written or (_tokens(project) - parts) & written):
+        return []
+    from beyin_v3 import read_project_scopes, record_scope
+    scopes, own = read_project_scopes(store.vault_root), set()
+    for record in {row[0]["id"]: row[0] for row in index.passages}.values():
+        if record["id"] in adjustments or project != (record_scope(record, scopes) if scopes else record.get("project")):
+            continue
+        _check_deadline()
+        if terms <= _passage_tokens(" ".join(_name_candidates(record))):
+            own.add(record["id"])
+    if not 0 < len(own) <= 5:
+        return []  # a word many notes carry in their name ("Toplantı 12") asks for none of them
+    return search(index, terms, limit, 0.0, min_shared=1, ignored=ignored, with_runner_up=True,
+                  due_ids=due_ids, passage_filter=lambda row: row[0]["id"] in own)
+
+
 def context_for(store, harness, query, project=None, audience="internal", statuses=None, limit=5,
                 budget_chars=8000, strict=True, today=None, fallback_pending=False, *, write=True):
     """Strict per-turn context from passages. Same result shape as MemoryStore.retrieve."""
@@ -1090,8 +1246,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
     # store (the hook while a sync is pending or deferred) protects the database, not this cache: without
     # its progress every such turn would rebuild the index from nothing and fall back to whole notes.
     try:
-        index = build(store.state_dir, candidates, write=write,
-                      deadline=time.monotonic() + BUILD_SECONDS)
+        index = build(store.state_dir, candidates, write=write, seconds=BUILD_SECONDS)
     except IndexPending:
         if not fallback_pending:
             raise
@@ -1129,6 +1284,10 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
                     due_ids=due_ids, link_terms=link_terms)
     if not ranked and limit and len(terms) > 1:
         ranked = _named_request(index, candidates, query, terms, ignored, config['floor'], adjustments)
+    own = _project_request(store, index, query, project, ignored, limit, adjustments, due_ids)
+    if own:
+        first_ids = {first[0]["id"] for _rank, first, _second in own}
+        ranked = (own + [row for row in ranked if row[1][0]["id"] not in first_ids])[:limit]
     for _rank, first, second in ranked:
         record = first[0]
         # Only text and text_truncated change, so advisor signatures still match the index.

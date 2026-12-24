@@ -39,6 +39,7 @@ NOT_COVERED = {
     'init', 'sync', 'recover-views', 'skill-sync', 'doctor', 'scheduled-check', 'hook-reconcile',
     'hook',  # Read-only prompt context, never persists caller input.
     'parts',  # Read-only listing of the part registry and today's switches.
+    'rehber',  # Prints the skill's own text.
     'journey',  # Counts and optional fixed-format publication take no caller-supplied content.
     'recap', 'triage', 'audit', 'preferences', 'companion-compact', 'state-compact', 'skill-import',
     'ingest', 'note-read', 'feedback', 'goal', 'devices', 'context', 'jev-review', 'jev-memory', 'jev',

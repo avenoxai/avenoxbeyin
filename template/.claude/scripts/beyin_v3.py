@@ -112,8 +112,40 @@ def _privacy_alias_match(entries):
     return None
 
 
+# The values that leave a note open to remote sending; anything else under the key restricts.
+_REMOTE_OPEN = {"remote_allowed": (True,), "sensitivity": ("public", "internal", "normal")}
+
+
+def _normalize_remote_flags(metadata, entries):
+    """One lowercase `remote_allowed` / `sensitivity` from any letter case; a restricting value wins.
+
+    Only the key folds: a value means what it means under the lowercase key.
+    """
+    warnings = []
+    for field, allowed in _REMOTE_OPEN.items():
+        found = [(k, v) for k, v in entries if _fold_privacy_token(k) == field]
+        if not found or (len(found) == 1 and found[0][0] == field):
+            continue
+        # The type too: 1 == True, but `remote_allowed: 1` does not open a note.
+        closed = [v for _, v in found if v not in allowed or type(v) is not type(allowed[0])]
+        # A plain no first: Yakala reads `remote_allowed: 1` as a yes.
+        value = False if any(v is False for v in closed) else closed[0] if closed else found[0][1]
+        result = {}
+        for key, old in metadata.items():
+            if _fold_privacy_token(key) != field:
+                result[key] = old
+            else:
+                result.setdefault(field, value)
+        metadata = result
+        warnings.append(f"non-standard '{field}' spelling ({', '.join(str(k) for k, _ in found)}); a restricting "
+                        f"value wins - keep a single lowercase '{field}' key")
+    return metadata, warnings
+
+
 def normalize_privacy_metadata(metadata, *, pairs=None):
     """Normalize case-variant visibility keys/values and fail-safe privacy aliases (#963).
+
+    Case variants of the remote-sending keys `remote_allowed` and `sensitivity` are read as well.
 
     Returns (normalized_dict, warnings, conflict). Unrelated metadata is left untouched;
     no 'visibility' key is added unless a visibility key or privacy-intent alias is present.
@@ -125,17 +157,17 @@ def normalize_privacy_metadata(metadata, *, pairs=None):
     if not isinstance(metadata, dict):
         return metadata, [], False
     entries = list(pairs) if pairs is not None else list(metadata.items())
+    metadata, warnings = _normalize_remote_flags(metadata, entries)
     vis_entries = [(k, v) for k, v in entries if _fold_privacy_token(k) == "visibility"]
     alias_key = _privacy_alias_match(entries)
     tag_match = _privacy_tag_match(entries)
     if not vis_entries and alias_key is None and tag_match is None:
-        return metadata, [], False
+        return metadata, warnings, False
     if (alias_key is None and tag_match is None and len(vis_entries) == 1
             and vis_entries[0][0] == "visibility" and isinstance(vis_entries[0][1], str)
             and vis_entries[0][1] in VALID_VISIBILITIES):
-        return metadata, [], False
+        return metadata, warnings, False
 
-    warnings = []
     conflict = False
     valid_visibility = None
     has_invalid_visibility = False
@@ -2301,9 +2333,12 @@ class MemoryStore:
                 pass  # a real failure or a still-building index keeps the note-level path
         return shared_context(self, harness, query, **kwargs)
 
-    def _source(self, value, *, _resolved=None):
+    def _source(self, value, plain=None, *, _resolved=None):
+        """The canonical vault-relative name. None when `plain` (_plain_sources) vouches for it."""
         if not isinstance(value, str) or not value:
             raise ValueError("source must be an existing vault-relative file")
+        if plain is not None and plain(value):
+            return None
         # Canonical POSIX names need no extra Path just to parse and return
         # the same spelling. Both paths below use the original fresh resolver,
         # containment, file and checkout checks, even on consecutive reads.
@@ -2495,8 +2530,10 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
+        # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
+        local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],
-                 "record": dict(record, remote_allowed=False) if boundary.get('remote_allowed') is False else record}
+                 "record": dict(record, remote_allowed=False) if local_only else record}
                 for row in rows if effective_visibility(record := json.loads(row[4])) in allowed and
                 row[0] > quarantined.get(record.get("source"), 0) and not _untrusted(record)]
 
@@ -3030,6 +3067,33 @@ class MemoryStore:
                 raise ValueError("source links into a folder that is never indexed")
         return check
 
+    def _plain_sources(self):
+        """plain(source): True for an ordinary note, which _source and _link_check would both pass.
+
+        They walk every parent folder of every note, and most notes share a few hundred folders.
+        One pass over the index looks at each folder once here, and at each note itself: no link
+        on the way and no nested checkout. Any other shape, a link included, is False and gets
+        the full checks. A folder swapped during the pass goes unseen, so only a caller that
+        checks what it delivers again may use this."""
+        root = str(self.vault_root)
+        if os.name != "posix" or os.path.realpath(root) != root:
+            return lambda source: False
+
+        @functools.lru_cache(maxsize=None)
+        def plain_folder(folder):
+            return folder == root or (not _path_redirected(folder) and not os.path.lexists(folder + "/.git")
+                                      and plain_folder(os.path.dirname(folder)))
+
+        def plain(source):
+            if not isinstance(source, str) or not {"", ".", ".."}.isdisjoint(source.split("/")):
+                return False
+            path = root + "/" + source
+            try:
+                return stat.S_ISREG(os.lstat(path).st_mode) and plain_folder(os.path.dirname(path))
+            except (OSError, ValueError):
+                return False
+        return plain
+
     def _eligible(self, audience="internal", project=None, rejected_only=False, records=None, max_read=None, unchanged=None):
         """Visibility, trust, project and source-freshness gates shared by every retrieval path.
 
@@ -3056,6 +3120,7 @@ class MemoryStore:
         stale_count = 0
         remaining = max_read
         check_link = self._link_check()
+        plain = self._plain_sources() if unchanged is not None else None
         for record in records:
             _check_deadline()
             # Old indexes can still hold these notes until the next sync. Never deliver them.
@@ -3073,9 +3138,9 @@ class MemoryStore:
                             and not workspace_read_grant(record, project, scopes)):
                         continue
             try:
-                self._source(record["source"])
+                if self._source(record["source"], plain) is not None:
+                    check_link(record["source"])
                 path = self.vault_root / record["source"]
-                check_link(record["source"])
                 if unchanged is not None and unchanged(record, path):
                     eligible.append(record)
                     continue

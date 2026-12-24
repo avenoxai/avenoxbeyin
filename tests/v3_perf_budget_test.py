@@ -144,7 +144,7 @@ class PerfBudgetTest(unittest.TestCase):
                 eligible, _ = engine.store._eligible('internal', 'nebula')
                 config = modules[4].settings(state)
                 candidates = modules[4].pool(engine.store, eligible, exclude=config['exclude'])
-                modules[4].build(state, candidates, deadline=None)
+                modules[4].build(state, candidates, seconds=None)
             if result['status'] != 'succeeded':
                 raise AssertionError(f'fixture sync budget setup: notes={count}, result={result}')
             cls.fixtures.append((count, vault, state, env))

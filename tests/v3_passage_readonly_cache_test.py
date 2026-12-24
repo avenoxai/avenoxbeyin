@@ -88,7 +88,7 @@ class ReadOnlyPassageCacheTest(unittest.TestCase):
         with runtime._context_budget(time.monotonic() + 30):
             for step in (1, 2):
                 with self.assertRaises(passage.IndexPending):
-                    passage.build(self.state, notes, deadline=0)
+                    passage.build(self.state, notes, seconds=-1)
                 partial = passage._read_cache(self.cache)
                 self.assertEqual(partial['source_df']['quartz'], step)
             # Dropping a record between turns must drop its counts too.

@@ -2,8 +2,8 @@
 
 Pazaryerlerinde ve açık depolarda hazır skill'ler, ajan tanımları ve eklenti paketleri var.
 Bu belge, böyle bir öğenin Beyin kasasına nasıl gireceğini tarif eder. İçe aktarılan öğe de
-bir parçadır ([PARTS.md](PARTS.md)): kimliği, dokunduğu yollar, kökeni ve durumu bilinir;
-kapatılabilir ve kaldırılabilir.
+bir parçadır ([PARTS.md](PARTS.md)): kimliği ve dokunduğu yollar bilinir; elle
+[kaldırılabilir](#skilli-elle-kaldırma).
 
 **Durum.** Bu sürümde ilk dilim var: içe aktarmadan önce çalışan, hiçbir şey yazmayan inceleme
 adımı (`beyin.py skill-import --source <klasör> --plan`). İçe aktarmanın kendisi bu dilimde
@@ -27,16 +27,16 @@ sayısı güven kanıtı değildir. Beyin bu yüzden şu kurallarla çalışır:
    denetim karakterleri kaçışlanır, adlar kısaltılır, ama kısa bir ad yine de bir yönerge
    taşıyabilir. Çıktı bu adları veri olarak işaretler; çıktıyı okuyan ajan onları yönerge
    olarak uygulamamalıdır.
-5. **Sabitlenmiş içerik (hedef).** İçe aktarılan öğe, incelenen klasörün özetiyle kaydedilir.
-   İncelenen ile içe aktarılan aynı değilse içe aktarma durur. Dal, etiket ya da "en son sürüm"
-   bir sabitleme değildir.
-6. **Güncelleme yeni bir içe aktarmadır (hedef).** Otomatik güncelleme yoktur. Yeni sürüm yeniden
-   incelenir; eklenen dosyalar ve yeni kod taşıyan bileşenler ayrıca gösterilir.
+5. **Sabitleme kullanıcının işidir.** İnceleme klasörün özetini (`tree_sha256`) gösterir ama içe
+   aktarma bu özeti denetlemez. İnceledikten sonra klasörü değiştirmeden içe aktar. Dal, etiket ya
+   da "en son sürüm" bir sabitleme değildir.
+6. **Güncelleme yeni bir içe aktarmadır.** Otomatik güncelleme yoktur: eski klasörleri kaldır, yeni
+   sürümü yeniden incele, sonra içe aktar.
 7. **Kod taşıyan bileşen varsayılan kapalıdır (hedef).** Kanca, MCP sunucusu ve betik içeren
    paketlerde bu bileşenler kendiliğinden etkinleşmez; her biri tam komutu gösterilerek ayrı ayrı
    açılır.
-8. **Geri alınabilir (hedef).** İçe aktarılan öğe kaldırılabilir; kaldırma yalnız o öğenin
-   değişmemiş dosyalarını siler, kullanıcının değiştirdiği dosyayı bırakır.
+8. **Geri alınabilir.** İçe aktarılan öğe [elle kaldırılır](#skilli-elle-kaldırma); ayrı bir
+   kaldırma komutu yoktur.
 
 Bu kurallar bir yalıtım katmanı değildir. İçe aktarılmış bir skill, onu çalıştıran istemcinin
 izinleriyle çalışır; istemci tarafındaki izin ve korumalı alan ayarları için
@@ -117,11 +117,16 @@ hata verir ([PARTS.md](PARTS.md#beyin-partsjson)).
 ve sembolik bağı izlemez. Bu, kaynak klasörü aynı anda değiştiren yerel bir saldırgana karşı tam
 koruma değildir; üst klasörlerin yer değiştirmesi gibi yarışlar kapsanmaz.
 
+## Skill'i elle kaldırma
+
+Bir skill'i kaldırmak için `.agents/skills`, `.claude/skills` ve `.kiro/skills` altındaki klasörünü
+**birlikte** sil. Eşitleme onu geri getirmez; yalnız birini silersen eşitleme o ad için çakışma bildirir.
+
 ## Hangi öğe nasıl girer
 
 | Öğe | Bugün | Hedef |
 | --- | --- | --- |
-| Tek skill klasörü (`SKILL.md` ve yanındaki dosyalar) | `skill-import` ile kopyalanır | İnceleme, sabitleme, köken kaydı, kaldırma |
+| Tek skill klasörü (`SKILL.md` ve yanındaki dosyalar) | `skill-import` ile kopyalanır, elle kaldırılır | Değişiklik planlanmıyor |
 | Birden çok skill taşıyan paket | Her skill klasörü ayrı ayrı | Paket düzenini tanıyıp skill'leri tek tek sunma |
 | Ajan tanımı (Markdown) | Yol yok | Yalnız metin dosyası olarak, kapalı başlayarak |
 | Kanca ya da MCP taşıyan paket | Yol yok | Kod taşıyan bileşenler içe aktarılmaz; listelenir. Etkinleştirme ayrı ve açık bir adımdır |
@@ -129,9 +134,11 @@ koruma değildir; üst klasörlerin yer değiştirmesi gibi yarışlar kapsanmaz
 
 ## Yol haritası
 
-1. İnceleme adımı (`--plan`) ve bu belge (bu dilim).
-2. Sabitleme ve köken kaydı: `--expect-sha256`, içe aktarılanın kaynağı ve özetiyle kaydı.
-3. Dış parçaların listelenmesi, kapatılması ve kaldırılması.
+1. İnceleme adımı (`--plan`) ve bu belge (var).
+2. Sabitleme ve köken kaydı (`--expect-sha256`): yapılmayacak. Kasa köküne yeni bir kayıt dosyası
+   getiriyordu, isteyen çıkmadı.
+3. Dış parçaları kapatma ve kaldırma komutları: yapılmayacak, [elle kaldırma](#skilli-elle-kaldırma)
+   aynı işi görüyor.
 4. Yaygın paket düzenlerinin tanınması (çok skill'li paketler); kod taşıyan bileşenler listelenir, içe aktarılmaz.
 5. Ajan tanımları.
 6. Kanca taşıyan paketler: varsayılan kapalı, bileşen başına açık onay.

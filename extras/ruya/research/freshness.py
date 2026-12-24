@@ -8,7 +8,7 @@ import sqlite3
 
 from corpus import physical_lines
 from delivery import (_ruya3_changed, _ruya3_conflict, _ruya3_guard, _ruya3_inventory,
-                      _ruya3_policy, _ruya3_read)
+                      _ruya3_policy, _ruya3_read, _ruya3_text)
 
 
 def _fingerprint(value):
@@ -82,7 +82,7 @@ def _safe_delta(c, vault, item, snapshot, inventory, old, files):
             continue
         if path not in files:
             files[path] = _ruya3_read(vault,path)
-        parts = _ruya3_changed(c,snapshot,path,files[path].decode('utf-8-sig'))
+        parts = _ruya3_changed(c,snapshot,path,_ruya3_text(path,files[path]))
         if not parts:
             continue
         if path not in old and _only_reference(parts):

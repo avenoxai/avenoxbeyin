@@ -23,7 +23,7 @@ if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
 from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, ReceiptConflict, RevisionConflict, _fold_privacy_token, _json,
-                      _receipt_lf, _receipt_same_summary, inside_nested_checkout,
+                      _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
 from beyin_v3_index import (applied_keys, dir_key, exclusions as index_exclusions, path_excluded,
@@ -284,6 +284,54 @@ def _parse_yaml_value(value):
 # about the note, so a nested mapping reads exactly as in 3.18.0.
 GATE_KEYS = ('visibility', 'trust', 'trusted', 'remote_allowed')
 COMMA_LIST_KEYS = ('tags', 'aliases')
+# An Obsidian property name may hold spaces (`son tarih: 2027-01-15`). The colon must then end the
+# line or precede whitespace, so prose such as `saat bilgisi 10:30` is not read as a property.
+_SPACED_PROPERTY = re.compile(r'([^\W\d][\w-]*(?: +[\w-]+)+):(?=[ \t]|$)[ \t]*(.*)')
+_GATE_WORDS = (*GATE_KEYS, 'private', 'privacy', 'gizli', 'gizlilik', 'untrusted')
+_GATE_VALUES = ('private', 'gizli', 'untrusted')
+
+
+def _spaced_property(line):
+    """Match a property whose name holds spaces, or None. A name with a privacy or trust word
+    (`is private`, `remote allowed`) or such a value (`erişim izni: private`) is no gate, so its
+    note stays refused rather than opened."""
+    match = _SPACED_PROPERTY.fullmatch(line)
+    if match:
+        words = '_' + re.sub(r'[ _-]+', '_', _fold_privacy_token(match[1])) + '_'
+        value = _fold_privacy_token(re.split(r'[ \t]#', match[2], maxsplit=1)[0].strip(' \t"\''))
+        if value in _GATE_VALUES or any('_' + word + '_' in words for word in _GATE_WORDS):
+            return None
+    return match
+
+
+# The same caution for the rest of the line and the lines below it. A folded name that starts a word
+# with one of these speaks of privacy or trust, in any Turkish or English ending.
+_PRIVATE_NAME = re.compile(r'\b(?:privat|privac|gizl|visib|trust|untrust|confidential|secrets?\b|sensitiv|hassas'
+                           r'|guven(?:il|siz|\b)|remote ?allow)')
+# These name many ordinary things (`özel gün: 2027-05-01`); only a yes or no makes them a mark.
+_OPENNESS_NAME = re.compile(r'\b(?:ozel|kisisel|personal|public|herkes)')
+# Here the no is the private side: `paylaşım izni: yok`, `uzak gönderim: hayır`. A yes opens nothing.
+_ACCESS_NAME = re.compile(r'\b(?:erisim|izin|izn|paylas|gonder|access|shar(?:e|ing)|permission|remote|upload)')
+_NO = frozenset(('false', 'no', 'off', 'none', 'never', 'hayir', 'yok', 'yanlis', 'asla'))
+_YES_NO = _NO | frozenset(('true', 'yes', 'y', 'n', 'on', '0', '1', 'evet', 'var', 'dogru'))
+_PRIVATE_VALUE = re.compile(r'(?:private|gizli|untrusted|confidential|secret|sensitive|personal|(?:kisiye[\W_]+)?ozel|kisisel|hassas)(?:/.*)?')
+
+
+def _says_private(name, value):
+    """Whether a property, read whole, marks its note as private or untrusted without being a gate."""
+    def plain(text):
+        text = unicodedata.normalize('NFKC', str(text))
+        return sensitive_fold(''.join(char for char in text if unicodedata.category(char) != 'Cf'))
+    name = re.sub(r'[ _-]+', ' ', plain(name))
+    if _PRIVATE_NAME.search(name):
+        return True
+    if isinstance(value, dict):
+        return any(_says_private(key, item) for key, item in value.items())
+    # Each part without the quotes, braces or # around it; one greedy step keeps a long value linear.
+    words = [found[0] for item in (value if isinstance(value, list) else [value])
+             for part in re.split(r'[,;|]', plain(item)) if (found := re.search(r'\w(?:.*\w)?', part, re.S))]
+    return any(_PRIVATE_VALUE.fullmatch(word) or _OPENNESS_NAME.search(name) and word in _YES_NO
+               or _ACCESS_NAME.search(name) and word in _NO for word in words)
 
 
 def _mapping_value(sub_key, value):
@@ -314,6 +362,15 @@ def _json_nested_gate_key(metadata):
         else:
             stack.extend(value for value in item if isinstance(value, (dict, list)))
     return None
+
+
+def _repeated_field(lines, header_lines, again, key):
+    """The refusal of a field written twice. Neither value may win silently: one `visibility` could
+    hide the note and the other show it. Line numbers only, so the reason carries nothing of the note."""
+    first = next(i for i, line in enumerate(header_lines) if line.startswith(key + ':'))
+    offset = 1 + next(i for i, line in enumerate(lines) if i and line.strip())  # blank lines were stripped
+    return ValueError(f'unsupported YAML metadata: line {again + offset} repeats the field of line {first + offset}; '
+                      'keep the right one')
 
 
 def _parse_frontmatter(text):
@@ -353,9 +410,11 @@ def _parse_frontmatter(text):
             continue
         # Python's Unicode-aware word class lets localized Obsidian property
         # names start with a letter while still rejecting digits/punctuation.
-        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line)
-        if not match or match[1] in metadata:
+        match = re.fullmatch(r'([^\W\d][\w-]*):[ \t]*(.*)', line) or _spaced_property(line)
+        if not match:
             raise ValueError('unsupported YAML metadata; use JSON frontmatter')
+        if match[1] in metadata:
+            raise _repeated_field(lines, header_lines, index - 1, match[1])
         key, value = match.groups()
         if not value.strip():
             # Obsidian writes empty properties as `key:` and lists as indented `- item` blocks.
@@ -409,6 +468,9 @@ def _parse_frontmatter(text):
             if len(items) > 1:
                 parsed = items
         metadata[key] = parsed
+    # A name with a space was refused before it was read at all: what says "private" must not open now.
+    if any(' ' in key and _says_private(key, value) for key, value in metadata.items()):
+        raise ValueError('unsupported YAML metadata; use JSON frontmatter')
     normalized, warnings, conflict = normalize_privacy_metadata(metadata)
     normalized, trust_warnings = normalize_trust_metadata(normalized)
     return normalized, body, warnings + trust_warnings, conflict
@@ -698,8 +760,9 @@ class SyncEngine:
     def projection_helpers(self):
         return _hash, atomic, render
 
-    def __init__(self, vault_root, state_dir):
-        self.store = MemoryStore(state_dir, vault_root)
+    def __init__(self, vault_root, state_dir, *, busy_timeout=None):
+        options = {} if busy_timeout is None else {"busy_timeout": busy_timeout}
+        self.store = MemoryStore(state_dir, vault_root, **options)
         self.root = self.store.vault_root
         self.state = self.store.state_dir
         self.journal = self.state / 'markdown-journal'
@@ -1474,7 +1537,7 @@ class SyncEngine:
 
     def _scan_receipts(self, db, *, full=False):
         """Re-index receipt sources missing from local state, e.g. after a state reset or on a new device."""
-        self._receipts_unchanged = False
+        self._receipts_unchanged = self._receipts_scanned = False
         try:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
@@ -1558,8 +1621,13 @@ class SyncEngine:
                                  if isinstance(exc, RecursionError) else str(exc)})
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
-        if not warnings and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
+        if warnings or time.time_ns() - stat.st_mtime_ns <= 2_000_000_000:
+            # Drop the stored one too: a source broken in place keeps the directory mtime, and a copy tool
+            # can put back the mtime an earlier signature was stored for.
+            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+        else:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
+        self._receipts_scanned = True
         return warnings, conflicts
 
     def sync(self, full=False, recover_views=False, *, index_only=False, receipt_gate=None):
@@ -1614,6 +1682,34 @@ class SyncEngine:
         finally:
             self._homepage_busy = self._refreshing = False
 
+    def _settle_receipt_scan(self, db, conflicts, view_issues):
+        """Decide whether the next sync has to rescan receipts/ in full.
+
+        A receipt hidden by a directory mtime that did not move surfaces as a view conflict, so a
+        new one asks for a rescan. A conflict that a full rescan already left in place, with the
+        same bytes on disk, asks for no other: one kept manual edit would otherwise make every
+        later sync read every receipt again. Receipt conflicts are only seen by the full scan
+        and keep asking for it.
+        """
+        seen = self._view_issue_state(view_issues) if view_issues and not conflicts else None
+        if seen is not None:
+            if self._receipts_scanned:  # a missing or unreadable receipts/ is neither unchanged nor scanned
+                db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_view_issues',?)", (seen,))
+                return
+            if db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_view_issues' AND value=?", (seen,)).fetchone():
+                return
+        db.execute("DELETE FROM metadata WHERE key='receipt_scan_view_issues'")
+        if conflicts or view_issues:
+            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+
+    def _view_issue_state(self, view_issues):
+        """Fingerprint of the conflicting views, or None when one cannot be read."""
+        try:
+            return _hash(_json(sorted([issue['source'], issue['reason'], _hash(self._path(issue['source'], existing=True).read_bytes())]
+                                      for issue in view_issues)))
+        except (ValueError, OSError):
+            return None
+
     @staticmethod
     def _supersedes_issues(db):
         """Return diagnostics and whether exact ids suffice for topic lookup."""
@@ -1655,7 +1751,8 @@ class SyncEngine:
             if index_only and any(self.journal.glob('*.json')):
                 raise ValueError('pending source operation; run sync first')
             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
-            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full)
+            # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
+            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
             # The layout file is shared through git and can arrive malformed (for
             # example with merge markers). Indexing, receipts and hooks keep working;
             # receipt views stay exactly as they are until the file is valid again.
@@ -1857,10 +1954,7 @@ class SyncEngine:
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
             dead_supersedes, independent = self._supersedes_issues(db)
-            if conflicts or view_issues:
-                # A receipt hidden by a directory mtime that did not move surfaces as a view
-                # conflict; the next sync then rescans receipts/ in full.
-                db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+            self._settle_receipt_scan(db, conflicts, view_issues)
             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
             # informational (the source is safely indexed as private); they don't degrade the sync status.
             degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]
@@ -2229,6 +2323,17 @@ class SyncEngine:
             'for other Markdown files use note-edit with expected_sha256: null and content'
         )
 
+    def _refuse_id_in_use(self, db, source, record_id):
+        """A new note must not take another record's id: sync quarantines every copy of an id."""
+        row = db.execute('SELECT m.source FROM records r LEFT JOIN markdown_sources m ON m.id=r.id '
+                         'WHERE r.id=?', (record_id,)).fetchone()
+        # A row whose file is gone since the last sync does not hold its id.
+        # shortcut: only the index is read, so an id in a file sync has not indexed (moved or added
+        # outside) is not seen; look at the sources too if that comes up.
+        if row and (row[0] is None or (row[0] != source and (self.root / row[0]).is_file())):
+            raise ValueError('record id already in use; edit that note or choose another id '
+                             '(run sync first if its id was just changed)')
+
     def note_create(self, source, text, metadata=None, idempotency_key=None, evidence_refs=None):
         if _MODULE_DIR not in sys.path:
             sys.path.insert(0, _MODULE_DIR)
@@ -2313,11 +2418,12 @@ class SyncEngine:
                 db.execute('BEGIN IMMEDIATE')
                 if path.exists():
                     raise ValueError('source exists; preserve and edit deliberately')
+                record_id = metadata.get('id', 'md-' + _hash(source)[:24])
+                self._refuse_id_in_use(db, source, record_id)
                 if idempotency_file:
                     _journal_idempotency(idempotency_file, journal, fingerprint, 'pending')
                 self._intent(source, None, intended, 'note')
             result = self.sync()
-            record_id = metadata.get('id', 'md-' + _hash(source)[:24])
             if self._source_issues(result, source, record_id):
                 raise RevisionConflict('note requires projection review')
             with self.store._connect() as db:

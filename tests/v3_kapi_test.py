@@ -88,11 +88,39 @@ class Base(unittest.TestCase):
         self.addCleanup(environ.stop)
         for key in CLIENT_ENV:
             os.environ.pop(key, None)
+        # The folders above this root belong to the machine: a stray /tmp/.git there must not
+        # become the project root of a plain test folder (#1771).
+        has_git, above = kapi._has_git, self.root.parents
+        bounded = patch.object(kapi, '_has_git', lambda folder: Path(folder) not in above and has_git(folder))
+        bounded.start()
+        self.addCleanup(bounded.stop)
         self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
 
     def entry(self, folder, project):
         return {'root': os.path.realpath(folder), 'project': project, 'fs_id': kapi.fs_id(folder),
                 'id': 'prj_' + hashlib.sha256(project.encode()).hexdigest()[:24], 'summary': False}
+
+
+class FixtureTest(unittest.TestCase):
+    def test_a_git_marker_above_the_temporary_root_stays_outside_the_tests(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as shared:
+            shared = Path(shared).resolve()
+            (shared / '.git').mkdir()
+            fixture = Base()
+            try:
+                with patch.object(tempfile, 'tempdir', str(shared)):
+                    fixture.setUp()
+                self.assertEqual(fixture.root.parent, shared)
+                plain, app = fixture.root / 'plain', git_init(fixture.root / 'app')
+                plain.mkdir()
+                (app / 'src').mkdir()
+                self.assertEqual(Path(kapi._project_root(plain)), plain)
+                self.assertEqual(Path(kapi._project_root(app / 'src')), app)
+            finally:
+                fixture.doCleanups()
+            # The product still climbs to the marker once the fixture is gone.
+            (shared / 'plain').mkdir()
+            self.assertEqual(Path(kapi._project_root(shared / 'plain')), shared)
 
 
 class ResolverTest(Base):

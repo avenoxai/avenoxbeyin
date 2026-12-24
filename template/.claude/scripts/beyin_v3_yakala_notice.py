@@ -167,7 +167,7 @@ def _card_bytes(path, limit):
 
 def _card_head(path):
     """The first 600 characters of a card, as SessionStart reads them."""
-    text = _card_bytes(path, 2400)[:2400].decode('utf-8', 'ignore')
+    text = _card_bytes(path, 2400)[:2400].decode('utf-8-sig', 'ignore')
     return text.replace('\r\n', '\n').replace('\r', '\n')[:600]
 
 def _parse_card_text(text):
@@ -177,11 +177,30 @@ def _parse_card_text(text):
     end = text.find('\n---', 3)
     if end < 0:
         return {}, text
-    meta = {}
+    meta, lists, items = {}, {}, None
     for line in text[3:end].splitlines():
         match = re.match(r'^([A-Za-z_][\w-]*):\s?(.*)$', line)
         if match:
-            meta[match.group(1)] = _value(match.group(2))
+            key, raw = match.groups()
+            meta[key] = _value(raw)
+            items = lists[key] = None if raw.strip() else []
+        elif items is None or line[:1] not in (' ', '\t', '-'):  # the lines _kept_header keeps with the field
+            items = None
+        elif re.match(r'\s*-(?:\s|$)', line):  # Obsidian saves a list property as `- item` lines
+            items.append([line.lstrip()[1:]])
+        elif items:
+            items[-1].append(line)  # the rest of a long item folded over lines
+        elif line.strip() and not line.lstrip().startswith('#'):
+            items = None  # a nested mapping
+    for key, found in lists.items():
+        values = []
+        for parts in found or ():
+            raw = re.sub(r'^[>|][-+]?\s+', '', ' '.join(part.strip() for part in parts))
+            raw = re.fullmatch(r'''("[^"\\]*(?:\\.[^"\\]*)*"|'[^']*(?:''[^']*)*'|.*?)(?:\s#.*)?''', raw).group(1)
+            if raw:
+                values.append(_value(raw))
+        if values:  # an empty field stays empty text
+            meta[key] = values
     return meta, text[end + 4:].lstrip('\n')
 
 def _card_head_status(head):
