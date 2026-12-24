@@ -1009,7 +1009,10 @@ def _replace(source, destination):
     except PermissionError as exc:
         if getattr(exc, 'winerror', None) not in (5, 32, 33):
             raise
-        from beyin_v3_sync import _safe_replace  # loaded only when needed: the capture window starts without it
+        try:
+            from beyin_v3_sync import _safe_replace  # loaded only when needed: the capture window starts without it
+        except ImportError:  # the hotkey copy that `yakala kur` makes has no vault modules beside it (#501)
+            raise exc from None
         _safe_replace(source, destination)
 
 

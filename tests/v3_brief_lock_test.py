@@ -81,6 +81,22 @@ class BrieflyLockedTargetTest(unittest.TestCase):
                     write()
                     self.assertTrue(path.exists())
 
+    def test_the_hotkey_copy_keeps_the_original_refusal(self):
+        """`yakala kur` copies beyin_v3_yakala.py alone; that copy has no beyin_v3_sync to wait with (#501)."""
+        with tempfile.TemporaryDirectory() as temporary:
+            copy = Path(temporary) / 'beyin_v3_yakala.py'
+            copy.write_bytes(Path(beyin_v3_yakala.__file__).read_bytes())
+            lone = importlib.util.spec_from_file_location('v3_brief_lock_copy', copy)
+            alone = importlib.util.module_from_spec(lone)
+            lone.loader.exec_module(alone)
+            refused = PermissionError(errno.EACCES, 'denied')
+            refused.winerror = 5
+            with patch.dict(sys.modules, {'beyin_v3_sync': None}), \
+                    patch.object(os, 'replace', side_effect=refused), self.assertRaises(PermissionError) as caught:
+                alone._atomic_text(Path(temporary) / 'card.md', 'x')
+            self.assertIs(caught.exception, refused)
+            self.assertEqual([entry.name for entry in Path(temporary).iterdir() if entry.is_file()], [copy.name])
+
     def test_posix_refusal_is_not_retried(self):
         with tempfile.TemporaryDirectory() as temporary:
             for name, (path, write) in self.writers(Path(temporary)).items():
