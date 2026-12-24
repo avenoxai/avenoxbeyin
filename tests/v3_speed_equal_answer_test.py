@@ -223,5 +223,28 @@ print(len(made))
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
+class UnchangedSkillsTest(unittest.TestCase):
+    def test_a_sync_without_a_change_writes_nothing_and_reports_the_same(self):
+        import beyin_v3_skills as skills
+        with tempfile.TemporaryDirectory() as folder:
+            vault, state = Path(folder).resolve() / 'vault', Path(folder).resolve() / 'state'
+            source = vault / '.claude/skills/deneme/SKILL.md'
+            source.parent.mkdir(parents=True)
+            (vault / '.agents/skills').mkdir(parents=True)
+            state.mkdir()
+            source.write_text('---\nname: deneme\n---\nBir\n', encoding='utf-8')
+            skills.sync_skills(vault, state)
+            time.sleep(2.1)  # past the window in which a tree's signature is not trusted yet
+            first = skills.sync_skills(vault, state)
+            before = (state / 'skills.sqlite3').read_bytes()
+            self.assertEqual(skills.sync_skills(vault, state), first)
+            self.assertIn('deneme', first['synced'])
+            self.assertEqual((state / 'skills.sqlite3').read_bytes(), before)
+            source.write_text('---\nname: deneme\n---\n\u0130ki\n', encoding='utf-8')
+            skills.sync_skills(vault, state)
+            self.assertNotEqual((state / 'skills.sqlite3').read_bytes(), before)
+            self.assertEqual((vault / '.agents/skills/deneme/SKILL.md').read_bytes(), source.read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()
