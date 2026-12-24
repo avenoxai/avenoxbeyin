@@ -16,6 +16,7 @@ import unicodedata
 MAX_READ_BYTES = 4 * 1024 * 1024
 MAX_THREADS_BYTES = 2 * 1024 * 1024
 MAX_OPEN_TASKS_SHOWN = 15
+MAX_CARRIED_SHOWN = 15
 MAX_OVERDUE_TASKS_SHOWN = 15
 MAX_UNREADABLE_SHOWN = 15
 
@@ -31,13 +32,16 @@ _TR_ASCII = str.maketrans({
 _NEXT_LINE = re.compile(
     r'(?i)^[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?'
     r'(?:next(?:[ \t]+step)?|sonraki(?:[ \t]+ad[ıi]m)?|s[ıi]radaki(?:[ \t]+ad[ıi]m)?)'
-    r'(?:[ \t]*\([^\n]*?\))?[ \t]*:(?:\*\*)?[ \t]*(.+?)[ \t]*$'
+    r'(?:[ \t]*\([^\n]*?\))?[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$'
 )
 
 _PLACEHOLDER_NEXT = frozenset({'', '-', '—', 'none', '(none)', 'yok', '(yok)', 'n/a', 'tbd'})
 
+# The `(kart: …; arşiv: …)` source note companion-compact adds to an open item it carries.
+_CARRIED_FROM = re.compile(r'[ \t]*\(kart: (?:(?!\(kart: ).)*\)[ \t]*$')
+
 _CLOSED_STATUSES = frozenset({
-    'done', 'cancelled', 'canceled', 'kapandi', 'completed',
+    'done', 'cancelled', 'canceled', 'kapandi', 'kapali', 'completed',
     'tamamlandi', 'iptal', 'closed', 'bitti', 'cozuldu', 'resolved',
     'archived', 'arsivlendi',
 })
@@ -242,9 +246,14 @@ def _group_receipt_sessions(receipt_result: dict) -> list[dict]:
 
 
 def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], bool]:
-    """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards."""
+    """Read active Threads.md Next lines fail-open, obeying privacy, symlink, and fence guards.
+
+    A topic without a Next line gives its first open-work line (`Açık: …`), and the section
+    companion-compact fills gives every item it carried there.
+    """
     try:
         from beyin_v3_triage import _scan_allowed, _scan_exclusion_keys, _thread_topics, _threads_source
+        from beyin_v3_compact import OPEN_HEADING, OPEN_WORDS, _placeholder
         from beyin_v3_sync import parse
     except Exception:
         return [], True
@@ -279,27 +288,47 @@ def _collect_thread_nexts(vault: Path, state: Path | None) -> tuple[list[dict], 
     except (OSError, ValueError, UnicodeError):
         return [], True
 
+    open_line = re.compile(
+        r'[ \t]*(?:[-*+][ \t]+)?(?:\*\*)?(?:A[çÇc][ıiI]k|Open)(?:[ \t]+(?:' + OPEN_WORDS + r')){0,2}'
+        r'[ \t]*(?::(?:\*\*)?|\*\*[ \t]*:)[ \t]*(.+?)[ \t]*$', re.I)
+    carried_title = OPEN_HEADING.lstrip('# ')
+
+    def steps(pattern, body):
+        for line in body.splitlines():
+            match = pattern.match(line)
+            if not match:
+                continue
+            step = match.group(1).strip()
+            if step.startswith('**') and step.endswith('**') and len(step) > 4:
+                step = step[2:-2].strip()
+            step = plain_text(step)
+            if step.casefold() not in _PLACEHOLDER_NEXT and not _placeholder(step):
+                yield step
+
     found = []
     seen = set()
+
+    def add(topic, step, **kind):
+        key = (_turkish_key(topic), _turkish_key(step))
+        if key not in seen:
+            seen.add(key)
+            found.append({'topic': topic, 'next': step, **kind})
+
     try:
         for raw_title, body in _thread_topics(text):
             topic = re.sub(r'(?i)^(?:thread|konu):\s*', '', str(raw_title or '')).strip() or str(raw_title or '').strip()
             topic = plain_text(topic)
-            for line in body.splitlines():
-                match = _NEXT_LINE.match(line)
-                if not match:
-                    continue
-                step = match.group(1).strip()
-                if step.startswith('**') and step.endswith('**') and len(step) > 4:
-                    step = step[2:-2].strip()
-                step = plain_text(step)
-                if step.casefold() in _PLACEHOLDER_NEXT:
-                    continue
-                key = (_turkish_key(topic), _turkish_key(step))
-                if key not in seen:
-                    seen.add(key)
-                    found.append({'topic': topic, 'next': step})
-                break
+            if topic == carried_title:
+                for step in steps(open_line, body):
+                    add(topic, _CARRIED_FROM.sub('', step) or step, carried=True)
+                continue
+            step = next(steps(_NEXT_LINE, body), None)
+            if step is not None:
+                add(topic, step)
+                continue
+            step = next(steps(open_line, body), None)
+            if step is not None:
+                add(topic, step, open=True)
     except Exception:
         return found, True
     return found, False
@@ -722,11 +751,21 @@ def format_human(result: dict) -> str:
     # 2. Bekleyenler
     pending_lines = ['## Bekleyenler']
 
+    carried = 0
     for item in summary.get('thread_nexts') or []:
         topic = plain_text(item.get('topic', ''))
         step = plain_text(item.get('next', ''))
-        if topic and step:
-            pending_lines.append(_ensure_period(f'- Açık konu "{topic}" için sıradaki adım: {step}'))
+        if not topic or not step:
+            continue
+        if item.get('carried'):
+            carried += 1
+            if carried <= MAX_CARRIED_SHOWN:
+                pending_lines.append(_ensure_period(f'- Önceki oturumdan açık kalan iş: {step}'))
+            continue
+        label = 'açık kalan iş' if item.get('open') else 'sıradaki adım'
+        pending_lines.append(_ensure_period(f'- Açık konu "{topic}" için {label}: {step}'))
+    if carried > MAX_CARRIED_SHOWN:
+        pending_lines.append(f'- Önceki oturumlardan {carried - MAX_CARRIED_SHOWN} açık iş daha bulunuyor.')
 
     open_tasks = summary.get('open_tasks') or []
     for task in open_tasks[:MAX_OPEN_TASKS_SHOWN]:

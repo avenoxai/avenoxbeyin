@@ -102,6 +102,27 @@ class SnapshotTest(unittest.TestCase):
                     with self.store._connect() as db:
                         db.execute('UPDATE records SET payload=? WHERE id=?', (original, 'Kurallar.md'))
 
+    def test_crlf_files_open_like_lf_ones(self):
+        v2 = '# Kurallar\n\nİlk 60 satır her oturumda yüklenir.\n\n- RULE_ONE asla silme.\n- RULE_TWO önce sor.\n'
+        latest = companion.LATEST_RULES + '\n' + rules_file(6000)[0]
+        threads = ('## Active Threads\n' + ''.join(
+            f'### Konu {n}\n**Status:** sürüyor\n\nESKI_{n} ' + 'eski paragraf ' * 40 + '\n\n**Next:** adım {n}\n\n'
+            for n in range(6)) + '## Closed Threads\n### Bitti\n')
+        for rules in (v2, latest):
+            with self.subTest(rules=rules[:20]):
+                shown = []
+                for newline in ('\n', '\r\n'):
+                    for name, body in dict(self.bodies, **{'Kurallar.md': rules, 'Threads.md': threads}).items():
+                        self.write(name, body.replace('\n', newline))
+                    shown.append(without_hook_clock(companion.context(self.store, 5000, '0' * 24, 'claude')))
+                self.assertEqual(shown[1], shown[0])
+        for name, body in dict(self.bodies, **{'Kurallar.md': v2.replace('\n', '\r\n')}).items():
+            self.write(name, body)
+        text = section(companion.context(self.store, 5000, '0' * 24, 'claude'), 'Kurallar.md')
+        self.assertIn('RULE_ONE', text)
+        self.assertIn('RULE_TWO', text)
+        self.assertNotIn('60 satır', text)
+
     def test_short_records_hand_their_share_to_a_long_rule_file(self):
         rules, _ = rules_file(45600)
         for name, body in dict(self.bodies, **{'Kurallar.md': rules}).items():

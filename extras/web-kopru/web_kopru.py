@@ -9,6 +9,7 @@ bloklarını ayrıştırır (`ayristir`) ve kurulum durumunu salt okunur denetle
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -426,6 +427,33 @@ def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
     return None, None
 
 
+def _homepage_sources_allowed(
+    vault: Path,
+    raw_bytes: bytes,
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+) -> bool:
+    """A workspace homepage shows values of other notes: each of those must be shareable too.
+
+    The core decides on the index whether the page still stands for its sources (a value removed
+    from its source, another note at the old path, a retired source); then every source passes
+    this pack's own gates. Found by content, so the bytes exported are the bytes the core checked.
+    """
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
+        pages, _ = store._eligible(records=[r for r in store._records() if r.get("source_sha256") == digest])
+    except Exception:  # no index on this machine, a locked or an older one: nothing vouches for the values
+        return False
+    names = {item["source"] for page in pages for item in page.get("homepage_dependencies", [])}
+    for name in names:
+        source = _safe_rel_md_path(vault, name)
+        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[0] is None:
+            return False
+    return bool(pages)
+
+
 def _read_vault_note(
     vault: Path,
     target: Path,
@@ -488,6 +516,11 @@ def _read_vault_note(
     _, secret_count = core["beyin_v3_secrets"].redact(text, state_dir)
     if secret_count > 0:
         skipped.append({"source": rel, "reason": "contains_secret"})
+        return None, None
+
+    if (core["beyin_v3"].MemoryStore._homepage_dependent([dict(record, text=body)])
+            and not _homepage_sources_allowed(vault, raw_bytes, policy, core, state_dir)):
+        skipped.append({"source": rel, "reason": "homepage_source_blocked"})
         return None, None
 
     budget[0] += len(raw_bytes)

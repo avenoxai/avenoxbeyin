@@ -742,6 +742,15 @@ class _SignatureCache:
             self.db.executemany(f'INSERT OR REPLACE INTO source_signatures({self.COLUMNS}) VALUES (?,?,?,?,?,?,?,?)', changed)
 
 
+# Frontmatter that names a record, links it or sets its policy. The secret filter leaves these as
+# written: a masked id, project or reference would point somewhere else. A note's own `source` is
+# not one of them: the index stores the file's path there, so the field holds text, often a URL.
+STRUCTURAL_FIELDS = frozenset((
+    'id', 'kind', 'status', 'project', 'project_id', 'priority', 'revision', 'supersedes', 'evidence_refs', 'refs', 'source_sha256',
+    'workspace_readers', 'completion_contract', 'visibility', 'private', 'trust', 'sensitivity', 'remote_allowed', 'kaynak_guveni',
+    'created_at', 'updated_at', 'due_at', 'due', 'generated', 'event_id', 'session', 'harness'))
+
+
 class SyncEngine:
     # What the last scan skipped on the user's word; None while no index.json exists.
     index_exclusions = None
@@ -823,17 +832,27 @@ class SyncEngine:
                 total_redacted += count
                 protected[field] = redacted_text
 
-        if 'facts' in protected and isinstance(protected['facts'], dict):
-            def _walk_facts(facts_dict):
+        # Every other field a writer fills (summary, tags, aliases, owner, a key of their own) is read
+        # like facts. A structural field keeps its value: masking it would change which record it is.
+        fields = [field for field in protected if field not in STRUCTURAL_FIELDS
+                  and field not in ('title', 'next_action', 'completion_criterion')
+                  and (field != 'facts' or isinstance(protected[field], dict))]
+        if fields:
+            def _walk_facts(facts_dict, prose=False):
                 nonlocal total_redacted
                 result = {}
 
                 def _redact_scalar(value, key):
-                    redacted, count = redact_secrets(value, self.state)
+                    redacted, count = redact_secrets(value, self.state, preserve_status=prose)
                     if count > 0:
                         return redacted, count
-                    _, fallback = redact_secrets(f'{key}: {json.dumps(value, ensure_ascii=False)}', self.state)
-                    if fallback > 0:
+                    quoted = json.dumps(value, ensure_ascii=False)
+                    _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose)
+                    # `description: "Parola: gerekli"` is a status sentence quoted by this probe, not a value
+                    # under a secret's name: in prose the name has to take part in the match, as a label or
+                    # as the header of `Authorization: "Token ..."`, which means nothing under another name.
+                    if fallback > 0 and (not prose or redact_secrets(f'{key}: "Zq7Xw9Kt2Lm4"', self.state)[1]
+                                         or not redact_secrets(f'x: {quoted}', self.state)[1]):
                         return '[REDACTED]', fallback
                     return value, 0
 
@@ -842,7 +861,7 @@ class SyncEngine:
                         result[k], count = _redact_scalar(v, k)
                         total_redacted += count
                     elif isinstance(v, dict):
-                        result[k] = _walk_facts(v)
+                        result[k] = _walk_facts(v, prose)
                     elif isinstance(v, list):
                         new_list = []
                         for item in v:
@@ -851,9 +870,9 @@ class SyncEngine:
                                 new_list.append(item_redacted)
                                 total_redacted += count
                             elif isinstance(item, dict):
-                                new_list.append(_walk_facts(item))
+                                new_list.append(_walk_facts(item, prose))
                             elif isinstance(item, list):
-                                new_list.append(_walk_facts({k: item})[k])
+                                new_list.append(_walk_facts({k: item}, prose)[k])
                             else:
                                 new_list.append(item)
                         result[k] = new_list
@@ -861,23 +880,27 @@ class SyncEngine:
                         result[k] = v
                 return result
 
-            protected['facts'] = _walk_facts(protected['facts'])
+            for field in fields:
+                protected[field] = (_walk_facts(protected[field]) if field == 'facts'
+                                    else _walk_facts({field: protected[field]}, prose=True)[field])
             # A recovery phrase split over the values (a list, a numbered map, one key per
             # word) is in no single string: the masked facts are read together once more, and
             # the part of every string a phrase covers is masked; the rest of a string stays.
-            covered = {}
-            for run in _recovery_phrase_spans(protected['facts']):
-                for path, start, end in run:
-                    covered.setdefault(path, []).append((start, end))
-                total_redacted += 1
-            for path, spans in covered.items():
-                node = protected['facts']
-                for part in path[:-1]:
-                    node = node[part]
-                text = node[path[-1]]
-                for start, end in sorted(spans, reverse=True):
-                    text = text[:start] + '[REDACTED]' + text[end:]
-                node[path[-1]] = text
+            # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
+            for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
+                covered = {}
+                for run in _recovery_phrase_spans({field: protected[field] for field in group}):  # `seed: [...]` keeps its label
+                    for path, start, end in run:
+                        covered.setdefault(path, []).append((start, end))
+                    total_redacted += 1
+                for path, spans in covered.items():
+                    node = protected
+                    for part in path[:-1]:
+                        node = node[part]
+                    text = node[path[-1]]
+                    for start, end in sorted(spans, reverse=True):
+                        text = text[:start] + '[REDACTED]' + text[end:]
+                    node[path[-1]] = text
 
         return self._refuse_or(metadata, protected, total_redacted)
 

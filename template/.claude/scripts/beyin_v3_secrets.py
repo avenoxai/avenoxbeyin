@@ -378,7 +378,10 @@ def _reads_as_prose(value):
 
 def _is_prose_token(match):
     """True when an assignment match is a bare token label that names a word, or a word after a
-    colon that reaches eight characters only because its letters are decomposed (`değişti`)."""
+    colon that reaches eight characters only because its letters are decomposed (`değişti`), or
+    a value this filter already masked: a field written as `"parola": "[REDACTED]"` holds none."""
+    if match.group("value").strip("\\" + _VALUE_MARKS) == '[REDACTED]':
+        return True
     if match.group("sep") != ":":
         return False
     if len(_composed(match.group("value"))) < 8:

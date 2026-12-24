@@ -249,16 +249,23 @@ def save_project_context(state, enabled):
 
 def _visible(record):
     """The default internal audience gate shared with retrieval (_eligible)."""
-    from beyin_v3 import _untrusted, effective_visibility
-    return effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
+    from beyin_v3 import _rejected_inference, _untrusted, effective_visibility
+    return (effective_visibility(record) in ('public', 'internal') and not _untrusted(record)
+            and not _rejected_inference(record))
 
 
-def _fresh(vault, record):
-    """Indexed source still exists inside the vault and matches the indexed hash."""
+def _fresh(vault, record, check_link=None):
+    """Indexed source still exists inside the vault and matches the indexed hash.
+
+    check_link is MemoryStore._link_check(): a note moved into a private or excluded folder can
+    leave a link at its old path, with the indexed path and bytes unchanged until the next sync.
+    """
     from beyin_v3_hygiene import sensitive_source
     if sensitive_source(record.get('source')):
         return False
     try:
+        if check_link is not None:
+            check_link(record['source'])
         target = (vault / record['source']).resolve()
         from beyin_v3 import inside_nested_checkout
         return (target.is_relative_to(vault) and not inside_nested_checkout(vault, target) and target.is_file() and
@@ -307,6 +314,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
         return ''
     import sqlite3
     from datetime import date
+    from beyin_v3_kapi import _name_key
     import beyin_v3_projections as projections
     vault = Path(vault).resolve()
     today = str(today_iso or date.today().isoformat())[:10]
@@ -328,7 +336,7 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
             if found:
                 summary = _one_line(found[1]['summary'], 600)
         current, other_due = [], 0
-        wanted = (project_name or '').strip().casefold()
+        wanted = _name_key((project_name or '').strip())
         if tasks and 'records' in tables:
             records = []
             for (payload,) in db.execute('SELECT payload FROM records ORDER BY id'):
@@ -336,25 +344,29 @@ def project_context(vault, state, project_id, project_name, budget=1200, today_i
                     record = json.loads(payload)
                 except ValueError:
                     continue
-                if isinstance(record, dict) and _visible(record):
+                if isinstance(record, dict):
                     records.append(record)
-            from beyin_v3 import _is_task, _status_word, resolve_supersedes  # ids, paths and [[links]] alike (#201)
-            superseded = resolve_supersedes(records)[0]
+            from beyin_v3 import MemoryStore, _is_task, _status_word
+            # Every trusted record can retire a task, also one this project may not see (#201).
+            store = MemoryStore(state, vault, read_only=True, busy_timeout=0.5)
+            superseded = store._superseded_ids(records)
+            check_link = store._link_check()
             for record in records:
-                if not _is_task(record) or _status_word(record) not in ('active', 'waiting', 'inbox') or record.get('id') in superseded:
+                if (not _is_task(record) or _status_word(record) not in ('active', 'waiting', 'inbox')
+                        or record.get('id') in superseded or not _visible(record)):
                     continue
                 try:
                     due = date.fromisoformat(str(record.get('due_at') or '')[:10]).isoformat()
                 except ValueError:
                     continue
-                if due > today or not _fresh(vault, record):
+                if due > today or not _fresh(vault, record, check_link):
                     continue
                 # An explicit identity is authoritative, including a mismatch or invalid value.
                 # Display-name fallback is only for legacy records without this field.
                 if 'project_id' in record:
                     match = isinstance(record['project_id'], str) and record['project_id'] == project_id
                 else:
-                    match = bool(wanted and str(record.get('project') or '').strip().casefold() == wanted)
+                    match = bool(wanted and _name_key(str(record.get('project') or '').strip()) == wanted)
                 if match:
                     title = _one_line(record.get('title'), 160)
                     if title:
