@@ -1296,6 +1296,8 @@ def human_result(result, command, installed_version=None):
                  'Sır süzgeci: ' + ('açık' if prefs['secret_filter'] else 'kapalı (vault dışından çalışan CLI not, görev, receipt ve checkpoint yazmalarında sır varsa yazma reddedilir; web sayfası, Yakala ve ingest-server kapsamda değil)'),
                  'Surum bildirimi: ' + ('acik' if result.get('update_notifications', {}).get('effective') else 'kapali'),
                  'Proje oturum basi baglami: ' + ('acik' if result.get('project_context') == 'on' else 'kapali')]
+        if result.get('project_context_notice'):
+            lines.append(result['project_context_notice'])
         if result.get('note_language'):
             lines.append('Not dili: ' + plain_text(result['note_language']))
         if result.get('daily_layout') == 'off':
