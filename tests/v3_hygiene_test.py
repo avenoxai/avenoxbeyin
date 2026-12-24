@@ -697,6 +697,17 @@ class InboxReportTest(unittest.TestCase):
         self.assertEqual(reset['inbox_report']['folders'], [])
         self.assertIn('📥 000-Inbox', {row['folder'] for row in json.loads(self.cli('doctor').stdout)['inbox']['folders']})
 
+    def test_documented_inbox_reset_survives_windows_powershell(self):
+        # Windows PowerShell 5.1 drops an empty "" argument, so argparse saw a flag without a value.
+        lines = [line for line in (ROOT / 'docs/v3/PREFERENCES.md').read_text(encoding='utf-8').splitlines()
+                 if 'preferences --inbox-folder' in line and 'listeyi boşalt' in line]
+        self.assertEqual(len(lines), 1)
+        command = lines[0].split('#')[0].split()[3:]
+        self.assertEqual(command, ['--inbox-folder='])
+        self.cli('preferences', '--inbox-folder', 'Yakalama')
+        reset = json.loads(self.cli('preferences', *command).stdout)
+        self.assertEqual(reset['inbox_report']['folders'], [])
+
     def test_human_doctor_and_preferences_show_the_opted_in_report(self):
         spec = importlib.util.spec_from_file_location('beyin_entry_inbox', ROOT / 'scripts/beyin_entry.py')
         entry = importlib.util.module_from_spec(spec)

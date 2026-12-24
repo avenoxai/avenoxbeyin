@@ -296,7 +296,7 @@ Varsayılan kapalıdır. Açıkken `doctor`, adında `inbox` sözcüğü ya da `
 
 ```bash
 python3 beyin.py preferences --inbox-folder "Yakalama" --inbox-folder "📥 Notlar"
-python3 beyin.py preferences --inbox-folder ""   # listeyi boşalt, ad tanımaya dön
+python3 beyin.py preferences --inbox-folder=     # listeyi boşalt, ad tanımaya dön
 ```
 
 Listede olup vault'ta bulunmayan klasör `error: not_found` ile gösterilir. Not sayısı `--inbox-max-items` değerine ya da en eski not `--inbox-max-days` gününe ulaşan klasör `attention` ile işaretlenir; bu yalnız bir sinyaldir, `doctor` durumunu değiştirmez. Hiçbir not taşınmaz, sınıflandırılmaz ve ajan başlatılmaz; işleme kararı senindir. Okunamayan klasör boş sayılmaz, `error` ile listelenir. Companion ve kasa sınıfı klasörler muaftır, nokta klasörler ve sembolik bağlar sayılmaz. Eski sürümler bilinmeyen `hygiene.json` anahtarını reddettiği için ayar runtime klasöründe ayrı bir `inbox-report.json` dosyasında tutulur; rollback diğer hijyen sinyallerini kapatmaz. Kapatmak için `--inbox-report off`.
