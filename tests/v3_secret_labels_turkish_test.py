@@ -9,10 +9,14 @@ the public BIP39 test vectors and hold no funds.
 from pathlib import Path
 import sys
 import tempfile
+import time
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
+import beyin_v3 as runtime  # noqa: E402
+import beyin_v3_jev as advisor  # noqa: E402
 from beyin_v3_preferences import save  # noqa: E402
 from beyin_v3_secrets import redact, secret_field  # noqa: E402
 from beyin_v3_sync import SyncEngine  # noqa: E402
@@ -380,6 +384,127 @@ class RecoveryPhraseListTest(unittest.TestCase):
                 self.assertNotIn('sausage', stored)
                 self.assertNotIn(VALUE, stored)
                 self.assertIn('[REDACTED]', stored)
+
+
+def nfd(text):
+    return unicodedata.normalize('NFD', text)
+
+
+# (text, what the filter leaves of it), in the composed (NFC) spelling. macOS file names and some
+# PDF and web copies hold the decomposed one: `s` + U+0327 instead of `ş`.
+DECOMPOSED_SECRETS = (
+    ('Şifre: ' + VALUE, '[REDACTED]'),
+    ('ŞİFRE: ' + VALUE, '[REDACTED]'),
+    ('Müşteri paneli, şifreniz: ' + VALUE + ' (değiştir)', 'Müşteri paneli, [REDACTED] (değiştir)'),
+    ('**Şifre:** ' + VALUE + ' gün içinde', '**Şifre:** [REDACTED] gün içinde'),
+    ('| Şifre | ' + VALUE + ' | açıklama |', '| Şifre | [REDACTED] | açıklama |'),
+    ('<şifre>' + VALUE + '</şifre>', '<şifre>[REDACTED]</şifre>'),
+    ('özel anahtar: ' + VALUE, '[REDACTED]'),
+    ('Özel anahtar 0x' + 'ab12' * 16 + ' güncel', 'Özel anahtar [REDACTED] güncel'),
+    ('erişim anahtarı: ' + VALUE, '[REDACTED]'),
+    ('DB_ŞİFRE=' + VALUE, '[REDACTED]'),
+    ('{"şifre": "' + VALUE + '", "ölçü": "ağır"}', '{[REDACTED], "ölçü": "ağır"}'),
+    # The value itself starts or ends with a decomposed letter: no half letter stays behind.
+    ('Şifre: Synth3ticş', '[REDACTED]'),
+    ('parola: üç9Synth3tiç, sonra', '[REDACTED], sonra'),
+    ('**şifre:** çSynth3ticğ', '**şifre:** [REDACTED]'),
+)
+DECOMPOSED_PROSE = TURKISH_PROSE + (
+    'Müşteri görüşmesi öğleden sonra; ölçüm sonuçları çoğaltıldı.',
+    'Şifre değiştirme ekranı güncellendi.',
+    'Dosya yaklaşık 5,2 bin token: özetlemeden sonra',
+    'Parola: değişti',
+    'şifre: ölçüldü',
+    '**Şifre:** güncellendi',
+    '| şifre | değiştirildi |',
+    'Şifreler: güncel liste aşağıda',
+)
+
+
+class DecomposedTurkishLabelTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.vault = root / 'vault'
+        self.vault.mkdir()
+        self.state = root / 'state'
+        self.engine = SyncEngine(self.vault, self.state)
+
+    def literals(self, *values):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / 'secret-patterns.txt').write_text('\n'.join(values) + '\n', encoding='utf-8')
+
+    def test_a_decomposed_label_is_masked_like_the_composed_one(self):
+        store = runtime.MemoryStore(self.state, self.vault)
+        for text, expected in DECOMPOSED_SECRETS:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (expected, 1))
+                self.assertEqual(redact(nfd(text), self.state), (nfd(expected), 1))
+                self.assertEqual(redact(nfd(expected), self.state), (nfd(expected), 0))
+                self.assertEqual(secret_field({'text': nfd(text)}, self.state, ''), 'text')
+                with self.assertRaises(ValueError):
+                    advisor._safe(store, {'statement': nfd(text)})
+
+    def test_every_possessive_label_is_masked_decomposed(self):
+        for label in TURKISH_LABELS:
+            for text in (nfd(label.format(VALUE)), nfd('Güncel not: ' + label.format(VALUE)),
+                         nfd(label.format(VALUE)).replace('i', 'i\u200b', 1)):
+                with self.subTest(text=text):
+                    filtered, count = redact(text, self.state)
+                    self.assertEqual(count, 1)
+                    self.assertNotIn(VALUE, filtered)
+
+    def test_decomposed_prose_stays_as_written(self):
+        for text in DECOMPOSED_PROSE:
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, self.state), (text, 0))
+                self.assertEqual(redact(nfd(text), self.state), (nfd(text), 0))
+        for text in ('Şifreniz: değiştirildi.', 'Parolanız: güncellendi.', 'Şifresi: sıfırlanmış.'):
+            with self.subTest(text=text):
+                self.assertEqual(redact(nfd(text), self.state, preserve_status=True), (nfd(text), 0))
+
+    def test_the_write_filter_keeps_the_decomposed_rest_of_the_note(self):
+        save(self.vault, {'secret_filter': True})
+        body = nfd('Müşteri görüşmesi\n\nŞifre: ' + VALUE + '\nŞifre: değiştirildi.\nÖğleden sonra ölçüm.\n')
+        result = self.engine.note_create('notes/ayrisik.md', body)
+        stored = (self.vault / result['source']).read_text(encoding='utf-8')
+        self.assertEqual(result['redacted'], 1)
+        self.assertIn(body.replace(nfd('Şifre: ') + VALUE, '[REDACTED]').strip(), stored)
+
+    def test_custom_literals_match_in_either_unicode_form(self):
+        literal = 'gizliçözümkodu'
+        for stored in (literal, nfd(literal)):
+            self.literals(stored)
+            for text in ('Şu ' + literal + ' öğesi', nfd('Şu ' + literal + ' öğesi')):
+                with self.subTest(stored=ascii(stored), text=ascii(text)):
+                    self.assertEqual(redact(text, self.state), (text.replace(
+                        literal, '[REDACTED]').replace(nfd(literal), '[REDACTED]'), 1))
+            # Dropping the marks instead of composing them would mask this other word.
+            self.assertEqual(redact('gizlicozumkodu', self.state), ('gizlicozumkodu', 0))
+
+    def test_a_custom_literal_still_matches_exactly_as_written(self):
+        # The literal ends in a bare `s` that a mark follows in the text, or is short once composed.
+        for literal, text, expected in (
+                (nfd('kodş') + 'es', 'x ' + nfd('kodşeş') + ' y', 'x [REDACTED] y'),
+                (nfd('şş'), 'x ' + nfd('şş') + ' y', 'x [REDACTED] y'),
+                ('kodes', 'x ' + nfd('kodeş') + ' y', 'x [REDACTED] y')):
+            with self.subTest(literal=ascii(literal)):
+                self.literals(literal)
+                self.assertEqual(redact(text, self.state), (expected, 1))
+
+    def test_a_token_before_a_combining_mark_is_still_masked(self):
+        token = 'ghp_' + 'Q7xK2mN9pL4vR8tZ1wY6sB3dF5hJ0cA2eG4s'
+        self.assertEqual(redact('x ' + token + '\u0327 y', self.state), ('x [REDACTED] y', 1))
+
+    def test_decomposed_runs_stay_linear(self):
+        for text in (nfd('ş') * 150000, 's' + '\u0327\u0301' * 150000, nfd('Şifre: ') * 40000,
+                     nfd('Şifre: ') + nfd('ş') * 150000, 'token: ' + 's' + '\u0327\u0301' * 100000,
+                     nfd('Şifre: ' + VALUE + '\n') * 10000):
+            with self.subTest(text=ascii(text[:12]), length=len(text)):
+                started = time.monotonic()
+                redact(text, self.state)
+                self.assertLess(time.monotonic() - started, 15.0)
 
 
 if __name__ == '__main__':
