@@ -416,8 +416,8 @@ def agent_sync_warnings(warnings):
     could not be applied (`visibility: gizli`, a nested `visibility:`): the user most likely
     meant to hide it. It stays in the list, counted and actionable, without its path.
 
-    A duplicate_id warning names every note that has the id. When one of them is private
-    (`hidden`), it keeps only its kind and reason.
+    A warning marked `hidden` is about a private note (a copied id, a due date): it keeps only its
+    kind and reason.
     """
     warnings = list(warnings or [])
     kept = [w for w in warnings if not (isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")]
@@ -425,7 +425,7 @@ def agent_sync_warnings(warnings):
     kept = [{key: value for key, value in w.items() if key != "source"}
             if isinstance(w, dict) and w.get("kind") == "privacy_refused" else
             {key: w.get(key) for key in ("kind", "reason")}
-            if isinstance(w, dict) and w.get("kind") == "duplicate_id" and w.get("hidden") else w for w in kept]
+            if isinstance(w, dict) and w.get("hidden") else w for w in kept]
     return kept, withheld
 
 
@@ -695,6 +695,39 @@ def _is_task(record):
 
 def _is_closed_task(record):
     return _is_task(record) and _status_word(record) in CLOSED_TASK_STATUSES
+
+
+def iso_date_text(value):
+    """A written date as text that starts YYYY-MM-DD, or None. Also reads YYYY/MM/DD and day-first
+    DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish templates write it. A converted value must be a
+    real date: month-first text such as 12/31/2026 is None instead of becoming 2026-31-12."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    match = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", text)
+    parts = (match[1], match[2], match[3], match[4]) if match else None
+    if parts is None:
+        match = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", text)
+        parts = (match[4], match[3], match[1], match[5]) if match else None
+    if parts is not None:
+        try:
+            datetime(int(parts[0]), int(parts[1]), int(parts[2]))
+        except ValueError:
+            return None
+        text = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
+    return text if re.match(r"^\d{4}-\d{2}-\d{2}", text) else None
+
+
+def unread_due_date(record):
+    """True for a task whose `due_at` holds something no reader can take for a day: it never comes due."""
+    due = record.get("due_at")
+    if due is None or not _is_task(record) or isinstance(due, str) and (not due.strip() or due.strip().startswith("{{")):
+        return False  # empty, or a template placeholder
+    try:
+        date.fromisoformat(str(due)[:10])
+    except ValueError:
+        return True
+    return False
 
 
 def is_due_task(record, today=None):
@@ -2462,26 +2495,11 @@ class MemoryStore:
             # recency tie-break is empty for every note. Non-ISO text would sort as ancient,
             # and file mtime is not a date: synced vaults rewrite it.
             for alias in RECENCY_ALIASES:
-                value = record.get(alias)
-                if isinstance(value, str):
-                    v = value.strip()
-                    # YYYY/MM/DD, or day-first DD.MM.YYYY / DD-MM-YYYY / DD/MM/YYYY as Turkish
-                    # templates write it. A converted value must be a real date: month-first text such
-                    # as 12/31/2026 stays unset instead of becoming 2026-31-12.
-                    m = re.match(r"^(\d{4})/(\d{2})/(\d{2})(.*)$", v)
-                    parts = (m[1], m[2], m[3], m[4]) if m else None
-                    if parts is None:
-                        m = re.match(r"^(\d{2})([-/.])(\d{2})\2(\d{4})(.*)$", v)
-                        parts = (m[4], m[3], m[1], m[5]) if m else None
-                    if parts is not None:
-                        try:
-                            datetime(int(parts[0]), int(parts[1]), int(parts[2]))
-                        except ValueError:
-                            continue
-                        v = f"{parts[0]}-{parts[1]}-{parts[2]}{parts[3]}"
-                    if re.match(r"^\d{4}-\d{2}-\d{2}", v):
-                        record["updated_at"] = v
-                        break
+                if (written := iso_date_text(record.get(alias))) is not None:
+                    record["updated_at"] = written
+                    break
+        if (due := iso_date_text(record.get("due_at"))) is not None:
+            record["due_at"] = due  # every reader of the index compares ISO text; the note keeps its own
         for field in ("project", "kind", "status", "updated_at"):
             # Obsidian writes a property nobody filled in as "project:": unset, not a wrong type.
             if field in record and record[field] is None:

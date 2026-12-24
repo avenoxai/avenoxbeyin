@@ -349,7 +349,7 @@ def _parse_iso_day(raw) -> date | None:
 def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], list[dict], bool]:
     """Collect visible, trusted, open tasks split into non-overdue and overdue lists."""
     try:
-        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility
+        from beyin_v3 import RETIRED_STATUSES, _status_word, _trusted_record, effective_visibility, unread_due_date
         from beyin_v3_hygiene import fold
         from beyin_v3_triage import _heading_title, _unfenced_thread_lines
     except Exception:
@@ -436,6 +436,7 @@ def _collect_tasks(store, db, local_today: date, allowed) -> tuple[list[dict], l
                 'due_date': due_date.isoformat() if due_date is not None else None,
                 'due_today': due_date == local_today,
                 'status': status,
+                **({'due_unread': True} if due_date is None and unread_due_date(record) else {}),
             })
 
     overdue_tasks.sort(key=lambda item: (item['due_date'], _turkish_key(item['title'])))
@@ -779,6 +780,8 @@ def format_human(result: dict) -> str:
             due_part = ' (son tarih: bugün)'
         elif task.get('due_date'):
             due_part = f" (son tarih: {plain_text(task['due_date'])})"
+        elif task.get('due_unread'):
+            due_part = ' (son tarihi okunamadı; 2026-12-31 ya da 31.12.2026 gibi yazın)'
         else:
             due_part = ''
         pending_lines.append(f'- Açık görev: "{title}"{st_part}{due_part}.')

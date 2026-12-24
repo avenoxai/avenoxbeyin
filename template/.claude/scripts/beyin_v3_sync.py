@@ -22,7 +22,7 @@ _MODULE_DIR = str(Path(__file__).resolve().parent)
 if _MODULE_DIR not in sys.path:
     sys.path.insert(0, _MODULE_DIR)
 
-from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, _near_visibility, effective_visibility, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
+from beyin_v3 import (_stat_signature, signature_epoch, source_stat, receipt_forgotten, HARNESSES, MAX_RECEIPT_LINKS, RECEIPT_CLIENT_NAME, RECEIPT_CLIENTS, REJECTED_AT, RETIRED_STATUSES, VALID_VISIBILITIES, MemoryStore, _near_visibility, effective_visibility, unread_due_date, ReceiptConflict, RevisionConflict, _fold_privacy_token, _privacy_name, _trust_denied, _unread_privacy_wish, _json,
                       _receipt_lf, _receipt_same_summary, inside_nested_checkout, sensitive_fold,
                       _marker, _path_redirected, _plain_link, _rejected_inference, _rejection_kind, _status_word, agent_sync_warnings, normalize_privacy_metadata, normalize_trust_metadata, rejected_dependents, resolve_supersedes)
 from beyin_v3_source_paths import EXCLUDED_DIRS, EXCLUDED_FILES, scan_skips_dir, scan_skips_file, stamped_copy
@@ -775,6 +775,7 @@ _PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b
                               r'|unsupported YAML metadata: (?:line \d+|a field) may mean that this note is ')
 # Two notes with one id (Obsidian's "Make a copy" keeps the frontmatter): no copy is picked, so all
 # of them leave the index and the rest of the vault stays usable. One warning per copy.
+DUE_DATE_REASON = 'due_at is not a date, so this task is never shown as due; write it as 2026-12-31 or 31.12.2026'
 DUPLICATE_ID = 'duplicate_id'
 DUPLICATE_ID_REASON = ('duplicate source id; every note that has it is out of the index - delete the extra copy '
                        'or give it an id of its own')
@@ -1691,11 +1692,15 @@ class SyncEngine:
                                          'write the intended character instead') from None
                     for reason in privacy_warnings:
                         warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
+                    undated = unread_due_date(record)
+                    if undated:
+                        warnings.append({'source': relative, 'kind': 'task_date', 'reason': DUE_DATE_REASON,
+                                         **({} if effective_visibility(record) in ('public', 'internal') else {'hidden': True})})
                     if record['id'] in records:
                         repeated(record['id'], records[record['id']], record)
                     source_ids[relative] = record['id']
                     records[record['id']] = record
-                    if cache is not None and not privacy_warnings:
+                    if cache is not None and not privacy_warnings and not undated:
                         cache.read(relative, st, record['id'])
                 except (ValueError, OSError, UnicodeError, RecursionError) as exc:
                     # Whatever this source's bytes cause stays this source's warning; deeply

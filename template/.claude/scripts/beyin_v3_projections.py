@@ -1367,9 +1367,9 @@ def is_receipt_view_conflict(item):
 def is_informational_sync_warning(item):
     """True for a warning whose source is indexed: it keeps the sync succeeded and blocks no write.
 
-    Numbered copy, missing-receipt-source and privacy-frontmatter (#963) warnings are these."""
+    Numbered copy, missing-receipt-source, privacy-frontmatter (#963) and unread due date warnings are these."""
     return isinstance(item, dict) and (str(item.get('reason', '')).startswith('possible file sync copy') or
-                                       item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter'))
+                                       item.get('kind') in ('missing_receipt_source', 'privacy_frontmatter', 'task_date'))
 
 
 def is_actionable_sync_warning(item):

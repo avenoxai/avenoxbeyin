@@ -417,5 +417,47 @@ class HandEditedTaskTest(NotesCase):
             self.engine.update_task('fatura', 2, {'status': 'done'})
 
 
+class TurkishDueDateTest(NotesCase):
+    def task(self, due, extra=''):
+        return header(f'id: fatura\nkind: task\nrevision: 1\nstatus: active\nowner: Ayla\ntitle: Zirkon faturası\ndue_at: {due}{extra}')
+
+    def test_a_day_first_date_comes_due(self):
+        for due in ('20.12.2020', '20/12/2020', '20-12-2020', '2020/12/20', '"20.12.2020"', '20.12.2020 10:30', '2020-12-20'):
+            with self.subTest(due=due):
+                note = self.write('tasks/fatura.md', self.task(due))
+                before = note.read_bytes()
+                result = self.engine.sync()
+                self.assertEqual((result['status'], result['warnings']), ('succeeded', []))
+                self.assertEqual(self.records()['tasks/fatura.md']['due_at'][:10], '2020-12-20')
+                self.assertTrue(beyin_v3.is_due_task(self.records()['tasks/fatura.md']))
+                self.assertIn('Zirkon faturası', json.dumps(self.engine.store.due_tasks_context(), ensure_ascii=False))
+                self.assertIn('"Zirkon faturası" görevinin son tarihi 2020-12-20 idi', self.cli('recap', '--human').stdout)
+                self.assertEqual(note.read_bytes(), before)
+
+    def test_a_date_no_reader_takes_is_said_and_the_task_stays(self):
+        for due in ('yarın', '32.12.2026', '12/31/2026', '2026-13-45', '20.12.26', '[2026-12-20]'):
+            with self.subTest(due=due):
+                self.write('tasks/fatura.md', self.task(due))
+                for _ in range(2):  # on every sync, not only the first
+                    result = self.engine.sync()
+                    self.assertEqual((result['status'], result['indexed']), ('succeeded', 1))
+                    self.assertEqual([(w['source'], w['kind']) for w in result['warnings']], [('tasks/fatura.md', 'task_date')])
+                self.assertIn('son tarihi okunamadı', self.cli('recap', '--human').stdout)
+                self.assertEqual(self.engine.update_task('fatura', self.records()['tasks/fatura.md']['revision'],
+                                                         {'status': 'active'})['id'], 'fatura')
+        for due in ('', '{{date}}', '2026-10-10 sabah'):
+            with self.subTest(due=due):
+                self.write('tasks/fatura.md', self.task(due))
+                self.assertEqual(self.engine.sync()['warnings'], [])
+
+    def test_a_private_task_is_not_named(self):
+        self.write('tasks/Terapi faturasi.md', self.task('yarın', '\nvisibility: private'))
+        self.write('notes/bozuk.md', header('x: {a: 1}'))  # a degraded sync lists its warnings to agents
+        self.assertIn('Terapi', self.cli('sync').stdout)
+        shown = self.cli('context', 'fatura').stdout
+        self.assertIn('task_date', shown)
+        self.assertNotIn('Terapi', shown)
+
+
 if __name__ == '__main__':
     unittest.main()
