@@ -1707,6 +1707,21 @@ def ends(text, budget, *, rules_report=None, repeated=None):
 
 
 CLIP_MARKER = '\n[truncated: read source]\n'
+# Related notes of a "where were we" question in a large vault. Ranking whole notes takes 5 to 7
+# seconds of CPU at 105 MB of passages.json (2 to 3 with its own word counts at hand), the passage
+# search every prompt uses 1.5; above RELATED_WHOLE_NOTES bytes that one answers. Below RELATED_ROOM
+# characters the fields and shortest excerpt of 97 percent of the notes in two such vaults do not fit.
+RELATED_WHOLE_NOTES = 16 * 1024 * 1024
+RELATED_ROOM = 500
+RELATED_LATE = '\n[Related notes: the search ran out of time]\n'
+
+
+def _passage_cache_size(store):
+    try:
+        return (Path(store.state_dir) / 'passages.json').stat().st_size
+    except OSError:
+        return 0
+
 
 # The opening frames each section with a bare line: [source], [Related source: ...],
 # [Knowledge map: ...], Latest receipt (...). A note, a person fact, the map, a receipt
@@ -2345,7 +2360,7 @@ def separate_identity(records, room, report):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0, deadline=None):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
@@ -2353,7 +2368,8 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
     do not establish client delivery, so every source keeps its normal gates and budget.
-    client_used is what the caller puts before this text, in the client's own measure."""
+    client_used is what the caller puts before this text, in the client's own measure.
+    deadline bounds only the search for notes related to query; the rest of the text never waits for it."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2782,7 +2798,19 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
     retrieval_share = max(0, budget - int(budget * .83) - len(extra))
     if query:
         retrieval_budget = min(remaining, retrieval_share) if companion_clipped else remaining
-        ranked = store.context_for(harness, query, project=project, budget_chars=max(0, retrieval_budget - 100))
+        # The handoff above answers a "where were we" question; related notes are an extra. Past the
+        # client's own limit the hook is killed and the handoff is lost with them. So the search stops
+        # in time, and a large vault gets the prompt search, and none where hardly any note fits.
+        ranked, room = {'records': []}, max(0, retrieval_budget - 100)
+        large = _passage_cache_size(store) > RELATED_WHOLE_NOTES
+        if room >= RELATED_ROOM or not large:
+            from beyin_v3 import ContextDeadlineExceeded
+            try:
+                ranked = store.context_for(harness, query, project=project, budget_chars=room, strict=large,
+                                           deadline=deadline)
+            except ContextDeadlineExceeded:
+                if room > len(RELATED_LATE):
+                    extra += RELATED_LATE
     elif remaining > 200:
         if ambient_snapshot and not companion_clipped:
             ranked = store.snapshot_context(project=project, budget_chars=min(1500, max(0, remaining - 100)))

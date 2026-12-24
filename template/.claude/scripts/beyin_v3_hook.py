@@ -46,6 +46,7 @@ EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
 SYNC_WAIT = 1.5  # seconds the prompt hook waits for the source sync before reading the last index
 SEARCH_RESERVE = 2.5  # seconds of HOOK_BUDGET the sync wait leaves for retrieval (#1534)
+RENDER_RESERVE = 0.5  # seconds of HOOK_BUDGET a "where were we" answer keeps after its related-note search
 ANTIGRAVITY_MARKER_REFRESH_SECONDS = 3600  # a message refreshes its conversation marker at most hourly
 UNMATCHED_SHOWN = 8  # prompt words listed as unmatched (#909); each at most 64 characters
 COVERAGE_NOTICE_KEY = 'receipt_coverage_gap'  # once-per-session key (#960), independent of N
@@ -2697,7 +2698,8 @@ def main(*, grant_origin=None, gate=None):
                                                  query, receipt, warning, project=project, report=report,
                                                  rules_project=rules_project, ambient_snapshot=not native_start,
                                                  identity_bytes=identity_bytes,
-                                                 client_used=client_size(args.harness, notice) or 0)
+                                                 client_used=client_size(args.harness, notice) or 0,
+                                                 deadline=started + HOOK_BUDGET - RENDER_RESERVE if query else None)
                     plain = report.get('plain', rendered)
                     lifted[notice, plain] = rendered
                     return plain, report.get('related_records', []), report.get('identity_block', '')

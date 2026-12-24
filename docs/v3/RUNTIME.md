@@ -271,6 +271,18 @@ istisnanın çağrı yığını üzerinden çözülmüş önbelleği bellekte tu
 işleyicisinden sonraya almak tepe RSS değerlerini 1834 ve 1862 MiB'tan
 1441 ve 1400 MiB'a indirdi. Bir saniyelik adımda işlenen kayıt sayısı değişebilir.
 
+### Hatırlama sorusunda ilgili notlar
+
+"Nerede kalmıştık", "son oturumda ne yaptık" gibi soruların yanıtı devir notlarından gelir. İlgili
+notlar bunun ekidir ve onlar için yapılan arama yanıtı geciktiremez (#1534):
+
+- `passages.json` 16 MiB'ı geçmediyse notlar bütün olarak aranır. Daha büyük kasada istemlerin kullandığı
+  pasaj araması çalışır; bütün not araması orada istemcinin 5 saniyelik sınırını aşabiliyordu.
+- Büyük kasada kalan yer 500 karakterin altındaysa arama yapılmaz; notların neredeyse hiçbiri alanları ve en
+  kısa alıntısıyla oraya sığmaz.
+- Arama kancanın süresine bağlıdır. 3,3 saniyede bitmezse kesilir, devir metni gelir ve ilgili notların
+  yerinde `[Related notes: the search ran out of time]` yazar.
+
 ## Validation boundary
 
 The frozen semantic contract and an independent test lane own acceptance. The implementation does not read holdout scenarios or hardcode fixture IDs. Small synthetic lexical gates cannot establish broad language understanding. Real lifecycle delivery, user-facing approval, installer migration, compiler execution and multi-machine reconciliation remain outside this foundation. Existing compiler staging, output allowlists, source hashes and restricted model execution must remain intact if a later migration integrates this store.
