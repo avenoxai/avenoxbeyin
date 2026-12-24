@@ -458,7 +458,7 @@ def linked_root(folders, vault, links, home=None):
         found = link
     from beyin_v3_bridge import refused_root
     # A worktree lies outside the approved root, so its own top has to be narrow enough too.
-    tops = {found['root'], *(_project_root(folder) for folder in folders if not Path(_real(folder)).is_relative_to(found['root']))}
+    tops = {found['root'], *(_project_root(folder) for folder in folders if not _covers(found['root'], _real(folder)))}
     if any(refused_root(Path(top), vault, home) for top in tops):
         return None
     return found

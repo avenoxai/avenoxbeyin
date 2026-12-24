@@ -257,6 +257,17 @@ class ResolverTest(Base):
         self.assertEqual(kapi.match(folder, links), (None, 'stale'))
         self.assertIsNone(kapi.linked_root([folder], self.vault, links))
 
+    def test_another_spelling_of_a_linked_folder_is_not_measured_as_a_worktree(self):
+        # A home kept in git (dotfiles): the linked folder has no checkout of its own, home has.
+        if not case_insensitive(self.root):
+            self.skipTest('case-sensitive volume')
+        git_init(self.home)
+        plain = self.home / 'Notlar' / 'proje'
+        plain.mkdir(parents=True)
+        links = [self.entry(plain, 'proje')]
+        for folder in (plain, self.home / 'notlar' / 'proje'):
+            self.assertEqual(kapi.linked_root([folder], self.vault, links, home=self.home), links[0], folder)
+
     def test_a_worktree_as_wide_as_home_serves_nothing(self):
         links = [self.entry(self.app, 'app')]
         self.worktree(self.home)
