@@ -1,10 +1,12 @@
 """Receipt coverage ratio tests (Issue #78)."""
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -54,6 +56,32 @@ class ReceiptCoverageTest(unittest.TestCase):
         }
         item_path = queue_dir / f"{int(t * 1000)}-{os.urandom(4).hex()}.json"
         item_path.write_text(json.dumps(payload), encoding='utf-8')
+
+    def test_two_workers_can_prepare_a_new_index_at_the_same_time(self):
+        """A second worker that adds the checkpoint columns first must not fail this one's drain."""
+        connect, raced = sqlite3.connect, []
+        SyncEngine(self.vault, self.state)
+
+        class Worker(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql.startswith('ALTER TABLE receipt_checkpoints') and not raced:
+                    raced.append(sql)
+                    with closing(connect(database, timeout=0)) as other:
+                        try:
+                            _checkpoint_schema(other)
+                            other.commit()
+                        except sqlite3.OperationalError as exc:
+                            if 'locked' not in str(exc):
+                                raise
+                return super().execute(sql, *args)
+
+        database = self.state / 'memory.sqlite3'
+        self._enqueue('UserPromptSubmit', 'f' * 24)
+        with patch.object(sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **dict(kwargs, factory=Worker))):
+            result = hook.drain_queue(self.vault, self.state)
+        self.assertTrue(raced)
+        self.assertEqual((result['processed'], result['failed']), (1, 0))
+        self.assertFalse((self.state / 'hook-error.json').exists())
 
     def test_coverage_counts_sessions_with_user_prompt_submit(self):
         """Only sessions with at least one UserPromptSubmit are counted in coverage (Issue #78)."""
