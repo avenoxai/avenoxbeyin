@@ -112,7 +112,7 @@ class FrequencyTest(unittest.TestCase):
                     with self.subTest(seed=seed, step=step, hook=hook, write=write, stopped=stopped):
                         token = runtime._context_deadline.set(time.monotonic() + 600 if hook else None)
                         try:
-                            index = passage.build(self.state, asked, write=write, deadline=0 if stopped else None)
+                            index = passage.build(self.state, asked, write=write, seconds=-1 if stopped else None)
                         except passage.IndexPending:
                             index = None
                         finally:
@@ -225,6 +225,47 @@ class FrequencyTest(unittest.TestCase):
         # What 3.31.0 checks before it takes the saved counts: the version and this hash of the keys in order.
         self.assertEqual(blob['pool'], hashlib.sha256('\n'.join(passage._key(record) for record in pool).encode()).hexdigest())
         self.assertEqual((blob['version'], blob['params']), (passage.CACHE_VERSION, passage._PARAMS))
+
+    def test_edits_left_unsaved_do_not_pile_up_against_the_time_limit(self):
+        """One edit before every prompt, where reading the cache alone takes longer than BUILD_SECONDS."""
+        vault = self.root / 'vault'
+        vault.mkdir()
+        paths = [vault / f'n{number}.md' for number in range(60)]
+        for number, path in enumerate(paths):
+            path.write_text(f'Bahçe sulama notu {number}, domates ve biber.\n', encoding='utf-8')
+        (vault / 'hedef.md').write_text('Nebula kalibrasyon planı: önce mercek ölçülür.\n', encoding='utf-8')
+        engine, now, slow = sync.SyncEngine(vault, self.state), [0.0], dict(_read_cache=10.0, _key=1.0, _passages=0.0)
+        engine.sync()
+
+        def late(name, real):
+            def call(*args):
+                now[0] += slow[name]
+                return real(*args)
+            return patch.object(passage, name, call)
+
+        def prompt():
+            store = runtime.MemoryStore(self.state, vault, read_only=True)
+            result = store.context_for('claude', 'nebula kalibrasyon planı', strict=True, deadline=time.monotonic() + 600)
+            self.assertEqual([record['source'] for record in result['records']], ['hedef.md'])
+            return store._passage_index is not None
+        self.assertTrue(prompt())
+        clock = type('Clock', (), {'monotonic': staticmethod(lambda: now[0])})
+        with late('_read_cache', passage._read_cache), late('_key', passage._key), \
+                late('_passages', passage._passages), patch.object(passage, 'time', clock):
+            saves = 0
+            for number, path in enumerate(paths[:40]):
+                path.write_text(f'Bahçe sulama notu {number} düzeltildi.\n', encoding='utf-8')
+                engine.sync()
+                before = self.cache.read_bytes()
+                with self.subTest(edit=number + 1):
+                    self.assertTrue(prompt(), 'the prompt had no passage index and ranked whole notes')
+                saves += self.cache.read_bytes() != before
+            self.assertEqual(saves, 2)  # an edit takes one note away and adds one: every 17th prompt saves
+            slow['_passages'] = 10.0  # the limit still stops what takes long itself
+            for path in paths[:3]:
+                path.write_text('Bahçe sulama notu yine düzeltildi.\n' + path.name, encoding='utf-8')
+            engine.sync()
+            self.assertFalse(prompt())
 
     def test_a_note_that_leaves_the_pool_leaves_the_counts(self):
         """The real path: notes edited, deleted, moved and made private between prompts of one synced vault."""

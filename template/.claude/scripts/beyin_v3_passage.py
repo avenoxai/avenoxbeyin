@@ -93,8 +93,9 @@ CACHE_VERSION = 3  # 2: each passage also stores its head-only tokens; 3: a ```c
 # write leaves every future turn rebuilding the same tail.
 CACHE_MAX_BYTES = 128 * 1024 * 1024
 MAX_EXCLUDES = 64
-# Tokenising budget per call for records the cache does not know yet. At least one record
-# is always processed, so progress is guaranteed on any machine.
+# Tokenising budget per call for records the cache does not know yet, counted from when the cache is
+# read and those records are known: reading 100 MB can take longer than all of it. At least one
+# record is always processed, so progress is guaranteed on any machine.
 BUILD_SECONDS = 1.0
 # A prompt leaves a correction of the saved index this small to the next one instead of writing the
 # whole cache (100 MB in a vault of 8,000 notes) after every edit.
@@ -821,8 +822,8 @@ def _frequencies(blob, fresh, added):
     return block_df, source_df, None
 
 
-def build(state_dir, pool, write=True, deadline=None, rank=True):
-    """Index for `pool`; raises IndexPending when `deadline` stops a cold build midway.
+def build(state_dir, pool, write=True, seconds=None, rank=True):
+    """Index for `pool`; raises IndexPending when tokenising new records takes more than `seconds`.
 
     rank=False only brings the cache up to date: the returned index holds no passages.
     """
@@ -830,13 +831,19 @@ def build(state_dir, pool, write=True, deadline=None, rank=True):
     before = _signature(path)
     blob = _read_cache(path) or {"records": {}}
     cached = blob["records"]
-    keys, fresh, added, complete = [], {}, {}, True
+    keys, entries, fresh, added, complete = [], [], {}, {}, True
     for record in pool:
         _check_deadline()
         key = _key(record)
         keys.append(key)
         entry = cached.get(key)
-        if not _valid(entry, record["text"]):
+        entries.append(entry if _valid(entry, record["text"]) else None)
+    # Edits a prompt left unsaved are all new again here. Were their time gone before this point,
+    # each prompt would stop after one of them and rank whole notes instead.
+    deadline = None if seconds is None else time.monotonic() + seconds
+    for key, record, entry in zip(keys, pool, entries):
+        if entry is None:
+            _check_deadline()
             if added and deadline is not None and time.monotonic() > deadline:
                 complete = False
                 continue
@@ -910,8 +917,7 @@ def warm(store):
     saved, written = None, True
     while True:
         try:
-            index = build(store.state_dir, candidates, deadline=time.monotonic() + WARM_STEP_SECONDS,
-                          rank=False)
+            index = build(store.state_dir, candidates, seconds=WARM_STEP_SECONDS, rank=False)
             written = index.saved  # it can be finished in memory and still not saved
             stuck = written in (False, OVERSIZED)
             break
@@ -1240,8 +1246,7 @@ def _context_from(store, query, project, audience, statuses, limit, budget_chars
     # store (the hook while a sync is pending or deferred) protects the database, not this cache: without
     # its progress every such turn would rebuild the index from nothing and fall back to whole notes.
     try:
-        index = build(store.state_dir, candidates, write=write,
-                      deadline=time.monotonic() + BUILD_SECONDS)
+        index = build(store.state_dir, candidates, write=write, seconds=BUILD_SECONDS)
     except IndexPending:
         if not fallback_pending:
             raise

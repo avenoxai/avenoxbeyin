@@ -261,7 +261,7 @@ class BackgroundWarmTest(unittest.TestCase):
         token = runtime._context_deadline.set(time.monotonic() + 60)
         try:
             with patch.object(passage, '_passages', meanwhile), self.assertRaises(passage.IndexPending):
-                passage.build(self.state, notes, deadline=0)
+                passage.build(self.state, notes, seconds=-1)
         finally:
             runtime._context_deadline.reset(token)
         self.assertTrue(self.complete())

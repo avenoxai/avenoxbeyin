@@ -184,7 +184,7 @@ class PassageBuildBoundTest(unittest.TestCase):
         self.assertLessEqual(stored, 8 * planted)
         # The next build reads every entry instead of tokenising the notes again.
         started = time.monotonic()
-        index = passage.build(state, notes, write=True, deadline=time.monotonic() - 1)
+        index = passage.build(state, notes, write=True, seconds=-1)
         self.assertLess(time.monotonic() - started, SECONDS)
         self.assertEqual(index.sources, len(notes))
 
@@ -228,7 +228,7 @@ class PassageBuildBoundTest(unittest.TestCase):
         self.assertIsNotNone(blob, 'the cache that was written is rejected when it is read')
         self.assertIn('pool', blob, 'the complete index must be persisted')
         self.assertEqual(len(blob['records']), len(notes))
-        index = passage.build(state, notes, write=True, deadline=time.monotonic() - 1)
+        index = passage.build(state, notes, write=True, seconds=-1)
         self.assertEqual(index.sources, len(notes))
 
     def test_large_cache_avoids_wide_json_and_keeps_dense_unicode_when_needed(self):
