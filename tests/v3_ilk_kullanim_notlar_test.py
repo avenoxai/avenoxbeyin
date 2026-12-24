@@ -101,7 +101,19 @@ class CopiedNoteTest(NotesCase):
         self.write('ekler/plan.txt', 'plan')  # never indexed, and no copy of anything
         for ref in ('notes/boya.md', 'ekler/plan.txt'):
             self.assertEqual(self.engine.receipt('other ' + ref, 'Boya seçildi.', [ref], 'manual')['status'], 'succeeded')
-        self.assertNotIn('sipariş özeti', self.cli('recap').stdout)
+        self.assertNotIn('sipariş özeti', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+
+    def test_receipts_of_the_original_are_withheld_until_the_copy_is_gone(self):
+        copy = self.vault / 'tasks/siparis 1.md'
+        text = copy.read_text(encoding='utf-8')
+        copy.unlink()
+        self.engine.receipt('ilk', 'Zirkon tezgah ölçüldü.', ['tasks/siparis.md'], 'manual')
+        self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.write('tasks/siparis 1.md', text)
+        self.assertNotIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        copy.unlink()
+        self.assertIn('tezgah ölçüldü', json.dumps(json.loads(self.cli('recap').stdout), ensure_ascii=False))
+        self.assertEqual(self.records()['tasks/siparis.md']['id'], 'siparis')
 
     def test_a_private_copy_is_not_named_to_agents(self):
         text = '---\nid: terapi\nvisibility: private\n---\nZirkon seans.\n'
