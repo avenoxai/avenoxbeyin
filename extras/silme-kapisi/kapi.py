@@ -725,8 +725,10 @@ KESINTI = re.compile(r'\[Request interrupted by user[^\]]*\]')
 
 def yazilmadi(kayit):
     """İstemcinin 'kullanıcı yazmadı' dediği kayıt. Telefondan (Remote Control) yazılan mesajda textNotTyped ile
-    mayNotBeTyped birlikte gelir; tek başına textNotTyped, düğmenin ya da ajanın gönderdiği metinde de vardır."""
-    return any(kayit.get(a) for a in YAZILMADI) or bool(kayit.get('textNotTyped') and not kayit.get('mayNotBeTyped'))
+    mayNotBeTyped birlikte true gelir; biri tek başına, düğmenin ya da ajanın gönderdiği metinde de vardır."""
+    ikili = kayit.get('textNotTyped'), kayit.get('mayNotBeTyped')
+    telefon = all(deger is True for deger in ikili)
+    return any(kayit.get(a) for a in YAZILMADI) or any(ikili) and not telefon
 
 
 def temiz(yazi):
