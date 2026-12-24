@@ -272,6 +272,25 @@ class TotalDeadlineTest(unittest.TestCase):
         self.assertIn('Metin', outcome['text'])
 
 
+class TableTextTest(unittest.TestCase):
+    PAGE = ('<html><title>Nüfus</title><body><p>' + 'Uzun makale metni. ' * 15 + '</p><table><tr><th>Yıl</th><th>Kişi</th><th>Şehir</th></tr>'
+            '<tr><td>2023</td><td>1200</td><td>Ankara</td></tr><tr><td>2024<td><td>İzmir</table></body></html>')
+    ROWS = ['Yıl | Kişi | Şehir', '2023 | 1200 | Ankara', '2024 | | İzmir']
+
+    def rows(self, text):
+        return [line.strip() for line in text.splitlines() if '|' in line]
+
+    def test_cells_stay_apart_in_the_plain_http_fallback(self):
+        with patch.object(yakala, '_fetch_html', return_value=self.PAGE):
+            self.assertEqual(self.rows(yakala.via_stdlib('https://kaynak.example/sayfa')), self.ROWS)
+
+    def test_cells_and_rows_stay_apart_for_the_agent_bridge(self):
+        fetched = {'url': 'https://kaynak.example/sayfa', 'body': self.PAGE.encode('utf-8'), 'bytes': len(self.PAGE),
+                   'sha256': '0' * 64, 'content_type': 'text/html; charset=utf-8'}
+        with patch.object(yakala, '_agent_public_get', return_value=fetched):
+            self.assertEqual(self.rows(yakala._agent_fetch_source(fetched['url'])['text']), self.ROWS)
+
+
 class SourceCharsetTest(unittest.TestCase):
     def fetch(self, body, content_type):
         fetched = {'url': 'https://kaynak.example/sayfa', 'body': body, 'bytes': len(body),
