@@ -32,7 +32,7 @@ flowchart TB
 
 Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağlamı kullandığın AI istemcisine verir. Sohbet geçmişinin tamamını kendiliğinden bilgiye dönüştürmez; kalıcı olmasını istediğin şeyi nota yazdırırsın.
 
-> **V3.31.0** Her mesajdaki not araması değişmeyen notları diskten yeniden okumuyor, tek konulu doğal sorular ilgili notu buluyor. `doctor --query` bir istemde hangi proje kuralının geleceğini açıklıyor. İki bilgisayarda kullanılan kasada resmi `AGENTS.md` bloğu güncellemeyi durdurmuyor. İsteğe bağlı Kesin sınırlar eklentisi, işaretlediğin kuralları Claude Code'da gerçek bir engele çeviriyor. [Sürüm notu](docs/v3/releases/3.31.0.md) · [Önceki sürüm](docs/v3/releases/3.30.0.md).
+> **V3.32.0** Büyük kasada mesajların süre sınırına daha az takılıyor ve 3.31.0'dan sonra yarım kalan arama önbelleği arka planda tamamlanıyor. Oturum açılışı dolu kasada da seni tanıtan dosyadan bir parça gösteriyor; hiç tercih kaydetmediysen Claude Code ve Codex'te 8.000 karaktere çıkıyor. `beyin` skill'i daha az metin yüklüyor, `doctor` kancaların ne kadar sürdüğünü yazıyor. İsteğe bağlı Silme kapısı ve Uzun çıktı eklentileri geldi. [Sürüm notu](docs/v3/releases/3.32.0.md) · [Önceki sürüm](docs/v3/releases/3.31.0.md).
 
 <a id="kurulum"></a>
 ## Üç adımda kurulum
