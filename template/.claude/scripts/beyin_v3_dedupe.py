@@ -120,7 +120,10 @@ def save_settings(state, enabled):
             os.chmod(temporary, 0o600)
             json.dump(data, handle)
             handle.write('\n')
-        from beyin_v3_preferences import replace_file
+        try:
+            from beyin_v3_preferences import replace_file
+        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+            replace_file = os.replace
         replace_file(temporary, path)
     finally:
         if temporary and os.path.exists(temporary):

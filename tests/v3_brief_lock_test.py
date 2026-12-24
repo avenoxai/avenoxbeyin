@@ -69,6 +69,18 @@ class BrieflyLockedTargetTest(unittest.TestCase):
                     finally:
                         timer.join()
 
+    def test_an_older_preferences_module_beside_the_writers_still_saves(self):
+        """An interrupted update or a synced vault can leave a preferences module without replace_file."""
+        self.addCleanup(setattr, beyin_v3_preferences, 'replace_file', beyin_v3_preferences.replace_file)
+        del beyin_v3_preferences.replace_file
+        with tempfile.TemporaryDirectory() as temporary:
+            writers = self.writers(Path(temporary))
+            for name in ('hygiene', 'inbox', 'dedupe', 'release state', 'workspaces'):
+                with self.subTest(writer=name):
+                    path, write = writers[name]
+                    write()
+                    self.assertTrue(path.exists())
+
     def test_posix_refusal_is_not_retried(self):
         with tempfile.TemporaryDirectory() as temporary:
             for name, (path, write) in self.writers(Path(temporary)).items():

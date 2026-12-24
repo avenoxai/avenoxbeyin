@@ -226,7 +226,10 @@ def save_inbox_settings(state, changes):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        from beyin_v3_preferences import replace_file
+        try:
+            from beyin_v3_preferences import replace_file
+        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+            replace_file = os.replace
         replace_file(temporary, state / INBOX_SETTINGS_FILE)
     finally:
         try:
@@ -265,7 +268,10 @@ def save_settings(state, changes):
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
             json.dump(dict(schema=1, **result), out, ensure_ascii=False, indent=2)
             out.write('\n'); out.flush(); os.fsync(out.fileno())
-        from beyin_v3_preferences import replace_file
+        try:
+            from beyin_v3_preferences import replace_file
+        except ImportError:  # a 3.33.0 beyin_v3_preferences.py beside this file (interrupted update, rollback)
+            replace_file = os.replace
         replace_file(temporary, state / SETTINGS_FILE)
     finally:
         try:
