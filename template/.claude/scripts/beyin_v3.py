@@ -2562,6 +2562,8 @@ class MemoryStore:
         that synchronization deleted (source removed or no longer valid) keeps its
         audit trail: the snapshot stored in its final delete event sets the
         boundary instead, because there is no current source left to verify.
+        When the file still stands and its unreadable header says private, the
+        trail is withheld: its last snapshot is from before the note was hidden.
         Old snapshots expire under beyin_v3_retention.py; the newest event of a
         current record is always kept (#585).
         """
@@ -2592,6 +2594,14 @@ class MemoryStore:
                     return []
             except (ValueError, OSError, TypeError):
                 return []
+        elif "private" not in allowed:
+            try:  # sync dropped the note but its file stands: the header it cannot read may say private
+                from beyin_v3_sync import _header_says_private
+                source = self.vault_root / self._source(boundary.get("source"))
+                if _header_says_private(source.read_text(encoding="utf-8", errors="replace")):
+                    return []
+            except (ImportError, ValueError, OSError, TypeError):
+                pass  # a removed source keeps its audit trail
         # A deleted record's last snapshot can predate the folding of `Remote_allowed`.
         local_only = normalize_privacy_metadata(boundary)[0].get('remote_allowed') is False
         return [{"sequence": row[0], "event_type": row[1], "record_id": row[2], "revision": row[3],

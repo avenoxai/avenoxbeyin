@@ -84,6 +84,21 @@ class PrivacyFrontmatterTest(unittest.TestCase):
             self.assertNotIn('Visibility', private_records[rel])
             self.assertNotIn('VISIBILITY', private_records[rel])
 
+    def test_history_of_a_note_whose_unreadable_header_says_private_is_withheld(self):
+        for front, shown in (('visibility: private\nplan: {a: [}', False), ('tags:\n- GİZLİ', False),
+                             ('visibility: gizli', False), ('Visibility: "hidden"', False),
+                             ('visibility: public\nplan: {a: [}', True), ('plan: {a: [}', True), (None, True)):
+            with self.subTest(front=front):
+                self.write_note('notes/dava.md', '---\nid: dava\n---\nZirkon HISTORY_CANARY.\n')
+                self.engine.sync()
+                if front is None:
+                    (self.vault / 'notes/dava.md').unlink()
+                else:
+                    self.write_note('notes/dava.md', f'---\nid: dava\n{front}\n---\nZirkon HISTORY_CANARY.\n')
+                self.engine.sync()
+                self.assertEqual(self.records(), [])
+                self.assertEqual('HISTORY_CANARY' in json.dumps(self.engine.store.history('dava')), shown)
+
     def test_private_looking_property_that_hides_nothing_is_said(self):
         hinted = {
             'level.md': 'gizlilik: gizli', 'level-tr.md': 'Gizlilik: Özel', 'view.md': 'GÖRÜNÜRLÜK: GİZLİ',

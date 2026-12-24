@@ -512,12 +512,14 @@ SOURCE_TOO_LARGE = 'source too large to index (over 16 MiB); split it or move it
 # `visibility:`). The user most likely wanted the note hidden, and in Obsidian its path is its
 # title: agent_sync_warnings keeps such a warning without its path, only `sync` names it.
 _PRIVACY_REFUSAL = re.compile(r'invalid visibility\b|nested \w+ is not applied\b')
-_PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)')
+_PRIVACY_WORD = re.compile(r'(?<!\w)(?:private|gizli)(?!\w)|'
+                           r'(?<!\w)visibility["\']?\s*:\W{0,8}(?!(?:public|internal)(?!\w))\w')
 
 
 def _header_says_private(text):
     """True when a refused note's header holds the word itself: `visibility: private` above a line
-    sync cannot read, or `tags:` with an unindented `- gizli`. Its path is withheld the same way."""
+    sync cannot read, or `tags:` with an unindented `- gizli`; or a visibility that is neither
+    public nor internal (`visibility: hidden`). Its path is withheld the same way."""
     lines = text.splitlines()
     if not lines or lines[0].lstrip('\ufeff').strip() != '---':
         return False
