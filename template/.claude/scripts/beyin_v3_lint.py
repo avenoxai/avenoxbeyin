@@ -40,6 +40,7 @@ CLOSING_HASHES_PATTERN = re.compile(r"(?:^|[ \t]+)#+[ \t]*$")
 # Obsidian ignores links and headings inside fenced code and inline code spans.
 # A backtick fence has no backtick after its run: a ```code``` line is an inline span (#228).
 FENCE_PATTERN = re.compile(r" {0,3}(`{3,}(?=[^`\n]*$)|~{3,})")
+BLOCK_ID_PATTERN = re.compile(r"(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$")
 BACKTICK_RUN_PATTERN = re.compile(r"`+")
 
 ARCHIVE_DIR_NAMES = ("arsiv", "arsivler", "archive", "archives")
@@ -124,6 +125,11 @@ def _headings(text):
             title = _blank_inline_code(line)[match.start(1):]
             headings.add(_norm_key(title.strip().rstrip("#").strip()))
     return headings
+
+
+def _block_ids(text):
+    """Obsidian block ids (`text ^id`, or `^id` on its own line), lower-cased as Obsidian compares them."""
+    return {match[1].lower() for _, line in _lines_outside_code(text) for match in BLOCK_ID_PATTERN.finditer(line)}
 
 
 def _heading_anchors(text):
@@ -578,7 +584,7 @@ def lint_vault(vault_root, folder=None, *, state=None):
     outgoing_links = defaultdict(set)
     incoming_links = defaultdict(set)
     all_extracted_count = 0
-    # One read and one parse per target and run: [text, headings, anchors], or None when unreadable.
+    # One read and one parse per target and run: [text, headings, anchors, block ids], or None when unreadable.
     # Re-parsing per link made many links to one large note cost links x target size.
     target_headings = {}
 
@@ -589,12 +595,15 @@ def lint_vault(vault_root, folder=None, *, state=None):
             except (OSError, UnicodeError):
                 target_headings[resolved_path] = None
             else:
-                target_headings[resolved_path] = [text, _headings(text), None]
+                blocks = _block_ids(text) if '^' in text else ()
+                target_headings[resolved_path] = [text, _headings(text), None, blocks]
         entry = target_headings[resolved_path]
         if entry is None:
             return False
         if _norm_key(heading) in entry[1]:
             return True
+        if heading.startswith('^'):
+            return heading[1:].lower() in entry[3]
         if not markdown:
             return False
         if entry[2] is None:

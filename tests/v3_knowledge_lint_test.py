@@ -173,6 +173,15 @@ class KnowledgeLintTest(unittest.TestCase):
         broken = linter.lint_vault(self.vault)['broken_links']
         self.assertEqual({link['raw'] for link in broken}, {'[[b#Dili]]', '[[b#Notlar]]'})
 
+    def test_block_links_resolve_to_block_ids(self):
+        (self.vault / 'b.md').write_text('Sonuç burada. ^olcum-1\n\n- madde\n\n^Liste\n\n2^10 ve a^b\n\n`kod ^satirici`\n\n'
+                                         '```\nörnek ^kod\n```\n', encoding='utf-8')
+        (self.vault / 'a.md').write_text('[[b#^olcum-1]] ![[b#^liste]] [Ölçüm](b.md#^olcum-1)', encoding='utf-8')
+        result = linter.lint_vault(self.vault)
+        self.assertEqual((result['status'], result['broken_links'], result['orphans']), ('ok', [], []))
+        (self.vault / 'a.md').write_text('[[b#^yok]] [[b#^10]] [[b#^b]] [[b#^kod]] [[b#^satirici]] [Yok](b.md#^yok)', encoding='utf-8')
+        self.assertEqual(linter.lint_vault(self.vault)['broken_links_count'], 6)
+
     def test_heading_link_needs_the_heading_on_one_line(self):
         (self.vault / 'b.md').write_text('#\nMissing\n## Var Olan\n', encoding='utf-8')
         (self.vault / 'a.md').write_text('[[b#Missing]] [[b#Var Olan]]', encoding='utf-8')
