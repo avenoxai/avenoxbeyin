@@ -504,6 +504,7 @@ class FlowWithoutFfmpegTest(unittest.TestCase):
         code, output = self.run_inspect(failure, calls, paralel=1, soru="List the dogs.")
         self.assertEqual(len(calls), 2)
         self.assertIn("is not recognized", output)
+        self.assertIn("hata: model tanınmadı, `kontrol` çalıştır", output)
 
     def test_success_without_reading_the_file_is_not_a_clean_slice(self):
         answer = {"status": "SUCCESS", "response": json.dumps({"findings": [], "summary": "nothing"}),
