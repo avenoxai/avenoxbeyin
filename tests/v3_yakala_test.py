@@ -262,6 +262,18 @@ class YakalaUnitTest(unittest.TestCase):
         self.assertEqual(yakala.canonical('https://twitter.com/a/status/42'), yakala.canonical('https://x.com/b/status/42?s=20'))
         self.assertNotEqual(yakala.canonical('https://a.com/x'), yakala.canonical('https://a.com/y'))
 
+    def test_mail_selection_from_a_later_capture_is_extracted(self):
+        url = 'https://mail.google.com/mail/u/0/#inbox/FMfcgz'
+        card_id = yakala.capture(self.vault, url=url, why='bak')['id']
+        read = lambda: yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})
+        self.assertIsNone(read()[0])
+        yakala.capture(self.vault, url=url, why='yalnız not')
+        self.assertIsNone(read()[0])
+        yakala.capture(self.vault, url=url, text='Toplantı 14:00\nbütçe 1500 TL', why='seçtim')
+        self.assertEqual(read()[:2], ('> Toplantı 14:00\n> bütçe 1500 TL', 'secim'))
+        yakala.capture(self.vault, url=url, text='ikinci seçim')
+        self.assertEqual(read()[0], '> Toplantı 14:00\n> bütçe 1500 TL\n\n> ikinci seçim')
+
     def test_clipboard_prefers_wl_paste_on_wayland(self):
         class Tk:
             def clipboard_get(self):

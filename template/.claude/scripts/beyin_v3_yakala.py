@@ -2823,7 +2823,10 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         _safe_network_url(url)
         return via_youtube(url, found, allow_audio, info, state)
     if kind == 'mail':
-        selected = _section(body, 'Secim')
+        # A later capture of the same thread quotes its selection under its own heading.
+        later = [quoted.strip() for note in re.findall(r'^## Yeniden yakalandi \(.*?$(.*?)(?=^## |\Z)', body, re.M | re.S)
+                 for quoted in re.findall(r'(?:^>.*(?:\n|\Z))+', note, re.M)]
+        selected = '\n\n'.join(filter(None, [_section(body, 'Secim'), *later]))
         if selected:
             return selected, 'secim', 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
         return None, None, 'Mail icerigi giris gerektiriyor; Web Clipper ile mail acikken yakala ya da metni secip yakala.'
