@@ -172,7 +172,8 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
 ## Kapsam ve ayrı bütçe
 
 - `SessionStart`, `Stop`, `PreCompact`, `SessionEnd` iletilir. `UserPromptSubmit`
-  hiç iletilmez.
+  varsayılan kurulumda yoktur; yalnız Claude Code'da `--event UserPromptSubmit` ile
+  istenirse kurulur ([ertelenmiş hatırlatma](#ertelenmiş-hatırlatma-isteğe-bağlı)).
 - Claude ve Codex'te `Stop` seçiliyken kurulum ayrıca `PostToolUse` handler'ını
   yalnız dosya düzenleyen araçlara bağlar (`Edit|Write|apply_patch|MultiEdit|NotebookEdit`).
   Bu olay kuyruğa alınmaz, senkronizasyon başlatmaz ve bağlam eklemez; yalnız runtime
@@ -291,12 +292,29 @@ bırakmadıysa ajanın bunu tek cümleyle söylemesi yeterlidir. Receipt öğren
 eder ama `knowledge/` altında not yazılmamışsa aynı tek seferlik bilgi hatırlatması
 gelir. Yalnız okuyan oturum, `stop_hook_active` taşıyan ikinci Stop, manual profil,
 `no_memory: true` ve `BEYIN_V3_NO_RECEIPT_REMINDER=1` engellenmez. Başka projede
-aynı ham oturum kimliği bu işareti göremez. `UserPromptSubmit` alınmadığı için
-`[kaydetme]` istem işareti köprüde okunmaz. Checkpoint yalnız olayın
+aynı ham oturum kimliği bu işareti göremez. Varsayılan kurulumda `UserPromptSubmit`
+alınmadığı için `[kaydetme]` istem işareti köprüde okunmaz. Checkpoint yalnız olayın
 görüldüğünü gösterir; iş sonucu veya görev tamamlanması değildir.
 `doctor --json` içindeki `receipt-gaps.json.checkpoints` alanında proje etiketi
-ve `project_id` bulunur. Prompt olayları alınmadığı için her turun eksiksiz
+ve `project_id` bulunur. Prompt olayları checkpoint yazmadığı için her turun eksiksiz
 receipt kapsamı iddia edilmez. Ajan kayıt yazmadan kapanırsa worker özet uydurmaz.
+
+### Ertelenmiş hatırlatma (isteğe bağlı)
+
+Claude Code'da Stop'un engellenmesi yerine hatırlatmayı sonraki mesajda görmek için
+köprüyü bu olayla kur ve `BEYIN_V3_RECEIPT_REMINDER=context` ayarla:
+
+```sh
+python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --install --event UserPromptSubmit
+```
+
+Tek başına verildiğinde varsayılan dört olaya eklenir; olay kümesi daraltılıyorsa `Stop`
+da seçilmelidir. Kurulunca her mesajda kısa bir Python süreci çalışır. Bu olay kuyruğa
+girmez, checkpoint yazmaz, senkronizasyon veya arama başlatmaz; yalnız aynı oturumun
+bekleyen receipt ya da bağlam doluluğu hatırlatmasını bir kez ekler. Hatırlatma başka
+oturuma taşınmaz: oturum yeni mesaj almadan kapanırsa gösterilmez. Değişken ayarlı değilse
+veya olay kurulu değilse Stop eskisi gibi engeller. Olayı kaldırmak için kurulumu
+`--event UserPromptSubmit` olmadan yinele.
 
 Vault'un kendi Antigravity hook'u (`.agents/hooks.json`) da proje etiketini aynı kuralla,
 ilk `workspacePaths` girdisinden alır. 3.9.0 ve öncesinde vault içindeki Antigravity

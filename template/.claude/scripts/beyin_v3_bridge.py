@@ -47,6 +47,10 @@ EVENTS = ('SessionStart', 'Stop', 'PreCompact', 'SessionEnd')
 # installed command line stays the one older bridges parse, and they answer {} for this event.
 EDIT_EVENT = 'PostToolUse'
 EDIT_MATCHER = 'Edit|Write|apply_patch|MultiEdit|NotebookEdit'
+# Delivers a deferred receipt reminder (BEYIN_V3_RECEIPT_REMINDER=context) on the next prompt
+# (#1581). Installed only when asked for (--event UserPromptSubmit); the installed command line
+# does not name it, so an older bridge still parses that line and answers {} for the event.
+NEXT_PROMPT_EVENT = 'UserPromptSubmit'
 # Antigravity has no SessionEnd/PreCompact; its conversation start and idle Stop are the boundaries.
 # --native-event keeps the two values every bridge since 3.10 parses. SessionStart and PostToolUse
 # handlers carry no --native-event: the bridge reads hookEventName, and the 3.17.0 bridge (the one
@@ -55,6 +59,27 @@ ANTIGRAVITY = {'PreInvocation': 'SessionStart', 'Stop': 'Stop'}
 ANTIGRAVITY_NATIVE = dict(ANTIGRAVITY, SessionStart='SessionStart', PostToolUse=EDIT_EVENT)
 # Mirrors beyin_v3_hook.ANTIGRAVITY_EDIT_MATCHER: the tools whose PostToolUse opens the edit window.
 ANTIGRAVITY_EDIT_MATCHER = '^(?:write_file|edit_file|code_action|write_to_file|replace_file_content|multi_replace_file_content)$'
+
+
+def _prompt_marker(state, payload, suffix):
+    """The per-session receipt-reminders file the hook names after the namespaced session (#1581)."""
+    digest = hashlib.sha256(payload['session_id'].encode('utf-8')).hexdigest()
+    return Path(state) / 'receipt-reminders' / (digest + suffix)
+
+
+def selected_events(harness, chosen=None):
+    """The chosen lifecycle events (default all four), plus NEXT_PROMPT_EVENT only when it was asked for."""
+    chosen = list(dict.fromkeys(chosen or EVENTS))
+    lifecycle = [event for event in chosen if event != NEXT_PROMPT_EVENT] or list(EVENTS)
+    if NEXT_PROMPT_EVENT not in chosen:
+        return lifecycle
+    if harness != 'claude' or 'Stop' not in lifecycle:
+        raise ValueError(f'{NEXT_PROMPT_EVENT} needs --harness claude and the Stop event')
+    return lifecycle + [NEXT_PROMPT_EVENT]
+
+
+def event_arguments(events):
+    return [part for event in events if event != NEXT_PROMPT_EVENT for part in ('--event', event)]
 
 
 def handled_events(harness, events):
@@ -1509,7 +1534,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
         reason = refused_root(p, vault, home)
         if reason:
             raise ValueError(f'Project root is too broad ({reason}): {p}')
-    events = list(dict.fromkeys(events or EVENTS))
+    events = selected_events(harness, events)
 
     target = global_hook_path(harness, home=home)
     settings_path = global_opencode_settings_path(home=home) if harness == 'opencode' else target
@@ -1578,8 +1603,7 @@ def install_bridge(vault, state, harness, roots, events=None, context_chars=1500
                '--state', str(state), '--harness', harness, '--context-chars', str(context_chars)]
     for root in roots:
         command.extend(['--project-root', str(root)])
-    for event in events:
-        command.extend(['--event', event])
+    command.extend(event_arguments(events))
 
     settings_file = snapshot[0]
     if harness != 'antigravity':
@@ -1770,7 +1794,9 @@ def _main(argv=None):
     parser.add_argument('--project-root', type=Path, action='append', help='Project root directory')
     parser.add_argument('--openbot-db', type=Path, help='Inspect an explicit offline, standalone OpenBot SQLite snapshot')
     parser.add_argument('--context-chars', type=int, default=1500, help='Startup instructions only; 0 disables injection')
-    parser.add_argument('--event', choices=EVENTS, action='append', help='Allowed events; default all four lifecycle boundaries')
+    parser.add_argument('--event', choices=(*EVENTS, NEXT_PROMPT_EVENT), action='append',
+                        help='Allowed events; default all four lifecycle boundaries. '
+                             f'{NEXT_PROMPT_EVENT} (Claude, optional) is added to them')
     parser.add_argument('--print-config', action='store_true', help='Print hook groups to merge into global JSON; changes nothing')
     parser.add_argument('--install', action='store_true', help='Install bridge into global hook settings')
     parser.add_argument('--uninstall', action='store_true', help='Uninstall bridge from global hook settings')
@@ -1873,7 +1899,7 @@ def _main(argv=None):
                 reason = refused_root(p, vault)
                 if reason:
                     raise ValueError(f'Project root is too broad ({reason}): {p}')
-        events = list(dict.fromkeys(args.event or EVENTS))
+        events = selected_events(args.harness, args.event)
         if args.harness == 'antigravity':
             events = [event for event in events if event in ANTIGRAVITY.values()]
             if not events:
@@ -1906,8 +1932,7 @@ def _main(argv=None):
                        '--state', str(state), '--harness', args.harness, '--context-chars', str(args.context_chars)]
             for root in roots:
                 command.extend(['--project-root', str(root)])
-            for event in events:
-                command.extend(['--event', event])
+            command.extend(event_arguments(events))
             if args.harness == 'antigravity':
                 # One named hook, as in the vault's .agents/hooks.json.
                 print(json.dumps({'beyin-v3-bridge': antigravity_groups(command, events)}, indent=2))
@@ -1958,8 +1983,12 @@ def _main(argv=None):
                 payload['stop_hook_active'] = True  # a Stop that ends work a Stop hook asked for
             payload.update(hook_event_name=ANTIGRAVITY_NATIVE[native], session_id=conversation)
         event = payload.get('hook_event_name')
-        if event not in handled_events(args.harness, events) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
+        # The installed command line does not name NEXT_PROMPT_EVENT; receiving it means it was installed.
+        prompt_hook = event == NEXT_PROMPT_EVENT and args.harness == 'claude' and 'Stop' in events
+        if not (prompt_hook or event in handled_events(args.harness, events)) or payload.get('no_memory') is True or os.environ.get('BEYIN_V3_INTERNAL') or os.environ.get('BEYIN_V3_SKIP') == '1':
             print(quiet); return 0
+        if event == NEXT_PROMPT_EVENT and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') != 'context':
+            print(quiet); return 0  # the default blocking Stop needs nothing on the prompt
         # The OpenCode service runs in its own directory (home on 2.x) for every session: only the
         # session folder the plugin sends may select a project root, never the process directory.
         if args.harness == 'opencode' and not isinstance(payload.get('cwd'), str):
@@ -2031,6 +2060,23 @@ def _main(argv=None):
             # queues nothing and starts no sync: an external file edit changes nothing in the vault.
             receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command, grant_origin=grant_origin, gate=gate)
             print(quiet); return 0
+        if event == NEXT_PROMPT_EVENT:
+            # Only the deferred reminder: no checkpoint, retrieval or context on the prompt.
+            reminder = receipt_reminder(payload, state, args.harness, event, vault=vault, bridge_cli=command,
+                                        grant_origin=grant_origin, gate=gate)
+            context = reminder.get('context') if isinstance(reminder, dict) else None
+            from beyin_v3_hook import is_synthetic_prompt
+            pending = _prompt_marker(state, payload, '.pending-context-fill')
+            if pending.is_file() and not is_synthetic_prompt(payload):
+                try:
+                    reason = pending.read_text(encoding='utf-8').strip()
+                    pending.unlink()
+                except (OSError, UnicodeError):
+                    reason = ''
+                if reason:
+                    note = 'Reminder from the previous turn: ' + reason
+                    context = context + '\n' + note if context else note
+            print(json.dumps(output_context(args.harness, event, context)) if context else quiet); return 0
         previous_argv, previous_stdin = sys.argv, sys.stdin
         try:
             sys.argv = ['beyin_v3_hook.py', '--vault', str(vault), '--state', str(state),
@@ -2051,6 +2097,14 @@ def _main(argv=None):
             if gate and not reminder and args.harness in ('claude', 'antigravity') and (state / 'context-fill.json').is_file():
                 from beyin_v3_context_fill import context_fill_reminder
                 reminder = context_fill_reminder(payload, state, args.harness, event, transcript_session=original_session)
+                if (reminder and args.harness == 'claude' and os.environ.get('BEYIN_V3_RECEIPT_REMINDER') == 'context'
+                        and _prompt_marker(state, payload, '.prompt').is_file()):
+                    # Deferred like the receipt reminder: the reason (a token count) waits for the next prompt.
+                    try:
+                        _prompt_marker(state, payload, '.pending-context-fill').write_text(reminder['reason'], encoding='utf-8')
+                        reminder = None
+                    except (OSError, KeyError, TypeError):
+                        pass
             if reminder:
                 print(json.dumps(reminder)); return 0
         # Never inject Companion/history into an unrelated repository. The agent
