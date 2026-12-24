@@ -18,7 +18,8 @@ saving the source or claim. Older releases ignore these keys and still read the 
 Turn context is passage based (#83): one long note answers different prompts with different windows
 under the same id and sha. A window is keyed by the hash of its first WINDOW_PREFIX characters, which
 budget clipping never touches (the smallest excerpt keeps 150), so another section of a note already
-seen is still delivered while the same window, clipped or not, is held back.
+seen is still delivered while the same window, clipped or not, is held back. A note delivered in full
+is marked WHOLE instead: every section of that revision is already in the session.
 The ledger keeps at most MAX_RECORDS ids and MAX_WINDOWS windows per id (oldest dropped first), so it
 never outgrows MAX_FILE_BYTES and silently resets; session files older than MAX_AGE_SECONDS are pruned
 on write.
@@ -44,6 +45,7 @@ MAX_AGE_SECONDS = 24 * 3600
 MAX_FILE_BYTES = 262144
 MAX_RECORDS = 512    # ~140 bytes per id with one window: far below MAX_FILE_BYTES
 MAX_WINDOWS = 8      # windows remembered per id
+WHOLE = '*'          # stands for every window of a revision delivered in full
 WINDOW_PREFIX = 150  # beyin_v3.MIN_CONTEXT_TEXT: clipping keeps at least this much of a window
 
 
@@ -202,7 +204,7 @@ def filter_novel(state, harness, session, records, now=None):
         rid = r.get('id')
         sha = r.get('source_sha256')
         entry = delivered.get(rid) if rid and sha else None
-        if entry is not None and entry['sha'] == sha and _window(r) in entry['windows']:
+        if entry is not None and entry['sha'] == sha and (WHOLE in entry['windows'] or _window(r) in entry['windows']):
             duplicates.append(r)
         else:
             novel.append(r)
@@ -293,7 +295,7 @@ def record_delivered(state, harness, session, records, now=None, receipt=None, n
             continue
         before = existing.pop(r['id'], None)  # re-insert: the dict order is the drop order
         windows = before['windows'] if before is not None and before['sha'] == r['source_sha256'] else []
-        window = _window(r)
+        window = WHOLE if r.get('text_truncated') is False else _window(r)
         windows = ([w for w in windows if w != window] + [window])[-MAX_WINDOWS:]
         existing[r['id']] = {'sha': r['source_sha256'], 'windows': windows}
         changed = True

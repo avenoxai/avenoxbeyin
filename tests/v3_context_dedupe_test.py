@@ -101,6 +101,22 @@ class ContextDedupeHookTest(unittest.TestCase):
         self.assertNotIn('knowledge/goplus-quota.md', ctx2)
         self.assertIn('knowledge/postgres-index.md', ctx2)
 
+    def test_other_section_of_a_note_delivered_whole_is_held_back(self):
+        # Alone, the note fits whole. Beside another match only its section does, which the session has seen.
+        self.note_a_path.write_text(
+            '# Greenhouse\n\n## Irrigation\n\n' + 'The irrigation valve opens at dawn on weekdays. ' * 44
+            + '\n\n## Packaging\n\n' + 'The packaging carton is sealed with amber tape. ' * 44, encoding='utf-8')
+        self.note_b_path.write_text(
+            '# Warehouse\n\n' + 'The packaging carton is stacked on the lower shelf. ' * 44, encoding='utf-8')
+        self.sync_engine(self.vault, self.state).sync()
+        self.cli('preferences', '--context-dedupe', 'on')
+        first = self.invoke('UserPromptSubmit', prompt='when does the irrigation valve open')
+        self.assertIn('amber tape', first['hookSpecificOutput']['additionalContext'])
+        second = self.invoke('UserPromptSubmit', prompt='where is the packaging carton')
+        second = second['hookSpecificOutput']['additionalContext']
+        self.assertIn('lower shelf', second)
+        self.assertNotIn('amber tape', second)
+
     def test_dedupe_reinjects_when_source_sha256_changes(self):
         self.cli('preferences', '--context-dedupe', 'on')
         # Turn 1: delivers Note A
@@ -608,6 +624,17 @@ class DedupeLedgerTest(unittest.TestCase):
         d.record_delivered(self.state, 'claude', 's', [self.record('a', other)])
         self.assertEqual(d.filter_novel(self.state, 'claude', 's', [self.record('a', first)])[0], [])
         self.assertEqual(d.filter_novel(self.state, 'claude', 's', [self.record('a', other)])[0], [])
+
+    def test_only_a_whole_delivery_holds_back_the_other_windows(self):
+        d = self.dedupe
+        whole = dict(self.record('a', 'first section\n\nsecond section'), text_truncated=False)
+        part = dict(self.record('b', 'first section'), text_truncated=True)
+        d.record_delivered(self.state, 'claude', 's', [whole, part])
+        others = [dict(self.record(rid, 'second section'), text_truncated=True) for rid in 'ab']
+        novel, dup = d.filter_novel(self.state, 'claude', 's', others)
+        self.assertEqual(([r['id'] for r in novel], [r['id'] for r in dup]), (['b'], ['a']))
+        edited = dict(others[0], source_sha256='b' * 64)
+        self.assertEqual(d.filter_novel(self.state, 'claude', 's', [edited])[0], [edited])
 
     def test_held_back_records_return_their_budget_to_the_new_ones(self):
         from beyin_v3 import pack_context, render_context
