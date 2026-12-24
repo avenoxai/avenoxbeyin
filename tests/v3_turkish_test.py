@@ -381,6 +381,10 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
             with self.subTest(question):
                 self.assertEqual(self.context(question), [])
         self.assertEqual(self.context('Sunucu ekibi konusunu özetle'), ['toplanti'])
+        # Without its marks "konuşulur" begins with "konusu"; it is still not the possessive.
+        self.assertEqual(self.context('Sunucu sogutmasi konusunu ozetle'), [])
+        self.ingest('isaretsiz', 'Sunucu ekibiyle iki konu konusuldu.', 'knowledge/isaretsiz.md')
+        self.assertEqual(self.context('Sunucu soğutması konusunu özetle'), [])
         self.ingest('park', 'Sunucu taşınırken başka araç bulundu, burada park zor.', 'knowledge/park.md')
         for question in ('Sunucu soğutması başkasını göster', 'Sunucu soğutması burasını göster'):
             with self.subTest(question):
@@ -394,6 +398,10 @@ class TurkishCaseAfterPossessiveTest(VaultTestCase):
         self.assertEqual(self.context('Tezimin konusunu ne seçmiştim?'), ['tez'])
         self.assertEqual(self.context('tezimin konusunu ne secmistim'), ['tez'])
         self.assertEqual(self.context('Anahtarın aynısını kime verdik?'), ['anahtar'])
+        for number, form in enumerate(('konusunda', 'konusuna', 'konusunun', 'konusuyla')):
+            self.ingest(f'proje{number}', f'Sergi{number} {form} karar Aylin Hocanın.', f'projects/{number}.md')
+            with self.subTest(form):
+                self.assertEqual(self.context(f'Sergi{number} konusunu ne yaptık?'), [f'proje{number}'])
         # başka and baskı share a stem; only the first is an everyday word.
         self.assertEqual(self.context('Kitabın baskısını ne yaptık?'), ['baski'])
 
