@@ -141,6 +141,21 @@ class CheckpointTest(unittest.TestCase):
                     self.assertNotIn("İş sürüyor.", text)
                     self.assertEqual(text.count("· open-session ·"), 1)
 
+    def test_an_open_code_fence_in_a_list_item_is_closed_at_its_own_indent(self):
+        path = self.comp / "Last-Session.md"
+        for indent in ("  ", "   ", "\t"):
+            with self.subTest(indent=indent):
+                path.write_text("# Last-Session\n", encoding="utf-8")
+                for session, text in (("open-session", "İş sürüyor."), ("open-session", "İş bitti.")):
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": session, "body": text}}, session=session)
+                    run_checkpoint(self.sync, self.vault, self.state, {
+                        "card": {"label": "other", "body": f"- Hata:\n{indent}```\n{indent}Traceback"}}, session="other")
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(f"\n{indent}Traceback\n{indent}```\n<!-- /beyin-checkpoint:", text)
+                self.assertNotIn("İş sürüyor.", text)
+                self.assertEqual(text.count("· open-session ·"), 1)
+
     def test_archiving_a_card_with_an_open_fence_keeps_an_active_card_below_it(self):
         from beyin_v3_parallel import touch
         path = self.comp / "Last-Session.md"
