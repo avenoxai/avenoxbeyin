@@ -265,6 +265,9 @@ class HookOpeningTest(VaultTest):
         self.assertEqual(again, path)
         self.assertLessEqual(len(after), budget)
         self.assertLessEqual(companion.client_size(harness, after) or 0, 10000)
+        own_card = companion.compact_card_notice(store, SESSION)[1] if source == 'compact' else ''
+        if own_card and own_card in before:
+            self.assertIn(own_card, after)  # wherever it stood, it was the session's only whole copy
         before, after = (dict(zip(['head', *parts[1::2]], parts[::2])) for parts in map(SECTION.split, (before, after)))
         self.assertEqual(list(after), list(before))
         names = {label: label.strip('[]').rpartition('/')[2] for label in before}
@@ -320,12 +323,13 @@ class HookOpeningTest(VaultTest):
         self.assertTrue(lifted)
 
     def test_reviewed_vaults_keep_the_contract(self):
-        # The five inputs of the third review (#1239), each over a band around its budget.
+        # The inputs of the third and fourth review (#1239), each over a band around its budget.
         def plain(size):
             return 'plain words here ' * (size // 17)
 
         own = '## 2026-12-19 10:00 · eski ' + OWN + '\n' + plain(100) + '\n'
         quoted = '```md\n' + own + '```\n'
+        own_step = own + 'DO NOT PUBLISH.\n'
         core, rules = '# K\n' + plain(2000), '# R\n' + '- RULE keep this step in every job.\n' * 42
         topic = '## Active Threads\n### Topic\nNext: '
 
@@ -342,6 +346,10 @@ class HookOpeningTest(VaultTest):
                 'Last-Session.md': CARD + plain(1100) + '\n\n' + own, 'Journal.md': '# J\n## 2026-12-01\n' + plain(200)}),
             'long titles': (2511, {
                 'Core.md': '# K\n' + plain(1000), 'Kurallar.md': rules + '- RULE last.\n', 'Threads.md': '## Active Threads\n' + titles}),
+            'the topics quote the own card': (4323, {
+                'Core.md': core, 'Kurallar.md': rules, 'Last-Session.md': CARD + plain(1100) + '\n\n' + own_step,
+                'Threads.md': '## Active Threads\n' + plain(820) + '\n```md\n' + own_step + '```\n' + plain(2000)
+                              + '\n### Topic\nNext: ' + 'x' * 5000 + '\n'}),
             'an archive pointer': (4323, {
                 'Core.md': core, 'Kurallar.md': rules, 'Threads.md': topic + 'x' * 5000 + '\n',
                 'Last-Session.md': CARD + 'Done.\n\n## Previous\nArchive: [[old.md]]\n'}),

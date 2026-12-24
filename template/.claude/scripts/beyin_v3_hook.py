@@ -2798,6 +2798,8 @@ def main(*, grant_origin=None, gate=None):
                     return
             # Every decision above and here reads the opening without the identity's floor (#1239).
             plain, text = text, lifted.get((notice, text), text)
+            if own_notice and own_card in plain and own_card not in text:
+                text = plain  # topics cut for the floor quoted this card, and its copy goes away below
             if own_notice and own_card in plain and own_notice in notice:
                 # A roomy opening already shows the whole card; dropping the copy only shortens it.
                 notice = notice.replace(own_notice, '', 1)
