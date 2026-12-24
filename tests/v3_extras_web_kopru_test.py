@@ -250,6 +250,22 @@ class WebKopruPackTest(unittest.TestCase):
         self.assertEqual({item["reason"] for item in info["skipped"]}, {"privacy_or_trust_blocked"})
         self.assertEqual((info["chars"], info["included_count"]), (before["chars"], before["included_count"]))
 
+    def test_ozet_skips_a_note_that_is_not_utf8_and_says_so(self):
+        comp = self.vault / "🔮 850-Companion"
+        ansi = "# Core\nTürkçe tercih: kısa yaz.\n".encode("cp1254")
+        (comp / "Core.md").write_bytes(ansi)
+        (self.vault / "tasks" / "t-ansi.md").write_bytes("---\nstatus: open\n---\n# Açık iş\n".encode("cp1254"))
+        out = self.base / "ozet.md"
+        res = self.run_cli("ozet", "--vault", str(self.vault), "--out", str(out), "--json")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        info = json.loads(res.stdout)
+        self.assertEqual(sorted((item["source"], item["reason"]) for item in info["skipped"]),
+                         [("tasks/t-ansi.md", "invalid_utf8"), ("🔮 850-Companion/Core.md", "invalid_utf8")])
+        written = out.read_text(encoding="utf-8")
+        self.assertNotIn("\ufffd", written)
+        self.assertIn("Acik Gorev", written)
+        self.assertEqual((comp / "Core.md").read_bytes(), ansi)
+
     def test_ozet_task_title_survives_inline_code_nested_fences_and_json_titles(self):
         notes = {
             "satirici": ("```npm ci```\n# Satir Ici\n", "Satir Ici"),
