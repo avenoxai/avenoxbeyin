@@ -1536,7 +1536,7 @@ class SyncEngine:
 
     def _scan_receipts(self, db, *, full=False):
         """Re-index receipt sources missing from local state, e.g. after a state reset or on a new device."""
-        self._receipts_unchanged = False
+        self._receipts_unchanged = self._receipts_scanned = False
         try:
             receipts_dir = self._path('receipts')
             if not receipts_dir.is_dir():
@@ -1620,8 +1620,13 @@ class SyncEngine:
                                  if isinstance(exc, RecursionError) else str(exc)})
         # Rescan while a source is invalid, and while an entry added in the same timestamp tick
         # (up to 2 s on FAT, 1 s on HFS+) could still hide behind an unchanged mtime.
-        if not warnings and time.time_ns() - stat.st_mtime_ns > 2_000_000_000:
+        if warnings or time.time_ns() - stat.st_mtime_ns <= 2_000_000_000:
+            # Drop the stored one too: a source broken in place keeps the directory mtime, and a copy tool
+            # can put back the mtime an earlier signature was stored for.
+            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+        else:
             db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_signature',?)", (signature,))
+        self._receipts_scanned = True
         return warnings, conflicts
 
     def sync(self, full=False, recover_views=False, *, index_only=False, receipt_gate=None):
@@ -1676,6 +1681,34 @@ class SyncEngine:
         finally:
             self._homepage_busy = self._refreshing = False
 
+    def _settle_receipt_scan(self, db, conflicts, view_issues):
+        """Decide whether the next sync has to rescan receipts/ in full.
+
+        A receipt hidden by a directory mtime that did not move surfaces as a view conflict, so a
+        new one asks for a rescan. A conflict that a full rescan already left in place, with the
+        same bytes on disk, asks for no other: one kept manual edit would otherwise make every
+        later sync read every receipt again. Receipt conflicts are only seen by the full scan
+        and keep asking for it.
+        """
+        seen = self._view_issue_state(view_issues) if view_issues and not conflicts else None
+        if seen is not None:
+            if self._receipts_scanned:  # a missing or unreadable receipts/ is neither unchanged nor scanned
+                db.execute("INSERT OR REPLACE INTO metadata VALUES ('receipt_scan_view_issues',?)", (seen,))
+                return
+            if db.execute("SELECT 1 FROM metadata WHERE key='receipt_scan_view_issues' AND value=?", (seen,)).fetchone():
+                return
+        db.execute("DELETE FROM metadata WHERE key='receipt_scan_view_issues'")
+        if conflicts or view_issues:
+            db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+
+    def _view_issue_state(self, view_issues):
+        """Fingerprint of the conflicting views, or None when one cannot be read."""
+        try:
+            return _hash(_json(sorted([issue['source'], issue['reason'], _hash(self._path(issue['source'], existing=True).read_bytes())]
+                                      for issue in view_issues)))
+        except (ValueError, OSError):
+            return None
+
     @staticmethod
     def _supersedes_issues(db):
         """Return diagnostics and whether exact ids suffice for topic lookup."""
@@ -1717,7 +1750,8 @@ class SyncEngine:
             if index_only and any(self.journal.glob('*.json')):
                 raise ValueError('pending source operation; run sync first')
             completed, recovery_conflicts = ([], []) if index_only else self._recover(db, note_locks)
-            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full)
+            # Recovery replaces the views, the only trace of a receipt the directory mtime hides.
+            receipt_warnings, receipt_conflicts = self._scan_receipts(db, full=full or recover_views)
             # The layout file is shared through git and can arrive malformed (for
             # example with merge markers). Indexing, receipts and hooks keep working;
             # receipt views stay exactly as they are until the file is valid again.
@@ -1919,10 +1953,7 @@ class SyncEngine:
             # A supersedes value that retires nothing is reported, not a degraded scan: no
             # source was excluded and the hook must not warn on every turn about it.
             dead_supersedes, independent = self._supersedes_issues(db)
-            if conflicts or view_issues:
-                # A receipt hidden by a directory mtime that did not move surfaces as a view
-                # conflict; the next sync then rescans receipts/ in full.
-                db.execute("DELETE FROM metadata WHERE key='receipt_scan_signature'")
+            self._settle_receipt_scan(db, conflicts, view_issues)
             # Numbered copy, missing-receipt-source, and privacy-frontmatter normalization warnings are
             # informational (the source is safely indexed as private); they don't degrade the sync status.
             degraded_warnings = [w for w in warnings if not is_informational_sync_warning(w)]

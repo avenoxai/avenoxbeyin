@@ -524,7 +524,8 @@ kurulumda Beyin'in kendi girdisi olarak tanınır ve yenileriyle değiştirilir;
 Kurulumun yapıldığı makine yoksa ya da vault, kapanınca state'i silinen geçici bir ortamda
 kurulduysa `--state` ile verilecek eski klasör de yoktur
 ([#1148](https://github.com/avenoxai/avenoxbeyin/issues/1148)). O zaman bu makinede yeni bir
-kayıt oluştur. Kurucu notlarına dokunmaz, yalnız listelediği kurulum dosyalarını yeniden yazar:
+kayıt oluştur. Kurucu notlarına dokunmaz, yalnız listelediği kurulum dosyalarını yeniden yazar. Vault klasörünü başka bir işletim sistemi hala
+kullanıyorsa bu adımları uygulama, [aşağıdaki bölüme](#aynı-klasörü-iki-işletim-sistemi-kullanıyorsa) bak:
 
 1. Vault'un yedeğini al.
 2. Doğrulanmış paketin kurucusunu önce `--plan` ile çalıştır; bu adım hiçbir şey yazmaz:
@@ -544,6 +545,51 @@ kayıt oluştur. Kurucu notlarına dokunmaz, yalnız listelediği kurulum dosyal
 Vault paketle aynı sürümdeyse liste yalnız yol taşıyan birkaç dosyadır. Vault eski bir sürümde
 kaldıysa `.claude/scripts/` altındaki betikler de listeye girer; adımlar aynıdır. Eski sürümün
 `beyin.py update` komutunu bu vault'ta çalıştırma, paketin kurucusunu kullan.
+
+### Aynı klasörü iki işletim sistemi kullanıyorsa
+
+Bu bölüm, tek bir vault klasörünü sırayla açan iki sistem içindir (ör. Windows ve Linux aynı
+diskten açılıyor, [#1768](https://github.com/avenoxai/avenoxbeyin/issues/1768)). Kurulum
+dosyaları klasörün içindedir ve tek bir sisteme bağlanabilir. Kurulumu ve güncellemeyi yalnız
+birinde yap. İkincisinde kurucu ve `beyin.py update`, kayıt bulamadığı için
+`Unmanaged file conflict` ile durur; bu beklenen davranıştır, dosyaları taşıyarak aşma.
+
+İkinci sistemde `beyin.py`, `.beyin-runtime.json` içindeki yolu açamadığı için o makinenin
+varsayılan state klasörünü kullanır ve her komutta bunu stderr'e yazar. Pin değişmez, ilk `sync`
+indeksi vault'taki Markdown'dan kurar. Klasörü kendin de seçebilirsin; `--state` alt komuttan önce
+yazılır ve uyarıyı susturur. Klasör boş, yeni ya da bu vault'un kendi klasörü olmalıdır:
+
+```text
+python3 beyin.py --state "/yerel/beyin-state" sync
+python3 beyin.py --state "/yerel/beyin-state" context "aranan konu"
+```
+
+`yakala` ve `web` bu bayrağı almaz, `kapi kur` ile `bagla` yalnız varsayılan klasörü kabul eder.
+
+Başka proje klasörlerindeki oturumlar için [genel köprüyü](GLOBAL-BRIDGE.md) `--state` vermeden
+kur: köprünün ajana gösterdiği komut state yolu taşımaz, ikisi de varsayılan klasörde kalır. Köprü
+kullanıcının kendi ayar dosyasına yazılır, vault'taki kurulumu değiştirmez:
+
+```text
+python3 beyin.py bridge --harness claude --project-root "/tam/yol/Projelerim" --install
+```
+
+Köprü vault'un içinde açılan oturumda çalışmaz. Orada ilk sistemin hook'ları kayıtlıdır ve ikinci
+sistemde başlamaz; yukarıdaki komutları elle kullan. Hook'ları ikinci sisteme bağlamak istersen
+`python3 beyin.py hook-reconcile` çalıştırabilirsin, sonucu şudur:
+
+- Claude Code, Antigravity ve Kiro hook'larının tek bir komut alanı vardır. Bu sisteme bağlanınca
+  öbür sistemde çalışmazlar; oraya dönünce orada da `beyin.py hook-reconcile` gerekir. O zamana
+  kadar oradaki güncelleme `Reinstall conflict: managed file changed` ile durur.
+- Öbür sistemin `.beyin-runtime.json` içindeki özel state yolu (`E:\Beyin-State` gibi) ve Codex'in
+  Windows yollarını taşıyan `commandWindows` değeri olduğu gibi kalır. Komut hangi yolu
+  bıraktığını yazar; pin öbür sistemi gösterdiği sürece her çalıştırmada yineler.
+- OpenCode, OMP, Pi ve Hermes eklentileri state'i bu dosyadan okuduğu için ikinci sistemde
+  sessiz kalır.
+
+Vault'u bu makineye **kalıcı** taşıdıysan ve öbür sistem artık kullanmıyorsa
+`hook-reconcile --force` o iki değeri de bu makineye göre yazar. Önceki dosyaların `.bak` kopyası
+yanlarında kalır.
 
 ## Nasıl doğrulandı
 
