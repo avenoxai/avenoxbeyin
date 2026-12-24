@@ -270,6 +270,10 @@ def insana_yaz(rapor, ozet, proje):
 
 
 def main(argv=None):
+    # Windows borusu yerel kod sayfasıyla açılır (ör. cp1252); Türkçe çıktı orada çöker.
+    for akis in (sys.stdout, sys.stderr):
+        if hasattr(akis, "reconfigure"):
+            akis.reconfigure(encoding="utf-8", errors="replace")
     ayrac = argparse.ArgumentParser(description="three.js motoru ön kontrolü")
     ayrac.add_argument("--proje", default=".", help="proje klasörü (node_modules burada aranır)")
     ayrac.add_argument("--json", action="store_true", help="makine okunur çıktı")
