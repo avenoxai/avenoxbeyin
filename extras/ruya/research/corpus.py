@@ -404,7 +404,7 @@ class Exclusions:
                         if any(part.strip().casefold().startswith(("jev istekleri ", "puanlanan "))
                                for part in fields) or canonical(path.stem) in {
                                    "haftalık incelemeler", "stratejik rüyalar", "rüya merkezi"
-                               } and "file:" in line:
+                               } and re.search(r"file:|REPORT\.md|Rapor erişilemiyor", line):
                             continue
                         fields = fields[1:]
                     for field in fields:
@@ -879,6 +879,12 @@ class Survey:
             return True
         except (OSError, LookupError, TypeError, ValueError, RecursionError):
             return False
+
+    def turned_private(self, refs):
+        """Is one of these notes private now, also under a new name? A note that is gone says nothing."""
+        private = {rel for rel, note in self.notes.items() if rel in self.private or note.marked}
+        same = {self.notes[rel].digest for rel in private}
+        return self.gate is None or any(ref["path"] in private or ref.get("source_hash") in same for ref in refs)
 
     def clean(self, text):
         return isinstance(text, str) and not (

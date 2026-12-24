@@ -7,7 +7,6 @@ from datetime import date, datetime, time, timedelta
 from hashlib import sha256
 import json
 import math
-import os
 from pathlib import Path
 import re
 import sqlite3
@@ -121,59 +120,18 @@ def _report(path, label):
     return "Rapor erişilemiyor"
 
 
-WITHDRAWN = "Rapor gizlilik nedeniyle geri çekildi.\n".encode("utf8")
-
-
-def withdraw(folder, expected):
-    """Replace one confirmed copy in its own handle; never follow a swapped path to write."""
-    weekly._directory(folder)
-    status = _load(folder / "status.json")
+def _review_link(folder, label, shown):
+    """Withhold the link of a report while one of its notes is private. The file is the user's and stays as it is."""
     report = folder / "REPORT.md"
-    if (not re.fullmatch(r"(weekly|monthly)-\d{4}-\d{2}-\d{2}", folder.name)
-            or folder.name != f"{status['mode']}-{status['scheduled_for']}" or status["status"] != "ok"
-            or not _plain_file(report) or report.stat().st_size > 8_000_000):
-        raise ValueError("Unsafe report")
-    with report.open("r+b") as stream:
-        if (sha256(stream.read()).hexdigest() != expected or not _plain_file(report)
-                or not os.path.samestat(os.fstat(stream.fileno()), report.lstat())):
-            raise ValueError("Changed report")
-        stream.seek(0)
-        stream.write(WITHDRAWN)
-        stream.truncate()
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
-def _confirmed_private(survey, refs, text):
-    # An incomplete scan or a missing reference can hide a link, never erase a report.
-    return bool(survey and survey.gate is not None and (
-        any(isinstance(ref, dict) and ref.get("path") in survey.private for ref in refs)
-        or survey.exclusions.copied(text.splitlines())))
-
-
-def _review_link(folder, label, counts, shown):
-    """Check old reports against live note permissions without editing the report or its decisions."""
-    report = folder / "REPORT.md"
-    if not _plain_file(report):
-        return "Rapor erişilemiyor"
+    link = _report(report, label)
     try:
-        refs = _load(folder / "sources.json", digest=counts.get("sources_sha256"))["notes"]
-        count = counts["selected_notes"]
-        if (not isinstance(refs, dict) or type(count) is not int or not 0 <= count <= len(refs)
-                or report.stat().st_size > 8_000_000):
-            raise ValueError("Incomplete report evidence")
-        raw = report.read_bytes()
-        if "report_sha256" in counts or "sources_sha256" in counts:
-            if not counts.get("sources_sha256") or counts.get("report_sha256") != sha256(raw).hexdigest():
-                raise ValueError("Changed report")
-        text = raw.decode("utf-8-sig")
-        if raw != WITHDRAWN and shown(list(refs.values()), text):
-            return _report(report, label)
-        if counts.get("report_sha256") and _confirmed_private(shown.survey, refs.values(), text):
-            shown.withdrawals.append((folder, counts, list(refs.values()), text))
-    except (KeyError, OSError, ValueError, TypeError, RecursionError):
-        pass
-    return f"{label} · {HIDDEN}"
+        refs = list(_load(folder / "sources.json")["notes"].values())
+        if not _plain_file(report) or not shown.private(refs):
+            return link
+    except (AttributeError, LookupError, OSError, TypeError, ValueError):
+        return link  # An older or edited report without a readable source list says nothing about its notes.
+    return (f"{label} · bir kaynağı artık özel ya da denetlenemiyor, bağlantı gizlendi. "
+            f"Rapor yerinde duruyor: {folder.name}/REPORT.md")
 
 
 def _section(title, rows, empty="Kayıt yok."):
@@ -251,8 +209,7 @@ class _Shown:
     """
     def __init__(self, vault, state, *, expanded=False):
         self.where = vault, state, expanded
-        self.asked, self.survey = [], None
-        self.withdrawals = []
+        self.asked, self.reports, self.survey = [], [], None
 
     def _survey(self):
         vault, state, expanded = self.where
@@ -269,10 +226,19 @@ class _Shown:
         self.asked.append((refs, texts, answer))
         return answer
 
+    def private(self, refs):
+        """Is a note behind a finished report private now, or can nobody tell because the scan is closed?"""
+        if self.survey is None:
+            self.survey = self._survey()
+        answer = not self.survey or self.survey.turned_private(refs)
+        self.reports.append((refs, answer))
+        return answer
+
     def still(self):
         """Asked right before a page is written. The notes are read again."""
-        survey = self._survey() if self.asked else None
-        return all((bool(survey) and survey.allows(refs, *texts)) == answer for refs, texts, answer in self.asked)
+        survey = self._survey() if self.asked or self.reports else None
+        return (all((bool(survey) and survey.allows(refs, *texts)) == answer for refs, texts, answer in self.asked)
+                and all((not survey or survey.turned_private(refs)) == answer for refs, answer in self.reports))
 
 
 def _research(vault, trial, now, rows, encoder=None, shown=None):
@@ -502,7 +468,7 @@ def _reports(private, project, now, rows, shown):
         counts = status["counts"]
         info = " · ".join(f"{_num(counts.get(key))} {label}" for key, label in fields)
         label = ("Hafta" if mode == "weekly" else "Ay") + " · " + date.fromisoformat(status["period_end"]).isoformat()
-        link = _review_link(folder, label, counts, shown)
+        link = _review_link(folder, label, shown)
         rows["reports"].append(link)
         rows[title].append(f"{link} · {info}")
         coverage = _load(folder / "coverage.json")
@@ -712,11 +678,6 @@ def refresh(*, vault, private, trial, project, now, first=None, encoder=None, st
         if result.get("status") not in ("written", "unchanged") or result["source"] != request["source"]:
             raise RuntimeError("Unverified note update")
         written += result["status"] == "written"
-    for folder, counts, refs, text in shown[1].withdrawals:
-        if _confirmed_private(shown[1]._survey(), refs, text) and permitted():
-            if _load(folder / "status.json")["counts"] == counts:
-                _load(folder / "sources.json", digest=counts["sources_sha256"])
-                withdraw(folder, counts["report_sha256"])
     if written:
         remember_center(vault, trial)
     return dict(written=written, unchanged=len(TITLES)-written)

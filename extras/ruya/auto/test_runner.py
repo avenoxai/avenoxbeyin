@@ -27,22 +27,6 @@ class Flow(unittest.TestCase):
         self.addCleanup(opt.stop)
         self.now=datetime(2026,12,20,12,tzinfo=r.TZ)
 
-    def test_manual_withdraw_targets_only_the_named_period_and_digest(self):
-        folder = self.dest / "weekly-2026-12-20"
-        folder.mkdir()
-        report = folder / "REPORT.md"
-        raw = b"Private example"
-        report.write_bytes(raw)
-        r.atom(folder / "status.json", dict(mode="weekly", scheduled_for="2026-12-20", status="ok"))
-        args = ["runner.py", "withdraw", "weekly", "--date", "2026-12-20", "--sha256"]
-        with patch.object(r.config, "path", return_value=r.HERE), patch.object(r.config, "SETTINGS", {"ok": True}):
-            with patch.object(sys, "argv", args + ["0"*64]):
-                self.assertEqual(r.main(), 2)
-            self.assertEqual(report.read_bytes(), raw)
-            with patch.object(sys, "argv", args + [r.hashlib.sha256(raw).hexdigest().upper()]):
-                self.assertEqual(r.main(), 0)
-            self.assertNotIn(raw, report.read_bytes())
-
     def test_boundaries(self):
         self.assertEqual(r.period("monthly",datetime(2027,1,1,12,30,tzinfo=r.TZ))[1],date(2026,12,31))
         self.assertEqual(r.period("weekly",self.now)[0],date(2026,12,20))
@@ -273,8 +257,6 @@ class Flow(unittest.TestCase):
                 reader.ask.assert_called_once()
                 self.prompt=reader.ask.call_args.args[0]
             self.assertTrue((self.dest/"REPORT.md").is_file())
-            for name, key in (("REPORT.md", "report_sha256"), ("sources.json", "sources_sha256")):
-                self.assertEqual(counts[key], r.hashlib.sha256((self.dest/name).read_bytes()).hexdigest())
             if not monthly:
                 self.assertNotIn(raw[0]["text"],(self.dest/"packet.json").read_text("utf8"))
                 if counts["proposals"] and not real:

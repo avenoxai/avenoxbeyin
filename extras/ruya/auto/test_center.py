@@ -59,12 +59,12 @@ class CenterTests(unittest.TestCase):
         path.mkdir()
         save(path / "status.json", dict(mode="weekly", scheduled_for="2028-12-31", period_end="2028-12-31",
              start="2028-12-31T12:00:00+00:00", status="ok", report="https://example.invalid",
-             counts=dict(proposals=1, open=1, uncertain=0, selected_messages=7, selected_notes=0)))
+             counts=dict(proposals=1, open=1, uncertain=0, selected_messages=7, selected_notes=4)))
         save(path / "packet.json", dict(batch="a" * 64, notes={"secret": "PrivateNote"},
              automation=dict(messages=[self.chat], mapping={}),
              candidates=[dict(topic="Saksı", reason="PrivateReason", confidence="high", kind="learning", source_ids=[self.chat]),
                          dict(topic="password: PrivateValue", confidence="high", kind="open", source_ids=[self.chat])]))
-        save(path / "sources.json", dict(notes={}, messages={"m": "PrivateSource"}))
+        save(path / "sources.json", {"n": "PrivateSource"})
         save(path / "coverage.json", dict(scope=dict(jev=dict(status="ok", eligible=7, attempted=6, scored=5,
              failed=1, flagged=2, astra=4, caught=2, missed=1, unmeasured=1, requests=2, usage={})),
              usage=[dict(input_tokens=17, cached_input_tokens=12, output_tokens=3)]))
@@ -102,78 +102,80 @@ class CenterTests(unittest.TestCase):
         self.assertIn("Saksı", pages)  # Independent chat decision.
         self.assertEqual(previous, {p: p.read_bytes() for p in path.iterdir()})
 
-    def test_monthly_link_rechecks_copies_and_refuses_changed_files(self):
+    def report(self, *sources):
+        """A finished monthly report over real notes."""
         folder = self.private / "monthly-2028-12-01"
         folder.mkdir()
-        report, sources = folder / "REPORT.md", folder / "sources.json"
-        sentence = "Kuzey raftaki orkide satılacak."
-        report.write_text(sentence, encoding="utf8")
-        save(sources, dict(notes={}))
-        counts = dict(selected_notes=0, report_sha256=sha256(report.read_bytes()).hexdigest(),
-                      sources_sha256=sha256(sources.read_bytes()).hexdigest())
+        (folder / "REPORT.md").write_text("Damla hattı bitti, sırada gübre planı var.", encoding="utf-8")
+        save(folder / "sources.json", dict(notes={f"n{i}": dict(
+            path=rel, source_hash=sha256((self.vault / rel).read_bytes()).hexdigest()) for i, rel in enumerate(sources)}))
         save(folder / "status.json", dict(mode="monthly", scheduled_for="2028-12-01", period_end="2028-11-30",
-             start="2028-12-01T12:00:00+00:00", status="ok", counts=counts))
+             start="2028-12-01T12:00:00+00:00", status="ok", counts=dict(goals=2, stalled=1, patterns=0, lessons=1)))
         save(folder / "coverage.json", dict(usage=[]))
-        self.assertIn(report.as_uri(), center.render(**self.args)[center.MONTH])
-        for path in (report, sources):
-            original = path.read_bytes()
-            path.write_bytes(original + b" ")
-            self.assertNotIn(report.as_uri(), center.render(**self.args)[center.MONTH])
-            self.assertEqual(path.read_bytes(), original + b" ")
-            path.write_bytes(original)
-        self.source("knowledge/Lale.md", sentence, remote_allowed=False)
-        self.assertNotIn(report.as_uri(), center.render(**self.args)[center.MONTH])
+        return folder / "REPORT.md"
 
-    def test_withdraw_only_unchanged_generated_reports_on_confirmed_private_sources(self):
-        folder = self.weekly()
-        report, sources, status = (folder/name for name in ("REPORT.md", "sources.json", "status.json"))
-        rel = "knowledge/Plan.md"
-        self.source(rel, remote_allowed=False)
-        save(sources, dict(notes={"n": dict(path=rel)}))
-        meta = center._load(status)
-        meta["counts"].update(selected_notes=1, report_sha256=sha256(report.read_bytes()).hexdigest(),
-                              sources_sha256=sha256(sources.read_bytes()).hexdigest())
-        save(status, meta)
-        protected = {p: p.read_bytes() for p in folder.iterdir() if p != report}
-        original = report.read_bytes()
-        center.render(**self.args)
-        self.assertEqual(report.read_bytes(), original)  # A preview cannot change anything.
+    def linked(self, report):
+        """Refresh the center as the runner does. Says whether the report is linked, and proves it was not touched."""
+        before = report.read_bytes()
         def cli(vault, command, arg):
             if command == "note-read":
                 return dict(source=arg, exists=False, content=None, sha256=None)
             return dict(status="written", source=arg["source"])
         with patch.object(center, "_cli", side_effect=cli):
-            center.refresh(**self.args, permitted=lambda: False)
-            self.assertEqual(report.read_bytes(), original)
-            incomplete = center._Shown(self.vault, self.trial)._survey()
-            incomplete.gate = None  # A partial scan can know this private source but miss others.
-            with patch.object(center._Shown, "_survey", return_value=incomplete):
-                center.refresh(**self.args)
-            self.assertEqual(report.read_bytes(), original)
-            report.write_bytes(original + b"Human edit")
-            center.refresh(**self.args)
-            self.assertEqual(report.read_bytes(), original + b"Human edit")
-            report.write_bytes(original)
-            center.refresh(**self.args)
-            self.assertNotIn(original, report.read_bytes())
-            self.assertEqual(protected, {p: p.read_bytes() for p in folder.iterdir() if p != report})
+            self.assertEqual(center.refresh(**self.args)["written"], 7)
+        self.assertEqual(report.read_bytes(), before)
+        page = center.render(**self.args)[center.MONTH]
+        withheld = "Rapor yerinde duruyor: monthly-2028-12-01/REPORT.md" in page
+        self.assertEqual(report.as_uri() in page, not withheld)
+        return not withheld
 
-    def test_manual_withdrawal_needs_the_current_digest_and_a_single_report_file(self):
-        folder = self.weekly()
-        report = folder / "REPORT.md"
-        original = report.read_bytes()
-        digest = sha256(original).hexdigest()
-        with self.assertRaises(ValueError):
-            center.withdraw(folder, "0"*64)
-        alias = folder / "other.md"
-        alias.hardlink_to(report)
-        with self.assertRaises(ValueError):
-            center.withdraw(folder, digest)
-        self.assertEqual(report.read_bytes(), original)
-        alias.unlink()
-        center.withdraw(folder, digest)
-        self.assertNotIn(original, report.read_bytes())
-        self.assertNotIn(report.as_uri(), center.render(**self.args)[center.HOME])
+    def test_a_report_is_withheld_only_while_a_source_is_private_and_never_changed(self):
+        rel, text = "knowledge/Sera.md", "Damla hattı ölçüldü."
+        file = self.source(rel, text)
+        self.source("knowledge/Bahce.md")
+        report = self.report(rel, "knowledge/Bahce.md")
+        self.assertTrue(self.linked(report))
+        for private in ("---\nremote_allowed: false\n---\n" + text, text + " [private]", "---\ntags: [sera\n---\n" + text):
+            with self.subTest(private=private):  # The last one is a frontmatter somebody is still typing.
+                file.write_text(private, encoding="utf-8")
+                self.assertFalse(self.linked(report))
+                file.write_text(text, encoding="utf-8")
+                self.assertTrue(self.linked(report))
+
+    def test_what_the_user_does_with_a_report_or_an_ordinary_source_keeps_its_link(self):
+        file = self.source("knowledge/Sera.md", "Damla hattı ölçüldü.")
+        report = self.report("knowledge/Sera.md")
+        sentence = report.read_text(encoding="utf-8")
+        self.source("Gunluk.md", sentence, remote_allowed=False)  # Pasted into a private diary.
+        self.assertTrue(self.linked(report))
+        report.write_text(sentence + "\n\nKendi notum.", encoding="utf-8")
+        self.assertTrue(self.linked(report))
+        (self.vault / "Arsiv").mkdir()
+        file.rename(self.vault / "Arsiv/Sera.md")
+        self.assertTrue(self.linked(report))
+        (self.vault / ".beyin-remote.json").write_text('{"local_only_folders":["Arsiv"]}', encoding="utf-8")
+        self.assertFalse(self.linked(report))  # The same note under a new name, in a folder that stays local.
+
+    def test_a_report_without_a_link_does_not_turn_counters_into_center_text(self):
+        from corpus import Exclusions, remember_center
+        self.source("knowledge/Sera.md", remote_allowed=False)
+        report = self.report("knowledge/Sera.md")
+        folder = self.vault / center.ROOT
+        folder.mkdir()
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                if gone:
+                    report.unlink()
+                pages = center.render(**self.args)
+                self.assertIn("1 duraklama", pages[center.MONTH])
+                for title in (center.HOME, center.MONTH):
+                    (folder / f"{title}.md").write_text(pages[title], encoding="utf-8")
+                remember_center(self.vault, self.trial)
+                seen = object.__new__(Exclusions)
+                source = SimpleNamespace(vault=self.vault, history=self.trial, chosen=False, file_bytes=lambda rel: (
+                    self.vault / rel).read_bytes())
+                seen.__init__(source, center_only=True)
+                self.assertFalse(seen.echoes("Bugün serada 1 duraklama var.", seen.center))
 
     def test_separation_links_rates_and_unknowns(self):
         path = self.weekly()
