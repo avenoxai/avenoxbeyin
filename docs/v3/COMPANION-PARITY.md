@@ -263,8 +263,14 @@ Düzeltme dört parçadır:
   yeni devir kartı ve konu özeti alır (#528). Onlardan kalan yer, bilgi haritası, receipt, eski
   kartlar ve kırpılan açılışta gelen vadesi gelmiş görev özeti gibi isteğe bağlı parçalardan önce
   etkin kimliğe gider; kimliğin bu korunan payı bütçenin en çok dörtte biridir (`IDENTITY_SHARE`,
-  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Bu ölçüm de
-  bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
+  #1239). Kurallar, en yeni kart ve konuların sonraki adımları bu paydan etkilenmez. Korunan
+  parçalar bütçeyi doldurduğunda kimlik, bütün paylar dağıtıldıktan sonra son bir adımda bütçenin
+  en çok %8'ine (`FLOORS`) çıkarılır. Yeri boş kalan karakterler, sonra konu özeti verir. Özet en
+  çok dörtte bir (`IDENTITY_TOPIC_SHARE`) ve bir satır (80 karakter) kısalır, tam görünen
+  başlıklarının en az dörtte üçü kalır; bu sınırlar tutmuyorsa ya da konular kısaysa (320 karakterin
+  altı) onlardan yer alınmaz. Açılışın geri kalanı değişmez. Yer bulunamazsa ya da metin istemcinin
+  kendi ölçüsünü (Codex'te bayt) aşıyorsa kimlik yine yalnız okuma işaretiyle gelebilir.
+  Bu ölçüm de bilgi amaçlıdır, `doctor` durumunu değiştirmez ve hiçbir dosya yazmaz.
 - **Kayıpsız arşivleme.** `python3 beyin.py companion-compact` açık bir komuttur; hook,
   worker veya zamanlayıcı onu kendiliğinden çalıştırmaz. Yalnız sınırı aşan dosyada önce
   `## Previous`/`## Önceki` (Last-Session) veya `## Closed`/`## Kapanan`/`## Kapalı`

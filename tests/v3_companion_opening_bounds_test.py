@@ -6,7 +6,7 @@ carry an explicit marker, and two runs over the same sources must be identical.
 """
 from contextlib import nullcontext
 import io
-from itertools import count
+from itertools import count, product
 import json
 import os
 from pathlib import Path
@@ -166,16 +166,19 @@ class OpeningBoundsTest(unittest.TestCase):
     def test_rules_that_fit_alone_do_not_cost_the_handoff_or_next_steps(self):
         # Review repro (7 Nov): where the complete rules fit but rules, topic titles and the
         # newest card do not, the card and most next steps vanished although the
-        # proportional split before #528 showed them all.
+        # proportional split before #528 showed them all. The identity's floor (#1239) is the one
+        # thing that may shorten the overview, never past its bound: every title stays.
         for budget, counts in ((5000, (40, 50, 55, 60, 64, 67, 70, 80, 120)), (2000, (5, 10, 15, 30))):
-            for rules in counts:
-                with self.subTest(budget=budget, rules=rules):
+            for rules, share in product(counts, (0, companion.IDENTITY_TOPIC_SHARE)):
+                with self.subTest(budget=budget, rules=rules, share=share), \
+                        patch.object(companion, 'IDENTITY_TOPIC_SHARE', share):
                     text = self.opening(rules, budget)
                     self.assertLessEqual(len(text), budget)
                     self.assertIn('## 2026-11-01 10:00 · a\nSON_DEVIR_KARTI', text)
                     if budget == 5000:
                         self.assertIn('KART_SONU', text)
-                        self.assertEqual([i for i in range(12) if f'ADIM_{i}.' not in text], [])
+                        self.assertEqual([i for i in range(12) if f'### Konu {i}\n' not in text], [])
+                        self.assertGreaterEqual(sum(f'ADIM_{i}.' in text for i in range(12)), 6 if share else 12)
                         self.assertGreaterEqual(sum(f'KURAL_{i:03d}' in text for i in range(rules)), min(rules, 40))
                     else:
                         self.assertGreaterEqual(sum(f'ADIM_{i}.' in text for i in range(12)), 3)

@@ -319,7 +319,10 @@ class SnapshotTest(unittest.TestCase):
                            ('Threads.md', threads), ('Journal.md', journal)):
             self.write(name, body)
         report = {}
-        shown = companion.context(self.store, 8000, '0' * 24, 'claude', report=report)
+        # The pointer itself: with the identity's floor (#1239) switched off Core.md still needs it here.
+        with mock.patch.object(companion, 'IDENTITY_TOPIC_SHARE', 0):
+            shown = companion.context(self.store, 8000, '0' * 24, 'claude', report=report)
+            _, opening = companion.opening_report(self.store, 8000)
         self.assertLessEqual(len(shown), 8000)
         core_part = section(shown, 'Core.md')
         self.assertEqual(core_part.strip(), f'[omitted ({len(core)} chars); read source]')
@@ -327,7 +330,6 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(report['files']['Core.md']['omitted'])
         self.assertEqual(report['files']['Core.md']['share'], 0)
         self.assertTrue(report['files']['Journal.md']['omitted'])
-        _, opening = companion.opening_report(self.store, 8000)
         self.assertEqual(opening['status'], 'warn')
         self.assertEqual(opening['identity'], 'Core.md')
         # Roomy budget delivers Core.md without warning or omission.
@@ -764,9 +766,10 @@ class InstalledOpeningTest(unittest.TestCase):
                 '# Rules\n- STALE_PROJECT_CANARY.\n', encoding='utf-8', newline='\n')
         self.assertEqual(project_rules(), [(source, 'stale') for source in expected])
 
-    def test_doctor_reports_companion_opening_and_warns_when_identity_starved(self):
-        # #916: when Kurallar + Last-Session + Threads fill the opening budget, Core.md and
-        # Journal.md drop to an omission pointer (not a half heading) and doctor reports it.
+    def test_doctor_reports_companion_opening_and_warns_when_identity_is_short(self):
+        # #916: when Kurallar + Last-Session + Threads fill the opening budget, Journal.md drops to
+        # an omission pointer (not a half heading) and doctor reports it. Core.md keeps its floor
+        # (#1239); where that floor is short, doctor warns.
         comp = self.vault / '🔮 850-Companion'
         core = '# Düşünme ortağı\n\n' + ('Kimlik tercihi ve çalışma bağlamı notu.\n' * 120)
         rules = rules_file(3700, exact=True)[0]
@@ -787,28 +790,32 @@ class InstalledOpeningTest(unittest.TestCase):
         human = self.run_cli(self.vault / 'beyin.py', 'doctor', '--human')
         self.assertEqual(self.tree(), before, 'doctor must not write')
         opening = json.loads(raw)['companion_opening']
-        self.assertEqual(opening['status'], 'warn')
+        self.assertEqual(opening['status'], 'clipped')
         self.assertEqual(opening['identity'], 'Core.md')
         self.assertTrue(opening['files']['Core.md']['clipped'])
-        self.assertTrue(opening['files']['Core.md']['omitted'])
-        self.assertEqual(opening['files']['Core.md']['share'], 0)
-        self.assertEqual(opening['files']['Core.md']['source_chars'], 0)
-        self.assertGreater(opening['files']['Core.md']['rendered_chars'], 0)
+        self.assertFalse(opening['files']['Core.md']['omitted'])
+        self.assertGreaterEqual(opening['files']['Core.md']['source_chars'], opening['identity_warn_share'])
         self.assertLessEqual(opening['rendered_chars'], 8000)
         self.assertEqual(opening['client_unit'], 'utf-16')
         self.assertGreaterEqual(opening['client_units'], opening['rendered_chars'])
         self.assertTrue(opening['files']['Journal.md']['omitted'])
-        self.assertIn('Core.md açılışa sığmıyor (uyarı)', human)
+        self.assertNotIn('Core.md açılış', human)
         self.assertIn('Journal.md açılışa sığmıyor (bilgi)', human)
 
-        # Actual SessionStart opening replaces the broken 14-char half heading with an explicit pointer.
+        # The actual SessionStart opening shows the identity's head, not a pointer or a half heading.
         payload = {'hook_event_name': 'SessionStart', 'session_id': 'issue-916', 'source': 'startup',
                    'cwd': str(self.vault)}
         ctx = json.loads(self.run_cli(
             self.vault / '.claude/scripts/beyin_v3_hook.py', '--vault', self.vault, '--state', self.state,
             '--harness', 'claude', payload=payload))['hookSpecificOutput']['additionalContext']
-        self.assertIn(f'[omitted ({len(core)} chars); read source]', ctx)
-        self.assertNotIn('# Düşünme orta\n[truncated', ctx)
+        self.assertIn(core[:opening['identity_warn_share']], ctx)
+        self.assertNotIn(f'[omitted ({len(core)} chars); read source]', ctx)
+        self.run_cli(self.vault / 'beyin.py', '--vault', self.vault, '--state', self.state,
+                     'preferences', '--companion-context-chars', '5000')
+        self.assertEqual(json.loads(self.run_cli(self.vault / 'beyin.py', 'doctor', '--json'))
+                         ['companion_opening']['status'], 'warn')
+        self.assertIn('Core.md açılışta çok kırpılıyor (uyarı)',
+                      self.run_cli(self.vault / 'beyin.py', 'doctor', '--human'))
 
         # Negative control: context_mode off reports context_off without failing.
         self.run_cli(self.vault / 'beyin.py', '--vault', self.vault, '--state', self.state,

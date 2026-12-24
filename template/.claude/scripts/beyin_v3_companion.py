@@ -21,6 +21,9 @@ MIN_USABLE_EXCERPT = 50
 IDENTITY_WARN_SHARE = 400
 # The identity that opens keeps up to this share of the budget ahead of optional detail (#1239).
 IDENTITY_SHARE = .25
+# Beside a core that fills the budget, the identity's floor may take at most this part of the
+# topics (#1239). 0 turns that floor off.
+IDENTITY_TOPIC_SHARE = .25
 # Pinned identity items (#1239) take at most this share of the opening budget.
 IDENTITY_PIN_SHARE = .10
 # Hygiene limits in characters for the two handoff files that are meant to be rewritten,
@@ -2331,14 +2334,15 @@ def separate_identity(records, room, report):
 
 
 def context(store, budget, session, harness, query='', receipt='', warning='', project=None, report=None,
-            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0):
+            rules_project=None, loaded=None, *, ambient_snapshot=True, identity_bytes=0, client_used=0):
     """Budget actual displayed text, not repeated JSON metadata; never cut a record header.
 
     A dict passed as report receives the Kurallar.md share (#374) and the retrieved
     records included in the opening. project scopes rules and retrieval;
     rules_project, the project found from the working directory, scopes the rules alone (#288).
     loaded is accepted for caller compatibility but ignored: filesystem import candidates
-    do not establish client delivery, so every source keeps its normal gates and budget."""
+    do not establish client delivery, so every source keeps its normal gates and budget.
+    client_used is what the caller puts before this text, in the client's own measure."""
     if not (isinstance(rules_project, str) and rules_project.strip()):
         rules_project = project
     target = directory(store.vault_root)
@@ -2591,6 +2595,30 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             remaining = [i for i in remaining if lengths[i] < len(parts[i][1])]
         return lengths
 
+    def file_entry(i, displayed, share, omitted=False):
+        # share is the allocation; the rendered section can be shorter or include
+        # a synthetic marker. Only identity uses a plain prefix + marker here.
+        _, body, name = sections[i]
+        entry = {
+            'chars': len(body),
+            'share': 0 if omitted else share,
+            'clipped': omitted or share < len(body),
+            'omitted': omitted,
+            'rendered_chars': len(displayed),
+        }
+        if name in IDENTITY:
+            entry['source_chars'] = (0 if omitted else len(body) if len(body) <= share
+                                     else max(0, share - len(CLIP_MARKER)))
+        if name in pinned_items and not len(body) <= share:
+            # Pinned items that did not reach the opening, past the cap or cut (#1239).
+            missing = sum(1 for a, b in pinned_items[name]
+                          if omitted or body[a:b].rstrip('\n') not in displayed)
+            if missing:
+                entry['pinned_omitted'] = missing
+        return entry
+
+    drawings = {}  # rendered text -> (offset, text) of each section in it
+
     def companion(available, header_text=None):
         parts = sections
         lengths = share(available, parts)
@@ -2632,6 +2660,7 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                     spare_saved -= 1
         h = header if header_text is None else header_text
         rendered, rules, project_rules, opening_files = h + notice, None, [], {}
+        shown = []
         for i, (label, body, name) in enumerate(parts):
             rules_report = None
             omitted = i in omitted_stubs
@@ -2657,27 +2686,47 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
                                   repeated=correction_counts(label) if name == 'Kurallar.md' and lengths[i] < len(body) else None,
                                   tail=name == 'Kurallar.md' or (name == 'Journal.md' and not body.startswith('## '))))
             if i < len(records):
-                # share is the allocation; the rendered section can be shorter or include
-                # a synthetic marker. Only identity uses a plain prefix + marker here.
-                entry = {
-                    'chars': len(sections[i][1]),
-                    'share': 0 if omitted else lengths[i],
-                    'clipped': omitted or lengths[i] < len(sections[i][1]),
-                    'omitted': omitted,
-                    'rendered_chars': len(displayed),
-                }
-                if name in IDENTITY:
-                    entry['source_chars'] = (0 if omitted else len(body) if len(body) <= lengths[i]
-                                             else max(0, lengths[i] - len(CLIP_MARKER)))
-                if name in pinned_items and not len(body) <= lengths[i]:
-                    # Pinned items that did not reach the opening, past the cap or cut (#1239).
-                    missing = sum(1 for a, b in pinned_items[name]
-                                  if omitted or body[a:b].rstrip('\n') not in displayed)
-                    if missing:
-                        entry['pinned_omitted'] = missing
-                opening_files[name] = entry
+                opening_files[name] = file_entry(i, displayed, lengths[i], omitted)
+            shown.append((len(rendered + label), displayed))
             rendered += label + displayed
+        drawings[rendered] = shown
         return rendered, rules, project_rules, opening_files
+
+    def lift_identity(text, files):
+        """The finished opening with the identity that opens raised to its floor (#1239), out of free
+        room and the topics, or the same text. No other section is drawn again, and a text over the
+        client's own measure stays as it is, for the hook to draw again."""
+        limit = CLIENT_TEXT_LIMITS.get(harness)
+        room = limit[0] - client_used - client_size(harness, text + extra) if limit else 0
+        if not IDENTITY_TOPIC_SHARE or not files.get(identity, {}).get('clipped') or room < 0:
+            return text
+        drawn, names = drawings[text], [name for _, _, name in sections]
+        who, body = names.index(identity), sections[names.index(identity)][1]
+        start, old = drawn[who]
+        want = min(len(body), int(sum(len(shown) for _, shown in drawn) * floors[identity])) - len(old)
+        free, at, topics, view = budget - len(text) - len(extra), len(text), '', ''
+        if want > free and 'Threads.md' in names:
+            i = names.index('Threads.md')
+            at, topics = drawn[i]
+            most = int(len(topics) * IDENTITY_TOPIC_SHARE)
+            view = thread_view(sections[i][1], len(topics) - min(most, want - free), brief)
+            was, now = ([line for line in part.split('\n') if line.startswith('### ')] for part in (topics, view))
+            if (most < THREAD_SLICE or len(topics) - len(view) > most + THREAD_SLICE or
+                    sum(min(was.count(line), now.count(line)) for line in set(was)) < len(was) * (1 - IDENTITY_TOPIC_SHARE)):
+                view = topics  # too short to give a line, or the view would drop more than its share
+        size = len(old) + min(want, free + len(topics) - len(view))
+        while True:
+            lifted = pinned_view(body, pins[identity], size) if identity in pins and size < len(body) else clip(body, size)
+            if len(lifted) <= len(old) or MIN_USABLE_EXCERPT >= size < len(body):
+                return text  # nothing gained, or still no more than the omission pointer
+            over = client_size(harness, lifted + view) - client_size(harness, old + topics) - room if limit else 0
+            if over <= 0:
+                break
+            size -= max(1, over // 4)  # a character is at most four units
+        files[identity] = file_entry(who, lifted, len(lifted))
+        if view != topics:
+            files['Threads.md'] = file_entry(i, view, len(view))
+        return text[:start] + lifted + text[start + len(old):at] + view + text[at + len(topics):]
 
     needed = sum(len(body) for _, body, _ in sections)
     # Reserve the protected core before maps, receipts or retrieval. If even this core
@@ -2811,6 +2860,9 @@ def context(store, budget, session, harness, query='', receipt='', warning='', p
             report['Kurallar.md'] = final_rules
     elif report is not None and rules:
         report['Kurallar.md'] = rules
+    if report is not None:
+        report['plain'] = text + extra  # the hook decides on the opening without the floor
+    text = lift_identity(text, opening_files)
     if report is not None and opening_files:
         report['files'] = opening_files
     if report is not None and project_rules:
