@@ -1003,20 +1003,31 @@ def toml_loads(text):
         return None
 
 
+def with_lines_apart(head, tail, taken):
+    """head + tail after the text `taken` between them went: its line break stays when head has none,
+    or the next header would join the user's last line (`x = true # note[mcp_servers.demo]`)."""
+    if not head or not tail or head.endswith("\n"):
+        return head + tail
+    return head + ("\r\n" if "\r\n" in taken else "\n") + tail
+
+
 def without_bom(text):
     """(BOM or "", config.toml text after it, whether a second [features] table was taken out).
 
     Codex reads past a BOM, but tomllib and the line patterns above do not. Installs that missed a
     table behind one, under a header or in dotted keys, appended a second [features], and Codex does
-    not start on that file. The table goes only when the file parses without it and not with it."""
+    not start on that file. The table goes only when the file does not parse with it and the rest
+    parses to exactly the values the file has beside it, read with that one table renamed."""
     if not text.startswith("\ufeff"):
         return "", text, False
     text = text[1:]
-    added = ADDED_TABLE.search(text)
-    if added and toml_loads(text) is None:
-        rest = text[:added.start()] + text[added.end():]
-        if toml_loads(rest) is not None:
-            return "\ufeff", rest, True
+    if toml_loads(text) is None:
+        for added in ADDED_TABLE.finditer(text):
+            head, tail, renamed = text[:added.start()], text[added.end():], "beyin-second-features"
+            values = toml_loads(head + added.group(0).replace("features", renamed, 1) + tail)
+            rest = with_lines_apart(head, tail, added.group(0))
+            if values is not None and values.pop(renamed, None) == {"hooks": True} and toml_loads(rest) == values:
+                return "\ufeff", rest, True
     return "\ufeff", text, False
 
 
@@ -1075,7 +1086,8 @@ def unmanaged_toml(text, original):
         if dotted is None:
             return None
         prior = DOTTED_HOOKS.search(original)
-        return text[:dotted.start()] + (prior.group(0) if prior else "") + text[dotted.end():]
+        return with_lines_apart(text[:dotted.start()] + (prior.group(0) if prior else ""), text[dotted.end():],
+                                dotted.group(0))
     before_found = features_table(original)
     before = before_found[0] if before_found else None
     prior = ""
@@ -1088,6 +1100,23 @@ def unmanaged_toml(text, original):
     if before is None and not body.strip():
         return text[:section.start()] + text[stop:]
     return text[:section.end()] + body + text[stop:]
+
+
+def hooks_undone(text, reverted, original):
+    """Whether reverted holds the values of text with only features.hooks back to the original's. True
+    when one of them did not parse before the edit either: there is nothing to compare then."""
+    values, before = toml_loads(text), toml_loads(original)
+    if values is None or before is None:
+        return True
+    def switch(data):
+        table = data.get("features")
+        found = table.pop("hooks", None) if isinstance(table, dict) else None
+        if table == {}:
+            del data["features"]
+        return found
+    after, wanted = toml_loads(reverted), switch(before)
+    switch(values)
+    return after is not None and (switch(after), after) == (wanted, values)
 
 
 def uninstalled_content(name, item, current, previous, kept, vault=None):
@@ -1116,7 +1145,7 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
             prior = original.decode("utf-8") if original is not None else ""
             bom, text, doubled = without_bom(current.decode("utf-8"))
             reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))
-            if reverted is None:
+            if reverted is None or not doubled and not hooks_undone(text, reverted, prior.removeprefix("\ufeff")):
                 raise ValueError("managed line missing")
             reverted = bom + reverted
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]

@@ -352,6 +352,46 @@ class CodexConfigTomlTest(InstallerCase):
         for text in ('model = "x"\n' + added, '[features.x]\na = 1\n' + added):
             self.assertEqual(installer.codex_hooks_enabled(bom + text), bom + text)
 
+    def test_a_table_added_below_a_file_without_a_last_line_break_keeps_its_own_line(self):
+        # The added table brought the only line break between the user's last line and a table added later:
+        # taken out with it, `# flag[mcp_servers.demo]` still parsed and the server became a feature.
+        spec = importlib.util.spec_from_file_location('beyin_codex_toml_joined_lines', ROOT / 'scripts/install_v3.py')
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        later = '[mcp_servers.demo]\ncommand = "run"\n'
+        for text in ('[features]\nweb_search_request = true # flag', 'model = "x"\nfeatures.hooks = false # flag'):
+            for newline in ('\n', '\r\n'):
+                with self.subTest(text=text, newline=newline):
+                    original = ('\ufeff' + text).replace('\n', newline).encode()
+                    damaged = ('\ufeff' + text + '\n[features]\nhooks = true\n' + later).replace('\n', newline)
+                    expected = tomllib.loads(text + '\n' + later)
+                    item = {'original': base64.b64encode(original).decode()}
+                    after = installer.uninstalled_content('.codex/config.toml', item, damaged.encode(), [], ())
+                    self.assertEqual(tomllib.loads(after.decode('utf-8-sig')), expected)
+                    expected['features']['hooks'] = True
+                    repaired = installer.codex_hooks_enabled(damaged.replace('\r\n', '\n'))
+                    self.assertEqual(tomllib.loads(repaired.removeprefix('\ufeff')), expected)
+
+    def test_uninstall_changes_no_other_value_or_stops(self):
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_bytes(b'features.hooks = false')
+        self.installed(vault, state)
+        config.write_bytes(config.read_bytes() + b'[mcp_servers.demo]\ncommand = "run"\n')
+        self.installed(vault, state, '--uninstall')
+        self.assertEqual(config.read_bytes(), b'features.hooks = false\n[mcp_servers.demo]\ncommand = "run"\n')
+        # The same line inside the user's own text comes first: which one is the switch is not guessed.
+        vault, state = self.fresh()
+        config = vault / '.codex/config.toml'
+        config.parent.mkdir()
+        config.write_bytes(b'[features]\nweb_search_request = true\n')
+        self.installed(vault, state)
+        config.write_bytes(b'[features]\nnote = """\nhooks = true\n"""\nhooks = true\nweb_search_request = true\n')
+        before = tree(vault)
+        self.assertIn('.codex/config.toml', self.refused(vault, state, '--uninstall'))
+        self.assertEqual(tree(vault), before)
+
     def test_form_that_cannot_take_the_switch_is_refused_unchanged(self):
         vault, state = self.fresh()
         config = vault / '.codex/config.toml'
