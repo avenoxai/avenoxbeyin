@@ -273,6 +273,23 @@ class CheckpointTest(unittest.TestCase):
         self.assertEqual(res["steps"]["compact"], "compacted")
         self.assertIn("Eski kayıt.", (self.comp / "Arşiv" / "Last-Session-2026-11.md").read_text(encoding="utf-8"))
 
+    def test_archived_cards_keep_equal_decisions_under_their_own_headings(self):
+        body = "Özet.\n\n## Kararlar\n**Karar:** Yayın ertelendi.\n\n" + "Ayrıntı cümlesi burada duruyor. " * 40
+        headings = []
+        for day in range(20, 24):
+            result = run_checkpoint(self.sync, self.vault, self.state, {
+                "now": f"2026-12-{day}T10:00:00", "card": {"label": f"proje {day}", "body": body},
+            }, session=f"oturum-{day}")
+            self.assertEqual(result["status"], "succeeded")
+            live = (self.comp / "Last-Session.md").read_text(encoding="utf-8")
+            headings.append(next(line for line in live.splitlines() if f"proje {day}" in line))
+        ledger = (self.comp / "Kararlar.md").read_text(encoding="utf-8")
+        recorded = [line for line in ledger.splitlines() if line.startswith("## ")]
+        archived = [heading for heading in headings if heading not in live]
+        self.assertGreaterEqual(len(archived), 2)
+        self.assertCountEqual(recorded, archived)
+        self.assertEqual(ledger.count("**Karar:** Yayın ertelendi."), len(archived))
+
     def test_card_retry_recognizes_a_compacted_card(self):
         limits = self.state / "companion-limits.json"
         limits.write_text('{"Last-Session.md": 0}', encoding="utf-8")
