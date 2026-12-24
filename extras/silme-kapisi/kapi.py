@@ -142,7 +142,7 @@ def silinebilir(yazi, d):
 
 def yaratildi(yazi, d, vardi=True):
     """Dosyayı bu komutun yarattığını kaydeder; vardi=False ise önceden duran dosya sayılmaz."""
-    yol = tam_yol(yazi, d.taban) if '$' not in yazi and not d.uzak else None
+    yol = tam_yol(yazi, d.taban) if '$' not in yazi and '?dongu' not in yazi and not d.uzak else None
     if yol and (vardi or not yol.startswith(BILINMEYEN_KLASOR) and not os.path.lexists(yol)):
         d.yaratilan.add(yol)
 
@@ -350,6 +350,8 @@ def komutu_denetle(sozler, d, giris):
         return Akis()
     program, args = sozler[0], sozler[1:]
     program.akis.calissin(d)
+    if args and re.fullmatch(r'(?:\$\w*)?', program.yazi):  # $SUDO rm x: değişken boş ya da sarmal olabilir
+        komutu_denetle(list(args), d.kopya(), giris)
     if re.search(r'\s', program.yazi):
         yaziyi_denetle(program.yazi, d)
     ad = posixpath.basename(program.yazi).removesuffix('.exe')
@@ -697,6 +699,7 @@ def neden(komut, cwd=None):
 
 # İstemcinin mesaja eklediği bloklar: adında tire ya da alt çizgi olan etiketler (system-reminder, ide_selection ...)
 ETIKET = re.compile(r'<(/?)([a-z]+(?:[-_][a-z]+)+|wake|event)\b([^<>]*)>')
+YAZILMADI = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain', 'hostSaysNotTyped', 'textNotTyped', 'mayNotBeTyped')
 KESINTI = re.compile(r'\[Request interrupted by user[^\]]*\]')
 
 
@@ -749,7 +752,7 @@ def kullanici_sozleri(yol):
                 kayit = json.loads(satir)
             except ValueError:
                 continue
-            if not isinstance(kayit, dict) or any(kayit.get(a) for a in ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')):
+            if not isinstance(kayit, dict) or any(kayit.get(a) for a in YAZILMADI):
                 continue
             ek, mesaj = kayit.get('attachment'), kayit.get('message')
             if kayit.get('type') == 'attachment' and isinstance(ek, dict):  # ajan çalışırken yazılan mesaj

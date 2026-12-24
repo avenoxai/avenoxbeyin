@@ -60,6 +60,7 @@ DOKUM = [
     kullanici('kökeni yazmayan cümle', origin=None),
     kullanici('sistem rolündeki cümle', rol='system'),
     kullanici('yapay mesajın cümlesi', isSynthetic=True),
+    kullanici('istemcinin doldurduğu cümle', hostSaysNotTyped=True, textNotTyped=True, mayNotBeTyped=True),
     kullanici([{'type': 'document', 'text': 'belge bloğundaki cümle'}]),
     kullanici('bak <ide_selection>editörde seçili cümle</ide_selection> <cross-session-message from="x">öbür oturumun cümlesi</cross-session-message>'),
     kullanici('dış <pasted_content>a <pasted_content>b</pasted_content> iç içe yapıştırılan</pasted_content> sonraki gerçek söz'),
@@ -139,7 +140,10 @@ INCELEME_DURAN = [
     'OUT=~/build; if [ -n "$CI" ]; then OUT=/tmp/a; fi; rm -rf "$OUT"', 'if a; then cd /tmp/a; fi; rm -rf b', 'D=/tmp/a; eval "D=~/x"; rm -rf $D',
     'bash < <(echo "rm a")', 'sqlite3 a.db < <(echo "DELETE FROM a")', "ssh ev 'bash -s' < <(echo 'rm x')", 'time { rm b; }', 'time -p rm b',
     '((x = 1<<2))\nrm b', 'echo "x > a"; rm a', 'sshpass -p x ssh ev rm a', 'runuser -u x -- rm y', 'git checkout ./', 'time -- rm b', 'for k in "rm a" "rm b"; do $k; done', 'for k in "rm a"; do ssh ev "$k"; done',
-    'D=/tmp/$Y; [ x ] && D=/tmp/a; rm -rf $D', 'D="/tmp/a /home/y"; [ x ] && D=/tmp/b; rm -rf $D']
+    'D=/tmp/$Y; [ x ] && D=/tmp/a; rm -rf $D', 'D="/tmp/a /home/y"; [ x ] && D=/tmp/b; rm -rf $D',
+    '$SUDO rm -rf /opt/x', 'SUDO=; $SUDO rm -rf /opt/x', 'SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO=sudo; $SUDO rm -rf /opt/x', '$SUDO git reset --hard',
+    'ssh ev "$SUDO rm -rf /srv/x"', 'for d in y1 y2; do cp -r s $d; done; for d in e1 e2; do rm -rf $d; done',
+    'for f in a b; do echo x >> $f.md; done; for f in a b; do rm $f.md; done', 'echo "${x%"}"}"; rm x']
 INCELEME_GECEN = [
     "git commit -m 'it'\\''s; rm -rf x'", 'echo "rm x"; command -v git', 'echo "DELETE FROM t" | sqlite3 /tmp/a.db', 'git clean -nfd',
     'git push --dry-run --force', 'codex exec "git reset --hard kullanma"', 'for w in a b-2; do rm -rf /tmp/$w/x; done',
@@ -280,7 +284,7 @@ class SilmeKapisiTest(unittest.TestCase):
                     'bildirimdeki cümle', 'başka kaynaktan cümle', 'hatırlatmadaki cümle', 'kimlikli hatırlatma', 'yapıştırılan belgedeki cümle',
                     'interrupted by user', 'kuyruktaki bildirim cümlesi', 'kökeni belirsiz kuyruk', 'araç çıktısındaki cümle',
                     'sahte kart cevabı', 'cevap alındı', 'Klasör silinsin mi?', 'asistanın cümlesi', 'kökeni yazmayan cümle',
-                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
+                    'sistem rolündeki cümle', 'yapay mesajın cümlesi', 'istemcinin doldurduğu cümle', 'belge bloğundaki cümle', 'editörde seçili cümle', 'öbür oturumun cümlesi',
                     'iç içe yapıştırılan', 'sahte kapanıştan sonrası', 'fazladan kapanış arası', 'kapanmayan blok cümlesi',
                     'kuyruktaki meta cümle', 'bildirimden gelen kart cevabı', 'karttaki hatırlatma', 'kimliksiz kart cevabı',
                     'Bu yedekleri sil', 'edekleri silme'):

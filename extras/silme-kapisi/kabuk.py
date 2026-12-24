@@ -308,9 +308,15 @@ class Ayristirici:
             self.derinlik += 1
             if self.derinlik > EN_DERIN:
                 raise Cozulemedi
-            while self.i < self.n and self.k[self.i] != '}':
+            acik = False  # ${x%"}"}: tırnak içindeki } kapanış değildir
+            while self.i < self.n and (acik or self.k[self.i] != '}'):
                 if self.k[self.i] in '$`':
                     self.dolar(p, tirnakli)
+                elif self.k[self.i:self.i + 3] in ("'}'", "'\"'"):
+                    self.i += 3
+                elif self.k[self.i] == '"':
+                    acik = not acik
+                    self.i += 1
                 else:
                     self.i += 2 if self.k[self.i] == '\\' else 1
             self.derinlik -= 1
