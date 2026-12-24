@@ -1,5 +1,4 @@
 """The lifecycle adapter's code. beyin_v3_hook.py runs it in its own namespace; nothing else imports it."""
-import argparse
 from collections import namedtuple
 import errno
 import hashlib
@@ -8,12 +7,12 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
 sys.dont_write_bytecode = True
 import time
+from types import SimpleNamespace
 import uuid
 EVENTS = {"SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "PreCompact", "SessionEnd"}
 HOOK_BUDGET = 3.8  # seconds; installed POSIX hooks are killed at 5
@@ -89,12 +88,14 @@ WORKER_SPAWN_REFUSED_NOTE = (
 PERMISSION_REFUSALS = frozenset({errno.EPERM, errno.EACCES, errno.EROFS})
 
 
-def _local_cli(text, platform=os.name, which=shutil.which):
+def _local_cli(text, platform=os.name, which=None):
     """Name the vault CLI in an agent-facing message by a command this machine can run.
 
     Windows ships no real ``python3``: the name opens the Microsoft Store alias unless some
     other install shadows it. Use the ``py`` launcher there when it is on PATH.
     """
+    if platform == 'nt' and which is None:
+        from shutil import which
     if platform == 'nt' and which('py'):
         return text.replace('python3 beyin.py', 'py -3 beyin.py')
     return text
@@ -2065,21 +2066,54 @@ def run_prompt_context(vault, state, harness, budget_ms, started):
                 timed_out=timed_out, **result)
 
 
-def main(*, grant_origin=None, gate=None):
-    started = time.monotonic()
-    if hasattr(sys.stdin, "reconfigure"):
-        sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
+HARNESSES = ("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi")
+
+
+def _plain_arguments(argv):
+    """The arguments of an installed hook or worker command, or None for any other spelling.
+
+    argparse costs a hook some 4 ms of its 60. A full option name with its value beside it needs none of
+    it; an abbreviation, `--name=value`, a missing or odd value and --help all go to the parser below."""
+    values = {"vault": None, "state": None, "harness": None, "event": None}
+    flags = dict.fromkeys(("worker", "drain_queue", "maintenance", "warm_passages", "metadata_only"), False)
+    rest = iter(argv)
+    for option in rest:
+        name = option[2:].replace("-", "_")
+        if option != "--" + name.replace("_", "-"):
+            return None
+        if name in flags:
+            flags[name] = True
+        elif name in values:
+            values[name] = next(rest, None)
+            if not values[name] or values[name].startswith("-"):
+                return None
+        else:
+            return None
+    if not values["vault"] or not values["state"] or values["harness"] not in HARNESSES:
+        return None
+    return SimpleNamespace(**dict(values, vault=Path(values["vault"]), state=Path(values["state"])), **flags)
+
+
+def _parsed_arguments():
+    import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--vault", required=True, type=Path)
     parser.add_argument("--state", required=True, type=Path)
-    parser.add_argument("--harness", choices=("codex", "claude", "antigravity", "hermes", "opencode", "omp", "kiro", "pi"), required=True)
+    parser.add_argument("--harness", choices=HARNESSES, required=True)
     parser.add_argument("--event")
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--drain-queue", action="store_true")
     parser.add_argument("--maintenance", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--warm-passages", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--metadata-only", action="store_true", help="Queue lifecycle metadata without injecting vault context")
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main(*, grant_origin=None, gate=None):
+    started = time.monotonic()
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
+    args = _plain_arguments(sys.argv[1:]) or _parsed_arguments()
     # sys.dont_write_bytecode is always on here; only the flag says the user asked for it.
     no_bytecode = ["-B"] if sys.flags.dont_write_bytecode else []
     vault = args.vault.resolve()

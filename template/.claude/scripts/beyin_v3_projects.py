@@ -5,7 +5,6 @@ from pathlib import Path
 import posixpath
 import re
 import sys
-import tempfile
 import unicodedata
 
 try:
@@ -257,6 +256,7 @@ def check_project_scopes(vault_root):
 def _save_project_scopes(vault_root, data):
     path = Path(vault_root) / PROJECT_SCOPES_FILE
     content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    import tempfile
     fd, temp_path = tempfile.mkstemp(prefix=".beyin-projects-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:

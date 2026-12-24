@@ -1,6 +1,5 @@
 """User-scoped command that opens a native client inside the selected vault."""
 import errno
-import argparse
 from contextlib import contextmanager
 import hashlib
 import io
@@ -8,15 +7,10 @@ import json
 import ntpath
 import os
 from pathlib import Path, PureWindowsPath
-import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
-import sysconfig
-import tempfile
-import zipfile
 
 CLIENTS = ('agy', 'claude', 'codex', 'hermes', 'pi', 'opencode', 'omp', 'kiro-cli')
 MODES = {'codex': {'read-only': ['--sandbox', 'read-only'], 'workspace-write': ['--sandbox', 'workspace-write']},
@@ -219,8 +213,12 @@ def npm_program(shim):
 def wrapper(vault):
     args = [sys.executable, '-I', str(vault / 'beyin.py'), 'user-launch']
     if os.name != 'nt':
+        import shlex
         return ('#!/bin/sh\nexec ' + shlex.join(args) + ' "$@"\n').encode()
     # The console stub shipped with CPython's bundled pip accepts argv without cmd.exe.
+    import platform
+    import sysconfig
+    import zipfile
     arch = '64-arm' if platform.machine().upper() == 'ARM64' else ('64' if sys.maxsize > 2**32 else '32')
     relative = f'pip/_vendor/distlib/t{arch}.exe'
     bundled = Path(sysconfig.get_path('stdlib')) / 'ensurepip/_bundled'
@@ -244,6 +242,7 @@ def wrapper(vault):
 
 
 def write_file(path, content, create=False, mode=None):
+    import tempfile
     descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.beyin-launcher-')
     tmp = Path(name)
     try:
@@ -294,6 +293,7 @@ def uninstall_bound(vault):
 
 
 def manage(vault, argv, report=True):
+    import argparse
     parser = argparse.ArgumentParser(prog='beyin launcher')
     parser.add_argument('action', choices=('install', 'status', 'configure', 'repair', 'uninstall'), nargs='?', default='status')
     parser.add_argument('--default', choices=CLIENTS)

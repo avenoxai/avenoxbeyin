@@ -26,7 +26,6 @@ if __name__ == '__main__' and sys.path and not getattr(sys.flags, 'safe_path', F
     else:
         sys.path.append(_folder)
     del _guarded, _folder, _first
-import argparse
 import base64
 import contextlib
 import hashlib
@@ -1751,11 +1750,15 @@ class _ParserExit(SystemExit):
     """Only this bridge parser may ask the embedding entry point to return a code."""
 
 
-class _BridgeParser(argparse.ArgumentParser):
-    def exit(self, status=0, message=None):
-        if message:
-            self._print_message(message, sys.stderr)
-        raise _ParserExit(status)
+def _bridge_parser(**options):
+    import argparse  # every hook imports this module for its helpers, none for its command line
+
+    class BridgeParser(argparse.ArgumentParser):
+        def exit(self, status=0, message=None):
+            if message:
+                self._print_message(message, sys.stderr)
+            raise _ParserExit(status)
+    return BridgeParser(**options)
 
 
 RUNTIME_PIN_BYTES = 64 * 1024  # the installer writes about a hundred bytes
@@ -1797,8 +1800,8 @@ def main(argv=None):
 def _main(argv=None):
     # Python 3.14 argparse names `python -m <module>` as prog when __main__ came from -m;
     # pin the pre-3.14 script-name behaviour so embedders and the CLI print the same usage.
-    parser = _BridgeParser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
-                           description=__doc__)
+    parser = _bridge_parser(prog=os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'beyin_v3_bridge.py',
+                            description=__doc__)
     parser.add_argument('--vault', type=Path, help='Path to vault root')
     parser.add_argument('--state', type=Path, help='Defaults to the installed vault runtime locator')
     parser.add_argument('--harness', choices=('claude', 'codex', 'antigravity', 'pi', 'opencode', 'openbot'), required=True)

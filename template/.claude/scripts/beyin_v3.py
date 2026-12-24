@@ -7,7 +7,6 @@ from contextvars import ContextVar
 from datetime import date, datetime
 from itertools import chain, zip_longest
 import functools
-import difflib
 import hashlib
 import json
 import math
@@ -18,11 +17,9 @@ import re
 import sqlite3
 import stat
 import sys
-import tempfile
 import time
 from types import SimpleNamespace
 import unicodedata
-import urllib.parse
 
 
 # Every supported client. "manual" is accepted for receipts only.
@@ -546,6 +543,7 @@ def _plain_link(value):
     if not 0 < len(value) <= 2048 or re.search(r"[\s\x00-\x1f\x7f]", value):
         return False
     try:
+        import urllib.parse
         parts = urllib.parse.urlsplit(value)
         return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None and parts.password is None
     except ValueError:
@@ -879,6 +877,7 @@ def _link_keys(record):
         keys.append((match.group(0), _supersedes_key(match.group(0))))
     folder = posixpath.dirname(str(record.get("source", "")).replace("\\", "/"))
     for match in _MARKDOWN_LINK.finditer(text):
+        import urllib.parse
         target = urllib.parse.unquote((match.group(1) or match.group(2)).split("#", 1)[0]).strip()
         if not target or re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target):
             continue
@@ -1481,6 +1480,7 @@ class _CountCache:
             data = json.dumps(dict(version=version, records=entries), ensure_ascii=False, separators=(',', ':'))
             if len(data.encode('utf-8')) > self.MAX_BYTES or self.path.is_symlink():
                 return
+            import tempfile
             with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.path.parent,
                                              prefix='.token-counts-', suffix='.tmp', delete=False) as handle:
                 temporary = handle.name
@@ -3459,6 +3459,7 @@ class MemoryStore:
                 # Only swapped, missing or extra letters count as typos; a substituted letter makes
                 # another word (kural/kurul), so the letter counts may differ by at most one.
                 letters = Counter(term)
+                import difflib
                 typo_fixes[term] = {word for word in difflib.get_close_matches(term, known, n=3, cutoff=0.75)
                                     if sum(((letters - Counter(word)) + (Counter(word) - letters)).values()) <= 1}
                 if explicit and near_name:

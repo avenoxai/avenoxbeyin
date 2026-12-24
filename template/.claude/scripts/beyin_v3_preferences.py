@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-import tempfile
 import time
 
 PROFILES = {
@@ -140,6 +139,7 @@ def save_daily_layout(vault, layout):
     if layout not in ('flat', 'v3', 'off'):
         raise ValueError('daily_layout must be flat, v3 or off')
     path = _daily_layout_path(vault)
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.beyin-daily-layout-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
@@ -188,6 +188,7 @@ def save_person_template(vault, mode):
     if mode not in ('seed', 'off'):
         raise ValueError('person_template must be seed or off')
     path = _person_template_path(vault)
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.beyin-person-template-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
@@ -294,6 +295,7 @@ def save_context_share(state, mode):
             raise ValueError(CONTEXT_SHARE_FILE + ' must be a regular file')
     except FileNotFoundError:
         pass
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.context-share-', dir=folder)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
@@ -397,6 +399,7 @@ def replace_invalid(vault, changes, profile):
         except (ValueError, OSError, RecursionError):
             pass
     result = validate(dict(PROFILES[profile], **changes))  # a refused value changes nothing
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.beyin-preferences-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
@@ -422,6 +425,7 @@ def save(vault, changes, profile=None):
     base = dict(PROFILES[profile], secret_filter=current['secret_filter']) if profile else current
     result = validate(dict(base, **changes))
     path = preferences_path(vault)
+    import tempfile
     fd, temporary = tempfile.mkstemp(prefix='.beyin-preferences-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as out:
