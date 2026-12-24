@@ -109,7 +109,7 @@ class CopiedNoteTest(NotesCase):
         self.write('notes/Terapi Notlari 1.md', text.replace('visibility: private\n', ''))
         named = {w['source'] for w in json.loads(self.cli('sync').stdout)['warnings'] if w.get('id') == 'terapi'}
         self.assertEqual(named, {'notes/Terapi Notlari.md', 'notes/Terapi Notlari 1.md'})
-        for command in (('context', 'zirkon'), ('recap',), ('recap', '--human')):
+        for command in (('context', 'zirkon'), ('recap',), ('recap', '--human'), ('doctor',)):
             with self.subTest(command=command):
                 out = self.cli(*command)
                 self.assertNotIn('Terapi', out.stdout + out.stderr)
@@ -199,6 +199,7 @@ REFUSED = (
     ('x: *a', 'put the value in double quotes'),
     ('puan: *****', 'put the value in double quotes'),
     ('x: # yalnız yorum', 'put the value in double quotes'),
+    ('tags: # #yorum', 'put the value in double quotes'),
     ('x: "açık', 'close the quotes'),
     ('x: [a, [b]]', 'write one `- value` line for each item'),
     ('x:\n  - a: b', 'put the list item in double quotes'),
@@ -497,6 +498,9 @@ class CopiedVaultTest(NotesCase):
         copy = self.root / 'vault kopyası'
         (copy / 'notes').mkdir(parents=True)
         (copy / '.beyin-runtime.json').write_text('{}', encoding='utf-8')
+        inside = self.vault / 'yedek/kasa'  # a copy kept inside the vault itself
+        inside.mkdir(parents=True)
+        (inside / '.beyin-runtime.json').write_text('{}', encoding='utf-8')
         plain = self.root / 'proje'
         plain.mkdir()
         for event in ('SessionStart', 'UserPromptSubmit'):
@@ -507,6 +511,7 @@ class CopiedVaultTest(NotesCase):
                     self.assertEqual(len(line), 1, text)
                     self.assertIn(str(copy), line[0])
                     self.assertTrue(line[0].endswith(f'come from {self.vault}.'), line[0])
+            self.assertIn(str(inside), self.hook(event, inside))
             self.assertIn('kırık beyaz', self.hook('UserPromptSubmit', copy))
             for cwd in (self.vault, self.vault / 'notes', plain):
                 with self.subTest(event=event, cwd=cwd.name):

@@ -314,9 +314,10 @@ _BLOCK_START = re.compile(r'[|>][-+]?')
 def _tag_words(value):
     """The tags of an unquoted `tags: #ev #iş` line, or None when no word on it opens with `#`.
     `# yorum` (a # with a space after it) is still a comment."""
-    if not re.search(r'(?:^|[\s,])#[^\s#]', value):
+    tags = re.split(r'(?:^|\s)#(?=\s|$)', value, maxsplit=1)[0]
+    if not re.search(r'(?:^|[\s,])#[^\s#]', tags):
         return None
-    return [word for word in re.split(r'[\s,]+', re.split(r'(?:^|\s)#(?=\s|$)', value, maxsplit=1)[0]) if word]
+    return [word for word in re.split(r'[\s,]+', tags) if word]
 
 
 def _header_value(key, value):
@@ -2334,7 +2335,7 @@ class SyncEngine:
                 'at': time.time(),
                 'status': sync_status,
                 'count': len(actionable_warnings),
-                'warnings': [{'source': w.get('source'), 'reason': w.get('reason')}
+                'warnings': [{'source': None if w.get('hidden') else w.get('source'), 'reason': w.get('reason')}
                              for w in actionable_warnings[:100]],
                 'truncated': len(actionable_warnings) > 100,
             }

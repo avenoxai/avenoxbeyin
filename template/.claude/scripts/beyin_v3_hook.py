@@ -99,10 +99,14 @@ def _other_vault_notice(vault, payload, harness):
 
     A Finder copy of a vault keeps the hook commands of the original, so the answers come from the
     original while the person looks at the copy."""
-    from beyin_v3_bridge import working_directory
-    folder = working_directory(payload, harness)
+    cwd = None if harness == 'antigravity' else payload.get('cwd')
+    if isinstance(cwd, str) and os.path.isabs(cwd):
+        folder = Path(cwd)  # the ordinary turn: no import, and no file access in the vault's own folder
+    else:
+        from beyin_v3_bridge import working_directory
+        folder = working_directory(payload, harness)
     for path in (folder, *folder.parents) if folder is not None else ():
-        if path == vault or path.exists() and os.path.samefile(path, vault):
+        if path == vault or os.path.samefile(path, vault):
             return ''
         if (path / '.beyin-runtime.json').is_file():
             return (f"This session's folder ({path}) is another vault or a copy of one; "
