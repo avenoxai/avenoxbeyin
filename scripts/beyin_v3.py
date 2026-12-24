@@ -2915,7 +2915,7 @@ def main(argv=None, return_result=False, outside_check=True):
             import beyin_v3_ingest_server
             utf8_output()
             beyin_v3_ingest_server.run_server(vault, host=args.host, port=args.port, token=args.token)
-            return 0
+            return ({"status": "stopped"}, 0) if return_result else 0
         elif args.command == "init":
             result = {"initialized": True, "state": str(state), "network": False,
                       "hooks_installed": False, "optional_provider": None}

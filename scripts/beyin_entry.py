@@ -1275,6 +1275,8 @@ def human_result(result, command, installed_version=None):
         if result.get('next_step'):
             lines.append(plain_text(result['next_step']))
         return '\n'.join(lines)
+    if command == 'ingest-server' and status == 'stopped':
+        return ''  # the server said it stopped
     if command == 'devices':
         return json.dumps(result, ensure_ascii=False, indent=2)
     if command == 'lint':
@@ -2844,7 +2846,8 @@ def main(argv=None):
                 message = human_result(result, command, installed_version)
             except (ValueError, TypeError, AttributeError):
                 message = 'Islem tamamlanamadi; ayrinti icin ayni komutu --json ile calistir.' if code else value.strip()
-        print_human(message, sys.stderr if code else sys.stdout)
+        if message:
+            print_human(message, sys.stderr if code else sys.stdout)
         return code
     except Exception as exc:
         error = {'error': type(exc).__name__, 'message': str(exc)}

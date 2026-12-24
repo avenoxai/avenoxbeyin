@@ -270,6 +270,27 @@ class IngestServerTest(unittest.TestCase):
         self.assertIn("--port", proc.stdout)
         self.assertIn("--token", proc.stdout)
 
+    def test_ctrl_c_ends_the_installed_server_without_an_error(self):
+        state = Path(self.tmp.name) / 'installed-state'
+        env = inherited_env(BEYIN_UPDATES_OFF='1', BEYIN_V3_NO_SPAWN='1')
+        result = install(self.vault, state, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The interrupt comes from inside the serve loop: Windows cannot send Ctrl+C to one child.
+        script = Path(self.tmp.name) / 'interrupted.py'
+        script.write_text("import runpy, sys\nvault, mode = sys.argv[1:]\nsys.path.insert(0, vault + '/.claude/scripts')\n"
+                          "import beyin_v3_ingest_server as server\n"
+                          "def interrupted(self, poll_interval=0.5):\n    raise KeyboardInterrupt\n"
+                          "server.IngestServer.serve_forever = interrupted\n"
+                          "sys.argv = [vault + '/beyin.py', 'ingest-server', '--port', '0', mode]\n"
+                          "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding='utf-8')
+        for mode in ('--human', '--json'):
+            with self.subTest(mode=mode):
+                result = run_python(script, [self.vault, mode], self.vault, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.decode('utf-8').splitlines()
+                self.assertEqual(lines[-1], 'Sunucu kapatıldı.')
+                self.assertNotIn('tamamlanamadi', result.stderr.decode('utf-8'))
+
     def test_stress_http_socket_resilience(self):
         import socket
         import struct
