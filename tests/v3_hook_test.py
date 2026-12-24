@@ -739,6 +739,45 @@ class HookInstallerTest(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
 
+    def test_codex_ide_context_searches_the_question_not_the_open_tabs(self):
+        # The envelope of openai/codex tui/src/ide_context/prompt.rs and tui/src/user_prompt.rs.
+        engine = self.seed()
+        tabs = ''
+        for name in ('bahce', 'butce', 'gezi', 'spor', 'tarif'):
+            (self.vault / 'notes' / (name + '.md')).write_text(f'# {name}\nSynthetic {name} plani.\n', encoding='utf-8')
+            tabs += f'- {name}.md: notes/{name}.md\n'
+        engine.sync()
+        envelope = ('# Context from my IDE setup:\n\n## Active file: notes/bahce.md\n\n## Open tabs:\n' + tabs +
+                    '\n## My request for Codex:\n')
+        prompt = envelope + 'Who owns Nebula calibration?'
+        text = self.lifecycle('UserPromptSubmit', 'ide', 'codex', prompt=prompt)['hookSpecificOutput']['additionalContext']
+        self.assertIn('notes/task.md', text)
+        self.assertNotIn('plani', text)
+        self.assertEqual(self.lifecycle('UserPromptSubmit', 'ide-thanks', 'codex', prompt=envelope + 'teşekkürler'), {})
+
+        from beyin_v3 import MemoryStore
+        store = MemoryStore(self.state, self.vault, read_only=True)
+        turn = self.hook.prompt_context(store, 'codex', {'prompt': prompt}, 5000)
+        self.assertEqual([r['source'] for r in turn.delivered['records']], ['notes/task.md'])
+
+    def test_ide_envelope_only_affects_codex_retrieval(self):
+        heading = '\n## My request for Codex:\n'
+        # A selection can quote the heading: Codex itself splits at the last one.
+        context = ('# Context from my IDE setup:\n\n## Active file: a.md\n\n## Active selection of the file:\nx' +
+                   heading + '[nosave]\n')
+        payload = {'prompt': context + heading + 'süre kaç?\n'}
+        self.assertEqual(self.hook._retrieval_query('codex', payload), 'süre kaç?')
+        self.assertEqual(self.hook._retrieval_query('claude', payload), payload['prompt'])
+        self.assertTrue(self.hook.has_opt_out(self.hook.prompt_text(payload)))
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': context + heading}), '')
+        annotated = ('# Response annotations:\nEach item contains text selected from an earlier Codex response.'
+                     '\n<response-annotations>\n[{"text":"Nebula","annotation":"renk"}]\n</response-annotations>\n\n'
+                     '## My request:\nkaç?')
+        self.assertEqual(self.hook._retrieval_query('codex', {'prompt': context + heading + annotated}), 'renk\nkaç?')
+        for raw in (context.partition(heading)[0], 'örnek: ' + payload['prompt'], 'plain' + heading + 'x'):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.hook._retrieval_query('codex', {'prompt': raw}), raw)
+
     def test_user_prompt_submit_accepts_null_and_block_list_prompts(self):
         self.seed()
         for index, prompt in enumerate((None, [{'type': 'text', 'text': 'Nebula calibration owner'}], 42)):

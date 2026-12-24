@@ -521,6 +521,12 @@ def prompt_text(payload):
 def _retrieval_query(harness, payload):
     """Strip the editor envelope for search only. Opt-out checks still see the full prompt."""
     text = prompt_text(payload)
+    if harness == 'codex' and text.lstrip().startswith('# Context from my IDE setup:'):
+        # The active file, the selection and the open tabs come before the typed text. Codex reads
+        # its own message back from the last heading, because a selection can quote one.
+        _, heading, request = text.rpartition('## My request for Codex:')
+        if heading:
+            text = request.strip()
     if harness != 'codex' or not text.lstrip().startswith('# Response annotations:'):
         return text
     header, marker, body = text.partition('<response-annotations>')
