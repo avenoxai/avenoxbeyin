@@ -1520,7 +1520,8 @@ def url_slug(url):
         return slug('x-' + parts.path.strip('/').split('/')[0] + '-' + key[2:])
     host = (parts.hostname or 'link').lower().removeprefix('www.').split('.')[0]
     tail = next((seg for seg in reversed(parts.path.split('/')) if seg), '')
-    return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', tail))
+    # Browsers copy non-ASCII paths percent-encoded: %C4%B0stanbul is İstanbul, not c4-b0stanbul.
+    return slug(host + '-' + re.sub(r'\.[a-z0-9]{2,5}$', '', unquote(tail)))
 
 
 def _first_line(text, limit=80):
@@ -2575,6 +2576,7 @@ def via_stdlib(url):
 
     class Text(HTMLParser):
         skip = {'script', 'style', 'nav', 'footer', 'header', 'noscript', 'svg', 'form', 'aside'}
+        svg = 0
 
         def __init__(self):
             super().__init__()
@@ -2584,7 +2586,9 @@ def via_stdlib(url):
         def handle_starttag(self, tag, attrs):
             if tag in self.skip:
                 self.depth += 1
-            if tag == 'title':
+            if tag == 'svg':
+                self.svg += 1
+            if tag == 'title' and not self.svg and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
             if tag in ('p', 'br', 'li', 'h1', 'h2', 'h3', 'h4', 'div', 'section', 'article'):
                 self.parts.append('\n')
@@ -2601,12 +2605,15 @@ def via_stdlib(url):
                 self.depth -= 1
             if tag == 'table':
                 self.parts.append(_ROW)
+            if tag == 'svg' and self.svg:
+                self.svg -= 1
             if tag == 'title':
                 self.in_title = False
 
         def handle_data(self, data):
             if self.in_title:
-                self.title += data
+                if self.title or not data.isspace():  # a blank <title> names nothing
+                    self.title += data
             elif not self.depth:
                 self.parts.append(data)
 
@@ -2616,7 +2623,8 @@ def via_stdlib(url):
     parser = Text()
     parser.feed(html)
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
-    return (('# ' + parser.title.strip() + '\n\n') if parser.title.strip() else '') + text if len(text) > 200 else None
+    title = ' '.join(parser.title.split())  # a heading is one line
+    return (('# ' + title + '\n\n') if title else '') + text if len(text) > 200 else None
 
 
 def _section(body, name):
@@ -13604,7 +13612,7 @@ def _agent_fetch_source(url):
         def handle_starttag(self, tag, attrs):
             if tag in ('script', 'style', 'noscript', 'svg', 'math'):
                 self.skip += 1
-            if tag == 'title':
+            if tag == 'title' and not self.skip and not self.title:  # an inline SVG icon has its own <title>
                 self.in_title = True
             if self.skip:
                 return
@@ -13639,7 +13647,8 @@ def _agent_fetch_source(url):
 
         def handle_data(self, data):
             if self.in_title:
-                self.title.append(data)
+                if self.title or not data.isspace():  # a blank <title> names nothing
+                    self.title.append(data)
             elif not self.skip:
                 self.parts.append(data)
 
