@@ -101,8 +101,18 @@ def yazilmadi(kayit):
     return any(kayit.get(a) for a in YAZILMADI) or any(ikili) and not all(deger is True for deger in ikili)
 
 
+AYNI_MESAJ = timedelta(seconds=5)  # kuyruk ve kullanıcı satırı en çok bu kadar arayla yazılır; sonrası yeniden yazılmıştır
+
+
+def _ayni_an(a, b):
+    try:
+        return abs(_zaman(a) - _zaman(b)) <= AYNI_MESAJ
+    except (AttributeError, TypeError, ValueError):  # zamanı okunamayan satır: yan yana olması yeter
+        return True
+
+
 def sohbet_kaydi(row, previous):
-    """Normalize human queued prompts locally; collapse only adjacent queued/user copies."""
+    """Normalize human queued prompts locally; collapse only adjacent queued/user copies, each pair once."""
     queued = row.get("type") == "attachment"
     if queued:
         attachment = row.get("attachment")
@@ -116,10 +126,12 @@ def sohbet_kaydi(row, previous):
         row.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary", "isSynthetic")
     ):
         return None, None
-    signature = (queued, row.get("sessionId"), govde(row))
-    if row["type"] == "user" and previous and previous[0] != queued and previous[1:] == signature[1:]:
-        return None, signature
-    return row, signature if row["type"] == "user" else None
+    if row["type"] != "user":
+        return row, None
+    signature = (queued, row.get("sessionId"), govde(row), row.get("timestamp"))
+    if previous and previous[0] != queued and previous[1:3] == signature[1:3] and _ayni_an(previous[3], signature[3]):
+        return None, None
+    return row, signature
 
 
 def _motor_yeri():
