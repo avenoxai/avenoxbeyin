@@ -183,6 +183,10 @@ ATTENTION_GRID = (
                                                               'privacy_frontmatter_count': 2}}}, 1),
     ('privacy spelling count and degraded sync', {'hook-health.json': {'sync': {
         'status': 'degraded', 'warnings': [{'source': 'a.md', 'reason': 'x'}], 'privacy_frontmatter_count': 1}}}, 2),
+    ('private-looking property that hides nothing', {'hook-health.json': {'sync': {
+        'status': 'succeeded', 'warnings': [], 'privacy_frontmatter_count': 1, 'privacy_open_count': 1}}}, 1),
+    ('privacy spelling and a property that hides nothing', {'hook-health.json': {'sync': {
+        'status': 'succeeded', 'warnings': [], 'privacy_frontmatter_count': 3, 'privacy_open_count': 1}}}, 2),
     ('identity omitted from opening', {'companion_opening': {'status': 'warn', 'identity': 'Core.md', 'budget': 8000,
                                                              'files': {'Core.md': {'chars': 900, 'share': 0,
                                                                                    'clipped': True, 'omitted': True}}}}, 1),
