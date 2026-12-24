@@ -885,7 +885,10 @@ class OfflineUpdateTest(unittest.TestCase):
         locked = [self.vault / name for name in ('.beyin-version', '.claude/scripts/beyin_v3.py', 'beyin.py')]
         for path in locked:
             os.chmod(path, stat.S_IREAD)
-        with patch.object(self.module.os, 'access', return_value=True):  # root's answer for every file
+        with patch.object(self.module.os, 'access', return_value=True), \
+                patch.object(sys, 'path', [str(MODULE.parent), *sys.path]):  # root's answer for every file
+            plan = self.module.update(self.vault, self.state, self.package, preview=True)
+            self.assertEqual(plan['files']['beyin.py'], 'unchanged')  # the lock is no pending change
             self.assertEqual(self.module.update(self.vault, self.state, self.package)['status'], 'updated')
             self.assertEqual(self.version(), '3.0.1')
             self.assertEqual([path.name for path in locked if writable(path)], [])
