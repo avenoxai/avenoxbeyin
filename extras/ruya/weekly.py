@@ -36,6 +36,10 @@ RISK = re.compile(
     r"(?:https?|file|ftp)://|[A-Za-z]:[/\\]|\\\\[\w.-]+\\|/(?:Users|home|root)/|"
     r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|\[REDACTED\]|\[gizlendi\])")
 ID = re.compile(r"[0-9a-f]{64}")
+# Turns no person typed, as the core's hook tells them apart (beyin_v3_hook.py).
+ORIGINS = ("task-notification", "peer", "coordinator")
+HARNESS_TEXT = ("Another Claude session sent a message:",
+                "This is an app-generated request for a suggested next user message.")
 
 
 def _digest(*fields):
@@ -137,6 +141,9 @@ def _records(path):
                     row.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain", "isSynthetic")
                 ):
                     continue
+                origin = row.get("origin")
+                if (origin.get("kind") if isinstance(origin, dict) else origin) in ORIGINS:
+                    continue
                 body = row["message"]
                 if not isinstance(body, dict) or body.get("role", role) != role:
                     raise ValueError
@@ -147,7 +154,7 @@ def _records(path):
                 stamp = _timestamp(row["timestamp"])
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise ValueError(f"Eksik veya bozuk döküm satırı ({number}). İz ilerletilmedi.") from None
-            if text:
+            if text and not (role == "user" and text.lstrip().startswith(HARNESS_TEXT)):
                 yield stamp, role, text, row.get("uuid") or number
         after = path.lstat()
         if not os.path.samestat(before, after) or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):

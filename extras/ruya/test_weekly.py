@@ -59,6 +59,15 @@ class Weekly(unittest.TestCase):
             w.preview(self.proj, self.proj / "unsafe", enabled=True)
         self.assertFalse(self.state.exists())
 
+    def test_turns_no_person_typed_are_not_user_messages(self):
+        self.add("Görev bitti", origin=dict(kind="task-notification"))
+        self.add("Kuleyi çiz", origin=dict(kind="peer"))
+        self.add("Another Claude session sent a message: kuleyi çiz")
+        self.add("This is an app-generated request for a suggested next user message. Kule")
+        self.assertEqual(self.view()["messages"], [])
+        self.add("Kuleyi ben çizeyim", origin=dict(kind="human"))
+        self.assertEqual([m["text"] for m in self.view()["messages"]], ["Kuleyi ben çizeyim"])
+
     def test_only_direct_selected_project_and_humans(self):
         self.add("eski", age=8)
         self.add("posttooluse hook")
