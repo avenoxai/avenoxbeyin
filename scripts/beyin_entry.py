@@ -49,6 +49,11 @@ DOCS_URL = REPO_URL + '/blob/main/docs/v3/'  # the docs are not installed: a bar
 INSTALL_URL = REPO_URL + '#kurulum'
 
 
+def python_command():
+    """What a person types before beyin.py on this system."""
+    return 'py -3' if sys.platform == 'win32' else 'python3'
+
+
 def jev_mode(mode, provider):
     """Laya is shadow-only: a saved or hand-edited `on` still runs as shadow."""
     if provider == 'laya' and mode in ('shadow', 'on'):
@@ -65,7 +70,7 @@ def _doctor_jev_mode(mode, provider):
 
 def update_lines(result):
     status = result.get('status', 'unknown')
-    command = 'py -3' if sys.platform == 'win32' else 'python3'
+    command = python_command()
     if status == 'available':
         lines = ['Yeni sürüm: ' + str(result['version']),
                  'Sürüm notları: ' + str(result['release_url']),
@@ -308,6 +313,10 @@ def receipt_line_endings_lines(report):
 
 
 def _stored_sync_count(result, key):
+    newest = result.get('sync_privacy')  # the newer of the hook's sync and the last `sync` a person ran
+    if isinstance(newest, dict):
+        count = newest.get(key)
+        return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
     health = result.get('hook-health.json') if isinstance(result.get('hook-health.json'), dict) else {}
     sync_info = health.get('sync') if isinstance(health.get('sync'), dict) else {}
     count = sync_info.get(key)
@@ -356,6 +365,37 @@ def passage_cache_lines(passages):
     return ['Pasaj önbelleği kurulamadı: ' + plain_text(str(passages.get('error', status))) + '.']
 
 
+# The privacy warnings of sync, in the words of its human output; the JSON keeps the engine's text.
+_PRIVACY_REASONS = (
+    (r"'(?P<a>.+)' does not keep this note private - .*",
+     "'{a}' alanı bu notu gizlemiyor. Gizlemek için üst bilgiye visibility: private yazın"),
+    (r"privacy frontmatter alias '(?P<a>.+)' is non-standard; .*",
+     "'{a}' standart alan değil; not özel sayıldı. Yerine visibility: private yazın"),
+    (r"privacy tag '(?P<a>.+)' in '(?P<b>.+)' is not a visibility gate by itself; .*",
+     "'{b}' içindeki '{a}' etiketi yüzünden not özel sayıldı. visibility: private satırını da ekleyin"),
+    (r"conflicting visibility keys \((?P<a>.+)\); .*",
+     'birbiriyle çelişen görünürlük alanları var ({a}); not özel sayıldı. Yalnız visibility: private kalsın'),
+    (r"duplicate visibility keys \((?P<a>.+)\); using 'visibility: (?P<b>\w+)' .*",
+     'görünürlük alanı birden çok kez yazılmış ({a}); visibility: {b} geçerli. Tek satır bırakın'),
+    (r"non-standard visibility spelling '(?P<a>.+)'; reading it as 'visibility: (?P<b>\w+)' .*",
+     "'{a}' yazımı visibility: {b} diye okundu. Küçük harfle visibility: {b} yazın"),
+    (r"non-standard '(?P<a>\w+)' spelling \((?P<b>.+)\); a restricting value wins .*",
+     '{a} alanı standart dışı yazılmış ({b}); kısıtlayan değer geçerli. Küçük harfle tek bir {a} bırakın'),
+    (r"non-standard trust marker '(?P<a>.+)'; .*",
+     "'{a}' yazımı güvenilmeyen kaynak sayıldı. trust: untrusted yazın"),
+)
+
+
+def privacy_reason_text(reason):
+    """One sync privacy warning in plain Turkish; a text this release does not know stays as it is."""
+    import re
+    for pattern, text in _PRIVACY_REASONS:
+        match = re.fullmatch(pattern, str(reason or ''), re.S)
+        if match:
+            return text.format_map({key: plain_text(value) for key, value in match.groupdict().items()})
+    return plain_text(reason)
+
+
 REMOTE_ONLY_TEXT = ("Bu yalnız Jev'e gönderimi durdurur; kullandığınız AI istemcisi (Claude, Codex) notu yine görür. "
                     'Ondan da gizlemek için üst bilgiye visibility: private yazın.')
 
@@ -396,10 +436,10 @@ def privacy_frontmatter_lines(result):
         return []
     lines = []
     for warning in items[:5]:
-        lines.append('Gizlilik frontmatter uyarısı (' + plain_text(warning.get('source')) + '): ' +
-                     plain_text(warning.get('reason')))
+        lines.append('Gizlilik uyarısı (' + plain_text(warning.get('source')) + '): ' +
+                     privacy_reason_text(warning.get('reason')) + '.')
     if len(items) > 5:
-        lines.append('+' + str(len(items) - 5) + ' gizlilik frontmatter uyarısı daha; ayrıntı için --json.')
+        lines.append('+' + str(len(items) - 5) + ' gizlilik uyarısı daha; ayrıntı için --json.')
     return lines
 
 
@@ -868,6 +908,26 @@ def doctor_attention_count(result):
     return count
 
 
+def doctor_opening_lines(result, attention_count, py_cmd):
+    """The verdict and the next step, first: what this client cannot do, what was never read or opened."""
+    # needs_attention hides never_seen; an event still in the queue is a session that was seen.
+    unopened = result.get('status') == 'never_seen' or (
+        result.get('status') == 'needs_attention' and result.get('acknowledged_events') == 0 and not result.get('pending_events'))
+    unread = 'Notlarınız henüz okunmadı. Okumak için: ' + py_cmd + ' beyin.py sync' if result.get('first_sync_done') is False else ''
+    found = f'Bakmanız gereken {attention_count} şey var.' if attention_count else ''
+    if result.get('state_writable') is False:
+        lines = ["Bu ortamda Beyin'in kayıt klasörüne yazılamıyor (sandbox ya da izin). sync ve kayıt burada çalışmaz; arama "
+                 'son okunan notlarla yapılır. Bu komutu normal bir terminalde yeniden çalıştırın.', found, unread]
+    elif attention_count or unread:
+        lines = [found, unread]
+    else:
+        lines = ['Her şey yolunda; sırada ilk oturumu açmak var.' if unopened else 'Her şey yolunda; yapmanız gereken bir şey yok.']
+    if unopened:
+        lines.append('İlk adım: bu klasörü Claude Code ya da Codex ile açıp bir mesaj yazın. Codex kancalar için onay ister: '
+                     '/hooks yazıp Beyin kancalarını onaylayın, onaya kadar otomatik hafıza çalışmaz.')
+    return [line for line in lines if line]
+
+
 def _thread_count_lines(threads, command):
     """The scheduled check's Threads.md counts (#1401) as one information line, [] when no topic needs a look."""
     if not isinstance(threads, dict) or not (threads.get('stale') or threads.get('undated')):
@@ -1142,8 +1202,10 @@ def unreadable_note_reason(reason):
         return 'geçersiz supersedes alanı; not kimliklerini kontrol edin'
     if 'workspace_readers must be distinct' in low:
         return 'geçersiz workspace_readers alanı'
+    if low.startswith('duplicate source id'):
+        return 'kimliği (id) başka bir notta da var; birinin id satırını silin ya da değiştirin'
     if 'record id required' in low:
-        return 'geçersiz id alanı; boş olmayan bir metin olmalı'
+        return 'geçersiz id alanı; sayı yazdıysanız tırnak içine alın (ör. id: "2024"), boşsa satırı silin'
     if 'task has embedded frontmatter' in low:
         return "görev gövdesinde ikinci bir '---' üst bilgisi var; düzeltin"
     if low.startswith('file sync conflict copy'):
@@ -1182,8 +1244,8 @@ def unreadable_note_reason(reason):
 COMPANION_FILES = ('Core.md', 'Soul.md', 'Kurallar.md', 'Last-Session.md', 'Threads.md', 'Journal.md')
 
 
-def unreadable_notes_lines(result):
-    """Doctor lines for unreadable/warning notes from sync health (#964)."""
+def left_out_notes(result):
+    """(warnings, count) of the notes the last sync could not index, from sync health (#964)."""
     sw = result.get('sync_warnings')
     if isinstance(sw, dict) and ('warnings' in sw or 'count' in sw):
         items = [w for w in (sw.get('warnings') or []) if isinstance(w, dict)]
@@ -1201,21 +1263,95 @@ def unreadable_notes_lines(result):
             and w.get('reason') not in ('manual receipt view edit preserved', 'untracked receipt view preserved')
         ]
         count = len(items)
-    if not count:
-        return []
-    limit = 5
+    return items, count
+
+
+def left_out_rows(items, count, limit=5):
+    """One line per note with its reason, at most `limit`, then how many more there are."""
     # The files every session opens with come first: one of them missing costs more than any note.
-    items.sort(key=lambda item: str(item.get('source')).rpartition('/')[2] not in COMPANION_FILES)
-    lines = ['Okunamayan veya indekslenmeyen notlar (' + str(count) + '):']
+    items = sorted(items, key=lambda item: str(item.get('source')).rpartition('/')[2] not in COMPANION_FILES)
+    lines = []
     for item in items[:limit]:
-        src = plain_text(item.get('source', '?'))
+        src = plain_text(item.get('source') or '?')
         if len(src) > 160:
             src = src[:157] + '...'
         lines.append('  - ' + src + ': ' + unreadable_note_reason(item.get('reason')))
     shown = min(limit, len(items))
     if count > shown:
         lines.append('  +' + str(count - shown) + ' not daha (ayrıntı için --json).')
-    lines.append('Bu notlar düzeltilene kadar indekste ve bağlamda yer almaz. Ayrıntı: --json.')
+    return lines
+
+
+def sync_can_help(reason):
+    """True for a left-out note another sync can bring back; every other reason needs an edit first."""
+    low = str(reason or '').lower()
+    return not low or any(part in low for part in ('source changed while scanning', 'unreadable or invalid source',
+                                                   'permission denied', 'errno 13', 'access is denied'))
+
+
+def unreadable_notes_lines(result):
+    """Doctor lines for unreadable/warning notes from sync health (#964), ending in the step that helps."""
+    items, count = left_out_notes(result)
+    if not count:
+        return []
+    sync = python_command() + ' beyin.py sync'
+    lines = ['Okunamayan veya indekslenmeyen notlar (' + str(count) + '):', *left_out_rows(items, count)]
+    if any(not item.get('source') for item in items[:5]):
+        # A note that asked to stay private is not named here; a manual sync, where the user fixes it, names it.
+        lines.append('Adı ? görünen notun adını sync yazar: önce ' + sync + ', düzelttikten sonra yeniden ' + python_command() +
+                     ' beyin.py doctor')
+    lines.append('Bu notlar düzeltilene kadar aranmaz ve hatırlanmaz. ' +
+                 ('Yeniden denemek için: ' if items and all(sync_can_help(item.get('reason')) for item in items)
+                  else 'Önce notu düzeltin, sonra çalıştırın: ') + sync)
+    return lines
+
+
+def _joined(names):
+    names = [plain_text(name) for name in names]
+    return names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' ve ' + names[-1]
+
+
+def same_id_text(item):
+    """Two or more notes with one id: which files, and the edit that settles it."""
+    sources = [name for name in item.get('sources') or [] if isinstance(name, str)]
+    more = len(sources) - 5
+    return ((_joined(sources[:5]) + (' ve ' + str(more) + ' not daha' if more > 0 else '') if sources else 'Birden çok not') +
+            ': aynı kimliği taşıyor (id: ' + plain_text(item.get('id')) + '); birinin id satırını silin ya da değiştirin')
+
+
+def _repeats_id(item):
+    return str(item.get('reason', '')).startswith('duplicate source id')
+
+
+def sync_lines(result):
+    """What a manual sync says first: the notes that stayed out and why, then what was read."""
+    sync = python_command() + ' beyin.py sync'
+    conflicts = [item for item in result.get('conflicts') or [] if isinstance(item, dict)]
+    items = left_out_notes({'hook-health.json': {'sync': result}})[0]
+    # One line per shared id, however many copies there are: none of them is in the index.
+    shared = list({str(item.get('id')): item for item in [*conflicts, *items] if _repeats_id(item)}.values())
+    others = [item for item in items if not _repeats_id(item)]
+    total = len(others) + sum(max(len(item.get('sources') or []), 2) for item in shared)
+    lines = []
+    if total:
+        lines += [str(total) + ' not okunamadı; aranmaz ve hatırlanmaz:', *('  - ' + same_id_text(item) for item in shared[:5])]
+        if len(shared) > 5:
+            lines.append('  +' + str(len(shared) - 5) + ' ortak kimlik daha (ayrıntı için --json).')
+        lines += left_out_rows(others, len(others))
+        retry = not shared and all(sync_can_help(item.get('reason')) for item in others)
+        lines.append(('Yeniden denemek için: ' if retry else 'Düzelttikten sonra çalıştırın: ') + sync)
+    for item in [item for item in conflicts if not _repeats_id(item)][:5]:
+        lines.append('Çakışma: ' + plain_text(item.get('source') or item.get('journal') or item.get('id') or '?') + ': ' +
+                     unreadable_note_reason(item.get('reason')))
+    views = [item for item in result.get('warnings') or [] if isinstance(item, dict) and item.get('kind') == 'receipt_view']
+    if views:
+        lines.append('Elle değiştirilmiş oturum özeti olduğu gibi bırakıldı: ' +
+                     ', '.join(plain_text(item.get('source')) for item in views[:5]) +
+                     '. Arşivleyip yeniden üretmek için: ' + sync + ' --recover-views')
+    status, indexed = result.get('status'), result.get('indexed')
+    if status not in (None, 'succeeded') and not lines:
+        lines.append('Eşitleme bir uyarıyla bitti (' + plain_text(status) + '). Ayrıntı için: ' + sync + ' --json')
+    lines.append('Eşitleme bitti' + (': ' + str(indexed) + ' not okundu.' if isinstance(indexed, int) else '.'))
     return lines
 
 
@@ -1266,7 +1402,7 @@ def update_conflict_text(message):
         lines.append('Kurulum kaydında olmayan dosyayı kasanın dışına taşıyın; güncelleme yerine kendi dosyasını kurar.')
         if any('.beyin-runtime.json' in row for row in rows):
             lines.append('Aynı kasa klasörünü iki işletim sistemi kullanıyorsa dosyaları taşımayın; güncellemeyi '
-                         'kurulumu yapan işletim sisteminde çalıştırın (docs/v3/MULTI-MACHINE.md).')
+                         'kurulumu yapan işletim sisteminde çalıştırın: ' + DOCS_URL + 'MULTI-MACHINE.md')
     return '\n'.join(lines)
 
 
@@ -1688,13 +1824,9 @@ def human_result(result, command, installed_version=None):
             return ('Kuyruk kaydi ' + plain_text(result['mutation_id']) + ': ' + plain_text(result.get('status', '')) +
                     (' (zaten kuyrukta)' if result.get('duplicate') else '') + '.')
     if command == 'doctor':
-        py_cmd = 'py -3' if sys.platform == 'win32' else 'python3'
+        py_cmd = python_command()
         attention_count = doctor_attention_count(result)
-        summary_line = (
-            'Her şey yolunda; yapmanız gereken bir şey yok.'
-            if attention_count == 0
-            else f'Bakmanız gereken {attention_count} şey var.'
-        )
+        opening = doctor_opening_lines(result, attention_count, py_cmd)
         labels = {
             'never_seen': 'Henüz gerçek bir istemci oturumu gözlenmedi; ilk sohbetinizde izlenmeye başlar (Codex, Kiro ve Antigravity önce güven onayı ister).',
             'observed_metadata': 'Oturum olayları normal şekilde gözleniyor.',
@@ -1702,7 +1834,7 @@ def human_result(result, command, installed_version=None):
             'needs_attention': 'Kontrol gerektiren bir sorun var; ayrıntılar aşağıda listelenmiştir.',
         }
         lines = [
-            summary_line,
+            *opening,
             'Beyin ' + (installed_version or 'sürümü bilinmiyor'),
             labels.get(status, 'Sağlık kontrolü tamamlandı.'),
             'Bekleyen iş: ' + str(result.get('pending_events', 0)),
@@ -1725,7 +1857,11 @@ def human_result(result, command, installed_version=None):
         if result.get('quarantined_hook_events'):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
-        if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
+        sync_status, left_out = doctor_sync_status(result), unreadable_notes_lines(result)
+        if sync_status == 'conflict':
+            lines.append('Çakışan notlar var (ör. aynı id iki notta). Hangileri olduğunu ve ne yapacağınızı görmek için: ' +
+                         py_cmd + ' beyin.py sync')
+        elif sync_status in ('degraded', 'error') and not left_out:  # with a list, the list ends in the step that helps
             lines.append('Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync')
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
@@ -1740,7 +1876,7 @@ def human_result(result, command, installed_version=None):
                          'bir alan var (ör. gizlilik: gizli, is_private: true). Bu notlar açık; aramada ve ajan bağlamında '
                          'çıkabilir. Gizlemek için üst bilgiye visibility: private, açık kalacaksa visibility: internal '
                          'yazın. Not adları için: ' + py_cmd + ' beyin.py sync')
-        lines += unreadable_notes_lines(result)
+        lines += left_out
         weekly = result.get('weekly_write_evidence')
         if weekly:
             lines.append('Son 7 gün. ' + weekly['message'])
@@ -2108,7 +2244,7 @@ def human_result(result, command, installed_version=None):
             if gitattrs.get('archive_union_conflict'):
                 lines.append('Çoklu cihaz uyarısı: .gitattributes içinde `**/Arşiv/*.md merge=union` kuralı var; '
                              'arşiv kapanışlarını bozabileceği için `**/Arşiv/*.md -text` kullanın '
-                             '(bkz. docs/v3/MULTI-MACHINE.md).')
+                             '(bkz. ' + DOCS_URL + 'MULTI-MACHINE.md).')
             if gitattrs and (not gitattrs.get('exists') or not gitattrs.get('receipts_no_text')
                              or not gitattrs.get('archive_no_text') or gitattrs.get('missing_union_rules')):
                 if gitattrs.get('unavailable'):
@@ -2117,7 +2253,7 @@ def human_result(result, command, installed_version=None):
                 elif not gitattrs.get('exists'):
                     lines.append('Çoklu cihaz uyarısı: .gitattributes dosyası eksik; önerilen kuralları ekleyin '
                                  '(receipts/** -text, **/Arşiv/*.md -text ve Last-Session.md, Journal.md, '
-                                 'Kararlar.md için merge=union; bkz. docs/v3/MULTI-MACHINE.md).')
+                                 'Kararlar.md için merge=union; bkz. ' + DOCS_URL + 'MULTI-MACHINE.md).')
                 else:
                     missing = []
                     if not gitattrs.get('receipts_no_text'):
@@ -2126,7 +2262,7 @@ def human_result(result, command, installed_version=None):
                         missing.append('**/Arşiv/*.md -text')
                     missing.extend(plain_text(rule) for rule in (gitattrs.get('missing_union_rules') or []))
                     lines.append('Çoklu cihaz uyarısı: .gitattributes içinde eksik kurallar var (' +
-                                 ', '.join(missing) + '); önerilen kuralları ekleyin (bkz. docs/v3/MULTI-MACHINE.md).')
+                                 ', '.join(missing) + '); önerilen kuralları ekleyin (bkz. ' + DOCS_URL + 'MULTI-MACHINE.md).')
         index_scope = result.get('index_exclusions') or {}
         lines += index_exclusion_lines(index_scope)
         hint = index_scope.get('vendored_hint') or {}
@@ -2153,9 +2289,9 @@ def human_result(result, command, installed_version=None):
         lines += receipt_line_endings_lines(result.get('receipt_line_endings'))
         backup = result.get('backup') or {}
         if backup.get('status') == 'remote_configured':
-            lines.append('Yedek (bilgi): Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. docs/v3/BACKUP.md')
+            lines.append('Yedek (bilgi): Git uzak adresi ayarlı; güncel ve geri yüklenebilir ikinci kopya doğrulanmadı. ' + DOCS_URL + 'BACKUP.md')
         elif backup:
-            lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. docs/v3/BACKUP.md')
+            lines.append('Yedek (bilgi): Bu kasanın ikinci kopyası doğrulanamadı; başka yolla aldığınız yedek burada görünmez. Disk arızasına karşı ayrı bir kopya tutun. Nasıl yapılır: ' + DOCS_URL + 'BACKUP.md')
 
         paths = result.get('hook_paths') or {}
         if paths.get('status') == 'stale':
@@ -2198,7 +2334,8 @@ def human_result(result, command, installed_version=None):
         if tracked.get('status') == 'warning':
             lines.append('Git makineye özel kurulum dosyalarını izliyor (bilgi): ' +
                          ', '.join(plain_text(name) for name in tracked.get('tracked', [])) +
-                         '. Her makinenin kendi yedeğini koruyarak docs/v3/MULTI-MACHINE.md rehberini inceleyin; otomatik değişiklik yapılmadı.')
+                         '. Her makinenin kendi yedeğini koruyarak bu rehberi inceleyin, otomatik değişiklik yapılmadı: ' +
+                         DOCS_URL + 'MULTI-MACHINE.md')
         elif tracked.get('status') == 'skipped':
             skip_reasons = {
                 'not_git_repository': 'Bu klasör bir Git deposu değil; ek bir işlem gerekmiyor.',
@@ -2401,7 +2538,8 @@ def human_result(result, command, installed_version=None):
             lines.append('Kullaniciya ait diger ayarlar korundu.')
             return '\n'.join(lines)
     else:
-        message = 'Islem sonucu: ' + str(status or 'tamamlandi')
+        message = ('\n'.join(sync_lines(result)) if command in ('sync', 'recover-views') and status else
+                   'Islem sonucu: ' + str(status or 'tamamlandi'))
         if command in ('sync', 'recover-views'):
             if result.get('recovered_views'):
                 recovered_lines = ['Cakisan receipt gorunumleri arsivlendi ve yeniden uretildi:']
@@ -2411,6 +2549,8 @@ def human_result(result, command, installed_version=None):
             message = '\n'.join([message] + index_exclusion_lines(result.get('index_exclusions'), pruned=True) +
                                 (sync_copy_lines(result) if command == 'sync' else []) +
                                 (privacy_frontmatter_lines(result) if command == 'sync' else []) +
+                                (remote_only_line(result['remote_only_notes'].get('count'), result['remote_only_notes'].get('sources') or ())
+                                 if command == 'sync' and isinstance(result.get('remote_only_notes'), dict) else []) +
                                 supersedes_lines(result.get('supersedes_issues'), result.get('supersedes_issue_count')) +
                                 (passage_cache_lines(result['passages']) if command == 'sync' and
                                  isinstance(result.get('passages'), dict) else []))
@@ -2784,7 +2924,7 @@ def main(argv=None):
                       'mutlak bir yol degil; vault baska bir isletim sisteminden esitlenmis olabilir. Bu makinenin '
                       'varsayilan state klasoru kullaniliyor: ' + plain_text(state) + '. Kalici duzeltme: bu makinede '
                       'install_v3.py ile kur; hook komutlari da boylece bu makineye baglanir. Ayni kasa klasorunu '
-                      'iki isletim sistemi kullaniyorsa kurma, komutlara --state ver: docs/v3/MULTI-MACHINE.md', file=sys.stderr)
+                      'iki isletim sistemi kullaniyorsa kurma, komutlara --state ver: ' + DOCS_URL + 'MULTI-MACHINE.md', file=sys.stderr)
         if leading in _ENTRY_COMMANDS:
             argv = rest
             if '--state' in given:

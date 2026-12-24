@@ -932,6 +932,37 @@ def unsearched_hint(folders, deeper):
             "karar sizin.")
 
 
+def state_writable(state):
+    """False when this client may not write the state folder or its index. Asks the system, writes nothing.
+
+    True also means "no refusal seen": Windows folders and some Linux sandboxes answer only a real write."""
+    try:
+        return all(os.access(path, os.W_OK) for path in (Path(state), Path(state) / "memory.sqlite3") if path.exists())
+    except OSError:
+        return True
+
+
+# Row of the index's metadata table: the privacy counts of the last `sync` a person ran.
+PRIVACY_SYNC_ROW = "last_cli_sync_privacy"
+
+
+def privacy_counts(warnings):
+    """How many notes a sync named for their privacy fields: all of them, and those that stay open."""
+    named = [w for w in warnings or [] if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter"]
+    return {"privacy_frontmatter_count": len(named),
+            "privacy_open_count": sum("does not keep this note private" in str(w.get("reason")) for w in named)}
+
+
+def remember_privacy_counts(store, warnings):
+    """Keep the counts of a manual sync for doctor, which otherwise knows only the hook's. Never the names."""
+    try:
+        with store._connect() as db:
+            db.execute("INSERT OR REPLACE INTO metadata VALUES (?,?)",
+                       (PRIVACY_SYNC_ROW, json.dumps(dict(privacy_counts(warnings), at=time.time()))))
+    except sqlite3.Error:
+        pass  # derived: the sync itself has succeeded, and the next one writes the row again
+
+
 def privacy_records(records, companion=None):
     """(private notes, sources whose own fields stop only the remote advisor) of the indexed records.
 
@@ -962,6 +993,24 @@ def companion_name(vault):
         return found.name if found is not None else None
     except Exception:  # a naming detail of one information line
         return None
+
+
+def remote_only_sources(store, vault):
+    """privacy_records()'s second half without decoding every record of a large index."""
+    with store._connect() as db:
+        rows = db.execute("SELECT payload FROM records WHERE payload LIKE '%\"remote\\_allowed\"%' ESCAPE '\\' "
+                          "OR payload LIKE '%\"sensitivity\"%'").fetchall()
+    return privacy_records([json.loads(row[0]) for row in rows], companion_name(vault))[1]
+
+
+def sync_blocked(message):
+    """The error of a read stopped by a source conflict, with the step that names the files.
+
+    No path here: this answer reaches agents, and the conflict may be about a private note."""
+    exc = RuntimeError(message)
+    exc.beyin_hint = ("Notlarda bir çakışma var; bu düzelene kadar arama durur. Hangi dosyalar olduğunu ve ne yapacağınızı "
+                      "görmek için: " + python_command() + " beyin.py sync --human")
+    return exc
 
 
 GIT_CONFLICT_REPAIR = ('Dosyada git cakisma isaretleri var: iki surumu birlestirip <<<<<<<, ======= ve >>>>>>> '
@@ -3724,6 +3773,14 @@ def main(argv=None, return_result=False, outside_check=True):
             # Context-fill reminder (issue #685)
             import beyin_v3_context_fill as context_fill
             result['context_fill'] = context_fill.get_doctor_status(state)
+            # Read-only questions about this run: can this client write the state, and was the vault ever read?
+            result['state_writable'] = state_writable(state)
+            result['first_sync_done'] = None if doctor_index_damage is not None else False
+            if store is not None:
+                try:
+                    result['first_sync_done'] = synced_index(store)
+                except sqlite3.Error:
+                    result['first_sync_done'] = None
             health = result['hook-health.json'] or {}
             gaps_info = result['receipt-gaps.json']
             result['potential_missing_receipts'] = gaps_info.get('potential_missing_receipts') if gaps_info is not None else None
@@ -3804,6 +3861,24 @@ def main(argv=None, return_result=False, outside_check=True):
                 except (TypeError, ValueError):
                     db_at = 0.0
             use_db_sync = isinstance(db_sync, dict) and (hook_sync is None or db_at > hook_at)
+            # The privacy counts too: the newer of the hook's sync and the last `sync` a person ran.
+            hook_privacy = {key: hook_sync.get(key) or 0 for key in ('privacy_frontmatter_count', 'privacy_open_count')
+                            } if hook_sync is not None else None
+            cli_privacy = None
+            if store is not None:
+                try:
+                    with store._connect() as db:
+                        row = db.execute('SELECT value FROM metadata WHERE key = ?', (PRIVACY_SYNC_ROW,)).fetchone()
+                    parsed = json.loads(row[0]) if row else None
+                    if (isinstance(parsed, dict) and all(type(parsed.get(key)) is int for key in privacy_counts(()))
+                            and type(parsed.get('at')) in (int, float)):
+                        cli_privacy = parsed
+                except (sqlite3.Error, ValueError, TypeError):
+                    pass
+            if cli_privacy is not None and (hook_privacy is None or cli_privacy['at'] > hook_at):
+                result['sync_privacy'] = {key: cli_privacy[key] for key in privacy_counts(())} | {'source': 'cli'}
+            elif hook_privacy is not None:
+                result['sync_privacy'] = hook_privacy | {'source': 'hook'}
             if use_db_sync:
                 raw_sync_warnings = [w for w in (db_sync.get('warnings') or []) if is_actionable_sync_warning(w)]
                 raw_count = db_sync.get('count')
@@ -4109,6 +4184,13 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
+            remember_privacy_counts(store, result.get("warnings"))
+            try:  # information only: these notes are in the index and the AI client reads them
+                open_to_client = remote_only_sources(store, vault)
+            except (sqlite3.Error, ValueError):
+                open_to_client = []
+            if open_to_client:
+                result["remote_only_notes"] = {"count": len(open_to_client), "sources": open_to_client[:5]}
             if getattr(args, "passages", False):
                 # Only on request: on a large vault this reads every source again and may
                 # rewrite a cache of up to 128 MiB. Plain sync stays as fast as before.
@@ -4128,7 +4210,7 @@ def main(argv=None, return_result=False, outside_check=True):
             from beyin_v3_projections import is_receipt_view_conflict
             source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
             if source_conflicts:
-                raise RuntimeError('Recap blocked: source sync conflict. Run sync to inspect sources.')
+                raise sync_blocked('Recap blocked: source sync conflict. Run sync to inspect sources.')
             from beyin_v3_projections import recent_receipts
             allowed = None
             if human:
@@ -4247,7 +4329,7 @@ def main(argv=None, return_result=False, outside_check=True):
             from beyin_v3_projections import is_receipt_view_conflict
             source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
             if source_conflicts:
-                raise RuntimeError('Journey blocked: source sync conflict. Run sync to inspect sources.')
+                raise sync_blocked('Journey blocked: source sync conflict. Run sync to inspect sources.')
             _ensure_scripts_path()
             import beyin_v3_journey as journey_mod
             with store._connect() as db:
@@ -4548,7 +4630,7 @@ def main(argv=None, return_result=False, outside_check=True):
                 from beyin_v3_projections import is_receipt_view_conflict
                 source_conflicts = [c for c in refreshed.get('conflicts', []) if not is_receipt_view_conflict(c)]
                 if source_conflicts:
-                    raise RuntimeError('Context blocked: source sync '+str(refreshed.get('status', 'failed'))+'. Run sync with the same vault/state to inspect and reconcile source issues, then retry context.')
+                    raise sync_blocked('Context blocked: source sync '+str(refreshed.get('status', 'failed'))+'. Run sync with the same vault/state to inspect and reconcile source issues, then retry context.')
                 # Harness selection deliberately does not change retrieval semantics.
                 if args.jev:
                     from beyin_v3_jev import advise_context
@@ -4706,7 +4788,7 @@ def main(argv=None, return_result=False, outside_check=True):
             # made just before this command must not hide the audit trail.
             refreshed = sync.sync()
             if refreshed.get('status') == 'conflict':
-                raise RuntimeError('History blocked: source sync conflict. Run sync with the same vault/state to inspect and reconcile source issues, then retry history.')
+                raise sync_blocked('History blocked: source sync conflict. Run sync with the same vault/state to inspect and reconcile source issues, then retry history.')
             result = sync.store.history(args.record_id)
             if refreshed.get('status') == 'degraded':
                 # The public stdout contract remains a JSON list. Warning sources are vault

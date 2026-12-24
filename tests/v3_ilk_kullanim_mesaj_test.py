@@ -234,5 +234,159 @@ class HookGuardTest(unittest.TestCase):
             self.assertEqual(report(vault.with_name('eski')), [('stale', 1, ['hook_script_missing', 'other_vault'])] * 3)
 
 
+class SyncMessageTest(InstalledCase):
+    BROKEN = {'Notlar/sayi.md': '---\nvisibility: gizli\n---\nBir.\n', 'Notlar/acik.md': '---\nbaslik: x\n',
+              'Notlar/ic.md': '---\nmeta:\n  visibility: private\n---\nX.\n', 'Notlar/bozuk.md': '---\n{"id": }\n---\nX.\n'}
+
+    def test_the_first_line_counts_the_notes_that_stayed_out_and_names_them(self):
+        for name, text in self.BROKEN.items():
+            self.note(name, text)
+        self.note('Notlar/Adsız.md', 'Bir.\n')
+        self.note('Notlar/Adsız 2.md', 'İki.\n')
+        lines = self.beyin('sync', '--human').splitlines()
+        self.assertEqual(lines[0], '4 not okunamadı; aranmaz ve hatırlanmaz:')
+        for name in self.BROKEN:
+            self.assertTrue(any(line.startswith('  - ' + name + ': ') for line in lines[1:5]), (name, lines))
+        self.assertEqual(lines[5], 'Düzelttikten sonra çalıştırın: ' + PY + ' beyin.py sync')
+        self.assertTrue(lines[6].startswith('Eşitleme bitti: '))
+        self.assertNotIn('degraded', '\n'.join(lines))
+
+    def test_a_clean_sync_says_how_many_notes_it_read(self):
+        text = self.beyin('sync', '--human')
+        self.assertEqual(text, f"Eşitleme bitti: {self.data('sync')['indexed']} not okundu.\n")
+
+    def test_more_than_five_notes_are_counted_not_listed(self):
+        for number in range(7):
+            self.note(f'Notlar/n{number}.md', '---\nbaslik: x\n')
+        text = self.beyin('sync', '--human')
+        self.assertTrue(text.startswith('7 not okunamadı'))
+        self.assertEqual(text.count('  - Notlar/n'), 5)
+        self.assertIn('+2 not daha', text)
+
+    def test_a_shared_id_names_every_file_once(self):
+        reason = 'duplicate source id; every note that has it is out of the index'
+        copies = ['Görevler/Teklif.md', 'Görevler/Teklif kopyası.md']
+        shapes = (  # one conflict, or one warning per copy
+            {'status': 'conflict', 'indexed': 3, 'warnings': [], 'conflicts': [{'id': 'teklif', 'reason': reason, 'sources': copies}]},
+            {'status': 'degraded', 'indexed': 3, 'conflicts': [], 'warnings': [
+                {'source': name, 'kind': 'duplicate_id', 'id': 'teklif', 'sources': copies, 'reason': reason} for name in copies]})
+        for result in shapes:
+            with self.subTest(status=result['status']):
+                lines = entry.human_result(result, 'sync').splitlines()
+                self.assertEqual(lines[0], '2 not okunamadı; aranmaz ve hatırlanmaz:')
+                self.assertEqual(lines[1], '  - Görevler/Teklif.md ve Görevler/Teklif kopyası.md: aynı kimliği taşıyor '
+                                           '(id: teklif); birinin id satırını silin ya da değiştirin')
+                self.assertEqual(len(lines), 4, lines)
+
+    def test_privacy_warnings_are_turkish_and_a_jev_only_mark_is_explained(self):
+        self.note('Notlar/a.md', '---\ngörünürlük: gizli\n---\nA.\n')
+        self.note('Notlar/b.md', '---\nprivate: true\n---\nB.\n')
+        self.note('Notlar/c.md', '---\ntags: [private]\n---\nC.\n')
+        self.note('Notlar/d.md', '---\nVisibility: Private\n---\nD.\n')
+        self.note('Notlar/e.md', '---\nRemote_Allowed: false\n---\nE.\n')
+        self.note('Notlar/f.md', '---\nsensitivity: sensitive\n---\nF.\n')
+        self.note('Notlar/g.md', '---\nremote_allowed: false\nvisibility: private\n---\nG.\n')
+        text = self.beyin('sync', '--human')
+        self.assertIn("Gizlilik uyarısı (Notlar/a.md): 'görünürlük' alanı bu notu gizlemiyor. Gizlemek için üst bilgiye "
+                      'visibility: private yazın.', text)
+        for english in ('does not', 'treating', 'non-standard', 'instead', 'spelling'):
+            self.assertNotIn(english, text)
+        line = next(line for line in text.splitlines() if line.startswith('Uzak gönderim (bilgi): '))
+        self.assertIn('2 notta', line)
+        self.assertIn('(Notlar/e.md, Notlar/f.md)', line)
+        self.assertIn('yalnız Jev', line)
+        doctor = self.beyin('doctor', '--human')
+        self.assertIn('Uzak gönderim (bilgi): 2 notta', doctor)
+        self.assertNotIn('Notlar/e.md', doctor)
+
+    def test_every_privacy_warning_of_the_engine_has_a_turkish_text(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import beyin_v3 as engine
+        headers = ({'private': True}, {'tags': ['private/x']}, {'Visibility': 'private', 'visibility': 'public'},
+                   {'Visibility': 'private', 'visibility': 'private'}, {'visibility': 'Private'}, {'Sensitivity': 'public'})
+        reasons = [reason for header in headers for reason in engine.normalize_privacy_metadata(header)[1]]
+        reasons += engine.normalize_trust_metadata({'Trust': 'untrusted'})[1]
+        self.assertEqual(len(reasons), len(headers) + 1)
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                self.assertNotEqual(entry.privacy_reason_text(reason), reason)
+        self.assertEqual(entry.privacy_reason_text('a text of a later release'), 'a text of a later release')
+
+    def test_a_note_beyin_wrote_with_that_mark_is_not_reported(self):
+        records = [{'source': 'a.md', 'remote_allowed': False, 'chat_trace': 1}, {'source': 'H/b.md', 'remote_allowed': False},
+                   {'source': 'c.md', 'remote_allowed': False, 'workspace_homepage': True}, {'source': 'd.md', 'sensitivity': 'internal'}]
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        self.assertEqual(cli.privacy_records(records, 'H'), (0, []))
+        self.assertEqual(cli.privacy_records(records, None), (0, ['H/b.md']))
+
+
+class DoctorMessageTest(InstalledCase):
+    def test_before_the_first_sync_the_notes_are_not_called_fine(self):
+        lines = self.beyin('doctor', '--human').splitlines()
+        self.assertEqual(lines[0], 'Notlarınız henüz okunmadı. Okumak için: ' + PY + ' beyin.py sync')
+        self.assertIn('/hooks', lines[1])
+        self.assertIs(self.data('doctor')['first_sync_done'], False)
+        self.beyin('sync')
+        lines = self.beyin('doctor', '--human').splitlines()
+        self.assertEqual(lines[0], 'Her şey yolunda; sırada ilk oturumu açmak var.')
+        self.assertTrue(lines[1].startswith('İlk adım: bu klasörü Claude Code ya da Codex ile açıp'), lines[1])
+        self.assertIs(self.data('doctor')['first_sync_done'], True)
+
+    def test_a_note_only_an_edit_can_fix_is_not_sent_back_to_sync(self):
+        self.note('Notlar/acik.md', '---\nbaslik: x\n')
+        self.beyin('sync')
+        human = self.beyin('doctor', '--human')
+        self.assertNotIn('durumu düzeltmek için', human)
+        self.assertIn('Önce notu düzeltin, sonra çalıştırın: ' + PY + ' beyin.py sync', human)
+        self.assertIn('İlk adım: ', '\n'.join(human.splitlines()[:2]))
+
+    def test_sync_is_offered_where_it_can_help(self):
+        def lines(reason, source='a.md'):
+            return entry.unreadable_notes_lines({'sync_warnings': {'count': 1, 'warnings': [{'source': source, 'reason': reason}]}})
+        self.assertIn('Yeniden denemek için: ' + PY + ' beyin.py sync', lines('source changed while scanning')[-1])
+        self.assertIn('Önce notu düzeltin', lines('record id required')[-1])
+        self.assertIn('tırnak içine alın (ör. id: "2024")', lines('record id required')[1])
+        unnamed = lines('invalid visibility', source=None)
+        self.assertIn('  - ?: ', unnamed[1])
+        self.assertIn('önce ' + PY + ' beyin.py sync', unnamed[2])
+        self.assertIn('sonra yeniden ' + PY + ' beyin.py doctor', unnamed[2])
+
+    def test_a_conflict_points_to_the_command_that_names_the_files(self):
+        human = entry.human_result({'status': 'needs_attention', 'sync_status': 'conflict'}, 'doctor')
+        self.assertIn('Hangileri olduğunu ve ne yapacağınızı görmek için: ' + PY + ' beyin.py sync', human)
+        self.assertNotIn('durumu düzeltmek için', human)
+
+    def test_privacy_counts_come_from_the_newer_of_the_hook_and_the_manual_sync(self):
+        health = self.state / 'hook-health.json'
+
+        def hook(at, count):
+            health.write_text(json.dumps({'at': at, 'sync': {'status': 'succeeded', 'conflicts': [], 'warnings': [
+                {'source': 'x.md', 'kind': 'privacy_frontmatter', 'reason': 'r'}] * count}}), encoding='utf-8')
+            os.utime(health, (at, at))
+
+        hook(1000, 0)
+        self.note('Notlar/a.md', '---\nis_private: true\n---\nA.\n')
+        self.note('Notlar/b.md', '---\nprivate: true\n---\nB.\n')
+        self.beyin('sync')
+        self.assertEqual(self.data('doctor')['sync_privacy'],
+                         {'privacy_frontmatter_count': 2, 'privacy_open_count': 1, 'source': 'cli'})
+        human = self.beyin('doctor', '--human')
+        self.assertIn('Gizlilik yazımı uyarısı: 1 notun', human)
+        self.assertIn('Gizlilik uyarısı: 1 notta', human)
+        hook(4000000000, 3)
+        self.assertEqual(self.data('doctor')['sync_privacy'],
+                         {'privacy_frontmatter_count': 3, 'privacy_open_count': 0, 'source': 'hook'})
+
+    def test_no_human_line_points_to_a_docs_file_that_is_not_installed(self):
+        human = self.beyin('doctor', '--human')
+        self.assertIn('https://github.com/avenoxai/avenoxbeyin/blob/main/docs/v3/BACKUP.md', human)
+        source = (ROOT / 'scripts/beyin_entry.py').read_text(encoding='utf-8')
+        bare = [line.strip() for line in source.splitlines()
+                if re.search(r'(?<!blob/main/)docs/v3', line.partition('  # ')[0]) and not line.strip().startswith('#')]
+        self.assertEqual(bare, [])
+
+
 if __name__ == '__main__':
     unittest.main()
