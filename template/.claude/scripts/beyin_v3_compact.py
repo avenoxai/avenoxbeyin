@@ -771,8 +771,10 @@ def _deferred_active_cards(text, name, limit, active_sessions=None, protected_ow
     return len(entries) if all(_card_session_protected(block, lines, active_keys, owner_keys) for block in entries) else 0
 
 
-def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None):
-    """Decide what moves. Returns None when nothing can move (the file needs a rewrite)."""
+def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None, now=None):
+    """Decide what moves. Returns None when nothing can move (the file needs a rewrite).
+
+    `now` is the run's moment: an update of a thread dated after that local day never moves."""
     # A leading BOM belongs to the live file, never to the first card. Let the
     # checkpoint owner and any headings in its body be parsed just as in a plain file.
     prefix = '\ufeff' if text.startswith('\ufeff') else ''
@@ -792,6 +794,7 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
     order, protected = {}, set()
     active_keys = {k.lower() for k in active_sessions} if active_sessions else set()
     owner_keys = {k.lower() for k in protected_owners} if protected_owners else set()
+    today = (now if now.tzinfo is None else now.astimezone()).date().isoformat() if now else None
     for positions in groups.values():
         keys = [parsed[p]['key'] for p in positions]
         rising = any(a < b for a, b in zip(keys, keys[1:]))
@@ -806,6 +809,9 @@ def plan(text, name, limit, pointer, active_sessions=None, protected_owners=None
                 protected.add(p)
         protected.add(max(positions, key=order.get))
         protected.update(p for p in positions if parsed[p].get('field'))
+        if today and name == 'Threads.md':
+            # A deadline or a planned step is not old history: the nearest one would leave first.
+            protected.update(p for p in positions if parsed[p]['key'][0] > today)
     histories = [p for p, block in enumerate(parsed) if block['kind'] == 'history']
     kept_pointers = {i for p in histories for i in range(parsed[p]['start'] + 1, parsed[p]['end'])
                      if POINTER_LINE.match(lines[i])}
@@ -1394,7 +1400,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
         # Leave headroom only after crossing the configured limit.
         # Whole cards and protected sessions take precedence over the soft target.
         goal = limit * 7 // 10 if name == 'Last-Session.md' else limit
-        result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners)
+        result = plan(text, name, goal, POINTER.format(archive_relative), active_keys, protected_owners, now)
         report.update(archive=archive_relative)
         if result is None:
             deferred_cards = _deferred_active_cards(text, name, limit, active_keys, protected_owners)
@@ -1478,7 +1484,7 @@ def _compact_files(vault, target, configured, dry_run=False, now=None, state=Non
             # turn a retry into a new archive operation; changed payloads still differ.
             identity = _hash(json.dumps([source, _hash(result['archive'])], ensure_ascii=False))
             committed = moves.get(identity)
-            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners)
+            replanned = (plan(text, name, goal, POINTER.format(committed[1]), active_keys, protected_owners, now)
                          if committed is not None and _relink_variant(committed[0], result['archive'], relative)
                          else None)
             if replanned is not None and replanned['archive'] == result['archive']:

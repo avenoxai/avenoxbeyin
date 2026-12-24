@@ -318,6 +318,8 @@ Düzeltme dört parçadır:
   ve her konu başlığının en yeni kaydı yerinde kalır. Threads'te `## Active`/`## Aktif`/`## Açık`
   bölümünün doğrudan altındaki tarihli satırlar bir konunun kendisi olabileceği için taşınmaz.
   `## Beklemede` bölümünden de hiçbir satır taşınmaz (#1284).
+  Bir konunun içinde tarihi komutun çalıştığı günden sonra olan kayıt (son tarih, planlanan adım) eski
+  sayılmaz ve taşınmaz; eski kayıtlar taşındıktan sonra dosya yine sığmazsa yeniden yazma istenir.
   Taşınan satırlar kelimesi kelimesine ve sırasıyla companion klasöründeki
   `Arşiv/<Dosya>-YYYY-MM.md` dosyasına eklenir. `Arşiv` yoksa ve companion klasöründe `Arsiv` ya da
   `Archive` klasörlerinden yalnız biri varsa (büyük/küçük harf fark etmez) o klasör kullanılır (#1269). `arşiv` ya da `ARŞİV` diye yazılmış klasör de `Arşiv` sayılır. İkisi ya da `Arşiv` ile biri birlikte varsa `Arşiv`
