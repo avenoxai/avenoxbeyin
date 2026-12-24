@@ -643,6 +643,24 @@ class CheckpointTest(unittest.TestCase):
                         self.assertLess(live.index("- Birinci\n"), live.index("- İkinci\n"))
                         self.assertLess(live.index("- İkinci\n"), live.index(structure))
 
+    def test_next_step_never_lands_inside_the_block_above_the_newest_update(self):
+        updates = "- 2026-12-24: yeni\n- 2026-12-23: eski\n"
+        indented = "\n  - 2026-12-24: yeni\n\n  - 2026-12-23: eski\n"
+        cases = {
+            "comment mark in a fence": ("```html\n<!-- başlık\n```\n", updates),
+            "details mark in a fence": ("~~~html\n<details>\n~~~\n", updates),
+            "fence above indented updates": ("```\nkod\n```\n", indented),
+            "table above indented updates": ("| A | B |\n|---|---|\n| 1 | 2 |\n", indented),
+        }
+        for name, (above, below) in cases.items():
+            for newline in ("\n", "\r\n"):
+                with self.subTest(case=name, newline=newline):
+                    initial = ("# Threads\n\n## Active Threads\n### Fatura\n" + above + below
+                               + "\n## Closed Threads\n").replace("\n", newline)
+                    written = self._checkpoint_thread_section(initial, "Fatura").replace("\r\n", "\n")
+                    self.assertIn(above + "- Sonraki adımı bitir\n", written)
+                    self.assertIn(below, written)
+
     def test_next_step_stays_below_a_heading_with_an_open_html_mark(self):
         for heading in ("Fatura <!-- not", "Fatura <details"):
             with self.subTest(heading=heading):

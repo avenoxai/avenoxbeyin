@@ -13,7 +13,8 @@ from pathlib import Path
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import directory as locate_companion, headings, thread_section
-from beyin_v3_compact import ARCHIVE_DIRECTORY, ITEM, LINE, _archive_history, blocks, compact as companion_compact
+from beyin_v3_compact import (ARCHIVE_DIRECTORY, ITEM, LINE, _archive_history, _close_fence, _open_fence, blocks,
+                              compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
 from beyin_v3_writelog import receipt_evidence_for, session_key, touched
@@ -301,14 +302,25 @@ def _step_end(content, start, end):
     first = next(block["start"] for block in parsed if block["kind"] == "entry")
     # A step inside the list item, quote or HTML that holds the update would split or hide it.
     if lines[first][:1] in " \t":
-        while first > 1 and lines[first][:1] in " \t\r\n":
-            first -= 1
+        parent = first
+        while parent > 1 and lines[parent][:1] in " \t\r\n":
+            parent -= 1
+        if ITEM.match(lines[parent].lstrip(" \t")):  # not the end of a fence, table or paragraph
+            first = parent
     while first > 1 and lines[first][:1] == lines[first - 1][:1] == ">":
         first -= 1
+    # An HTML mark inside a code fence opens nothing; a step above it would land in the fence.
+    fence, marks = None, ""
+    for line in lines[1:first]:
+        bare = line.rstrip("\r\n")
+        inside = fence or _open_fence(bare)
+        marks += " " * len(line) if inside else line
+        fence = None if fence and _close_fence(bare, fence) else inside
     above = "".join(lines[1:first])
     for opened, closed in (("<!--", "-->"), ("<details", "</details")):
-        if above.rfind(opened) > above.rfind(closed):
-            above = above[:above.rfind("\n", 0, above.rfind(opened)) + 1]
+        if marks.rfind(opened) > marks.rfind(closed):
+            above = above[:above.rfind("\n", 0, marks.rfind(opened)) + 1]
+            marks = marks[:len(above)]
     return start + len(lines[0]) + len(above)
 
 
