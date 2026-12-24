@@ -731,9 +731,11 @@ def audit_memory(
                         elif f:
                             findings.append(f)
 
-    # Sort findings: status contradictions first, then highest overlap
+    # Sort findings: status contradictions first, then highest overlap. Pairs come out of set
+    # order, which changes between runs, so equal findings go by path: the limit keeps the same ones.
     type_priority = {'status_contradiction': 0, 'near_duplicate': 1, 'substantial_overlap': 2}
-    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap']))
+    findings.sort(key=lambda item: (type_priority.get(item['type'], 3), -item['overlap'],
+                                    item['older_note'], item['newer_note']))
     findings = findings[:limit]
 
     return {
