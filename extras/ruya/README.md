@@ -45,6 +45,8 @@ py -3 -I -B -X utf8 auto/runner.py probe weekly
 py -3 -I -B -X utf8 auto/runner.py probe monthly
 ~~~
 
+PowerShell `schedule.ps1` için “running scripts is disabled on this system” derse aynı pencerede `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` çalıştırıp komutu yineleyin. Windows'un varsayılan ayarı yerel betikleri de durdurur. Bu izin yalnız o pencerede geçerlidir.
+
 Yalnız seçili dönemleri sınayın. check yerel E5 ile 768 boyutlu deneme yapar. probe özel yerel indeks oluşturabilir. Bunlar uzak modelin yanıt vereceğini kanıtlamaz.
 
 ~~~powershell
