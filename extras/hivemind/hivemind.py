@@ -892,8 +892,10 @@ def dosya_nedeni(yol, hata=None):
     """Yerel bir dosya neden okunamadı. İçeriği yazılmaz; ayrıştırma hatasından yalnız satır numarası alınır."""
     if os.path.isdir(yol):
         return "bir dosya değil, klasör"
-    if os.path.islink(yol):
-        return "olmayan bir dosyaya bağlantı" if not os.path.exists(yol) else "bir bağlantı"
+    if os.path.islink(yol) and not os.path.exists(yol):
+        return "olmayan bir dosyaya bağlantı"
+    if os.path.islink(yol) and hata is None:  # bağlantı kabul edilen yerde asıl neden hatadadır
+        return "bir bağlantı"
     if isinstance(hata, PermissionError):
         return "okuma izni yok"
     if isinstance(hata, UnicodeError):
@@ -933,7 +935,7 @@ def anahtar_oku(kovan):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as hata:
         raise Hata("bu kovanın anahtar dosyası okunamıyor: %s (%s); şifresiz devam edilmedi. Kullanıcıya haber ver"
-                   % (yol, dosya_nedeni(yol, hata)))
+                   % (yol, dosya_nedeni(yol, None if yol.is_symlink() else hata)))
     return halka
 
 
@@ -1197,10 +1199,18 @@ def konu_oku(kovan, halka, konu, girdiler, istenen=None):
     return k
 
 
+def cok_derin(yol):
+    """Boş sayılsaydı bir sonraki yazma kaydı ezerdi."""
+    return Hata("kayıt okunamıyor: %s (%s); üzerine yazılmadı. Kullanıcıya haber ver"
+                % (yol, dosya_nedeni(yol, RecursionError())))
+
+
 def okundu_oku(kovan):
     try:
         veri = json.loads((kovan / OKUNDU).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except RecursionError:
+        raise cok_derin(kovan / OKUNDU)
+    except (OSError, ValueError):
         return {"okunan": {}, "uyari": [], "gonderilen": {}, "defter": {}}
     if not isinstance(veri, dict) or not isinstance(veri.get("okunan"), dict):
         return {"okunan": {}, "uyari": [], "gonderilen": {}, "defter": {}}
@@ -1574,7 +1584,8 @@ def kayit_oku(yol, kimlik):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as hata:
         raise Hata("bu taslağın gönderim kaydı okunamıyor: %s (%s); mesaj kovana gitmiş olabilir. 'oku --hepsi' "
-                   "ile bak, sonra 'gonder --taslak %s --iptal' ile taslağı sil" % (yol, dosya_nedeni(yol, hata), kimlik))
+                   "ile bak, sonra 'gonder --taslak %s --iptal' ile taslağı sil"
+                   % (yol, dosya_nedeni(yol, None if yol.is_symlink() else hata), kimlik))
     return veri
 
 
@@ -2544,7 +2555,9 @@ def nobet_oku(kovan):
     """Nöbetçinin yerel durumu: "gorulen" konu başına görülen son numara ve o numaradaki adlar."""
     try:
         veri = json.loads((kovan / NOBET).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except RecursionError:
+        raise cok_derin(kovan / NOBET)
+    except (OSError, ValueError):
         veri = None
     if not isinstance(veri, dict) or not isinstance(veri.get("gorulen"), dict):
         return nobet_bos()
