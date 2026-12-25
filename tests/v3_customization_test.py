@@ -132,6 +132,26 @@ class CustomizationTest(unittest.TestCase):
             (self.vault / name).write_bytes(b''.join(lines[:kept[name]]))
         self.assertEqual(self.doctor()['katman']['degisen_yonetilen'], [])
 
+    def test_an_unreadable_shared_file_is_refused_in_turkish(self):
+        package = build_package(self.vault.parent / 'candidate.zip', '3.0.1', self.env)
+        for name, damage, said in (
+                ('AGENTS.md', lambda raw: 'Işığı aç\n'.encode('cp1254') + raw, 'AGENTS.md UTF-8 olarak kaydedilmemiş'),
+                ('.claude/settings.local.json', lambda raw: raw.rstrip().rstrip(b'}') + b',}',
+                 '.claude/settings.local.json geçerli JSON değil')):
+            with self.subTest(name=name):
+                path = self.vault / name
+                kept = path.read_bytes()
+                path.write_bytes(damage(kept))
+                before = snapshot(self.vault), snapshot(self.state)
+                refused = run_python(self.vault / 'beyin.py', ['update', '--package', package, '--human'],
+                                     self.vault, self.env)
+                self.assertNotEqual(refused.returncode, 0)
+                text = refused.stderr.decode('utf-8')
+                self.assertTrue(text.startswith('Güncelleme durdu, kasada hiçbir dosya değişmedi. ' + said), text)
+                self.assertNotIn('Nothing was changed', text)
+                self.assertEqual(before, (snapshot(self.vault), snapshot(self.state)))
+                path.write_bytes(kept)
+
     def test_refused_update_names_every_file_and_the_next_step(self):
         names = ['.agents/skills/beyin-doktor/SKILL.md', '.kiro/skills/beyin-guncelle/SKILL.md']
         for name in names:

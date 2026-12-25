@@ -1242,6 +1242,15 @@ def update_conflict_text(message):
         return ('Beyin state klasörüne yazamıyor: disk dolu ya da bu klasöre yazma izni yok. Yer açın ya da klasörün '
                 'iznini düzeltin, sonra komutu yeniden çalıştırın. Klasörün yeri .beyin-runtime.json dosyasındaki '
                 '"state" değeridir.')
+    for said, step in ((' is not UTF-8 text (', ' UTF-8 olarak kaydedilmemiş{}. Dosyayı düzenleyicinizde UTF-8 '
+                        'kodlamasıyla kaydedip güncellemeyi yeniden çalıştırın.'),
+                       (' is not valid JSON (', ' geçerli JSON değil{}. Dosyadaki yazım hatasını düzeltip '
+                        'güncellemeyi yeniden çalıştırın.')):
+        name, found, rest = message.partition(said) if isinstance(message, str) else ('', '', '')
+        detail, found, _ = rest.partition('). Nothing was changed: ')
+        if found:
+            return ('Güncelleme durdu, kasada hiçbir dosya değişmedi. ' + plain_text(name) +
+                    step.format(' (' + plain_text(detail) + ')'))
     if not isinstance(message, str) or not message.startswith(('Reinstall conflict', 'Unmanaged file conflict')):
         return None
     rows, unmanaged = [], False
