@@ -5,6 +5,7 @@ All values are synthetic.
 from pathlib import Path
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +83,16 @@ class SecretsHtmlEntitiesTest(unittest.TestCase):
         for text, needle in cases:
             with self.subTest(text=text):
                 self.assert_redacted(text, needle)
+
+    def test_a_value_that_holds_a_reference_is_hidden_whole(self):
+        labels = ('pass\u200bword', 'API\\_KEY', unicodedata.normalize('NFD', 'şifre'), 'api\u200b-key', 'password')
+        for label in labels:
+            for reference in ('&lt;', '&nbsp;', '&quot;', '&zwnj;', '&NewLine;'):
+                text = f'{label}="Qw7rT2{reference}Zx9kLm4Pv8"'
+                with self.subTest(text=text):
+                    result = redact(text, self.state)[0]
+                    self.assertNotIn('Qw7rT2', result)
+                    self.assertNotIn('Zx9kLm4Pv8', result)
 
     def test_ordinary_named_entities_stay_text(self):
         for text in (

@@ -1170,6 +1170,7 @@ _NAMED_ENTITIES = {
     'sol': '/', 'bsol': '\\', 'plus': '+', 'commat': '@', 'num': '#', 'period': '.',
     'tilde': '~', 'lt': '<', 'gt': '>', 'quot': '"', 'apos': "'",
 }
+_NAMED_ENTITY = _pattern('&(?:' + '|'.join(_NAMED_ENTITIES) + ');')
 _ESCAPE_OR_ENTITY = _pattern(
     r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
@@ -1213,7 +1214,7 @@ def _entity_value(match):
     return c if c.isprintable() else None
 
 
-def _without_format(text, positions=None):
+def _without_format(text, positions=None, kept=()):
     """The probe text: what a reader sees, with a map back to the original.
 
     Format (Cf) and other default-ignorable characters are dropped; then a Markdown
@@ -1223,6 +1224,7 @@ def _without_format(text, positions=None):
     receives the original index of every probe character (a decoded reference maps to
     its '&', a composed letter to its base letter) only when the probe differs from
     text. Linear in the text length.
+    kept names what stays as written: 'named' (&lt;), 'coded' (\\u003d, %3D, \\x3d).
     """
     if text.isascii():
         if '\\' not in text and '&' not in text and '%' not in text:
@@ -1237,7 +1239,7 @@ def _without_format(text, positions=None):
         parts, mapped, end = [], [], 0
         for match in _ESCAPE_OR_ENTITY.finditer(visible):
             value = '' if match.lastindex is None else _entity_value(match)
-            if value is None:
+            if value is None or match[3] and 'named' in kept or match[4] and 'coded' in kept:
                 continue
             start = match.start()
             parts.append(visible[end:start])
@@ -1250,7 +1252,8 @@ def _without_format(text, positions=None):
             parts.append(visible[end:])
             mapped.extend(index[end:])
             visible, index = ''.join(parts), mapped
-    visible, index = _decode_percent_or_hex(visible, index)
+    if 'coded' not in kept:
+        visible, index = _decode_percent_or_hex(visible, index)
     marks = [match.end() - 1 for match in _DECOMPOSED.finditer(visible)]
     if marks:
         mapped, end = [], 0
@@ -1266,6 +1269,7 @@ def _without_format(text, positions=None):
     return visible
 
 
+_CODED = _pattern(r"(?:%|\\x)[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}")
 _PERCENT_OR_HEX_ESCAPE = _pattern(r"(?:%|\\{1,2}x)([0-9A-Fa-f]{2})")
 
 
@@ -1728,10 +1732,10 @@ def _token_spans(text, positions, provider_patterns):
     return spans
 
 
-def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=()):
+def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=None, provider_spans=(), kept=()):
     if prepared is None:
         positions = []
-        normalized = _without_format(text, positions)
+        normalized = _without_format(text, positions, kept)
     else:
         normalized, positions = prepared
     has_format = len(normalized) != len(text)
@@ -1816,9 +1820,25 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
     # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
+    # A label or a blank may be written as &nbsp;, \\u003d or %20, and a value may hold one of these: a decoded
+    # one would cut it in two. Such a text is read as written and decoded; what any reading finds is hidden.
+    readings = [()]
+    for kind, pattern in (('named', _NAMED_ENTITY), ('coded', _CODED)):
+        if pattern.search(text):
+            readings += [kept + (kind,) for kept in readings]
+    if len(readings) == 1:
+        return _redact_reading(text, state, preserve_status, late)
+    masks = []
+    for kept in readings:
+        _redact_reading(text, state, preserve_status, late, kept, masks)
+    return _restore_original(text, masks)
+
+
+def _redact_reading(text, state, preserve_status, late, kept=(), masks=None):
+    """One reading of the text; masks receives every hidden span of the original."""
     preserve_status = preserve_status and ': ' in text and '.' in text
     normalized_positions = []
-    probe = _without_format(text, normalized_positions)
+    probe = _without_format(text, normalized_positions, kept)
     prepared = probe, normalized_positions
     early_curl = []
     # Find curl credentials before another mask can consume an argument's quote.
@@ -1833,8 +1853,8 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
         provider_spans.extend(_token_spans(probe, normalized_positions,
                                           provider_patterns=_PROVIDER_TOKEN_PATTERNS))
     literals = _custom_literals(state)
-    if not early_curl and not provider_spans:
-        return _redact_secrets(text, literals, preserve_status, prepared=prepared, late=late)
+    if masks is None and not early_curl and not provider_spans:
+        return _redact_secrets(text, literals, preserve_status, prepared=prepared, late=late, kept=kept)
 
     # Run the existing sequence as well: earlier masks can shorten arguments or
     # cover more of a credential than the curl pattern. Merge in original coordinates.
@@ -1854,7 +1874,7 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
             positions = mapped
 
         previous = _redact_secrets(text, literals, preserve_status, collect,
-                                   prepared=prepared, provider_spans=provider_spans, late=late)
+                                   prepared=prepared, provider_spans=provider_spans, late=late, kept=kept)
         return previous, spans
 
     def covered_size(masks):
@@ -1867,6 +1887,8 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
     curl_result = _restore_original(text, baseline_masks + early_curl, curl_masks.extend)
     if covered_size(curl_masks) == covered_size(baseline_masks):
         curl_result = previous
+    if masks is not None:
+        masks.extend(curl_masks)
     if not provider_spans:
         return curl_result
 
@@ -1877,6 +1899,8 @@ def _redact_all(text, state, *, preserve_status=False, late=True):
     _restore_original(text, spans_with_providers, provider_masks.extend)
     combined_masks = []
     result = _restore_original(text, curl_masks + provider_masks, combined_masks.extend)
+    if masks is not None:
+        masks.extend(provider_masks)
     # An identical rendered string can leave different copies of repeated text
     # visible. Reuse a result only if it covers the full union of positions.
     combined_size = covered_size(combined_masks)
@@ -1901,14 +1925,15 @@ def _basic_auth_spans(text, positions):
     return spans
 
 
-def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True,
+                    kept=()):
     result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
                             prepared=prepared, provider_spans=provider_spans)
     basic_positions = []
     if count == 0 and prepared is not None:
         basic_probe, basic_positions = prepared
     else:
-        basic_probe = _without_format(result, basic_positions)
+        basic_probe = _without_format(result, basic_positions, kept)
     basic_spans = _basic_auth_spans(result, range(len(result)))
     if len(basic_probe) != len(result):
         basic_spans.extend(_basic_auth_spans(basic_probe, basic_positions))
@@ -1917,12 +1942,12 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
         count += matches
     literal_probe = prepared if count == 0 else None
     for literal in literals:
-        normalized = _without_format(literal)
+        normalized = _without_format(literal, kept=kept)
         if (len(normalized) >= 4 and '[REDACTED]' not in normalized
                 and normalized not in '[REDACTED]'):
             if literal_probe is None:
                 positions = []
-                literal_probe = _without_format(result, positions), positions
+                literal_probe = _without_format(result, positions, kept), positions
             # The literal as written too: its last letter may stand before a mark in the text.
             pattern = re.compile(re.escape(normalized) + '|' + re.escape(literal))
             result, matches = _redact(result, (pattern,), collect=collect, prepared=literal_probe)
@@ -1947,7 +1972,7 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
         last.append(_UNDERSCORE_ASSIGNMENT)
     if last:
         # On what is left, so they cannot hide a match of the rules and the literals above.
-        result, matches = _redact(result, last, collect=collect, prepared=literal_probe)
+        result, matches = _redact(result, last, collect=collect, prepared=literal_probe, kept=kept)
         count += matches
     return result, count
 

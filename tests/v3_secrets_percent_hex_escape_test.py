@@ -73,6 +73,19 @@ class SecretsPercentHexEscapeTest(unittest.TestCase):
                 self.assertEqual(count, 0)
                 self.assertEqual(out, text)
 
+    def test_a_coded_blank_in_the_value_does_not_uncover_it(self):
+        for text in ('{"url":"https:\\/\\/ali:Zeytin%2099Agac@db.test\\/x"}', 's\u0327ifre: Zeytin%2C99Agaci',
+                     '{"api\\_key": "Gizli%2099Parola"}', '{"api\\_key": "Gizli\\u002099Parola"}'):
+            with self.subTest(text=text):
+                self._assert_redacted(text, '99')
+
+    def test_both_kinds_in_one_text_are_read_in_every_way(self):
+        for text in ('api\\_key="Qw7r%20T2&lt;Zx9kLm"', 'password&#61;Qw7r%2CT2&nbsp;x  api%5Fkey%3DZx9kLm4Pv8Tt'):
+            with self.subTest(text=text):
+                out, _ = secrets.redact(text, self.state)
+                self.assertNotIn('Qw7r', out)
+                self.assertNotIn('Zx9kLm', out)
+
 
 if __name__ == '__main__':
     unittest.main()
