@@ -63,7 +63,8 @@ def _indexed(vault, state, event_id, digest):
     signature = _database_signature(path)
     if signature is None:
         return None, None
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+    from beyin_v3_file_uri import file_uri
+    with closing(sqlite3.connect(file_uri(path) + '?mode=ro&immutable=1', uri=True)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         # Require the V3 primary keys before interpreting a missing row as zero.
         for table, key, value in (('metadata', 'key', 'value'), ('receipts', 'id', 'payload')):

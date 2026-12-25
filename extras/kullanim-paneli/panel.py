@@ -654,7 +654,8 @@ def write_launch_file(state, url):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     with os.fdopen(os.open(path, flags, 0o600), 'wb') as stream:
         stream.write(_launch_page(url).encode('utf-8'))
-    return path.resolve().as_uri()
+    # Claude masaüstü uygulamasının içinde yol \\?\C:\ ile başlar; Python 3.14'ten önce as_uri() bunu bozar.
+    return Path(str(path.resolve()).removeprefix('\\\\?\\')).as_uri()
 
 
 def _request(running, method, path, timeout=2.0, bearer=True):

@@ -922,7 +922,9 @@ def damaged_index(state):
     try:
         if database.is_symlink() or not database.is_file():
             return False
-        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        _ensure_scripts_path()
+        from beyin_v3_file_uri import file_uri
+        db = sqlite3.connect(file_uri(database.resolve()) + '?mode=ro', uri=True, timeout=1)
         try:
             row = db.execute('PRAGMA quick_check(1)').fetchone()
         finally:

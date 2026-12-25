@@ -35,6 +35,14 @@ def user_launcher():
     return module
 
 
+def file_uri(path):
+    source = ROOT / 'template/.claude/scripts/beyin_v3_file_uri.py'
+    spec = importlib.util.spec_from_file_location('beyin_install_file_uri', source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.file_uri(path)
+
+
 def hermes_compat_assets():
     if HERMES_COMPAT_ASSETS is not None:
         return HERMES_COMPAT_ASSETS.copy()
@@ -1168,7 +1176,7 @@ def recorded_vault(state):
     try:
         if database.is_symlink() or not database.is_file():
             return None  # the runtime reports a linked database itself
-        connection = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        connection = sqlite3.connect(file_uri(database.resolve()) + "?mode=ro", uri=True, timeout=5)
         try:
             row = connection.execute("SELECT value FROM metadata WHERE key='vault_root'").fetchone()
         finally:
@@ -1279,7 +1287,7 @@ def _attach_bound_logs(connection, state):
         if log.is_symlink() or not log.is_file():
             continue
         try:
-            connection.execute("ATTACH DATABASE ? AS " + alias, (log.resolve().as_uri() + "?mode=rw",))
+            connection.execute("ATTACH DATABASE ? AS " + alias, (file_uri(log.resolve()) + "?mode=rw",))
         except sqlite3.DatabaseError as exc:
             if getattr(exc, "sqlite_errorcode", None) in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
                 continue  # A damaged optional log stays unavailable after the move.
@@ -1307,7 +1315,7 @@ def rebind_index(state, old, vault):
             break
         except FileExistsError:
             index += 1  # an earlier rebind's copy stays the user's
-    uri = database.resolve().as_uri() + "?mode=rw"
+    uri = file_uri(database.resolve()) + "?mode=rw"
     try:
         with closing(sqlite3.connect(uri, uri=True, timeout=10, isolation_level=None)) as connection:
             try:
@@ -1353,7 +1361,7 @@ def repair_bound_logs(state, vault):
         if not stat.S_ISREG(info.st_mode) or getattr(info, "st_reparse_tag", 0):
             continue
         try:
-            with closing(sqlite3.connect(backup.resolve().as_uri() + "?mode=ro", uri=True)) as copy:
+            with closing(sqlite3.connect(file_uri(backup.resolve()) + "?mode=ro", uri=True)) as copy:
                 values = dict(copy.execute("SELECT key, value FROM metadata WHERE key IN ('vault_root', 'index_id')"))
         except sqlite3.DatabaseError:
             continue
@@ -1361,7 +1369,7 @@ def repair_bound_logs(state, vault):
     if not proven or not database.is_file():
         return []
     repaired = []
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=10,
+    with closing(sqlite3.connect(file_uri(database.resolve()) + "?mode=rw", uri=True, timeout=10,
                                  isolation_level=None)) as connection:
         try:
             attached, _ = _attach_bound_logs(connection, state)

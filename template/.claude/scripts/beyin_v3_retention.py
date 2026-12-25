@@ -649,7 +649,8 @@ def maintain(store, now=None, batch=PRUNE_BATCH):
 
 
 def _sizes(database):
-    with closing(sqlite3.connect(Path(database).resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+    from beyin_v3_file_uri import file_uri
+    with closing(sqlite3.connect(file_uri(Path(database).resolve()) + '?mode=ro', uri=True, timeout=1)) as db:
         page_size = db.execute('PRAGMA page_size').fetchone()[0]
         pages = db.execute('PRAGMA page_count').fetchone()[0]
         free = db.execute('PRAGMA freelist_count').fetchone()[0]
@@ -726,7 +727,8 @@ def storage_report(state, now=None):
     if database.is_symlink() or not database.is_file():
         return dict(report, status='absent')
     report.update(_sizes(database))
-    with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+    from beyin_v3_file_uri import file_uri
+    with closing(sqlite3.connect(file_uri(database.resolve()) + '?mode=ro', uri=True, timeout=1)) as db:
         report['events'] = db.execute('SELECT COUNT(*) FROM events').fetchone()[0]
     free = report['free_bytes']
     report['compact_suggested'] = free >= COMPACT_HINT_BYTES and free * 4 >= report['database_bytes']

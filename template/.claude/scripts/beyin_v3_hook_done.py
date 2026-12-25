@@ -32,7 +32,8 @@ def _reader(state):
     if not database.is_file():
         yield None
         return
-    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro",
+    from beyin_v3_file_uri import file_uri
+    with closing(sqlite3.connect(file_uri(database.resolve()) + "?mode=ro",
                                  uri=True, timeout=1)) as db:
         yield db
 

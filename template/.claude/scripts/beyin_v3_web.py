@@ -922,7 +922,8 @@ def write_launch_file(state, url):
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     with os.fdopen(os.open(path, flags, 0o600), 'wb') as stream:
         stream.write(_launch_page(url).encode('utf-8'))
-    return path.resolve().as_uri()
+    from beyin_v3_file_uri import file_uri
+    return file_uri(path.resolve())
 
 
 def _request(running, method, path, timeout=2.0, bearer=True):

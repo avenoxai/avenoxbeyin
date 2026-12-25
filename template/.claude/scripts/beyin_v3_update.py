@@ -351,7 +351,10 @@ def locked(vault, state):
                 # lock let runtime writers run during apply.
                 if not path.is_file():
                     continue
-                connection = sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=5)
+                # Same rule as beyin_v3_file_uri, which an updater loaded on its own cannot import:
+                # before Python 3.14 as_uri() breaks the \\?\C:\ spelling of a packaged app.
+                plain = Path(re.sub(r'^\\\\\?\\(?=[A-Za-z]:\\)', '', str(path.resolve())))
+                connection = sqlite3.connect(plain.as_uri() + '?mode=rw', uri=True, timeout=5)
             else:
                 # Another updater may still be journaling and replacing the release files.
                 connection = sqlite3.connect(path, timeout=30)

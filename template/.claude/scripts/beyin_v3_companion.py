@@ -850,7 +850,8 @@ def _withheld_sources(vault, state, sources):
             from contextlib import closing
             try:
                 from beyin_v3_projections import _hidden_ref_sources
-                with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                from beyin_v3_file_uri import file_uri
+                with closing(sqlite3.connect(file_uri(database.resolve()) + '?mode=ro', uri=True, timeout=1)) as db:
                     withheld |= _hidden_ref_sources(db, sources, vault)
             except Exception:
                 return set(sources)

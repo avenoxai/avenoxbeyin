@@ -244,7 +244,8 @@ def _last_applied_rows(state):
     import sqlite3
     rows = 'index_excluded_dirs', 'index_root_excluded_dirs'
     try:
-        db = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+        from beyin_v3_file_uri import file_uri
+        db = sqlite3.connect(file_uri(database.resolve()) + '?mode=ro', uri=True, timeout=2)
         try:
             stored = dict(db.execute('SELECT key, value FROM metadata WHERE key IN (?,?)', rows))
         finally:

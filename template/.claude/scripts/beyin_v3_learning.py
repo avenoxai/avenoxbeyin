@@ -476,7 +476,8 @@ def _hidden_sources(state: Path, sources, *, vault=None, opening=False) -> set[s
             from contextlib import closing
             import sqlite3
             from beyin_v3 import _untrusted, effective_visibility
-            uri = db_path.resolve().as_uri() + "?mode=ro"
+            from beyin_v3_file_uri import file_uri
+            uri = file_uri(db_path.resolve()) + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=0 if opening else 5)) as db:
                 if opening:
                     rows = db.execute("SELECT payload FROM records WHERE id IN (SELECT value FROM json_each(?)) "

@@ -587,7 +587,8 @@ def receipt_context(vault, state, *, learning_review=None):
     if database.is_symlink() or not database.is_file():
         return ""
     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
-    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    from beyin_v3_file_uri import file_uri
+    db = sqlite3.connect(file_uri(database.resolve()) + "?mode=ro", uri=True, timeout=1)
     try:
         found = current_receipt(db, vault, state)
     except sqlite3.Error:
@@ -660,7 +661,8 @@ def _get_session_receipts(database, harness, session, since, own_id=None):
         raise ValueError("database must not be a symlink")
     if not database.is_file():
         return []
-    db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+    from beyin_v3_file_uri import file_uri
+    db = sqlite3.connect(file_uri(database.resolve()) + "?mode=ro", uri=True, timeout=1)
     try:
         names = tuple(name for name in (session, own_id) if name)
         rows = db.execute("SELECT payload FROM receipts WHERE " + " OR ".join(["instr(payload, ?) > 0"] * len(names)),
