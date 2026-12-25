@@ -96,7 +96,7 @@ def _record_local(state, digest):
     path = Path(state) / LOCAL_RECORD
     _unlinked(path)
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
         digests = [item for item in data['digests'] if isinstance(item, str) and item != digest]
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         digests = []
