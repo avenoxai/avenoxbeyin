@@ -1088,7 +1088,7 @@ OWN_WAY = {
 NEW_FILE_ONLY = {
     'beyin_v3_hatirla.py:_change_log': 'the temporary file of a replacement',
     'beyin_v3_migrate.py:finalize_migration': 'a copy in the state folder; removed when the migration fails',
-    'beyin_v3_update.py:_download': 'a temporary folder',
+    'beyin_v3_update.py:_download_release': 'a temporary folder',
     'beyin_v3_update.py:_preflight': 'a temporary folder',
     'beyin_v3_update.py:_resume': 'a temporary folder',
     'beyin_v3_yakala.py:youtube_tracks': 'a temporary folder',
