@@ -408,6 +408,17 @@ def _front_status(text):
     return _status_word(dict(front, kind='task'))
 
 
+def private_note(text):
+    """True for a note doctor counts without its name: private, or a header that cannot say so."""
+    from beyin_v3 import effective_visibility
+    from beyin_v3_sync import parse
+    try:
+        front, _ = parse(text)
+    except (TypeError, ValueError, RecursionError):
+        return True
+    return effective_visibility(front) not in ('public', 'internal')
+
+
 def _archived_body(text):
     """Frontmatter marks an archive or a closed record: its body grows by design."""
     from beyin_v3 import CLOSED_TASK_STATUSES, RETIRED_STATUSES, _status_word
@@ -517,13 +528,16 @@ def file_over_cap(vault, path, cap=DEFAULT_CAP, state=None):
 
 
 def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
-    """Over-cap user notes across the vault. Informational; the doctor runs it only when opted in."""
+    """Over-cap user notes across the vault. Informational; the doctor runs it only when opted in.
+
+    Doctor output reaches agents, so a private note is counted (`over_private_count`), never named.
+    """
     vault = Path(vault).resolve()
     from beyin_v3_companion import enabled
     skip_handoffs = not enabled(vault)
     companions = companion_names(vault, state)
     skipped = _index_excluded(state, vault)
-    over, checked, visited, truncated = [], 0, 0, False
+    over, private, checked, visited, truncated = [], 0, 0, 0, False
     for directory, folders, files in os.walk(vault):
         visited += 1
         if visited > WALK_LIMIT:
@@ -553,11 +567,13 @@ def cap_scan(vault, cap=DEFAULT_CAP, limit=20, state=None):
                 continue
             checked += 1
             words = _words(text)
-            if words > cap:
+            if words > cap and private_note(text):
+                private += 1
+            elif words > cap:
                 over.append({'file': relative, 'words': words})
     over.sort(key=lambda entry: (-entry['words'], entry['file']))
-    return {'cap': cap, 'checked': checked, 'over_count': len(over),
-            'over': over[:limit], 'truncated': len(over) > limit or truncated}
+    return {'cap': cap, 'checked': checked, 'over_count': len(over) + private, 'over': over[:limit],
+            **({'over_private_count': private} if private else {}), 'truncated': len(over) > limit or truncated}
 
 
 def hook_cap_warning(vault, payload, cap=DEFAULT_CAP, harness=None, state=None):
@@ -845,12 +861,12 @@ def closed_tasks(vault, days=30, limit=20, now=None):
     that happens to start with "status: done" is not a task status. V3 keeps
     source paths in the runtime database; a kapanis move would sever every
     receipt ref and revision history, so nothing here moves or writes a file.
-    Lists the oldest first.
+    Lists the oldest first; a private task is counted (`closed_private_count`), never named.
     """
     vault = Path(vault).resolve()
     now = time.time() if now is None else now
     cutoff = now - days * 86400
-    closed = []
+    closed, private = [], 0
     folder = vault / 'tasks'
     if not folder.is_dir() or folder.is_symlink():
         return {'closed_count': 0, 'closed': [], 'truncated': False, 'days': days}
@@ -869,11 +885,14 @@ def closed_tasks(vault, days=30, limit=20, now=None):
                 continue
             if not _is_closed_task({'kind': 'task', 'status': _front_status(text)}):
                 continue
+            if private_note(text):
+                private += 1
+                continue
             closed.append({'source': path.relative_to(vault).as_posix(),
                            'days_old': int((now - modified) // 86400)})
     closed.sort(key=lambda entry: (-entry['days_old'], entry['source']))
-    return {'closed_count': len(closed), 'closed': closed[:limit], 'truncated': len(closed) > limit,
-            'days': days}
+    return {'closed_count': len(closed) + private, 'closed': closed[:limit],
+            **({'closed_private_count': private} if private else {}), 'truncated': len(closed) > limit, 'days': days}
 
 
 def _inbox_folder(name, configured):

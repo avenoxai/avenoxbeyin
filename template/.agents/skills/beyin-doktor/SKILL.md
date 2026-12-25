@@ -35,6 +35,8 @@ Kaynak değişikliği indekslenmemişse `python3 beyin.py sync`; yönetilen skil
 
 `review.due` notun kendi `review_at` tarihinin geldiğini gösterir: bir fikri yeniden değerlendirme zamanı, arıza değil. Kullanıcıya hangi notların beklediğini söyle; tarihi ileri almayı, notu göreve çevirmeyi ya da emekliye ayırmayı öner, kararı ona bırak. `review.invalid` gerçek tarih olmayan değerleri listeler; doğru tarihi kullanıcıya sor, tahmin etme.
 
+`doctor` listeleri özel notların adını yazmaz; `due_private_count` ve `legacy_done_private_count` gibi `_private_count` alanları yalnız sayılarını verir. Kullanıcıya sayıyı söyle, hangi not olduğunu kasada arama; kullanıcı `review_at` alanını Obsidian'da aratarak kendisi bulabilir.
+
 `inbox` bölümü yalnız kullanıcı `--inbox-report on` dediyse doludur: gelen kutusu klasörlerinde bekleyen not sayısı ve en eski notun yaşı. `attention` olan klasör için kullanıcıya kaç notun ne kadar süredir beklediğini söyle ve işlemeyi öner; notları kendiliğinden taşıma, sınıflandırma veya silme. Liste boşsa ya da gelen kutusu başka adla duruyorsa kullanıcıya `--inbox-folder` ile klasör adını vermesini öner; adı tahmin etme.
 
 Kullanıcıya üç şey söyle: çalışan kısım, doğrulanmamış/bozuk kısım, varsa tek sonraki düzeltme. Ham JSON yerine kısa ve somut bir sonuç ver. Kullanıcının mevcut onayı güvenli düzeltmeyi kapsıyorsa gereksiz tekrar onay isteme.

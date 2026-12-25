@@ -3349,6 +3349,16 @@ def main(argv=None, return_result=False, outside_check=True):
                         if isinstance(w, dict) and w.get("kind") == "privacy_frontmatter")
                     last_sync["warnings"] = kept
                     last_sync["privacy_frontmatter_count"] = withheld
+            if isinstance(last_sync, dict):
+                # Its other lists follow the same rule. Without a readable index nobody can say which
+                # note is private, so they stay out; the next sync finds them again.
+                try:
+                    from beyin_v3_projections import withhold_private_rows
+                    with store._connect() as db:
+                        withhold_private_rows(last_sync, [json.loads(row[0]) for row in db.execute('SELECT payload FROM records')])
+                except Exception:
+                    for key in ('supersedes_issues', 'sync_copy_candidates', 'workspace_homepages'):
+                        last_sync.pop(key, None)
             try:  # information only (#1085): whether Hermes can serve the local CLI/TUI
                 local_context = json.loads((state / 'hermes-local-context.json').read_text(encoding='utf-8'))
                 result['hermes_local_context'] = ({'enabled': local_context['enabled']}

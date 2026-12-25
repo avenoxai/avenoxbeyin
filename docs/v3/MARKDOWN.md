@@ -63,6 +63,8 @@ Tasks can opt into a completion contract with `"completion_contract": "strict"` 
 
 `doctor` reports `task_completion.strict_issues` for indexed strict tasks whose contract is incomplete or whose evidence source is missing, and `task_completion.legacy_done` for completed tasks without the opt-in contract. Both lists are bounded to 20 with separate counts and a truncation flag. Legacy done tasks are informational and do not make doctor unhealthy; strict issues do.
 
+An agent usually runs `doctor`, so its lists never name a private note. In `task_completion`, `validity`, `supersedes`, `review`, `closed_tasks` and `word_cap` such a note stays in the count and leaves the list; a `<name>_private_count` field such as `review.due_private_count`, present only then, says how many did, and human output prints `1 özel not` instead of the path. `sync`, which you run to fix a note, still names it under `supersedes_issues`; to find a private note whose `review_at` has come, search your vault for that property.
+
 The local SQLite write lock serializes task/receipt transactions across processes sharing a state database. It does not lock other editors or cloud synchronization. Source hash comparison detects observed changes; an unrelated writer can still race after the final check, so reread/sync remains the conflict-resolution path.
 
 ## Cooperative human-note writes

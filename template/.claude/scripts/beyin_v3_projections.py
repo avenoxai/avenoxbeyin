@@ -578,6 +578,54 @@ def render_receipt(event):
     return render(metadata, event['summary'] + '\n')
 
 
+def private_sources(records):
+    """Sources of the records a doctor report counts but never names."""
+    return {record.get('source') for record in records if effective_visibility(record) not in ('public', 'internal')}
+
+
+def bounded_rows(records, **lists):
+    """Doctor's `<name>_count`, first 20 rows and truncation for each `name=(key, rows)`.
+
+    Doctor output reaches agents, and in Obsidian a path is the note's title. A row about a private
+    note stays in the count but leaves the list; `<name>_private_count`, present only then, says how
+    many did. agent_sync_warnings follows the same rule for sync warnings.
+    """
+    hidden, report, truncated = private_sources(records), {}, False
+    for name, (key, rows) in lists.items():
+        named = [row for row in rows if row.get('source') not in hidden]
+        report[name + '_count'], report[key] = len(rows), named[:20]
+        if len(named) < len(rows):
+            report[name + '_private_count'] = len(rows) - len(named)
+        truncated = truncated or len(named) > 20
+    return dict(report, truncated=truncated)
+
+
+def withhold_private_rows(sync, records):
+    """The lists of a stored sync result under the rule of bounded_rows, before doctor prints them.
+
+    A note the index no longer holds may have been private, so its rows are held back as well."""
+    hidden = private_sources(records)
+    shown = {record.get('source') for record in records} - hidden
+
+    def held(row):
+        return isinstance(row, dict) and any(row.get(key) not in shown for key in ('source', 'original', 'homepage') if key in row)
+
+    for key in ('supersedes_issues', 'sync_copy_candidates'):
+        rows = sync.get(key)
+        if isinstance(rows, list) and any(map(held, rows)):
+            sync[key] = [row for row in rows if not held(row)]
+            sync[key + '_private_count'] = len(rows) - len(sync[key])
+    if isinstance(sync.get('warnings'), list):
+        # As a privacy_refused warning: it stays, without its path. A source sync could not index stays named.
+        sync['warnings'] = [{key: value for key, value in row.items() if key != 'source'}
+                            if isinstance(row, dict) and row.get('source') in hidden else row for row in sync['warnings']]
+    homepages = sync.get('workspace_homepages')
+    for key in ('conflicts', 'warnings') if isinstance(homepages, dict) else ():
+        # The row stays, because doctor's status counts it, without the page, the field and its values.
+        if isinstance(homepages.get(key), list):
+            homepages[key] = [{'reason': row.get('reason')} if held(row) else row for row in homepages[key]]
+
+
 def review_health(store, today=None, source_verified=False):
     """Notes whose own `review_at` date has come: an idea to revisit, not a task to do.
 
@@ -594,7 +642,8 @@ def review_health(store, today=None, source_verified=False):
         records = [json.loads(row[0]) for row in db.execute(
             'SELECT payload FROM records WHERE instr(payload, ?) > 0 ORDER BY id', ('"review_at":',))]
     # Triage is a source-facing read without sync: never advertise stale/private
-    # indexed metadata. Doctor retains its existing diagnostic index view.
+    # indexed metadata. Doctor retains its existing diagnostic index view, private
+    # notes counted without their names.
     stale_count = 0
     if source_verified:
         records, stale_count = store._eligible(records=records)
@@ -624,8 +673,7 @@ def review_health(store, today=None, source_verified=False):
                         'days_overdue': (today - when).days})
     due.sort(key=lambda entry: (-entry['days_overdue'], entry['source'] or ''))
     invalid.sort(key=lambda entry: entry['source'] or '')
-    result = {'due_count': len(due), 'due': due[:20], 'invalid_count': len(invalid), 'invalid': invalid[:20],
-              'truncated': len(due) > 20 or len(invalid) > 20}
+    result = bounded_rows(records, due=('due', due), invalid=('invalid', invalid))
     if source_verified:
         result['stale_count'] = stale_count
     return result
@@ -2080,7 +2128,7 @@ def knowledge_freshness(vault, db, now=None):
         now = time.time()
     vault = Path(vault)
     latest_mtime = None
-    latest_source = None
+    latest_source = latest_header = None
 
     for root in DISTILLATION_ROOTS:
         knowledge_dir = vault / root
@@ -2113,7 +2161,12 @@ def knowledge_freshness(vault, db, now=None):
                     pass
             if latest_mtime is None or mtime > latest_mtime:
                 latest_mtime = mtime
-                latest_source = relative
+                latest_source, latest_header = relative, frontmatter
+
+    if latest_header:
+        from beyin_v3_hygiene import private_note
+        if private_note('---' + latest_header + '\n---\n'):
+            latest_source = None  # the date is enough; doctor does not name a private note
 
     total_receipts = 0
     receipts_since = 0

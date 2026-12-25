@@ -366,7 +366,15 @@ def privacy_frontmatter_lines(result):
     return lines
 
 
-def supersedes_lines(issues, count):
+def named_rows(names, count, private):
+    """The first three names of a doctor list; private notes are counted, never named."""
+    names, private = names[:3], private or 0
+    more = count - private - len(names)
+    return (', '.join(names + ([str(private) + ' özel not'] if private else [])) +
+            (' ve ' + str(more) + ' tane daha' if more > 0 else ''))
+
+
+def supersedes_lines(issues, count, private=0):
     """Present existing sync/doctor findings only; do not guess or remember a target."""
     issues = issues or []
     count = max(count or 0, len(issues))
@@ -387,8 +395,11 @@ def supersedes_lines(issues, count):
         reason = issue.get('reason')
         lines.append('  - ' + field(issue.get('source')) + ' -> ' + field(issue.get('value')) +
                      ' (' + field(reasons.get(reason, reason)) + ')')
-    if count > min(3, len(issues)):
-        lines.append('+' + str(count - min(3, len(issues))) + ' referans daha.')
+    if private:
+        lines.append('  - ' + str(private) + ' referans özel notlarda; o notların adını sync yazar.')
+    more = count - (private or 0) - min(3, len(issues))
+    if more > 0:
+        lines.append('+' + str(more) + ' referans daha.')
     lines.append('Hedefi ve yönü kontrol edin; doğru notu açık id veya tam kasa yoluyla belirtin. Ayrıntı: --json.')
     return lines
 
@@ -1962,7 +1973,7 @@ def human_result(result, command, installed_version=None):
             lines.append('Talimat ve beceri dosyalarında kırık bağlantı (bilgi): ' + shown +
                          (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
         supersedes = result.get('supersedes') or {}
-        lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'))
+        lines += supersedes_lines(supersedes.get('dead'), supersedes.get('dead_count'), supersedes.get('dead_private_count'))
         boundary_report = result.get('boundary') or {}
         boundary_lines = {
             'parent_obsidian_index': 'Kök sınırı (bilgi): üst klasörde de bir .obsidian var; Obsidian üst klasörü açıp bu kasayı alt klasör sayabilir.',
@@ -1985,25 +1996,23 @@ def human_result(result, command, installed_version=None):
                 lines.append(boundary_lines[code])
         review = result.get('review') or {}
         if review.get('due_count'):
-            shown = ', '.join(plain_text(entry['source']) + ' (' + str(entry['days_overdue']) + ' gün)' for entry in review['due'][:3])
-            more = review['due_count'] - min(3, len(review['due']))
-            lines.append('Yeniden bakma tarihi gelen not (review_at, bilgi): ' + shown +
-                         (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
+            lines.append('Yeniden bakma tarihi gelen not (review_at, bilgi): ' + named_rows(
+                [plain_text(entry['source']) + ' (' + str(entry['days_overdue']) + ' gün)' for entry in review['due']],
+                review['due_count'], review.get('due_private_count')) + '.')
         if review.get('invalid_count'):
-            lines.append('Gerçek tarih olmayan review_at (bilgi): ' +
-                         ', '.join(plain_text(entry['source']) for entry in review['invalid'][:3]) + '.')
+            lines.append('Gerçek tarih olmayan review_at (bilgi): ' + named_rows(
+                [plain_text(entry['source']) for entry in review['invalid']], review['invalid_count'],
+                review.get('invalid_private_count')) + '.')
         closed = result.get('closed_tasks') or {}
         if closed.get('closed_count'):
-            shown = ', '.join(plain_text(entry['source']) + ' (' + str(entry['days_old']) + ' gün)' for entry in closed.get('closed')[:3])
-            more = closed['closed_count'] - min(3, len(closed.get('closed') or []))
-            lines.append(str(closed.get('days', 30)) + ' günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız): ' + shown +
-                         (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
+            lines.append(str(closed.get('days', 30)) + ' günden eski kapalı görev tasks/ altında duruyor (bilgi, taşıma sizin kararınız): ' +
+                         named_rows([plain_text(entry['source']) + ' (' + str(entry['days_old']) + ' gün)' for entry in closed.get('closed') or []],
+                                    closed['closed_count'], closed.get('closed_private_count')) + '.')
         cap = result.get('word_cap') or {}
         if cap.get('over_count'):
-            shown = ', '.join(plain_text(entry['file']) + ' (' + str(entry['words']) + ' kelime)' for entry in cap.get('over', [])[:3])
-            more = cap['over_count'] - min(3, len(cap.get('over') or []))
-            lines.append('Kelime tavanını (' + str(cap['cap']) + ') aşan not (bilgi): ' + shown +
-                         (' ve ' + str(more) + ' tane daha' if more > 0 else '') + '.')
+            lines.append('Kelime tavanını (' + str(cap['cap']) + ') aşan not (bilgi): ' + named_rows(
+                [plain_text(entry['file']) + ' (' + str(entry['words']) + ' kelime)' for entry in cap.get('over') or []],
+                cap['over_count'], cap.get('over_private_count')) + '.')
         promo = result.get('promotion') or {}
         if promo.get('hot'):
             lines.append('Sıcak klasörler (son ' + str(promo.get('window_days', 30)) + ' gün dokunma): ' +
