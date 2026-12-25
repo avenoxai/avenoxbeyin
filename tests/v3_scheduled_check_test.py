@@ -83,6 +83,24 @@ class CliTest(unittest.TestCase):
         self.assertEqual(json.loads((self.state / 'scheduled-check.json').read_text(encoding='utf-8'))['finished_at'],
                          record['finished_at'], 'a usage error records nothing')
 
+    def test_a_damaged_index_is_a_finding_and_the_last_healthy_record_does_not_stay(self):
+        self.assertEqual(self.cli('scheduled-check').returncode, 0)
+        index = self.state / 'memory.sqlite3'
+        healthy = index.read_bytes()
+        for damaged in (b'not a database' * 40, healthy[:len(healthy) // 2]):
+            with self.subTest(size=len(damaged)):
+                index.write_bytes(damaged)
+                ran = self.cli('scheduled-check')
+                self.assertEqual(ran.returncode, 4, ran.stdout + ran.stderr)
+                record = json.loads(ran.stdout)
+                self.assertEqual((record['status'], record['sync_status'], record['issues']),
+                                 ('needs_attention', 'error', {'damaged_files': 1}))
+                self.assertEqual(json.loads(self.cli('doctor').stdout)['scheduled_check']['issues'], {'damaged_files': 1})
+                self.assertEqual(index.read_bytes(), damaged, 'reported, not repaired')
+                self.assertIn('Beyin: bozuk dosya (1) - ayrinti: beyin.py doctor', scheduled.session_notice(self.state))
+                index.write_bytes(healthy)
+                self.assertEqual(self.cli('scheduled-check').returncode, 0)
+
     def test_a_running_check_skips_and_a_dead_runs_lock_file_does_not(self):
         self.state.mkdir(parents=True)
         lock = self.state / 'scheduled-check.lock'
@@ -202,6 +220,52 @@ class NotifyTest(RunCase):
         self.assertEqual(len(self.shown), 3)
         self.assertFalse(any(PRIVATE in text or '.md' in text for text in self.shown))
 
+    def test_a_new_kind_speaks_once_while_another_problem_is_open(self):
+        skill = {'sync': HEALTHY['sync'], 'doctor': {'status': 'needs_attention', 'skill_conflicts': [PRIVATE]}}
+        both = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': skill['doctor']}
+        more = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}, {'id': 'b'}]}, 'doctor': skill['doctor']}
+        self.step(skill)
+        self.assertTrue(scheduled.session_notice(self.state))
+        self.step(both)
+        self.assertEqual(self.shown[1:], ['Beyin: sync cakismasi (1), skill/talimat cakismasi (1) - ayrinti: beyin.py doctor'])
+        self.assertIn('kullaniciya soyle: Beyin: sync cakismasi (1)', scheduled.session_notice(self.state))
+        for outputs in (both, skill, more, skill):  # heals, comes back, grows: the kind was already said
+            self.step(outputs)
+        self.assertEqual((len(self.shown), scheduled.session_notice(self.state)), (2, ''))
+        self.step(skill, days=7)
+        self.assertTrue(self.shown[2].startswith('Beyin (hatirlatma): skill/talimat'))
+        self.step(both)
+        self.assertEqual(len(self.shown), 4, 'the reminder no longer named it, so its return is new')
+        self.step(HEALTHY)
+        self.step(skill)
+        self.step(both)
+        self.assertEqual(len(self.shown), 7, 'a recovery forgets what was said')
+
+    def test_the_hook_error_a_conflict_leaves_is_not_a_second_problem(self):
+        conflict = {'sync': {'status': 'conflict', 'conflicts': [{'id': 'a'}]}, 'doctor': {'status': 'needs_attention'}}
+        hook = dict(conflict['doctor'], **{'hook-error.json': {'error': 'RuntimeError'}})
+        self.step(conflict)
+        self.step(dict(conflict, doctor=hook))
+        self.step({'sync': HEALTHY['sync'], 'doctor': hook})  # resolved; the next hook clears its own error
+        self.assertEqual(len(self.shown), 1)
+        self.step({'sync': HEALTHY['sync'], 'doctor': dict(hook, skill_conflicts=[PRIVATE])})
+        self.assertEqual(len(self.shown), 2)
+
+    def test_a_record_of_an_older_release_does_not_repeat_its_problem(self):
+        self.step(TROUBLED)
+        path = self.state / 'scheduled-check.json'
+        record = json.loads(path.read_text(encoding='utf-8'))
+        del record['told_issues']
+        path.write_text(json.dumps(record), encoding='utf-8')
+        self.step(TROUBLED)
+        self.assertEqual(len(self.shown), 1)
+        for damaged in (7, None, [{}], 'hook'):
+            with self.subTest(told_issues=damaged):
+                path.write_text(json.dumps(dict(record, told_issues=damaged)), encoding='utf-8')
+                before = len(self.shown)
+                self.step(TROUBLED, days=0)
+                self.assertEqual(len(self.shown), before + 1, 'an unusable list says it again instead of staying silent')
+
     def test_checks_in_the_same_second_report_the_actual_pending_notice(self):
         (self.cli.parent / 'outputs.json').write_text(json.dumps(TROUBLED), encoding='utf-8')
         entry = load('beyin_entry_notice_probe', ROOT / 'scripts/beyin_entry.py')
@@ -229,6 +293,11 @@ class NotifyTest(RunCase):
         self.assertEqual(len(self.shown), 1)
         self.step(TROUBLED)
         self.assertEqual(len(self.shown), 1, 'still the same problem once the check runs again')
+
+    def test_a_failed_sync_with_no_damaged_file_stays_an_error(self):
+        record, code = self.step({'doctor': HEALTHY['doctor']})  # the stand-in sync exits 1
+        self.assertEqual((record['status'], record['error'], code), ('error', 'RuntimeError', 1))
+        self.assertEqual((self.shown, scheduled.session_notice(self.state)), ([], ''))
 
     def test_attention_leaves_a_session_line_whatever_the_notification_did(self):
         # osascript returns 0 under Focus and a toast can drop silently: "shown" proves nothing.

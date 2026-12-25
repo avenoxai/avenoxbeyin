@@ -547,9 +547,12 @@ _XML_SECRET_NAME = (
     r"|secret|password|passwd|pass[_-]?phrase|subscription[_-]?key|pgpassword|mysql_pwd"
     r"|(?<=[_.-])pass|" + _TURKISH_NAME + ")"
 )
+# Any blanks on the line of the tag, then at most one line break with a few blanks: the time stays even.
+_XML_BLANK = _SPACE + r"*(?:[\r\n]\s{0,64})?"
 _XML_SECRET = _pattern(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:" + _SPACE + r"[^<>\r\n]{0,256})?(?<!/)>"
-    r"" + _SPACE + r"*(?P<redact>[^<>\s]{8,})" + _SPACE + r"*</(?P=xmltag)" + _SPACE + r"*>"
+    + _XML_BLANK + r"(?:<!\[CDATA\[" + _XML_BLANK + r"(?P<cdata_redact>(?:(?!\]\]>)[^\s]){8,})" + _XML_BLANK + r"\]\]>"
+    r"|(?P<redact>[^<>\s]{8,}))" + _XML_BLANK + r"</(?P=xmltag)" + _SPACE + r"*>"
 )
 
 # Blanks between two arguments of a command, also over a backslash at the end of a line.
@@ -1172,7 +1175,8 @@ _ESCAPE_OR_ENTITY = _pattern(
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
     r"|&#(?:0{0,32}([0-9]{1,7})|[xX]0{0,32}([0-9A-Fa-f]{1,6}));"
-    r"|&([A-Za-z]{2,16});")
+    r"|&([A-Za-z]{2,16});"
+    r"|\\{1,2}u([0-9A-Fa-f]{4})")
 
 
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
@@ -1190,10 +1194,10 @@ def _is_hidden(c):
 
 
 def _entity_value(match):
-    """The probe text for a character reference, or None to keep it as written."""
+    """The probe text for a character reference or a JSON escape, or None to keep it as written."""
     if match[3] is not None:
         return _NAMED_ENTITIES.get(match[3])
-    code = int(match[1]) if match[1] is not None else int(match[2], 16)
+    code = int(match[1]) if match[1] is not None else int(match[2] or match[4], 16)
     if code >= 0x110000:
         return None
     c = chr(code)
@@ -1221,7 +1225,7 @@ def _without_format(text, positions=None):
     text. Linear in the text length.
     """
     if text.isascii():
-        if '\\' not in text and '&' not in text:
+        if '\\' not in text and '&' not in text and '%' not in text:
             return text
         visible, index = text, range(len(text))
     elif _INVISIBLE.search(text) or any(unicodedata.category(c) == 'Cf' for c in text):
@@ -1232,7 +1236,7 @@ def _without_format(text, positions=None):
     if '\\' in visible or '&' in visible:
         parts, mapped, end = [], [], 0
         for match in _ESCAPE_OR_ENTITY.finditer(visible):
-            value = '' if match[0][0] == '\\' else _entity_value(match)
+            value = '' if match.lastindex is None else _entity_value(match)
             if value is None:
                 continue
             start = match.start()
@@ -1246,6 +1250,7 @@ def _without_format(text, positions=None):
             parts.append(visible[end:])
             mapped.extend(index[end:])
             visible, index = ''.join(parts), mapped
+    visible, index = _decode_percent_or_hex(visible, index)
     marks = [match.end() - 1 for match in _DECOMPOSED.finditer(visible)]
     if marks:
         mapped, end = [], 0
@@ -1259,6 +1264,40 @@ def _without_format(text, positions=None):
     if positions is not None:
         positions.extend(index)
     return visible
+
+
+_PERCENT_OR_HEX_ESCAPE = _pattern(r"(?:%|\\{1,2}x)([0-9A-Fa-f]{2})")
+
+
+def _decode_percent_or_hex(visible, index):
+    """Decode ASCII printable/whitespace URL %xx and \\xNN escapes for the redaction probe."""
+    if '%' not in visible and '\\x' not in visible:
+        return visible, index
+    parts, mapped, end = [], [], 0
+    for match in _PERCENT_OR_HEX_ESCAPE.finditer(visible):
+        code = int(match[1], 16)
+        if code >= 0x80:
+            continue
+        char = chr(code)
+        if char == '\t':
+            value = char
+        elif char.isspace():
+            value = ' '
+        elif char.isprintable():
+            value = char
+        else:
+            continue
+        start = match.start()
+        parts.append(visible[end:start])
+        mapped.extend(index[end:start])
+        parts.append(value)
+        mapped.append(index[start])
+        end = match.end()
+    if not parts:
+        return visible, index
+    parts.append(visible[end:])
+    mapped.extend(index[end:])
+    return ''.join(parts), mapped
 
 
 _STATUS_LABEL = _pattern(_TURKISH_NAME, re.IGNORECASE)
@@ -1542,7 +1581,8 @@ def _match_span(pattern, text, match):
             start, stop = start + 1, stop - 1
         return None if _is_table_text(text[start:stop]) else (start, stop)
     if pattern is _XML_SECRET:
-        start, stop = match.start('redact'), match.end('redact')
+        group = 'cdata_redact' if match.group('cdata_redact') is not None else 'redact'
+        start, stop = match.start(group), match.end(group)
         return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
     if pattern is _CURL_USER or pattern is _CURL_PROXY:
         start, stop = match.start('redact'), match.end('redact')

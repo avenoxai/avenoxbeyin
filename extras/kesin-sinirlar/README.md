@@ -14,7 +14,7 @@ Serbest metinden kural çıkarılmaz; yalnız aşağıdaki adlar tanınır. İş
 | İşaret | Neyi durdurur |
 | --- | --- |
 | `git-destructive` | `push --force` / `-f` / `--force-with-lease` / `--mirror` / `+dal`, `reset --hard`, `clean -f`, `filter-branch`, `filter-repo` |
-| `no-code-in-vault` | Kasaya kod dosyası yazma: dosya araçları, `>`, `tee`, `Tee-Object`, `Out-File`, `Set-Content`, `Add-Content` |
+| `no-code-in-vault` | Kasaya kod dosyası yazma: dosya araçları, `>`, `tee`, `touch`, `sed -i`, `curl -o`, `wget -O`, `dd of=`, `Tee-Object`, `Out-File`, `Set-Content`, `Add-Content` |
 
 `no-code-in-vault` noktayla başlayan klasörleri, `beyin.py`'yi ve kökteki `.cmd` dosyalarını serbest bırakır.
 Kasada kod tutan başka bir klasörünüz varsa `--serbest Klasor` ekleyin (birden çok kez yazılabilir).
@@ -77,7 +77,7 @@ Execpolicy kuralı (`prefix_rule`) bu işin yerini tutmaz, çünkü yalnız komu
 
 - **Güvenlik sınırı değildir.** Unutkanlığı yakalar, kötü niyeti değil. Betik ya da `python -c` içinden yapılan
   işi, MCP araçlarını, git takma adlarını, `eval`, `ssh` ya da `docker exec` ile çalışan komutu, `cp`, `mv`,
-  `sed -i`, `curl -o` ya da `Copy-Item` ile yazılan dosyayı ve çift tırnak ya da heredoc içindeki `$(...)` komutunu görmez.
+  `curl -O` ya da `Copy-Item` ile yazılan dosyayı ve çift tırnak ya da heredoc içindeki `$(...)` komutunu görmez.
 - Komutu çalıştıran komutlardan yalnız kabukları, `sudo`, `env`, `timeout`, `xargs` gibi sarmalayıcıları,
   `git submodule foreach` ve `cmd /c`'yi tanır. `find -exec`, `wsl` ve `git rebase --exec` gibileri,
   `cmd /c` içinde de `if`, `call` ya da `start` ile başlayan komutu görmez.

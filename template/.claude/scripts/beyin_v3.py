@@ -573,8 +573,9 @@ def sensitive_source(source):
     """A vault-relative source inside a sensitive folder must not enter the memory index or context."""
     if not isinstance(source, str):
         return False
+    source = source.replace("\\", "/")
     folder, _, name = source.rpartition("/")
-    if name in ("", ".") or source.startswith("/") or "\\" in name or ":" in name:
+    if name in ("", ".") or source.startswith("/") or ":" in name:
         return _sensitive_parts(Path(source).parts[:-1])  # pathlib may read another last part
     return _sensitive_folder(folder)
 
@@ -2638,6 +2639,9 @@ class MemoryStore:
             raise ValueError("source missing or outside vault")
         if inside_nested_checkout(self.vault_root, target):
             raise ValueError("source belongs to a nested Git repository")
+        resolved_relative = target.relative_to(self.vault_root).as_posix()
+        if resolved_relative != relative and sensitive_source(resolved_relative):
+            raise ValueError("source is under a sensitive directory excluded from the memory index")
         return relative
 
     def _validate(self, record, *, _resolved_source=None):

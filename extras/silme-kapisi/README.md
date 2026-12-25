@@ -17,9 +17,9 @@ sorusuna ajan her zaman evet diyebilir; gerçek bir cümle göstermek için iste
 
 - `rm`, `find -delete`, `find -exec rm`, `fd -x rm`, `shred`; `sudo`, `xargs`, `timeout`, `ssh ev`, `docker exec`, `docker-compose exec` ile gelenler dahil
 - `git reset --hard`, `clean -f`, zorla push (`--mirror` dahil), uzak dalı silme (`push --delete`, `push origin :dal`), `branch -D`, `worktree remove --force` (`/tmp` altındaki tam yol serbest), `checkout -- / . / -f`, `switch -f`, `restore`, `stash drop/clear`, `git rm`; `--dry-run` serbesttir
-- `systemctl stop/disable/mask`, `crontab -r`
+- `systemctl stop/disable/mask`, `crontab -r`, diske yazan `dd` (`of=/dev/sda`)
 - `DROP TABLE/DATABASE`, `DELETE FROM`, `TRUNCATE TABLE`; `psql`, `mysql`, `mariadb` ve `duckdb` ile, ifadenin başındaysa `DROP SCHEMA` ve `TABLE` yazılmamış `TRUNCATE` da
-- `powershell` ya da `pwsh` ile `-Command` içinde ya da borudan gelen `Remove-Item`, `del`, `rd`, `Clear-Content`
+- `powershell` ya da `pwsh` ile `-Command` içinde ya da borudan gelen `Remove-Item`, `del`, `rd`, `Clear-Content`; `-WhatIf` ve geçici klasör serbesttir
 
 Komut önce sözcüklere ayrılır (`kabuk.py`), kural program adına ve argümanlara bakar. `$(...)`, ters tırnak ve tırnaksız
 heredoc içindeki komutlar ayrıca denetlenir.
@@ -76,7 +76,7 @@ Hangi programın nasıl denetlendiği `kapi.py` içindeki `KOMUTLAR` tablosundad
 - Alıntı, cümlenin gerçekten yazıldığını kanıtlar; hedefin o cümlenin kapsamına girdiğini kanıtlamaz. "başla"
   gibi genel bir söz de kapıyı açar. "yedekleri silme" yazan bir mesajdan alınan `yedekleri` sözü de açar.
 - Yalnız `Bash` aracı ve POSIX kabuk sözdizimi. PowerShell aracının komutları denetlenmez; `Bash` içindeki
-  `powershell -Command` metninde yalnız silme komutlarının adına bakılır, geçici klasör ayrımı yapılmaz.
+  `powershell -Command` metninde ifadenin başındaki silme komutlarına bakılır, `[IO.File]::Delete` görülmez.
 - Komut metnine bakar: izin listesinde olmayan bir programa yazı olarak verilen `rm` de durdurulabilir (`awk '/git clean -f/'`).
   Heredoc ile dosyaya yazılıp sonra çalıştırılan betiğin içini görmez.
 - `if`/`case` dallarını sırayla okur; dallar arasındaki değişken ve `cd` farkını izlemez.

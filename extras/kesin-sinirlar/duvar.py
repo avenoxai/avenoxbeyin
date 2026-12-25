@@ -33,6 +33,7 @@ KOD = frozenset('.py .pyw .js .mjs .cjs .ts .tsx .jsx .ps1 .psm1 .sh .bash .bat 
 # Sarmalayıcı ve değerini ayrı sözcükte alan seçenekleri (sudo -u kişi, timeout -k 5, env -u AD)
 SARMAL = {'sudo': '-u -g -h -p -C -D -R -T -U', 'doas': '-u -C', 'env': '-u -C -S', 'timeout': '-k -s', 'nice': '-n',
           'ionice': '-c -n -p', 'stdbuf': '-i -o -e', 'xargs': '-I -n -P -L -s -d -E -a', 'exec': '-a',
+          'runuser': '-u -g -G', 'flock': '-w -E', 'systemd-run': '-p -u -E -M -H --unit --property --setenv', 'busybox': '',
           **dict.fromkeys(('command', 'builtin', 'time', 'nohup', 'setsid', 'then', 'do', 'else', 'elif', 'if', 'while',
                            'until', '!', '{'), '')}
 KABUK = {'bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell'}
@@ -202,6 +203,10 @@ def soy(sozcukler, powershell=False):
         elif sarmal and sozcuk.startswith('-'):
             i += sozcuk in SARMAL[sarmal].split()
         elif not (re.match(r'\w+=', sozcuk) or not sozcuk.strip('$') or sarmal == 'timeout' and re.fullmatch(r'[\d.]+[smhd]?', sozcuk)):
+            if sarmal == 'flock':
+                sarmal = None
+                i += 1
+                continue
             break
         i += 1
     return sozcukler[i:]
@@ -265,8 +270,53 @@ def kasada_kod(yol, kasa, serbest=()):
 
 
 def yazma_hedefleri(ad, argumanlar):
-    if ad == 'tee':
+    if ad in ('tee', 'touch'):
         return [a for a in argumanlar if not a.startswith('-')]
+    if ad == 'dd':
+        return [a[3:] for a in argumanlar if a.startswith('of=') and a[3:]]
+    if ad == 'sed':
+        yerinde, ifadeler, hedefler, i = False, 0, [], 0
+        while i < len(argumanlar):
+            a = argumanlar[i]
+            if a == '--':
+                hedefler.extend(argumanlar[i + 1:])
+                break
+            if a == '--in-place' or a.startswith('--in-place=') or re.match(r'-[a-zA-Z]*i', a):
+                yerinde = True
+            elif a in ('-e', '-f', '--expression', '--file'):
+                ifadeler += 1
+                i += 1
+            elif a and not a.startswith('-'):  # macOS'ta sed -i '' ifade dosya
+                hedefler.append(a)
+            i += 1
+        if not yerinde:
+            return []
+        return hedefler if ifadeler else hedefler[1:]
+    if ad == 'curl':
+        hedefler, i = [], 0
+        while i < len(argumanlar):
+            a = argumanlar[i]
+            if a in ('-o', '--output') and i + 1 < len(argumanlar):
+                hedefler.append(argumanlar[i + 1])
+                i += 1
+            elif a.startswith('--output='):
+                hedefler.append(a.split('=', 1)[1])
+            elif re.fullmatch(r'-[A-Za-z]*o', a) and i + 1 < len(argumanlar):
+                hedefler.append(argumanlar[i + 1])
+                i += 1
+            i += 1
+        return hedefler
+    if ad == 'wget':
+        hedefler, i = [], 0
+        while i < len(argumanlar):
+            a = argumanlar[i]
+            if (a == '--output-document' or re.fullmatch(r'-[A-Za-z]*O', a)) and i + 1 < len(argumanlar):
+                hedefler.append(argumanlar[i + 1])
+                i += 1
+            elif a.startswith('--output-document='):
+                hedefler.append(a.split('=', 1)[1])
+            i += 1
+        return hedefler
     if ad in YAZAN:
         kucuk = [a.lower() for a in argumanlar]
         if '-whatif' in kucuk:

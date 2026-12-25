@@ -37,7 +37,9 @@ BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)',
 # BEFORE TRUNCATE OR DELETE ve TRUNCATE(3.14, 2) silmez.
 ISTEMCI_SQL = re.compile(r'(?:^(?:--\w+=|-\w*[ce])?|;)[ \t]*(?:DROP\s+SCHEMA\b|TRUNCATE\s+(?!O[NR]\b|\()\S)', re.IGNORECASE | re.MULTILINE)
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
+IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab|(?i:remove-item))\b|[$`]')
+PS_SILME_ANAHTAR = {'-recurse', '-force', '-r', '-fo', '-confirm'}  # değer almaz
+PS_SILME_YOL = {'-path', '-literalpath'}
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
@@ -372,7 +374,7 @@ def komutu_denetle(sozler, d, giris):
             ad, args = args[1].yazi if len(args) > 1 else '', args[2:]
         elif kalan and kalan[0].yazi.endswith('.py'):
             ad, args = posixpath.basename(kalan[0].yazi), kalan[1:]
-    kural = KOMUTLAR.get(ad)
+    kural = KOMUTLAR.get(ad) or (ps_silme if ad.lower() == 'remove-item' else None)
     if kural:
         if dis is not d and ad in DURUM_DEGISTIREN:  # IFS= read -r f
             kural(args, dis, giris)
@@ -529,6 +531,38 @@ def rm(args, d, giris):
 
 def shred(args, d, giris):
     raise Durdu('kalıcı silme')
+
+
+def dd(args, d, giris):
+    """Diske ya da başka bir cihaza yazan dd; imaj dosyası yaratmak ve /dev/null serbesttir."""
+    if any(re.match(r'of=/dev/(?!(?:null|zero|full|stdout|stderr|tty)$|(?:fd|shm|pts)/)', s.yazi) for s in args):
+        raise Durdu('dd ile disk/cihaz yazma')
+
+
+def ps_silme(args, d, giris):
+    """powershell -Command "Remove-Item ...": -WhatIf denemedir, /tmp serbesttir."""
+    if any(s.yazi.lower() == '-whatif' for s in args):
+        return
+    hedefler, i = [], 0
+    while i < len(args):
+        a = args[i].yazi
+        k = a.lower()
+        if k in PS_SILME_YOL:
+            if i + 1 < len(args):
+                hedefler.append(args[i + 1].yazi)
+            i += 2
+            continue
+        if k.startswith('-path:') or k.startswith('-literalpath:'):
+            hedefler.append(a.split(':', 1)[1])
+            i += 1
+            continue
+        if k.startswith('-'):
+            i += 1 if k in PS_SILME_ANAHTAR or k.startswith('-whatif') else 2
+            continue
+        hedefler.append(a)
+        i += 1
+    if not hedefler or not all(silinebilir(h, d) for h in hedefler):
+        raise Durdu('PowerShell ile silme')
 
 
 def find(args, d, giris):
@@ -735,7 +769,7 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
