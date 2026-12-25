@@ -1,0 +1,234 @@
+"""One way to write, rename and remove a file (template/.claude/scripts/beyin_v3_files.py).
+
+Windows is simulated: the operation raises the WinError another program causes, and the shared module
+sees os.name 'nt'. Everything here is synthetic.
+"""
+from contextlib import contextmanager
+import errno
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / 'template/.claude/scripts'
+sys.path.insert(0, str(SCRIPTS))
+import beyin_v3_files as files  # noqa: E402
+
+TEMPORARY = r'\.beyin-[0-9a-f]{8}'
+
+
+class _Windows:
+    """The os module as `module` would see it on Windows; every call still goes to the real one."""
+    name = 'nt'
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+def refusal(code, *paths):
+    error = PermissionError(errno.EACCES, 'synthetic refusal', *map(str, paths[:1]))
+    error.winerror = code
+    return error
+
+
+@contextmanager
+def held(times, operation='replace', code=32, module=files):
+    """`os.<operation>` refuses `times` times, as Windows does while another program holds the file."""
+    real, calls, waits = getattr(os, operation), [], []
+
+    def busy(*paths, **options):
+        calls.append(tuple(map(str, paths)))
+        if len(calls) <= times:
+            raise refusal(code, *paths)
+        return real(*paths, **options)
+
+    with patch.object(os, operation, busy), patch.object(module, 'os', _Windows()), \
+            patch.object(module.time, 'sleep', waits.append):
+        yield calls, waits
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='v3-file-writes-')
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name).resolve()
+
+    def names(self, folder=None):
+        return sorted(entry.name for entry in Path(folder or self.folder).iterdir())
+
+
+class WriteFileTest(Folder):
+    def setUp(self):
+        super().setUp()
+        self.path = self.folder / 'Günlük notu.md'
+        self.path.write_bytes(b'old\r\n')
+
+    def test_a_program_that_lets_go_in_time_costs_only_a_short_wait(self):
+        for code in (5, 32, 33):
+            with self.subTest(code), held(2, code=code) as (calls, waits):
+                files.write_file(self.path, b'new %d\r\n' % code)
+            self.assertEqual((len(calls), waits), (3, list(files.WAITS[:2])))
+            self.assertEqual(self.path.read_bytes(), b'new %d\r\n' % code)
+            self.assertEqual(self.names(), [self.path.name])
+
+    def test_a_program_that_never_lets_go_leaves_the_old_file_and_a_clear_error(self):
+        with held(99) as (calls, waits), self.assertRaises(PermissionError) as caught:
+            files.write_file(self.path, b'new')
+        self.assertEqual(waits, list(files.WAITS))
+        self.assertLess(sum(waits), 1)
+        self.assertEqual(self.path.read_bytes(), b'old\r\n')
+        self.assertEqual(self.names(), [self.path.name])
+        self.assertIn('başka bir program', str(caught.exception))
+        self.assertIn(self.path.name, str(caught.exception))
+        self.assertNotIn('.beyin-', str(caught.exception))
+        self.assertEqual((caught.exception.errno, caught.exception.winerror), (errno.EACCES, 32))
+
+    def test_a_read_only_file_and_a_real_refusal_are_raised_at_once(self):
+        with patch.object(files, '_read_only', return_value=True), held(99, code=5) as (calls, waits), \
+                self.assertRaises(PermissionError) as caught:
+            files.write_file(self.path, b'new')
+        self.assertEqual((len(calls), waits), (1, []))
+        self.assertIn('salt okunur', str(caught.exception))
+        for name in ('posix', 'nt'):  # without a WinError nothing says that waiting would help
+            with self.subTest(name), patch.object(os, 'replace', side_effect=PermissionError(13, 'no')) as replace, \
+                    patch.object(files.time, 'sleep') as sleep, self.assertRaises(PermissionError):
+                with patch.object(files, 'os', _Windows() if name == 'nt' else os):
+                    files.write_file(self.path, b'new')
+            self.assertEqual((replace.call_count, sleep.call_count), (1, 0))
+        self.assertEqual((self.path.read_bytes(), self.names()), (b'old\r\n', [self.path.name]))
+
+    def test_a_full_disk_leaves_the_old_file_and_names_it(self):
+        full = OSError(errno.ENOSPC, 'No space left on device')
+
+        class Full:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.stream.close()
+
+            def write(self, data):
+                self.stream.write(data[:1])
+                raise full
+        real = os.fdopen
+        for step in (patch.object(os, 'fdopen', lambda fd, mode: Full(real(fd, mode))),
+                     patch.object(os, 'fsync', side_effect=OSError(errno.ENOSPC, 'No space left on device')),
+                     patch.object(os, 'open', side_effect=OSError(errno.ENOSPC, 'No space left on device'))):
+            with step, self.assertRaises(OSError) as caught:
+                files.write_file(self.path, b'new')
+            self.assertEqual(caught.exception.errno, errno.ENOSPC)
+            self.assertIn(self.path.name, str(caught.exception))
+            self.assertEqual((self.path.read_bytes(), self.names()), (b'old\r\n', [self.path.name]))
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX permissions')
+    def test_permissions_are_kept_and_a_new_file_is_private(self):
+        for mode in (0o600, 0o640, 0o644, 0o755, 0o444):
+            self.path.chmod(mode)
+            files.write_file(self.path, b'new')
+            self.assertEqual(oct(stat.S_IMODE(self.path.stat().st_mode)), oct(mode))
+        files.write_file(self.path, b'secret', mode=0o600)
+        files.write_file(self.folder / 'yeni.json', b'{}')
+        self.assertEqual([stat.S_IMODE(path.stat().st_mode) for path in (self.path, self.folder / 'yeni.json')],
+                         [0o600, 0o600])
+
+    @unittest.skipIf(os.name == 'nt', 'file links need a privilege on Windows')
+    def test_a_link_is_replaced_and_its_target_stays(self):
+        link = self.folder / 'bağ.md'
+        link.symlink_to(self.path)
+        files.write_file(link, b'new')
+        self.assertFalse(link.is_symlink())
+        self.assertEqual((link.read_bytes(), self.path.read_bytes()), (b'new', b'old\r\n'))
+
+    def test_the_callers_last_look_can_stop_the_write_with_its_own_error(self):
+        seen = []
+
+        def changed(temporary):
+            seen.append(Path(temporary).read_bytes())
+            raise OSError(errno.EBUSY, 'changed meanwhile', 'başka.md')
+        with self.assertRaises(OSError) as caught:
+            files.write_file(self.path, b'new', before_replace=changed)
+        self.assertEqual((seen, caught.exception.filename), ([b'new'], 'başka.md'))
+        self.assertEqual((self.path.read_bytes(), self.names()), (b'old\r\n', [self.path.name]))
+
+    def test_a_kill_between_any_two_steps_leaves_the_old_or_the_new_file(self):
+        script = textwrap.dedent('''
+            import os, sys
+            sys.path.insert(0, sys.argv[1])
+            import beyin_v3_files as files
+            stop, step = int(sys.argv[3]), 0
+
+            def killed_before(call):
+                def run(*args, **options):
+                    global step
+                    step += 1
+                    if step == stop:
+                        os._exit(9)
+                    return call(*args, **options)
+                return run
+
+            class Halves:
+                """Every byte reaches the disk one by one, so a kill can fall inside the write."""
+                def __init__(self, stream): self.stream = stream
+                def __enter__(self): return self
+                def __exit__(self, *_): self.stream.close()
+                def __getattr__(self, name): return getattr(self.stream, name)
+                @killed_before
+                def one(self, byte): self.stream.write(byte); self.stream.flush()
+                def write(self, data):
+                    for at in range(len(data)): Halves.one(self, data[at:at + 1])
+
+            real = os.fdopen
+            os.fdopen = lambda fd, mode: Halves(real(fd, mode))
+            for name in ('open', 'fsync', 'chmod', 'replace', 'close'):
+                setattr(os, name, killed_before(getattr(os, name)))
+            files.write_file(sys.argv[2], b'new')
+            print(step)
+        ''')
+        self.path.chmod(0o644)
+        states, stop = [], 0
+        while True:
+            stop += 1
+            self.path.write_bytes(b'old')
+            done = subprocess.run([sys.executable, '-c', script, str(SCRIPTS), str(self.path), str(stop)],
+                                  capture_output=True, text=True, timeout=60)
+            self.assertIn(done.returncode, (0, 9), done.stderr)
+            self.assertIn(self.path.read_bytes(), (b'old', b'new'))
+            states.append(self.path.read_bytes())
+            left = [name for name in self.names() if name != self.path.name]
+            self.assertLessEqual(len(left), 1)
+            for name in left:  # the retention sweep knows exactly this name
+                self.assertRegex(name, '^' + TEMPORARY + '$')
+                (self.folder / name).unlink()
+            if done.returncode == 0:
+                break
+        self.assertEqual(states, sorted(states, reverse=True))  # old ... old, new ... new
+        self.assertGreater(states.count(b'old'), 4)
+
+
+class RenameAndRemoveTest(Folder):
+    def test_each_waits_for_a_held_file(self):
+        first, second = self.folder / 'a.md', self.folder / 'b.md'
+        first.write_bytes(b'x')
+        with held(2, 'rename') as (calls, _):
+            files.rename_file(first, second)
+        self.assertEqual((len(calls), self.names()), (3, ['b.md']))
+        with held(2) as (calls, _):
+            files.replace_file(second, first)
+        self.assertEqual((len(calls), self.names()), (3, ['a.md']))
+        with held(2, 'unlink') as (calls, _):
+            files.remove_file(first)
+        self.assertEqual((len(calls), self.names()), (3, []))
+        files.remove_file(first)  # already gone is fine
+
+
+if __name__ == '__main__':
+    unittest.main()

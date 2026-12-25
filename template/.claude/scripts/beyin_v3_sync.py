@@ -12,7 +12,6 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
-import tempfile
 import sys
 import time
 import unicodedata
@@ -44,6 +43,23 @@ from beyin_v3_notes import (NoteConflict, locked as note_locked, _unlinked, _fsy
                             validate_source_name, refuse_unicode_alias,
                             read as note_read_source, apply as note_apply_edits,
                             decode_utf8, require_utf8_text, require_utf8_values)
+try:
+    from beyin_v3_files import remove_file, rename_file, replace_file, write_file
+except ImportError:  # no beyin_v3_files.py beside this file (interrupted update, rollback)
+    from os import rename as rename_file, replace as replace_file
+
+    def remove_file(path):
+        Path(path).unlink(missing_ok=True)
+
+    def write_file(path, data, *, before_replace, **_):
+        from beyin_v3_update import atomic as write
+        staged = path.with_name('.beyin-' + os.urandom(4).hex())
+        try:
+            write(staged, data)
+            before_replace(staged)
+            replace_file(staged, path)
+        finally:
+            remove_file(staged)
 try:
     # the bounds MemoryStore._validate applies
     from beyin_v3 import MAX_RECORD_DEPTH, MAX_REVISION, _check_record_depth
@@ -115,69 +131,25 @@ def _forgotten_here(state):
         return set()
 
 
-def _read_only(path):
-    """True only for a file that carries the Windows read-only attribute.
-
-    Read from the file's own attributes: os.access also answers False for a target it cannot
-    query at all, such as one pending deletion, and that one is worth a retry.
-    """
-    try:
-        return bool(os.stat(path).st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
-    except (OSError, AttributeError):
-        return False
-
-
-def _safe_replace(source, destination):
-    """os.replace with the retries of _retry_sharing."""
-    _retry_sharing(os.replace, source, destination)
+# A module of an older release beside this file still imports these two names (interrupted update, rollback).
+_safe_replace = replace_file
 
 
 def _retry_sharing(operation, source, destination):
-    """A rename, retried briefly only for a Windows sharing violation.
-
-    An antivirus scan, the search indexer or an editor can hold the target open for a few
-    milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
-    PermissionError is a real EACCES/EPERM and is raised at once, as is any other error and
-    WinError 5 for a read-only target, which no wait will lift (#230).
-    """
-    attempts = 5 if os.name == 'nt' else 1
-    for attempt in range(attempts):
-        try:
-            operation(source, destination)
-            return
-        except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or _read_only(destination)):
-                raise
-            time.sleep(0.015 * (2 ** attempt))
+    (rename_file if operation is os.rename else replace_file)(source, destination)
 
 
 def atomic(path, text, *, prepare_replace=None, before_replace=None):
+    """Replace a file that only this user may read, whatever its mode was."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix='.beyin-', dir=path.parent)
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
-            handle.write(text)
-            handle.flush()
-            if prepare_replace is not None:
-                prepare_replace(Path(name))
-            os.fsync(handle.fileno())
+
+    def last_look(temporary):
+        if prepare_replace is not None:
+            prepare_replace(Path(temporary))
         if before_replace is not None:
             before_replace()
-        _safe_replace(name, path)
-        try:
-            directory = os.open(path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError:
-            # Windows does not expose directory fsync through this API.
-            pass
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    write_file(path, text.encode('utf-8'), mode=0o600, before_replace=last_look)
 
 
 def _yaml_scalar(value):
@@ -1545,7 +1517,7 @@ class SyncEngine:
         """Keep a journal that must not be replayed for inspection: same bytes, outside the replay glob."""
         from uuid import uuid4
         saved = entry.with_suffix('.' + uuid4().hex + '.diverged')
-        entry.rename(saved)
+        rename_file(entry, saved)
         return saved.name
 
     def _recover(self, db, note_locks=None, warnings=None):
@@ -2139,7 +2111,7 @@ class SyncEngine:
             else:
                 remember_verified_map(db, records, indexed, independent=independent)
         for entry in completed:
-            entry.unlink(missing_ok=True)
+            remove_file(entry)
         result = {'status': sync_status, 'indexed': len(records), 'deleted': deleted, 'warnings': warnings, 'conflicts': conflicts}
         if recover_views:
             result['recovered_views'] = recovered_views or []
@@ -2209,7 +2181,7 @@ class SyncEngine:
             except NoteReplacementRefused:
                 # The destination changed after staging, but no rename was attempted.
                 # A later sync must never revive this refused operation.
-                entry.unlink()
+                remove_file(entry)
                 _fsync_parent(entry)
                 raise
             if self.writes is not None:

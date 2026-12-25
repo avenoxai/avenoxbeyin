@@ -43,6 +43,10 @@ def allowed(name):
     return name in ('scripts/install_v3.py', 'scripts/beyin_v3.py', 'scripts/beyin_entry.py', 'after-update.json') or bool(re.fullmatch(r'template/\.claude/scripts/beyin_v3(?:_[a-z]+)*\.py', name)) or bool(re.fullmatch(r'template/\.agents/skills/(beyin|beyin-doktor|beyin-guncelle)/SKILL\.md', name))
 
 
+# The same as in beyin_v3_files.py: recover and rollback must also run where that file is missing.
+WAITS = (0.015, 0.03, 0.06, 0.12, 0.24, 0.48)  # seconds between the attempts; under one second in all
+
+
 def _read_only(path):
     """True only for a file that carries the Windows read-only attribute.
 
@@ -55,24 +59,39 @@ def _read_only(path):
         return False
 
 
-def _safe_replace(source, destination):
-    """os.replace, retried briefly only for a Windows sharing violation.
+def _patiently(operation, *paths):
+    """Run a rename or a removal; wait only while Windows says that another program holds the file.
 
-    An antivirus scan, the search indexer or an editor can hold the target open for a few
-    milliseconds there (WinError 5/32/33): four retries, 225 ms in all. A POSIX
-    PermissionError is a real EACCES/EPERM and is raised at once, as is any other error and
+    A POSIX PermissionError is a real refusal and is raised at once, as is any other error and
     WinError 5 for a read-only target, which no wait will lift (#230).
     """
-    attempts = 5 if os.name == 'nt' else 1
-    for attempt in range(attempts):
+    for wait in (*WAITS, None):
         try:
-            os.replace(source, destination)
-            return
+            return operation(*paths)
         except PermissionError as exc:
-            if (attempt == attempts - 1 or getattr(exc, 'winerror', None) not in (5, 32, 33)
-                    or _read_only(destination)):
+            if os.name != 'nt' or getattr(exc, 'winerror', None) not in (5, 32, 33):
                 raise
-            time.sleep(0.015 * (2 ** attempt))
+            read_only = _read_only(paths[-1])
+            if read_only or wait is None:
+                exc.strerror = ('Dosya salt okunur; bu işareti kaldırıp yeniden deneyin' if read_only else
+                                'Dosyayı başka bir program kullanıyor olabilir (virüs tarayıcı, OneDrive, açık '
+                                'bir düzenleyici); biraz sonra yeniden deneyin')
+                raise
+        time.sleep(wait)
+
+
+def remove_file(path):
+    try:
+        _patiently(os.unlink, path)
+    except FileNotFoundError:
+        pass
+
+
+def _forget(path):
+    try:
+        remove_file(path)
+    except OSError:
+        pass
 
 
 def atomic(path, data):
@@ -84,7 +103,7 @@ def atomic(path, data):
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        _safe_replace(temporary, path)
+        _patiently(os.replace, temporary, path)
         try:
             fd = os.open(path.parent, os.O_RDONLY)
             try: os.fsync(fd)
@@ -92,7 +111,7 @@ def atomic(path, data):
         except OSError:
             pass
     finally:
-        if os.path.exists(temporary): os.unlink(temporary)
+        _forget(temporary)
 
 
 def encode(data):
@@ -750,7 +769,7 @@ def _apply(vault, state, journal, migration=None):
                 except OSError:
                     pass
             if after is None:
-                path.unlink(missing_ok=True)
+                remove_file(path)
             else:
                 atomic(path, after)
                 if new_mode is not None: path.chmod(new_mode)
@@ -770,8 +789,8 @@ def _apply(vault, state, journal, migration=None):
     elif journal.get('source') != 'pending':
         # A rollback that cancelled a stopped update never used last-update.json: that is still
         # the backup of the previous successful update and stays.
-        (state / 'last-update.json').unlink(missing_ok=True)
-    (state / 'update-journal.json').unlink(missing_ok=True)
+        remove_file(state / 'last-update.json')
+    remove_file(state / 'update-journal.json')
 
 
 def _own_cutover_receipt(receipt, plan):
@@ -885,10 +904,7 @@ def _recover_locked(vault, state):
                 (directory / Path(operation['name']).name).write_bytes(decode(operation['new']))
         with _migration_guard(vault, state, directory, journal.get('migration_plan')) as migration:
             _apply(vault, state, journal, migration)
-            try:
-                (state / 'release-cache.json').unlink(missing_ok=True)
-            except Exception:
-                pass
+            _forget(state / 'release-cache.json')
     return {'status': 'recovered', 'version': current_version(vault)}
 
 
@@ -1254,10 +1270,7 @@ def rollback(vault, state):
         aside = _set_aside(state, pending) if kept else None
         atomic(pending, jbytes(journal))
         _apply(vault, state, journal)
-        try:
-            (state / 'release-cache.json').unlink(missing_ok=True)
-        except Exception:
-            pass
+        _forget(state / 'release-cache.json')
         return _rolled_back(vault, kept, aside)
 
 

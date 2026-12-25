@@ -43,12 +43,12 @@ class RegistryTest(unittest.TestCase):
         # A hook that is reading jev.json must not make `jev off` fail and leave the advisor on.
         import beyin_v3_sync as sync
         client.set_mode(self.state, 'on')
-        with patch.object(sync, '_safe_replace', wraps=sync._safe_replace) as replace:
+        with patch.object(os, 'replace', wraps=os.replace) as replace:
             client.set_mode(self.state, 'off')
         self.assertEqual(replace.call_args.args[1], self.state / 'jev.json')
         self.assertEqual(client.load_config(self.state)['mode'], 'off')
         before = (self.state / 'jev.json').read_bytes()
-        with patch.object(sync, '_safe_replace', side_effect=PermissionError(13, 'busy')), self.assertRaises(PermissionError):
+        with patch.object(os, 'replace', side_effect=PermissionError(13, 'busy')), self.assertRaises(PermissionError):
             client.set_mode(self.state, 'on')
         self.assertEqual([p.name for p in self.state.iterdir()], ['jev.json'])  # no temporary file stays behind
         self.assertEqual((self.state / 'jev.json').read_bytes(), before)
