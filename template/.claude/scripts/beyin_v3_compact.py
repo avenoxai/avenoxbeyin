@@ -45,6 +45,9 @@ CHECKPOINT_CARD_START = re.compile(
     r'## \d{4}-\d{2}-\d{2} \d{2}:\d{2} · [^\r\n]+ · ([a-zA-Z0-9_-]{1,8}) '
     r'<!-- beyin-checkpoint:([0-9a-f]{64}):[0-9a-f]{64} -->')
 CHECKPOINT_CARD_END = re.compile(r'<!-- /beyin-checkpoint:([0-9a-f]{64}) -->')
+# Below the heading of a card its session replaced; only a person's edit kept it. Its open work and its
+# decisions are the old ones, so they are not carried.
+REPLACED_CARD = '<!-- beyin-checkpoint-replaced -->'
 # Month names for dates written out as `12 Ekim 2026` or `12 October 2026`. A day range such
 # as `4→5 Ekim 2026` or `26–27 Eylül 2026` dates the entry by its last day.
 MONTHS = {name: number for number, names in enumerate((
@@ -881,13 +884,16 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
 
     A dated card keeps its heading through deeper subsections; otherwise use the nearest
     level-2+ heading. With checkpoint_cards, a checkpoint card also keeps
-    its heading through a level-2 heading in its body, as blocks() moves it whole.
+    its heading through a level-2 heading in its body, as blocks() moves it whole,
+    and a REPLACED_CARD yields nothing.
     """
     heading, fence, card_level = None, None, None
-    body = set()
+    body, replaced = set(), set()
     if checkpoint_cards:
         for first, (last, _, _) in _checkpoint_ranges(lines, _frontmatter_end(lines)).items():
             body.update(range(first + 1, last + 1))
+            if lines[first + 1].strip() == REPLACED_CARD:
+                replaced.update(range(first, last + 1))
     for index, line in enumerate(lines):
         bare = line.rstrip('\r\n')
         if fence:  # same fence rule as blocks()
@@ -906,7 +912,7 @@ def _moved_card_lines(lines, moved, checkpoint_cards):
             if not card_level or depth <= card_level:
                 heading = line.strip()
                 card_level = depth if stamp(heading, heading=True) else None
-        elif index in moved:
+        elif index in moved and index not in replaced:
             yield index, heading, bare
 
 

@@ -320,7 +320,8 @@ CLI, desteklenen istemcinin ortam değişkeninden türetir. Oturum kimliği olma
 aynı kart metni tekrar kullanılabilir. Kart güncellemelerini aynı oturuma bağlamak
 için sonraki çağrılarda aynı kimliği ver. Karta yazıldıktan sonra elle bir şey
 eklenmişse güncelleme o kartı silmez: eski kart, eklenen satırla birlikte yeni kartın
-altında ayrı bir kart olarak kalır. Yeni veya güncellenen Checkpoint
+altında ayrı bir kart olarak kalır. Yerine yenisi geldiği için bu eski kartın `**Açık:**` ve
+`**Karar:**` satırları arşivlenirken `Threads.md` ve `Kararlar.md` dosyalarına taşınmaz. Yeni veya güncellenen Checkpoint
 kartlarının başlığında ham kimlik değil, receipt oturum anahtarının ilk sekiz
 karakteri kullanılır. `companion-compact`, oturumun açılışından ya da son gerçek
 isteminden sonraki 45 dakika boyunca bu kartın tamamını canlı dosyada tutar; araç

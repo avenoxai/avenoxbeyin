@@ -13,7 +13,7 @@ from pathlib import Path
 
 from beyin_v3 import _trusted_record
 from beyin_v3_companion import directory as locate_companion, excerpt, headings, thread_section
-from beyin_v3_compact import (ITEM, LINE, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
+from beyin_v3_compact import (ITEM, LINE, REPLACED_CARD, _archive_history, _close_fence, _open_fence, archive_directory, blocks,
                               compact as companion_compact)
 from beyin_v3_notes import read as note_read, apply as note_apply, NoteConflict, locked, _index_excluded
 from beyin_v3_learning import stage_candidate
@@ -245,7 +245,8 @@ def _edited_card(card, session, owner, revisions, newline):
                      body.replace("\r\n", "\n").replace("\r", "\n").strip())
     if live in revisions:
         return ""
-    kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->", f"beyin-checkpoint:{live}:{live} -->", card, count=1)
+    kept = re.sub(rf"beyin-checkpoint:{owner}:[a-f0-9]{{64}} -->\r?\n",
+                  lambda _: f"beyin-checkpoint:{live}:{live} -->{newline}{REPLACED_CARD}{newline}", card, count=1)
     return newline + kept + f"<!-- /beyin-checkpoint:{live} -->" + newline
 
 
