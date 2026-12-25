@@ -885,6 +885,30 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(result["status"], "up_to_date")
         self.assertNotIn("stash_count", result)
 
+    def test_a_note_edited_during_the_fetch_is_not_called_a_conflict(self):
+        # The transfer may take minutes and the vault stays in use: git then refuses to start the rebase.
+        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
+        devices.apply(vault_b, state_b, {"level": "computers"})
+        (vault_a / "Ofis.md").write_text("# Ofis\n", encoding="utf-8")
+        git(vault_a, "add", "Ofis.md")
+        git(vault_a, "commit", "-q", "-m", "office")
+        git(vault_a, "push", "-q")
+        note = next(path for path in sorted(vault_b.glob("*.md")))
+        real_git = devices._git
+
+        def edit_after_fetch(vault, *args, **kwargs):
+            done = real_git(vault, *args, **kwargs)
+            if args[0] == "fetch":
+                note.write_text("edited meanwhile\n", encoding="utf-8")
+            return done
+        with mock.patch.object(devices, "_git", side_effect=edit_after_fetch):
+            result = devices.sync_once(vault_b, state_b)
+        self.assertEqual((result["status"], result["pushed"], result["rebased"]), ("dirty_worktree", False, False))
+        self.assertIn(note.name, " ".join(result["dirty_files"]))
+        self.assertNotIn("rebase --", " ".join(result["recovery_steps"]))
+        self.assertEqual(note.read_text(encoding="utf-8"), "edited meanwhile\n")
+
+    @unittest.skipUnless(GIT, "git required")
     def test_a_slow_transfer_gets_more_time_and_is_not_called_a_rejection(self):
         _, (vault, state), _ = self.setup_bare_pair()
         devices.apply(vault, state, {"level": "computers"})

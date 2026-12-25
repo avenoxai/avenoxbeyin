@@ -826,6 +826,27 @@ def sync_once(vault, state, *, push=False, sync_callback=None):
     return result
 
 
+def _dirty_result(vault, state):
+    """The refusal when the work tree holds uncommitted changes, else None."""
+    status_out = _git(vault, 'status', '--porcelain')
+    if status_out.returncode != 0:
+        raise DevicesError(_short_err(status_out))
+    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
+    if dirty_lines:
+        result = {
+            'status': 'dirty_worktree',
+            'dirty_files': dirty_lines[:30],
+            'pushed': False,
+            'rebased': False,
+            'recovery_steps': [
+                'Commit or stash local changes before running devices --sync-once.',
+            ],
+        }
+        _write_last_sync(state, result)
+        return result
+    return None
+
+
 def _run_sync_once(vault, state, *, push, sync_callback):
     comp = _computers_readiness(vault)
     if not comp['git_available']:
@@ -853,22 +874,9 @@ def _run_sync_once(vault, state, *, push, sync_callback):
     if not comp['upstream']:
         raise DevicesError('current branch has no upstream; run: git branch --set-upstream-to=origin/' + comp['branch'])
 
-    status_out = _git(vault, 'status', '--porcelain')
-    if status_out.returncode != 0:
-        raise DevicesError(_short_err(status_out))
-    dirty_lines = [line.strip() for line in status_out.stdout.splitlines() if line.strip()]
-    if dirty_lines:
-        result = {
-            'status': 'dirty_worktree',
-            'dirty_files': dirty_lines[:30],
-            'pushed': False,
-            'rebased': False,
-            'recovery_steps': [
-                'Commit or stash local changes before running devices --sync-once.',
-            ],
-        }
-        _write_last_sync(state, result)
-        return result
+    dirty = _dirty_result(vault, state)
+    if dirty:
+        return dirty
 
     remote_cfg = _git(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
     remote = remote_cfg.stdout.strip() if remote_cfg.returncode == 0 and remote_cfg.stdout.strip() else comp['upstream'].split('/', 1)[0]
@@ -911,6 +919,11 @@ def _run_sync_once(vault, state, *, push, sync_callback):
             return result
         rebased_proc = _git(vault, 'rebase', target, timeout=SYNC_TIMEOUT)
         if rebased_proc.returncode != 0:
+            # The vault stays in use during a long fetch. Git does not start a rebase over a note edited
+            # meanwhile, so there is no conflict to resolve and no rebase to continue or abort.
+            dirty = None if _in_progress_conflict(vault) else _dirty_result(vault, state)
+            if dirty:
+                return dirty
             conflicts = _unmerged_files(vault)
             result = {
                 'status': 'conflict',
