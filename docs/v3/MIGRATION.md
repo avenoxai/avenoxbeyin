@@ -1,387 +1,171 @@
-# V2 migration and outcome continuity
+# V2'den V3'e geçiş
 
-V3 preserves existing Markdown, daily notes, knowledge articles and Companion
-files as sources. Migration does not rewrite their bytes, replay their dates or
-extract new claims from old transcripts. Existing V2 state remains in place; an
-external copy and hash manifest accompany the one-time cutover watermark.
+Notların, günlüklerin (`daily/`), bilgi notların (`knowledge/`) ve hafıza klasörün yerinde kalır; V3
+bunları kaynak olarak okur. Eski sohbetler yeniden işlenmez. Kurulum, eski arka plan özetleyicisini
+ve derleyicisini devreden çıkarır, yerine V3 kancalarını yazar. V1 kasa da aynı komutla geçer.
 
-The installer/updater must hold `migration_guard(vault, state)` while it retires
-recognized V2 handlers and installs V3. `finalize_migration(vault, state, plan)`
-checks every existing source hash and the complete V2 state inventory before
-recording success. The version stamp belongs after this successful check.
-Repeated migration keeps the original watermark. Installation rollback preserves
-user sources and the original V2 state; the updater owns system-file rollback.
+Var olan Markdown dosyalarından yalnız şunlar değişir: `CLAUDE.md` ve `AGENTS.md` içine yönetilen bir bölüm
+eklenir (`AGENTS.md` yoksa oluşturulur), stok `beyin-doktor` skill'i V3 sürümüyle değişir. Bunlar geri
+alınabilir. Ayrıca Beyin skill'leri eklenir. Hafıza klasörün yoksa başlangıç notları oluşturulur; kaldırma bu
+notları silmez.
 
-The guard takes nonblocking locks on existing V2 `.claude/scripts/.state/*.lock`
-files and rejects known `inflight`, `running` or `pending` writer states. If a
-worker is active (`legacy writer lock is active`), let it finish and rerun.
+## Geçiş adımları
 
-One such state is treated as proven dead. Every V2 release that writes
-`status: inflight` to `flush-<key>.json` takes `flush-<key>.lock` first and holds
-it until its terminal status, so on this machine a sentinel whose own lock the
-guard holds was left by a writer that died, for example a logout or shutdown in
-the middle of a summary. That lock says nothing about a flush still running on
-another machine that syncs the vault, and may say nothing across lock interfaces
-(a flush under WSL next to a Windows Python), so the sentinel's own start time
-(`ts`) must also be at least 60 minutes old; a stock flush is done about ten
-minutes after it. Such a sentinel does not block: the file is preserved as it is
-and its path is listed as `orphaned_legacy_state` in the installer result and, at
-the first cutover, in `v2-migration.json`. The summary it was writing most likely
-never reached `daily/`. The same holds on every later `update` for a flush kept
-with `--keep-customized-legacy`; the `update` result lists, and its message
-counts, the sentinels that the cutover receipt does not already name.
+Komutları, indirip doğruladığın sürüm paketinin klasöründe çalıştır ([SETUP-V3.md](../../SETUP-V3.md)).
+Windows'ta `python3` yerine `py -3` yaz.
 
-The V2 prompt counter locks differently: `prompt_count.<key>.lock` is a directory
-it creates, holds for some milliseconds and removes. A hook killed in between
-leaves the directory behind; no V2 hook ever steals it, and V2's own
-session-start sweep removes it only once it is empty and eight days old. The
-guard reads that same rule: such a directory does not block, is left where it
-is, and is listed as `stale_legacy_locks` in the same places as
-`orphaned_legacy_state`.
+1. Kasayı kullanan bütün istemcileri kapat. Kasa eşitleniyorsa öbür makinelerdekileri de kapat ve
+   eşitlemenin bitmesini bekle.
+2. V2 için kendin kurduğun cron, LaunchAgent veya Görev Zamanlayıcı işlerini durdur. Kurucu bunları
+   görmez ve durdurmaz.
+3. Planı al. Bu komut hiçbir şey değiştirmez:
 
-Everything else still blocks:
+   ```text
+   python3 scripts/install_v3.py --vault "KASA_YOLU" --plan
+   ```
 
-- A flush sentinel whose lock is free but whose `ts` is missing or less than 60
-  minutes old: rerun once it is older, or reconcile it.
-- A `prompt_count.<key>.lock` directory less than eight days old: a live prompt
-  counter is gone on the next run, so rerun. If it is still there and no V2
-  session is running, it is a leftover: remove that empty directory yourself
-  and rerun.
-- A `*.lock` entry that is neither a regular file nor such a directory (another
-  directory, a non-empty one, a symlink, a FIFO), or a lock, a writer record or
-  the state directory itself that this user may not read: the error names the
-  path. Fix its permissions, or move a foreign entry out of
-  `.claude/scripts/.state`, and rerun.
-- A flush sentinel without a `flush-<key>.lock` of the same name, a `pending` or
-  `running` state, or a record of another writer (`compile-state.json`,
-  `antigravity-<key>.json`): a free lock proves nothing about these, and the
-  migration never deletes one or declares it safe from its age alone. Reconcile it.
+   `write` yazılacak, `retire` devreden çıkarılacak, `preserve` önceki hali saklanacak dosyaları
+   gösterir. Plan, çalışan bir V2 işini denetlemez; o denetim kurulumda yapılır.
+4. Kur:
 
-To reconcile, make sure no V2 writer is running on any machine that uses the
-vault, set that record's status to a terminal value such as `fail`, and rerun;
-the session it belonged to may have no summary in `daily/`. Source or
-legacy-state changes during cutover reject success.
-These are local cooperating-worker protections, not a distributed filesystem lock.
+   ```text
+   python3 scripts/install_v3.py --vault "KASA_YOLU"
+   ```
 
-The installer also replaces hash-recognized stock legacy runners with reversible
-inert shims, so a cached old hook cannot start the retired writer afterward.
-V1 and V2 were installed by cloning `main`, so every version `main` ever shipped
-of a runner or of the V2 `.claude/skills/beyin-doktor/SKILL.md` counts as stock,
-not only the last one.
-Custom-modified runner files require explicit reconciliation. Finalization refuses
-a legacy runner without the retirement marker.
+   Sonuçta `"status": "installed"` görünmelidir.
+5. İstemciyi kasada aç, kanca güven sorusunu incele, sonra kasada `python3 beyin.py doctor` çalıştır.
 
-## Reviewing and accepting a customized legacy runner
+Geri dönmek için kurucuyu `--uninstall` ile çalıştır: V2 dosyaların, ayarların ve değiştirdiğin
+çalıştırıcılar geri gelir. Yeni notların, makbuzların (`receipts/`) ve kasa dışındaki yerel durum
+klasörü silinmez. Kasayı birden çok makinede kullanıyorsan [MULTI-MACHINE.md](MULTI-MACHINE.md)
+dosyasına da bak.
 
-`--plan` reports what an install would write, retire and preserve, and changes
-nothing in the vault or the state directory:
+## Kurulum durursa
 
-```text
-python3 scripts/install_v3.py --vault "/absolute/path/to/vault" --plan
-```
+Aşağıdaki hatalarda geçiş yapılmaz ve notların değişmez.
 
-The plan also lists, as `diger_hooklar`, other tools' handlers that the hook files
-already register on an event where Beyin adds its own (Claude Code, Codex and
-Antigravity files), with a plain-language note in `diger_hooklar_notu`. Each row
-names the file, the event and the basename of the program the handler starts, or
-of the script an interpreter (or a shell's `-c` snippet) is told to run; it is read
-only from those positions, so an argument that looks like a script is never shown,
-and neither are arguments or environment. The install keeps those handlers, so
-if one is another memory engine both run on every listed event: context is added
-twice and Stop gates twice. `doctor` shows the same list as `katman.diger_hooklar`
-after installation, as information only.
+| Mesaj | Ne yapmalı |
+| --- | --- |
+| `Customized legacy runner requires review <yol>` | O dosyayı sen değiştirmişsin. [Aşağıdaki](#değiştirilmiş-eski-çalıştırıcı) iki yoldan birini seç. |
+| `legacy writer lock is active` | Bir V2 özeti sürüyor. Bitmesini bekle, yeniden çalıştır. |
+| `legacy writer inflight sentinel in <yol>` | V2 işi bitmemiş görünüyor. Kilidi boş bir `flush-*` kaydı 60 dakikayı geçince kendiliğinden engel olmaktan çıkar. Öbür kayıtlarda, hiçbir makinede V2 çalışmadığından emin ol, dosyadaki `status` değerini `fail` yap ve yeniden çalıştır. |
+| `legacy writer lock directory in <yol> is less than 8 days old` | Yeniden çalıştır. Klasör yine duruyorsa ve V2 oturumu açık değilse o boş klasörü sil. |
+| Okunamayan, bağlantı olan veya beklenmeyen bir kilit | Mesajdaki yolun iznini düzelt ya da yabancı dosyayı `.claude/scripts/.state` dışına taşı. |
+| `source or legacy state changed during migration` | Geçiş sırasında bir not veya V2 kaydı değişti. Yazan uygulamayı kapat, yeniden çalıştır. |
 
-A runner you edited yourself stops the install with
-`Customized legacy runner requires review <path>`. Read the file, keep a copy of
-anything you still need, then retire that one file by name:
+Kurulum sonucundaki `orphaned_legacy_state`, yarım kalmış eski V2 özetlerini listeler: o oturumun özeti
+büyük olasılıkla `daily/` içine hiç yazılmadı. `stale_legacy_locks`, V2'den kalan eski ve boş kilit
+klasörlerini gösterir. Kurucu ikisini de silmez.
+
+Bu denetim yalnız bu makinedeki V2 işlerini kesin olarak görür. Başka makinede süren bir işi
+durdurmaz; bu yüzden 1. adımı atlama.
+
+Katkıcılar için: kurucu, V2 çalıştırıcılarını emekli ederken `migration_guard` kilidini tutar; sürüm damgası
+ancak `finalize_migration` başarılı olunca yazılır.
+
+## Değiştirilmiş eski çalıştırıcı
+
+Çalıştırıcılar şunlardır: `.claude/scripts/flush.py`, `.claude/scripts/compile.py` ve
+`.claude/hooks/` içindeki `session-start`, `session-end`, `pre-compact`, `prompt-counter` dosyaları
+(`.sh` ve `.ps1`). Değiştirmediğin sürümleri kurucu tanır ve hiçbir şey yapmayan küçük bir dosyayla
+değiştirir. Senin değiştirdiğin bir dosyada durur ve adını söyler. Dosyayı oku, sonra ya emekli et ya
+da yanında tut. Ajan bu seçimi kendisi yapmaz: dosyanın ne yaptığını özetler ve kullanıcıya sorar.
+
+Seçimler dosya dosya yapılır, yollar kasaya göre yazılır ve seçenekler tekrarlanabilir. Toplu onay
+yoktur. Aynı dosya bir çalıştırmada hem tutulup hem emekli edilemez.
+
+### Emekli etmek
 
 ```text
-python3 scripts/install_v3.py --vault "/absolute/path/to/vault" \
-  --accept-customized-legacy .claude/scripts/flush.py
+python3 scripts/install_v3.py --vault "KASA_YOLU" --accept-customized-legacy .claude/scripts/flush.py
 ```
 
-The flag is repeatable, takes vault-relative paths, and only accepts the known
-legacy runner paths (`.claude/scripts/flush.py`, `.claude/scripts/compile.py` and
-the `.claude/hooks/` V2 handlers). Accepting one path does not accept any other;
-there is no blanket override. The pre-install bytes go into the install manifest
-as the file's `original`, so `--uninstall` and `rollback` put your version back.
+Senin sürümün kurulum kaydında saklanır; `--uninstall` onu geri getirir.
 
-## Keeping a customized legacy runner
-
-A runner you rewrote for your own pipeline may still be wanted next to V3, for
-example a summarizer that writes `daily/YYYY-MM-DD.md` while V3 writes
-`daily/v3/`. Keep that one file by name instead of retiring it:
+### V3'ün yanında tutmak
 
 ```text
-python3 scripts/install_v3.py --vault "/absolute/path/to/vault" \
-  --keep-customized-legacy .claude/scripts/flush.py \
-  --keep-customized-legacy .claude/hooks/session-end.sh
+python3 scripts/install_v3.py --vault "KASA_YOLU" --keep-customized-legacy .claude/scripts/flush.py --keep-customized-legacy .claude/hooks/session-end.sh
 ```
 
-A kept runner is unmanaged: the installer does not read, hash, plan or replace
-it, it takes no manifest entry, and `--uninstall` and `rollback` leave it alone.
-Hook entries in `.claude/settings.json`, `.claude/settings.local.json` and
-`.codex/hooks.json` that call a kept hook file by that exact path stay in place
-and are yours to edit or remove; entries for the other V2 handlers, including a
-file of the same name under `.codex/hooks/` or `.agents/hooks/`, are still
-retired. A kept path must exist and must not already be retired. The same path
-cannot be both kept and accepted in one run, and keeping one path does not keep
-any other.
+- Kurucu tutulan dosyaya ve onu çağıran kanca kaydına dokunmaz. Kaldırma ve geri alma da dokunmaz.
+- Öbür V2 kancaları yine emekli edilir. `flush.py` dosyasını çağıran kanca da çalışsın istiyorsan onu
+  da adıyla tut.
+- Seçim kalıcıdır; sonraki `update` yeniden sormaz. `doctor` bunları `kept_legacy_runners` altında gösterir.
+- Tutulan dosyanın yazdıkları senin sorumluluğundadır. Çıktısını `daily/v3/`, `knowledge/v3/` ve
+  `receipts/` dışında tut.
+- Tutmayı bırakmak için aynı yolu `--accept-customized-legacy` ile ver. Zaten emekli edilmiş bir
+  dosyayı tutmak için önce `--uninstall` ile geri getir.
 
-Only Beyin's own handlers are retired from those files: a V2 runner of this
-vault (the `$CLAUDE_PROJECT_DIR` form, a path relative to the vault or an
-absolute path into it), a V2 Codex runner whose absolute path no longer exists
-(a vault moved from another place), and the V3 hook
-`.claude/scripts/beyin_v3_hook.py` wherever it lives. A handler that only shares
-a file name, such as your own `~/.claude/hooks/session-start.sh` or a script
-whose name merely contains `beyin_v3_hook.py`, stays wired. So does a V3 hook
-whose `--state` starts with `$`, `~` or `%`: install always writes an absolute
-path, so that entry belongs to another environment's shell. A Beyin handler that
-named another location is listed as `retired_foreign_hooks` in the installer
-result. Uninstall puts back the handlers install retired as the install record
-shows them, so a disk mounted or a link removed in between changes nothing.
+### Başka araçların kancaları
 
-The choice is recorded as `kept_legacy` in the install manifest, so a later
-`update`, which takes no flags, or a reinstall without the flag does not ask for
-the same review again and finalization does not demand a retirement marker for
-that file. To stop keeping a runner, reinstall with
-`--accept-customized-legacy` for that path: it is retired like any other
-accepted runner and leaves `kept_legacy`.
-`doctor` lists the kept paths as `kept_legacy_runners`. What a kept runner
-writes is yours to reconcile: V3 does not read it, index it or stop it, and a
-kept summarizer that writes the same file as a V3 projection is your conflict.
+Yalnız Beyin'in kendi kancaları emekli edilir. Kendi yazdığın veya başka bir aracın eklediği kancalar
+kalır. Planda ve `doctor` çıktısında `diger_hooklar`, Beyin ile aynı olayda çalışan yabancı
+kancaları dosya, olay ve program adıyla listeler. İçlerinde başka bir hafıza aracı varsa bağlam iki kez
+eklenir; hangisinin çalışacağına sen karar ver. Kurulum sonucundaki `retired_foreign_hooks`,
+başka bir yolu gösterdiği için kaldırılan eski Beyin kancalarını listeler.
 
-Retiring a runner only replaces that one file. Helper modules it imported stay on
-disk, now uncalled: `_portalock.py` here, and in older vaults files such as
-`autopush.py`. They are left alone because they are not hash-recognized project
-files and may be yours. Nothing invokes them after cutover; delete them yourself
-once you have confirmed no external schedule still calls them.
+Eski çalıştırıcıların yardımcı dosyaları (`_portalock.py`, varsa `autopush.py`) diskte kalır, V3 onları
+çağırmaz. Başka bir zamanlanmış işin kullanmadığından eminsen silebilirsin.
 
-External cron jobs, LaunchAgents, scheduled tasks and already-running clients
-are not silently stopped. Review custom schedules before cutover; schedules
-calling other copies of old code are outside the project-local guard. Unknown
-schedules cannot be ruled out by reading project hook files.
+## Derleyicinin yerine ne geldi?
 
-## What replaces the compiler path
+V3 arka planda model çağırmaz. Özet ve bilgi notlarını, oturumda çalışan ajan `beyin` skill'iyle ve
+kaynak göstererek yazar. Bunun için iki yol vardır:
 
-V3 has no background model dependency. The active authorized agent writes short,
-source-linked semantic receipts and deliberate knowledge notes. The deterministic
-worker projects new structured receipt summaries into:
-
-- `daily/v3/YYYY-MM-DD.md`: new V3 recorded outcomes, named by this machine's
-  local day (the day the session-start project block calls today). Receipt
-  stamps inside stay UTC. Up to 3.5.1 the name was the UTC day; the first sync
-  after updating removes an old UTC-named view that was never edited, and an
-  edited one is kept and reported as a conflict until you move or delete it.
-- `knowledge/v3/outcomes.md`: an index linking the 50 newest outcomes to their receipts.
-
-Both views link a receipt as `[[receipts/<hash>.md|<event_id>]]`, so the reading
-view shows the event id instead of the hash file name; `[`, `]`, `|`, `#` and `^`
-in an id become spaces and the alias stops at 80 characters. Views written
-before this change are regenerated on the next sync unless they were edited.
-A receipt whose summary is withheld because it cites a private, untrusted,
-unreadable or index-excluded source, or one that was renamed, moved or deleted
-(a path reached only through a symlink counts as moved), keeps the bare `[[receipts/<hash>.md]]`
-link: the agent-chosen event id usually names the same work, and `recap`
-shows no event id either.
-
-Once a receipt cites a private or untrusted note, moving the note and reusing
-its path does not release the original claim, its link labels or its external
-links. A new receipt for the replacement note is evaluated independently.
-Only the same trusted note with an explicit id, unchanged contents and metadata
-apart from visibility and revision, and an explicit `visibility: public` can
-make the old claim visible again. A path-derived id cannot establish identity.
-
-Keep `receipts/<hash>.md.private-<position>.json` files with their receipts on
-all devices. These markers contain a receipt hash, ref position and a fingerprint
-or a permanent hold. They contain no note text, summary or path. A damaged
-marker withholds the affected claim and produces a sync warning. Run
-`python3 beyin.py sync --full` after restoring a backup or completing a file
-transfer. Index-only reads never create markers in the vault.
-
-On upgrade, the previous index and retained note versions can identify private
-references, including explicit ids moved or deleted by an older version. The
-first read consults available markers before sync. If history exceeds its
-bounded check, run `sync --full` to complete migration. An older engine did
-not link each receipt to a note revision. If it wrote two receipts for the
-same path, first for a private note and later for a different public note,
-both older summaries may be withheld. Reconfirm the public work in a new
-receipt with a new event id. The original receipts stay unchanged.
-
-The local index records receipt hashes and, for explicitly public notes with
-stable ids, fingerprints of the submitted sources. If another private note
-temporarily takes the path, restoring the original public note restores its
-own claim. A receipt submitted under an excluded directory has no such proof
-and remains withheld without reading the excluded file. The same applies to
-Markdown excluded by the scanner, such as a hidden directory or `config.md`.
-An external-work receipt's compatibility link to itself remains valid.
-
-The session opening and the project bridge also check today's directory
-exclusions, existence and Markdown hashes, even before the next sync. They
-check up to 128 references and read up to 1 MiB of note bytes in total. An
-unconfirmed claim is skipped. If a public edit stopped a claim from appearing,
-sync the edited note and try again.
-
-An upgrade cannot recover evidence already removed from both the source
-index and history. A rollback to 3.25.2 or an older device ignores the markers
-and can expose those summaries again. Upgrade all readers before reusing such
-paths. Run `sync --full` again after returning from an older version.
-
-Obsidian's graph labels every node by its file name; `aliases` and `title` do
-not change core graph labels, so receipt nodes still show the hash. That file
-name is the receipt's identity (replay, recovery, multi-device matching and
-older engines rely on it), so receipts are never renamed, and Beyin never edits
-`.obsidian/` settings. To hide receipts in Obsidian, add `-path:"receipts/"` to
-the graph's Search files filter, or add `receipts/` (optionally `daily/v3/`
-and `knowledge/v3/`) under Settings > Files and links > Excluded files, which
-Obsidian hides from Graph view, Search and unlinked mentions. Details:
-[PREFERENCES.md](PREFERENCES.md#obsidian-grafiği-ve-receipt-dosyaları).
-
-These are explicitly generated indexes of agent-authored claims, not automatic
-knowledge distillation or external verification. Existing human daily and
-knowledge texts remain untouched. Pre-cutover receipt files are not recaptured.
-A manually edited generated view is preserved and produces a visible conflict.
-The latest receipt remains available to the next session as historical context.
-
-A preserved V2 `gecmis-import` skill may describe the old automatic compiler.
-That legacy promise no longer applies after cutover: imported transcripts and
-daily source notes remain indexed, and the active `beyin` skill performs deliberate
-semantic distillation. Custom skill text remains user-owned; consult the managed
-V3 migration notice when older instructions conflict.
-
-The old model compiler's autonomous distillation is therefore replaced by an
-explicit active-agent workflow, not secretly reproduced by a heuristic. Users who
-want to keep an external V2 compiler must opt in deliberately and isolate its
-write targets/schedule; V3 does not start it or promise compatibility with
-simultaneous writers.
-
-## Agent commands
-
-Use the installed root launcher (`python beyin.py`, or `py -3 beyin.py` on Windows)
-when provided by the product installer. The equivalent shared CLI is:
-
-```text
-python .claude/scripts/beyin_v3_cli.py --vault . receipt --harness claude --file receipt.json
-python .claude/scripts/beyin_v3_cli.py --vault . note-create --file knowledge-note.json
-python .claude/scripts/beyin_v3_cli.py --vault . doctor
-```
-
-Receipt input includes `event_id`, `summary`, `refs`, and optionally `session` from
-the injected `Receipt session=...` identity. Set the current client with `--harness`
-or the JSON `harness` field. The option takes precedence. Omitting both uses `codex`,
-except that a request without `session` from a shell whose only client ID is
-`CLAUDE_CODE_SESSION_ID` uses `claude`.
-Reusing an event ID retries the same outcome; it must not change the summary or
-references. A receipt source is written and checked before success.
-
-A new semantic knowledge note can be created from UTF-8 JSON:
+- **Makbuz (`receipt`):** biten işin kısa, kaynaklı özeti. Komutlar, `checkpoint` ve `recap`
+  [QUICKSTART.md](QUICKSTART.md) içindedir.
+- **Bilgi notu (`note-create`):** kalıcı bir ders veya karar.
 
 ```json
 {
-  "source": "knowledge/example-lesson.md",
-  "text": "A source-backed lesson with appropriate evidence and limitations.",
-  "metadata": {"project": "demo", "visibility": "internal"}
+  "source": "knowledge/ornek-ders.md",
+  "text": "Kaynağı ve sınırları belli bir ders.",
+  "metadata": {"project": "demo"}
 }
 ```
 
-`note-create` only creates new Markdown files under `notes/`, `knowledge/`, a project
-folder inside a project parent that already exists in the vault (`<project parent>/<project>/...`,
-for example `🏰 300-Projects/<project>/Kurallar.md` or `projects/<project>/Kurallar.md`), or a
-folder registered in `.beyin-workspaces.json` (`rules_file`, `note_roots`) or
-`.beyin-projects.json`, and refuses an existing destination. A project or workspace
-path must use the spelling already on disk (letter case and Unicode form); a missing
-project parent is not created. `knowledge/v3/`, the generated knowledge view, is now refused
-like `tasks/`, `receipts/` and `daily/v3/` (3.18.0 created a note there); those paths need
-their dedicated command. It does not invent facts or overwrite existing prose.
-`note-create`, `task-create` and a creating `note-edit` also refuse, before writing
-anything, a name that would not move between Windows, macOS and Linux: Windows
-device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, also with an
-extension), `<>:"|?*` or control characters, a backslash, a folder or file name
-ending in a dot or space, a name over 255 UTF-8 bytes, a source over 512 UTF-8
-bytes, and another Unicode form (NFC/NFD) of a folder or file that already exists.
-Existing files keep their names; reading and editing them is unchanged.
-Use normal deliberate source editing for subsequent revisions. Private source
-metadata continues to control retrieval; `visibility: private` is excluded from
-internal/public context. Migration is not permission to expose Companion data.
+```text
+python3 beyin.py note-create --file not.json
+```
 
-After Stop/SessionEnd, `doctor` reports potential receipt gaps when a checkpoint
-has no matching session receipt. This is a signal: a turn may be trivial or the
-user may have deliberately omitted memory. No transcript is promoted and no
-summary is generated to fill the gap. Matching uses the start of the latest turn
-that edited a file (a PostToolUse event from the installed edit matchers); a later
-question or "thanks" turn without edits does not reopen the session, but a receipt
-from an earlier turn cannot cover a later turn that edited again. Without an
-observed edit the latest UserPromptSubmit or SessionStart boundary applies.
-A Claude Code Stop without an editor edit in that turn also counts a shell edit
-(#212): a vault Markdown file that a Bash or PowerShell command of the turn names
-and that was last modified while that command ran (between its call and result
-records). The Stop reads only the bounded tail of that session's own transcript
-and stats the named files; it keeps a timestamp, never command text, and queues
-the edit as `PostToolUse` metadata marked `observed: shell`. A path in a
-variable, a script that computes its paths, a background write, a rename or a
-deletion is still not observed, and Codex shell commands are not read. Neither
-are commands of a Task subagent (its transcript is a separate file) or commands
-before an interrupt, compaction or slash-command record in the same turn.
-An Antigravity Stop applies the same rule to the turn's `run_command` steps
-(#949): it reads only step metadata and the command line and working directory
-(`Cwd`) of each call, never the tool output, and a relative name resolves from
-that `Cwd` first, as from a Claude record's `cwd`.
-A `note-create`, `note-edit`, `task-create` or `task-update` run through the
-Claude Code Bash tool or an Antigravity `run_command` step names its session
-through `CLAUDE_CODE_SESSION_ID` or `ANTIGRAVITY_CONVERSATION_ID` (#938): it
-opens the reminder window itself and leaves a small flag that the next Stop of
-that session queues as `PostToolUse` metadata marked `observed: cli`, stamped
-with the write's time, so such a turn is also an edited turn for coverage.
-Missing prompt events are reported as a terminal-only limitation. Explicit
-`no_memory` hook metadata suppresses the checkpoint signal. Respect a user's
-no-memory request regardless of that signal.
-A turn no person typed (a `<task-notification>`, a message from another agent
-session, or the prompt Codex Desktop sends to a fork to draft a suggested next
-user message) keeps its lifecycle event, marked `synthetic`, but opens no
-checkpoint and moves no turn boundary, so it cannot reopen a session that a
-receipt already closed (#373). Edits made during such a turn count toward the
-latest turn a person started.
+`note-create` yalnız yeni dosya açar; `notes/`, `knowledge/` ve var olan proje klasörünün altına yazar.
+Üretilen görünümleri ve başka sistemlere taşınamayan dosya adlarını reddeder.
 
-The per-turn context names receipt gaps only for sessions that finished in the
-last 7 days, with their count as measured by the latest sync. Checkpoints from
-edit-observing harnesses that saw no file edits come second in the warning
-(`N more without observed edits`), do not trigger it on their own (#1749) and are tagged in `receipt-gaps.json`,
-matching `doctor`'s `no_observed_edit` counter (#462). Antigravity counts as
-edit-observing since its file writes reach `PostToolUse` (3.18.0); its checkpoints
-recorded before that release saw no edits by construction, so they can appear
-among those without observed edits. The all-time count stays
-in `doctor` as `potential_missing_receipts`.
+Beyin makbuzlardan iki görünüm üretir: `daily/v3/YYYY-MM-DD.md` ve en yeni 50 sonucu gösteren
+`knowledge/v3/outcomes.md`. Bunlar ajanın kendi beyanlarının listesidir, doğrulanmış bilgi değildir.
+Elle düzenlersen dosyan korunur ama görünüm yenilenmez. Görünümün yeri, kurtarma ve
+Obsidian grafiği: [PREFERENCES.md](PREFERENCES.md#obsidian-grafiği-ve-receipt-dosyaları).
 
-`doctor` also reports `receipt_coverage`: the share of finished sessions with a
-matching receipt, for all time and for the last 7 and 30 days, measured when
-`doctor` runs. Only sessions with an observed user prompt count, either a
-UserPromptSubmit or a SessionStart that carries the first prompt (Hermes,
-OpenCode, Antigravity); the queue keeps only that fact, never the prompt text.
-Its `missing`
-count can therefore be smaller than `potential_missing_receipts`, which counts
-every finished checkpoint. Checkpoints recorded before this field existed have
-no prompt marker, so the ratio starts with sessions after the upgrade and stays
-`null` until one is observed. A receipt whose `created_at` cannot be read never
-covers a session. By default the global bridge installs no UserPromptSubmit, so sessions
-outside the vault never count. `without_prompt` reports how many finished
-sessions were left out for lacking a prompt marker, wherever they ran: sessions
-outside the vault, and vault sessions recorded before the marker existed or
-closed before a prompt was observed. `without_prompt_with_receipt` counts how
-many of them wrote a receipt anyway.
+V2'den kalan `gecmis-import` skill'i veya kendi talimatların akşam derlemesinden söz edebilir. V3
+kasada bu artık geçerli değildir. İçe aktarılan metin kaynak olarak kalır; damıtmayı ajandan istersin.
 
-`doctor` also reports `receipt_refs`: how many paths the receipts name, how many of
-them have no file any more, and in how many receipts. A receipt never changes, so a
-renamed, moved or deleted note leaves its old path behind; this is information and
-never raises the status. Paths are not listed: once the note is gone, nothing says
-whether it was private.
+## Özel notlara dayanan makbuzlar
 
-## Validation boundary
+Özel (`visibility: private`) veya güvenilmeyen bir nota dayanan makbuzun özeti görünümlerde gizlenir.
+Not taşınsa ya da yoluna başka bir not gelse de gizli kalır. Notun kendi `id` alanı varsa ve içeriğini
+değiştirmeden `visibility: public` yaparsan eski özet yeniden görünür. Gizlilik bilgisi
+`receipts/<hash>.md.private-<sıra>.json` dosyalarında durur; içlerinde not metni, özet veya yol yoktur.
 
-Synthetic tests cover byte preservation, idempotent watermarking, inflight
-rejection, lock-proven orphaned sentinels (one test drives the stock V2 flush
-itself on POSIX), stale and fresh prompt-counter lock directories, unreadable
-lock and state entries, concurrent source-edit detection, private Companion
-filtering, new-only outcome projections, manual-view conflicts, note-create
-refusal to overwrite, and receipt-gap closure. Actual V2 workers, external
-schedules and client trust still require environment-specific validation. A
-green migration unit test is not evidence that every external worker has stopped.
+- Bu dosyaları silme, makbuzlarla birlikte bütün cihazlara eşitle.
+- Yedekten döndükten veya dosya aktarımı bittikten sonra `python3 beyin.py sync --full` çalıştır.
+- 3.25.2 ve öncesi bu dosyaları tanımaz ve özeti yeniden gösterebilir. Aynı kasayı okuyan bütün
+  cihazları güncelle.
+- Herkese açık bir işin özeti yanlışlıkla gizli kaldıysa yeni bir olay kimliğiyle yeni makbuz yaz.
+  Eskisi değişmez.
+
+## doctor'daki makbuz sayıları
+
+Bu sayılar işarettir, hata değildir: oturum önemsiz olabilir veya hafıza istenmemiş olabilir. Eksik
+için Beyin kendiliğinden özet üretmez.
+
+| Alan | Anlamı |
+| --- | --- |
+| `potential_missing_receipts` | Uygun makbuzu olmayan bitmiş oturumların toplamı |
+| `receipt_coverage` | İstem görülen bitmiş oturumlarda makbuz oranı: tüm zaman, son 7 ve 30 gün. Ölçülecek oturum yoksa içindeki `ratio` değeri `null` olur |
+| `no_observed_edit` | Dosya düzenlemesi görülmeyen oturumlar |
+| `without_prompt` | İstem kaydı olmadığı için orana girmeyen oturumlar (ör. kasa dışındakiler) |
+| `receipt_refs` | Makbuzların gösterdiği yollar ve artık dosyası olmayanların sayısı. Notu taşımak veya silmek bunu artırır |
+
+Betik, arka plan işi veya alt ajanla yapılan bazı düzenlemeler görülmez. Önemli bir işten sonra makbuzu
+açıkça yazdır.
