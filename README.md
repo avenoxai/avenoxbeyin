@@ -37,33 +37,35 @@ Asıl kaynak dosyaların. Beyin bunların yerel indeksini tutar ve seçilen bağ
 <a id="kurulum"></a>
 ## Üç adımda kurulum
 
-**Gerekenler:** Python **3.11+** ve desteklenen bir AI istemcisi (kurulumu ve hesabı ayrı). Git, pip, ek API anahtarı veya sürekli açık sunucu gerekmez. Obsidian isteğe bağlıdır.
-
-**Windows:** Bu sayfadaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`). Adımların tamamı: [Windows'ta kurulum](SETUP-WINDOWS.md).
+Terminale bir şey yazman gerekmez. Bilgisayarında **Claude Code** veya **Codex** kurulu, hesabın açık olsun. [Başka uygulamalar](#istemciler) da olur. Beyin'in çalışması için Python 3.11 veya üstü gerekir, yoksa ajan kurmak için senden izin ister.
 
 ### 1. Bir klasör seç
 
-Yeni bir klasör veya mevcut Obsidian vault'un olabilir. Notlarını başka yere taşıman gerekmez.
+Notların bu klasörde duracak. Yeni başlıyorsan bilgisayarında `Beynim` adında boş bir klasör oluştur. Zaten notların varsa (örneğin Obsidian'da) onların klasörünü kullan. Hiçbir dosyayı taşıman gerekmez, ama önce [bir yedek al](docs/v3/BACKUP.md).
 
-### 2. AI istemcinde o klasörü aç
+### 2. Klasörü uygulamanda aç
 
-Claude Code, Codex veya aşağıdaki [istemcilerden](#istemciler) birini kullan. Kurulumu istediğin klasörde çalıştığından emin ol.
+Uygulamanda **klasör aç** ya da **proje ekle** seçeneğini bul ve bu klasörü seç. Klasöre güvenip güvenmediğini sorarsa adını kontrol et, doğruysa onayla.
 
-### 3. Bu mesajı yapıştır
+### 3. Bu mesajı sohbete yapıştır
 
 ```text
 https://avenox.io/beyin.md adresini oku. Bu klasöre ikinci beynimi kur.
 Mevcut kurulum varsa notlarımı koruyarak güncelle. Gerekli indirme ve
-kurulum adımlarını sen yap. Sonunda örnek bir bilgiyi kaydedip yeni
-oturumda geri okuyarak birlikte doğrulayalım.
+kurulum adımlarını sen yap. Sonunda uydurma bir örnek notu kaydet, aynı
+sohbette Beyin'de ara ve cevabı notun dosya adıyla göster.
 ```
 
-Ajan resmi kararlı paketi indirir, checksum'u doğrular, mevcut bir kurulumu da bu paketin kurucusuyla günceller ve kurulumu kontrol eder. Klasörde zaten duran kodu kurulumdan önce çalıştırmaz. İstemcinin gösterdiği klasör veya hook güven incelemesini tamamla. Ardından **aynı klasörde yeni bir oturum aç**; Codex'te yeni hook tanımlarını `/hooks` ekranında incele.
+Ajan resmi paketi indirir, bozulmadan indiğini kontrol eder ve kurar. İndirme, komut çalıştırma ve dosya yazma için izin isterse oku, uygunsa onayla. Klasörde notların varsa kurmadan önce hangilerinin aranmamasını istediğini sorar.
+
+**Oldu mu?** Aynı sohbette örnek sorunun cevabını ve altında dosyanın adını görürsün, örneğin `notes/ornek-piknik.md`. Görmezsen şunu yaz: “Beyin'i kontrol et. Örnek notu yeniden yazmadan ara, bulamazsan söyle.” Örnek dosyayı sonra silebilirsin.
+
+**Sonraki sohbetler:** Hep aynı klasörü aç, Beyin yeni sohbette ilgili notlarını kendisi getirir. Codex'te bunun için bir kez `/hooks` yaz ve listedeki Beyin komutlarını onayla.
 
 <details>
 <summary><strong>Terminalden kendim kurmak istiyorum</strong></summary>
 
-Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle.
+Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WINDOWS.md) izle. Git, pip veya API anahtarı gerekmez.
 
 1. **Python'a bak:** `python3 --version` 3.11 veya üstünü göstermeli. Mac'in kendi Python'u 3.9'dur, yetmez. Yenisini [python.org](https://www.python.org/downloads/) adresinden kur, sonra yeni terminal aç.
 2. [Son sürümden](https://github.com/avenoxai/avenoxbeyin/releases/latest) **`beyin-v3-X.Y.Z.zip`** ve yanındaki **`.sha256`** dosyasını indir (**Source code** arşivini değil). Terminalde indirdiğin klasöre geç (`cd ~/Downloads`), `X.Y.Z` yerine indirdiğin sürümü yazıp doğrula, sonuç `OK` olmalı:
@@ -86,23 +88,25 @@ Aşağıdaki adımlar macOS ve Linux içindir. Windows'ta [bu sayfayı](SETUP-WI
    python3 scripts/install_v3.py --vault ~/Beynim
    ```
 
-Sonra vault'u istemcinde aç, güven incelemesini tamamla ve yeni oturum başlat. [Ayrıntılı kurulum](SETUP-V3.md).
+Sonra not klasörünü uygulamanda aç, güven sorusunu yanıtla ve yeni bir sohbet başlat. [Ayrıntılı kurulum](SETUP-V3.md).
 
 </details>
+
+**Windows'ta** bu sayfanın kalanındaki komutlarda `python3` yerine `py -3`, `~/Beynim` yerine klasörün tam yolunu yaz (`"C:\Notlar\Beynim"`).
 
 <a id="ilk-5-dakika"></a>
 ## İlk 5 dakika
 
-Ajanına sırayla şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle değiştirebilirsin.
+Kurulumdan sonra ajanına şunları söyle. Bunlar örnek mesajlar; kendi bilgilerinle değiştirebilirsin.
 
 | Adım | Ajanına söyle |
 | --- | --- |
-| **Tanış** | “Beyin skill'ini kullan. Beni tanımak için birkaç kısa soru sor ve cevaplarımı notlara kaydet.” |
+| **Tanış** | “Beni tanımak için birkaç kısa soru sor ve cevaplarımı Beyin'e kaydet.” |
 | **Kaydet** | “Örnek proje için Python seçtim, çünkü ekip Python biliyor. Bunu karar notu olarak kaydet.” |
-| **Geri bul** | Yeni oturum aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
+| **Geri bul** | Yeni bir sohbet aç: “Örnek projede hangi dili seçmiştik, neden? Kaynak notu göster.” |
 | **Görev oluştur** | “Örnek projenin ilk taslağını hazırlamam için bir görev oluştur.” |
 
-Kaydı dosyada, geri çağırmayı yeni oturumda kontrol et. Böylece kendi istemcinde bağlantının çalıştığını da görürsün.
+Üçüncü adımda cevabı ve notun dosya adını görürsen yeni sohbet notlarına ulaşıyor demektir.
 
 <details>
 <summary><strong>Kurulan beş skill ve isteğe bağlı paketler</strong></summary>
