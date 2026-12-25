@@ -126,6 +126,21 @@ def sor(key, adres, kayit, acici):
         return {**kayit, "noul": None, "hata": type(e).__name__}
 
 
+def satirlari_oku(yol, sonuc):
+    """Bir jsonl dosyasının satırları. Okunamayan dosya ya da satır adıyla söylenir; içeriği yazılmaz."""
+    satirlar, sira = [], 0
+    try:
+        with open(yol, encoding="utf-8") as akis:
+            for sira, satir in enumerate(akis, 1):
+                if satir.strip():
+                    satirlar.append(json.loads(satir))
+    except (json.JSONDecodeError, RecursionError):
+        sys.exit(f"{yol} geçerli JSON değil (satır {sira}); {sonuc}. O satırı düzelt ya da sil.")
+    except (OSError, UnicodeError) as e:
+        sys.exit(f"{yol} {ozet.dosya_nedeni(yol, e)}; {sonuc}. Dosyayı düzelt, sonra yeniden çalıştır.")
+    return satirlar
+
+
 def eski_suzgec(isaret):
     """Anlık görüntü bu süzgeç sürümünden önce ya da çekirdek süzgeç olmadan alındıysa durur;
     satırlar sonradan güvenle taranamaz."""
@@ -138,7 +153,9 @@ def onizle(a):
     """Gidecek istekleri koşu klasörüne yazar; ağa çıkmaz. Kullanıcı bu dosyayı okuyup onaylar."""
     klasor, isaret = ozet.kosu_klasoru(a.onizle)
     kayitlar = isaret.get("jev_kayitlari")
-    if not isinstance(kayitlar, list):
+    if not isinstance(kayitlar, list) or not all(
+            isinstance(k, dict) and all(isinstance(k.get(ad), str) for ad in ("oturum", "ts", "metin", "onceki"))
+            for k in kayitlar):
         sys.exit("Bu eski koşuda mesaj anlık görüntüsü yok. Önizleme için yeni bir özet oluştur.")
     eski_suzgec(isaret)
     # Anlık görüntü zaten süzülmüştür; satırlar gönderimdeki süzgeçten bir kez daha geçer.
@@ -155,7 +172,7 @@ def onizle(a):
             out.write(json.dumps(k, ensure_ascii=False) + "\n")
     print(json.dumps({"onizleme": str(hedef), "istek": len(kayitlar),
                       "karakter": sum(len(k["metin"]) + len(k["onceki"]) for k in kayitlar),
-                      "gizli_atlanan": gizli_atlanan, "atlanan_baglanti": isaret["atlanan_baglanti"],
+                      "gizli_atlanan": gizli_atlanan, "atlanan_baglanti": isaret.get("atlanan_baglanti", 0),
                       "gonderilen": 0}, ensure_ascii=False))
 
 
@@ -163,12 +180,12 @@ def gonder(a):
     """Yalnız önizleme dosyasındaki satırları gönderir; dökümü yeniden okumaz."""
     klasor, isaret = ozet.kosu_klasoru(a.gonder)
     eski_suzgec(isaret)
-    with open(klasor / ozet.JEV_ONIZLEME, encoding="utf-8") as akis:
-        kayitlar = [json.loads(l) for l in akis if l.strip()]
+    kayitlar = satirlari_oku(klasor / ozet.JEV_ONIZLEME, "gönderim yapılmadı")
     for k in kayitlar:
         if (not isinstance(k, dict) or set(k) != {"oturum", "ts", "metin", "onceki"}
                 or not all(isinstance(v, str) for v in k.values())):
-            sys.exit("Önizleme satırı beklenen biçimde değil; gönderim yapılmadı.")
+            sys.exit(f"Önizleme satırı beklenen biçimde değil; gönderim yapılmadı: {klasor / ozet.JEV_ONIZLEME}. "
+                     "Dosyayı sil ve --onizle ile yeniden oluştur.")
     hedef = klasor / ozet.JEV_SONUC
     if (hedef.exists() or hedef.is_symlink()) and not a.yeniden:
         sys.exit(f"Sonuç zaten var: {hedef}. Yeniden göndermek için --yeniden ver.")
@@ -193,13 +210,18 @@ def gonder(a):
 
 def olc(a):
     """Rapordaki dayanakları `(oturum8, YYYY-MM-DD HH:MM)` Jev işaretleriyle karşılaştırır."""
-    with open(a.olc, encoding="utf-8") as akis:
-        sonuc = [json.loads(l) for l in akis if l.strip()]
-    rapor = Path(a.rapor).read_text(encoding="utf-8")
+    sonuc = satirlari_oku(a.olc, "ölçüm yapılmadı")
+    if not all(isinstance(s, dict) and {"oturum", "metin", "noul"} <= set(s) and isinstance(s.get("ts"), str)
+               and isinstance(s["noul"], (int, float, type(None))) for s in sonuc):
+        sys.exit(f"{a.olc} beklenen biçimde değil; ölçüm yapılmadı. --gonder ile oluşan sonuç dosyasını ver.")
+    try:
+        rapor = Path(a.rapor).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        sys.exit(f"{a.rapor} {ozet.dosya_nedeni(a.rapor, e)}; ölçüm yapılmadı. Dosyayı düzelt, sonra yeniden çalıştır.")
     dayanak = set(re.findall(r"\(([0-9a-f]{8}), (\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})\)", rapor))
     idx = {}
     for s in sonuc:
-        idx.setdefault((s["oturum"], s["ts"].replace("T", " ")), []).append(s)
+        idx.setdefault((str(s["oturum"]), s["ts"].replace("T", " ")), []).append(s)
     bulunan, kacan, eslesmeyen = 0, [], 0
     for oturum, ts in sorted(dayanak):
         adaylar = idx.get((oturum, ts.replace("T", " ")))
@@ -208,7 +230,7 @@ def olc(a):
         elif any((s["noul"] or 0) >= a.esik for s in adaylar):
             bulunan += 1
         else:
-            kacan.append(f"{oturum} {ts}: {adaylar[0]['metin'][:80]}")
+            kacan.append(f"{oturum} {ts}: {str(adaylar[0]['metin'])[:80]}")
     toplam = bulunan + len(kacan)
     print(json.dumps({"dayanak": len(dayanak), "eslesen": toplam, "eslesmeyen": eslesmeyen,
                       "yakalanan": bulunan, "yakalama": round(bulunan / toplam, 3) if toplam else None,
