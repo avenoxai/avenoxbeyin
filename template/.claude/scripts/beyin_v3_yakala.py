@@ -762,6 +762,12 @@ def slug(text, limit=48):
     return (text[:limit].rstrip('-') or 'not')
 
 
+# Click trackers added by newsletters, ads and share buttons; they never choose the page.
+# Named one by one: `utm_zone` is a map coordinate. A `;` may hold a second parameter, so that part stays.
+_TRACKING = re.compile(r'(?:utm_(?:source|medium|campaign|term|content|id|source_platform|creative_format|'
+                       r'marketing_tactic)|fbclid|gclid)(?:=[^;]*)?', re.I)
+
+
 def kind_of(url=None, files=(), app=None):
     if files:
         return 'dosya'
@@ -782,6 +788,12 @@ def kind_of(url=None, files=(), app=None):
     return 'makale'
 
 
+def _encoded(part):
+    """One spelling of a URL part: a browser copies İstanbul as %C4%B0stanbul, a reader may not."""
+    part = re.sub(r'[^\x00-\x7f]+', lambda match: quote(match.group(), errors='surrogatepass'), part)
+    return re.sub(r'%[0-9A-Fa-f]{2}', lambda match: match.group().upper(), part)
+
+
 def canonical(url):
     """Same video or page captured twice must land on one card; different pages never share one.
 
@@ -799,6 +811,7 @@ def canonical(url):
         parts = urlparse(url.strip())
     except ValueError:
         return 'gecersiz:' + url.strip()
+    parts = parts._replace(path=_encoded(parts.path), query=_encoded(parts.query), fragment=_encoded(parts.fragment))
     host = (parts.hostname or '').lower().rstrip('.').removeprefix('www.').removeprefix('m.')
     try:
         port = parts.port
@@ -819,9 +832,16 @@ def canonical(url):
         match = re.search(r'/status/(\d+)', parts.path)
         if match:
             return 'x:' + match.group(1)
+    if default and host == 'mail.google.com':
+        # Gmail names the open thread only in the fragment (#inbox/<id>, #search/words/<id>): without it
+        # every message of the account would share one card, and its text would be filed under another mail.
+        thread = re.search(r'/([A-Za-z0-9]{16,})(?:\?|$)', parts.fragment)
+        if thread:
+            return host + parts.path.rstrip('/') + '#' + thread.group(1)
     shown = '[' + host + ']' if ':' in host else host  # an IPv6 literal keeps its brackets next to a port
     key = shown + (':' + str(port) if not default else '') + parts.path.rstrip('/')
-    key += '?' + parts.query if parts.query else ''
+    query = '&'.join(part for part in parts.query.split('&') if not _TRACKING.fullmatch(part))
+    key += '?' + query if query else ''
     return key + ('#' + parts.fragment if parts.fragment[:1] in ('/', '!') else '')
 
 
@@ -1329,7 +1349,8 @@ def _capture(vault, url=None, text=None, files=(), why='', app=None, title=None,
     stamp = now()
     if url:
         key = canonical(url)
-        for card in cards(vault, folder=folder):
+        # Earlier releases may have left one card per spelling: the card with this very address comes first.
+        for card in sorted(cards(vault, folder=folder), key=lambda card: card['meta'].get('url') != url):
             if card['meta'].get('url') and canonical(card['meta']['url']) == key:
                 body = card['body'].rstrip()
                 addition = '\n\n## Yeniden yakalandi (' + stamp.strftime('%Y-%m-%d %H:%M') + ')\n' + (why or '_(not yok)_')
@@ -2845,9 +2866,16 @@ def extract(vault, card, found, allow_audio=True, info=None, state=None):
         _safe_network_url(url)
         return via_youtube(url, found, allow_audio, info, state)
     if kind == 'mail':
-        selected = _section(body, 'Secim')
+        # A later capture of the same thread quotes its selection under its own heading.
+        later = [quoted.strip() for note in re.findall(r'^## Yeniden yakalandi \(.*?$(.*?)(?=^## |\Z)', body, re.M | re.S)
+                 for quoted in re.findall(r'(?:^>.*(?:\n|\Z))+', note, re.M)]
+        selected = '\n\n'.join(dict.fromkeys(filter(None, [_section(body, 'Secim'), *later])))
         if selected:
-            return selected, 'secim', 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
+            note = 'Mailin tamami icin ajan, varsa Gmail/Outlook baglantisiyla thread\'i okusun.'
+            if later and canonical(url).startswith('mail.google.com/'):
+                # Until 3.35.0 every Gmail message of an account was added to one card.
+                note += ' Sonradan eklenen secim baska bir maile ait olabilir; ayni mail oldugunu dogrula.'
+            return selected, 'secim', note
         return None, None, 'Mail icerigi giris gerektiriyor; Web Clipper ile mail acikken yakala ya da metni secip yakala.'
     if kind == 'metin':
         return _section(body, 'Secim') or body, 'metin', None

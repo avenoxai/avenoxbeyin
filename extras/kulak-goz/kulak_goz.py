@@ -727,7 +727,7 @@ def istek_dosyasi(ad):
 
 def istek_govdesi(yol):
     """'#' ile başlayan satırlar insan içindir, modele gitmez."""
-    satirlar = [s for s in Path(yol).read_text(encoding="utf-8").splitlines() if not s.lstrip().startswith("#")]
+    satirlar = [s for s in Path(yol).read_text(encoding="utf-8-sig").splitlines() if not s.lstrip().startswith("#")]
     govde = "\n".join(satirlar).strip()
     if not govde:
         raise Hata(f"İstek dosyası boş: {yol}")
@@ -735,7 +735,7 @@ def istek_govdesi(yol):
 
 
 def istek_aciklamasi(yol):
-    for satir in Path(yol).read_text(encoding="utf-8").splitlines():
+    for satir in Path(yol).read_text(encoding="utf-8-sig").splitlines():
         if satir.lstrip().startswith("#"):
             return satir.lstrip("# ").strip()
     return ""
@@ -1389,7 +1389,7 @@ def incele(komut, args):
         tarz_yolu = Path(args.tarz).expanduser()
         if not tarz_yolu.is_file():
             raise Hata(f"Tarz dosyası bulunamadı: {tarz_yolu}")
-        tarz = " ".join(tarz_yolu.read_text(encoding="utf-8").split())[:2000]
+        tarz = " ".join(tarz_yolu.read_text(encoding="utf-8-sig").split())[:2000]
     motor = motor_sec(getattr(args, "motor", None))
     model = model_sec(args.model, motor)
     program = None if args.kuru else motor_gerekli(motor)
@@ -1597,7 +1597,7 @@ def komut_kare(args):
     if args.bulgular:
         yol = Path(args.bulgular).expanduser()
         try:
-            rapor = json.loads(yol.read_text(encoding="utf-8"))
+            rapor = json.loads(yol.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             raise Hata(f"Bulgu dosyası okunamadı: {yol}") from None
         anlar += [b["an_sn"] for b in rapor.get("bulgular", []) if b.get("an_sn") is not None]

@@ -450,6 +450,27 @@ class JobsTest(Base):
                 uret.build_jobs(self.args(**kw), "api")
             self.assertIn(message, err.getvalue())
 
+    def test_common_brief_does_not_fill_in_a_missing_prompt(self):
+        brief = self.tmp / "brif.txt"
+        brief.write_text("ortak brif", encoding="utf-8")
+        jobs = self.tmp / "isler.jsonl"
+        jobs.write_text(json.dumps({"id": "kapak", "promt": "alan adı yanlış yazılmış"}), encoding="utf-8")
+        folder = self.tmp / "istekler"
+        folder.mkdir()
+        (folder / "bos.txt").write_text("\n", encoding="utf-8")
+        for definition in (["--jobs", str(jobs)], ["--prompts", str(folder)]):
+            with self.subTest(definition=definition[0]):
+                code, _, err = run_main(["api", *definition, "--ortak", str(brief), "--out",
+                                         str(self.tmp / "o"), "--kuru"])
+                self.assertEqual(code, 2, err)
+                self.assertIn("istek boş", err)
+                self.assertIn("--ortak tek başına istek sayılmaz", err)  # the brief was given: say what is missing
+        jobs.write_text(json.dumps({"id": "kapak", "prompt": "sahne"}), encoding="utf-8")
+        code, out, err = run_main(["api", "--jobs", str(jobs), "--ortak", str(brief), "--out",
+                                   str(self.tmp / "o"), "--kuru"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("%d karakter" % len("ortak brif\n\nsahne"), out)
+
     def test_image_headers(self):
         rgb = self.tmp / "a.png"; rgb.write_bytes(png_bytes(40, 20))
         rgba = self.tmp / "b.png"; rgba.write_bytes(png_bytes(40, 20, alpha=True))

@@ -257,10 +257,58 @@ class YakalaUnitTest(unittest.TestCase):
         self.vault = Path(self.tmp.name) / 'Örnek Beyin'
         self.vault.mkdir()
 
+    def test_canonical_merges_typed_and_percent_encoded_addresses(self):
+        for typed, copied in (('https://tr.wikipedia.org/wiki/İstanbul', 'https://tr.wikipedia.org/wiki/%C4%B0stanbul'),
+                              ('https://a.com/ara?q=çay#/şeker', 'https://a.com/ara?q=%c3%a7ay#/%c5%9feker')):
+            self.assertEqual(yakala.canonical(typed), yakala.canonical(copied), typed)
+        self.assertNotEqual(yakala.canonical('https://a.com/a%2Fb'), yakala.canonical('https://a.com/a/b'))
+        self.assertNotEqual(yakala.canonical('https://a.com/%C4%B0'), yakala.canonical('https://a.com/I'))
+        yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/İstanbul')
+        again = yakala.capture(self.vault, url='https://tr.wikipedia.org/wiki/%C4%B0stanbul')
+        self.assertEqual(again['status'], 'mevcut_karta_eklendi')
+
     def test_canonical_merges_url_forms(self):
         self.assertEqual(yakala.canonical('https://youtu.be/abc123?t=40'), yakala.canonical('https://www.youtube.com/watch?v=abc123&list=x'))
         self.assertEqual(yakala.canonical('https://twitter.com/a/status/42'), yakala.canonical('https://x.com/b/status/42?s=20'))
         self.assertNotEqual(yakala.canonical('https://a.com/x'), yakala.canonical('https://a.com/y'))
+
+    def test_mail_selection_from_a_later_capture_is_extracted(self):
+        url = 'https://mail.google.com/mail/u/0/#inbox/FMfcgz'
+        card_id = yakala.capture(self.vault, url=url, why='bak')['id']
+        read = lambda: yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})
+        self.assertIsNone(read()[0])
+        yakala.capture(self.vault, url=url, why='yalnız not')
+        self.assertIsNone(read()[0])
+        yakala.capture(self.vault, url=url, text='Toplantı 14:00\nbütçe 1500 TL', why='seçtim')
+        self.assertEqual(read()[:2], ('> Toplantı 14:00\n> bütçe 1500 TL', 'secim'))
+        yakala.capture(self.vault, url=url, text='ikinci seçim')
+        self.assertEqual(read()[0], '> Toplantı 14:00\n> bütçe 1500 TL\n\n> ikinci seçim')
+
+    def test_later_mail_selection_is_not_repeated_and_names_the_doubt(self):
+        for url, doubt in (('https://mail.google.com/mail/u/0/#inbox', True),
+                           ('https://outlook.live.com/mail/0/inbox/id/AQ1', False)):
+            card_id = yakala.capture(self.vault, url=url, text='ilk')['id']
+            read = lambda: yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})
+            self.assertNotIn('baska bir maile', read()[2])
+            yakala.capture(self.vault, url=url, text='ilk')
+            text, _, note = read()
+            self.assertEqual(text, '> ilk')
+            self.assertEqual('baska bir maile' in note, doubt, url)
+
+    def test_two_gmail_threads_never_share_a_card(self):
+        box = 'https://mail.google.com/mail/u/0/'
+        first, second = 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtR', 'FMfcgzQXKWdJbXqLrTnPvHsZkCwGmBtS'
+        for same in ('#inbox/' + first, '#search/fatura+mart/' + first, '#label/%C4%B0%C5%9F/' + first,
+                     '#inbox/' + first + '?projector=1'):
+            self.assertEqual(yakala.canonical(box + same), yakala.canonical(box + '#all/' + first), same)
+        for other in (box + '#inbox/' + second, box + '#inbox', box,
+                      'https://mail.google.com/mail/u/1/#inbox/' + first):
+            self.assertNotEqual(yakala.canonical(other), yakala.canonical(box + '#inbox/' + first), other)
+        self.assertEqual(yakala.canonical(box + '#inbox'), yakala.canonical(box))  # a folder view, as before
+        card_id = yakala.capture(self.vault, url=box + '#inbox/' + first)['id']
+        again = yakala.capture(self.vault, url=box + '#inbox/' + second, text='başka mailin metni')
+        self.assertEqual(again['status'], 'yakalandi')
+        self.assertIsNone(yakala.extract(self.vault, yakala.find_card(self.vault, card_id), {})[0])
 
     def test_clipboard_prefers_wl_paste_on_wayland(self):
         class Tk:
