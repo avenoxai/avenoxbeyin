@@ -592,9 +592,9 @@ def _eligibility(found):
     else:
         if not comp.get('remotes'):
             computers_needs.append('add a shared git remote (e.g. git remote add origin <url>)')
-        elif not comp.get('branch'):
+        elif not comp.get('branch') and not comp.get('in_progress_conflict'):
             computers_needs.append('checkout a branch before setting an upstream (HEAD is detached)')
-        elif not comp.get('upstream'):
+        elif comp.get('branch') and not comp.get('upstream'):
             computers_needs.append('set an upstream tracking branch: ' + _upstream_step(comp['upstream_command']))
     return {
         'solo': {'needs': []},
@@ -667,9 +667,9 @@ def _plan_computers(vault, location, manual, warnings):
     else:
         if not comp['remotes']:
             manual.append('Add a shared remote: git remote add origin <url>')
-        if not comp['branch']:
+        if not comp['branch'] and not comp['in_progress_conflict']:  # a stopped rebase has its own warning below
             manual.append('HEAD is detached; checkout a branch before setting an upstream (e.g. git checkout main).')
-        elif not comp['upstream']:
+        elif comp['branch'] and not comp['upstream']:
             manual.append('Track your remote branch: ' + _upstream_step(comp['upstream_command']))
     attrs = comp['gitattributes']
     scope = _archive_union_scope()

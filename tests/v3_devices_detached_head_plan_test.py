@@ -76,6 +76,32 @@ class DevicesDetachedHeadPlanTest(unittest.TestCase):
             self.assertIn('detached', manual)
             self.assertNotIn('--set-upstream-to', manual)
 
+    def test_a_stopped_rebase_does_not_suggest_another_branch(self):
+        # A rebase that stopped on a conflict also detaches HEAD; the warning asks to finish it first.
+        with tempfile.TemporaryDirectory(prefix='avx-swarm-stopped-rebase-') as tmp:
+            base = Path(tmp)
+            vault = base / 'kasa-a'
+            env = _git_env(base)
+            _git(base, env, 'init', str(vault))
+            _git(vault, env, 'remote', 'add', 'origin', 'https://example.invalid/kasa.git')
+            note = vault / 'not.md'
+            note.write_text('ilk\n', encoding='utf-8')
+            _git(vault, env, 'add', '-A')
+            _git(vault, env, 'commit', '-m', 'init')
+            _git(vault, env, 'branch', 'diger')
+            note.write_text('burada\n', encoding='utf-8')
+            _git(vault, env, 'commit', '-am', 'here')
+            _git(vault, env, 'checkout', 'diger')
+            note.write_text('orada\n', encoding='utf-8')
+            _git(vault, env, 'commit', '-am', 'there')
+            with self.assertRaises(subprocess.CalledProcessError):
+                _git(vault, env, 'rebase', '-')
+
+            planned = devices.plan(vault, base / 'state-a', {'level': 'computers'})
+            self.assertNotIn('checkout', ' '.join(planned['manual_steps']).lower())
+            self.assertIn('rebase', ' '.join(planned['warnings']).lower())
+            self.assertEqual(devices.detect(vault, base / 'state-a')['levels']['computers']['needs'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
