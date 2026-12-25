@@ -18,15 +18,10 @@ ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1
 START, END = '<!-- beyin-v3:start -->', '<!-- beyin-v3:end -->'
 ENGLISH = ('A preference, decision or fact the user states directly is not an inference; '
            'record it promptly without waiting to be asked.')
-TURKISH = ('Kullanıcının doğrudan söylediği tercih, karar ve olgu çıkarım değildir; '
-           'istenmesini beklemeden kaydedilir.')
 # #375: "record it promptly" is about timing; the target of a correction is chosen first.
-SCOPE_ENGLISH = ('Promptly is about timing, not target: a correction that belongs to one project or area goes to '
+SCOPE_ENGLISH = ('Promptly is about timing, not target: a rule for every job goes to Kurallar.md, a correction that belongs to one project or area goes to '
                  '`Kurallar.md` in the existing project folder (`🏰 300-Projects/<project>/` in the official template, or legacy `projects/<project>/`; do not create a second folder for the same project), leaving at most a one-line pointer in Kurallar.md.')
-SCOPE_TURKISH = ('Beklemeden kaydetmek hedefi değiştirmez: tek bir projeye ya da alana ait düzeltme '
-                 '`mevcut-proje-klasörü/Kurallar.md` (resmî şablonda `🏰 300-Projects/<proje>/Kurallar.md`, eski kasalarda `projects/<proje>/Kurallar.md`; aynı proje için ikinci klasör açma) dosyasına gider, Kurallar.md\'de en çok bir satırlık işaretçi kalır; '
-                 'yalnız her işte geçerli kural Kurallar.md\'ye tam metin girer.')
-CLAUSES = (ENGLISH, TURKISH, SCOPE_ENGLISH, SCOPE_TURKISH)
+CLAUSES = (ENGLISH, SCOPE_ENGLISH)
 NOTE = '\nKullanıcının kendi notu: bu paragraf blok dışında ve korunmalı.\n'
 RULES = '# Kurallarım\nUSER_RULE_SENTINEL: yalnız AGENTS.md içinde yaşar.\n'
 CLAUDE = '# Claude kuralları\nBu dosya kendi talimatlarını taşır.\n'
@@ -171,13 +166,15 @@ class InstructionBlockTest(unittest.TestCase):
                                            installed_content=base64.b64encode(data).decode())
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 
-    def test_generated_block_records_direct_user_statements_in_both_languages(self):
+    def test_generated_block_says_each_thing_once_and_records_direct_user_statements(self):
         self.vault, self.state = self.installed_once()
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 block = self.block(name)
                 self.assertIn(' '.join(ENGLISH.split()), ' '.join(block.split()))
-                self.assertIn(' '.join(TURKISH.split()), ' '.join(block.split()))
+                self.assertNotIn('istenmesini beklemeden', block)  # the same rule a second time, in Turkish
+                self.assertEqual(block.count('`note-edit`'), 1)
+                self.assertLess(len(block.encode('utf-8')), 5900)  # every session pays for it
 
     def test_correction_target_is_chosen_before_recording(self):
         # #375: the target of a user correction was fixed to Kurallar.md and scope was only a label,
@@ -323,12 +320,12 @@ class InstructionBlockTest(unittest.TestCase):
         for name in ('AGENTS.md', 'CLAUDE.md'):
             text = (self.vault / name).read_text(encoding='utf-8')
             self.assertEqual((text.count(START), text.count(END)), (1, 1))
-            for sentence in (TURKISH, SCOPE_TURKISH, SCOPE_ENGLISH):
+            for sentence in CLAUSES:
                 self.assertIn(' '.join(sentence.split()), ' '.join(self.block(name).split()))
         self.assertIn(NOTE.strip(), (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
         self.assertEqual(self.beyin('rollback', process=True)['status'], 'rolled_back')
         for name in ('AGENTS.md', 'CLAUDE.md'):
-            for sentence in (TURKISH, SCOPE_TURKISH):
+            for sentence in CLAUSES:
                 self.assertNotIn(' '.join(sentence.split()), ' '.join(self.block(name).split()))
         self.assertIn(NOTE.strip(), (self.vault / 'AGENTS.md').read_text(encoding='utf-8'))
 
@@ -473,7 +470,6 @@ class InstructionBlockTest(unittest.TestCase):
         for name in ('AGENTS.md', 'CLAUDE.md'):
             with self.subTest(file=name):
                 block = self.block(name)
-                self.assertIn('var olan insan notlarını `note-read` ile oku, `note-edit` ile düzenle', block)
                 self.assertIn('Read and edit existing human notes with `note-read` and `note-edit`.', block)
         router = (ROOT / 'template/CLAUDE.md').read_text(encoding='utf-8')
         self.assertIn('var olan insan notlarını `note-read` ile oku, `note-edit` ile düzenle', router)
@@ -486,9 +482,30 @@ class InstructionBlockTest(unittest.TestCase):
         for name in skills:
             with self.subTest(skill=name):
                 self.assertIn(f'`.agents/skills/{name}/SKILL.md`', self.block('AGENTS.md'))
-        asked = self.block('AGENTS.md').partition('Only when the user asks for it, read ')[2].partition('. Kiro ')[0]
+        asked = self.block('AGENTS.md').partition('Only when the user asks for it, read ')[2].partition('. Retrieved ')[0]
         self.assertIn('beyin-kontrol', asked)
         self.assertIn('veri-cek', asked)
+
+    def test_block_answers_period_and_open_work_questions_with_a_command_that_does(self):
+        # "Geçen hafta ne yaptık", "açık işler neler": the search finds words, not dates or states.
+        from datetime import date
+        self.install()
+        today = date.today().isoformat()
+        (self.vault / 'tasks').mkdir(exist_ok=True)
+        (self.vault / 'tasks/kasko.md').write_text(
+            '---\n' + json.dumps({'kind': 'task', 'id': 'kasko', 'title': 'Kasko', 'status': 'active',
+                                  'due_at': '2026-01-05'}) + '\n---\n# Kasko\n', encoding='utf-8')
+        self.beyin('sync')
+        self.beyin('receipt', '--harness', 'claude', '--event-id', 'zirkon', '--ref', 'tasks/kasko.md',
+                   '--summary', 'Zirkon teklifi hazır.')
+        weekly, dated = re.findall(r'`(?:python3 beyin\.py )?(recap [^`]*)`', self.block())
+        shown = as_text(beyin_here(self.vault, self.env, *weekly.split()))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('Zirkon teklifi hazır.', shown.stdout)
+        self.assertIn('Kasko', shown.stdout)
+        shown = as_text(beyin_here(self.vault, self.env, *dated.replace('YYYY-MM-DD', today).split()))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('Zirkon teklifi hazır.', shown.stdout)
 
     def test_closing_protocol_indexes_concepts_before_final_receipt(self):
         self.vault, self.state = self.installed_once()
