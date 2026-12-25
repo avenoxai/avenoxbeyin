@@ -69,6 +69,16 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             ('## Active\n- Real\n%%\n- Hidden\n## Closed\n%%\n- Second\n', 2),
             ('## Active\n- Real\n%% - Hidden %%\n', 1),
             ('## Active\n### Real\n%%\n### Hidden\n**Status:** active\n%%\n', 1),
+            # An item or heading that is only a comment has no title and is no topic.
+            ('## Active\n- Real\n- %% Hidden %%\n  detail\n- [ ] %% Hidden %%\n', 1),
+            ('## Active\n### Real\n### %% Hidden %%\ndetail\n', 1),
+            # Two stray markers hide nothing between them, and do not pair with a real comment.
+            ('## Active\n- Up 50%% now\n- Second\n- Down 20%% now\n', 3),
+            # When it is unclear which markers belong together, nothing over several lines is hidden.
+            ('## Active\n- Offer %% note\n  more\n%%\n- Second\n- Third %% x %%\n- Fourth\n%%\n- Fifth\n%%\n', 5),
+            ('## Active\n%%\n- Forgotten end\n- Second %% x %%\n- Third\n', 3),
+            # A comment that touches the parked section.
+            ('## Active\n- One\n%%\n## Beklemede\n- P\n%%\n## Aktif\n- Two\n%% n %%\n- Three\n', 3),
             # An unpaired marker, or one quoted as code, hides nothing.
             ('## Active\n- Real %% half\n- Second\n', 2),
             ('## Active\n- `%%` marker\n- Second\n- `%%` again\n', 3),
@@ -78,6 +88,9 @@ class CompanionFenceSummaryTest(unittest.TestCase):
             for newline in ('\n', '\r\n'):
                 with self.subTest(text=text, newline=newline):
                     self.assertEqual(self.count(text.replace('\n', newline)), expected)
+                    topics = list(triage._thread_topics(text.replace('\n', newline)))
+                    self.assertEqual(len(topics), expected)
+                    self.assertNotIn('detail', str(topics))
 
     def test_non_fenced_legacy_and_section_semantics_are_preserved(self):
         cases = [

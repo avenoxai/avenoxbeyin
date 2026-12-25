@@ -602,17 +602,9 @@ def _rule_count(lines):
 
 def _unfenced_thread_lines(lines):
     """Yield thread source lines outside fenced examples and Obsidian %% comments."""
-    from beyin_v3_lint import _blank_inline_code
-    lines = list(_outside_fences(lines))
-    marks = [(i, found.start()) for i, line in enumerate(lines)
-             for found in re.finditer('%%', _blank_inline_code(line))]
-    # Hidden in Obsidian's reading view, so neither a topic nor a date. An unpaired %% stays text.
-    for (first, start), (last, stop) in zip(marks[::2], marks[1::2]):
-        for i in range(first, last + 1):
-            left = start if i == first else 0
-            right = stop + 2 if i == last else len(lines[i])
-            lines[i] = lines[i][:left] + ' ' * (right - left) + lines[i][right:]
-    yield from lines
+    from beyin_v3_lint import _blank_comments
+    # Hidden in Obsidian's reading view, so neither a topic nor a date.
+    yield from _blank_comments(_outside_fences(lines))
 
 
 def _outside_fences(lines):
@@ -667,7 +659,8 @@ def _bullet_topics(lines):
             m_bold = re.match(r'^\*\*(.*?)\*\*(.*)$', clean_title)
             if m_bold:
                 clean_title = m_bold[1] + m_bold[2]
-            item_title = clean_title
+            # An item that held only a %% comment %% has no title left and is no topic.
+            item_title = clean_title if clean_title.strip() else None
             item_body = [line]
         elif item_title is not None:
             item_body.append(line)
@@ -705,7 +698,8 @@ def _thread_topics(text):
     hash_topics = []
     active, title, body = True, None, []
     for line in unfenced:
-        heading = re.match(r'^(#{1,6})[ \t]+(\S.*?)[ \t]*$', line)
+        # A ### that held only a %% comment %% has no title: its lines belong to no topic.
+        heading = re.match(r'^(#{1,6})[ \t]+(\S.*?)[ \t]*$', line) or re.match(r'^(###)[ \t]{2,}()$', line)
         if heading and len(heading[1]) <= 3:
             if title is not None:
                 hash_topics.append((title, '\n'.join(body)))
@@ -717,7 +711,7 @@ def _thread_topics(text):
                 active = (word in ('active', 'aktif', 'acik', 'open') if level == 2
                           else not (word == 'closed' or word.startswith(('kapan', 'kapali'))))
             elif active:
-                title, body = label, [label]
+                title, body = label or None, [label]
         elif title is not None:
             body.append(line)
     if title is not None:
@@ -971,7 +965,7 @@ def scan_companion(vault: Path, state: Path | None = None, now: float | None = N
                         active_lines.append(line)
 
                 active_text = '\n'.join(active_lines)
-                headers = re.findall(r'(?m)^###\s+', active_text)
+                headers = re.findall(r'(?m)^###[ \t]+\S', active_text)
                 if headers:
                     info['active_threads'] = len(headers)
                 else:
