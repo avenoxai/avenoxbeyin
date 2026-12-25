@@ -1482,6 +1482,8 @@ class SecretFilterTest(unittest.TestCase):
         keys = 'müzik sanat bahçe tarih okul gezi bilim spor mutfak kahve aile kış nehir şehir'.split()
         for name, metadata in (('harita', {'kelimeler': dict(zip(keys, words))}),
                                ('satirlar', {'kelimeler': [{key: word} for key, word in zip(keys, words)]}),
+                               ('seviye', {'words': [{'word': word, 'level': n % 3 + 1} for n, word in enumerate(words)]}),
+                               ('puan', {'tags': words[:7], 'yil': 2024, 'puan': 4, 'konular': words[7:]}),
                                ('etiketler', {'tags': words[:7], 'yil': 2024, 'aliases': words[7:]})):
             with self.subTest(name=name):
                 result = self.engine.note_create(f'notes/{name}.md', 'Gövde.', metadata=metadata)

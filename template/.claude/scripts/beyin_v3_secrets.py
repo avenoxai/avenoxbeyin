@@ -1635,7 +1635,8 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     carries one (a card row as `{"row": 7, "words": "..."}`, `{"7": {"words": [...]}}` or
     `["1", w1, "7", w7, ...]`). The numbers themselves are not read.
     prose: the value is the header of a note, where a map of one-word values is a word list to learn
-    and one number is a year. A label, numbered words and the wallet check still count there.
+    and a number can be a year or a level. There a number counts once, as a place on a card (1 to 24),
+    and more than four of them stand between the words of a phrase.
     Returns one list per phrase found, holding (path, start, end) for every string the
     phrase touches: the path is a tuple of keys and indexes, start:end the part of that
     string the phrase covers. Empty when there is none. Pure and linear."""
@@ -1644,9 +1645,18 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
     # marks: numbers met so far in document order (number values, number-only strings, keys
     # with a number); each leaf keeps the count met up to it.
     leaves, stack, marks = [], [((), value, False, False, False, False)], 0
+    places = set()
+
+    def counts(number):
+        place = re.search(r'\d+', str(number))
+        if prose and (place is None or len(place[0]) > 2 or not 0 < int(place[0]) <= 24 or int(place[0]) in places):
+            return 0
+        places.add(int(place[0]) if prose else 0)
+        return 1
+
     while stack:
         path, item, named, numbered, in_list, entry = stack.pop()
-        marks += numbered
+        marks += numbered and counts(path[-1])
         if isinstance(item, str):
             # Read as the probe reads it: an invisible character, a Markdown escape or a
             # character reference turns neither a list number (`&#49;`, `1​`) nor an
@@ -1658,9 +1668,9 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
                 leaves.append((path, item, named, numbered or (not prose and entry and len(bare.split()) == 1),
                                marks))
             elif bare:
-                marks += 1
+                marks += counts(bare)
         elif isinstance(item, (int, float)) and not isinstance(item, bool):
-            marks += 1
+            marks += counts(item)
         elif isinstance(item, dict):
             stack.extend(((*path, name), child,
                           named or (isinstance(name, str)
@@ -1708,7 +1718,7 @@ def recovery_phrase_spans(value, sequences=(list, tuple), prose=False):
             last = index
         # A number between the first and the last string of the run.
         return entries >= _PHRASE_MIN_WORDS or (
-            first is not None and leaves[last][4] - leaves[first][4] > prose)
+            first is not None and leaves[last][4] - leaves[first][4] > (4 if prose else 0))
 
     return [[(leaves[index][0], low, high) for index, low, high in touched(*match.span())]
             for match in _RECOVERY_PHRASE.finditer(probe, whole)]
