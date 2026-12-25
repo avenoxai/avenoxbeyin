@@ -6,10 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import clean_environ, isolated_path, inherited_env
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, isolated_path, run_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "template/.claude/scripts"
@@ -27,7 +26,7 @@ def decoded_command(command):
 
 class HookReconcileTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="v3-hook-reconcile-test-")
+        self.tmp = ScratchDirectory(prefix="v3-hook-reconcile-test-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / "Synthetic Beyin Space"
@@ -58,10 +57,7 @@ class HookReconcileTest(unittest.TestCase):
         self.addCleanup(lambda: sys.path.remove(str(SCRIPTS)))
 
     def install(self):
-        result = subprocess.run(
-            [sys.executable, str(INSTALLER), "--vault", str(self.vault), "--state", str(self.state)],
-            capture_output=True, text=True, encoding="utf-8", cwd=self.vault, env=self.env, timeout=30,
-        )
+        result = run_installer(self.vault, self.state, self.env, cwd=self.vault, timeout=30, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def doctor_report(self):
@@ -581,8 +577,8 @@ class HookReconcileTest(unittest.TestCase):
                              hashlib.sha256(launcher_path.read_bytes()).hexdigest())
 
         # Update and uninstall both succeed without conflict
-        res_update = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault), '--state', str(self.state)],
-                                    env=self.env, capture_output=True, text=True, timeout=30)
+        res_update = run_installer(self.vault, self.state, self.env, timeout=30, text=True,
+                                   errors='replace')
         self.assertEqual(res_update.returncode, 0, res_update.stderr)
 
         res_uninst = subprocess.run([sys.executable, str(INSTALLER), '--vault', str(self.vault),

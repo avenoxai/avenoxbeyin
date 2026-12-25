@@ -4,15 +4,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 
 class InstalledHumanUtf8Test(unittest.TestCase):
     def test_recap_preserves_turkish_emoji_and_source_in_cp1252_redirects(self):
-        with tempfile.TemporaryDirectory(prefix='v3-entry-utf8-') as tmp:
+        with ScratchDirectory(prefix='v3-entry-utf8-') as tmp:
             root = Path(tmp)
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()

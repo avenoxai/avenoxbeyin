@@ -1,17 +1,16 @@
 """Tests for context-fill reminder (issue #685)."""
 import json
-import tempfile
 import unittest
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))
 import beyin_v3_context_fill as cf
-from v3_package_helpers import clean_environ
+from v3_package_helpers import ScratchDirectory, clean_environ
 
 
 class ContextFillTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = ScratchDirectory()
         self.addCleanup(self.temp.cleanup)
         self.state = Path(self.temp.name)
         # The reminder reads BEYIN_V3_NO_RECEIPT_REMINDER from os.environ in process (#887).
@@ -97,7 +96,7 @@ class ContextFillTest(unittest.TestCase):
         self.assertFalse(remind)
 
     def test_context_fill_reminder_basic(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             state = Path(tmp)
             cfg = cf.load_config(state)
             cfg['enabled'] = True
@@ -133,7 +132,7 @@ class ContextFillTest(unittest.TestCase):
     def test_reminder_reason_reports_tokens_and_crossed_threshold(self):
         # A 1M-window session reminded at 164.601 tokens read "doluluk eşiği aşıldı" while the
         # client showed 17% used; the reason must say what was reached, not that context is full.
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             cfg = dict(cf.load_config(Path(tmp)), enabled=True,
                        first_threshold=150000, repeat_threshold=75000)
             cf.save_config(Path(tmp), cfg)
@@ -154,7 +153,7 @@ class ContextFillTest(unittest.TestCase):
             self.assertIn('239.601', repeat['reason'])  # last reminder + repeat interval
 
     def test_silencing_stop_hook_active(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             state = Path(tmp)
             cfg = cf.load_config(state)
             cfg['enabled'] = True
@@ -254,7 +253,7 @@ class ContextFillTest(unittest.TestCase):
         self.assertEqual(list(self.state.iterdir()), [])
 
     def test_reset_session_state(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             state = Path(tmp)
             cfg = cf.load_config(state)
             cfg['enabled'] = True

@@ -3,10 +3,9 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 ALL_CLIENTS = ('codex', 'claude', 'antigravity', 'hermes', 'opencode', 'omp', 'kiro', 'pi')
@@ -250,7 +249,7 @@ class DoctorUnusedClientsUnitTest(unittest.TestCase):
 
 class DoctorUnusedClientsEndToEndTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-doctor-unused-')
+        tmp = ScratchDirectory(prefix='v3-doctor-unused-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault = self.root / 'vault'

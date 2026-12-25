@@ -8,13 +8,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
 import tracemalloc
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -26,7 +25,7 @@ BODY = 'database deployment protocol testing configuration pipeline reliability\
 
 class LintAuditRegularFilesTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='lint-audit-regular-')
+        tmp = ScratchDirectory(prefix='lint-audit-regular-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'

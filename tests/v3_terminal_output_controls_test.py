@@ -8,10 +8,9 @@ import importlib.util
 import io
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3_triage as triage  # noqa: E402
@@ -38,7 +37,7 @@ class InstalledHumanOutputTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory(prefix='v3-term-')
+        cls._tmp = ScratchDirectory(prefix='v3-term-')
         root = Path(cls._tmp.name)
         cls.vault, cls.state = root / 'vault', root / 'state'
         (cls.vault / 'knowledge').mkdir(parents=True)

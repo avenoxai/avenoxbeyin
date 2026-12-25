@@ -11,11 +11,10 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 import unicodedata
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
@@ -56,7 +55,7 @@ class InstalledExcludedTreeTest(unittest.TestCase):
     OUTSIDE = 'Zirkondis betik kaydi.'
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-excluded-tree-')
+        tmp = ScratchDirectory(prefix='beyin-excluded-tree-')
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
         self.vault, self.state, home = root / 'vault', root / 'state', root / 'home'

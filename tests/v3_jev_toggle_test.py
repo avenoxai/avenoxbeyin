@@ -5,12 +5,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 ENTRY = ROOT / 'scripts/beyin_entry.py'
@@ -87,7 +86,7 @@ def load_module(name, path):
 
 class JevToggleTestCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-jev-toggle-')
+        self.tmp = ScratchDirectory(prefix='v3-jev-toggle-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.vault = self.root / 'vault'

@@ -20,12 +20,11 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import clean_environ, inherited_env
+from v3_package_helpers import ScratchDirectory, clean_environ, inherited_env, run_installer
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -50,7 +49,7 @@ def tree(root):
 
 class InstallerCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-install-plan-')
+        self.tmp = ScratchDirectory(prefix='beyin-install-plan-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.home = self.base / 'home'
@@ -67,10 +66,8 @@ class InstallerCase(unittest.TestCase):
         return vault, self.base / ('state-%d' % self.count)
 
     def run_installer(self, vault, state, *extra):
-        return subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(vault),
-                               '--state', str(state), '--version', '3.0.0', *map(str, extra)],
-                              capture_output=True, text=True, encoding='utf-8', env=self.env, cwd=str(self.base),
-                              timeout=600)
+        return run_installer(vault, state, self.env, '--version', '3.0.0', *map(str, extra), cwd=self.base,
+                             timeout=600, text=True)
 
     def installed(self, vault, state, *extra):
         result = self.run_installer(vault, state, *extra)

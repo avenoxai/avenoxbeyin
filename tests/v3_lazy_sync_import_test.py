@@ -6,10 +6,9 @@ imported. The sync engine is still loaded where a command really syncs or reads 
 """
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, inherited_env, install, run_python
+from v3_package_helpers import ROOT, ScratchDirectory, inherited_env, install, run_python
 
 CLI = ROOT / 'scripts/beyin_v3.py'
 HOOK = ROOT / 'template/.claude/scripts/beyin_v3_hook.py'
@@ -50,7 +49,7 @@ sys.stdout.write('REPORT:' + json.dumps({'output': buffer.getvalue(),
 class LazySyncImportTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='v3-lazy-sync-')
+        cls.tmp = ScratchDirectory(prefix='v3-lazy-sync-')
         root = Path(cls.tmp.name)
         cls.root, cls.vault, cls.state = root, root / 'vault', root / 'state'
         cls.vault.mkdir()

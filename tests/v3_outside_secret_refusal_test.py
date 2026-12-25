@@ -14,11 +14,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import ROOT, install, isolated_env, run_python, snapshot
+from v3_package_helpers import ROOT, ScratchDirectory, install, isolated_env, run_python, snapshot
 
 KEY = 'AKIA' + 'SYNTHETICKEY0042'
 ENV_LINE = 'AWS_SECRET_ACCESS_KEY=' + 'Synthetic0nlyValue' * 2
@@ -57,7 +56,7 @@ def tree(root):
 class OutsideSecretRefusalTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
+        cls.tmp = ScratchDirectory()
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state = root / 'vault', root / 'state'
         cls.vault.mkdir()
@@ -416,7 +415,7 @@ class OutsideSecretRefusalTest(unittest.TestCase):
                 self.assertEqual(tree(self.vault), before)
 
     def test_a_key_in_the_vault_or_state_path_is_refused_by_option_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             root = Path(tmp).resolve()
             vault, state = root / ('vault-' + KEY), root / 'state'
             vault.mkdir()
@@ -473,7 +472,7 @@ class PreferenceOnTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
+        cls.tmp = ScratchDirectory()
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, cls.repo = root / 'vault', root / 'state', root / 'repo'
         cls.vault.mkdir()
@@ -591,7 +590,7 @@ class FirstCommandTest(unittest.TestCase):
     """The check needs no index: the first command after install is refused just the same."""
 
     def test_refused_before_any_index_exists(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             root = Path(tmp).resolve()
             vault, state, repo = root / 'vault', root / 'state', root / 'repo'
             vault.mkdir()
@@ -615,7 +614,7 @@ class PartialRuntimeTest(unittest.TestCase):
 
     def test_missing_detector_refuses_outside_and_leaves_inside_as_before(self):
         import shutil
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             root = Path(tmp).resolve()
             vault, state, repo, scripts = root / 'vault', root / 'state', root / 'repo', root / 'only-cli'
             for folder in (vault, repo, scripts):
@@ -657,7 +656,7 @@ class DecisionTest(unittest.TestCase):
                          'decide whether a new command is covered by the outside secret refusal')
 
     def test_outside_is_decided_by_folder_identity(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             root = Path(tmp).resolve()
             vault = root / 'vault'
             (vault / 'notes').mkdir(parents=True)
@@ -675,7 +674,7 @@ class DecisionTest(unittest.TestCase):
                 self.assertIs(cli.outside_vault(vault), True)
 
     def test_secret_field_names_the_field_never_the_value(self):
-        with tempfile.TemporaryDirectory() as state:
+        with ScratchDirectory() as state:
             self.assertIsNone(secrets.secret_field({'text': 'temiz', 'tags': ['a']}, state, ''))
             self.assertEqual(secrets.secret_field({'metadata': {'tags': ['a', KEY]}}, state, ''),
                              'metadata.tags[1]')

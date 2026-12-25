@@ -5,14 +5,13 @@ from pathlib import Path
 import subprocess
 import symtable
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
     from generate_v3_yakala_notice import DIRECTORY, render
-from v3_package_helpers import inherited_env
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer
 
 
 class YakalaNoticeGenerationTest(unittest.TestCase):
@@ -34,7 +33,7 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
     def test_each_matching_card_is_opened_once_and_notice_wording_is_preserved(self):
         with patch.object(sys, 'path', [str(DIRECTORY), *sys.path]):
             import beyin_v3_yakala_notice as reader
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             vault = Path(tmp) / 'vault'
             state = Path(tmp) / 'state'
             folder = vault / reader.DEFAULT_INBOX
@@ -66,7 +65,7 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
     def test_notice_uses_the_pinned_inbox_with_a_bom_runtime_file(self):
         with patch.object(sys, 'path', [str(DIRECTORY), *sys.path]):
             import beyin_v3_yakala_notice as reader
-        with tempfile.TemporaryDirectory() as tmp:
+        with ScratchDirectory() as tmp:
             root = Path(tmp)
             vault, state = root / 'vault', root / 'state'
             folder = vault / 'custom-cards'
@@ -86,15 +85,13 @@ class YakalaNoticeGenerationTest(unittest.TestCase):
 
 class YakalaNoticeInstalledHookTest(unittest.TestCase):
     def test_installed_hook_says_the_same_notice_with_or_without_the_reader(self):
-        with tempfile.TemporaryDirectory(prefix='v3-yakala-notice-') as tmp:
+        with ScratchDirectory(prefix='v3-yakala-notice-') as tmp:
             root = Path(tmp)
             vault, state = root / 'vault', root / 'state'
             vault.mkdir()
             env = inherited_env(BEYIN_V3_NO_SPAWN='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',
                                 HOME=str(root / 'home'), APPDATA=str(root / 'appdata'))
-            installed = subprocess.run([sys.executable, str(ROOT / 'scripts/install_v3.py'), '--vault', str(vault),
-                                        '--state', str(state)], capture_output=True, text=True, encoding='utf-8',
-                                       env=env, timeout=120)
+            installed = run_installer(vault, state, env, timeout=120, text=True)
             self.assertEqual(installed.returncode, 0, installed.stderr)
             scripts = vault / '.claude/scripts'
             self.assertTrue((scripts / 'beyin_v3_yakala_notice.py').is_file())

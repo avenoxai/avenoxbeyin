@@ -8,11 +8,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
-from v3_package_helpers import inherited_env, without_hook_clock
+from v3_package_helpers import ScratchDirectory, inherited_env, run_installer, without_hook_clock
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 COMPANION = '🔮 850-Companion'
@@ -52,7 +51,7 @@ def section(context, name):
 
 class SnapshotTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='issue374-snapshot-')
+        self.tmp = ScratchDirectory(prefix='issue374-snapshot-')
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
         self.vault = root / 'vault'
@@ -554,7 +553,7 @@ class SnapshotTest(unittest.TestCase):
 
 class InstalledOpeningTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='issue374-installed-')
+        self.tmp = ScratchDirectory(prefix='issue374-installed-')
         self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
         home = base / 'home'
@@ -564,7 +563,8 @@ class InstalledOpeningTest(unittest.TestCase):
         self.state = base / 'state'
         self.env = inherited_env(HOME=str(home), USERPROFILE=str(home), BEYIN_V3_NO_SPAWN='1',
                                  BEYIN_UPDATES_OFF='1', PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8')
-        self.run_cli(ROOT / 'scripts/install_v3.py', '--vault', self.vault, '--state', self.state)
+        installed = run_installer(self.vault, self.state, self.env, cwd=self.vault, timeout=60, text=True)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
 
     def run_cli(self, script, *args, payload=None):
         result = subprocess.run([sys.executable, str(script), *map(str, args)],

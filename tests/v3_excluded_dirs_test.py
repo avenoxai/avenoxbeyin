@@ -13,12 +13,11 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unicodedata
 import unittest
 from unittest import mock
 
-from v3_package_helpers import inherited_env, install
+from v3_package_helpers import ScratchDirectory, inherited_env, install
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -65,7 +64,7 @@ WITHHELD_SUMMARY = load_file('beyin_v3_projections_subject', SCRIPTS / 'beyin_v3
 class EngineFixture(unittest.TestCase):
     def setUp(self):
         self.module = load_module()
-        self.tmp = tempfile.TemporaryDirectory(prefix='beyin-exclude-test-')
+        self.tmp = ScratchDirectory(prefix='beyin-exclude-test-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.vault = self.root / 'Synthetic Beyin Çalışma'
@@ -394,7 +393,7 @@ class ScopeNeverWidensTest(EngineFixture):
 
 class SettingsFileTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='beyin-index-settings-')
+        tmp = ScratchDirectory(prefix='beyin-index-settings-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.vault, self.state = self.root / 'vault', self.root / 'state'
@@ -440,7 +439,7 @@ class VendoredHintTest(unittest.TestCase):
         self.assertIsNone(index_settings.vendored_hint(sources[:3] + sources[-2:]))
 
     def test_doctor_leaves_out_what_the_list_already_covers(self):
-        with tempfile.TemporaryDirectory(prefix='beyin-index-hint-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-hint-') as tmp:
             state = Path(tmp)
             sources = ['proje/3rdparty/SDL2/README.md', 'go/vendor/pkg/README.md']
             self.assertEqual(index_settings.doctor(state, None, sources)['vendored_hint']['names'], ['3rdparty', 'vendor'])
@@ -503,7 +502,7 @@ class ArchiveHintTest(unittest.TestCase):
         hint = index_settings.archive_hint(records)
         self.assertEqual(hint['notes'], 2)
         self.assertEqual(hint['dirs'], [{'dir': 'archive', 'notes': 1}, {'dir': '📦 900-Archive', 'notes': 1}])
-        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-private-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-archive-private-') as tmp:
             self.assertNotIn('archive_hint', index_settings.doctor(Path(tmp), None, records=records[:3]))
 
     def test_visibility_uses_the_engine_classifier_for_current_and_older_rows(self):
@@ -530,7 +529,7 @@ class ArchiveHintTest(unittest.TestCase):
         rows = [json.loads(json.dumps(row)) for row in private_rows + open_rows + retired_rows]
         self.assertEqual(index_settings.archive_hint(rows)['notes'], len(open_rows))
         self.assertIsNone(index_settings.archive_hint(private_rows + retired_rows))
-        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-legacy-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-archive-legacy-') as tmp:
             report = index_settings.doctor(Path(tmp), None, records=rows)
             self.assertEqual(report['archive_hint']['dirs'], [{'dir': '📦 900-Archive', 'notes': len(open_rows)}])
 
@@ -540,12 +539,12 @@ class ArchiveHintTest(unittest.TestCase):
         self.assertEqual(index_settings.archive_hint(['📦 900-Archive/a.md', 'notes/b.md'])['notes'], 1)
         pairs = [('📦 900-Archive/a.md', True), ('📦 900-Archive/b.md', False), ('archive/c.md',)]
         self.assertEqual(index_settings.archive_hint(pairs)['notes'], 2)
-        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-paths-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-archive-paths-') as tmp:
             report = index_settings.doctor(Path(tmp), None, ['📦 900-Archive/a.md', 'archive/b.md'])
             self.assertEqual(report['archive_hint']['notes'], 2)
 
     def test_doctor_leaves_out_what_the_list_already_covers(self):
-        with tempfile.TemporaryDirectory(prefix='beyin-index-archive-hint-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-archive-hint-') as tmp:
             state = Path(tmp)
             records = [
                 {'source': '📦 900-Archive/not1.md'},
@@ -560,7 +559,7 @@ class ArchiveHintTest(unittest.TestCase):
             self.assertNotIn('archive_hint', index_settings.doctor(state, None, records=records))
 
     def test_doctor_excludes_tuple_records_and_handles_missing_dict_source(self):
-        with tempfile.TemporaryDirectory(prefix='beyin-index-tuple-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-tuple-') as tmp:
             state = Path(tmp)
             records = [
                 ('📦 900-Archive/not1.md', False),
@@ -606,7 +605,7 @@ class ArchiveHintTest(unittest.TestCase):
 class WordCapTest(unittest.TestCase):
     def test_word_cap_leaves_an_excluded_tree_alone(self):
         hygiene = load_file('beyin_v3_hygiene_exclude_subject', SCRIPTS / 'beyin_v3_hygiene.py')
-        with tempfile.TemporaryDirectory(prefix='beyin-index-cap-') as tmp:
+        with ScratchDirectory(prefix='beyin-index-cap-') as tmp:
             root = Path(tmp).resolve()
             vault, state = root / 'vault', root / 'state'
             for relative in ('Makaleler/uzun.md', 'proje/3rdparty/SDL2/uzun.md'):
@@ -629,7 +628,7 @@ class InstalledCliTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-index-cli-')
+        cls.tmp = ScratchDirectory(prefix='beyin-index-cli-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()
@@ -754,7 +753,7 @@ class ExcludedRefTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='beyin-index-refs-')
+        cls.tmp = ScratchDirectory(prefix='beyin-index-refs-')
         root = Path(cls.tmp.name).resolve()
         cls.vault, cls.state, home = root / 'vault', root / 'state', root / 'home'
         cls.vault.mkdir()

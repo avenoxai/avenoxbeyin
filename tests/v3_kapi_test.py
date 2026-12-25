@@ -15,7 +15,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from v3_package_helpers import HANG_GUARD, clean_environ, install, snapshot
+from v3_package_helpers import HANG_GUARD, ScratchDirectory, clean_environ, install, snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -77,7 +77,7 @@ def case_insensitive(folder):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = ScratchDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
         self.home = self.root / 'home'
@@ -103,7 +103,7 @@ class Base(unittest.TestCase):
 
 class FixtureTest(unittest.TestCase):
     def test_a_git_marker_above_the_temporary_root_stays_outside_the_tests(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as shared:
+        with ScratchDirectory(ignore_cleanup_errors=True) as shared:
             shared = Path(shared).resolve()
             (shared / '.git').mkdir()
             fixture = Base()
@@ -1474,7 +1474,7 @@ class WindowProviderTest(unittest.TestCase):
         def fake_run(argv, **options):
             calls.append(argv)
             return subprocess.CompletedProcess(argv, 3 if len(calls) == 1 else 0, b'', b'')
-        with tempfile.TemporaryDirectory() as folder:
+        with ScratchDirectory() as folder:
             fake = Path(folder) / 'zenity'
             fake.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
             fake.chmod(0o755)
@@ -1520,7 +1520,7 @@ class UpdateNoticeTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('beyin_v3_update_kapi_subject', SCRIPTS / 'beyin_v3_update.py')
         updater = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(updater)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        with ScratchDirectory(ignore_cleanup_errors=True) as folder:
             base = Path(folder).resolve()
             vault, state = base / 'Vault', base / 'state'
             vault.mkdir()

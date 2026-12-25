@@ -3,10 +3,9 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 ROOT = Path(os.environ.get('BEYIN_TEST_REPO', Path(__file__).resolve().parents[1]))
 SCRIPTS = ROOT / 'template/.claude/scripts'
@@ -17,7 +16,7 @@ import beyin_v3_skills as skills_module  # noqa: E402
 
 class YakalaKiroUninstallTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-yakala-kiro-uninstall-')
+        tmp = ScratchDirectory(prefix='v3-yakala-kiro-uninstall-')
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.vault = self.root / 'vault'

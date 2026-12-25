@@ -3,10 +3,9 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import tempfile
 import unittest
 
-from v3_package_helpers import install, isolated_env, run_python
+from v3_package_helpers import ScratchDirectory, install, isolated_env, run_python
 
 ROOT = Path(__file__).resolve().parents[1]
 FILE = 'hermes-local-context.json'
@@ -36,7 +35,7 @@ class HermesLocalContextTest(unittest.TestCase):
         cls.entry = load(ROOT / 'scripts/beyin_entry.py', 'hermes_local_context_entry')
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='beyin-hermes-local-')
+        self.temp = ScratchDirectory(prefix='beyin-hermes-local-')
         self.addCleanup(self.temp.cleanup)
         self.vault = Path(self.temp.name) / 'vault'
         self.state = Path(self.temp.name) / 'state'

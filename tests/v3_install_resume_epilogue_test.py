@@ -10,10 +10,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import unittest
 
-from v3_package_helpers import ROOT, build_package, isolated_env
+from v3_package_helpers import ROOT, ScratchDirectory, build_package, isolated_env
 
 INSTALLER = ROOT / 'scripts/install_v3.py'
 START = '<!-- beyin-v3:start -->'
@@ -40,7 +39,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
 class ResumedInstallEpilogueTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='v3-install-resume-')
+        self.tmp = ScratchDirectory(prefix='v3-install-resume-')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.vault = self.base / 'Örnek Vault'

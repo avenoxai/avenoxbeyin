@@ -14,7 +14,8 @@ import tempfile
 import unicodedata
 import unittest
 
-from v3_package_helpers import INSTALLER, ROOT, inherited_env, isolated_env, run_python
+from v3_package_helpers import (INSTALLER, ROOT, ScratchDirectory, inherited_env, isolated_env, run_installer,
+                                 run_python)
 
 sys.path.insert(0, str(ROOT / 'template/.claude/scripts'))
 import beyin_v3  # noqa: E402
@@ -143,7 +144,7 @@ class RegistryTest(unittest.TestCase):
 
 class SourceCommandTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-parts-source-')
+        tmp = ScratchDirectory(prefix='v3-parts-source-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault = self.base / 'vault'
@@ -175,7 +176,7 @@ class SourceCommandTest(unittest.TestCase):
 
 class InstalledVaultTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='v3-parts-installed-')
+        tmp = ScratchDirectory(prefix='v3-parts-installed-')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         self.vault, self.state = self.base / 'Örnek Kasa', self.base / 'state'
@@ -188,7 +189,7 @@ class InstalledVaultTest(unittest.TestCase):
         path.write_text(text, encoding='utf-8', newline='\n')
 
     def install_and_run_hooks(self, *flags):
-        done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state, *flags], ROOT, self.env)
+        done = run_installer(self.vault, self.state, self.env, *flags, bytecode=False)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         # One full Claude Code turn, every event the installer registers, then the worker.
         hook = self.vault / '.claude/scripts/beyin_v3_hook.py'
@@ -251,7 +252,7 @@ class InstalledVaultTest(unittest.TestCase):
         # Windows always copies; elsewhere a copy replaces a link that cannot be made. A copy parks
         # backups beside every root it writes, which the default POSIX run above never does.
         self.write('.claude/skills/kendi-skill/SKILL.md', '---\nname: kendi-skill\ndescription: Kendi.\n---\n')
-        done = run_python(INSTALLER, ['--vault', self.vault, '--state', self.state], ROOT, self.env)
+        done = run_installer(self.vault, self.state, self.env, bytecode=False)
         self.assertEqual(done.returncode, 0, done.stderr.decode('utf-8', errors='replace'))
         before = tree(self.vault)
         result = skills.sync_skills(self.vault, self.state, mode='copy')
