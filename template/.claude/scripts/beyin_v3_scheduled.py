@@ -50,7 +50,7 @@ EXIT_CODES = {'ok': 0, 'error': 1, 'already_running': 3, 'needs_attention': 4}
 STATUSES = ('ok', 'needs_attention', 'error')
 ISSUE_LABELS = (('sync_conflict', 'sync cakismasi'), ('sync_degraded', 'sync uyarisi'),
                 ('hook', 'hook uyarisi'), ('skill_or_instruction', 'skill/talimat cakismasi'),
-                ('managed_files', 'yonetilen dosya farki'),
+                ('managed_files', 'yonetilen dosya farki'), ('damaged_files', 'bozuk dosya'),
                 ('task', 'gorev kaydi sorunu'), ('validity', 'gecerlilik sorunu'))
 ISSUE_KINDS = tuple(kind for kind, _ in ISSUE_LABELS)
 DELIVERIES = ('shown', 'failed', 'unavailable')
@@ -127,6 +127,9 @@ def issues(sync_result, doctor_result):
     changes = (doctor_result.get('katman') or {}).get('degisen_yonetilen')
     if changes:
         found['managed_files'] = len(changes)
+    damaged = doctor_result.get('damaged_files')
+    if damaged:
+        found['damaged_files'] = len(damaged)
     for kind, key, value in (('task', 'task_completion', 'strict_issue_count'),
                              ('validity', 'validity', 'ignored_rejection_count')):
         report = doctor_result.get(key) or {}
@@ -287,9 +290,12 @@ def run(vault, state, cli, notify=False, now=None, display=None):
                 ran = subprocess.run([sys.executable, str(cli), '--vault', str(vault), '--state', str(state), command],
                                      capture_output=True, text=True, encoding='utf-8', timeout=STEP_TIMEOUT,
                                      stdin=subprocess.DEVNULL)
-                if ran.returncode:
+                if ran.returncode and command == 'doctor':
                     raise RuntimeError(command + ' exited ' + str(ran.returncode))
-                outputs[command] = json.loads(ran.stdout)
+                # A damaged index stops sync; doctor still runs and names the file.
+                outputs[command] = {'status': 'error'} if ran.returncode else json.loads(ran.stdout)
+            if outputs['sync'].get('status') == 'error' and not outputs['doctor'].get('damaged_files'):
+                raise RuntimeError('sync failed')
             record['sync_status'] = outputs['sync'].get('status')
             record['doctor_status'] = outputs['doctor'].get('status')
             record['issues'] = issues(outputs['sync'], outputs['doctor'])
