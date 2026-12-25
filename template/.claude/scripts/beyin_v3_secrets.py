@@ -1003,7 +1003,8 @@ _ESCAPE_OR_ENTITY = re.compile(
     r"(?<=[A-Za-z0-9;_.*/+=:~-])\\{1,2}(?=[-_*./+~])"
     r"|\\{1,2}(?=[-_*./+~][A-Za-z0-9&_.*/+=:~\\-])"
     r"|\\{1,2}(?=[:=])"
-    r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));")
+    r"|&#(?:([0-9]{1,7})|[xX]([0-9A-Fa-f]{1,6}));"
+    r"|\\{1,2}u([0-9A-Fa-f]{4})")
 
 
 # A Turkish letter in decomposed form (NFD: the letter, then its mark), as macOS file names and
@@ -1021,8 +1022,13 @@ def _is_hidden(c):
 
 
 def _entity_value(match):
-    """The probe text for a character reference, or None to keep it as written."""
-    code = int(match[1]) if match[1] is not None else int(match[2], 16)
+    """The probe text for a character reference or JSON Unicode escape, or None."""
+    if match[1] is not None:
+        code = int(match[1])
+    elif match[2] is not None:
+        code = int(match[2], 16)
+    else:
+        code = int(match[3], 16)
     if code >= 0x110000:
         return None
     c = chr(code)
@@ -1060,7 +1066,9 @@ def _without_format(text, positions=None):
     if '\\' in visible or '&#' in visible:
         parts, mapped, end = [], [], 0
         for match in _ESCAPE_OR_ENTITY.finditer(visible):
-            value = '' if match[0][0] == '\\' else _entity_value(match)
+            value = (_entity_value(match)
+                     if match[1] is not None or match[2] is not None or match[3] is not None
+                     else '')
             if value is None:
                 continue
             start = match.start()
