@@ -725,6 +725,46 @@ KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git
             **dict.fromkeys(('docker', 'podman', 'kubectl'), kap), **dict.fromkeys(('docker-compose', 'podman-compose'), compose), **dict.fromkeys(VERITABANI - {'sqlite3'}, sunucu_veritabani)}
 
 
+_PS_SILME = re.compile(
+    r'(?:^|[;\n|&{]\s*)(?:remove-item|ri|del|erase|rd|rmdir|clear-content|clc)\b',
+    re.IGNORECASE,
+)
+_PS_ENC_FLAG = re.compile(r'^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$', re.IGNORECASE)
+_PS_CMD_FLAG = re.compile(r'^-(?:c|co|com|comm|comma|comman|command)$', re.IGNORECASE)
+
+
+def _ps_metni_denetle(metin, d):
+    if _PS_SILME.search(metin):
+        raise Durdu('PowerShell silme')
+    yaziyi_denetle(metin, d)
+
+
+def powershell(args, d, giris):
+    import base64
+    i = 0
+    while i < len(args):
+        bayrak = args[i].yazi
+        if _PS_ENC_FLAG.match(bayrak) and i + 1 < len(args):
+            kodlu = args[i + 1].yazi
+            try:
+                ham = base64.b64decode(kodlu, validate=True)
+                cozulmus = ham.decode('utf-16le')
+            except (ValueError, UnicodeDecodeError):
+                cozulmus = ''
+            if cozulmus:
+                _ps_metni_denetle(cozulmus, d)
+            i += 2
+            continue
+        if _PS_CMD_FLAG.match(bayrak) and i + 1 < len(args):
+            _ps_metni_denetle(' '.join(s.yazi for s in args[i + 1:]), d)
+            return
+        i += 1
+    argumanlari_denetle(args, d)
+
+
+KOMUTLAR.update(dict.fromkeys(('powershell', 'pwsh'), powershell))
+
+
 def neden(komut, cwd=None):
     """Kapıya takılan işlemin adı; komut serbestse None."""
     taban = str(cwd).replace('\\', '/') if cwd else '/bilinmiyor'
