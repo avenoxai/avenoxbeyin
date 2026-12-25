@@ -542,6 +542,13 @@ class FailClosedTest(LayaCase):
         time.sleep(0.5)
         self.assertLessEqual(len(self.laya.hits), 1)
 
+    def test_a_guard_that_outlasts_the_deadline_sends_nothing(self):
+        sent, wire = [], []
+        with self.assertRaisesRegex(ValueError, 'deadline_exceeded'):
+            laya.call('http://127.0.0.1:9', {}, None, 0.1, requests=[({}, 'c0')], model='m', sent=sent,
+                      guard=lambda: time.sleep(0.2) or True, send=lambda *a: wire.append(a))
+        self.assertEqual((sent, wire), ([], []))
+
 
 class CacheTest(LayaCase):
     def test_providers_never_share_cache_and_laya_hits_are_free(self):
