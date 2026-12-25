@@ -36,10 +36,13 @@ Yedek özel notlarını da içerir; `visibility: private` dosyanın buluta veya 
 ## Yedekten geri yükleme
 
 - **Aynı bilgisayar, aynı yol:** istemcileri kapat, bozuk klasörü silmeden kenara al, yedeği aynı yola koy. Sonra
-  `python3 beyin.py sync` ve `python3 beyin.py doctor` çalıştır.
+  `python3 beyin.py sync --full` çalıştır. `receipt view edit preserved` uyarısı çıkarsa bir kez
+  `python3 beyin.py sync --recover-views` çalıştır, en son `python3 beyin.py doctor` ile bak. Yedekten sonra yazdığın
+  notlar kenara aldığın klasördedir.
 - **Git yedeği:** kurulum dosyaları depoda yoktur. Klonladıktan sonra Beyin'i o klasöre kur
-  ([SETUP-V3.md](../../SETUP-V3.md)).
-- **Yeni bilgisayar veya başka klasör:** eski state kopyan varsa
+  ([SETUP-V3.md](../../SETUP-V3.md)). Kasa eski yolundaysa eski state klasörünü `--state` ile verebilirsin; yol
+  değiştiyse vermeden kur.
+- **Klasör veya ZIP yedeği, yeni bilgisayar ya da başka klasör:** eski state kopyan varsa
   [kasayı taşıma](MULTI-MACHINE.md#vaultu-başka-klasöre-ya-da-hesaba-taşımak), yoksa
   [state'siz kurulum](MULTI-MACHINE.md#eski-statee-artık-ulaşılamıyorsa) adımlarını izle.
 
