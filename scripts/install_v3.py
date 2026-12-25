@@ -1139,11 +1139,15 @@ def uninstalled_content(name, item, current, previous, kept, vault=None):
             if original is not None and line_endings_only(original, current):
                 return original
             prior = original.decode("utf-8") if original is not None else ""
-            if hooks_already_on(toml_loads(prior.removeprefix("\ufeff"))):
-                return current  # install added nothing, so all of it is the user's
+            already_on = hooks_already_on(toml_loads(prior.removeprefix("\ufeff")))
+            if already_on and item.get("installed_content") and \
+                    line_endings_only(original, base64.b64decode(item["installed_content"])):
+                return current  # install added nothing (older versions rewrote the line), so all of it is the user's
             bom, text, doubled = without_bom(current.decode("utf-8"))
             reverted = text if doubled else unmanaged_toml(text, prior.removeprefix("\ufeff"))
             if reverted is None:
+                if already_on:
+                    return current
                 raise ValueError("managed line missing")
             reverted = bom + reverted
             def significant(value): return [row.rstrip() for row in value.replace("\ufeff", "").splitlines() if row.strip()]

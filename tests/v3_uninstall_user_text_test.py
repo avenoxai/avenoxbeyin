@@ -309,6 +309,26 @@ class UninstallKeepsUserTextTest(unittest.TestCase):
         self.uninstall()
         self.assertEqual(path.read_bytes(), b'[features]\nhooks = true\n')
 
+    def test_codex_line_rewritten_by_an_older_version_comes_back(self):
+        for text, older in (('[features]\nhooks = true # benim\n', '[features]\nhooks = true\n'),
+                            ('\ufeff[features]\nhooks = true\n', '\ufeff[features]\nhooks = true\n\n[features]\nhooks = true\n')):
+            with self.subTest(text=text):
+                self.fresh()
+                path = self.vault / '.codex/config.toml'
+                path.parent.mkdir()
+                path.write_bytes(text.encode('utf-8'))
+                self.install()
+                # What 3.33.0 and older wrote, and recorded, for this file.
+                path.write_bytes(older.encode('utf-8'))
+                record = self.state / 'v3-install.json'
+                manifest = json.loads(record.read_text(encoding='utf-8'))
+                manifest['files']['.codex/config.toml'].update(
+                    installed_content=base64.b64encode(older.encode('utf-8')).decode('ascii'),
+                    installed_hash=hashlib.sha256(older.encode('utf-8')).hexdigest())
+                record.write_text(json.dumps(manifest), encoding='utf-8')
+                self.uninstall()
+                self.assertEqual(path.read_bytes(), text.encode('utf-8'))
+
     def test_codex_config_keeps_user_tables(self):
         profile = '\n[profiles.kendi]\nmodel = "x"\n'
         self.install()
