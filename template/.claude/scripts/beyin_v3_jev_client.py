@@ -26,6 +26,7 @@ import hashlib
 import http.client
 import json
 import math
+import stat
 import statistics
 import os
 import re
@@ -1084,14 +1085,30 @@ def _choices(raw, ids, allow_quantized=False, criteria=None):
     return result
 
 
+def _is_reparse(path):
+    """True when an existing path is a symlink or Windows NTFS reparse point/junction."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    reparse_attr = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+    return (stat.S_ISLNK(info.st_mode)
+            or bool(getattr(info, 'st_reparse_tag', 0))
+            or bool(getattr(info, 'st_file_attributes', 0) & reparse_attr))
+
+
 def _cache_path(vault, digest):
-    root=Path(vault)/'.cache'
+    base=Path(vault).resolve()
+    root=base/'.cache'
     folder=root/'jev'
-    if root.is_symlink() or folder.is_symlink(): raise ValueError('cache_unsafe')
+    if _is_reparse(root) or _is_reparse(folder): raise ValueError('cache_unsafe')
     folder.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if _is_reparse(root) or _is_reparse(folder) or folder.resolve()!=folder: raise ValueError('cache_unsafe')
     os.chmod(folder,0o700)
     path=folder/(digest+'.json')
-    if path.is_symlink(): raise ValueError('cache_unsafe')
+    if _is_reparse(path) or path.resolve().parent!=folder: raise ValueError('cache_unsafe')
     return path
 
 
