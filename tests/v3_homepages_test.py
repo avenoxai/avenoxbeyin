@@ -266,6 +266,23 @@ class HomepageTest(unittest.TestCase):
         self.assertEqual(self.values('tarif')['kisi'], 2)
         self.assert_replay()
 
+    def test_a_negative_number_does_not_hold_back_the_page(self):
+        note = self.vault/'notes/hava.md'
+        note.write_text(render(dict(id='hava', kind='note', project='hava',
+            facts=dict(derece=-3, oran=-2.5e-07, ek='a--b -->', yer='Kars')), 'Hava.\n'), encoding='utf-8')
+        self.cli('sync')
+        request = Path(self.tmp.name)/'weather-homepage-create.json'
+        request.write_text(json.dumps(dict(source='notes/Hava sayfasi.md', expected_sha256=None, title='Hava', project='hava',
+            selections=[dict(source='notes/hava.md', fields=[dict(field='facts.' + name, label=name, editable=True)
+                                                             for name in ('derece', 'oran', 'ek', 'yer')])])), encoding='utf-8')
+        self.cli('homepage-create', '--file', str(request))
+        self.home = self.vault/'notes/Hava sayfasi.md'
+        self.home_edit('-->Kars<!--', '-->Van<!--')
+        self.home_edit('-->-3<!--', '-->-4<!--')
+        result = self.cli('sync')['workspace_homepages']
+        self.assertEqual((result['warnings'], result['conflicts']), ([], []))
+        self.assertEqual(self.values('hava'), dict(derece=-4, oran=-2.5e-07, ek='a--b -->', yer='Van'))
+
     def test_empty_optional_fields_on_the_homepage_are_read_as_unset(self):
         metadata, body = parse(self.home.read_text(encoding='utf-8'))
         metadata.update(kind=None, status=None, updated_at=None)

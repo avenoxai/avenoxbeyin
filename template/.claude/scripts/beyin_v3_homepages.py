@@ -64,7 +64,7 @@ def _markdown_text(value):
 def _binding(text):
     """Decode JSON taken from a note body; nesting too deep is malformed, not a crash."""
     try:
-        return json.loads(text)
+        return json.loads(re.sub(r'(?<!\\)\\u002d', '-', text))  # _cell writes it for the minus of a number too
     except RecursionError:
         raise ValueError('homepage binding nested too deeply') from None
 
