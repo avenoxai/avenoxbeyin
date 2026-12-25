@@ -233,7 +233,7 @@ Genel ayarlar kullanıcıya aittir ve vault güncellemesinin rollback kapsamına
   yolu bir kez yazılır; alt komutlar onunla başlar, böylece uzun yollar bütçeyi
   tüketmez. Companion, Last-Session, eski receipt veya kişisel not
   gövdesi harici projeye otomatik taşınmaz. Çalışma klasörü kasadaki bir projeye
-  eşlenirse proje adı ve `context "konu" --project PROJE` örneği de verilir; eşlenmeyen
+  eşlenirse proje adı (kasadaki yazımıyla) ve `context "konu" --project PROJE` örneği de verilir; eşlenmeyen
   klasörde ne klasör adı ne de proje filtreli örnek gösterilir. Genel teknik soru için
   arama gerekmediği de yazılır. Issue'daki geçici sarmalayıcıdan bu noktada
   bilinçli olarak daha dar bir davranış seçildi.

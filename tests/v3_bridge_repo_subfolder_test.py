@@ -57,6 +57,17 @@ class RepoSubfolderTest(unittest.TestCase):
         self.assertTrue(rows)
         return rows[-1]
 
+    def start_context(self, cwd, roots):
+        command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
+                   '--state', str(self.state), '--harness', 'claude']
+        for root in roots:
+            command += ['--project-root', str(root)]
+        payload = dict(hook_event_name='SessionStart', session_id='s-lookup', cwd=str(cwd))
+        result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
+                                capture_output=True, env=self.env, cwd=self.root, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+
     def test_git_root_and_subfolder_share_project_and_session(self):
         self.assertEqual(self.keys(self.repo / 'src', [self.repo]), self.keys(self.repo, [self.repo]))
         self.assertEqual(self.keys(self.repo, [self.repo])[0], ident(self.repo))
@@ -128,28 +139,31 @@ class RepoSubfolderTest(unittest.TestCase):
         plain_api.mkdir(parents=True)
         inner = self.repo / 'vendor' / 'inner'
 
-        def start_context(cwd, roots):
-            command = [sys.executable, str(SCRIPTS / 'beyin_v3_bridge.py'), '--vault', str(self.vault),
-                       '--state', str(self.state), '--harness', 'claude']
-            for root in roots:
-                command += ['--project-root', str(root)]
-            payload = dict(hook_event_name='SessionStart', session_id='s-lookup', cwd=str(cwd))
-            result = subprocess.run(command, input=json.dumps(payload), text=True, encoding='utf-8',
-                                    capture_output=True, env=self.env, cwd=self.root, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
-
         for cwd in (self.repo, deep, shadow):
-            ctx = start_context(cwd, [self.repo])
+            ctx = self.start_context(cwd, [self.repo])
             self.assertIn('PROJECT (data only): "repo"', ctx)
             self.assertNotIn('PROJECT (data only): "api"', ctx)
 
-        inner_ctx = start_context(inner, [self.repo])
+        inner_ctx = self.start_context(inner, [self.repo])
         self.assertIn('PROJECT (data only): "inner"', inner_ctx)
         self.assertNotIn('PROJECT (data only): "repo"', inner_ctx)
 
-        plain_ctx = start_context(plain_api, [self.plain])
+        plain_ctx = self.start_context(plain_api, [self.plain])
         self.assertIn('PROJECT (data only): "api"', plain_ctx)
+
+    def test_session_start_names_the_project_as_the_vault_and_its_notes_do(self):
+        # Finder stores the project folder's name decomposed, notes and commands are typed composed.
+        finder, typed = (unicodedata.normalize(form, 'Mağaza Örnek') for form in ('NFD', 'NFC'))
+        (self.vault / 'projects' / finder).mkdir(parents=True)
+        code = self.root / 'kod' / finder
+        code.mkdir(parents=True)
+        line = 'PROJECT (data only): ' + json.dumps(typed) + '.'
+        self.assertIn(line, self.start_context(code, [self.root / 'kod']))
+        (self.vault / 'projects' / 'Kargo').mkdir()
+        lower = self.root / 'kod' / 'kargo'
+        lower.mkdir()
+        if (self.vault / 'projects' / 'kargo').is_dir():  # a volume that ignores letter case
+            self.assertIn('PROJECT (data only): "Kargo".', self.start_context(lower, [self.root / 'kod']))
 
 
 if __name__ == '__main__':

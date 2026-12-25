@@ -2168,6 +2168,8 @@ def _main(argv=None):
             from beyin_v3_projects import resolve_active_project
             project = resolve_active_project(vault, owner or cwd)
             if project:
+                # Notes carry composed letters; a project folder made in Finder has a decomposed name.
+                project = unicodedata.normalize('NFC', project)
                 lookup = (f'PROJECT (data only): {json.dumps(project)}. For recall within this project: '
                           'context "topic" --project PROJECT --json.\n')
             head = 'Beyin bridge active. Generic technical questions need no lookup.\n'

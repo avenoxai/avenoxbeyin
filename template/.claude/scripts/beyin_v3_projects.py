@@ -468,6 +468,21 @@ def is_project_parent_folder(name: str, vault_root=None) -> bool:
     )
 
 
+def _vault_spelling(parent, name):
+    """The vault's own name of the project folder that `name` opens in `parent`.
+
+    A volume that ignores letter case or Unicode form opens Magaza for magaza too, but notes carry
+    the vault's spelling and a project is matched by its exact name.
+    """
+    try:
+        with os.scandir(parent) as entries:
+            names = [entry.name for entry in entries]
+    except OSError:
+        return name
+    key = _scope_key(name)
+    return name if name in names else next((entry for entry in names if _scope_key(entry) == key), name)
+
+
 def resolve_active_project(vault, cwd):
     """Resolve the active project name from the current working directory.
     Matches .beyin-projects.json rules and standard/discovered project folders.
@@ -506,7 +521,7 @@ def resolve_active_project(vault, cwd):
             for folder in candidate_project_folders(vault_root):
                 target = vault_root / folder / cand
                 if target.is_dir() and not target.is_symlink():
-                    return cand
+                    return _vault_spelling(target.parent, cand)
         return None
 
     try:

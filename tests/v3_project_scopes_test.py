@@ -861,6 +861,24 @@ class TestResolveActiveProject(unittest.TestCase):
         outside.mkdir(parents=True)
         self.assertEqual(resolve_active_project(self.vault, outside), 'beta')
 
+    def test_external_folder_takes_the_vaults_own_spelling(self):
+        # A volume that ignores letter case or Unicode form opened the project under the outside
+        # name, and `context --project` with that name matched none of its notes.
+        from beyin_v3_projects import resolve_active_project
+        finder, typed = (unicodedata.normalize(form, 'Mağaza Örnek') for form in ('NFD', 'NFC'))
+        tried = 0
+        for parent, ours, outside in (('🏰 300-Projects', 'Magaza', 'magaza'), ('projects', typed, finder)):
+            (self.vault / parent / ours).mkdir(parents=True)
+            external = Path(self.tmp.name) / 'kod' / outside
+            external.mkdir(parents=True)
+            if not (self.vault / parent / outside).is_dir():
+                continue
+            tried += 1
+            with self.subTest(outside=ascii(outside)):
+                self.assertEqual(ascii(resolve_active_project(self.vault, external)), ascii(ours))
+        if not tried:
+            self.skipTest('this volume tells letter case and Unicode forms apart')
+
     def test_resolve_active_project_missing_json(self):
         import beyin_v3_projects
         cwd = self.vault / 'other' / 'folder'
