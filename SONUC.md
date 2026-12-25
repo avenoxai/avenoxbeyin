@@ -45,10 +45,10 @@
 ## Dışarıda bırakılan
 - Arama sıralaması: 400 soruda ilk 5'te yaklaşık %63. Soru sözcüklerini atmak kazandırmadı, değiştirmedim.
 - Gizlilik kuralı daha sıkı (kişi iki kez sormak zorunda kaldı) ve daha gevşek (14/21 sızdı) yazıldı, ikisini de bıraktım.
-- Tabanda da kalan iki test: `v3_extras_kapak_codex_sandbox_test` ve `v3_uninstall_user_text_test`. Konu dışı.
+- Tam takım üç düzeltmeyle: 533 modülün 531'i geçti, `evaluate_v3.py` 16/16. Kalan ikisi tabanda da kalıyor, konu dışı:
+  `v3_extras_kapak_codex_sandbox_test`, `v3_uninstall_user_text_test`.
 
 ## Bakılmayan
-- Üç düzeltmeyle tam test takımı bu satır yazılırken sürüyordu; ilgili modüller ve `evaluate_v3.py` (16/16) geçti.
 - Windows, macOS, Python 3.14 (3.11, 3.12, 3.13'te yeni testler geçti); gerçek Codex, Antigravity, Pi ve köprü oturumu (yalnız kod ve test).
 - Her istek bir kez soruldu; küçük farklar rastlantı olabilir. Ay yalnız `claude -p` ile yaşandı, ekrandaki görünüm değil.
 - Yeni blokta arama komutunun Windows'taki `py -3` biçimi yazmıyor.
