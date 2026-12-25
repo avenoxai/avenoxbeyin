@@ -165,7 +165,7 @@ def _read_journal(path):
 def current_version(vault):
     path = vault / '.beyin-version'
     try:
-        value = path.read_text(encoding='utf-8').strip() if path.exists() else '0.0.0'
+        value = path.read_text(encoding='utf-8-sig').strip() if path.exists() else '0.0.0'
         version(value)
     except ValueError as exc:
         raise ValueError('.beyin-version is damaged; delete it, then run scripts/install_v3.py from the release '
