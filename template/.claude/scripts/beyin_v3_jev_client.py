@@ -501,9 +501,19 @@ def _refuse_credential(text):
 
     Only the forms the secret filter knows are recognized, also when percent-encoded.
     """
-    from beyin_v3_secrets import _redact_secrets
+    from beyin_v3_secrets import (
+        _PROVIDER_TOKEN_PATTERNS,
+        _redact_secrets,
+        _token_spans,
+        _without_format,
+    )
     for _ in range(3):
-        if _redact_secrets(text, [], False)[1]:
+        positions = []
+        probe = _without_format(text, positions)
+        provider_spans = _token_spans(text, range(len(text)), _PROVIDER_TOKEN_PATTERNS)
+        if len(probe) != len(text):
+            provider_spans.extend(_token_spans(probe, positions, _PROVIDER_TOKEN_PATTERNS))
+        if provider_spans or _redact_secrets(text, [], False, prepared=(probe, positions))[1]:
             raise ValueError('credential_in_setting')
         text = urllib.parse.unquote(text)
 
