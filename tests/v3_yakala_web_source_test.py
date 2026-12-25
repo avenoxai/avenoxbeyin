@@ -4,7 +4,7 @@ Only the DNS answer and the address the socket dials are replaced: the request, 
 HTML-to-text, the cards and `isle` are the real ones. No external network and no installed helper.
 """
 from contextlib import nullcontext
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import re
@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 import urllib.request
 
+from local_server import HTTPServer
 from v3_package_helpers import isolate_user_state
 
 ROOT = Path(__file__).resolve().parents[1]

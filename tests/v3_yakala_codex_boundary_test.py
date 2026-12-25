@@ -18,6 +18,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from local_server import ThreadingHTTPServer
 from tests.v3_yakala_ajan_test import AgentFiles, yakala
 
 
@@ -165,7 +166,7 @@ class CodexNativeReadBoundaryTest(AgentFiles):
                 except Exception as error:
                     errors.append(repr(error))
 
-        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.addCleanup(server.server_close)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()

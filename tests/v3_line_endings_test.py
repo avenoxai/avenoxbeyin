@@ -109,14 +109,28 @@ class LineEndingGateTest(unittest.TestCase):
         self.assertGreater(len(self.managed), 30)
 
     def test_crlf_rewrite_keeps_every_gate_open(self):
-        for name in self.managed:
-            for gate, run in (('install', self.reinstall), ('uninstall', self.uninstall), ('rollback', self.rollback)):
+        # A gate that is open with every file rewritten is open for each of them. One that is not is
+        # tried again file by file, to name the files.
+        for gate, run in (('install', self.reinstall), ('uninstall', self.uninstall), ('rollback', self.rollback)):
+            for name in self.managed:
+                self.crlf(name)
+            try:
+                run()
+                continue
+            except ValueError:
+                pass
+            finally:
+                self.restore()
+            open_for = 0
+            for name in self.managed:
                 with self.subTest(file=name, gate=gate):
                     self.crlf(name)
                     try:
                         run()
+                        open_for += 1
                     finally:
                         self.restore()
+            self.assertLess(open_for, len(self.managed), gate + ' refuses the files only when all are rewritten')
 
     def test_real_change_still_conflicts_on_every_gate(self):
         for name in self.managed:

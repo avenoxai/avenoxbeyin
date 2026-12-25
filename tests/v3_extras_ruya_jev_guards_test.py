@@ -17,6 +17,7 @@ import tempfile
 import threading
 import unittest
 
+from local_server import ThreadingHTTPServer
 from tests.v3_package_helpers import inherited_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +71,7 @@ class Stub:
             def log_message(self, *args):
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         test.addCleanup(self.server.server_close)
         test.addCleanup(self.server.shutdown)
@@ -410,7 +411,7 @@ class RuyaJevGuardsTest(unittest.TestCase):
         port = stub.server.server_address[1]
         squatter = []
         if socket.has_ipv6:
-            class V6(http.server.ThreadingHTTPServer):
+            class V6(ThreadingHTTPServer):
                 address_family = socket.AF_INET6
 
                 def server_bind(self):

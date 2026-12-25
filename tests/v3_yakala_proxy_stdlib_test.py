@@ -9,10 +9,11 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import unittest
 from unittest.mock import patch
 
+from local_server import ThreadingHTTPServer
 from v3_yakala_egress_test import Pages, Upstream, PUBLIC, without_proxies, yakala
 
 

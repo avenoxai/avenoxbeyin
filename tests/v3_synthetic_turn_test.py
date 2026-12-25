@@ -4,7 +4,7 @@
 Every case drives a real temporary install: the installed hook and beyin.py run as subprocesses
 with real lifecycle JSON on stdin, inside an isolated home.
 """
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import hashlib
 import json
 import os
@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 
+from local_server import ThreadingHTTPServer
 from v3_package_helpers import HANG_GUARD, clean_environ, inherited_env, isolated_path, patient_hook
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -106,7 +106,7 @@ def stdout_text(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('-j', '--jobs', type=int, default=8,
-                        help='maximum concurrent test modules (default: up to 8, capped at the CPU count)')
+                        help='maximum concurrent test modules (default: up to 8, capped at one more than the CPUs)')
     parser.add_argument('--shard', nargs=2, type=int, metavar=('INDEX', 'COUNT'),
                         help='run part INDEX of COUNT (one-based)')
     parser.add_argument('--timings', action='store_true',
@@ -145,7 +145,8 @@ def main():
     # Membership depends only on basenames and the record, irrespective of checkout line endings.
     order = sorted(split(sizes, seconds, count)[index - 1],
                    key=lambda name: (seconds.get(name, UNRECORDED), sizes[name]), reverse=True)
-    jobs = min(args.jobs, os.cpu_count() or 1, len(order))
+    # One more than the CPUs: a test module waits for its child processes and the disk a quarter of its time.
+    jobs = min(args.jobs, (os.cpu_count() or 1) + 1, len(order))
     started = time.monotonic()
     failed = []
     selection = f'{len(order)} test modules'

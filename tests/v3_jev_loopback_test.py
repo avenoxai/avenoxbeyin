@@ -1,5 +1,5 @@
 """A loopback advisor endpoint never goes through an HTTP proxy. Offline: loopback servers only."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import unittest
 import urllib.request
 from unittest.mock import patch
 
+from local_server import ThreadingHTTPServer
 from v3_package_helpers import windows_runtime_env
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'template/.claude/scripts'))

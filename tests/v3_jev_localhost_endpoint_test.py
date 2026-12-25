@@ -7,7 +7,7 @@ listens there; any other name is refused. Offline: loopback servers only, and na
 faked so that a lookup of localhost would answer with a documentation (TEST-NET-3) address.
 """
 import base64
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
+from local_server import HTTPServer
 from v3_package_helpers import windows_runtime_env
 
 PUBLIC = '203.0.113.7'  # TEST-NET-3: what a hijacked lookup of localhost answers here

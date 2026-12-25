@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import selectors
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -636,6 +637,11 @@ class IngestServer(ThreadingHTTPServer):
         self._stop_serving = False
         self._serving_done = threading.Event()
         super().__init__(*args, **kwargs)
+
+    def server_bind(self):
+        # HTTPServer.server_bind asks getfqdn(), a DNS lookup that can stall startup.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     @staticmethod
     def _address_key(client_address) -> str:
