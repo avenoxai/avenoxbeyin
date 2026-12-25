@@ -1214,7 +1214,7 @@ def _carry_open_items(target, vault, found, archive_relative):
     # Only the topic in the section the opening shows: one moved to the closed section stays closed.
     end_active = len(content) if closed is None else closed
     own = [start for start in starts if (active or 0) <= start < end_active
-           and content[start:].split('\n', 1)[0].rstrip('\r \t') == OPEN_HEADING]
+           and unicodedata.normalize('NFC', content[start:].split('\n', 1)[0].rstrip('\r \t')) == OPEN_HEADING]
     if own:
         # Append to the topic's own lines, before the next heading of its level or higher.
         start = own[0]
@@ -1228,7 +1228,7 @@ def _carry_open_items(target, vault, found, archive_relative):
         block = OPEN_HEADING + newline + lines
         if active is not None:
             title, lf, section = content[active:closed].partition('\n')
-            if section.strip() == 'Henüz açık bir konu kaydedilmedi.':
+            if unicodedata.normalize('NFC', section.strip()) == 'Henüz açık bir konu kaydedilmedi.':
                 # The starter sentence goes only as the section's whole body.
                 content = content[:active] + title + lf + content[active + len(title + lf + section):]
                 closed = None if closed is None else active + len(title + lf)
