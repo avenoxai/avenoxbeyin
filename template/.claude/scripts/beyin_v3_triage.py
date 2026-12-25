@@ -13,8 +13,6 @@ from beyin_v3_hygiene import (
     fold,
     sensitive_excluded,
     companion_names,
-    INBOX_WORDS,
-    _inbox_folder,
     CODE_DIRS,
     inbox_report,
     read_head,
@@ -26,7 +24,7 @@ DATE_PATTERN = re.compile(r'(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d
 
 def _is_safe_file(path: Path, onerror=None) -> bool:
     name = path.name
-    if name.startswith('.') or name.endswith('~') or name == '.gitkeep':
+    if name.startswith('.') or name.endswith('~'):
         return False
     if onerror is not None:
         try:
@@ -174,7 +172,7 @@ def _path_key(path: Path) -> tuple:
             return (str(path).lower(),)
 
 
-def _find_top_matching_dirs(vault: Path, matcher, extra_exact: tuple[str, ...] = (), onerror=None) -> list[Path]:
+def _find_top_matching_dirs(vault: Path, matcher, onerror=None) -> list[Path]:
     vault = Path(vault).resolve()
     matched = []
     seen = set()
@@ -190,7 +188,7 @@ def _find_top_matching_dirs(vault: Path, matcher, extra_exact: tuple[str, ...] =
         if name.startswith('.') or sensitive_excluded(name) or name in CODE_DIRS:
             continue
         folded = fold(name)
-        matches = matcher(name, folded) or folded in extra_exact
+        matches = matcher(name, folded)
         if onerror is not None and not matches:
             continue
         try:
@@ -380,8 +378,6 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
     open_tasks = []
     stale_tasks = []
     undated_tasks = []
-    seen_dirs = set()
-    task_folders = []
     seen_files = set()
 
     # Only exception classes leave this scanner: unreadable source names or raw
@@ -395,15 +391,8 @@ def scan_stale_tasks(vault: Path, now: float, stale_days: int = 14, state: Path 
         return (dir_key(name) not in excluded and dir_key(name) not in root_excluded
                 and ('task' in folded or 'gorev' in folded))
 
-    for folder in _find_top_matching_dirs(vault, is_task_dir, onerror=scan_error):
-        try:
-            res = folder.resolve()
-            key = _path_key(res)
-            if key not in seen_dirs:
-                seen_dirs.add(key)
-                task_folders.append(res)
-        except OSError as exc:
-            scan_error(exc)
+    task_folders = _find_top_matching_dirs(vault, is_task_dir, onerror=scan_error)
+    seen_dirs = {_path_key(folder) for folder in task_folders}
 
     for starter in ('tasks', '500-Tasks', 'Görevler', '✅ 500-Tasks'):
         if dir_key(starter) in excluded or dir_key(starter) in root_excluded:
@@ -752,25 +741,13 @@ def scan_knowledge_digest(vault: Path, now: float, digest_days: int = 7, state: 
     vault = Path(vault).resolve()
     excluded, root_excluded = _scan_exclusion_keys(vault, state)
     recent_items = []
-    seen_dirs = set()
-    knowledge_folders = []
     seen_files = set()
 
     def is_knowledge_dir(name: str, folded: str) -> bool:
         return 'knowledge' in folded or 'bilgi' in folded or 'decision' in folded or 'karar' in folded
 
-    for folder in _find_top_matching_dirs(
-        vault, is_knowledge_dir,
-        extra_exact=('knowledge', '500-knowledge', 'decisions', 'bilgiler', 'kararlar')
-    ):
-        try:
-            res = folder.resolve()
-            key = _path_key(res)
-            if key not in seen_dirs:
-                seen_dirs.add(key)
-                knowledge_folders.append(res)
-        except OSError:
-            pass
+    knowledge_folders = _find_top_matching_dirs(vault, is_knowledge_dir)
+    seen_dirs = {_path_key(folder) for folder in knowledge_folders}
 
     for starter in ('knowledge', '🧠 500-Knowledge', '500-Knowledge', 'decisions'):
         f = vault / starter
