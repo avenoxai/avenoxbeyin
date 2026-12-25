@@ -36,8 +36,6 @@ new VERSION as usual, and a 3.38.0 package that differs from 3.37.0 needs its ow
 - #2731: a client that splits on LF usually has the CR in the old and the new text. That edit works today and would be
   refused (tried). The case it repairs only leaves one different line end.
 
-No shared helper is proposed: no lines repeat across these changes.
-
 ## Tests (Linux, Python 3.11 and 3.13), all green at the end
 - After the first four: 134 modules on each version (all Yakala, companion, Rüya and mutation ones, and the note writers).
   Three first failed on both only because of how I started them (import path, a missing variable); started right they pass.
@@ -53,11 +51,9 @@ No shared helper is proposed: no lines repeat across these changes.
 
 ## Known, old, left as it is
 - A task that quotes a whole Git conflict in a code block is refused, before and now; the message says "resolve the merge".
-- `pinned_view` still shows no mark when the room is 1 to 26 characters short.
 - A run killed between journal and rename by an older version can still write its unreadable task at the next sync.
 
 ## Not checked
 - Real Windows and macOS, Python 3.12 and 3.14, the full suite, real sites, a real Rüya run.
 - None of the 14 has an issue of its own: they only refer to #113, #1239, #1464, #1534 and #1680, older reports by others
   about other problems. So there is no `replies/issue-<n>.md`; #1534 and #1680 stay open.
-- Nothing asked for an approval. No comment was written on GitHub.
