@@ -49,9 +49,10 @@ _NO_LEARNING = _pattern(
     r"(?:(?:kalici\s+)?(?:öğrenim|ogrenim|ders)(?:ler)?\s+)?"
     r"(?:yok(?:tur)?|hi[çc]\s+yok|hi[çc]biri|bulunmuyor|bulunmadi|none|nothing|no|n/?a|-+)"
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
-# On a one-line summary the reason or the next sentence follows the answer: "Öğrenilen: yok, rutin iş. Testler geçti."
-# "No. 5" is a number, not that answer.
-_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d).*", re.I)
+# The reason or the next sentence can follow the answer on its line: "Öğrenilen: yok, rutin iş. Testler geçti."
+# "No. 5" is a number, not that answer, and "yok, ama ..." goes on to a lesson.
+_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d)"
+                                 r"(?!(?:ama|ancak|fakat|yaln[ıi]z(?:ca)?|but|except)\b).*", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
 _OPENING_SOURCE_LIMIT = 8
@@ -85,7 +86,7 @@ def receipt_learning(summary, *, inline=False):
             # or a template into a lesson. Keep the original for exact grouping.
             content = re.sub(r'<!--.*?(?:-->|$)', '', original) if '<!--' in original else original
             content = ''.join(c for c in content if unicodedata.category(c) != 'Cf').strip(".!*_` ").strip()
-            if inline and (alone := _INLINE_NO_LEARNING.fullmatch(content)):
+            if alone := _INLINE_NO_LEARNING.fullmatch(content):
                 content = alone[1]
                 if alone['end'] not in '.!':
                     kinds.add('none')  # the reason stands after a comma or a dash instead of in brackets
