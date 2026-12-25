@@ -882,7 +882,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         # Presence file
         presence_dir = self.vault / '.presence'
         presence_dir.mkdir(parents=True)
-        (presence_dir / 'agent-1.json').write_text(json.dumps({'heartbeat': self.now - 300}), encoding='utf-8')
+        (presence_dir / ('a' * 24 + '.json')).write_text(json.dumps(
+            {'schema': 1, 'session': 'a' * 24, 'harness': 'codex', 'last_at': self.now - 300, 'state': 'b' * 32}),
+            encoding='utf-8')
 
         report = triage_module.scan_companion(self.vault, now=self.now)
         self.assertEqual(report['rules_count'], 4)

@@ -70,20 +70,9 @@ class TriagePresenceContractTests(unittest.TestCase):
         )
         # No timestamp field at all: must NOT fall back to fresh mtime
         (pdir / 'empty-marker.json').write_text('{}', encoding='utf-8')
-        # Future legacy heartbeat
-        (pdir / 'future-legacy.json').write_text(json.dumps({'heartbeat': self.now + 3600}), encoding='utf-8')
 
         report = triage.scan_companion(self.vault, self.state_local, now=self.now)
         self.assertEqual(report['active_presence'], 0)
-
-    def test_legacy_heartbeat_remains_supported(self):
-        pdir = self.vault / '.presence'
-        pdir.mkdir(exist_ok=True)
-        (pdir / 'agent-1.json').write_text(json.dumps({'heartbeat': self.now - 300}), encoding='utf-8')
-        (pdir / 'agent-stale.json').write_text(json.dumps({'heartbeat': self.now - 7200}), encoding='utf-8')
-        report = triage.scan_companion(self.vault, self.state_local, now=self.now)
-        self.assertEqual(report['active_presence'], 1)
-
 
 if __name__ == '__main__':
     unittest.main()
