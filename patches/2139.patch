@@ -1,9 +1,22 @@
 Problem: with #2139 a rebase that git abandons halfway (a file in use) says "did not start"; whoever then commits deletes notes on every device. The stash step of #2141 opens an editor.
-Fix: name the half changed state, say not to commit and give "git reset --hard" (the tree was clean just before); a next step for index.lock; doctor records rebase_failed; commit -m. Covers #2139 and #2141.
+Fix: name the half changed state, say not to commit, to copy fresh edits away and then "git reset --hard", only when git could not replace a file; a next step for index.lock; doctor records rebase_failed; commit -m. Covers #2139 and #2141.
 Untested: applying it to the real template/.claude (only "git apply --check"; the tests ran on a copy whose .claude folder is renamed), a file held open on Windows (tried with a read-only folder on Linux).
 
+diff --git a/docs/v3/DEVICES.md b/docs/v3/DEVICES.md
+index def2ce1..93dec31 100644
+--- a/docs/v3/DEVICES.md
++++ b/docs/v3/DEVICES.md
+@@ -85,7 +85,7 @@ python3 beyin.py devices --sync-once          # fetch/rebase + yerel beyin sync
+ python3 beyin.py devices --sync-once --push   # temizse yereli de uzak depoya gönder
+ ```
+ 
+-- Git rebase'i hiç başlatamazsa (ör. yarıda kalan bir git sürecinden `.git/index.lock` kalmışsa) `--sync-once` çakışma bildirmez; `git rebase did not start:` ile Git'in kendi hata satırını verir.
++- Git rebase'i hiç başlatamazsa (ör. yarıda kalan bir git sürecinden `.git/index.lock` kalmışsa) `--sync-once` çakışma bildirmez; `git rebase did not start:` ile Git'in kendi hata satırını verir. Git kullanımda olan bir dosya yüzünden yarıda durduysa bunu ve nasıl geri dönüleceğini söyler; o arada commit atma.
+ - `--sync-once` arka plan işi kurmaz, kirli çalışma ağacını sessizce commit/stash etmez (`dirty_worktree`, çıkış `2`) ve rebase çakışmasını sessizce ezmez (`conflict`, çıkış `2` + elle çözüm adımları).
+ - `--sync-once` rebase'ten önce uzak depodan gelen değişikliğe bakar. Not düzenlemesinin üretmediği şu girdiler varsa hiçbir dosyaya dokunmadan durur (`unsafe_incoming`, çıkış `2`, yollar `unsafe_paths` içinde): sembolik bağ ya da alt modül (`link`, `submodule`); Yakala'nın bu makinede kalan `.ham/` ve `Yakala/dosyalar/` klasörlerindeki yollar (`yakala_local`); vault kökünde yeni bir Python modülü (`*.py`, `*.pyc`, `*.so`, `*.pyd` ya da `__init__` dosyası taşıyan bir paket klasörü), `yt-dlp.conf`, `.npmrc`, `package.json`, herhangi bir yerde yeni bir `node_modules/`, `__pycache__/` ya da `*.pyc` dosyası (`launch_file`); bu makinenin izlemediği ve `.gitignore` kurallarıyla dışarıda tuttuğu bir yol (yeni gelen ya da bu makinenin takipten çıkardığı), örneğin kurulum dosyaları ve `.claude/settings.local.json` (`ignored_here`). Bu durumda `git log --stat HEAD..@{u}` ile gelen commit'lere bak ve yolları gönderen cihazda kaldır. Zaten izlenen dosyalardaki değişiklikler ve silmeler bu kontrole takılmaz. Python önbelleğini (`__pycache__/`, `*.pyc`) Git'e koyma; `MULTI-MACHINE.md`'deki önerilen `.gitignore` onu dışarıda tutar. Kontrol Beyin'in kendi girdilerine bakar; ajan istemcilerinin kendiliğinden okuduğu başka kök dosyaları (örneğin `.mcp.json`, `.envrc`) incelemez.
+ - `computers` kademesinde `devices`, `devices --plan --level computers`, `devices --sync-once` ve `doctor`, yerel Git sorgusu bekleyen stash girdileri bulursa sayılarını bildirir. Stash mesajları ve stash içindeki dosya adları gösterilmez.
 diff --git a/template/.claude/scripts/beyin_v3_devices.py b/template/.claude/scripts/beyin_v3_devices.py
-index f1a16ea..468cbf0 100644
+index f1a16ea..a273835 100644
 --- a/template/.claude/scripts/beyin_v3_devices.py
 +++ b/template/.claude/scripts/beyin_v3_devices.py
 @@ -428,7 +428,7 @@ def _conflict_steps(vault):
@@ -15,27 +28,34 @@ index f1a16ea..468cbf0 100644
  
  
  def _stash_warning(count):
-@@ -920,6 +920,15 @@ def _run_sync_once(vault, state, *, push, sync_callback):
+@@ -920,6 +920,22 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                  lines = [line.strip() for line in rebased_proc.stderr.splitlines()]
                  reason = next((line[:400] for line in lines if line.startswith(('error:', 'fatal:'))),
                                _short_err(rebased_proc))
-+                _write_last_sync(state, {'status': 'rebase_failed'})
-+                if _git(vault, 'status', '--porcelain', local_only=True).stdout.strip():
-+                    # The tree was clean a moment ago: git replaced some files and could not replace one
-+                    # that is in use. A commit now would delete notes on every device.
-+                    raise DevicesError('git stopped halfway and left files half changed. Do not commit them. Close '
-+                                       'the program that uses the file, run `git reset --hard` to put your last '
-+                                       'commit back, then try again. Git said: ' + reason)
++                try:
++                    _write_last_sync(state, {'status': 'rebase_failed'})
++                except OSError:
++                    pass  # a full disk must not hide the reason below
++                if (re.search(r'error: unable to (?:unlink|create|write)', rebased_proc.stderr)
++                        and _git(vault, 'status', '--porcelain', local_only=True).stdout.strip()):
++                    # Git replaced some files, then met one that is in use. A commit now would delete notes
++                    # on every device. (A note edited during the fetch is refused before anything changes.)
++                    raise DevicesError(
++                        'git stopped halfway and left files half changed. Do not commit them: that would delete '
++                        'notes on your other devices. Close the program that uses the file. Copy any note you '
++                        'edited in the last minutes to another folder. Then run `git reset --hard` to put your '
++                        'last commit back. New files listed by `git status` after that came from the other '
++                        'device: commit them and try again. Git said: ' + reason)
 +                if 'index.lock' in reason:
 +                    reason += ' Close other Git programs; if none is running, delete that file.'
                  raise DevicesError('git rebase did not start: ' + reason)
              result = {
                  'status': 'conflict',
 diff --git a/tests/v3_devices_test.py b/tests/v3_devices_test.py
-index 9626fbe..3598abb 100644
+index 9626fbe..c54d85a 100644
 --- a/tests/v3_devices_test.py
 +++ b/tests/v3_devices_test.py
-@@ -647,6 +647,33 @@ runpy.run_path(sys.argv[0], run_name='__main__')
+@@ -647,6 +647,55 @@ runpy.run_path(sys.argv[0], run_name='__main__')
          self.assertIn("git rebase did not start", out + err)
          self.assertIn("index.lock", out + err)
  
@@ -59,12 +79,34 @@ index 9626fbe..3598abb 100644
 +            return subprocess.CompletedProcess(args, 1, '', "error: unable to unlink old 'zz.md': Permission denied\n")
 +
 +        with mock.patch.object(devices, '_git', side_effect=held), self.assertRaisesRegex(
-+                devices.DevicesError, 'Do not commit.*git reset --hard.*unable to unlink'):
++                devices.DevicesError, 'Do not commit.*Copy any note.*git reset --hard.*unable to unlink'):
 +            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
 +        self.assertEqual(devices._read_last_sync(state_b)['status'], 'rebase_failed')
 +        git(vault_b, "reset", "-q", "--hard")
 +        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "from B\n")
 +        self.assertTrue(devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)['rebased'])
++
++    def test_a_note_edited_during_the_fetch_is_never_told_to_be_reset(self):
++        _, (vault_a, _), (vault_b, state_b) = self.setup_bare_pair()
++        devices.apply(vault_b, state_b, {"level": "computers"})
++        (vault_a / "shared.md").write_text("from A\n", encoding="utf-8")
++        git(vault_a, "commit", "-qam", "A")
++        git(vault_a, "push", "-q")
++        (vault_b / "local.md").write_text("from B\n", encoding="utf-8")
++        git(vault_b, "add", "local.md")
++        git(vault_b, "commit", "-q", "-m", "B")
++        real = devices._git
++
++        def edited(vault, *args, **kwargs):
++            if args[0] == 'rebase':
++                (vault_b / "local.md").write_text("just written\n", encoding="utf-8")
++            return real(vault, *args, **kwargs)
++
++        with mock.patch.object(devices, '_git', side_effect=edited), self.assertRaisesRegex(
++                devices.DevicesError, 'did not start: error: cannot rebase') as caught:
++            devices._run_sync_once(vault_b, state_b, push=False, sync_callback=None)
++        self.assertNotIn('reset', str(caught.exception))
++        self.assertEqual((vault_b / "local.md").read_text(encoding="utf-8"), "just written\n")
 +
      def test_sync_once_reports_busy_when_lock_is_held(self):
          _, (vault_a, state_a), _ = self.setup_bare_pair()
