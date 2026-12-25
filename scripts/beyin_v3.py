@@ -3519,6 +3519,9 @@ def main(argv=None, return_result=False, outside_check=True):
                                                         set(configured_excluded) | set(result['excluded_components']))
                 if missing:
                     result['hook_registrations_missing'] = missing
+                    named = {row['file'] for row in missing}  # one deleted hook file is one problem, not two
+                    result['katman']['degisen_yonetilen'] = [
+                        row for row in result['katman']['degisen_yonetilen'] if row['path'] not in named]
             except Exception:  # a half-applied update must never hide the rest of doctor
                 pass
             if result.get('hook_ownership'):
