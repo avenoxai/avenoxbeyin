@@ -510,6 +510,13 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                 for path, content in {**before, **receipt_bytes}.items():
                     self.assertEqual(path.read_bytes(), content)
 
+    def retire(self, source):
+        """Keep a receipt out of the views, as the V2 history does; a V3 receipt is never on that list."""
+        retired = patch('beyin_v3_projections.historical_receipts', return_value={source})
+        retired.start()
+        self.addCleanup(retired.stop)
+        return retired
+
     @unittest.skipUnless(os.name == 'posix', 'Directory fsync barriers require POSIX')
     def test_archive_directory_barriers_precede_replacement_and_retirement(self):
         import stat
@@ -520,8 +527,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                 self.damage_view()
                 original = self.view.read_bytes()
                 if retire:
-                    (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
-                        'receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md']}))
+                    self.retire('receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md')
                 flushed = set()
                 events = []
                 fsync, replace, unlink = os.fsync, os.replace, os.unlink
@@ -565,8 +571,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                     self.damage_view()
                     original = self.view.read_bytes()
                     if retire:
-                        (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [
-                            'receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md']}))
+                        retired = self.retire('receipts/' + hashlib.sha256(b'initial').hexdigest() + '.md')
                     with self.engine.store._connect() as db:
                         tracked = db.execute('SELECT hash FROM receipt_views WHERE path=?', ('knowledge/v3/outcomes.md',)).fetchone()
                     fsync = os.fsync
@@ -581,7 +586,8 @@ class ReceiptViewIsolationTest(unittest.TestCase):
                     self.assertTrue(any(w['reason'] == 'receipt view recovery failed; preserved' for w in result['warnings']))
                     with self.engine.store._connect() as db:
                         self.assertEqual(db.execute('SELECT hash FROM receipt_views WHERE path=?', ('knowledge/v3/outcomes.md',)).fetchone(), tracked)
-                    (self.state / 'v2-migration.json').unlink(missing_ok=True)
+                    if retire:
+                        retired.stop()
 
     def test_write_diagnostics_are_bounded_with_malformed_sources_and_view_warning(self):
         self.damage_view()
@@ -692,7 +698,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         result = self.engine.receipt('private-ref', 'HIDDEN_RETIRED_RECEIPT', ['knowledge/v3/outcomes.md'], 'codex')
         # Adopt regenerated views, then retire them through the historical migration boundary.
         self.engine.sync(recover_views=True)
-        (self.state / 'v2-migration.json').write_text(json.dumps({'historical_receipts': [result['source']]}))
+        self.retire(result['source'])
         self.engine.sync()
         self.write('knowledge/v3/outcomes.md', 'Nebula calibration CLEAN_REUSED_NOTE')
         self.engine.sync()
@@ -709,8 +715,7 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         result = self.engine.receipt('private-ref', 'HIDDEN_RETIRED_RECEIPT',
                                      ['knowledge/v3/outcomes.md'], 'codex')
         self.engine.sync(recover_views=True)
-        migration = {'historical_receipts': [result['source']]}
-        (self.state / 'v2-migration.json').write_text(json.dumps(migration))
+        self.retire(result['source'])
         self.engine.sync()
         self.write('knowledge/v3/outcomes.md', 'Nebula calibration CLEAN_REUSED_NOTE')
         self.engine.sync()
@@ -718,7 +723,6 @@ class ReceiptViewIsolationTest(unittest.TestCase):
         # index. The immutable receipt must not regain its private summary.
         self.state = self.root / 'rebuilt-state'
         self.state.mkdir()
-        (self.state / 'v2-migration.json').write_text(json.dumps(migration))
         self.engine = subject.SyncEngine(self.vault, self.state)
         self.engine.sync()
         self.assertIn('knowledge/v3/outcomes.md', [r['source'] for r in self.records()])

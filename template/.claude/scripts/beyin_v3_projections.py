@@ -573,7 +573,8 @@ def external_work_reason(event):
     if (not isinstance(ident, str) or not isinstance(summary, str)
             or event.get('refs') != ['receipts/' + hashlib.sha256(ident.encode()).hexdigest() + '.md']):
         return None
-    first, separator, _ = summary.partition('\n\n')
+    # A CRLF checkout (core.autocrlf) of the receipt keeps its line endings in the summary.
+    first, separator, _ = summary.replace('\r\n', '\n').partition('\n\n')
     if separator and first.startswith(EXTERNAL_REASON_PREFIX):
         return first[len(EXTERNAL_REASON_PREFIX):].strip() or None
     return None
@@ -1639,6 +1640,8 @@ def historical_receipts(state):
 
     The marker is written once and only this list is read again. A damaged one raises a
     ValueError that names the file; sync checks it first and leaves the views as they are.
+    A receipt named <hash>.md is V3's own: another machine synced it here before this machine's
+    first install, which listed it all the same. It belongs in the views.
     """
     migration = Path(state) / 'v2-migration.json'
     if not os.path.lexists(migration):
@@ -1652,7 +1655,7 @@ def historical_receipts(state):
         raise ValueError('damaged v2-migration.json in the runtime state (' + type(exc).__name__ + ': ' +
                          str(exc)[:160] + '); receipt views left unchanged. Restore it from a backup of the '
                          'state folder; beyin.py doctor names it.') from None
-    return set(historical)
+    return {name for name in historical if not re.fullmatch(r'receipts/[0-9a-f]{64}\.md', name)}
 
 
 def receipt_view_plan(engine, db, warnings):
