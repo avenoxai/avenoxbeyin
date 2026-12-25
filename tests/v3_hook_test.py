@@ -1323,6 +1323,20 @@ class HookInstallerTest(unittest.TestCase):
         self.assertTrue(continued({'executionNum': 2}))
         self.assertTrue(continued({'executionNum': 0, 'continuationActive': True}))
 
+    def test_antigravity_opening_pre_invocation_keeps_the_kaydetme_opt_out(self):
+        # A conversation without a start marker (no native SessionStart, or one swept after a day)
+        # opens at its first PreInvocation, so no UserPromptSubmit carries that message's opt-out.
+        self.seed()
+        note = str((self.vault / 'notes/task.md').resolve())
+        for session, prompt, decision in (('agy-opening-optout', '[kaydetme] fix the note', 'stop'),
+                                          ('agy-opening-plain', 'fix the note', 'continue')):
+            with self.subTest(prompt=prompt):
+                self.invoke({'hookEventName': 'PreInvocation', 'conversationId': session, 'invocationNum': 0,
+                             'lastUserInput': prompt}, 'antigravity', extra=['--event', 'PreInvocation'])
+                self.assertEqual(self.agy_tool(session, 'write_file', {'Path': note, 'Content': 'x'}), {})
+                stop = {'hookEventName': 'Stop', 'conversationId': session, 'fullyIdle': True, 'lastUserInput': prompt}
+                self.assertEqual(self.invoke(stop, 'antigravity', extra=['--event', 'Stop'])['decision'], decision)
+
     def test_antigravity_abnormal_stop_respects_termination_reason_and_error(self):
         # Antigravity Stop payloads carry terminationReason and error; abnormal/terminal stops
         # must return {"decision":"stop"} without spawning a worker or clearing .edited.
