@@ -415,7 +415,8 @@ _XML_SECRET_NAME = (
 )
 _XML_SECRET = re.compile(
     r"(?i)<(?P<xmltag>" + _XML_SECRET_NAME + r")(?:[ \t][^<>\r\n]{0,256})?(?<!/)>"
-    r"[ \t]*(?P<redact>[^<>\s]{8,})[ \t]*</(?P=xmltag)[ \t]*>"
+    r"[ \t\r\n]{0,64}(?:<!\[CDATA\[[ \t\r\n]{0,64}(?P<cdata_redact>(?:(?!\]\]>)[^\s]){8,})[ \t\r\n]{0,64}\]\]>"
+    r"|(?P<redact>[^<>\s]{8,}))[ \t\r\n]{0,64}</(?P=xmltag)[ \t]*>"
 )
 
 # Blanks between two arguments of a command, also over a backslash at the end of a line.
@@ -1271,7 +1272,8 @@ def _match_span(pattern, text, match):
             start, stop = start + 1, stop - 1
         return None if _is_table_text(text[start:stop]) else (start, stop)
     if pattern is _XML_SECRET:
-        start, stop = match.start('redact'), match.end('redact')
+        group = 'cdata_redact' if match.group('cdata_redact') is not None else 'redact'
+        start, stop = match.start(group), match.end(group)
         return None if _is_placeholder(text[start:stop], min_len=8) else (start, stop)
     if pattern is _CURL_USER or pattern is _CURL_PROXY:
         start, stop = match.start('redact'), match.end('redact')
