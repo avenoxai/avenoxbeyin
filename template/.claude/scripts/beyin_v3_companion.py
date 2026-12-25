@@ -1223,7 +1223,7 @@ _LINE_START = r'(?:^|(?<=\A\ufeff))'
 _ACTIVE_THREADS = re.compile(r'(?im)' + _LINE_START +
                              r'## (?:(?:Active|Open)(?:[ \t][^\n]*)?|Aktif[^\n]*|A[çc][ıi]k(?:[ \t][^\n]*)?)\s*$')
 # `Kapanması gereken işler` and `Kapanacaklar` are open work.
-_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan(?!ma|aca)|Kapalı)')
+_CLOSED_THREADS = re.compile(r'(?im)' + _LINE_START + r'## (?:Closed|Kapan(?!ma(?:s[ıi] gerek|m[ıi]ş|yan)|aca)|Kapalı)')
 # Topics the user put aside (#1284): not opened, not archived. Only a heading that says just that:
 # "Bekleyen işler" or "Beklemede olmayan işler" lists things to do, so it stays in the opening.
 PARKED_THREADS = re.compile(

@@ -52,7 +52,7 @@ _COMPANION_STRUCTURAL_FILES = frozenset({
     'Core.md', 'Soul.md', 'Kurallar.md', 'Kurallar-Detay.md', 'Last-Session.md', 'Threads.md', 'Journal.md', 'Kararlar.md',
 })
 _NON_CONTENT_NOTES = frozenset({'knowledge/index.md', 'knowledge/log.md'})
-_CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan(?!ma|aca)|Kapal[ıi])')
+_CLOSED_THREADS_HEADING = re.compile(r'(?im)^##[ \t]+(?:Closed|Kapan(?!ma(?:s[ıi] gerek|m[ıi]ş|yan)|aca)|Kapal[ıi])')
 _PLACEHOLDER_ENTRIES = frozenset({'', '-', '—', '(none)', 'none', '(yok)', 'yok'})
 _POINTER_LINE = re.compile(r'^(?:Ar[şs]iv(?:lenen metin)?|Archive(?:d text)?):', re.IGNORECASE)
 _ISO_DAY_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
