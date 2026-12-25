@@ -156,9 +156,10 @@ def sayi_metni(deger, basamak=1):
 def cmd_guvenli(metin):
     """Windows'ta agy bir .cmd sarmalayıcıysa cmd.exe bazı karakterleri yorumlar ve satır
     sonunda komutu keser. Bu durumda istek metni tek satıra ve güvenli karakterlere indirilir."""
-    degis = {'"': "'", "%": " percent", "&": " and ", "|": "/", "<": "(", ">": ")", "^": ""}
+    degis = {'"': "'", "%": " percent", "!": "", "&": " and ", "|": "/", "<": "(", ">": ")", "^": ""}
     for eski, yeni in degis.items():
         metin = metin.replace(eski, yeni)
+    metin = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in metin)
     return " ".join(metin.split())
 
 
@@ -412,7 +413,7 @@ def ffmpeg_boru(komut, kareler, gunluk, zaman_asimi=600):
     ffmpeg takılırsa (yazma ya da bekleme) zaman aşımında durdurulur ve None döner."""
     with open(gunluk, "wb") as hata_dosyasi:
         surec = subprocess.Popen(komut, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                 stderr=hata_dosyasi)
+                                 stderr=hata_dosyasi, env=cocuk_ortami())
 
         def yaz():
             try:
@@ -522,7 +523,8 @@ def _ffmpeg(komut, gunluk, zaman_asimi):
         with open(gunluk, "ab") as hata_dosyasi:
             try:
                 return subprocess.run(k, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                      stderr=hata_dosyasi, timeout=zaman_asimi, check=False).returncode
+                                      stderr=hata_dosyasi, timeout=zaman_asimi, check=False,
+                                      env=cocuk_ortami()).returncode
             except subprocess.TimeoutExpired:
                 return None
             except OSError as hata:
@@ -563,7 +565,8 @@ def _kaynakta_paket_var(ffprobe, kaynak, bicim, akis, esik, zaman_asimi=120):
              "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", *kaynak_girdisi(kaynak, bicim)]
     try:
         surec = subprocess.Popen(komut, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                 env=cocuk_ortami())
     except OSError:
         return None
     zamanlayici = threading.Timer(zaman_asimi, surec.kill)
@@ -833,6 +836,8 @@ def agy_cagir(komut, cwd, log, err, zaman_asimi, girdi=None):
 def agy_komutu(agy, model, istem, zaman_asimi):
     """Model dosyayı yalnız okur: plan kipinde düzenleme araçları kapalı, komutlar agy'nin kum havuzunda.
     Kullanıcının kayıtlı kipi (ör. accept-edits) bu çağrıya geçmez. İstem -p'nin değeridir, en sonda kalır."""
+    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model):
+        raise Hata(f"Geçersiz model adı: {model!r}. Yalnız harf, rakam ve . _ : / - kullan.")
     if Path(agy).suffix.lower() in (".cmd", ".bat"):
         istem = cmd_guvenli(istem)
     return [agy, "--model", model, "--mode", "plan", "--sandbox", "--output-format", "stream-json",
