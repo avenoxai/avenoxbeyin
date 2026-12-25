@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+import tomllib
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -626,16 +627,16 @@ class OfflineUpdateTest(unittest.TestCase):
                 else:
                     self.assertEqual(config.read_bytes(), original)
 
-    def test_rollback_still_refuses_an_edited_codex_config_the_update_changed(self):
+    def test_rollback_keeps_a_table_added_to_a_codex_config_the_update_changed(self):
         config = self.vault / '.codex/config.toml'
         # A switch in another table is not Codex's: the update adds [features], so there is something to undo.
         config.write_bytes(b'[demo]\nhooks = true\n')
         self.module.update(self.vault, self.state, self.package)
-        edited = config.read_bytes() + b'\n[mcp_servers.demo]\ncommand = "x"\n'
-        config.write_bytes(edited)
-        with self.assertRaisesRegex(ValueError, r'rollback conflict: changed managed file \.codex/config\.toml'):
-            self.module.rollback(self.vault, self.state)
-        self.assertEqual(config.read_bytes(), edited)
+        self.assertIn(b'[features]', config.read_bytes())
+        config.write_bytes(config.read_bytes() + b'\n[mcp_servers.demo]\ncommand = "x"\n')
+        self.assertEqual(self.module.rollback(self.vault, self.state)['kept_user_text'], ['.codex/config.toml'])
+        self.assertEqual(tomllib.loads(config.read_text(encoding='utf-8')),
+                         {'demo': {'hooks': True}, 'mcp_servers': {'demo': {'command': 'x'}}})
 
     def test_rollback_keeps_new_mtime_of_merged_settings(self):
         import os, time
