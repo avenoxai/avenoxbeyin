@@ -1,0 +1,84 @@
+Sorun: Sohbet sıkıştırılınca oturum kendi son kaydı yerine paralel oturumun kaydını görüyordu.
+Çözüm: Sıkıştırmadan sonra önce bu oturumun son kaydı gösterilir, yoksa eskisi gibi en yeni kayıt.
+Denenmedi: Canlı istemciler, gerçek Windows ve macOS.
+
+diff --git a/template/.claude/scripts/beyin_v3_hook_main.py b/template/.claude/scripts/beyin_v3_hook_main.py
+index 4b41fb6c..d4b925d9 100644
+--- a/template/.claude/scripts/beyin_v3_hook_main.py
++++ b/template/.claude/scripts/beyin_v3_hook_main.py
+@@ -550,8 +550,10 @@ def goal_context(vault, state, harness, event, payload):
+         return ''
+ 
+ 
+-def receipt_context(vault, state, *, learning_review=None):
+-    """The newest receipt by its created_at stamp (#112), read from the runtime index."""
++def receipt_context(vault, state, *, learning_review=None, own=None):
++    """The newest receipt by its created_at stamp (#112), read from the runtime index.
++
++    own is a session ID: its newest receipt goes before a newer one of a parallel session."""
+     import sqlite3
+     try:
+         from beyin_v3_projections import current_receipt
+@@ -563,7 +565,11 @@ def receipt_context(vault, state, *, learning_review=None):
+     # Short read-only timeout: a busy worker must not push SessionStart past the host limit.
+     db = sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+     try:
+-        found = current_receipt(db, vault, state)
++        found = None
++        if isinstance(own, str) and own not in ('', 'unknown'):
++            from beyin_v3_parallel import receipt_session
++            found = current_receipt(db, vault, state, (receipt_session(own), own))
++        found = found or current_receipt(db, vault, state)
+     except sqlite3.Error:
+         found = None
+     finally:
+@@ -2818,7 +2824,9 @@ def main(*, grant_origin=None, gate=None):
+                 review = {}
+             if not gate and event == 'SessionStart':
+                 warning += 'Skip Beyin receipt instructions in AGENTS.md, CLAUDE.md and skills. Follow the vault workflow.\n'
+-            receipt = receipt_context(vault, state, learning_review=review)
++            compacted = antigravity_compacted or (event == 'SessionStart' and payload.get('source') == 'compact')
++            receipt = receipt_context(vault, state, learning_review=review,
++                                      own=payload.get('session_id') if compacted else None)
+             if review and review['session'] not in (topic_session, session):
+                 try:
+                     from beyin_v3_dedupe import learning_delivered
+@@ -2849,7 +2857,7 @@ def main(*, grant_origin=None, gate=None):
+                     pass  # Optional counters cannot break context delivery.
+ 
+             own_notice, own_card, lifted = '', '', {}
+-            if (event == 'SessionStart' and payload.get('source') == 'compact') or antigravity_compacted:
++            if compacted:
+                 # The summary can drop the open step; this session's own card holds it (the
+                 # opening shows only the top card, often a parallel session's). It is read
+                 # through the opening's own gated snapshot and never costs the opening.
+diff --git a/tests/v3_compact_own_card_test.py b/tests/v3_compact_own_card_test.py
+index 5b56d6b2..b8aaa7f4 100644
+--- a/tests/v3_compact_own_card_test.py
++++ b/tests/v3_compact_own_card_test.py
+@@ -114,6 +114,25 @@ class CompactHookTest(unittest.TestCase):
+         self.assertIn(MARKER, text)
+         self.assertLessEqual(len(text.encode('utf-16-le')) // 2, 10000)
+ 
++    def test_compaction_brings_back_the_session_receipt(self):
++        # A parallel session wrote the newest receipt: this session lost its own result and got the other's.
++        from beyin_v3_parallel import receipt_session
++        from beyin_v3_sync import SyncEngine
++        self.write(last_session(filler=2))
++        engine = SyncEngine(self.vault, self.state)
++        self.addCleanup(engine.store.close)
++        (self.vault / 'plan.md').write_text('Plan.\n', encoding='utf-8')
++        engine.sync()
++        engine.receipt('ortak', 'Paralel oturumun işi bitti.', ['plan.md'], 'claude', session='paralel')
++        self.assertIn('Paralel oturumun işi bitti.', self.opening('compact'))  # nothing of its own yet
++        engine.receipt('kendi', 'Menü altta kalacak. Açık: form ekranı.', ['plan.md'], 'claude',
++                       session=receipt_session(SESSION))
++        engine.receipt('ortak-2', 'Paralel oturum bir iş daha bitirdi.', ['plan.md'], 'claude', session='paralel')
++        text = self.opening('compact')
++        self.assertIn('Menü altta kalacak. Açık: form ekranı.', text)
++        self.assertNotIn('Paralel oturum bir iş daha bitirdi.', text)
++        self.assertIn('Paralel oturum bir iş daha bitirdi.', self.opening('startup'))
++
+     def test_a_fresh_start_is_unchanged(self):
+         self.assertNotIn(HEADER, self.opening('startup'))
+ 
