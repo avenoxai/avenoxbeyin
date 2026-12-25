@@ -33,7 +33,7 @@ ATAMA = re.compile(r'([A-Za-z_]\w*)(?:\[[^\]]*\])?(\+?)=')
 SQL = re.compile(r'\b(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE)\b', re.IGNORECASE)
 BITISIK_SQL = re.compile(r'^-[A-Za-z\d]*?[ce](?=\s*(?:DROP|DELETE|TRUNCATE)\b)', re.IGNORECASE)  # mysql -e"DROP TABLE x"
 # Ayrıştırmaya değer metin; hiçbiri yoksa yazının içinde komut aranmaz
-IPUCU = re.compile(r'\b(?:rm|shred|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
+IPUCU = re.compile(r'\b(?:rm|shred|dd|git|find|fd|fdfind|systemctl|crontab)\b|[$`]')
 KABA = re.compile(r"""(?:^|[\s;&|('"`/])(?:rm|shred)\s|\s-delete\b|\breset\s+--hard|\bpush\s[^\n]*(?:--force|\s-f)""")
 
 # Başka bir komutu çalıştıran programlar ve değerini ayrı sözcükte alan seçenekleri
@@ -520,6 +520,27 @@ def shred(args, d, giris):
     raise Durdu('kalıcı silme')
 
 
+DD_GUVENLI_DEV = {'/dev/null', '/dev/zero', '/dev/stdout', '/dev/stderr', '/dev/tty'}
+
+
+def dd(args, d, giris):
+    """dd of=<hedef>: /dev/* cihazları ve /tmp dışı üzerine yazmalar durdurulur."""
+    if any(s.yazi in ('--help', '--version') for s in args):
+        return
+    for s in args:
+        if s.yazi.lower().startswith('of='):
+            hedef = s.yazi[3:]
+            if not hedef:
+                continue
+            temiz_hedef = posixpath.normpath(hedef.replace('\\', '/'))
+            if temiz_hedef in DD_GUVENLI_DEV:
+                continue
+            if temiz_hedef.startswith('/dev/'):
+                raise Durdu('dd ile disk/cihaz yazma')
+            if not silinebilir(hedef, d):
+                raise Durdu('dd ile üzerine yazma')
+
+
 def find(args, d, giris):
     i, kokler = 0, []
     while i < len(args) and re.fullmatch(r'-[EHLPXdsx]+|-O\d*|-D|-f|--', args[i].yazi):  # find -O3 klasör, find -D tree klasör; -E, -f macOS'ta
@@ -707,7 +728,7 @@ def cp(args, d, giris):
 
 
 DURUM_DEGISTIREN = {'read', 'mapfile', 'unset', 'cd', 'pushd', 'popd', 'export', 'declare', 'local', 'readonly', 'typeset'}
-KOMUTLAR = {'rm': rm, 'shred': shred, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
+KOMUTLAR = {'rm': rm, 'shred': shred, 'dd': dd, 'find': find, 'fd': fd, 'fdfind': fd, 'git': git, 'systemctl': systemctl, 'crontab': crontab,
             'ssh': ssh, 'su': su, 'eval': degerlendirici, 'trap': trap, 'tee': tee, 'cd': cd, 'pushd': cd, 'popd': popd,
             'touch': touch, 'cp': cp, 'for': dongu, 'select': dongu, 'case': lambda *_: None, 'read': oku, 'mapfile': oku, 'unset': oku,
             'sqlite3': sqlite, 'at': kabuk, 'batch': kabuk,
