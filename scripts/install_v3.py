@@ -199,7 +199,7 @@ Denetim salt okunurdur. Raporu verip kullanıcı hangi düzeltmeleri istediğini
 Vault kökünde çalış; macOS/Linux'ta `python3`, Windows'ta `py -3` kullan. Aşağıdaki komutlar model çağırmaz ve kullanıcı notlarına yazmaz (`recap` yalnız yerel indeksi tazeler):
 
 - `python3 beyin.py doctor`: `instruction_references` (AGENTS.md, CLAUDE.md, companion Kurallar.md ve skill dosyalarındaki kırık bağlantılar), `validity` (reddedilmiş iddiaya dayanan notlar) ve `review.due`.
-- `python3 beyin.py triage`: `threads.stale_threads` ve `threads.undated_threads` (Threads'teki en yeni ISO tarihi eski ya da hiç tarihi olmayan açık konular), `tasks.stale_tasks` ve `tasks.undated_tasks`.
+- `python3 beyin.py triage`: `threads.stale_threads` ve `threads.undated_threads` (Threads'teki en yeni tarihi eski ya da hiç tarihi olmayan açık konular), `tasks.stale_tasks` ve `tasks.undated_tasks`.
 - `python3 beyin.py audit`: `findings` içindeki `status_contradiction`, `near_duplicate` ve `substantial_overlap` çiftleri. Bunlar yalnız sözcük benzerliğidir; anlamı sen değerlendirirsin.
 - `python3 beyin.py recap --days 14`: son günlerin kaynak bağlantılı iş sonuçları. Bir konudan sonra gelen sonuç kaydı, o konudaki "bekliyor" iddiasının eskidiğini gösterebilir.
 
