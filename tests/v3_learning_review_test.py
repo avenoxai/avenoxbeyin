@@ -144,6 +144,10 @@ class LearningReviewTest(unittest.TestCase):
                 ('**yok** — rutin iş.', ('none', ())), ('none, routine work', ('none', ())),
                 ('yok. Rutin iş.', ('bare_none', ())), ('yok (rutin iş).', ('none', ())),
                 ('yok, ama kilidi önce almak gerekiyormuş', ('declared', ('yok, ama kilidi önce almak gerekiyormuş',))),
+                ('yok,  ama önce yedek al', ('declared', ('yok,  ama önce yedek al',))),
+                ('yok, lakin önce yedek al', ('declared', ('yok, lakin önce yedek al',))),
+                ('yok, yine de önce yedek al', ('declared', ('yok, yine de önce yedek al',))),
+                ('yok, sadece rutin iş', ('none', ())),
                 ('Yok sayılan dosya da kilitli.', ('declared', ('Yok sayılan dosya da kilitli.',))),
                 ('Yok-sayma listesi büyük harfe duyarlı', ('declared', ('Yok-sayma listesi büyük harfe duyarlı',))),
                 ('No. 5 kablo ısınıyor.', ('declared', ('No. 5 kablo ısınıyor.',)))):

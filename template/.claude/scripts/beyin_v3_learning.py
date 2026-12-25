@@ -51,8 +51,8 @@ _NO_LEARNING = _pattern(
     r"[*_`]*(?:\s*\(([^()]*)\))?", re.I)
 # The reason or the next sentence can follow the answer on its line: "Öğrenilen: yok, rutin iş. Testler geçti."
 # "No. 5" is a number, not that answer, and "yok, ama ..." goes on to a lesson.
-_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s+(?!(?<=\bno\. )\d)"
-                                 r"(?!(?:ama|ancak|fakat|yaln[ıi]z(?:ca)?|but|except)\b).*", re.I)
+_INLINE_NO_LEARNING = re.compile("(" + _NO_LEARNING.pattern + r")\s*(?P<end>[.!,;]|\s[-\u2013\u2014])\s++(?!(?<=\bno\. )\d)"
+                                 r"(?!(?:ama|ancak|fakat|lakin|yine\s+de|yaln[ıi]z(?:ca)?|but|except|however)\b).*", re.I)
 _REVIEW_LIMIT = 10
 _REVIEW_RECEIPT_CHARS = 16 * 1024
 _OPENING_SOURCE_LIMIT = 8
