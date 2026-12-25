@@ -2353,6 +2353,10 @@ def human_result(result, command, installed_version=None):
             message += ('\nYarim kalan islemden sonra degismis oldugu icin dokunulmayan dosyalar: ' +
                         ', '.join(plain_text(name) for name in result['kept_conflicts']) +
                         '. Islem kaydi state klasorunde saklandi: ' + plain_text(str(result.get('abandoned_journal', ''))))
+        if result.get('memory_left_in'):
+            folder = plain_text(result['memory_left_in'])
+            message += ('\nHafiza su klasorde duruyor, ama kasa eski yerini gosteriyor: ' + folder +
+                        '. Baglamak icin kurucuyu --state "' + folder + '" ile calistir.')
         message += search_index_left_line(result)
     elif status == 'recovered':
         message = ('Yarim kalan islem kurtarildi. Surum: ' + str(result.get('version', '?')) +
