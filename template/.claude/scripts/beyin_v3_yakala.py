@@ -2644,6 +2644,8 @@ def via_stdlib(url):
     if html is None:
         return None
     parser = Text()
+    if re.search(r'<input\b[^>]*\b(?:name|id)=["\']__VIEWSTATE["\']', html, re.I):
+        parser.skip = Text.skip - {'form'}  # ASP.NET Web Forms wraps the whole page in one <form>
     parser.feed(html)
     text = re.sub(r'\n\s*\n+', '\n\n', re.sub(r'[ \t]+', ' ', _table_text(parser.parts))).strip()
     title = ' '.join(parser.title.split())  # a heading is one line
