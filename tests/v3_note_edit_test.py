@@ -1762,6 +1762,21 @@ with locked(engine):
         self.assertEqual(path.read_bytes(), after_third)
         self.assertEqual(list((self.vault / LOCAL_DIRECTORY / 'backups').glob('*.json')), backups_before)
 
+    def test_partial_edit_cannot_split_crlf(self):
+        raw = b'# Plan\r\n- before\r\n- keep\r\n'
+        # A client splitting on LF can inadvertently include the CR in the anchor.
+        for old in ('- before\r', '# Plan\n- before\r'):
+            with self.subTest(old=old):
+                path = self.write(raw=raw)
+                with self.assertRaisesRegex(NoteConflict, 'anchor not found'):
+                    self.engine.note_edit(self.request(old, '- after'))
+                self.assertEqual(path.read_bytes(), raw)
+
+        # A literal CR outside a pair is still editable.
+        path = self.write(raw=b'# Plan\r\n- before\r- keep')
+        self.engine.note_edit(self.request('- before\r', '- after\r'))
+        self.assertEqual(path.read_bytes(), b'# Plan\r\n- after\r- keep')
+
     def test_crlf_note_edit_batch_and_mixed_line_endings(self):
         # Sequential edits in one request stay pure CRLF when edit 2 matches lines added by edit 1.
         path = self.write(raw=b'# List\r\n- bread\r\n')
