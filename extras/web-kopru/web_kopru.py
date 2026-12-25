@@ -528,12 +528,97 @@ def _find_companion_dir(vault: Path) -> tuple[Path | None, str | None]:
     return None, None
 
 
+def _safe_rel_non_md_file(
+    vault: Path,
+    raw_rel: object,
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    excluded_dirs: tuple[frozenset[str], frozenset[str]],
+) -> bool:
+    """True only for an existing regular non-.md file inside vault that is not sensitive, excluded or local-only."""
+    if not isinstance(raw_rel, str) or not raw_rel.strip():
+        return False
+    if "\x00" in raw_rel or any(ord(ch) < 32 for ch in raw_rel):
+        return False
+    norm = raw_rel.replace("\\", "/").strip()
+    if norm.startswith("/"):
+        return False
+    parts = [p for p in norm.split("/") if p]
+    if not parts or any(p in (".", "..") or ":" in p for p in parts):
+        return False
+    if parts[-1].lower().endswith(".md"):
+        return False
+    vault_resolved = vault.resolve()
+    candidate = vault.joinpath(*parts)
+    if _has_link_in_chain(vault, candidate):
+        return False
+    try:
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(vault_resolved):
+            return False
+        st = os.lstat(candidate)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        rels_to_check = [candidate.relative_to(vault).as_posix()]
+        resolved_rel = resolved.relative_to(vault_resolved).as_posix()
+        if resolved_rel != rels_to_check[0]:
+            rels_to_check.append(resolved_rel)
+    except (OSError, ValueError):
+        return False
+    if any(core["beyin_v3"].sensitive_source(r) for r in rels_to_check):
+        return False
+    if any(core["beyin_v3_index"].path_excluded(r, *excluded_dirs) for r in rels_to_check):
+        return False
+    if any(_is_local_only(r, policy, core["beyin_v3_jev"]) for r in rels_to_check):
+        return False
+    return True
+
+
+def _check_referenced_note(
+    vault: Path,
+    source: Path,
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+    excluded_dirs: tuple[frozenset[str], frozenset[str]],
+    visiting: frozenset[str],
+    source_cache: dict[str, dict[str, object] | None],
+) -> dict[str, object] | None:
+    """Validate a referenced note once per export, breaking cycles fail-closed."""
+    try:
+        key = source.resolve().relative_to(vault.resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+    if key in visiting:
+        return None
+    if key in source_cache:
+        return source_cache[key]
+    _, note = _read_vault_note(
+        vault,
+        source,
+        policy,
+        core,
+        state_dir,
+        [],
+        [],
+        [0],
+        excluded_dirs=excluded_dirs,
+        _visiting=visiting,
+        _source_cache=source_cache,
+    )
+    source_cache[key] = note
+    return note
+
+
 def _homepage_sources_allowed(
     vault: Path,
     raw_bytes: bytes,
     policy: dict[str, list[str]] | None,
     core: dict[str, ModuleType],
     state_dir: Path,
+    excluded_dirs: tuple[frozenset[str], frozenset[str]] | None = None,
+    _visiting: frozenset[str] = frozenset(),
+    _source_cache: dict[str, dict[str, object] | None] | None = None,
 ) -> bool:
     """A workspace homepage shows values of other notes: each of those must be shareable too.
 
@@ -542,6 +627,11 @@ def _homepage_sources_allowed(
     machine; then every source passes this pack's own gates and must still hold the value shown.
     Found by content, so the bytes exported are the bytes the core checked.
     """
+    if excluded_dirs is None:
+        excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+        if excluded_err:
+            return False
+    source_cache = _source_cache if _source_cache is not None else {}
     digest = hashlib.sha256(raw_bytes).hexdigest()
     try:
         store = core["beyin_v3"].MemoryStore(state_dir, vault, read_only=True, busy_timeout=2)
@@ -556,7 +646,9 @@ def _homepage_sources_allowed(
         notes = {}
         for item in page.get("homepage_dependencies", []):
             source = _safe_rel_md_path(vault, item["source"])
-            note = None if source is None else _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1]
+            note = None if source is None else _check_referenced_note(
+                vault, source, policy, core, state_dir, excluded_dirs, _visiting, source_cache
+            )
             if note is None:
                 return False
             notes[item["source"]] = note
@@ -578,18 +670,29 @@ def _receipt_sources_allowed(
     policy: dict[str, list[str]] | None,
     core: dict[str, ModuleType],
     state_dir: Path,
+    excluded_dirs: tuple[frozenset[str], frozenset[str]] | None = None,
+    _visiting: frozenset[str] = frozenset(),
+    _source_cache: dict[str, dict[str, object] | None] | None = None,
 ) -> bool:
     """A receipt tells what was done in the notes it cites and is never edited: when one of them is made
     private, untrusted or local later, the receipt stays on this machine as well. So it does when the note is
     gone from its path: renamed, moved to another folder or deleted, it may be private by now (as in the core)."""
+    if excluded_dirs is None:
+        excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+        if excluded_err:
+            return False
+    source_cache = _source_cache if _source_cache is not None else {}
     refs = record.get("refs")
     for ref in refs if isinstance(refs, list) else []:
         if ref == record.get("source"):  # work outside the vault cites the receipt itself
             continue
         source = _safe_rel_md_path(vault, ref)
-        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md") and (vault / ref).is_file():
-            continue
-        if source is None or _read_vault_note(vault, source, policy, core, state_dir, [], [], [0])[1] is None:
+        if source is None and isinstance(ref, str) and not ref.lower().endswith(".md"):
+            if _safe_rel_non_md_file(vault, ref, policy, core, excluded_dirs):
+                continue
+        if source is None or _check_referenced_note(
+            vault, source, policy, core, state_dir, excluded_dirs, _visiting, source_cache
+        ) is None:
             return False
     return True
 
@@ -618,6 +721,9 @@ def _read_vault_note(
     included: list[str],
     skipped: list[dict[str, str]],
     budget: list[int],
+    excluded_dirs: tuple[frozenset[str], frozenset[str]] | None = None,
+    _visiting: frozenset[str] = frozenset(),
+    _source_cache: dict[str, dict[str, object] | None] | None = None,
 ) -> tuple[str | None, dict[str, object] | None]:
     rel = target.relative_to(vault).as_posix() if target.is_relative_to(vault) else str(target)
     if _has_link_in_chain(vault, target):
@@ -631,13 +737,17 @@ def _read_vault_note(
     except (OSError, ValueError):
         skipped.append({"source": rel, "reason": "outside_vault"})
         return None, None
+    if any(r in _visiting for r in rels_to_check):
+        skipped.append({"source": rel, "reason": "receipt_source_blocked"})
+        return None, None
     if any(core["beyin_v3"].sensitive_source(r) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "sensitive_source"})
         return None, None
-    excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
-    if excluded_err:
-        skipped.append({"source": rel, "reason": "index_exclusions_invalid"})
-        return None, None
+    if excluded_dirs is None:
+        excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+        if excluded_err:
+            skipped.append({"source": rel, "reason": "index_exclusions_invalid"})
+            return None, None
     if any(core["beyin_v3_index"].path_excluded(r, *excluded_dirs) for r in rels_to_check):
         skipped.append({"source": rel, "reason": "excluded_dir"})
         return None, None
@@ -680,7 +790,18 @@ def _read_vault_note(
         skipped.append({"source": rel, "reason": "privacy_or_trust_blocked"})
         return None, None
 
-    if record.get("kind") == "receipt" and not _receipt_sources_allowed(vault, record, policy, core, state_dir):
+    source_cache = _source_cache if _source_cache is not None else {}
+    next_visiting = _visiting | frozenset(rels_to_check)
+    if record.get("kind") == "receipt" and not _receipt_sources_allowed(
+        vault,
+        record,
+        policy,
+        core,
+        state_dir,
+        excluded_dirs=excluded_dirs,
+        _visiting=next_visiting,
+        _source_cache=source_cache,
+    ):
         skipped.append({"source": rel, "reason": "receipt_source_blocked"})
         return None, None
 
@@ -691,7 +812,16 @@ def _read_vault_note(
         return None, None
 
     if (core["beyin_v3"].MemoryStore._homepage_dependent([dict(record, text=body)])
-            and not _homepage_sources_allowed(vault, raw_bytes, policy, core, state_dir)):
+            and not _homepage_sources_allowed(
+                vault,
+                raw_bytes,
+                policy,
+                core,
+                state_dir,
+                excluded_dirs=excluded_dirs,
+                _visiting=next_visiting,
+                _source_cache=source_cache,
+            )):
         skipped.append({"source": rel, "reason": "homepage_source_blocked"})
         return None, None
 
@@ -714,6 +844,8 @@ def _collect_open_tasks(
     skipped: list[dict[str, str]],
     budget: list[int],
     limit: int = 20,
+    excluded_dirs: tuple[frozenset[str], frozenset[str]] | None = None,
+    _source_cache: dict[str, dict[str, object] | None] | None = None,
 ) -> list[str]:
     tasks_dir = vault / "tasks"
     if _is_link_or_junction(tasks_dir) or not tasks_dir.is_dir():
@@ -746,7 +878,10 @@ def _collect_open_tasks(
         # Past the limit a task passes the same checks before it is counted: the number goes to a
         # web model and must not tell that there are hidden tasks. Nothing of it is exported.
         full = len(items) >= limit
-        body, rec = _read_vault_note(vault, p, policy, core, state_dir, included, skipped, [0] if full else budget)
+        body, rec = _read_vault_note(
+            vault, p, policy, core, state_dir, included, skipped, [0] if full else budget,
+            excluded_dirs=excluded_dirs, _source_cache=_source_cache,
+        )
         if body is None or rec is None:
             continue
         status_word = core["beyin_v3"]._status_word(rec)
@@ -813,7 +948,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     except ValueError as exc:
         return _hata(f"remote_policy_invalid: {exc}", _dosya_mesaji(vault / ".beyin-remote.json", POLICY_BICIM))
 
-    _, excluded_err = _load_excluded_dirs(vault, state_dir, core)
+    excluded_dirs, excluded_err = _load_excluded_dirs(vault, state_dir, core)
     if excluded_err:
         print(json.dumps({"status": "error", "error": excluded_err}, ensure_ascii=False))
         return 1
@@ -826,6 +961,7 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     included: list[str] = []
     skipped: list[dict[str, str]] = []
     budget = [0]
+    source_cache: dict[str, dict[str, object] | None] = {}
 
     companion, comp_err = _find_companion_dir(vault)
     if comp_err:
@@ -835,18 +971,24 @@ def cmd_ozet(args: argparse.Namespace) -> int:
     try:
         core_txt = kurallar_txt = threads_txt = last_txt = None
         if companion is not None:
-            core_txt, _ = _read_vault_note(vault, companion / "Core.md", policy, core, state_dir, included, skipped, budget)
-            kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget)
-            threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget)
+            core_txt, _ = _read_vault_note(vault, companion / "Core.md", policy, core, state_dir, included, skipped, budget,
+                                           excluded_dirs=excluded_dirs, _source_cache=source_cache)
+            kurallar_txt, _ = _read_vault_note(vault, companion / "Kurallar.md", policy, core, state_dir, included, skipped, budget,
+                                               excluded_dirs=excluded_dirs, _source_cache=source_cache)
+            threads_raw, _ = _read_vault_note(vault, companion / "Threads.md", policy, core, state_dir, included, skipped, budget,
+                                              excluded_dirs=excluded_dirs, _source_cache=source_cache)
             if threads_raw:
                 active, _ = core["beyin_v3_companion"].thread_section(threads_raw)
                 threads_txt = _trim_heading(threads_raw[active or 0 :], CLOSED_THREADS_RE)
-            last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget)
+            last_raw, _ = _read_vault_note(vault, companion / "Last-Session.md", policy, core, state_dir, included, skipped, budget,
+                                           excluded_dirs=excluded_dirs, _source_cache=source_cache)
             if last_raw:
                 last_txt = _trim_heading(last_raw, PREVIOUS_SESSIONS_RE)
 
-        index_txt, _ = _read_vault_note(vault, vault / "knowledge" / "index.md", policy, core, state_dir, included, skipped, budget)
-        open_tasks = _collect_open_tasks(vault, policy, core, state_dir, included, skipped, budget)
+        index_txt, _ = _read_vault_note(vault, vault / "knowledge" / "index.md", policy, core, state_dir, included, skipped, budget,
+                                        excluded_dirs=excluded_dirs, _source_cache=source_cache)
+        open_tasks = _collect_open_tasks(vault, policy, core, state_dir, included, skipped, budget,
+                                         excluded_dirs=excluded_dirs, _source_cache=source_cache)
 
         extra_blocks: list[str] = []
         for rel_str in config.get("ek_notlar", []):
@@ -858,7 +1000,8 @@ def cmd_ozet(args: argparse.Namespace) -> int:
             if not os.path.lexists(safe_p):
                 skipped.append({"source": rel_str, "reason": "not_found"})
                 continue
-            txt, _ = _read_vault_note(vault, safe_p, policy, core, state_dir, included, skipped, budget)
+            txt, _ = _read_vault_note(vault, safe_p, policy, core, state_dir, included, skipped, budget,
+                                      excluded_dirs=excluded_dirs, _source_cache=source_cache)
             if txt:
                 extra_blocks.append(txt)
     except (ValueError, OSError) as exc:
