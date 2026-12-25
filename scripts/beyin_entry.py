@@ -1703,8 +1703,11 @@ def human_result(result, command, installed_version=None):
             lines.append(f"Bozuk kanca kaydı sayısı {result['quarantined_hook_events']}. "
                          "Kayıtların asılları yerel state klasöründe hook-queue/*.invalid olarak korunuyor.")
         if doctor_sync_status(result) in ('conflict', 'degraded', 'error'):
-            lines += duplicate_id_lines(result.get('duplicate_ids')) or [
-                'Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync']
+            shared = duplicate_id_lines(result.get('duplicate_ids'))
+            # Doctor repeats the last sync's finding: until the next sync the corrected file stays in the list.
+            lines += shared + ['Dosyaları düzelttikten sonra bu uyarının kalkması için: ' + py_cmd + ' beyin.py sync'
+                               if shared else
+                               'Kaynak eşitlemesinde sorun var; durumu düzeltmek için: ' + py_cmd + ' beyin.py sync']
         privacy_spellings = privacy_spelling_count(result)
         if privacy_spellings:
             # Count only: doctor output reaches agents, and the path of such a note is often its title.

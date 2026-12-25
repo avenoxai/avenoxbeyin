@@ -351,6 +351,11 @@ class DoctorUnreadableAndCompanionTest(unittest.TestCase):
                 self.assertIn('  - vergi-odemesi: ' + ', '.join(both), human)
                 self.assertIn('id satırını değiştirin', human)
                 self.assertNotIn('durumu düzeltmek için', human)
+        # Doctor reads the last sync's finding, so after the edit it must still name the command that clears it.
+        copy.unlink()
+        self.assertIn('beyin.py sync', self.beyin('doctor', '--human'))
+        self.assertEqual(self.beyin_json('sync')['status'], 'succeeded')
+        self.assertNotIn('vergi-odemesi', self.beyin('doctor', '--human'))
         copy.write_text(note.replace('vergi-odemesi', 'vergi-kopyasi'), encoding='utf-8', newline='\n')
         self.assertEqual(self.beyin_json('sync')['status'], 'succeeded')
         self.assertNotIn('duplicate_ids', self.beyin_json('doctor'))
