@@ -885,6 +885,45 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(result["status"], "up_to_date")
         self.assertNotIn("stash_count", result)
 
+    def test_a_slow_transfer_gets_more_time_and_is_not_called_a_rejection(self):
+        _, (vault, state), _ = self.setup_bare_pair()
+        devices.apply(vault, state, {"level": "computers"})
+        (vault / "Tarama.md").write_text("# Tarama\n", encoding="utf-8")
+        git(vault, "add", "Tarama.md")
+        git(vault, "commit", "-q", "-m", "scan")
+        real_run, limits = subprocess.run, {}
+
+        def cut(command):
+            def run(args, *, timeout, **kwargs):
+                name = git_subcommand(args)[0]
+                limits[name] = timeout
+                if name == command:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, timeout=timeout, **kwargs)
+            return mock.patch.object(devices.subprocess, "run", side_effect=run)
+
+        spec = importlib.util.spec_from_file_location("devices_cli_timeout_test", CLI)
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        engine = mock.Mock(spec_set=["sync"])
+        engine.sync.return_value = {"status": "ok"}
+        with (
+            mock.patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                            GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+            mock.patch.object(cli, "load_sync", return_value=mock.Mock(return_value=engine)),
+            cut("push"),
+        ):
+            result, code = cli.main(["--vault", str(vault), "--state", str(state), "devices", "--sync-once", "--push"],
+                                    return_result=True)
+        self.assertEqual((result["status"], result["pushed"], code), ("push_timeout", False, 2))
+        self.assertIn("may still arrive", " ".join(result["recovery_steps"]))
+        self.assertNotIn("rebase", " ".join(result["recovery_steps"]))
+        self.assertEqual((limits["fetch"], limits["push"]), (devices.TRANSFER_TIMEOUT,) * 2)
+        self.assertGreaterEqual(devices.TRANSFER_TIMEOUT, 600)
+        with cut("fetch"), self.assertRaisesRegex(devices.DevicesError, "run `git fetch` in the vault yourself"):
+            devices.sync_once(vault, state, push=True)
+        self.assertEqual(devices.sync_once(vault, state, push=True)["status"], "synced")
+
     def test_pending_stash_plan_and_early_sync_results_preserve_detect_shape(self):
         self.patient_stash_probe()
         _, (vault, state), _ = self.setup_bare_pair()

@@ -44,6 +44,8 @@ GIT_TIMEOUT = 20
 STASH_PROBE_TIMEOUT = 0.5
 MAX_GITATTRIBUTES_BYTES = 1024 * 1024
 SYNC_TIMEOUT = 60
+TRANSFER_TIMEOUT = 600  # fetch and push move attachments over the user's own line
+TIMED_OUT = 124
 DOC = 'docs/v3/DEVICES.md'
 
 _UNION_RULES = (
@@ -318,7 +320,7 @@ def _git(vault, *args, timeout=GIT_TIMEOUT, local_only=False, stdin=None):
                               capture_output=True, text=True, encoding='utf-8', errors='replace',
                               timeout=timeout, env=env, input=stdin)
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(args, 124, '', 'timeout after ' + str(timeout) + 's')
+        return subprocess.CompletedProcess(args, TIMED_OUT, '', 'timeout after ' + str(timeout) + 's')
 
 
 def _git_facts(vault, *, timeout=GIT_TIMEOUT):
@@ -870,7 +872,11 @@ def _run_sync_once(vault, state, *, push, sync_callback):
 
     remote_cfg = _git(vault, 'config', '--get', 'branch.' + comp['branch'] + '.remote')
     remote = remote_cfg.stdout.strip() if remote_cfg.returncode == 0 and remote_cfg.stdout.strip() else comp['upstream'].split('/', 1)[0]
-    fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=SYNC_TIMEOUT)
+    fetched = _git(vault, 'fetch', '--prune', '--', remote, timeout=TRANSFER_TIMEOUT)
+    if fetched.returncode == TIMED_OUT:
+        # Nothing of a cut fetch is kept, so repeating this command alone would start over each time.
+        raise DevicesError('git fetch did not finish within ' + str(TRANSFER_TIMEOUT) + ' s; no note was changed. '
+                           'On a slow line run `git fetch` in the vault yourself, then devices --sync-once again.')
     if fetched.returncode != 0:
         raise DevicesError('git fetch failed: ' + _short_err(fetched))
 
@@ -963,10 +969,12 @@ def _run_sync_once(vault, state, *, push, sync_callback):
         branches = target.stdout.splitlines()
         if target.returncode or len(branches) != 1 or not branches[0].startswith('refs/heads/'):
             raise DevicesError('the upstream must be a single remote branch')
-        pushed_proc = _git(vault, 'push', '--', remote, 'HEAD:' + branches[0], timeout=SYNC_TIMEOUT)
+        pushed_proc = _git(vault, 'push', '--', remote, 'HEAD:' + branches[0], timeout=TRANSFER_TIMEOUT)
         if pushed_proc.returncode != 0:
+            # A push cut at the limit was not refused, and the transfer it started can still finish.
+            timed_out = pushed_proc.returncode == TIMED_OUT
             result = {
-                'status': 'push_rejected',
+                'status': 'push_timeout' if timed_out else 'push_rejected',
                 'ahead_before': ahead_before,
                 'behind_before': behind_before,
                 'ahead_after': ahead_after,
@@ -976,6 +984,10 @@ def _run_sync_once(vault, state, *, push, sync_callback):
                 'sync': sync_summary,
                 'message': _short_err(pushed_proc),
                 'recovery_steps': [
+                    'The remote did not refuse the push; it may still arrive. Wait a little and re-run '
+                    '`beyin.py devices --sync-once --push`: up_to_date means that it arrived.',
+                    'If it did not arrive, run `git push` in the vault yourself; it has no time limit.',
+                ] if timed_out else [
                     'Re-run `beyin.py devices --sync-once --push` to fetch and rebase newer remote commits.',
                 ],
             }
