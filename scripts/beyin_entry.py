@@ -2520,6 +2520,8 @@ def human_result(result, command, installed_version=None):
         launcher = result.get('launcher')
         if isinstance(launcher, dict) and launcher.get('message'):  # the `beyin` command of a moved vault
             message += '\n' + plain_text(launcher['message'])
+        for step in result.get('rebound_next') or ():  # what outside the vault still names the old folder
+            message += '\n' + plain_text(step)
         restored = result.get('restored_changed')
         if isinstance(restored, dict):  # update --restore-changed
             if restored.get('files'):
@@ -2568,6 +2570,8 @@ def human_result(result, command, installed_version=None):
             message += '\nKapi da istemcilerden kaldirildi.'
         if kapi.get('kept'):
             message += '\nKapidan geride kalan dosyalar: ' + ', '.join(plain_text(name) for name in kapi['kept'])
+        if result.get('notice'):  # the hooks that came back name a folder the vault has left
+            message += '\n' + plain_text(result['notice'])
         if result.get('kept_user_text'):
             message += '\nKendi eklediginiz satirlar bu dosyalarda kaldi: ' + ', '.join(
                 plain_text(name) for name in result['kept_user_text'])
