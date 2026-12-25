@@ -13,7 +13,7 @@ from v3_package_helpers import isolated_env, run_python
 
 
 def check(candidate, baseline):
-    candidate, baseline = Path(candidate).resolve(), Path(baseline).resolve()
+    candidate, baseline = Path(candidate).expanduser().resolve(), Path(baseline).expanduser().resolve()
     new, old = verified(candidate), verified(baseline)
     if old['version'] != '3.1.0':
         raise ValueError('This regression requires the released 3.1.0 baseline')
