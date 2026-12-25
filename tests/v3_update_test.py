@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -16,8 +17,8 @@ from unittest.mock import patch
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
-from v3_package_helpers import (ROOT, ScratchDirectory, build_package, changed_runtime_release, clean_environ,
-                                 install, isolated_env, rewrite_zip, run_python, snapshot)
+from v3_package_helpers import (ROOT, build_package, changed_runtime_release, clean_environ, isolated_env, rewrite_zip,
+                                 run_installer, run_python, snapshot)
 
 MODULE = ROOT / 'template/.claude/scripts/beyin_v3_update.py'
 
@@ -37,22 +38,134 @@ def writable(path):
     return bool(os.stat(path).st_mode & stat.S_IWRITE)
 
 
+_STAGES = None
+_PROVEN = {}
+_PROVING = threading.Lock()
+
+
+def prove_releases_once(module):
+    """Let this updater unpack and probe the same release files once per process, not once per update.
+
+    Before every update the updater unpacks the release into a temporary folder and starts four processes
+    from it. The first update with these exact files does all of that; a later one gets the folder that
+    passed. Files with any other content, and a release that failed, are always probed for real.
+    """
+    preflight, install_from, guard = module._preflight, module._release_install, module._migration_guard
+    proven = {}  # the folder this update would have unpacked into: the one that passed
+
+    def preflight_once(stage, files):
+        global _STAGES
+        # after-update.json is text for the user: validate_package read it before, no probe or installer does.
+        key = frozenset((name, module.digest(data)) for name, data in files.items() if name != 'after-update.json')
+        with _PROVING:
+            if key not in _PROVEN:
+                if _STAGES is None:
+                    _STAGES = tempfile.TemporaryDirectory(prefix='v3-update-stages-')
+                kept = Path(tempfile.mkdtemp(dir=_STAGES.name)) / stage.name
+                preflight(kept, files)
+                _PROVEN[key] = kept
+            proven[stage] = _PROVEN[key]
+
+    def migration_guard(vault, state, directory, *original):
+        for stage, kept in list(proven.items()):
+            if directory.is_relative_to(stage):
+                directory = kept / directory.relative_to(stage)
+        return guard(vault, state, directory, *original)
+
+    module._preflight = preflight_once
+    module._release_install = lambda stage, *args, **options: install_from(proven[stage], *args, **options)
+    module._migration_guard = migration_guard
+
+
+class PreparedFolder:
+    """A folder that every test finds exactly as it was when this object was made.
+
+    An installation is some 200 files. Copying it for a test and deleting it again costs seconds on
+    Windows, while a test changes only a few of them. restore() compares every path with what was
+    there (kind, mode, time and all bytes) and puts back only what differs.
+    """
+    def __init__(self, root):
+        self.root = str(root)
+        self.saved = self.scan()
+
+    def scan(self):
+        found, folders = {}, [self.root]
+        while folders:
+            with os.scandir(folders.pop()) as entries:
+                for path in [entry.path for entry in entries]:
+                    info = os.lstat(path)
+                    if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_reparse_tag', 0):  # or a Windows junction
+                        kind, content = 'link', os.readlink(path)
+                    elif stat.S_ISDIR(info.st_mode):
+                        kind, content = 'folder', None
+                        folders.append(path)
+                    else:
+                        kind, content = 'file', Path(path).read_bytes()
+                    found[path] = kind, content, stat.S_IMODE(info.st_mode), info.st_mtime_ns
+        return found
+
+    def restore(self):
+        now = self.scan()
+        for path in sorted(now, reverse=True):  # what is in a folder before the folder
+            kind = now[path][0]
+            if path in self.saved and (kind == self.saved[path][0] != 'link' or now[path][:2] == self.saved[path][:2]):
+                continue
+            if kind == 'folder' or kind == 'link' and os.name == 'nt' and os.path.isdir(path):
+                os.rmdir(path)
+            else:
+                if kind == 'file':
+                    os.chmod(path, 0o600)  # Windows deletes no read-only file
+                os.unlink(path)
+            del now[path]
+        for path, (kind, content, mode, _) in sorted(self.saved.items()):
+            if path in now and now[path][1] == content:
+                continue
+            if kind == 'folder':
+                os.mkdir(path, mode)
+            elif kind == 'link':
+                os.symlink(content, path)
+            else:
+                if path in now:
+                    os.chmod(path, 0o600)
+                Path(path).write_bytes(content)
+        for path in sorted(self.saved, reverse=True):  # a folder's time after its content
+            kind, _, mode, changed = self.saved[path]
+            if kind != 'link':
+                if os.lstat(path).st_mtime_ns != changed:
+                    os.utime(path, ns=(changed, changed))
+                if stat.S_IMODE(os.lstat(path).st_mode) != mode:  # last: it may lock the file
+                    os.chmod(path, mode)
+
+
 class OfflineUpdateTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(prefix='v3-update-test-')
+        cls.addClassCleanup(tmp.cleanup)
+        base = cls.base = Path(tmp.name)
+        vault = base / 'Synthetic Vault Ölçüm'
+        vault.mkdir()
+        result = run_installer(vault, base / 'runtime', isolated_env(base / 'home'), '--version', '3.0.0')
+        if result.returncode:
+            raise AssertionError(result.stderr.decode('utf-8', errors='replace'))
+        (vault / 'user-note.md').write_text('Synthetic original user note.\n')
+        (base / 'release.zip').write_bytes(changed_runtime_release())
+        cls.prepared, cls.with_index = PreparedFolder(base), {}
+
     def setUp(self):
+        self.prepared.restore()
         self.module = load_updater()
-        self.tmp = ScratchDirectory(prefix='v3-update-test-')
-        self.addCleanup(self.tmp.cleanup)
-        self.base = Path(self.tmp.name)
+        prove_releases_once(self.module)
         self.vault = self.base / 'Synthetic Vault Ölçüm'
-        self.vault.mkdir()
         self.state = self.base / 'runtime'
         self.env = isolated_env(self.base / 'home')
-        result = install(self.vault, self.state, self.env)
-        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
-        self.assertEqual(self.version(), '3.0.0')
-        self.note = self.vault / 'user-note.md';self.note.write_text('Synthetic original user note.\n')
+        self.note = self.vault / 'user-note.md'
         self.package = self.base / 'release.zip'
-        self.package.write_bytes(changed_runtime_release())
+        self.assertEqual(self.version(), '3.0.0')
+
+    def install(self, vault, state):
+        """A real installation of 3.0.0 for the tests that need another vault."""
+        return run_installer(vault, state, self.env, '--version', '3.0.0', bytecode=False)
 
     def version(self):
         return (self.vault / '.beyin-version').read_text(encoding='utf-8').strip()
@@ -270,7 +383,7 @@ class OfflineUpdateTest(unittest.TestCase):
             stamp.symlink_to('stamp.txt')
         except (OSError, NotImplementedError):
             self.skipTest('file symlinks unavailable on this runner')
-        result = install(vault, state, self.env)
+        result = self.install(vault, state)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(stamp.is_symlink())
         with patch.dict(os.environ, self.env, clear=True):
@@ -323,7 +436,14 @@ class OfflineUpdateTest(unittest.TestCase):
         self.assertEqual(self.note.read_text(), 'User edit after system update.\n')
 
     def update_that_brought_the_index(self, knows=False):
-        """An installed update and its passage index; knows: the release before it had one too."""
+        """An installed update and its passage index; knows: the release before it had one too.
+        The update runs for the first caller; the next ones get the whole folder as it left it."""
+        state = self.state.resolve()  # as the updater names it: macOS and Windows hand out linked and short temp paths
+        index = [state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')]
+        if knows in self.with_index:
+            self.with_index[knows].restore()
+            return index
+        self.prepared.restore()
         self.module.update(self.vault, self.state, self.package)
         backup = self.state / 'last-update.json'
         journal = json.loads(backup.read_text(encoding='utf-8'))
@@ -331,10 +451,9 @@ class OfflineUpdateTest(unittest.TestCase):
             if operation['name'].endswith('/beyin_v3_passage_store.py') and not knows:
                 operation['old'] = None
         backup.write_text(json.dumps(journal), encoding='utf-8')
-        state = self.state.resolve()  # as the updater names it: macOS and Windows hand out linked and short temp paths
-        index = [state / ('passages.sqlite3' + end) for end in ('', '-journal', '-wal', '-shm')]
         for path in index:
             path.write_bytes(b'words of notes')
+        self.with_index[knows] = PreparedFolder(self.base)
         return index
 
     def test_rollback_takes_the_passage_index_along(self):
@@ -372,10 +491,11 @@ class OfflineUpdateTest(unittest.TestCase):
         waiting, first, last = 'waiting for a held file', 'first file', 'last file'
         for moment in (waiting, first, updater.name, last):
             index = self.update_that_brought_the_index()
-            new, journal = updater.read_bytes(), self.state / 'update-journal.json'
+            new, journal, names = updater.read_bytes(), self.state / 'update-journal.json', []
 
             def stop(event, at):
-                names = [item['name'] for item in json.loads(journal.read_text(encoding='utf-8'))['operations']]
+                if not names:  # megabytes, and the same list at every file
+                    names.extend(item['name'] for item in json.loads(journal.read_text(encoding='utf-8'))['operations'])
                 if moment in (first if at == 0 else None, last if at == len(names) - 2 else None, Path(names[at]).name):
                     raise Stopped
             held = patch.object(self.module, '_remove_search_index', side_effect=Stopped) if moment == waiting else \
@@ -479,7 +599,7 @@ class OfflineUpdateTest(unittest.TestCase):
         self.vault.mkdir()
         self.state = self.base / 'runtime-devir'
         self.orphaned_flush('flush-before')
-        installed = install(self.vault, self.state, self.env)
+        installed = self.install(self.vault, self.state)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
         recorded = ['.claude/scripts/.state/flush-before.json']
         self.assertEqual(json.loads(installed.stdout)['orphaned_legacy_state'], recorded)
@@ -510,7 +630,7 @@ class OfflineUpdateTest(unittest.TestCase):
         self.vault.mkdir()
         self.state = self.base / 'runtime-kilit'
         before = self.lock_directory('a', days=9)
-        installed = install(self.vault, self.state, self.env)
+        installed = self.install(self.vault, self.state)
         self.assertEqual(installed.returncode, 0, installed.stderr.decode('utf-8', errors='replace'))
         self.assertEqual(json.loads(installed.stdout)['stale_legacy_locks'], [before.relative_to(self.vault).as_posix()])
         later = self.lock_directory('b', days=9)
