@@ -4033,10 +4033,13 @@ def main(argv=None, return_result=False, outside_check=True):
         elif args.command in ("sync", "recover-views"):
             recover = getattr(args, "recover_views", False) or args.command == "recover-views"
             result = sync.sync(full=getattr(args, "full", False), recover_views=recover)
-            # Doctor sends queued hook events here; with auto sync off no worker ever takes them.
+            # Doctor sends queued hook events here; with auto sync off no worker takes the leftovers.
             if next((state / 'hook-queue').glob('*.json'), None) is not None:
-                from beyin_v3_hook import drain_queue
-                drain_queue(vault, state)
+                from beyin_v3_hook import drain_queue, record_error
+                try:
+                    drain_queue(vault, state)
+                except Exception as exc:  # the sync above has already succeeded; doctor shows this
+                    record_error(state, exc)
             if getattr(args, "passages", False):
                 # Only on request: on a large vault this reads every source again. Plain sync stays as fast as before.
                 _ensure_scripts_path()

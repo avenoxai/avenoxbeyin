@@ -521,6 +521,13 @@ class HookInstallerTest(unittest.TestCase):
         self.assertEqual(report['pending_events'], 0)
         self.assertEqual(report['acknowledged_events'], 1)
 
+        # A queue that cannot be finished does not turn a finished sync into a failed one.
+        self.invoke(dict(self.payload, hook_event_name='Stop', event_id='blocked'), 'claude')
+        shutil.rmtree(self.state / 'hook-done', ignore_errors=True)
+        (self.state / 'hook-done').write_text('', encoding='utf-8')
+        self.assertEqual(cli('sync')['status'], 'succeeded')
+        self.assertTrue((self.state / 'hook-error.json').is_file())
+
     def test_opt_in_stop_notice_only_accompanies_a_missing_receipt(self):
         from beyin_v3_preferences import receipt_notice
         self.seed()
