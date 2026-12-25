@@ -616,6 +616,8 @@ def gemini_md_unclear(home=None):
 
 def _antigravity_owner(state, home=None, vault=None):
     target = global_hook_path('antigravity', home=home)
+    if target.is_symlink():
+        return 'unidentified'
     if not target.exists():
         return 'absent'
     try:
