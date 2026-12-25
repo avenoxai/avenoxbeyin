@@ -239,17 +239,21 @@ def migration_guard(vault_root, state_dir):
             plan['orphaned_legacy_state'] = sorted(orphaned)
         if stale:
             plan['stale_legacy_locks'] = sorted(stale)
+        if prior.is_symlink():
+            raise RuntimeError('v2-migration.json in the state folder must not be a symlink')
         if prior.exists():
             try:
-                plan['previous'] = json.loads(prior.read_text(encoding='utf-8'))
+                plan['previous'] = json.loads(prior.read_text(encoding='utf-8-sig'))
             except ValueError as exc:
                 raise RuntimeError('invalid v2-migration.json in the state folder; '
                                    'run beyin.py doctor for its repair step') from exc
         # Runners the user kept at install time stay theirs on every later update.
         manifest = state/'v3-install.json'
+        if manifest.is_symlink():
+            raise RuntimeError('v3-install.json in the state folder must not be a symlink')
         if manifest.exists():
             try:
-                manifest_data = json.loads(manifest.read_text(encoding='utf-8'))
+                manifest_data = json.loads(manifest.read_text(encoding='utf-8-sig'))
             except (OSError, ValueError) as exc:
                 raise RuntimeError('invalid v3-install.json; reconcile the install manifest before migration') from exc
             if not isinstance(manifest_data, dict):
