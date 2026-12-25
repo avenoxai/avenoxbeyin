@@ -563,6 +563,34 @@ def crontab(args, d, giris):
         raise Durdu('crontab -r')
 
 
+def git_secenekleri(once, degerli_kisa, degerli_uzun=()):
+    """git alt komut seçeneklerini tarar; değer alan kısa/uzun seçeneğin argümanını bayrak ve konum adından ayırır."""
+    uzun, kisa, adlar = set(), [], []
+    i = 0
+    while i < len(once):
+        a = once[i].yazi
+        if a.startswith('--'):
+            ad, esit, _ = a.partition('=')
+            uzun.add(ad)
+            if not esit and ad in degerli_uzun:
+                i += 1
+        elif re.match(r'-[a-zA-Z]', a):
+            govde = a[1:]
+            k = 0
+            while k < len(govde):
+                h = govde[k]
+                kisa.append(h)
+                if h in degerli_kisa:
+                    if k == len(govde) - 1:
+                        i += 1  # değer sonraki sözcükte: -o -n / -e -n
+                    break  # geri kalanı bu seçeneğin değeridir: -o-n / -e*.log
+                k += 1
+        elif a != '-':
+            adlar.append(a)
+        i += 1
+    return uzun, ''.join(kisa), adlar
+
+
 def git(args, d, giris):
     args = ayir(args, GIT_DEGERLI)[1]
     if not args:
@@ -576,9 +604,9 @@ def git(args, d, giris):
     son = next((i for i, s in enumerate(kalan) if s.yazi == '--'), None)
     sonrasi = [] if son is None else kalan[son + 1:]
     once = kalan if son is None else kalan[:son]
-    uzun = {s.yazi.split('=')[0] for s in once if s.yazi.startswith('--')}
-    kisa = harfler(once, {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, ''))
-    adlar = [s.yazi for s in once if not s.yazi.startswith('-')]
+    degerli_kisa = {'clean': 'e', 'push': 'o', 'checkout': 'bB', 'switch': 'cC', 'restore': 's'}.get(alt, '')
+    degerli_uzun = {'clean': ('--exclude',), 'push': ('--push-option', '--repo', '--receive-pack', '--exec')}.get(alt, ())
+    uzun, kisa, adlar = git_secenekleri(once, degerli_kisa, degerli_uzun)
     deneme = ('--dry-run' in uzun or 'n' in kisa) and '--no-dry-run' not in uzun  # --no-dry-run denemeyi kapatır
     zorla = '--force' in uzun or 'f' in kisa
     islem = None
@@ -590,10 +618,12 @@ def git(args, d, giris):
         adlar += [s.yazi for s in sonrasi]
         if zorla or uzun & {'--force-with-lease', '--mirror'} or any(a.startswith('+') and a[1:] for a in adlar):
             islem = 'git push --force'
-        elif '--delete' in uzun or 'd' in kisa or any(a.startswith(':') and a[1:] for a in adlar):
+        elif '--delete' in uzun or 'd' in kisa or '--prune' in uzun or any(a.startswith(':') and a[1:] for a in adlar):
             islem = 'uzak dalı silme'
     elif alt == 'branch' and ('D' in kisa or zorla and ('d' in kisa or '--delete' in uzun)):
         islem = 'git branch -D'
+    elif alt == 'update-ref' and ('d' in kisa or '--delete' in uzun):
+        islem = 'git ref silme'
     elif alt == 'checkout':
         # git checkout dal -- yol başka bir daldan dosya alır; HEAD ya da dalsız biçim yerel değişikliği atar
         yollar = sonrasi if son is not None else adlar[1:] if adlar and YEREL_KAYNAK.match(adlar[0]) else []
