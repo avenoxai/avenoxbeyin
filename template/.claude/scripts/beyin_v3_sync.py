@@ -66,11 +66,23 @@ except ImportError:  # a 3.25.0 beyin_v3.py beside this file (interrupted update
 FRONTMATTER_TOO_DEEP = 'frontmatter nested too deeply (at most %d levels)' % MAX_RECORD_DEPTH
 
 
-def redact_secrets(text, state, *, preserve_status=False):
+def redact_secrets(text, state, *, preserve_status=False, late=True):
     if _MODULE_DIR not in sys.path:
         sys.path.insert(0, _MODULE_DIR)
     from beyin_v3_secrets import redact
-    return redact(text, state, preserve_status=preserve_status)
+    return redact(text, state, preserve_status=preserve_status, late=late)
+
+
+def _shown_parts(given, masked):
+    """(start in masked, start in given, length) of every part of a text that its masked form still shows."""
+    parts, at, seek = [], 0, 0
+    for piece in masked.split('[REDACTED]'):
+        found = given.find(piece, seek) if piece else -1
+        if found >= 0:
+            parts.append((at, found, len(piece)))
+            seek = found + len(piece)
+        at += len(piece) + len('[REDACTED]')
+    return parts
 
 
 def _recovery_phrase_spans(value):
@@ -696,32 +708,40 @@ class _SignatureCache:
     hit, it only lets a later read of the same signature settle it. Rows of sources the walk
     did not reach (deleted, renamed, in a directory that became excluded) are removed, so a
     source that comes back is read.
+
+    What sync says about the frontmatter of an indexed source (`isPrivate: true` hides nothing) is
+    kept beside its row, so a hit still says it: one such note must not make every sync read it
+    again, and with it walk the whole vault the slow way.
     """
 
     COLUMNS = 'source, id, size, mtime_ns, ctime_ns, ino, payload_sha256, seen_ns'
+    REASONS = 'source_signature_reasons'  # metadata key: {source: [reason, ...]}
 
     def __init__(self, db, sources, payloads, full=False):
         self.db, self.sources, self.payloads = db, sources, payloads
         self.started = time.time_ns()
         self.rows, self.kept, self.pending = {}, {}, {}
+        self.reasons, self.found = {}, {}  # as stored, and of the sources read now
         self.full = full
         try:
             epoch = _signature_epoch()
         except (OSError, AttributeError, KeyError, TypeError):
             epoch = None
         self.enabled = epoch is not None
-        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?)",
-                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW)))
+        stored = dict(db.execute("SELECT key, value FROM metadata WHERE key IN ('source_signature_epoch',?,?,?)",
+                                 (EXCLUDED_DIRS_ROW, EXCLUDED_ROOT_DIRS_ROW, self.REASONS)))
         # What the last sync kept out of the index, read with the epoch so that the fast
         # walk compares it without a statement of its own.
         self.excluded = stored.get(EXCLUDED_DIRS_ROW), stored.get(EXCLUDED_ROOT_DIRS_ROW)
         if epoch is not None and stored.get('source_signature_epoch') == epoch:
             try:
+                self.reasons = json.loads(stored.get(self.REASONS, '{}'))
                 self.rows = {row[0]: tuple(row[1:]) for row in db.execute(f'SELECT {self.COLUMNS} FROM source_signatures')}
                 return
-            except sqlite3.OperationalError:
-                pass
+            except (sqlite3.OperationalError, ValueError):
+                self.reasons = {}
         # New or unknown code, or no table yet: no stored signature is trusted.
+        db.execute('DELETE FROM metadata WHERE key=?', (self.REASONS,))
         db.execute('DROP TABLE IF EXISTS source_signatures')
         db.execute('CREATE TABLE source_signatures(source TEXT PRIMARY KEY, id TEXT NOT NULL, size INTEGER NOT NULL, '
                    'mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, ino TEXT NOT NULL, payload_sha256 TEXT NOT NULL, '
@@ -742,10 +762,12 @@ class _SignatureCache:
         self.kept[relative] = row
         return id
 
-    def read(self, relative, st, id):
+    def read(self, relative, st, id, reasons=()):
         """Note a source that was just read into a record; `st` was taken before its bytes."""
         if not self.enabled:
             return
+        if reasons:
+            self.found[relative] = list(reasons)
         signature, now, row = _stat_signature(st), time.time_ns(), self.rows.get(relative)
         # When this signature was first seen. A time ahead of the clock (it was set back) starts over.
         seen = row[6] if row is not None and row[1:5] == signature and row[6] <= now else now
@@ -764,6 +786,11 @@ class _SignatureCache:
         for source, (id, signature, seen, settled) in self.pending.items():
             if id in indexed:
                 rows[source] = (id, *signature, _hash(indexed[id]) if settled else '', seen)
+        reasons = {source: said for source, said in {**{source: self.reasons[source] for source in self.kept
+                                                        if source in self.reasons}, **self.found}.items() if source in rows}
+        if reasons != self.reasons:
+            self.db.execute('INSERT OR REPLACE INTO metadata VALUES (?,?)',
+                            (self.REASONS, json.dumps(reasons, ensure_ascii=False, sort_keys=True)))
         stale = sorted(self.rows.keys() - rows.keys())
         changed = [[source, *row] for source, row in sorted(rows.items()) if self.rows.get(source) != row]
         try:
@@ -876,23 +903,36 @@ class SyncEngine:
                   and field not in ('title', 'next_action', 'completion_criterion')
                   and (field != 'facts' or isinstance(protected[field], dict))]
         if fields:
+            by_itself = {}
+
+            def _as_masked_by_itself(value):
+                if isinstance(value, dict):
+                    return {key: _as_masked_by_itself(item) for key, item in value.items()}
+                if isinstance(value, list):
+                    return [_as_masked_by_itself(item) for item in value]
+                return by_itself.get(value, value) if isinstance(value, str) else value
+
             def _walk_facts(facts_dict, prose=False):
                 nonlocal total_redacted
                 result = {}
 
                 def _redact_scalar(value, key):
                     redacted, count = redact_secrets(value, self.state, preserve_status=prose)
-                    if count > 0:
+                    # A rule that runs last masks its own part only (`_authToken=...`, `sqlcmd -P ...`). Alone it does
+                    # not settle the value: under a secret's name the whole value goes, as it did without that rule.
+                    by_itself[value] = redacted
+                    late = count == 0
+                    if count > 0 and redact_secrets(value, self.state, preserve_status=prose, late=False)[1]:
                         return redacted, count
                     quoted = json.dumps(value, ensure_ascii=False)
-                    _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose)
+                    _, fallback = redact_secrets(f'{key}: {quoted}', self.state, preserve_status=prose, late=late)
                     # `description: "Parola: gerekli"` is a status sentence quoted by this probe, not a value
                     # under a secret's name: in prose the name has to take part in the match, as a label or
                     # as the header of `Authorization: "Token ..."`, which means nothing under another name.
                     if fallback > 0 and (not prose or redact_secrets(f'{key}: "Zq7Xw9Kt2Lm4"', self.state)[1]
-                                         or not redact_secrets(f'x: {quoted}', self.state)[1]):
+                                         or not redact_secrets(f'x: {quoted}', self.state, late=late)[1]):
                         return '[REDACTED]', fallback
-                    return value, 0
+                    return redacted, count
 
                 for k, v in facts_dict.items():
                     if isinstance(v, str):
@@ -926,17 +966,39 @@ class SyncEngine:
             # the part of every string a phrase covers is masked; the rest of a string stays.
             # The other fields are one map too (`kelime1: ...`, `kelime2: ...`); facts stay their own.
             for group in ([field for field in fields if field != 'facts'], [field for field in fields if field == 'facts']):
-                covered = {}
-                for run in _recovery_phrase_spans({field: protected[field] for field in group}):  # `seed: [...]` keeps its label
-                    for path, start, end in run:
-                        covered.setdefault(path, []).append((start, end))
-                    total_redacted += 1
+                covered, readings = {}, []
+                # One word of a list can pass for a secret of its own (`mnemonic: [..., acoustic, ...]`: eight letters
+                # under a secret's name). Its mask breaks the run, so the phrase is looked for in the values as given
+                # and as masked without their names too. A note without a secret reads the same all three times.
+                for source in (protected, metadata, _as_masked_by_itself(metadata)):
+                    reading = {field: source[field] for field in group}  # `seed: [...]` keeps its label
+                    if reading in readings:
+                        continue
+                    readings.append(reading)
+                    for run in _recovery_phrase_spans(reading):
+                        fresh = False
+                        for path, start, end in run:
+                            given, text = reading, protected
+                            for part in path:
+                                given, text = given[part], text[part]
+                            for shown, at, length in _shown_parts(given, text):
+                                low, high = max(start, at), min(end, at + length)
+                                span = (shown + low - at, shown + high - at)
+                                if low < high and text[slice(*span)].strip() and span not in covered.setdefault(path, []):
+                                    covered[path].append(span)
+                                    fresh = True
+                        total_redacted += fresh
                 for path, spans in covered.items():
                     node = protected
                     for part in path[:-1]:
                         node = node[part]
-                    text = node[path[-1]]
-                    for start, end in sorted(spans, reverse=True):
+                    text, merged = node[path[-1]], []
+                    for start, end in sorted(spans):
+                        if merged and start < merged[-1][1]:
+                            merged[-1][1] = max(end, merged[-1][1])
+                        else:
+                            merged.append([start, end])
+                    for start, end in reversed(merged):
                         text = text[:start] + '[REDACTED]' + text[end:]
                     node[path[-1]] = text
 
@@ -1298,7 +1360,12 @@ class SyncEngine:
             return None
         self.index_exclusions = report
         self.source_ids = sources
-        return dict.fromkeys(sources.values()), [], []
+        return dict.fromkeys(sources.values()), [self._frontmatter_warning(relative, reason) for relative in sources
+                                                 for reason in cache.reasons.get(relative, ())], []
+
+    @staticmethod
+    def _frontmatter_warning(relative, reason):
+        return {'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason}
 
     def _scan(self, cache=None, receipt_views=(), alias_identities=()):
         """Read every source. With sync's signature cache, an unchanged indexed source is not read
@@ -1407,6 +1474,8 @@ class SyncEngine:
                                 duplicate.add(id)
                             source_ids[relative] = id
                             records[id] = None
+                            warnings.extend(self._frontmatter_warning(relative, reason)
+                                            for reason in cache.reasons.get(relative, ()))
                             continue
                     raw, metadata, body, privacy_warnings = self._read_source(path, st)
                     if metadata.get('kind') == 'receipt' or metadata.get('generated') is True:
@@ -1429,14 +1498,13 @@ class SyncEngine:
                     except UnicodeEncodeError:
                         raise ValueError('frontmatter holds a lone surrogate escape (such as \\ud800); '
                                          'write the intended character instead') from None
-                    for reason in privacy_warnings:
-                        warnings.append({'source': relative, 'kind': 'privacy_frontmatter', 'reason': reason})
+                    warnings.extend(self._frontmatter_warning(relative, reason) for reason in privacy_warnings)
                     if record['id'] in records:
                         duplicate.add(record['id'])
                     source_ids[relative] = record['id']
                     records[record['id']] = record
-                    if cache is not None and not privacy_warnings:
-                        cache.read(relative, st, record['id'])
+                    if cache is not None:
+                        cache.read(relative, st, record['id'], privacy_warnings)
                 except (ValueError, OSError, UnicodeError, RecursionError) as exc:
                     # Whatever this source's bytes cause stays this source's warning; deeply
                     # nested frontmatter JSON raises RecursionError, not ValueError.
@@ -1599,7 +1667,9 @@ class SyncEngine:
         if links is not None:
             if not isinstance(links, list) or not links:
                 raise ValueError('invalid receipt links')
-            self._links(links)  # Synced/restored receipts obey the same unconditional secret gate.
+            # Synced/restored receipts obey the same unconditional secret gate, as far as 3.33.0 knew it: a receipt
+            # is never edited, so one accepted with `?_csrfToken=...` would be refused at every sync from now on.
+            self._links(links, stored=True)
             event['links'] = links
         created_at, session = metadata.get('created_at'), metadata.get('session')
         if created_at is not None:
@@ -2603,7 +2673,7 @@ class SyncEngine:
         return dict(record, redacted=redacted, secrets_redacted=redacted,
                     warnings=warnings, conflicts=result['conflicts'], source_sync=source_sync)
 
-    def _links(self, links):
+    def _links(self, links, stored=False):
         """External results (a pull request, a published page) as plain http(s) URLs.
 
         Unlike refs they are not vault sources: nothing checks that they exist and they are never
@@ -2620,7 +2690,7 @@ class SyncEngine:
             if not isinstance(link, str) or not _plain_link(link):
                 raise ValueError('link must be an http(s) URL without spaces or credentials')
             import urllib.parse
-            if redact_secrets(urllib.parse.unquote(link), self.state)[1]:
+            if redact_secrets(urllib.parse.unquote(link), self.state, late=not stored)[1]:
                 raise ValueError('link contains a secret')
             if link not in kept:
                 kept.append(link)

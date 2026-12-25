@@ -1425,7 +1425,8 @@ def _redact(text, patterns, preserve_status=False, *, collect=None, prepared=Non
     return _restore_original(text, spans, collect)
 
 
-def redact(text, state, *, preserve_status=False):
+def redact(text, state, *, preserve_status=False, late=True):
+    # late=False leaves out the two rules of 3.34.0 that run last on what the others left (_redact_secrets).
     if not isinstance(text, str):
         raise ValueError('secret filter input must be text')
     preserve_status = preserve_status and ': ' in text and '.' in text
@@ -1446,7 +1447,7 @@ def redact(text, state, *, preserve_status=False):
                                           provider_patterns=_PROVIDER_TOKEN_PATTERNS))
     literals = _custom_literals(state)
     if not early_curl and not provider_spans:
-        return _redact_secrets(text, literals, preserve_status, prepared=prepared)
+        return _redact_secrets(text, literals, preserve_status, prepared=prepared, late=late)
 
     # Run the existing sequence as well: earlier masks can shorten arguments or
     # cover more of a credential than the curl pattern. Merge in original coordinates.
@@ -1466,7 +1467,7 @@ def redact(text, state, *, preserve_status=False):
             positions = mapped
 
         previous = _redact_secrets(text, literals, preserve_status, collect,
-                                   prepared=prepared, provider_spans=provider_spans)
+                                   prepared=prepared, provider_spans=provider_spans, late=late)
         return previous, spans
 
     def covered_size(masks):
@@ -1499,7 +1500,7 @@ def redact(text, state, *, preserve_status=False):
     return result
 
 
-def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=()):
+def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=None, provider_spans=(), late=True):
     result, count = _redact(text, BUILTIN_PATTERNS, preserve_status, collect=collect,
                             prepared=prepared, provider_spans=provider_spans)
     basic_spans = []
@@ -1541,6 +1542,8 @@ def _redact_secrets(text, literals, preserve_status, collect=None, *, prepared=N
         if matches:
             literal_probe = None
         count += matches
+    if not late:
+        return result, count
     probe = prepared[0] if prepared else text
     lower, last = probe.lower(), []
     if 'sqlcmd' in lower or 'osql' in lower or 'bcp' in lower:

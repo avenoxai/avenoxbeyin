@@ -403,6 +403,25 @@ class WebKopruPackTest(unittest.TestCase):
                 self.assertNotIn("TUTAR_KANARYA", text)
                 self.assertIn("homepage_source_blocked", json.dumps(report))
 
+    def test_a_receipt_stays_out_once_a_note_it_cites_is_private(self):
+        sys.path.insert(0, str(ROOT / "template/.claude/scripts"))
+        self.addCleanup(sys.path.remove, str(ROOT / "template/.claude/scripts"))
+        from beyin_v3_sync import SyncEngine
+        state, out, cfg = self.base / "state", self.base / "OZET.md", self.base / "kopru.json"
+        note = self.vault / "knowledge" / "Karar.md"
+        note.write_text("Karar.\n", encoding="utf-8")
+        engine = SyncEngine(self.vault, state)
+        engine.sync()
+        source = engine.receipt("olay-1", "MAKBUZ_KANARYA karari verildi.", ["knowledge/Karar.md"], "claude")["source"]
+        cfg.write_text(json.dumps({"ek_notlar": [source]}), encoding="utf-8")
+        for front, shown in (("", True), ("---\nvisibility: private\n---\n", False), ("---\nremote_allowed: false\n---\n", False)):
+            with self.subTest(front=front):
+                note.write_text(front + "Karar.\n", encoding="utf-8")
+                result = self.run_cli("ozet", "--vault", str(self.vault), "--state", str(state), "--config", str(cfg),
+                                      "--out", str(out), "--json")
+                self.assertEqual("MAKBUZ_KANARYA" in out.read_text(encoding="utf-8"), shown)
+                self.assertEqual("receipt_source_blocked" in result.stdout, not shown)
+
     @unittest.skipUnless(LINKS, "symlinks unavailable")
     def test_symlinks_rejected_for_ek_notlar_policy_out_parent_and_file(self):
         outside = self.base / "outside.md"

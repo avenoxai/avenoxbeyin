@@ -471,6 +471,24 @@ def _homepage_sources_allowed(
     return bool(pages)
 
 
+def _receipt_sources_allowed(
+    vault: Path,
+    record: dict[str, object],
+    policy: dict[str, list[str]] | None,
+    core: dict[str, ModuleType],
+    state_dir: Path,
+) -> bool:
+    """A receipt tells what was done in the notes it cites and is never edited: when one of them is made
+    private, untrusted or local later, the receipt stays on this machine as well."""
+    refs = record.get("refs")
+    for ref in refs if isinstance(refs, list) else []:
+        source = _safe_rel_md_path(vault, ref)
+        if source is not None and source.is_file() and _read_vault_note(
+                vault, source, policy, core, state_dir, [], [], [0])[1] is None:
+            return False
+    return True
+
+
 def _read_vault_note(
     vault: Path,
     target: Path,
@@ -527,6 +545,10 @@ def _read_vault_note(
     record.setdefault("source", rel)
     if not core["beyin_v3_jev"].remote_allowed(record) or not core["beyin_v3"]._trusted_record(record):
         skipped.append({"source": rel, "reason": "privacy_or_trust_blocked"})
+        return None, None
+
+    if record.get("kind") == "receipt" and not _receipt_sources_allowed(vault, record, policy, core, state_dir):
+        skipped.append({"source": rel, "reason": "receipt_source_blocked"})
         return None, None
 
     # v3.25.1 uzaktan paylaşım eşiği: sır örüntüsü taşıyan kaynak dışarı çıkmaz.

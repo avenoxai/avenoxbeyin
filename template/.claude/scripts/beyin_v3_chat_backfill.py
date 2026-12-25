@@ -262,7 +262,7 @@ def _human(record, counts):
         return None, False
     origin = record.get('origin')
     kind = origin.get('kind') if isinstance(origin, dict) else origin
-    if isinstance(kind, str) and kind in SYNTHETIC_ORIGIN_KINDS:
+    if isinstance(kind, str) and (kind in SYNTHETIC_ORIGIN_KINDS or kind in ('agent', 'task')):
         return None, False
     message = record.get('message')
     content = message.get('content') if isinstance(message, dict) else None
@@ -287,22 +287,43 @@ def _human(record, counts):
     return text or None, opt_out
 
 
+SAME_MESSAGE_SECONDS = 5  # a queue row and a user row this close are one message; later it was typed again
+CLIENT_ROWS = ('isMeta', 'isSynthetic', 'isCompactSummary', 'isSidechain')
+NOT_TYPED = (*CLIENT_ROWS, 'hostSaysNotTyped')
+
+
+def _not_typed(record):
+    """The client says that no person typed this text: the rule of extras/silme-kapisi/kapi.py. A message typed
+    on the phone carries both text marks (#1832); one alone is also on a button's or an agent's text."""
+    marks = record.get('textNotTyped'), record.get('mayNotBeTyped')
+    return any(record.get(flag) for flag in NOT_TYPED) or any(marks) and not all(mark is True for mark in marks)
+
+
 def _queued(record, counts):
     """Same as _human for a message typed while the assistant worked.
 
     Notifications and messages from other sessions are stored the same way, so the text counts only
-    when the record says a person sent it. Without an origin only the opt-out is honoured. The client
-    also marks a button's or an agent's text; a message typed on the phone carries both text marks (#1832).
+    when the record says a person sent it. Without an origin, or with a mark that leaves the writer open,
+    only the opt-out is honoured; one that an agent or the client itself wrote says nothing about the session.
     """
     attachment = record['attachment']
+    if any(attachment.get(flag) or record.get(flag) for flag in CLIENT_ROWS):
+        return None, False
     origin = attachment.get('origin')
-    text, opt_out = _human({**record, 'origin': origin, 'isMeta': record.get('isMeta') or attachment.get('isMeta'),
-                            'message': {'content': attachment.get('prompt')}}, counts)
+    text, opt_out = _human({**record, 'origin': origin, 'message': {'content': attachment.get('prompt')}}, counts)
     kind = origin.get('kind') if isinstance(origin, dict) else origin
-    marks = {**record, **attachment}
-    typed = kind == 'human' and not (marks.get('hostSaysNotTyped') or marks.get('isSynthetic')
-                                     or marks.get('textNotTyped') and not marks.get('mayNotBeTyped'))
+    typed = kind == 'human' and not _not_typed(record) and not _not_typed(attachment)
     return text if typed else None, opt_out
+
+
+def _same_message(before, now):
+    """Whether two consecutive turns, each (queued, record, text), are the two rows one message can leave."""
+    if before is None or before[0] == now[0] or before[2] != now[2] or before[1].get('sessionId') != now[1].get('sessionId'):
+        return False
+    try:
+        return abs(_hook_time(before[1]) - _hook_time(now[1])) <= SAME_MESSAGE_SECONDS
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return True  # no time to compare
 
 
 def _assistant(record):
@@ -393,6 +414,7 @@ def _session(path, vault_keys, explicit, state, collect=False):
         info['messages'].append({'role': role, 'text': text})
         info['chars'] += len(text)
 
+    turn = None  # the last user turn while a second row of it can follow
     for record in _records(path, counts, wanted):
         cwd = record.get('cwd')
         if not info['cwd_seen'] and isinstance(cwd, str) and cwd:
@@ -408,6 +430,10 @@ def _session(path, vault_keys, explicit, state, collect=False):
             human, opt_out = (_queued if queued else _human)(record, counts)
             info['suppressed'] |= opt_out
             if human is None:
+                continue
+            before, turn = turn, (queued, record, human)
+            if _same_message(before, turn):
+                turn = None
                 continue
             info['human_turns'] += 1
             if collect:
