@@ -634,6 +634,25 @@ class DeletedManagedFilesTest(InstallerCase):
         self.assertEqual((vault / '.codex/config.toml').read_text(encoding='utf-8').strip(), 'model = "x"')
         self.assertEqual((vault / '.claude/settings.json').read_text(encoding='utf-8'), '{"model": "benim-modelim"}\n')
 
+    @unittest.skipIf(os.name == 'nt', 'POSIX permission bits and file links')
+    def test_a_linked_settings_file_comes_back_private(self):
+        for lost in (('private.json',), ('private.json', '.claude')):
+            with self.subTest(lost=lost):
+                vault, state = self.fresh()
+                target, link = vault / 'private.json', vault / '.claude/settings.json'
+                content = '{\n  "env": {\n    "SECRET": "synthetic"\n  }\n}\n'
+                target.write_text(content, encoding='utf-8')
+                target.chmod(0o600)
+                link.parent.mkdir()
+                link.symlink_to('../private.json')
+                self.installed(vault, state)
+                programs = [path for path in vault.rglob('*') if path.is_file() and path.stat().st_mode & 0o100]
+                self.lose(vault, *lost, *(path.relative_to(vault).as_posix() for path in programs))
+                self.assertIn('private.json', self.installed(vault, state)['restored_deleted'])
+                self.assertEqual(target.read_text(encoding='utf-8'), content)
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                self.assertEqual({path.stat().st_mode & 0o777 for path in programs}, {0o700} if programs else set())
+
     def test_a_shared_file_without_a_usable_recorded_copy_is_refused(self):
         vault, state, whole = self.shared()
         self.lose(vault, 'AGENTS.md')
@@ -657,6 +676,30 @@ class DeletedManagedFilesTest(InstallerCase):
         self.assertIn('this --state folder', message)
         self.assertIn('AGENTS.md (deleted)', message)
         self.assertEqual((tree(other), tree(vault), tree(state)), before)
+
+    def test_a_correct_index_does_not_vouch_for_the_record_of_another_vault(self):
+        vault, state, _ = self.shared()
+        other, other_state = self.fresh()
+        self.installed(other, other_state)
+        shutil.copy(state / 'v3-install.json', other_state / 'v3-install.json')  # a mixed-up state backup
+        with contextlib.closing(sqlite3.connect(other_state / 'memory.sqlite3')) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT)')
+            db.execute("INSERT OR REPLACE INTO metadata VALUES('vault_root', ?)", (str(other),))
+        self.lose(other, 'AGENTS.md')
+        before = tree(other), tree(other_state)
+        for flags in ((), ('--rebind-state',)):  # the vault the record names is still there: nothing moved
+            with self.subTest(flags=flags):
+                message = self.refused(other, other_state, *flags)
+                self.assertIn('AGENTS.md (deleted)', message)
+                self.assertIn('this --state folder', message)
+                self.assertEqual((tree(other), tree(other_state)), before)
+        # The same record after a move: the old folder is gone and the user says so.
+        moved = self.base / 'moved'
+        os.replace(vault, moved)
+        self.lose(moved, 'AGENTS.md')
+        self.assertIn('--rebind-state', self.refused(moved, state))
+        self.assertEqual(self.installed(moved, state, '--rebind-state')['restored_deleted'], ['AGENTS.md'])
+        self.assertIn(USER_RULES, (moved / 'AGENTS.md').read_text(encoding='utf-8'))
 
     def test_a_lost_exclusion_list_does_not_bring_the_excluded_parts_back(self):
         vault, state = self.fresh()
